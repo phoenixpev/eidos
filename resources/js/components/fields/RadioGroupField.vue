@@ -1,0 +1,233 @@
+<script setup lang="ts">
+import { RadioGroupIndicator, RadioGroupItem, RadioGroupRoot } from 'reka-ui';
+import { computed, onMounted, watch } from 'vue';
+import { useOptionalFormRuntime, useRepeaterRow } from '../../composables/context';
+import { useRemoteOptions } from '../../composables/useRemoteOptions';
+import { cn } from '../../engine/cn';
+import type { FieldComponentProps, OptionItem } from '../../types';
+import FieldWrapper from './shared/FieldWrapper.vue';
+import OptionTemplateRenderer from './shared/OptionTemplateRenderer.vue';
+import RemoteOptionsFooter from './shared/RemoteOptionsFooter.vue';
+
+const props = defineProps<FieldComponentProps<string | number | null>>();
+
+const emit = defineEmits<{
+    'update:modelValue': [value: string | number | null];
+    blur: [event: FocusEvent];
+    focus: [event: FocusEvent];
+}>();
+
+const runtime = useOptionalFormRuntime();
+const rowScope = useRepeaterRow();
+
+const isRemote = computed(() => props.field.remote !== null);
+const optionTemplate = computed(() => props.field.remote?.optionTemplate ?? 'simple');
+const layout = computed(() =>
+    props.field.props.layout === 'cards' ? 'cards' : 'list',
+);
+const orientation = computed<'horizontal' | 'vertical'>(() =>
+    props.field.props.orientation === 'horizontal' ? 'horizontal' : 'vertical',
+);
+
+const COLUMN_GRID_CLASSES: Record<number, string> = {
+    1: 'grid grid-cols-1 gap-2',
+    2: 'grid grid-cols-1 gap-2 sm:grid-cols-2',
+    3: 'grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3',
+    4: 'grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4',
+};
+
+const gridClass = computed(() => {
+    const rawCols = props.field.props.columns;
+    if (typeof rawCols === 'number' && rawCols in COLUMN_GRID_CLASSES) {
+        return COLUMN_GRID_CLASSES[rawCols];
+    }
+    return orientation.value === 'horizontal'
+        ? 'flex flex-wrap gap-x-5 gap-y-2'
+        : 'flex flex-col gap-2';
+});
+
+const effectiveFieldState = computed(() =>
+    runtime ? runtime.getFieldState(props.field, rowScope.value) : null,
+);
+
+const remote = useRemoteOptions({
+    path: () => props.field.path,
+    remote: () => props.field.remote,
+    contextToken: () => runtime?.contextToken.value ?? '',
+    state: () => runtime?.values ?? {},
+    rowScope: () => rowScope.value,
+    visible: () => effectiveFieldState.value?.visible ?? true,
+    fetchAllowed: () => effectiveFieldState.value?.fetchAllowed ?? true,
+    currentValue: () => props.modelValue,
+    onClearValue: () => {
+        emit('update:modelValue', null);
+    },
+    onLoaded: (payload) => {
+        runtime?.emitEvent('remote-loaded', payload);
+    },
+});
+
+onMounted(() => {
+    if (
+        isRemote.value &&
+        (effectiveFieldState.value?.visible ?? true) &&
+        (effectiveFieldState.value?.fetchAllowed ?? true) &&
+        !remote.hasLoaded.value
+    ) {
+        void remote.fetchOptions({ targetPage: 1 });
+    }
+});
+
+const options = computed<OptionItem[]>(() =>
+    isRemote.value
+        ? remote.optionsWithPinned.value
+        : (effectiveFieldState.value?.options ?? props.field.options),
+);
+
+const valueLookup = computed(() => {
+    const map = new Map<string, string | number>();
+    for (const opt of options.value) {
+        map.set(String(opt.value), opt.value);
+    }
+    return map;
+});
+
+const radioModelValue = computed<string | undefined>(() => {
+    if (props.modelValue === null || props.modelValue === undefined) {
+        return undefined;
+    }
+    return String(props.modelValue);
+});
+
+const isControlDisabled = computed(
+    () => props.disabled || props.readonly || remote.isWaiting.value,
+);
+
+function optionDomId(value: string | number, index: number): string {
+    const slug = String(value).replace(/[^a-zA-Z0-9_-]+/g, '-');
+    return `${props.id}-radio-${slug || index}`;
+}
+
+function handleUpdate(raw: unknown): void {
+    if (raw === null || raw === undefined) {
+        emit('update:modelValue', null);
+        return;
+    }
+    const key = String(raw);
+    const resolved = valueLookup.value.get(key) ?? key;
+    emit('update:modelValue', resolved);
+    if (isRemote.value) {
+        const matched = options.value.find((opt) => opt.value === resolved);
+        remote.pinSelected(matched ? [matched] : []);
+    }
+}
+
+watch(
+    () => props.modelValue,
+    (next) => {
+        if (isRemote.value) {
+            remote.syncSelectedFromValues(next);
+        }
+    },
+);
+</script>
+
+<template>
+    <FieldWrapper
+        :field="field"
+        :id="id"
+        :errors="errors"
+        :disabled="isControlDisabled"
+        :readonly="readonly"
+        :required="required"
+        :loading="loading || remote.loading.value"
+        :use-fieldset="true"
+        :hide-chrome="true"
+    >
+        <template #default="{ describedBy, invalid, required: ariaRequired }">
+            <div class="space-y-2">
+                <RadioGroupRoot
+                    :model-value="radioModelValue"
+                    :name="field.path"
+                    :orientation="orientation"
+                    :disabled="isControlDisabled"
+                    :required="required"
+                    :aria-describedby="describedBy"
+                    :aria-invalid="invalid"
+                    :aria-required="ariaRequired"
+                    :class="gridClass"
+                    @update:model-value="handleUpdate"
+                >
+                    <label
+                        v-for="(opt, idx) in options"
+                        :key="`${typeof opt.value}:${String(opt.value)}`"
+                        :for="optionDomId(opt.value, idx)"
+                        :class="
+                            cn(
+                                'fb-touch-target flex cursor-pointer items-start gap-2.5 text-start transition-colors motion-safe:duration-150',
+                                layout === 'cards' &&
+                                    'border-fb-border bg-fb-surface hover:bg-fb-surface-muted/60 rounded-[var(--radius-fb-card)] border p-3',
+                                layout === 'cards' &&
+                                    props.modelValue === opt.value &&
+                                    'border-fb-primary bg-fb-primary/5',
+                                (isControlDisabled || opt.disabled) &&
+                                    'cursor-not-allowed opacity-60',
+                            )
+                        "
+                    >
+                        <RadioGroupItem
+                            :id="optionDomId(opt.value, idx)"
+                            :value="String(opt.value)"
+                            :disabled="isControlDisabled || opt.disabled"
+                            :class="
+                                cn(
+                                    'border-fb-border bg-fb-surface data-[state=checked]:border-fb-primary focus-visible:ring-fb-ring mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-full border transition-colors motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2',
+                                    invalid && 'border-fb-danger',
+                                )
+                            "
+                            @blur="emit('blur', $event)"
+                            @focus="emit('focus', $event)"
+                        >
+                            <RadioGroupIndicator class="bg-fb-primary block size-2 rounded-full" />
+                        </RadioGroupItem>
+
+                        <span class="min-w-0 flex-1">
+                            <slot
+                                name="option"
+                                :option="opt"
+                                :selected="props.modelValue === opt.value"
+                            >
+                                <OptionTemplateRenderer
+                                    :option="opt"
+                                    :template="optionTemplate"
+                                    :selected="props.modelValue === opt.value"
+                                />
+                            </slot>
+                        </span>
+                    </label>
+                </RadioGroupRoot>
+
+                <RemoteOptionsFooter
+                    v-if="isRemote"
+                    :loading="remote.loading.value"
+                    :loading-more="remote.loadingMore.value"
+                    :error="remote.error.value"
+                    :has-more="remote.hasMore.value"
+                    :empty="options.length === 0"
+                    :count="options.length"
+                    :is-waiting="remote.isWaiting.value"
+                    :waiting-placeholder="remote.waitingPlaceholder.value"
+                    :has-loaded="remote.hasLoaded.value"
+                    @retry="remote.retry"
+                    @load-more="remote.loadMore"
+                />
+                <p
+                    v-else-if="options.length === 0"
+                    class="text-fb-muted text-start text-xs"
+                >
+                    No options found.
+                </p>
+            </div>
+        </template>
+    </FieldWrapper>
+</template>

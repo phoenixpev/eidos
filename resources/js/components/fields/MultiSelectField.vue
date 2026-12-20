@@ -1,0 +1,495 @@
+<script setup lang="ts">
+import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui';
+import { computed, shallowRef, useTemplateRef, watch } from 'vue';
+import { useOptionalFormRuntime, useRepeaterRow } from '../../composables/context';
+import { useRemoteOptions } from '../../composables/useRemoteOptions';
+import { cn } from '../../engine/cn';
+import type { FieldComponentProps, OptionItem } from '../../types';
+import FieldWrapper from './shared/FieldWrapper.vue';
+import OptionTemplateRenderer from './shared/OptionTemplateRenderer.vue';
+import RemoteOptionsFooter from './shared/RemoteOptionsFooter.vue';
+
+type MultiValue = Array<string | number>;
+
+const props = defineProps<FieldComponentProps<MultiValue | null>>();
+
+const emit = defineEmits<{
+    'update:modelValue': [value: MultiValue];
+    blur: [event: FocusEvent];
+    focus: [event: FocusEvent];
+}>();
+
+const runtime = useOptionalFormRuntime();
+const rowScope = useRepeaterRow();
+
+const open = shallowRef(false);
+const localSearch = shallowRef('');
+const activeIndex = shallowRef(0);
+const searchInputRef = useTemplateRef<HTMLInputElement>('searchInput');
+
+const isRemote = computed(() => props.field.remote !== null);
+const isSearchable = computed(() =>
+    isRemote.value
+        ? props.field.remote?.searchable !== false
+        : props.field.props.searchable !== false,
+);
+const isClearable = computed(() => props.field.props.clearable !== false);
+const optionTemplate = computed(() => props.field.remote?.optionTemplate ?? 'simple');
+
+const maxSelected = computed<number | null>(() => {
+    const raw = props.field.props.maxItems ?? props.field.props.maxSelected ?? props.field.props.max;
+    return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : null;
+});
+
+const effectiveFieldState = computed(() =>
+    runtime ? runtime.getFieldState(props.field, rowScope.value) : null,
+);
+
+const selectedValues = computed<MultiValue>(() =>
+    Array.isArray(props.modelValue) ? props.modelValue : [],
+);
+
+const remote = useRemoteOptions({
+    path: () => props.field.path,
+    remote: () => props.field.remote,
+    contextToken: () => runtime?.contextToken.value ?? '',
+    state: () => runtime?.values ?? {},
+    rowScope: () => rowScope.value,
+    visible: () => effectiveFieldState.value?.visible ?? true,
+    fetchAllowed: () => effectiveFieldState.value?.fetchAllowed ?? true,
+    currentValue: () => selectedValues.value,
+    onClearValue: () => {
+        emit('update:modelValue', []);
+    },
+    onFilterValues: (validValues) => {
+        emit('update:modelValue', validValues);
+    },
+    onLoaded: (payload) => {
+        runtime?.emitEvent('remote-loaded', payload);
+    },
+});
+
+const sourceOptions = computed<OptionItem[]>(() =>
+    isRemote.value
+        ? remote.optionsWithPinned.value
+        : (effectiveFieldState.value?.options ?? props.field.options),
+);
+
+const visibleOptions = computed<OptionItem[]>(() => {
+    if (isRemote.value) {
+        return remote.optionsWithPinned.value;
+    }
+    const term = localSearch.value.trim().toLowerCase();
+    if (!term || !isSearchable.value) {
+        return sourceOptions.value;
+    }
+    return sourceOptions.value.filter(
+        (opt) =>
+            opt.label.toLowerCase().includes(term) ||
+            (opt.description?.toLowerCase().includes(term) ?? false),
+    );
+});
+
+const optionMap = computed(() => {
+    const map = new Map<string, OptionItem>();
+    for (const opt of sourceOptions.value) {
+        map.set(`${typeof opt.value}:${String(opt.value)}`, opt);
+    }
+    for (const opt of remote.selectedOptions.value) {
+        map.set(`${typeof opt.value}:${String(opt.value)}`, opt);
+    }
+    return map;
+});
+
+const pinnedSelectedItems = computed<OptionItem[]>(() =>
+    selectedValues.value.map((val) => {
+        const key = `${typeof val}:${String(val)}`;
+        return (
+            optionMap.value.get(key) ?? {
+                value: val,
+                label: String(val),
+            }
+        );
+    }),
+);
+
+const isControlDisabled = computed(
+    () => props.disabled || props.readonly || remote.isWaiting.value,
+);
+
+const effectivePlaceholder = computed(() => {
+    if (remote.isWaiting.value) {
+        return remote.waitingPlaceholder.value ?? 'Select a parent option first';
+    }
+    return props.field.placeholder ?? 'Select options';
+});
+
+function isSelected(value: string | number): boolean {
+    return selectedValues.value.includes(value);
+}
+
+function isOptionBlocked(opt: OptionItem): boolean {
+    if (opt.disabled) {
+        return true;
+    }
+    if (maxSelected.value !== null && !isSelected(opt.value)) {
+        return selectedValues.value.length >= maxSelected.value;
+    }
+    return false;
+}
+
+function commitSelection(nextValues: MultiValue): void {
+    emit('update:modelValue', nextValues);
+    if (isRemote.value) {
+        const pinned: OptionItem[] = [];
+        for (const val of nextValues) {
+            const found = optionMap.value.get(`${typeof val}:${String(val)}`);
+            if (found) {
+                pinned.push(found);
+            }
+        }
+        remote.pinSelected(pinned);
+    }
+}
+
+function toggleOption(opt: OptionItem): void {
+    if (isControlDisabled.value || isOptionBlocked(opt)) {
+        return;
+    }
+    const exists = isSelected(opt.value);
+    const next = exists
+        ? selectedValues.value.filter((v) => v !== opt.value)
+        : [...selectedValues.value, opt.value];
+    commitSelection(next);
+}
+
+function removeValue(value: string | number): void {
+    if (isControlDisabled.value) {
+        return;
+    }
+    commitSelection(selectedValues.value.filter((v) => v !== value));
+}
+
+function clearAll(): void {
+    if (isControlDisabled.value) {
+        return;
+    }
+    commitSelection([]);
+}
+
+function handleSearchInput(event: Event): void {
+    const target = event.target as HTMLInputElement;
+    localSearch.value = target.value;
+    activeIndex.value = 0;
+    if (isRemote.value) {
+        remote.setSearch(target.value);
+    }
+}
+
+function handleListKeydown(event: KeyboardEvent): void {
+    const count = visibleOptions.value.length;
+    if (count === 0) {
+        return;
+    }
+    if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        activeIndex.value = (activeIndex.value + 1) % count;
+    } else if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        activeIndex.value = (activeIndex.value - 1 + count) % count;
+    } else if (event.key === 'Home') {
+        event.preventDefault();
+        activeIndex.value = 0;
+    } else if (event.key === 'End') {
+        event.preventDefault();
+        activeIndex.value = count - 1;
+    } else if (event.key === 'Enter') {
+        event.preventDefault();
+        const opt = visibleOptions.value[activeIndex.value];
+        if (opt) {
+            toggleOption(opt);
+        }
+    }
+}
+
+watch(open, (isOpen) => {
+    if (isOpen) {
+        activeIndex.value = 0;
+        if (isRemote.value && !remote.isWaiting.value && !remote.hasLoaded.value) {
+            void remote.fetchOptions({ targetPage: 1 });
+        }
+        requestAnimationFrame(() => {
+            searchInputRef.value?.focus();
+        });
+    } else {
+        localSearch.value = '';
+        if (isRemote.value && remote.search.value !== '') {
+            remote.setSearch('');
+        }
+    }
+});
+
+watch(
+    () => props.modelValue,
+    (next) => {
+        if (isRemote.value) {
+            remote.syncSelectedFromValues(next);
+        }
+    },
+);
+
+const listboxId = computed(() => `${props.id}-listbox`);
+</script>
+
+<template>
+    <FieldWrapper
+        :field="field"
+        :id="id"
+        :errors="errors"
+        :disabled="isControlDisabled"
+        :readonly="readonly"
+        :required="required"
+        :loading="loading || remote.loading.value"
+        :hide-chrome="true"
+    >
+        <template #default="{ describedBy, invalid, required: ariaRequired, inputClasses }">
+            <div class="space-y-2">
+                <div
+                    v-if="pinnedSelectedItems.length > 0"
+                    class="flex flex-wrap gap-1.5"
+                    aria-label="Selected options"
+                >
+                    <span
+                        v-for="item in pinnedSelectedItems"
+                        :key="`${typeof item.value}:${String(item.value)}`"
+                        class="border-fb-border bg-fb-surface-muted text-fb-foreground inline-flex max-w-full items-center gap-1 rounded-[var(--radius-fb-input)] border ps-2 pe-1 py-0.5 text-xs font-medium"
+                    >
+                        <span class="truncate">{{ item.label }}</span>
+                        <button
+                            v-if="!isControlDisabled"
+                            type="button"
+                            :aria-label="`Remove ${item.label}`"
+                            class="text-fb-muted hover:text-fb-foreground focus-visible:ring-fb-ring inline-flex size-4 shrink-0 items-center justify-center rounded-sm focus-visible:outline-none focus-visible:ring-2"
+                            @click="removeValue(item.value)"
+                        >
+                            <svg
+                                aria-hidden="true"
+                                class="size-3"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="2"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                            >
+                                <path d="M18 6 6 18" />
+                                <path d="m6 6 12 12" />
+                            </svg>
+                        </button>
+                    </span>
+                </div>
+
+                <PopoverRoot v-model:open="open">
+                    <PopoverTrigger as-child>
+                        <button
+                            :id="id"
+                            type="button"
+                            role="combobox"
+                            :disabled="isControlDisabled"
+                            :aria-expanded="open"
+                            :aria-controls="open ? listboxId : undefined"
+                            aria-haspopup="listbox"
+                            :aria-describedby="describedBy"
+                            :aria-invalid="invalid"
+                            :aria-required="ariaRequired"
+                            data-slot="field-input"
+                            :class="
+                                cn(
+                                    inputClasses,
+                                    'fb-touch-target relative flex min-h-10 w-full cursor-pointer items-center justify-between gap-2 text-start',
+                                    isControlDisabled && 'cursor-not-allowed',
+                                )
+                            "
+                            @keydown.down.prevent="!isControlDisabled && (open = true)"
+                            @blur="emit('blur', $event)"
+                            @focus="emit('focus', $event)"
+                        >
+                            <span
+                                :class="
+                                    cn(
+                                        'min-w-0 flex-1 truncate text-sm',
+                                        pinnedSelectedItems.length === 0 && 'text-fb-muted/80',
+                                    )
+                                "
+                            >
+                                {{
+                                    pinnedSelectedItems.length === 0
+                                        ? effectivePlaceholder
+                                        : pinnedSelectedItems.length === 1
+                                          ? (pinnedSelectedItems[0]?.label ?? effectivePlaceholder)
+                                          : `${pinnedSelectedItems.length} selected`
+                                }}
+                            </span>
+
+                            <span
+                                aria-hidden="true"
+                                class="text-fb-muted pointer-events-none flex shrink-0 items-center"
+                            >
+                                <svg
+                                    v-if="loading || remote.loading.value"
+                                    class="size-4 motion-safe:animate-spin"
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    stroke-width="2"
+                                    stroke-linecap="round"
+                                >
+                                    <path d="M21 12a9 9 0 1 1-6.219-8.56" />
+                                </svg>
+                                <svg
+                                    v-else
+                                    class="size-4"
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    stroke-width="2"
+                                    stroke-linecap="round"
+                                    stroke-linejoin="round"
+                                >
+                                    <path d="m6 9 6 6 6-6" />
+                                </svg>
+                            </span>
+                        </button>
+                    </PopoverTrigger>
+
+                    <PopoverPortal>
+                        <PopoverContent
+                            align="start"
+                            :side-offset="4"
+                            class="border-fb-border bg-fb-surface text-fb-foreground z-50 w-[var(--reka-popover-trigger-width)] min-w-56 overflow-hidden rounded-[var(--radius-fb-card)] border shadow-md"
+                            @keydown="handleListKeydown"
+                        >
+                            <div
+                                v-if="isSearchable || (isClearable && selectedValues.length > 0)"
+                                class="border-fb-border flex items-center gap-2 border-b p-2"
+                            >
+                                <input
+                                    v-if="isSearchable"
+                                    ref="searchInput"
+                                    type="search"
+                                    :value="localSearch"
+                                    placeholder="Search options..."
+                                    aria-label="Search options"
+                                    class="border-fb-border bg-fb-surface text-fb-foreground placeholder:text-fb-muted/80 focus-visible:ring-fb-ring min-w-0 flex-1 rounded-[var(--radius-fb-input)] border px-2.5 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2"
+                                    @input="handleSearchInput"
+                                />
+                                <button
+                                    v-if="isClearable && selectedValues.length > 0"
+                                    type="button"
+                                    class="fb-touch-target text-fb-muted hover:text-fb-foreground focus-visible:ring-fb-ring shrink-0 rounded-[var(--radius-fb-input)] px-2 py-1 text-xs font-medium focus-visible:outline-none focus-visible:ring-2"
+                                    @click="clearAll"
+                                >
+                                    Clear
+                                </button>
+                            </div>
+
+                            <div
+                                :id="listboxId"
+                                role="listbox"
+                                aria-multiselectable="true"
+                                :aria-label="field.label"
+                                class="max-h-60 overflow-y-auto p-1"
+                            >
+                                <button
+                                    v-for="(opt, idx) in visibleOptions"
+                                    :key="`${typeof opt.value}:${String(opt.value)}`"
+                                    type="button"
+                                    role="option"
+                                    :aria-selected="isSelected(opt.value)"
+                                    :disabled="isOptionBlocked(opt)"
+                                    :class="
+                                        cn(
+                                            'fb-touch-target flex w-full items-center gap-2.5 rounded-[var(--radius-fb-input)] px-2.5 py-1.5 text-start text-sm transition-colors motion-safe:duration-100 disabled:cursor-not-allowed disabled:opacity-50',
+                                            idx === activeIndex && 'bg-fb-surface-muted',
+                                            isSelected(opt.value) && 'text-fb-primary',
+                                            'hover:bg-fb-surface-muted focus-visible:ring-fb-ring focus-visible:outline-none focus-visible:ring-2',
+                                        )
+                                    "
+                                    @mouseenter="activeIndex = idx"
+                                    @click="toggleOption(opt)"
+                                >
+                                    <span
+                                        aria-hidden="true"
+                                        :class="
+                                            cn(
+                                                'flex size-4 shrink-0 items-center justify-center rounded-[4px] border',
+                                                isSelected(opt.value)
+                                                    ? 'border-fb-primary bg-fb-primary text-fb-primary-foreground'
+                                                    : 'border-fb-border bg-fb-surface',
+                                            )
+                                        "
+                                    >
+                                        <svg
+                                            v-if="isSelected(opt.value)"
+                                            class="size-3"
+                                            viewBox="0 0 24 24"
+                                            fill="none"
+                                            stroke="currentColor"
+                                            stroke-width="3"
+                                            stroke-linecap="round"
+                                            stroke-linejoin="round"
+                                        >
+                                            <path d="M20 6 9 17l-5-5" />
+                                        </svg>
+                                    </span>
+
+                                    <span class="min-w-0 flex-1">
+                                        <slot
+                                            name="option"
+                                            :option="opt"
+                                            :selected="isSelected(opt.value)"
+                                        >
+                                            <OptionTemplateRenderer
+                                                :option="opt"
+                                                :template="optionTemplate"
+                                                :selected="isSelected(opt.value)"
+                                            />
+                                        </slot>
+                                    </span>
+                                </button>
+                            </div>
+
+                            <RemoteOptionsFooter
+                                v-if="isRemote"
+                                :loading="remote.loading.value"
+                                :loading-more="remote.loadingMore.value"
+                                :error="remote.error.value"
+                                :has-more="remote.hasMore.value"
+                                :empty="visibleOptions.length === 0"
+                                :count="visibleOptions.length"
+                                :is-waiting="remote.isWaiting.value"
+                                :waiting-placeholder="remote.waitingPlaceholder.value"
+                                :has-loaded="remote.hasLoaded.value"
+                                @retry="remote.retry"
+                                @load-more="remote.loadMore"
+                            />
+                            <p
+                                v-else-if="visibleOptions.length === 0"
+                                class="text-fb-muted px-3 py-2.5 text-center text-xs"
+                            >
+                                No options found.
+                            </p>
+                        </PopoverContent>
+                    </PopoverPortal>
+                </PopoverRoot>
+
+                <p
+                    v-if="maxSelected !== null"
+                    class="text-fb-muted text-end text-xs tabular-nums"
+                >
+                    {{ selectedValues.length }} / {{ maxSelected }} selected
+                </p>
+            </div>
+        </template>
+    </FieldWrapper>
+</template>
