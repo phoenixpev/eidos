@@ -11,8 +11,8 @@ final class Redactor
     /**
      * Mask values at exact or wildcard dot paths (e.g. "password", "items.*.secret").
      *
-     * @param array<string, mixed> $data
-     * @param list<string> $redactedPaths
+     * @param  array<string, mixed>  $data
+     * @param  list<string>  $redactedPaths
      * @return array<string, mixed>
      */
     public static function redact(array $data, array $redactedPaths): array

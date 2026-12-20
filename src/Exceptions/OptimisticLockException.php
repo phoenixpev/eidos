@@ -11,7 +11,7 @@ final class OptimisticLockException extends FormBuilderException
     public const STATUS_CODE = 409;
 
     /**
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $context
      */
     public function __construct(
         string $message = 'This record was updated by someone else. Please reload and try again.',

@@ -14,13 +14,13 @@ interface OptionProviderContract
     public function search(OptionQuery $query): OptionCollection;
 
     /**
-     * @param array<int, int|string> $values
+     * @param  array<int, int|string>  $values
      * @return list<OptionItem>
      */
     public function resolveSelected(array $values, OptionContext $context): array;
 
     /**
-     * @param array<int, int|string> $values
+     * @param  array<int, int|string>  $values
      */
     public function validateValues(array $values, OptionContext $context): bool;
 }

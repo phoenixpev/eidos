@@ -7,8 +7,8 @@ namespace Eidos\Forms\DataProviders;
 final readonly class OptionQuery
 {
     /**
-     * @param array<string, mixed> $dependencies
-     * @param list<string|int> $selected
+     * @param  array<string, mixed>  $dependencies
+     * @param  list<string|int>  $selected
      */
     public function __construct(
         public string $search = '',

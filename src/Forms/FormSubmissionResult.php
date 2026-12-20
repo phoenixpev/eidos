@@ -9,8 +9,8 @@ use Eidos\Forms\Enums\PostSubmitBehavior;
 final readonly class FormSubmissionResult
 {
     /**
-     * @param array<string, mixed>|null $initialValues
-     * @param list<string> $reloadOnly
+     * @param  array<string, mixed>|null  $initialValues
+     * @param  list<string>  $reloadOnly
      */
     public function __construct(
         public PostSubmitBehavior $postSubmit,
@@ -31,7 +31,7 @@ final readonly class FormSubmissionResult
     }
 
     /**
-     * @param array<string, mixed>|null $initialValues
+     * @param  array<string, mixed>|null  $initialValues
      */
     public static function stayAndRehydrate(
         ?array $initialValues = null,
@@ -49,7 +49,7 @@ final readonly class FormSubmissionResult
     }
 
     /**
-     * @param array<string, mixed>|null $initialValues
+     * @param  array<string, mixed>|null  $initialValues
      */
     public static function resetAndStay(
         ?array $initialValues = null,
@@ -67,8 +67,8 @@ final readonly class FormSubmissionResult
     }
 
     /**
-     * @param list<string> $reloadOnly
-     * @param array<string, mixed>|null $initialValues
+     * @param  list<string>  $reloadOnly
+     * @param  array<string, mixed>|null  $initialValues
      */
     public static function closeAndRefreshParent(
         array $reloadOnly = [],
@@ -83,7 +83,7 @@ final readonly class FormSubmissionResult
             initialValues: $initialValues,
             contextToken: $contextToken,
             message: $message,
-            reloadOnly: array_values($reloadOnly),
+            reloadOnly: $reloadOnly,
         );
     }
 

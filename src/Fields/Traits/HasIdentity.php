@@ -33,7 +33,7 @@ trait HasIdentity
     }
 
     /**
-     * @param string|list<string> $aliases
+     * @param  string|list<string>  $aliases
      */
     public function aliasFrom(string|array $aliases): static
     {

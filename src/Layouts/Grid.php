@@ -12,7 +12,7 @@ final class Grid extends AbstractContainer
     protected int $gap = 4;
 
     /**
-     * @param int|array<string, int> $columns
+     * @param  int|array<string, int>  $columns
      */
     private function __construct(int|array $columns = 12, string $name = '')
     {
@@ -21,7 +21,7 @@ final class Grid extends AbstractContainer
     }
 
     /**
-     * @param int|array<string, int> $columns
+     * @param  int|array<string, int>  $columns
      */
     public static function make(int|array $columns = 12, string $name = ''): self
     {
@@ -34,7 +34,7 @@ final class Grid extends AbstractContainer
     }
 
     /**
-     * @param int|array<string, int> $columns
+     * @param  int|array<string, int>  $columns
      */
     public function columns(int|array $columns): static
     {

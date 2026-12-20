@@ -165,7 +165,7 @@ abstract class AbstractAction
     }
 
     /**
-     * @param Condition|Closure|array<string, mixed>|bool|null $condition
+     * @param  Condition|Closure|array<string, mixed>|bool|null  $condition
      */
     public function visibleWhen(Condition|Closure|array|bool|null $condition): static
     {
@@ -175,7 +175,7 @@ abstract class AbstractAction
     }
 
     /**
-     * @param Condition|Closure|array<string, mixed>|bool|null $condition
+     * @param  Condition|Closure|array<string, mixed>|bool|null  $condition
      */
     public function hiddenWhen(Condition|Closure|array|bool|null $condition): static
     {
@@ -185,7 +185,7 @@ abstract class AbstractAction
     }
 
     /**
-     * @param Condition|array<string, mixed>|null $condition
+     * @param  Condition|array<string, mixed>|null  $condition
      */
     public function disabledWhen(Condition|array|null $condition): static
     {
@@ -202,7 +202,7 @@ abstract class AbstractAction
     }
 
     /**
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $context
      */
     public function canBeSeen(array $context = []): bool
     {
@@ -214,8 +214,8 @@ abstract class AbstractAction
     }
 
     /**
-     * @param array<string, mixed> $state
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $context
      */
     public function isVisible(array $state, array $context = []): bool
     {
@@ -224,7 +224,7 @@ abstract class AbstractAction
         }
 
         $frames = $this->extractFrames($context);
-        $evaluator = new ConditionEvaluator();
+        $evaluator = new ConditionEvaluator;
 
         if ($this->visibleCondition === false) {
             return false;
@@ -283,7 +283,7 @@ abstract class AbstractAction
     }
 
     /**
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $context
      * @return array<string, mixed>
      */
     public function toArray(array $context = []): array
@@ -339,7 +339,7 @@ abstract class AbstractAction
     }
 
     /**
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $context
      * @return list<array<string, mixed>>
      */
     protected function extractFrames(array $context): array

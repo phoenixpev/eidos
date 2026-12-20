@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Eidos\Forms\Fields\Traits;
 
 use Illuminate\Container\Container as IlluminateContainer;
-use Illuminate\Contracts\Translation\Translator;
 
 trait HasLocalization
 {
@@ -63,9 +62,6 @@ trait HasLocalization
         }
 
         $translator = $container->make('translator');
-        if (! $translator instanceof Translator) {
-            return $value;
-        }
 
         $translated = $translator->get($value, [], $this->locale);
 

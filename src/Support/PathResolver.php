@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Support;
 
-use Illuminate\Support\Arr;
-
 /**
  * Resolves root dot paths (`foo.bar`, `items.0.qty`), current repeater row paths
  * (`$.qty`), and parent frame paths (`../currency`, `../../field`).
@@ -16,8 +14,8 @@ use Illuminate\Support\Arr;
 final class PathResolver
 {
     /**
-     * @param array<string, mixed> $root
-     * @param list<array<string, mixed>> $frames
+     * @param  array<string, mixed>  $root
+     * @param  list<array<string, mixed>>  $frames
      */
     public static function resolve(array $root, string $path, array $frames = []): mixed
     {
@@ -62,7 +60,7 @@ final class PathResolver
     /**
      * Resolve a relative path (`$.qty`, `../currency`) to a concrete dot path using frame prefixes.
      *
-     * @param list<string> $framePrefixes Outermost-to-innermost row prefixes (e.g. `['items.0']`).
+     * @param  list<string>  $framePrefixes  Outermost-to-innermost row prefixes (e.g. `['items.0']`).
      */
     public static function resolveAbsolutePath(string $path, array $framePrefixes = []): ?string
     {
@@ -107,7 +105,7 @@ final class PathResolver
     }
 
     /**
-     * @param array<int|string, mixed> $data
+     * @param  array<int|string, mixed>  $data
      */
     public static function get(array $data, string $path, mixed $default = null): mixed
     {
@@ -134,7 +132,7 @@ final class PathResolver
     }
 
     /**
-     * @param array<int|string, mixed> $data
+     * @param  array<int|string, mixed>  $data
      */
     public static function exists(array $data, string $path): bool
     {
@@ -161,27 +159,69 @@ final class PathResolver
     }
 
     /**
-     * @param array<string, mixed> $data
+     * @param  array<string, mixed>  $data
+     *
+     * @param-out array<string, mixed> $data
      */
     public static function set(array &$data, string $path, mixed $value): void
     {
-        Arr::set($data, $path, $value);
+        if ($path === '') {
+            return;
+        }
+
+        $keys = explode('.', $path);
+        $cursor = &$data;
+
+        while (count($keys) > 1) {
+            $key = array_shift($keys);
+            if (! isset($cursor[$key]) || ! is_array($cursor[$key])) {
+                $cursor[$key] = [];
+            }
+
+            $cursor = &$cursor[$key];
+        }
+
+        $cursor[array_shift($keys)] = $value;
     }
 
     /**
-     * @param array<string, mixed> $data
+     * @param  array<string, mixed>  $data
+     *
+     * @param-out array<string, mixed> $data
      */
     public static function forget(array &$data, string $path): void
     {
-        Arr::forget($data, $path);
+        if ($path === '') {
+            return;
+        }
+
+        if (array_key_exists($path, $data)) {
+            unset($data[$path]);
+
+            return;
+        }
+
+        $parts = explode('.', $path);
+        $cursor = &$data;
+
+        while (count($parts) > 1) {
+            $part = array_shift($parts);
+            if (array_key_exists($part, $cursor) && is_array($cursor[$part])) {
+                $cursor = &$cursor[$part];
+            } else {
+                return;
+            }
+        }
+
+        unset($cursor[array_shift($parts)]);
     }
 
     /**
      * Apply a transformer to every existing value matching exact or wildcard (`*`) dot paths.
      *
-     * @param array<string, mixed> $data
-     * @param list<string> $paths
-     * @param callable(mixed): mixed $transformer
+     * @param  array<string, mixed>  $data
+     * @param  list<string>  $paths
+     * @param  callable(mixed): mixed  $transformer
      * @return array<string, mixed>
      */
     public static function transformAtPaths(array $data, array $paths, callable $transformer): array
@@ -199,9 +239,9 @@ final class PathResolver
     }
 
     /**
-     * @param array<int|string, mixed> $data
-     * @param list<string> $segments
-     * @param callable(mixed): mixed $transformer
+     * @param  array<int|string, mixed>  $data
+     * @param  list<string>  $segments
+     * @param  callable(mixed): mixed  $transformer
      * @return array<int|string, mixed>
      */
     private static function transformSegments(array $data, array $segments, callable $transformer): array

@@ -48,8 +48,8 @@ final class FieldEncryption
     /**
      * Encrypt values at exact or wildcard dot paths (e.g. "ssn", "items.*.api_key").
      *
-     * @param array<string, mixed> $payload
-     * @param list<string> $encryptedPaths
+     * @param  array<string, mixed>  $payload
+     * @param  list<string>  $encryptedPaths
      * @return array<string, mixed>
      */
     public static function encryptPayload(array $payload, array $encryptedPaths): array
@@ -70,7 +70,7 @@ final class FieldEncryption
     /**
      * Recursively decrypt any wrapped {"__fb_enc": "..."} values inside a payload.
      *
-     * @param array<string, mixed> $payload
+     * @param  array<string, mixed>  $payload
      * @return array<string, mixed>
      */
     public static function decryptPayload(array $payload): array
@@ -82,7 +82,7 @@ final class FieldEncryption
     }
 
     /**
-     * @param array<int|string, mixed> $data
+     * @param  array<int|string, mixed>  $data
      * @return array<int|string, mixed>
      */
     private static function decryptArray(array $data): array

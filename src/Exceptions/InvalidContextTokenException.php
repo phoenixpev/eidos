@@ -11,7 +11,7 @@ final class InvalidContextTokenException extends FormBuilderException
     public const STATUS_CODE = 403;
 
     /**
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $context
      */
     public function __construct(
         string $message = 'The form context token is invalid or has expired.',

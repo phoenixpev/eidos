@@ -49,7 +49,7 @@ trait HasState
     }
 
     /**
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $context
      */
     protected function resolveDefault(array $context = []): mixed
     {
@@ -104,7 +104,7 @@ trait HasState
     }
 
     /**
-     * @param array<string, mixed> $state
+     * @param  array<string, mixed>  $state
      */
     public function shouldSave(array $state): bool
     {
@@ -132,15 +132,17 @@ trait HasState
     }
 
     /**
-     * @param string|callable|list<string|callable> $sanitizers
+     * @param  string|callable|list<string|callable>  $sanitizers
      */
     public function sanitize(string|callable|array $sanitizers): static
     {
-        $items = is_array($sanitizers) && ! is_callable($sanitizers)
-            ? $sanitizers
-            : [$sanitizers];
+        if (is_string($sanitizers) || is_callable($sanitizers)) {
+            $this->sanitizers[] = $sanitizers;
 
-        foreach ($items as $sanitizer) {
+            return $this;
+        }
+
+        foreach ($sanitizers as $sanitizer) {
             $this->sanitizers[] = $sanitizer;
         }
 

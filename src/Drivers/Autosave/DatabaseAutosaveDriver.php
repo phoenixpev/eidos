@@ -194,8 +194,6 @@ final class DatabaseAutosaveDriver implements AutosaveDriverContract
         }
 
         $dispatcher = $this->container->make('events');
-        if (is_object($dispatcher) && method_exists($dispatcher, 'dispatch')) {
-            $dispatcher->dispatch($event);
-        }
+        $dispatcher->dispatch($event);
     }
 }

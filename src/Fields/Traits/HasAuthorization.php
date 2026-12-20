@@ -27,7 +27,7 @@ trait HasAuthorization
     }
 
     /**
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $context
      */
     public function canBeSeen(array $context = []): bool
     {
@@ -39,7 +39,7 @@ trait HasAuthorization
     }
 
     /**
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $context
      */
     public function canBeEdited(array $context = []): bool
     {

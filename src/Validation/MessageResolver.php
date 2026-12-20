@@ -22,8 +22,8 @@ final class MessageResolver
     ) {}
 
     /**
-     * @param array<string, FieldContract> $fields Map of concrete/wildcard path => FieldContract.
-     * @param array<string, string> $formMessages
+     * @param  array<string, FieldContract>  $fields  Map of concrete/wildcard path => FieldContract.
+     * @param  array<string, string>  $formMessages
      * @return array<string, string>
      */
     public function resolveMessages(string $formId, array $fields, array $formMessages = []): array
@@ -57,7 +57,7 @@ final class MessageResolver
     }
 
     /**
-     * @param array<string, FieldContract> $fields
+     * @param  array<string, FieldContract>  $fields
      * @return array<string, string>
      */
     public function resolveAttributes(array $fields): array
@@ -110,8 +110,6 @@ final class MessageResolver
             return null;
         }
 
-        $translator = $container->make('translator');
-
-        return $translator instanceof Translator ? $translator : null;
+        return $container->make('translator');
     }
 }

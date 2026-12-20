@@ -11,7 +11,7 @@ final class InvalidUploadTokenException extends FormBuilderException
     public const STATUS_CODE = 404;
 
     /**
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $context
      */
     public function __construct(
         string $message = 'The requested upload could not be found.',

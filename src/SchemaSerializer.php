@@ -33,7 +33,6 @@ use Eidos\Forms\Support\ContextTokenPayload;
 use Eidos\Forms\Support\PathResolver;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Auth\Authenticatable;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
@@ -56,7 +55,7 @@ final class SchemaSerializer
     /**
      * Serialize an AbstractForm into the canonical Phase 1 camelCase JSON schema.
      *
-     * @param array<string, mixed>|null $draftOverrideValues
+     * @param  array<string, mixed>|null  $draftOverrideValues
      * @return array<string, mixed>
      */
     public function serialize(
@@ -258,7 +257,7 @@ final class SchemaSerializer
     /**
      * Extract default values from visible/authorized schema fields.
      *
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $context
      * @return array<string, mixed>
      */
     public function extractDefaults(AbstractForm $form, array $context = []): array
@@ -272,7 +271,7 @@ final class SchemaSerializer
     /**
      * Hydrate initial field state from a bound Eloquent model.
      *
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $context
      * @return array<string, mixed>
      */
     public function hydrateRecordState(AbstractForm $form, Model $record, array $context = []): array
@@ -284,15 +283,15 @@ final class SchemaSerializer
     }
 
     /**
-     * @param list<NodeContract> $nodes
-     * @param array<string, mixed> $authContext
-     * @param array<string, mixed> $initialValues
-     * @param array<string, mixed> $modelData
-     * @param array<string, class-string<OptionProviderContract>> $allowedProviders
-     * @param list<string> $allowedUploads
-     * @param array<string, mixed> $readOnlyValues
-     * @param array<string, string> $deprecatedFields
-     * @param list<string> $unauthorizedPaths
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $authContext
+     * @param  array<string, mixed>  $initialValues
+     * @param  array<string, mixed>  $modelData
+     * @param  array<string, class-string<OptionProviderContract>>  $allowedProviders
+     * @param  list<string>  $allowedUploads
+     * @param  array<string, mixed>  $readOnlyValues
+     * @param  array<string, string>  $deprecatedFields
+     * @param  list<string>  $unauthorizedPaths
      * @return list<array<string, mixed>>
      */
     private function serializeNodes(
@@ -364,9 +363,7 @@ final class SchemaSerializer
                         'routePrefix' => $routePrefix,
                     ];
 
-                    $serializedContainer = $node instanceof AbstractContainer
-                        ? $node->toArray($containerContext, $children)
-                        : $node->toArray($containerContext);
+                    $serializedContainer = $node->toArray($containerContext, $children);
 
                     $serializedContainer['path'] = $containerDisplayPath;
                     if (! $containerCanEdit) {
@@ -418,7 +415,7 @@ final class SchemaSerializer
                     ? $node->toArray($containerContext, $children)
                     : $node->toArray($containerContext);
 
-                if ($groupPrefix !== null && $groupPrefix !== '' && $nextDisplayPrefix !== null) {
+                if ($groupPrefix !== null && $groupPrefix !== '') {
                     $serializedContainer['path'] = $nextDisplayPrefix;
                 }
 
@@ -529,9 +526,9 @@ final class SchemaSerializer
     }
 
     /**
-     * @param list<NodeContract> $nodes
-     * @param array<string, mixed> $context
-     * @param array<string, mixed> $defaults
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $context
+     * @param  array<string, mixed>  $defaults
      */
     private function collectDefaults(array $nodes, array $context, ?string $prefix, array &$defaults): void
     {
@@ -573,9 +570,10 @@ final class SchemaSerializer
     }
 
     /**
-     * @param list<NodeContract> $nodes
-     * @param array<string, mixed> $context
-     * @param array<string, mixed> $state
+     * @param  list<NodeContract>  $nodes
+     * @param  Model|array<int|string, mixed>  $source
+     * @param  array<string, mixed>  $context
+     * @param  array<string, mixed>  $state
      */
     private function collectModelValues(
         array $nodes,
@@ -696,7 +694,7 @@ final class SchemaSerializer
     }
 
     /**
-     * @param Model|array<int|string, mixed> $source
+     * @param  Model|array<int|string, mixed>  $source
      * @return array{exists: bool, value: mixed}
      */
     private function readAttribute(Model|array $source, string $key): array
@@ -722,7 +720,7 @@ final class SchemaSerializer
     }
 
     /**
-     * @param Model|array<int|string, mixed> $source
+     * @param  Model|array<int|string, mixed>  $source
      * @return list<Model|array<int|string, mixed>>|null
      */
     private function readRepeaterRowsFromSource(Model|array $source, Repeater $repeater): ?array
@@ -765,7 +763,7 @@ final class SchemaSerializer
     }
 
     /**
-     * @param Model|array<int|string, mixed> $source
+     * @param  Model|array<int|string, mixed>  $source
      */
     private function applyFieldHydration(FieldContract $field, mixed $value, Model|array $source): mixed
     {
@@ -785,7 +783,7 @@ final class SchemaSerializer
     }
 
     /**
-     * @param list<string> $unauthorizedPaths
+     * @param  list<string>  $unauthorizedPaths
      */
     private function recordUnauthorizedPaths(NodeContract $node, ?string $trackingPrefix, array &$unauthorizedPaths): void
     {
@@ -821,9 +819,9 @@ final class SchemaSerializer
     }
 
     /**
-     * @param list<NodeContract> $nodes
-     * @param array<string, mixed> $authContext
-     * @param array<string, mixed> $data
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $authContext
+     * @param  array<string, mixed>  $data
      */
     private function stripUnauthorizedRepeaterChildValues(
         array $nodes,
@@ -855,13 +853,14 @@ final class SchemaSerializer
                         continue;
                     }
 
-                    /** @var array<string, mixed> $row */
+                    /** @var array<string, mixed> $rowData */
+                    $rowData = $row;
                     foreach ($childUnauthorized as $childPath) {
-                        PathResolver::forget($row, $childPath);
+                        PathResolver::forget($rowData, $childPath);
                     }
 
-                    $this->stripUnauthorizedRepeaterChildValues($node->getChildren(), $authContext, $row, null);
-                    $rows[$index] = $row;
+                    $this->stripUnauthorizedRepeaterChildValues($node->getChildren(), $authContext, $rowData, null);
+                    $rows[$index] = $rowData;
                 }
 
                 PathResolver::set($data, $containerPath, $rows);
@@ -896,9 +895,6 @@ final class SchemaSerializer
         }
 
         $manager = $this->container->make(DraftManager::class);
-        if (! $manager instanceof DraftManager) {
-            return ['availableDrafts' => [], 'overrideValues' => null];
-        }
 
         $driver = $manager->driver($config->getDraftDriver());
         $draftKey = new DraftKey(
@@ -938,9 +934,9 @@ final class SchemaSerializer
     }
 
     /**
-     * @param list<string> $unauthorizedPaths
-     * @param list<NodeContract> $nodes
-     * @param array<string, mixed> $authContext
+     * @param  list<string>  $unauthorizedPaths
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $authContext
      * @return array{savedAt: string|null, lastActiveStep: string|null, version: int, values: array<string, mixed>}|null
      */
     private function loadPendingAutosave(
@@ -962,9 +958,6 @@ final class SchemaSerializer
         }
 
         $manager = $this->container->make(AutosaveManager::class);
-        if (! $manager instanceof AutosaveManager) {
-            return null;
-        }
 
         $driver = $manager->driver($config->getAutosaveDriver());
         $autosaveKey = new AutosaveKey(
@@ -1036,7 +1029,7 @@ final class SchemaSerializer
     }
 
     /**
-     * @param array<string, mixed> $initialValues
+     * @param  array<string, mixed>  $initialValues
      * @return list<int|string>
      */
     private function collectRepeaterFieldValues(array $initialValues, ?string $repeaterPath, string $fieldName): array
@@ -1094,26 +1087,26 @@ final class SchemaSerializer
     }
 
     /**
-     * @param class-string<OptionProviderContract> $providerClass
+     * @param  class-string<OptionProviderContract>  $providerClass
      */
     private function resolveOptionProvider(string $providerClass): OptionProviderContract
     {
         $instance = $this->container->make($providerClass);
         if (! $instance instanceof OptionProviderContract) {
-            throw new \InvalidArgumentException("Option provider [{$providerClass}] must implement " . OptionProviderContract::class . '.');
+            throw new \InvalidArgumentException("Option provider [{$providerClass}] must implement ".OptionProviderContract::class.'.');
         }
 
         return $instance;
     }
 
     /**
-     * @param array<string, mixed> $node
+     * @param  array<string, mixed>  $node
      * @return array<string, mixed>
      */
     private function normalizeEmptyProps(array $node): array
     {
         if (array_key_exists('props', $node) && is_array($node['props']) && $node['props'] === []) {
-            $node['props'] = new stdClass();
+            $node['props'] = new stdClass;
         }
 
         return $node;
@@ -1122,8 +1115,8 @@ final class SchemaSerializer
     /**
      * Deep-merge associative arrays while replacing indexed lists.
      *
-     * @param array<string, mixed> $base
-     * @param array<string, mixed> $overlay
+     * @param  array<string, mixed>  $base
+     * @param  array<string, mixed>  $overlay
      * @return array<string, mixed>
      */
     public function mergeArraysRecursive(array $base, array $overlay): array
@@ -1150,7 +1143,7 @@ final class SchemaSerializer
     }
 
     /**
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $context
      */
     private function nodeCanBeSeen(NodeContract $node, array $context): bool
     {
@@ -1162,7 +1155,7 @@ final class SchemaSerializer
     }
 
     /**
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $context
      */
     private function nodeCanBeEdited(NodeContract $node, array $context): bool
     {
@@ -1193,9 +1186,6 @@ final class SchemaSerializer
         }
 
         $config = $this->container->make('config');
-        if (! $config instanceof ConfigRepository) {
-            return 240;
-        }
 
         $ttl = $config->get('form-builder.security.context_ttl_minutes', 240);
 

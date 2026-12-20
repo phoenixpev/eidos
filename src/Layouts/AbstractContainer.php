@@ -170,11 +170,11 @@ abstract class AbstractContainer implements ContainerContract
     }
 
     /**
-     * @param list<NodeContract> $children
+     * @param  list<NodeContract>  $children
      */
     public function schema(array $children): static
     {
-        $this->children = array_values($children);
+        $this->children = $children;
 
         return $this;
     }
@@ -182,18 +182,18 @@ abstract class AbstractContainer implements ContainerContract
     /**
      * Return a shallow clone with replaced child nodes (for SchemaSerializer hydration).
      *
-     * @param list<NodeContract> $children
+     * @param  list<NodeContract>  $children
      */
     public function withChildren(array $children): static
     {
         $clone = clone $this;
-        $clone->children = array_values($children);
+        $clone->children = $children;
 
         return $clone;
     }
 
     /**
-     * @param int|string|array<string, int>|null $span
+     * @param  int|string|array<string, int>|null  $span
      */
     public function columnSpan(int|string|array|null $span): static
     {
@@ -210,7 +210,7 @@ abstract class AbstractContainer implements ContainerContract
     }
 
     /**
-     * @param int|array<string, int>|null $start
+     * @param  int|array<string, int>|null  $start
      */
     public function columnStart(int|array|null $start): static
     {
@@ -241,7 +241,7 @@ abstract class AbstractContainer implements ContainerContract
     }
 
     /**
-     * @param Condition|Closure|array<string, mixed>|bool|null $condition
+     * @param  Condition|Closure|array<string, mixed>|bool|null  $condition
      */
     public function visibleWhen(Condition|Closure|array|bool|null $condition): static
     {
@@ -251,7 +251,7 @@ abstract class AbstractContainer implements ContainerContract
     }
 
     /**
-     * @param Condition|Closure|array<string, mixed>|bool|null $condition
+     * @param  Condition|Closure|array<string, mixed>|bool|null  $condition
      */
     public function hiddenWhen(Condition|Closure|array|bool|null $condition): static
     {
@@ -261,7 +261,7 @@ abstract class AbstractContainer implements ContainerContract
     }
 
     /**
-     * @param Condition|array<string, mixed>|null $condition
+     * @param  Condition|array<string, mixed>|null  $condition
      */
     public function disabledWhen(Condition|array|null $condition): static
     {
@@ -271,7 +271,7 @@ abstract class AbstractContainer implements ContainerContract
     }
 
     /**
-     * @param Condition|array<string, mixed>|null $condition
+     * @param  Condition|array<string, mixed>|null  $condition
      */
     public function readonlyWhen(Condition|array|null $condition): static
     {
@@ -295,7 +295,7 @@ abstract class AbstractContainer implements ContainerContract
     }
 
     /**
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $context
      */
     public function canBeSeen(array $context = []): bool
     {
@@ -307,7 +307,7 @@ abstract class AbstractContainer implements ContainerContract
     }
 
     /**
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $context
      */
     public function canBeEdited(array $context = []): bool
     {
@@ -319,17 +319,17 @@ abstract class AbstractContainer implements ContainerContract
     }
 
     /**
-     * @param list<mixed>|Closure $rules
+     * @param  list<mixed>|Closure  $rules
      */
     public function rules(array|Closure $rules): static
     {
-        $this->rules = is_array($rules) ? array_values($rules) : $rules;
+        $this->rules = $rules;
 
         return $this;
     }
 
     /**
-     * @param array<string, string> $messages
+     * @param  array<string, string>  $messages
      */
     public function validationMessages(array $messages): static
     {
@@ -339,7 +339,7 @@ abstract class AbstractContainer implements ContainerContract
     }
 
     /**
-     * @param array<string, mixed> $state
+     * @param  array<string, mixed>  $state
      * @return list<mixed>
      */
     public function getRules(array $state): array
@@ -350,7 +350,7 @@ abstract class AbstractContainer implements ContainerContract
             return is_array($resolved) ? array_values($resolved) : [];
         }
 
-        return array_values($this->rules);
+        return $this->rules;
     }
 
     /**
@@ -362,8 +362,8 @@ abstract class AbstractContainer implements ContainerContract
     }
 
     /**
-     * @param array<string, mixed> $state
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $context
      */
     public function isVisible(array $state, array $context = []): bool
     {
@@ -372,7 +372,7 @@ abstract class AbstractContainer implements ContainerContract
         }
 
         $frames = $this->extractFrames($context);
-        $evaluator = new ConditionEvaluator();
+        $evaluator = new ConditionEvaluator;
 
         if ($this->visibleCondition === false) {
             return false;
@@ -402,14 +402,14 @@ abstract class AbstractContainer implements ContainerContract
     }
 
     /**
-     * @param array<string, mixed> $context
-     * @param list<array<string, mixed>>|null $serializedChildren
+     * @param  array<string, mixed>  $context
+     * @param  list<array<string, mixed>>|null  $serializedChildren
      * @return array<string, mixed>
      */
     public function toArray(array $context = [], ?array $serializedChildren = null): array
     {
         if ($serializedChildren !== null) {
-            $children = array_values($serializedChildren);
+            $children = $serializedChildren;
         } else {
             $children = [];
             foreach ($this->children as $child) {
@@ -482,7 +482,7 @@ abstract class AbstractContainer implements ContainerContract
     }
 
     /**
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $context
      * @return list<array<string, mixed>>
      */
     protected function extractFrames(array $context): array
@@ -504,7 +504,7 @@ abstract class AbstractContainer implements ContainerContract
     }
 
     /**
-     * @param int|string|array<string, int>|null $value
+     * @param  int|string|array<string, int>|null  $value
      * @return array<string, int>|null
      */
     protected function normalizeResponsiveValue(int|string|array|null $value, bool $allowFull): ?array
@@ -527,10 +527,6 @@ abstract class AbstractContainer implements ContainerContract
 
         $normalized = [];
         foreach ($value as $breakpoint => $number) {
-            if (! is_string($breakpoint) || ! is_int($number)) {
-                throw new InvalidArgumentException('Responsive layout map must use string breakpoint keys and integer values.');
-            }
-
             $normalized[$breakpoint] = $number;
         }
 

@@ -45,8 +45,8 @@ abstract class AbstractField implements FieldContract
     abstract public function getComponent(): string;
 
     /**
-     * @param array<string, mixed> $state
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $context
      */
     public function isVisible(array $state, array $context = []): bool
     {
@@ -58,8 +58,8 @@ abstract class AbstractField implements FieldContract
     }
 
     /**
-     * @param array<string, mixed> $state
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $context
      */
     public function isRequired(array $state, array $context = []): bool
     {
@@ -67,7 +67,7 @@ abstract class AbstractField implements FieldContract
     }
 
     /**
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $context
      * @return array<string, mixed>|null
      */
     public function getRemoteConfig(array $context = []): ?array
@@ -76,7 +76,7 @@ abstract class AbstractField implements FieldContract
     }
 
     /**
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $context
      * @return array<string, mixed>
      */
     public function toArray(array $context = []): array
@@ -135,7 +135,7 @@ abstract class AbstractField implements FieldContract
     }
 
     /**
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $context
      * @return array<string, mixed>
      */
     protected function getComponentProps(array $context = []): array

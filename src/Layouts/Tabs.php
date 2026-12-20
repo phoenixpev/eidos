@@ -24,7 +24,7 @@ final class Tabs extends AbstractContainer
     }
 
     /**
-     * @param list<Tab> $tabs
+     * @param  list<Tab>  $tabs
      */
     public function tabs(array $tabs): static
     {

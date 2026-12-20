@@ -12,15 +12,14 @@ use Eidos\Forms\Support\PathResolver;
 use Eidos\Forms\Support\Sanitizer;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Container\Container;
-use Illuminate\Contracts\Translation\Translator;
 use Illuminate\Contracts\Validation\Factory as ValidatorFactory;
 
 final class FormValidator
 {
     public function __construct(
-        private readonly RuleCompiler $compiler = new RuleCompiler(),
-        private readonly Sanitizer $sanitizer = new Sanitizer(),
-        private readonly HiddenStateCleaner $cleaner = new HiddenStateCleaner(),
+        private readonly RuleCompiler $compiler = new RuleCompiler,
+        private readonly Sanitizer $sanitizer = new Sanitizer,
+        private readonly HiddenStateCleaner $cleaner = new HiddenStateCleaner,
         private readonly ?ValidatorFactory $validatorFactory = null,
         private readonly ?Container $container = null,
     ) {}
@@ -28,12 +27,12 @@ final class FormValidator
     /**
      * Clean, sanitize, and validate form state, optionally scoped to Precognition-Validate-Only keys.
      *
-     * @param list<NodeContract> $nodes
-     * @param array<string, mixed> $data
-     * @param array<string, string> $formMessages
-     * @param array<string, mixed> $originalState
-     * @param array<string, mixed> $context
-     * @param list<string>|null $onlyKeys Field or container paths (null validates all).
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $data
+     * @param  array<string, string>  $formMessages
+     * @param  array<string, mixed>  $originalState
+     * @param  array<string, mixed>  $context
+     * @param  list<string>|null  $onlyKeys  Field or container paths (null validates all).
      * @return array{data: array<string, mixed>, errors: array<string, list<string>>, valid: bool}
      */
     public function validate(
@@ -99,10 +98,10 @@ final class FormValidator
     }
 
     /**
-     * @param array<string, OptionProviderContract|class-string<OptionProviderContract>> $remoteProviders
-     * @param array<string, mixed> $sanitized
-     * @param list<string>|null $onlyKeys
-     * @param array<string, list<string>> $errors
+     * @param  array<string, OptionProviderContract|class-string<OptionProviderContract>>  $remoteProviders
+     * @param  array<string, mixed>  $sanitized
+     * @param  list<string>|null  $onlyKeys
+     * @param  array<string, list<string>>  $errors
      */
     private function validateRemoteOptions(
         array $remoteProviders,
@@ -142,14 +141,14 @@ final class FormValidator
             }
 
             $providerContext = new OptionContext(
-                formId: $baseContext?->formId ?? $formId,
+                formId: $baseContext !== null ? ($baseContext->formId ?? $formId) : $formId,
                 fieldPath: $path,
                 ownerKey: $baseContext?->ownerKey,
                 subjectId: $baseContext?->subjectId,
                 dependencies: $sanitized,
                 tenantId: $baseContext?->tenantId,
                 user: $baseContext?->user,
-                meta: $baseContext?->meta ?? [],
+                meta: $baseContext !== null ? $baseContext->meta : [],
             );
 
             if (! $provider->validateValues($values, $providerContext)) {
@@ -190,7 +189,7 @@ final class FormValidator
     /**
      * Match exact keys as well as descendants (e.g. `items` retains `items.0.qty` errors).
      *
-     * @param list<string>|null $onlyKeys
+     * @param  list<string>|null  $onlyKeys
      */
     private function matchesOnlyKeys(string $errorKey, ?array $onlyKeys): bool
     {
@@ -217,13 +216,11 @@ final class FormValidator
         $container = $this->resolveContainer();
         if ($container->bound('translator')) {
             $translator = $container->make('translator');
-            if ($translator instanceof Translator) {
-                $key = 'form-builder::form-builder.errors.invalid_option';
-                if ($translator->has($key)) {
-                    $translated = $translator->get($key);
-                    if (is_string($translated)) {
-                        return $translated;
-                    }
+            $key = 'form-builder::form-builder.errors.invalid_option';
+            if ($translator->has($key)) {
+                $translated = $translator->get($key);
+                if (is_string($translated)) {
+                    return $translated;
                 }
             }
         }
@@ -237,12 +234,7 @@ final class FormValidator
             return $this->validatorFactory;
         }
 
-        $factory = $this->resolveContainer()->make('validator');
-        if (! $factory instanceof ValidatorFactory) {
-            throw new \RuntimeException('Validation factory is not bound in the container.');
-        }
-
-        return $factory;
+        return $this->resolveContainer()->make('validator');
     }
 
     private function resolveContainer(): Container

@@ -31,8 +31,8 @@ final class SubmitAction extends AbstractAction
     }
 
     /**
-     * @param list<string> $preserveFields
-     * @param list<string> $reloadOnly
+     * @param  list<string>  $preserveFields
+     * @param  list<string>  $reloadOnly
      */
     public function afterSubmit(
         PostSubmitBehavior $behavior,
@@ -40,8 +40,8 @@ final class SubmitAction extends AbstractAction
         array $reloadOnly = [],
     ): static {
         $this->postSubmit = $behavior;
-        $this->preserveFields = array_values($preserveFields);
-        $this->reloadOnly = array_values($reloadOnly);
+        $this->preserveFields = $preserveFields;
+        $this->reloadOnly = $reloadOnly;
 
         return $this;
     }

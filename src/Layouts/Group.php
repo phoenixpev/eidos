@@ -58,7 +58,7 @@ final class Group extends AbstractContainer
     }
 
     /**
-     * @param int|array<string, int>|null $columns
+     * @param  int|array<string, int>|null  $columns
      */
     public function columns(int|array|null $columns): static
     {

@@ -30,11 +30,11 @@ class DateRangePicker extends AbstractField
     }
 
     /**
-     * @param list<array{label: string, start: string, end: string}|string> $presets
+     * @param  list<array{label: string, start: string, end: string}|string>  $presets
      */
     public function presets(array $presets): static
     {
-        $this->presets = array_values($presets);
+        $this->presets = $presets;
 
         return $this;
     }
@@ -105,7 +105,7 @@ class DateRangePicker extends AbstractField
     }
 
     /**
-     * @param array<string, mixed> $state
+     * @param  array<string, mixed>  $state
      * @return list<mixed>
      */
     public function getRules(array $state): array
@@ -120,7 +120,7 @@ class DateRangePicker extends AbstractField
     }
 
     /**
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $context
      * @return array<string, mixed>
      */
     protected function getComponentProps(array $context = []): array

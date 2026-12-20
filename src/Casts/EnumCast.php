@@ -12,7 +12,7 @@ use Eidos\Forms\Contracts\CastContract;
 final class EnumCast implements CastContract
 {
     /**
-     * @param class-string<TEnum> $enumClass
+     * @param  class-string<TEnum>  $enumClass
      */
     public function __construct(
         public readonly string $enumClass,

@@ -7,7 +7,7 @@ namespace Eidos\Forms\DataProviders;
 final readonly class OptionItem
 {
     /**
-     * @param array<string, mixed> $meta
+     * @param  array<string, mixed>  $meta
      */
     public function __construct(
         public string|int $value,
@@ -19,7 +19,7 @@ final readonly class OptionItem
     ) {}
 
     /**
-     * @param array<string, mixed> $meta
+     * @param  array<string, mixed>  $meta
      */
     public static function make(
         string|int $value,

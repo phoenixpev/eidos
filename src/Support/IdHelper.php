@@ -31,16 +31,16 @@ final class IdHelper
 
     public static function hintId(string $formId, string $path): string
     {
-        return self::make($formId, $path) . '-hint';
+        return self::make($formId, $path).'-hint';
     }
 
     public static function errorId(string $formId, string $path): string
     {
-        return self::make($formId, $path) . '-error';
+        return self::make($formId, $path).'-error';
     }
 
     public static function labelId(string $formId, string $path): string
     {
-        return self::make($formId, $path) . '-label';
+        return self::make($formId, $path).'-label';
     }
 }

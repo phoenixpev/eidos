@@ -120,11 +120,11 @@ class Repeater extends AbstractContainer
     }
 
     /**
-     * @param list<NodeContract> $nodes
+     * @param  list<NodeContract>  $nodes
      */
     public function pivotSchema(array $nodes): static
     {
-        $this->pivotSchema = array_values($nodes);
+        $this->pivotSchema = $nodes;
 
         return $this;
     }
@@ -183,7 +183,7 @@ class Repeater extends AbstractContainer
     }
 
     /**
-     * @param array<string, mixed> $state
+     * @param  array<string, mixed>  $state
      * @return list<mixed>
      */
     public function getRules(array $state): array
@@ -226,7 +226,7 @@ class Repeater extends AbstractContainer
     }
 
     /**
-     * @param list<mixed> $rules
+     * @param  list<mixed>  $rules
      */
     private function hasStringRulePrefix(array $rules, string $prefix): bool
     {

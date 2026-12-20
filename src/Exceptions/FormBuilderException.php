@@ -11,7 +11,7 @@ class FormBuilderException extends \RuntimeException
     public const STATUS_CODE = 500;
 
     /**
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $context
      */
     public function __construct(
         string $message = '',

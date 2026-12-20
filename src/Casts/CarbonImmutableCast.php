@@ -59,7 +59,7 @@ final class CarbonImmutableCast implements CastContract
         }
 
         try {
-            $parsed = CarbonImmutable::createFromFormat('!' . $this->format, $value, $this->timezone);
+            $parsed = CarbonImmutable::createFromFormat('!'.$this->format, $value, $this->timezone);
             $errors = CarbonImmutable::getLastErrors();
 
             if (

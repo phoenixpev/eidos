@@ -12,7 +12,7 @@ final class FieldPreset
     private static array $presets = [];
 
     /**
-     * @param Closure(string): AbstractField $factory
+     * @param  Closure(string): AbstractField  $factory
      */
     public static function register(string $name, Closure $factory): void
     {

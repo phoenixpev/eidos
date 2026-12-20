@@ -61,7 +61,7 @@ class CheckboxGroup extends AbstractOptionField
     }
 
     /**
-     * @param array<string, mixed> $state
+     * @param  array<string, mixed>  $state
      * @return list<mixed>
      */
     public function getRules(array $state): array
@@ -89,7 +89,7 @@ class CheckboxGroup extends AbstractOptionField
     }
 
     /**
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $context
      * @return array<string, mixed>
      */
     protected function getComponentProps(array $context = []): array

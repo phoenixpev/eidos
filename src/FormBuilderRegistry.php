@@ -19,7 +19,6 @@ use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\ContextTokenPayload;
 use Eidos\Forms\Testing\TestableForm;
 use Illuminate\Container\Container as IlluminateContainer;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
@@ -58,12 +57,12 @@ final class FormBuilderRegistry
     }
 
     /**
-     * @param class-string<AbstractForm> $formClass
+     * @param  class-string<AbstractForm>  $formClass
      */
     public function register(string $formClass, ?string $key = null): self
     {
         if (! class_exists($formClass) || ! is_subclass_of($formClass, AbstractForm::class)) {
-            throw new \InvalidArgumentException("Form class [{$formClass}] must extend " . AbstractForm::class . '.');
+            throw new \InvalidArgumentException("Form class [{$formClass}] must extend ".AbstractForm::class.'.');
         }
 
         if ($key === null || $key === '') {
@@ -113,7 +112,7 @@ final class FormBuilderRegistry
     }
 
     /**
-     * @param class-string<NodeContract> $class
+     * @param  class-string<NodeContract>  $class
      */
     public function registerField(string $alias, string $class): self
     {
@@ -121,8 +120,8 @@ final class FormBuilderRegistry
             throw new \InvalidArgumentException('Field alias cannot be empty.');
         }
 
-        if (! class_exists($class) || ! is_a($class, NodeContract::class, true)) {
-            throw new \InvalidArgumentException("Field class [{$class}] must implement " . NodeContract::class . '.');
+        if (! class_exists($class)) {
+            throw new \InvalidArgumentException("Field class [{$class}] must implement ".NodeContract::class.'.');
         }
 
         $this->fields[$alias] = $class;
@@ -139,7 +138,7 @@ final class FormBuilderRegistry
     }
 
     /**
-     * @param class-string<ContainerContract> $class
+     * @param  class-string<ContainerContract>  $class
      */
     public function registerLayout(string $alias, string $class): self
     {
@@ -147,8 +146,8 @@ final class FormBuilderRegistry
             throw new \InvalidArgumentException('Layout alias cannot be empty.');
         }
 
-        if (! class_exists($class) || ! is_a($class, ContainerContract::class, true)) {
-            throw new \InvalidArgumentException("Layout class [{$class}] must implement " . ContainerContract::class . '.');
+        if (! class_exists($class)) {
+            throw new \InvalidArgumentException("Layout class [{$class}] must implement ".ContainerContract::class.'.');
         }
 
         $this->layouts[$alias] = $class;
@@ -165,7 +164,7 @@ final class FormBuilderRegistry
     }
 
     /**
-     * @param class-string<AbstractAction> $class
+     * @param  class-string<AbstractAction>  $class
      */
     public function registerAction(string $alias, string $class): self
     {
@@ -173,8 +172,8 @@ final class FormBuilderRegistry
             throw new \InvalidArgumentException('Action alias cannot be empty.');
         }
 
-        if (! class_exists($class) || ! is_a($class, AbstractAction::class, true)) {
-            throw new \InvalidArgumentException("Action class [{$class}] must extend " . AbstractAction::class . '.');
+        if (! class_exists($class)) {
+            throw new \InvalidArgumentException("Action class [{$class}] must extend ".AbstractAction::class.'.');
         }
 
         $this->actions[$alias] = $class;
@@ -191,7 +190,7 @@ final class FormBuilderRegistry
     }
 
     /**
-     * @param class-string<OptionProviderContract> $class
+     * @param  class-string<OptionProviderContract>  $class
      */
     public function registerOptionProvider(string $alias, string $class): self
     {
@@ -199,8 +198,8 @@ final class FormBuilderRegistry
             throw new \InvalidArgumentException('Option provider alias cannot be empty.');
         }
 
-        if (! class_exists($class) || ! is_a($class, OptionProviderContract::class, true)) {
-            throw new \InvalidArgumentException("Option provider [{$class}] must implement " . OptionProviderContract::class . '.');
+        if (! class_exists($class)) {
+            throw new \InvalidArgumentException("Option provider [{$class}] must implement ".OptionProviderContract::class.'.');
         }
 
         $this->optionProviders[$alias] = $class;
@@ -226,9 +225,7 @@ final class FormBuilderRegistry
 
         if ($this->container->resolved(DraftManager::class)) {
             $manager = $this->container->make(DraftManager::class);
-            if ($manager instanceof DraftManager) {
-                $manager->extend($name, $callback);
-            }
+            $manager->extend($name, $callback);
         }
 
         return $this;
@@ -244,9 +241,7 @@ final class FormBuilderRegistry
 
         if ($this->container->resolved(AutosaveManager::class)) {
             $manager = $this->container->make(AutosaveManager::class);
-            if ($manager instanceof AutosaveManager) {
-                $manager->extend($name, $callback);
-            }
+            $manager->extend($name, $callback);
         }
 
         return $this;
@@ -271,9 +266,6 @@ final class FormBuilderRegistry
     public function draftManager(): DraftManager
     {
         $manager = $this->container->make(DraftManager::class);
-        if (! $manager instanceof DraftManager) {
-            throw new \RuntimeException('DraftManager is not properly bound in the container.');
-        }
 
         foreach ($this->draftDrivers as $name => $callback) {
             $manager->extend($name, $callback);
@@ -285,9 +277,6 @@ final class FormBuilderRegistry
     public function autosaveManager(): AutosaveManager
     {
         $manager = $this->container->make(AutosaveManager::class);
-        if (! $manager instanceof AutosaveManager) {
-            throw new \RuntimeException('AutosaveManager is not properly bound in the container.');
-        }
 
         foreach ($this->autosaveDrivers as $name => $callback) {
             $manager->extend($name, $callback);
@@ -315,12 +304,12 @@ final class FormBuilderRegistry
     /**
      * Issue an encrypted `schema_load` context token for lazy modal/slide-over loading.
      *
-     * @param class-string<AbstractForm> $formClass
+     * @param  class-string<AbstractForm>  $formClass
      */
     public function schemaToken(string $formClass, ?Model $subject = null, ?Request $request = null): string
     {
         if (! class_exists($formClass) || ! is_subclass_of($formClass, AbstractForm::class)) {
-            throw new \InvalidArgumentException("Form class [{$formClass}] must extend " . AbstractForm::class . '.');
+            throw new \InvalidArgumentException("Form class [{$formClass}] must extend ".AbstractForm::class.'.');
         }
 
         $request ??= $this->resolveCurrentRequest();
@@ -363,12 +352,12 @@ final class FormBuilderRegistry
     }
 
     /**
-     * @param class-string<AbstractForm> $formClass
+     * @param  class-string<AbstractForm>  $formClass
      */
     public function test(string $formClass): TestableForm
     {
         if (! class_exists($formClass) || ! is_subclass_of($formClass, AbstractForm::class)) {
-            throw new \InvalidArgumentException("Form class [{$formClass}] must extend " . AbstractForm::class . '.');
+            throw new \InvalidArgumentException("Form class [{$formClass}] must extend ".AbstractForm::class.'.');
         }
 
         return new TestableForm($formClass);
@@ -381,9 +370,6 @@ final class FormBuilderRegistry
         }
 
         $config = $this->container->make('config');
-        if (! $config instanceof ConfigRepository) {
-            return;
-        }
 
         $forms = $config->get('form-builder.forms', []);
         if (! is_array($forms)) {
@@ -406,9 +392,7 @@ final class FormBuilderRegistry
             return null;
         }
 
-        $request = $this->container->make('request');
-
-        return $request instanceof Request ? $request : null;
+        return $this->container->make('request');
     }
 
     private function contextTtlMinutes(): int
@@ -418,9 +402,6 @@ final class FormBuilderRegistry
         }
 
         $config = $this->container->make('config');
-        if (! $config instanceof ConfigRepository) {
-            return 240;
-        }
 
         $ttl = $config->get('form-builder.security.context_ttl_minutes', 240);
 

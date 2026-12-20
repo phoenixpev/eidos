@@ -14,9 +14,9 @@ final class ConditionEvaluator
     /**
      * Evaluate a Condition AST against root form state and optional repeater row frames.
      *
-     * @param Condition|array<string, mixed>|null $condition
-     * @param array<string, mixed> $state
-     * @param list<array<string, mixed>> $frames Outermost-to-innermost row frames (excluding root).
+     * @param  Condition|array<string, mixed>|null  $condition
+     * @param  array<string, mixed>  $state
+     * @param  list<array<string, mixed>>  $frames  Outermost-to-innermost row frames (excluding root).
      */
     public function evaluate(Condition|array|null $condition, array $state, array $frames = []): bool
     {
@@ -122,7 +122,7 @@ final class ConditionEvaluator
     }
 
     /**
-     * @param callable(int): bool $predicate
+     * @param  callable(int): bool  $predicate
      */
     private function compareValues(mixed $actual, mixed $target, callable $predicate): bool
     {
@@ -194,7 +194,7 @@ final class ConditionEvaluator
             return false;
         }
 
-        $pattern = '/' . str_replace('/', '\/', $target) . '/u';
+        $pattern = '/'.str_replace('/', '\/', $target).'/u';
         $matched = false;
 
         set_error_handler(static fn (): bool => true);
