@@ -338,6 +338,8 @@ export interface DraftSummary {
 
 export interface DraftRecord extends DraftSummary {
     values: Record<string, unknown>;
+    expiresAt?: string | null;
+    createdAt?: string;
 }
 
 export interface FormModalUiConfig {
@@ -413,6 +415,7 @@ export interface FormFlashPayload {
     initialValues?: Record<string, unknown>;
     contextToken?: string;
     message?: string;
+    reloadOnly?: string[];
 }
 
 export interface FieldComponentProps<TValue = unknown> {

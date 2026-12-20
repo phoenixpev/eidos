@@ -283,11 +283,39 @@ function commitRows(nextRows: Record<string, unknown>[]): void {
     runtime.setValue(repeaterPath.value, nextRows);
 }
 
+const hasRowStatusBadges = computed<boolean>(() =>
+    rowItems.value.some((item) => item.isDirty || item.errorCount > 0),
+);
+
+function restoreFocusAfterAdd(newIndex: number): void {
+    void nextTick(() => {
+        if (!rootRef.value) {
+            return;
+        }
+        const rowEl = rootRef.value.querySelector<HTMLElement>(
+            `[data-repeater-index="${newIndex}"]`,
+        );
+        const target =
+            rowEl?.querySelector<HTMLElement>(
+                '[data-slot="field-input"]:not([disabled]):not([tabindex="-1"]):not(.sr-only), input:not([type="hidden"]):not([disabled]):not([tabindex="-1"]):not(.sr-only), select:not([disabled]):not([tabindex="-1"]):not(.sr-only), textarea:not([disabled]):not([tabindex="-1"]):not(.sr-only)',
+            ) ??
+            rootRef.value.querySelector<HTMLButtonElement>(
+                'button[data-repeater-action="add"]:not(:disabled)',
+            ) ??
+            rowEl?.querySelector<HTMLButtonElement>(
+                'button[data-repeater-action="remove"]:not(:disabled)',
+            );
+        target?.focus();
+    });
+}
+
 function addItem(): void {
     if (!canAdd.value) {
         return;
     }
-    commitRows([...rows.value, buildDefaultRow(props.node.children)]);
+    const nextRows = [...rows.value, buildDefaultRow(props.node.children)];
+    commitRows(nextRows);
+    restoreFocusAfterAdd(nextRows.length - 1);
 }
 
 function removeItem(index: number): void {
@@ -311,9 +339,11 @@ function cloneItem(index: number): void {
         return;
     }
     const nextRows = [...rows.value];
-    nextRows.splice(index + 1, 0, cloneValue(source));
+    const newIndex = index + 1;
+    nextRows.splice(newIndex, 0, cloneValue(source));
     commitRows(nextRows);
     applyRemappedErrors((oldIdx) => (oldIdx > index ? oldIdx + 1 : oldIdx));
+    restoreFocusAfterAdd(newIndex);
 }
 
 function moveItem(from: number, to: number): void {
@@ -484,7 +514,12 @@ const iconButtonClasses =
                         <th
                             v-if="isInteractive"
                             scope="col"
-                            class="w-px whitespace-nowrap px-3 py-2.5 text-end text-xs font-semibold text-fb-foreground print:hidden"
+                            :class="
+                                cn(
+                                    'w-px whitespace-nowrap px-3 py-2.5 text-end text-xs font-semibold text-fb-foreground',
+                                    !hasRowStatusBadges && 'print:hidden',
+                                )
+                            "
                         >
                             <span class="sr-only">Row actions</span>
                         </th>
@@ -520,7 +555,7 @@ const iconButtonClasses =
                             :class="
                                 cn(
                                     'whitespace-nowrap px-2 py-2 text-end',
-                                    !item.isDirty && item.errorCount === 0 && 'print:hidden',
+                                    !hasRowStatusBadges && 'print:hidden',
                                 )
                             "
                         >

@@ -354,6 +354,18 @@ const formattedAccept = computed(() => {
         .join(', ');
 });
 
+const pendingAnnouncement = computed(() => {
+    const count = pendingUploads.value.length;
+    if (count === 0) {
+        return '';
+    }
+    return count === 1
+        ? `Uploading ${pendingUploads.value[0]?.name ?? 'file'}...`
+        : `Uploading ${count} files...`;
+});
+
+const helperMetaId = computed(() => `${props.id}-meta`);
+
 const helperMeta = computed(() => {
     const parts: string[] = [];
     if (formattedAccept.value) {
@@ -367,6 +379,13 @@ const helperMeta = computed(() => {
     }
     return parts.join(' • ');
 });
+
+function mergeDescribedBy(base: string | undefined): string | undefined {
+    const ids = [base, helperMeta.value ? helperMetaId.value : undefined].filter(
+        (item): item is string => Boolean(item),
+    );
+    return ids.length > 0 ? ids.join(' ') : undefined;
+}
 </script>
 
 <template>
@@ -409,12 +428,15 @@ const helperMeta = computed(() => {
                         :multiple="isMultiple"
                         :disabled="isControlDisabled"
                         :required="required && items.length === 0"
-                        :aria-describedby="describedBy"
+                        :aria-describedby="mergeDescribedBy(describedBy)"
                         :aria-invalid="invalid"
                         :aria-required="ariaRequired"
-                        data-slot="field-input"
                         @change="handleFileInputChange"
                     />
+
+                    <span class="sr-only" aria-live="polite">
+                        {{ pendingAnnouncement }}
+                    </span>
 
                     <svg
                         aria-hidden="true"
@@ -437,13 +459,23 @@ const helperMeta = computed(() => {
                             <button
                                 type="button"
                                 :disabled="isControlDisabled"
+                                :aria-label="
+                                    isMultiple
+                                        ? `Browse files for ${field.label}`
+                                        : `Browse file for ${field.label}`
+                                "
+                                :aria-describedby="mergeDescribedBy(describedBy)"
+                                :aria-invalid="invalid"
+                                data-slot="field-input"
                                 class="fb-touch-target text-fb-primary focus-visible:ring-fb-ring rounded-sm font-medium underline-offset-4 hover:underline disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2"
                                 @click="openFilePicker"
+                                @blur="emit('blur', $event)"
+                                @focus="emit('focus', $event)"
                             >
                                 browse
                             </button>
                         </p>
-                        <p v-if="helperMeta" class="text-fb-muted text-xs">
+                        <p v-if="helperMeta" :id="helperMetaId" class="text-fb-muted text-xs">
                             {{ helperMeta }}
                         </p>
                     </div>
@@ -457,7 +489,7 @@ const helperMeta = computed(() => {
                     {{ uploadError }}
                 </div>
 
-                <ul v-if="pendingUploads.length > 0" class="space-y-1.5" aria-live="polite">
+                <ul v-if="pendingUploads.length > 0" class="space-y-1.5">
                     <li
                         v-for="pending in pendingUploads"
                         :key="pending.id"

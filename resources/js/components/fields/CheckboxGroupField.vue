@@ -35,9 +35,10 @@ const optionTemplate = computed(() => props.field.remote?.optionTemplate ?? 'sim
 const layout = computed(() =>
     props.field.props.layout === 'cards' ? 'cards' : 'list',
 );
-const orientation = computed(() =>
-    props.field.props.orientation === 'horizontal' ? 'horizontal' : 'vertical',
-);
+const orientation = computed(() => {
+    const raw = props.field.props.orientation ?? props.field.props.direction;
+    return raw === 'horizontal' ? 'horizontal' : 'vertical';
+});
 
 const COLUMN_GRID_CLASSES: Record<number, string> = {
     1: 'grid grid-cols-1 gap-2',
@@ -320,6 +321,7 @@ watch(
                             :name="`${field.path}[]`"
                             :model-value="isSelected(opt.value)"
                             :disabled="isControlDisabled || opt.disabled"
+                            data-slot="field-input"
                             :class="
                                 cn(
                                     'border-fb-border bg-fb-surface data-[state=checked]:border-fb-primary data-[state=checked]:bg-fb-primary data-[state=checked]:text-fb-primary-foreground focus-visible:ring-fb-ring mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-[4px] border transition-colors motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2',
