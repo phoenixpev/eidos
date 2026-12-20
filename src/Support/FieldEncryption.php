@@ -18,6 +18,11 @@ final class FieldEncryption
 
     private const VALUE_KEY = '__fb_val';
 
+    public static function scopeContext(string $scopeHash): string
+    {
+        return 'field_enc:'.$scopeHash;
+    }
+
     public static function isEncrypted(mixed $value): bool
     {
         return is_array($value)
@@ -51,19 +56,24 @@ final class FieldEncryption
             return $value;
         }
 
+        $wasList = array_is_list($value);
+
+        foreach ($value as $key => $item) {
+            if (is_array($item)) {
+                $cleaned = self::stripMarkers($item);
+                if ($cleaned === null) {
+                    unset($value[$key]);
+                } else {
+                    $value[$key] = $cleaned;
+                }
+            }
+        }
+
         if (self::isEncrypted($value)) {
             return null;
         }
 
-        $wasList = array_is_list($value);
-
-        foreach ($value as $key => $item) {
-            if (self::isEncrypted($item)) {
-                unset($value[$key]);
-            } elseif (is_array($item)) {
-                $value[$key] = self::stripMarkers($item);
-            }
-        }
+        unset($value[self::MARKER_KEY]);
 
         return $wasList ? array_values($value) : $value;
     }
@@ -129,8 +139,12 @@ final class FieldEncryption
      * @param  list<string>  $encryptedPaths
      * @return array<string, mixed>
      */
-    public static function encryptPayload(array $payload, array $encryptedPaths, ?string $context = null): array
-    {
+    public static function encryptPayload(
+        array $payload,
+        array $encryptedPaths,
+        ?string $context = null,
+        bool $skipEncrypted = false,
+    ): array {
         if ($encryptedPaths === []) {
             return $payload;
         }
@@ -138,7 +152,7 @@ final class FieldEncryption
         return PathResolver::transformAtPaths(
             $payload,
             $encryptedPaths,
-            static fn (mixed $value): mixed => ($value === null || self::isEncrypted($value))
+            static fn (mixed $value): mixed => ($value === null || ($skipEncrypted && self::isEncrypted($value)))
                 ? $value
                 : self::encryptValue($value, $context),
         );

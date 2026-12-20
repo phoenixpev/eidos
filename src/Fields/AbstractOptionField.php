@@ -261,6 +261,10 @@ abstract class AbstractOptionField extends AbstractField
         $rules = parent::getRules($state);
 
         if ($this->validatesAgainstStaticOptions() && $this->optionProvider === null && $this->options !== []) {
+            if ($this->shouldPrependNullable($rules, $state)) {
+                array_unshift($rules, 'nullable');
+            }
+
             $values = array_map(
                 static fn (OptionItem $item): string|int => $item->value,
                 $this->options,

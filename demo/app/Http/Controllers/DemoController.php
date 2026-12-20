@@ -185,7 +185,17 @@ final class DemoController
     {
         $token = $request->header('X-Form-Context-Token');
         if (! is_string($token) || trim($token) === '') {
-            $token = $request->input('contextToken', $request->input('_contextToken', ''));
+            if (in_array($request->getMethod(), ['GET', 'HEAD'], true)) {
+                $token = $request->query('contextToken');
+                if (! is_string($token) || trim($token) === '') {
+                    $token = $request->query('_contextToken', '');
+                }
+            } else {
+                $token = $request->isJson() ? $request->json('contextToken') : $request->post('contextToken');
+                if (! is_string($token) || trim($token) === '') {
+                    $token = $request->isJson() ? $request->json('_contextToken') : $request->post('_contextToken');
+                }
+            }
         }
 
         if (is_string($token) && trim($token) !== '') {
