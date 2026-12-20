@@ -7,6 +7,7 @@ namespace Eidos\Forms\Persistence;
 use Closure;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Database\Connection;
+use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\ConnectionResolverInterface;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -36,7 +37,7 @@ final class FormTransactionManager
             ? $this->db->connection($connectionName)
             : DB::connection($connectionName);
 
-        $hadOuterTransaction = $connection->transactionLevel() > 0;
+        $hadOuterTransaction = $this->hasActiveTransaction($connection);
 
         try {
             $result = $connection->transaction(static fn (): mixed => $callback());
@@ -67,7 +68,7 @@ final class FormTransactionManager
 
         $cleanups = $frame['cleanups'];
         if ($cleanups !== []) {
-            if (($hadOuterTransaction || $connection->transactionLevel() > 0) && $connection instanceof Connection) {
+            if (($hadOuterTransaction || $this->hasActiveTransaction($connection)) && $connection instanceof Connection) {
                 $connection->afterCommit(function () use ($cleanups): void {
                     $this->runPostCommitCleanups($cleanups);
                 });
@@ -103,6 +104,16 @@ final class FormTransactionManager
 
         $frameIndex = count($this->frames) - 1;
         $this->frames[$frameIndex]['cleanups'][] = $cleanup;
+    }
+
+    /**
+     * Query transaction depth freshly because callbacks may alter the connection state.
+     *
+     * @phpstan-impure
+     */
+    private function hasActiveTransaction(ConnectionInterface $connection): bool
+    {
+        return $connection->transactionLevel() > 0;
     }
 
     /**

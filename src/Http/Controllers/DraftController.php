@@ -155,9 +155,7 @@ final class DraftController
 
         $hydratedPayload = $form->hydrateDraftPayload($record->payload, $record->version);
         $serializer = $this->container->make(SchemaSerializer::class);
-        if ($serializer instanceof SchemaSerializer) {
-            $serializer->stripUnauthorizedValues($form, $hydratedPayload, $request);
-        }
+        $serializer->stripUnauthorizedValues($form, $hydratedPayload, $request);
 
         $this->dispatchEvent(new DraftRestored(
             formId: $context->formId,
