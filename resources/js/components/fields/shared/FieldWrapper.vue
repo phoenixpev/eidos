@@ -20,7 +20,12 @@ import {
     THEME_PRESET_CLASSES,
 } from '../../../engine/theme';
 import { DATA_SLOT } from '../../../registry/constants';
-import type { ErrorDisplayConfig, FieldSchema, LabelPosition } from '../../../types';
+import type {
+    ErrorDisplayConfig,
+    ErrorPlacement,
+    FieldSchema,
+    LabelPosition,
+} from '../../../types';
 
 const props = withDefaults(
     defineProps<{
@@ -72,6 +77,22 @@ const props = withDefaults(
 );
 
 const slots = useSlots();
+defineSlots<{
+    label?: (props: { id: string; label: string; required: boolean }) => unknown;
+    default?: (props: {
+        id: string;
+        describedBy: string | undefined;
+        invalid: 'true' | undefined;
+        required: 'true' | undefined;
+        inputClasses: string;
+        inChrome: boolean;
+    }) => unknown;
+    error?: (props: {
+        errors: string[];
+        errorId: string;
+        placement: ErrorPlacement;
+    }) => unknown;
+}>();
 const runtime = useOptionalFormRuntime();
 const registry = useFormBuilderRegistry();
 

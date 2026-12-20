@@ -29,7 +29,7 @@ export function getClearedValue(field: FieldSchema): unknown {
         return [];
     }
     if (
-        (field.component === 'file_upload' || field.component === 'image_upload') &&
+        (field.component === 'file' || field.component === 'image') &&
         field.props.multiple === true
     ) {
         return [];
