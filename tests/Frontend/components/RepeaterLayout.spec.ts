@@ -190,11 +190,13 @@ describe('RepeaterLayout', () => {
 
     afterEach(() => {
         wrappers.splice(0).forEach((w) => w.unmount());
+        document.body.innerHTML = '';
     });
 
-    it('renders empty state with primary add button when row list is empty', async () => {
+    it('renders empty state with primary add button when row list is empty and focuses new row input on add', async () => {
         const wrapper = track(
             mount(FormRenderer, {
+                attachTo: document.body,
                 props: { schema: makeRepeaterSchema([], { minItems: 0 }) },
             }),
         );
@@ -206,8 +208,11 @@ describe('RepeaterLayout', () => {
 
         await addBtn!.trigger('click');
         await flush();
+        await nextTick();
 
         expect(wrapper.findAll('[data-slot="repeater-item"]')).toHaveLength(1);
+        const firstInput = wrapper.get('[data-repeater-index="0"] input[name="items.0.title"]');
+        expect(document.activeElement).toBe(firstInput.element);
     });
 
     it('supports add, clone, reorder, and remove while enforcing minItems and maxItems bounds', async () => {

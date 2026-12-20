@@ -10,11 +10,16 @@ use Eidos\Forms\Drivers\Draft\DraftManager;
 use Eidos\Forms\Drivers\Draft\DraftPayload;
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Facades\FormBuilder;
+use Eidos\Forms\Fields\TextInput;
+use Eidos\Forms\Forms\AbstractForm;
+use Eidos\Forms\Forms\FormConfig;
+use Eidos\Forms\Forms\FormSubmissionResult;
 use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Tests\Fixtures\Forms\AuthScopedForm;
 use Eidos\Forms\Tests\Fixtures\Forms\NestedAuthRepeaterForm;
 use Eidos\Forms\Tests\Fixtures\Models\Project;
 use Eidos\Forms\Tests\Fixtures\Models\TestUser;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Session\ArraySessionHandler;
@@ -359,4 +364,81 @@ it('hashes guest session IDs with HMAC-SHA256 in ownerKey instead of exposing th
     expect($payload->ownerKey)->not->toContain($rawSessionId);
     expect($payload->ownerKey)->toMatch('/^guest:[0-9a-f]{64}$/');
     expect($payload->ownerKey)->toBe($expectedOwnerKey);
+});
+
+it('rejects ?contextToken= and ?_contextToken= in query string on POST submit() and validate routes', function (string $param): void {
+    $alice = TestUser::query()->create(['name' => 'Alice Query Ctx', 'email' => "alice-qctx-{$param}@test.local"]);
+    $formToken = AuthScopedForm::make()->toInertiaProps(authRequestFor($alice))['contextToken'];
+
+    $postReq = Request::create('/auth-scoped?'.$param.'='.urlencode($formToken), 'POST', ['title' => 'Attempt']);
+    $postReq->headers->set('Accept', 'application/json');
+    $postReq->setUserResolver(static fn (): TestUser => $alice);
+
+    expect(static fn () => AuthScopedForm::make()->submit($postReq))
+        ->toThrow(InvalidContextTokenException::class);
+
+    $this->actingAs($alice)
+        ->postJson('/_form-builder/auth-scoped/validate?'.$param.'='.urlencode($formToken), ['title' => 'Attempt'])
+        ->assertForbidden()
+        ->assertJsonPath('error', 'invalid_context_token');
+})->with(['contextToken', '_contextToken']);
+
+it('strips values injected by beforeFill() and afterFill() for canSee(false) fields on StayAndRehydrate', function (): void {
+    $member = TestUser::query()->create(['name' => 'Member Stay', 'email' => 'member-stay@test.local', 'role' => 'user']);
+    $project = Project::query()->create(['title' => 'Visible Project'])->refresh();
+
+    $makeForm = static fn (): AbstractForm => new class extends AbstractForm
+    {
+        public function id(): string
+        {
+            return 'stay-auth-strip';
+        }
+
+        public function configure(FormConfig $config): void
+        {
+            $config->endpoint('/stay-auth-strip', 'POST');
+        }
+
+        public function schema(): array
+        {
+            return [
+                TextInput::make('title')->label('Title')->required(),
+                TextInput::make('secret_before')->label('Secret Before')->canSee(false),
+                TextInput::make('secret_after')->label('Secret After')->canSee(false),
+            ];
+        }
+
+        public function beforeFill(array $data): array
+        {
+            return [...$data, 'secret_before' => 'LEAK-BEFORE'];
+        }
+
+        public function afterFill(array $data): array
+        {
+            return [...$data, 'secret_after' => 'LEAK-AFTER'];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return FormSubmissionResult::stayAndRehydrate();
+        }
+    };
+
+    $token = $makeForm()->forRecord($project)->toInertiaProps(authRequestFor($member))['contextToken'];
+
+    $submitReq = Request::create('/stay-auth-strip', 'POST', ['title' => 'Visible Project']);
+    $submitReq->headers->set('Accept', 'application/json');
+    $submitReq->headers->set('X-Form-Context-Token', $token);
+    $submitReq->setUserResolver(static fn (): TestUser => $member);
+
+    $response = $makeForm()->forRecord($project)->submit($submitReq);
+    expect($response)->toBeInstanceOf(JsonResponse::class);
+
+    $payload = $response->getData(true);
+    expect($payload['postSubmit'])->toBe('stay_and_rehydrate');
+    expect($payload['initialValues']['title'])->toBe('Visible Project');
+    expect($payload['initialValues'])->not->toHaveKey('secret_before');
+    expect($payload['initialValues'])->not->toHaveKey('secret_after');
+    expect((string) $response->getContent())->not->toContain('LEAK-BEFORE');
+    expect((string) $response->getContent())->not->toContain('LEAK-AFTER');
 });

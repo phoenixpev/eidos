@@ -3,6 +3,10 @@
 declare(strict_types=1);
 
 use Carbon\CarbonImmutable;
+use Eidos\Forms\Fields\TextInput;
+use Eidos\Forms\Forms\AbstractForm;
+use Eidos\Forms\Forms\FormConfig;
+use Eidos\Forms\Forms\FormSubmissionResult;
 use Eidos\Forms\Tests\Fixtures\Forms\EloquentProjectForm;
 use Eidos\Forms\Tests\Fixtures\Models\Project;
 use Eidos\Forms\Tests\Fixtures\Models\TestUser;
@@ -136,4 +140,67 @@ it('returns 409 JSON or _conflict Inertia ValidationException on concurrent mode
     }
 
     expect($project->fresh()?->title)->toBe('Edited By Someone Else');
+});
+
+it('preserves empty initialValues as JSON object {} across initial response and idempotent JSON replay', function (): void {
+    $user = TestUser::query()->create(['name' => 'Replay Json', 'email' => 'replay-json@test.local']);
+    $handleCount = 0;
+
+    $makeForm = static function () use (&$handleCount): AbstractForm {
+        return new class($handleCount) extends AbstractForm
+        {
+            public function __construct(private int &$count) {}
+
+            public function id(): string
+            {
+                return 'empty-replay-json';
+            }
+
+            public function configure(FormConfig $config): void
+            {
+                $config->endpoint('/empty-replay-json', 'POST');
+            }
+
+            public function schema(): array
+            {
+                return [
+                    TextInput::make('title')->label('Title'),
+                ];
+            }
+
+            public function handle(mixed $data): mixed
+            {
+                $this->count++;
+
+                return FormSubmissionResult::stayAndRehydrate(initialValues: []);
+            }
+        };
+    };
+
+    $token = $makeForm()->toInertiaProps(idemRequestFor($user))['contextToken'];
+
+    $req1 = Request::create('/empty-replay-json', 'POST', ['title' => 'First']);
+    $req1->headers->set('Accept', 'application/json');
+    $req1->headers->set('X-Form-Context-Token', $token);
+    $req1->setUserResolver(static fn (): TestUser => $user);
+
+    $req2 = Request::create('/empty-replay-json', 'POST', ['title' => 'First']);
+    $req2->headers->set('Accept', 'application/json');
+    $req2->headers->set('X-Form-Context-Token', $token);
+    $req2->setUserResolver(static fn (): TestUser => $user);
+
+    $first = $makeForm()->submit($req1);
+    $replayed = $makeForm()->submit($req2);
+
+    expect($handleCount)->toBe(1);
+    expect($first)->toBeInstanceOf(JsonResponse::class);
+    expect($replayed)->toBeInstanceOf(JsonResponse::class);
+
+    expect($first->getData(false)->initialValues)->toBeInstanceOf(stdClass::class);
+    expect((string) $first->getContent())->toContain('"initialValues":{}');
+    expect((string) $first->getContent())->not->toContain('"initialValues":[]');
+
+    expect($replayed->getData(false)->initialValues)->toBeInstanceOf(stdClass::class);
+    expect((string) $replayed->getContent())->toContain('"initialValues":{}');
+    expect((string) $replayed->getContent())->not->toContain('"initialValues":[]');
 });
