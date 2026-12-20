@@ -9,7 +9,7 @@ import {
     watch,
     type MaybeRefOrGetter,
 } from 'vue';
-import { formFetch } from '../engine/http';
+import { formFetch, isAbortError } from '../engine/http';
 import { getByPath } from '../engine/path';
 import type {
     OptionItem,
@@ -68,14 +68,7 @@ function mergeUniqueOptions(primary: OptionItem[], secondary: OptionItem[]): Opt
     return merged;
 }
 
-function isAbortError(err: unknown): boolean {
-    return (
-        (typeof DOMException !== 'undefined' &&
-            err instanceof DOMException &&
-            err.name === 'AbortError') ||
-        (err instanceof Error && err.name === 'AbortError')
-    );
-}
+const MAX_CACHE_ENTRIES = 100;
 
 export function useRemoteOptions(options: UseRemoteOptionsOptions) {
     const items = ref<OptionItem[]>([]);
@@ -142,8 +135,27 @@ export function useRemoteOptions(options: UseRemoteOptionsOptions) {
         return JSON.stringify(getDependenciesPayload());
     });
 
-    function buildCacheKey(endpoint: string, term: string, targetPage: number, perPage: number, depKey: string): string {
-        return JSON.stringify([endpoint, term, targetPage, perPage, depKey]);
+    function buildCacheKey(
+        endpoint: string,
+        contextToken: string,
+        term: string,
+        targetPage: number,
+        perPage: number,
+        depKey: string,
+    ): string {
+        return JSON.stringify([endpoint, contextToken, term, targetPage, perPage, depKey]);
+    }
+
+    function setCacheEntry(key: string, value: RemoteOptionsResponse): void {
+        if (cache.has(key)) {
+            cache.delete(key);
+        } else if (cache.size >= MAX_CACHE_ENTRIES) {
+            const oldestKey = cache.keys().next().value;
+            if (oldestKey !== undefined) {
+                cache.delete(oldestKey);
+            }
+        }
+        cache.set(key, value);
     }
 
     function abortInFlight(): void {
@@ -215,11 +227,26 @@ export function useRemoteOptions(options: UseRemoteOptionsOptions) {
         const targetPage = fetchOpts.targetPage ?? (append ? page.value + 1 : 1);
         const deps = getDependenciesPayload();
         const depKey = dependencyKey.value;
-        const cacheKey = buildCacheKey(remote.endpoint, term, targetPage, remote.perPage, depKey);
+        const contextToken = toValue(options.contextToken);
+        const cacheKey = buildCacheKey(
+            remote.endpoint,
+            contextToken,
+            term,
+            targetPage,
+            remote.perPage,
+            depKey,
+        );
 
         if (!fetchOpts.skipCache) {
             const cached = cache.get(cacheKey);
             if (cached) {
+                // Refresh LRU order and supersede any in-flight request
+                cache.delete(cacheKey);
+                cache.set(cacheKey, cached);
+                abortInFlight();
+                requestSeq += 1;
+                loading.value = false;
+                loadingMore.value = false;
                 applyResponse(cached, append, targetPage, fetchOpts.reconcileKeepValid ?? false);
                 return;
             }
@@ -241,10 +268,10 @@ export function useRemoteOptions(options: UseRemoteOptionsOptions) {
             const selectedValues = toValueArray(toValue(options.currentValue));
             const response = await formFetch<RemoteOptionsResponse>(remote.endpoint, {
                 method: 'POST',
-                contextToken: toValue(options.contextToken),
+                contextToken,
                 signal: controller.signal,
                 body: {
-                    contextToken: toValue(options.contextToken),
+                    contextToken,
                     search: term,
                     page: targetPage,
                     perPage: remote.perPage,
@@ -257,7 +284,7 @@ export function useRemoteOptions(options: UseRemoteOptionsOptions) {
                 return;
             }
 
-            cache.set(cacheKey, response);
+            setCacheEntry(cacheKey, response);
             applyResponse(response, append, targetPage, fetchOpts.reconcileKeepValid ?? false);
         } catch (err) {
             if (disposed || seq !== requestSeq || isAbortError(err)) {
@@ -298,10 +325,15 @@ export function useRemoteOptions(options: UseRemoteOptionsOptions) {
             selectedOptions.value = mergeUniqueOptions(selectedOptions.value, response.selected);
         }
 
-        if (reconcileKeepValid && options.onFilterValues) {
+        if (reconcileKeepValid && options.onFilterValues && !meta.value.has_more) {
             const allowedKeys = new Set(
                 nextData.map((item) => `${typeof item.value}:${String(item.value)}`),
             );
+            if (Array.isArray(response.selected)) {
+                for (const item of response.selected) {
+                    allowedKeys.add(`${typeof item.value}:${String(item.value)}`);
+                }
+            }
             const currentValues = toValueArray(toValue(options.currentValue));
             const validValues = currentValues.filter((val) =>
                 allowedKeys.has(`${typeof val}:${String(val)}`),

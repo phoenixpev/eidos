@@ -51,9 +51,22 @@ function safeRemove(storage: Storage, key: string): void {
     }
 }
 
+function isQuotaExceededError(error: unknown): boolean {
+    if (typeof error !== 'object' || error === null) {
+        return false;
+    }
+    const name = 'name' in error && typeof error.name === 'string' ? error.name : '';
+    return name === 'QuotaExceededError' || name === 'NS_ERROR_DOM_QUOTA_REACHED';
+}
+
 export function createStorageAutosaveDriver(storageType: 'local' | 'session'): AutosaveDriver {
+    let quotaPaused = false;
+
     return {
         async save(entry, ctx): Promise<AutosaveSaveResult | null> {
+            if (quotaPaused) {
+                return null;
+            }
             const storage = getStorage(storageType);
             if (!storage) {
                 return null;
@@ -68,7 +81,15 @@ export function createStorageAutosaveDriver(storageType: 'local' | 'session'): A
                 values: entry.values,
             };
 
-            storage.setItem(key, JSON.stringify(payload));
+            try {
+                storage.setItem(key, JSON.stringify(payload));
+            } catch (error) {
+                if (isQuotaExceededError(error)) {
+                    quotaPaused = true;
+                    return null;
+                }
+                throw error;
+            }
             return {
                 savedAt: payload.savedAt,
                 version: payload.version,
@@ -98,16 +119,14 @@ export function createStorageAutosaveDriver(storageType: 'local' | 'session'): A
             let parsed: unknown;
             try {
                 parsed = JSON.parse(raw);
-            } catch (error) {
+            } catch {
                 safeRemove(storage, key);
-                throw error instanceof Error
-                    ? error
-                    : new Error('Corrupt autosave entry was discarded.');
+                return null;
             }
 
             if (!isValidStoredEntry(parsed)) {
                 safeRemove(storage, key);
-                throw new Error('Invalid autosave entry was discarded.');
+                return null;
             }
 
             if (isExpired(parsed.savedAt, ctx.ttlHours)) {
@@ -125,6 +144,7 @@ export function createStorageAutosaveDriver(storageType: 'local' | 'session'): A
         },
 
         async clear(ctx): Promise<void> {
+            quotaPaused = false;
             const storage = getStorage(storageType);
             if (!storage) {
                 return;

@@ -68,7 +68,7 @@ export function useField<TValue = unknown>(
     const value = computed<TValue>({
         get: () => runtime.getValue(path.value) as TValue,
         set: (nextValue: TValue) => {
-            runtime.setValue(path.value, nextValue);
+            runtime.setValue(path.value, nextValue, field.value);
         },
     });
 
@@ -81,12 +81,12 @@ export function useField<TValue = unknown>(
     function onMaskedInput(rawInput: string): void {
         const mask = field.value.inputMask;
         if (!mask) {
-            runtime.setValue(path.value, rawInput);
+            runtime.setValue(path.value, rawInput, field.value);
             return;
         }
         const masked = applyMask(rawInput, mask);
         const stored = field.value.unmaskOnSubmit ? unmaskValue(masked, mask) : masked;
-        runtime.setValue(path.value, stored);
+        runtime.setValue(path.value, stored, field.value);
     }
 
     const ariaDescribedBy = computed<string | undefined>(() => {

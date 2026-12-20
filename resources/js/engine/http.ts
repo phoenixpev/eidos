@@ -14,12 +14,34 @@ export class FormHttpError extends Error {
     }
 }
 
+export const DEFAULT_FETCH_TIMEOUT_MS = 15_000;
+
+export function isAbortError(err: unknown): boolean {
+    return (
+        (typeof DOMException !== 'undefined' &&
+            err instanceof DOMException &&
+            err.name === 'AbortError') ||
+        (err instanceof Error && err.name === 'AbortError')
+    );
+}
+
+function createTimeoutError(timeoutMs: number): Error {
+    const message = `Request timed out after ${timeoutMs} ms.`;
+    if (typeof DOMException !== 'undefined') {
+        return new DOMException(message, 'TimeoutError');
+    }
+    const err = new Error(message);
+    err.name = 'TimeoutError';
+    return err;
+}
+
 export interface FormFetchOptions {
     method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
     body?: unknown;
     contextToken?: string | null;
     headers?: Record<string, string>;
     signal?: AbortSignal;
+    timeoutMs?: number;
 }
 
 function readCookie(name: string): string | null {
@@ -105,13 +127,48 @@ export async function formFetch<T = unknown>(
         }
     }
 
-    const response = await fetch(url, {
-        method,
-        headers,
-        body,
-        credentials: 'same-origin',
-        signal: options.signal,
-    });
+    const timeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+    const shouldTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0;
+    const controller = new AbortController();
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+    let onCallerAbort: (() => void) | null = null;
+
+    if (options.signal) {
+        if (options.signal.aborted) {
+            controller.abort(options.signal.reason);
+        } else {
+            onCallerAbort = () => {
+                controller.abort(options.signal?.reason);
+            };
+            options.signal.addEventListener('abort', onCallerAbort, { once: true });
+        }
+    }
+
+    if (shouldTimeout && !controller.signal.aborted) {
+        timeoutId = setTimeout(() => {
+            controller.abort(createTimeoutError(timeoutMs));
+        }, timeoutMs);
+    }
+
+    let response: Response;
+    try {
+        response = await fetch(url, {
+            method,
+            headers,
+            body,
+            credentials: 'same-origin',
+            signal: controller.signal,
+        });
+    } finally {
+        if (timeoutId !== null) {
+            clearTimeout(timeoutId);
+            timeoutId = null;
+        }
+        if (options.signal && onCallerAbort) {
+            options.signal.removeEventListener('abort', onCallerAbort);
+            onCallerAbort = null;
+        }
+    }
 
     if (response.status === 204) {
         return undefined as T;

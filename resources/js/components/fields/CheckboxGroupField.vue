@@ -30,6 +30,7 @@ const isSearchable = computed(() =>
         ? props.field.remote?.searchable !== false
         : props.field.props.searchable === true,
 );
+const showSelectAll = computed(() => props.field.props.showSelectAll === true);
 const optionTemplate = computed(() => props.field.remote?.optionTemplate ?? 'simple');
 const layout = computed(() =>
     props.field.props.layout === 'cards' ? 'cards' : 'list',
@@ -149,6 +150,53 @@ const isControlDisabled = computed(
     () => props.disabled || props.readonly || remote.isWaiting.value,
 );
 
+const selectableVisibleOptions = computed<OptionItem[]>(() =>
+    visibleOptions.value.filter((opt) => !opt.disabled),
+);
+
+const allVisibleSelected = computed<boolean>(() => {
+    const selectable = selectableVisibleOptions.value;
+    return selectable.length > 0 && selectable.every((opt) => isSelected(opt.value));
+});
+
+function toggleSelectAll(): void {
+    if (isControlDisabled.value) {
+        return;
+    }
+    const selectable = selectableVisibleOptions.value;
+    if (selectable.length === 0) {
+        return;
+    }
+    let next: MultiValue;
+    if (allVisibleSelected.value) {
+        const removeKeys = new Set(
+            selectable.map((opt) => `${typeof opt.value}:${String(opt.value)}`),
+        );
+        next = selectedValues.value.filter(
+            (val) => !removeKeys.has(`${typeof val}:${String(val)}`),
+        );
+    } else {
+        const existingKeys = new Set(
+            selectedValues.value.map((val) => `${typeof val}:${String(val)}`),
+        );
+        const toAdd = selectable
+            .filter((opt) => !existingKeys.has(`${typeof opt.value}:${String(opt.value)}`))
+            .map((opt) => opt.value);
+        next = [...selectedValues.value, ...toAdd];
+    }
+    emit('update:modelValue', next);
+    if (isRemote.value) {
+        const pinned: OptionItem[] = [];
+        for (const val of next) {
+            const found = optionMap.value.get(`${typeof val}:${String(val)}`);
+            if (found) {
+                pinned.push(found);
+            }
+        }
+        remote.pinSelected(pinned);
+    }
+}
+
 function isSelected(value: string | number): boolean {
     return selectedValues.value.includes(value);
 }
@@ -224,16 +272,30 @@ watch(
                 :aria-required="ariaRequired"
                 class="space-y-2.5"
             >
-                <input
-                    v-if="isSearchable && !remote.isWaiting.value"
-                    type="search"
-                    :value="localSearch"
-                    placeholder="Filter options..."
-                    :aria-label="`Filter ${field.label}`"
-                    :disabled="isControlDisabled"
-                    class="border-fb-border bg-fb-surface text-fb-foreground placeholder:text-fb-muted/80 focus-visible:ring-fb-ring w-full rounded-[var(--radius-fb-input)] border px-3 py-1.5 text-sm disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2"
-                    @input="handleSearchInput"
-                />
+                <div
+                    v-if="(isSearchable || (showSelectAll && selectableVisibleOptions.length > 0)) && !remote.isWaiting.value"
+                    class="flex items-center gap-2"
+                >
+                    <input
+                        v-if="isSearchable"
+                        type="search"
+                        :value="localSearch"
+                        placeholder="Filter options..."
+                        :aria-label="`Filter ${field.label}`"
+                        :disabled="isControlDisabled"
+                        class="border-fb-border bg-fb-surface text-fb-foreground placeholder:text-fb-muted focus-visible:ring-fb-ring min-w-0 flex-1 rounded-[var(--radius-fb-input)] border px-3 py-1.5 text-sm disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2"
+                        @input="handleSearchInput"
+                    />
+                    <button
+                        v-if="showSelectAll && selectableVisibleOptions.length > 0"
+                        type="button"
+                        :disabled="isControlDisabled"
+                        class="fb-touch-target text-fb-primary hover:underline focus-visible:ring-fb-ring ms-auto shrink-0 rounded-sm px-1 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2"
+                        @click="toggleSelectAll"
+                    >
+                        {{ allVisibleSelected ? 'Clear all' : 'Select all' }}
+                    </button>
+                </div>
 
                 <div :class="gridClass">
                     <label

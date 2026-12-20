@@ -46,7 +46,7 @@ export const THEME_PRESET_CLASSES: Record<ThemePreset, ThemePresetStyle> = {
     minimal: {
         root: 'bg-transparent text-fb-foreground',
         fieldInput:
-            'rounded-none border-0 border-b border-fb-border bg-transparent text-fb-foreground focus-visible:border-fb-primary focus-visible:outline-none focus-visible:ring-0',
+            'rounded-none border-0 border-b border-fb-border bg-transparent text-fb-foreground focus-visible:border-fb-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fb-ring',
         section: 'border-0 border-b border-fb-border bg-transparent',
         fieldset: 'border-0 bg-transparent',
         card: 'bg-transparent',

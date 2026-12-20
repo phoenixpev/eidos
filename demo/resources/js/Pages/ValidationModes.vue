@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { FormRenderer, type FormSchema } from '@eidos/laravel-forms';
 import { Head, Link } from '@inertiajs/vue3';
-import { computed, reactive } from 'vue';
+import { computed, reactive, watch } from 'vue';
 import DemoLayout from '../Layouts/DemoLayout.vue';
 import type { ValidationModeOption } from '../types/demo';
 
@@ -50,6 +50,14 @@ const panelStatus = reactive<Record<'primary' | 'secondary', string>>({
     primary: 'No validation events yet.',
     secondary: 'No validation events yet.',
 });
+
+watch(
+    () => props.activeMode,
+    () => {
+        panelStatus.primary = 'No validation events yet.';
+        panelStatus.secondary = 'No validation events yet.';
+    },
+);
 
 function handleValidationFailed(
     target: 'primary' | 'secondary',

@@ -7,12 +7,13 @@ import {
     toValue,
     type MaybeRefOrGetter,
 } from 'vue';
+import { isAbortError } from '../engine/http';
 import { cloneValue, deleteByPathMutable } from '../engine/path';
 import type {
     AutosaveController,
     AutosaveDriver,
     AutosaveDriverContext,
-    AutosaveStatus,
+    AutosaveStatusState,
     FormAutosaveConfig,
     PendingAutosaveRestore,
 } from '../types';
@@ -28,7 +29,7 @@ export interface UseAutosaveOptions {
     excludePaths?: MaybeRefOrGetter<string[]>;
     driver?: AutosaveDriver | null;
     onRestore?: (entry: PendingAutosaveRestore) => void;
-    onStatusChange?: (payload: { status: AutosaveStatus; savedAt: string | null; error?: string }) => void;
+    onStatusChange?: (payload: { status: AutosaveStatusState; savedAt: string | null; error?: string }) => void;
     referenceUpdatedAt?: MaybeRefOrGetter<string | null>;
 }
 
@@ -100,13 +101,14 @@ function isNewerThan(candidateIso: string, baselineIso: string | null | undefine
 
 export function useAutosave(options: UseAutosaveOptions): AutosaveController {
     const registry = useFormBuilderRegistry();
-    const status = shallowRef<AutosaveStatus>('idle');
+    const status = shallowRef<AutosaveStatusState>('idle');
     const savedAt = shallowRef<string | null>(null);
     const error = shallowRef<string | null>(null);
     const pendingRestore = shallowRef<PendingAutosaveRestore | null>(null);
 
     const clientTabId = createClientTabId();
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    let maxWaitTimer: ReturnType<typeof setTimeout> | null = null;
     let activeAbort: AbortController | null = null;
     let saveSeq = 0;
     let disposed = false;
@@ -135,7 +137,7 @@ export function useAutosave(options: UseAutosaveOptions): AutosaveController {
         };
     }
 
-    function setStatus(nextStatus: AutosaveStatus, nextSavedAt: string | null, nextError?: string): void {
+    function setStatus(nextStatus: AutosaveStatusState, nextSavedAt: string | null, nextError?: string): void {
         status.value = nextStatus;
         savedAt.value = nextSavedAt;
         error.value = nextError ?? null;
@@ -146,11 +148,20 @@ export function useAutosave(options: UseAutosaveOptions): AutosaveController {
         });
     }
 
-    function cancelPending(): void {
+    function clearTimers(): void {
         if (debounceTimer !== null) {
             clearTimeout(debounceTimer);
             debounceTimer = null;
         }
+        if (maxWaitTimer !== null) {
+            clearTimeout(maxWaitTimer);
+            maxWaitTimer = null;
+        }
+    }
+
+    function cancelPending(): void {
+        saveSeq += 1;
+        clearTimers();
         if (activeAbort) {
             activeAbort.abort();
             activeAbort = null;
@@ -202,10 +213,7 @@ export function useAutosave(options: UseAutosaveOptions): AutosaveController {
     }
 
     async function saveNow(): Promise<void> {
-        if (debounceTimer !== null) {
-            clearTimeout(debounceTimer);
-            debounceTimer = null;
-        }
+        clearTimers();
 
         const cfg = toValue(options.config);
         const driver = resolveDriver();
@@ -237,6 +245,7 @@ export function useAutosave(options: UseAutosaveOptions): AutosaveController {
                 return;
             }
             if (result) {
+                pendingRestore.value = null;
                 setStatus('saved', result.savedAt);
             } else {
                 setStatus('idle', savedAt.value);
@@ -245,7 +254,7 @@ export function useAutosave(options: UseAutosaveOptions): AutosaveController {
             if (disposed || seq !== saveSeq) {
                 return;
             }
-            if (err instanceof DOMException && err.name === 'AbortError') {
+            if (isAbortError(err)) {
                 return;
             }
             const message = err instanceof Error ? err.message : 'Autosave failed.';
@@ -266,10 +275,17 @@ export function useAutosave(options: UseAutosaveOptions): AutosaveController {
             clearTimeout(debounceTimer);
         }
         const delay = Math.max(0, cfg.debounceMs);
+        const maxWait = Math.max(delay * 4, 10_000);
         debounceTimer = setTimeout(() => {
-            debounceTimer = null;
+            clearTimers();
             void saveNow();
         }, delay);
+        if (maxWaitTimer === null && delay > 0) {
+            maxWaitTimer = setTimeout(() => {
+                clearTimers();
+                void saveNow();
+            }, maxWait);
+        }
     }
 
     function restore(): void {

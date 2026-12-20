@@ -26,7 +26,11 @@ function collectFields(nodes: readonly SchemaNode[]): FieldSchema[] {
     for (const node of nodes) {
         if (node.nodeType === 'field') {
             result.push(node);
-        } else if (node.nodeType === 'container') {
+        } else if (
+            node.nodeType === 'container' &&
+            node.component !== 'repeater' &&
+            node.component !== 'table_repeater'
+        ) {
             result.push(...collectFields(node.children));
         }
     }
