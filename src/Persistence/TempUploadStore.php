@@ -808,9 +808,9 @@ final class TempUploadStore
 
     private function defaultPreviewTtlMinutes(): int
     {
-        $minutes = $this->readConfig('form-builder.uploads.preview_ttl_minutes', 120);
+        $minutes = $this->readConfig('form-builder.uploads.preview_ttl_minutes', 30);
 
-        return is_int($minutes) && $minutes > 0 ? $minutes : (is_numeric($minutes) && (int) $minutes > 0 ? (int) $minutes : 120);
+        return is_int($minutes) && $minutes > 0 ? $minutes : (is_numeric($minutes) && (int) $minutes > 0 ? (int) $minutes : 30);
     }
 
     private function readConfig(string $key, mixed $default): mixed

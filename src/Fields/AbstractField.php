@@ -15,6 +15,7 @@ use Eidos\Forms\Fields\Traits\HasSecurity;
 use Eidos\Forms\Fields\Traits\HasState;
 use Eidos\Forms\Fields\Traits\HasValidation;
 use Illuminate\Support\Traits\Macroable;
+use Illuminate\Validation\Rules\RequiredIf;
 
 /**
  * @phpstan-consistent-constructor
@@ -152,15 +153,35 @@ abstract class AbstractField implements FieldContract
     }
 
     /**
-     * Determine whether an optional string field should accept null/blank submissions.
+     * Determine whether an optional field should accept null submissions for auto-appended rules.
      *
      * @param  list<mixed>  $rules
      * @param  array<string, mixed>  $state
      */
     protected function shouldPrependNullable(array $rules, array $state): bool
     {
-        if ($this->required || in_array('required', $rules, true) || in_array('nullable', $rules, true)) {
+        if ($this->required) {
             return false;
+        }
+
+        foreach ($rules as $rule) {
+            if (is_string($rule)) {
+                $normalized = strtolower(trim($rule));
+                if (
+                    $normalized === 'required'
+                    || str_starts_with($normalized, 'required_')
+                    || $normalized === 'nullable'
+                    || $normalized === 'filled'
+                    || $normalized === 'accepted'
+                    || str_starts_with($normalized, 'accepted_')
+                    || $normalized === 'declined'
+                    || str_starts_with($normalized, 'declined_')
+                ) {
+                    return false;
+                }
+            } elseif ($rule instanceof RequiredIf) {
+                return false;
+            }
         }
 
         if (

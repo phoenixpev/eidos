@@ -63,8 +63,14 @@ class Combobox extends AbstractOptionField
     {
         $rules = parent::getRules($state);
 
-        if ($this->multiple && ! in_array('array', $rules, true)) {
-            $rules[] = 'array';
+        if ($this->multiple) {
+            if ($this->shouldPrependNullable($rules, $state)) {
+                array_unshift($rules, 'nullable');
+            }
+
+            if (! in_array('array', $rules, true)) {
+                $rules[] = 'array';
+            }
         }
 
         return $rules;

@@ -118,7 +118,8 @@ final class DraftController
             }
         }
 
-        $encryptedValues = FieldEncryption::encryptPayload($cleanValues, $form->getEncryptedPaths());
+        $encryptionContext = FieldEncryption::scopeContext($key->scopeHash());
+        $encryptedValues = FieldEncryption::encryptPayload($cleanValues, $form->getEncryptedPaths(), $encryptionContext);
 
         $record = $driver->save($key, new DraftPayload(
             payload: $encryptedValues,
@@ -153,7 +154,8 @@ final class DraftController
             return $this->notFoundResponse();
         }
 
-        $hydratedPayload = $form->hydrateDraftPayload($record->payload, $record->version);
+        $encryptionContext = FieldEncryption::scopeContext($key->scopeHash());
+        $hydratedPayload = $form->hydrateDraftPayload($record->payload, $record->version, $encryptionContext);
         $serializer = $this->container->make(SchemaSerializer::class);
         $serializer->stripUnauthorizedValues($form, $hydratedPayload, $request);
 
