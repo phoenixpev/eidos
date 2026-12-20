@@ -17,6 +17,7 @@ import { computed, shallowRef, watch } from 'vue';
 import { useOptionalFormRuntime, useRepeaterRow } from '../../composables/context';
 import { useRemoteOptions } from '../../composables/useRemoteOptions';
 import { cn } from '../../engine/cn';
+import { DENSITY_CLASSES, THEME_PRESET_CLASSES } from '../../engine/theme';
 import { EMPTY_SELECT_SENTINEL } from '../../registry/constants';
 import type { FieldComponentProps, OptionItem } from '../../types';
 import FieldWrapper from './shared/FieldWrapper.vue';
@@ -149,6 +150,21 @@ const selectModelValue = computed<string | undefined>(() => {
 
 const isControlDisabled = computed(
     () => props.disabled || props.readonly || remote.isWaiting.value,
+);
+
+const themePreset = computed(() => runtime?.schema.value.ui.theme ?? 'default');
+const density = computed(() => runtime?.schema.value.ui.density ?? 'comfortable');
+const selectShellClasses = computed(() =>
+    cn(
+        'flex w-full min-w-0 items-center transition-colors motion-safe:duration-150',
+        THEME_PRESET_CLASSES[themePreset.value].fieldInput,
+        themePreset.value === 'minimal'
+            ? 'focus-within:border-fb-primary focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-fb-ring'
+            : 'focus-within:ring-2 focus-within:ring-fb-ring',
+        props.errors.length > 0 && 'border-fb-danger focus-within:ring-fb-danger',
+        isControlDisabled.value && 'cursor-not-allowed opacity-60',
+        props.readonly && 'bg-fb-surface-muted/60',
+    ),
 );
 
 const effectivePlaceholder = computed(() => {
@@ -291,7 +307,7 @@ watch(
                 </option>
             </select>
 
-            <div v-else class="relative flex w-full items-center">
+            <div v-else :class="selectShellClasses">
                 <SelectRoot
                     v-model:open="open"
                     :model-value="selectModelValue"
@@ -308,9 +324,12 @@ watch(
                         data-slot="field-input"
                         :class="
                             cn(
-                                inputClasses,
-                                'fb-touch-target flex items-center justify-between gap-2 text-start',
-                                canClear && 'pe-14',
+                                'fb-touch-target flex min-w-0 flex-1 items-center justify-between gap-1.5 bg-transparent text-fb-foreground outline-none text-start',
+                                DENSITY_CLASSES[density].textSize,
+                                DENSITY_CLASSES[density].inputPadding,
+                                canClear && 'pe-1',
+                                isControlDisabled && 'cursor-not-allowed',
+                                field.inputClass,
                             )
                         "
                         @blur="emit('blur', $event)"
@@ -331,7 +350,7 @@ watch(
                                     />
                                 </slot>
                             </template>
-                            <span v-else class="text-fb-muted/80">{{ effectivePlaceholder }}</span>
+                            <span v-else class="text-fb-muted">{{ effectivePlaceholder }}</span>
                         </SelectValue>
                         <SelectIcon aria-hidden="true" class="text-fb-muted shrink-0">
                             <svg
@@ -375,7 +394,7 @@ watch(
                                     :value="localSearch"
                                     placeholder="Search options..."
                                     aria-label="Search options"
-                                    class="border-fb-border bg-fb-surface text-fb-foreground placeholder:text-fb-muted/80 focus-visible:ring-fb-ring w-full rounded-[var(--radius-fb-input)] border px-2.5 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2"
+                                    class="border-fb-border bg-fb-surface text-fb-foreground placeholder:text-fb-muted focus-visible:ring-fb-ring w-full rounded-[var(--radius-fb-input)] border px-2.5 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2"
                                     @input="handleSearchInput"
                                     @keydown="handleSearchKeydown"
                                 />
@@ -461,7 +480,7 @@ watch(
                 <button
                     v-if="canClear"
                     type="button"
-                    class="fb-touch-target text-fb-muted hover:text-fb-foreground focus-visible:ring-fb-ring absolute end-7 inline-flex items-center justify-center rounded-full p-1 focus-visible:outline-none focus-visible:ring-2"
+                    class="text-fb-muted hover:text-fb-foreground focus-visible:ring-fb-ring me-1 inline-flex size-6 shrink-0 items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2"
                     aria-label="Clear selection"
                     @click.stop="handleClear"
                 >

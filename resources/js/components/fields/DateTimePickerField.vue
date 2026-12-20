@@ -28,9 +28,12 @@ const normalizedValue = computed(() => {
     if (!props.modelValue) {
         return '';
     }
-    // Convert SQL-style 'YYYY-MM-DD HH:mm:ss' to HTML datetime-local 'YYYY-MM-DDTHH:mm'
-    const withT = props.modelValue.replace(' ', 'T');
-    return withT.length > 16 && !step.value ? withT.slice(0, 16) : withT;
+    // Convert SQL-style 'YYYY-MM-DD HH:mm:ss' or ISO timestamps to HTML datetime-local 'YYYY-MM-DDTHH:mm'
+    const cleaned = props.modelValue
+        .trim()
+        .replace(' ', 'T')
+        .replace(/(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})$/i, '');
+    return cleaned.length > 16 ? cleaned.slice(0, 16) : cleaned;
 });
 
 function handleInput(event: Event): void {

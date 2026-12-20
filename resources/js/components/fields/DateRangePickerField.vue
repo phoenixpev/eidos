@@ -17,16 +17,26 @@ const emit = defineEmits<{
     focus: [event: FocusEvent];
 }>();
 
-const minBound = computed(() =>
-    typeof props.field.props.min === 'string' ? props.field.props.min : undefined,
-);
-const maxBound = computed(() =>
-    typeof props.field.props.max === 'string' ? props.field.props.max : undefined,
-);
+function normalizeDateValue(raw: unknown): string {
+    if (typeof raw !== 'string' || raw.length === 0) {
+        return '';
+    }
+    const trimmed = raw.trim();
+    return /^\d{4}-\d{2}-\d{2}/.test(trimmed) ? trimmed.slice(0, 10) : trimmed;
+}
+
+const minBound = computed(() => {
+    const val = normalizeDateValue(props.field.props.min);
+    return val || undefined;
+});
+const maxBound = computed(() => {
+    const val = normalizeDateValue(props.field.props.max);
+    return val || undefined;
+});
 const clearable = computed(() => props.field.props.clearable !== false);
 
-const startValue = computed(() => props.modelValue?.start ?? '');
-const endValue = computed(() => props.modelValue?.end ?? '');
+const startValue = computed(() => normalizeDateValue(props.modelValue?.start));
+const endValue = computed(() => normalizeDateValue(props.modelValue?.end));
 
 const startMax = computed(() => endValue.value || maxBound.value);
 const endMin = computed(() => startValue.value || minBound.value);

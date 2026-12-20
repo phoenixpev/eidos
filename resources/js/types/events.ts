@@ -1,4 +1,4 @@
-import type { AutosaveStatus } from './runtime';
+import type { AutosaveStatusState } from './runtime';
 import type { DraftRecord, PostSubmitBehavior } from './schema';
 
 export interface FormBuilderEvents {
@@ -9,7 +9,7 @@ export interface FormBuilderEvents {
     ];
     'draft-saved': [payload: { draft: DraftRecord }];
     'autosave-status': [
-        payload: { status: AutosaveStatus; savedAt: string | null; error?: string },
+        payload: { status: AutosaveStatusState; savedAt: string | null; error?: string },
     ];
     'remote-loaded': [
         payload: { path: string; count: number; page: number; hasMore: boolean },

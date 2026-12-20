@@ -6,10 +6,10 @@ import {
 } from '../../composables/context';
 import { cn } from '../../engine/cn';
 import { DATA_SLOT } from '../../registry/constants';
-import type { AutosaveStatus } from '../../types';
+import type { AutosaveStatusState } from '../../types';
 
 const props = defineProps<{
-    status?: AutosaveStatus;
+    status?: AutosaveStatusState;
     savedAt?: string | null;
     error?: string | null;
 }>();
@@ -17,7 +17,7 @@ const props = defineProps<{
 const runtime = useOptionalFormRuntime();
 const registry = useFormBuilderRegistry();
 
-const currentStatus = computed<AutosaveStatus>(
+const currentStatus = computed<AutosaveStatusState>(
     () => props.status ?? runtime?.autosave.status.value ?? 'idle',
 );
 
@@ -71,12 +71,12 @@ const statusClasses = computed<string>(() =>
             <component
                 :is="loaderIcon"
                 v-if="loaderIcon"
-                class="size-3.5 animate-spin"
+                class="size-3.5 motion-safe:animate-spin"
                 aria-hidden="true"
             />
             <svg
                 v-else
-                class="size-3.5 animate-spin"
+                class="size-3.5 motion-safe:animate-spin"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"

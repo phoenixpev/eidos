@@ -74,12 +74,24 @@ interface PrecognitionValidateOptions {
     onFinish?: () => void;
 }
 
+type InertiaScalar = Blob | File | Date | string | number | boolean | null | undefined;
+// Keep InertiaFormData non-recursive so Inertia's FormDataType<T> never hits TS2589.
+type InertiaFormData = Record<string, InertiaScalar>;
+
+const activeReloadFormIds = new Set<string>();
+
+export function didSubmitActionReload(formId: string): boolean {
+    return activeReloadFormIds.has(formId);
+}
+
 interface InertiaSubmitCallbacks {
     errorBag?: string;
     preserveScroll?: boolean;
     preserveState?: boolean;
     headers?: Record<string, string>;
+    onBefore?: () => boolean | void;
     onStart?: () => void;
+    onCancel?: () => void;
     onFinish?: () => void;
     onSuccess?: (page: unknown) => void;
     onError?: (errors: Record<string, unknown>) => void;
@@ -262,7 +274,7 @@ function collectExcludedAutosavePaths(nodes: SchemaNode[], prefix = ''): string[
 }
 
 function seedInitialValues(schema: FormSchema): Record<string, unknown> {
-    const seeded = cloneValue(schema.initialValues ?? {});
+    const seeded = isPlainObject(schema.initialValues) ? cloneValue(schema.initialValues) : {};
     const topLevelFields = collectFieldNodes(schema.schema, { includeRepeaters: false });
 
     for (const field of topLevelFields) {
@@ -299,7 +311,7 @@ function replaceReactiveObject(
     target: Record<string, unknown>,
     source: Record<string, unknown>,
 ): void {
-    const cloned = cloneValue(source);
+    const cloned = isPlainObject(source) ? cloneValue(source) : {};
     for (const key of Object.keys(target)) {
         if (!Object.prototype.hasOwnProperty.call(cloned, key)) {
             delete target[key];
@@ -341,7 +353,10 @@ export function useFormBuilder(
     const activeStep = shallowRef<string | null>(null);
 
     const liveValidationTimers = new Map<string, ReturnType<typeof setTimeout>>();
+    const pendingValidateResolvers = new Set<(ok: boolean) => void>();
+    const pendingSubmitSettles = new Set<() => void>();
     const pendingDraftAborts = new Set<AbortController>();
+    let loadDraftSeq = 0;
     let disposed = false;
 
     const emitEvent: FormBuilderEventEmitter = (event, ...args) => {
@@ -354,8 +369,8 @@ export function useFormBuilder(
     const usePrecognition =
         schema.value.validation.usePrecognition && Boolean(schema.value.validation.endpoint);
 
-    const rawInertiaForm = useForm<Record<string, never>>(
-        cloneValue(initialSnapshot.value) as Record<string, never>,
+    const rawInertiaForm = useForm<InertiaFormData>(
+        cloneValue(initialSnapshot.value) as InertiaFormData,
     );
 
     const precogForm = usePrecognition
@@ -378,7 +393,7 @@ export function useFormBuilder(
         if (activeActionName.value) {
             snapshot._action = activeActionName.value;
         }
-        return snapshot;
+        return snapshot as InertiaFormData;
     });
 
     const validating = computed(() => Boolean(precogForm?.validating));
@@ -472,7 +487,7 @@ export function useFormBuilder(
         version: () => schema.value.version,
         config: () => schema.value.autosave,
         contextToken: () => contextToken.value,
-        getValues: () => cloneValue(values),
+        getValues: () => values,
         getActiveStep: () => activeStep.value,
         excludePaths: excludeFromAutosavePaths,
         referenceUpdatedAt: options.referenceUpdatedAt,
@@ -506,6 +521,7 @@ export function useFormBuilder(
     const dirtyGuard = useDirtyGuard({
         enabled: () => schema.value.ui.dirtyGuard,
         isDirty,
+        shouldBypass: () => submitting.value,
     });
 
     // Initialize active step for multi_step forms
@@ -585,7 +601,11 @@ export function useFormBuilder(
             precogForm.setErrors(normalized);
         } else {
             rawInertiaForm.clearErrors();
-            rawInertiaForm.setError(normalized as Record<string, never>);
+            rawInertiaForm.setError(
+                Object.fromEntries(
+                    Object.entries(normalized).map(([key, list]) => [key, list[0] ?? '']),
+                ) as Record<string, string>,
+            );
         }
     }
 
@@ -613,7 +633,7 @@ export function useFormBuilder(
             delete nextLocal[path];
         }
         localErrors.value = nextLocal;
-        activeForm.clearErrors(...(paths as never[]));
+        activeForm.clearErrors(...paths);
     }
 
     function markTouched(path: string): void {
@@ -688,6 +708,13 @@ export function useFormBuilder(
         }
     }
 
+    function clearLiveValidationTimers(): void {
+        for (const timer of liveValidationTimers.values()) {
+            clearTimeout(timer);
+        }
+        liveValidationTimers.clear();
+    }
+
     function scheduleLiveValidation(path: string, field?: FieldSchema): void {
         const existingTimer = liveValidationTimers.get(path);
         if (existingTimer !== undefined) {
@@ -710,7 +737,7 @@ export function useFormBuilder(
         return field?.validateOn ?? schema.value.validation.mode;
     }
 
-    function setValue(path: string, nextValue: unknown): void {
+    function setValue(path: string, nextValue: unknown, field?: FieldSchema): void {
         const previousValue = cloneValue(getByPath(values, path));
         setByPathMutable(values, path, nextValue);
         markTouched(path);
@@ -719,17 +746,17 @@ export function useFormBuilder(
 
         runLiveClearHidden();
 
-        const field = fieldIndexMap.value.get(path);
-        const mode = resolveEffectiveValidationMode(field);
+        const targetField = field ?? fieldIndexMap.value.get(path);
+        const mode = resolveEffectiveValidationMode(targetField);
 
         if (mode === 'per_field') {
-            scheduleLiveValidation(path, field);
+            scheduleLiveValidation(path, targetField);
         } else if (
             mode === 'blur_then_live' &&
             blurValidatedFields.has(path) &&
             getErrors(path).length > 0
         ) {
-            scheduleLiveValidation(path, field);
+            scheduleLiveValidation(path, targetField);
         }
 
         if (schema.value.autosave.enabled) {
@@ -774,6 +801,13 @@ export function useFormBuilder(
             return Promise.resolve(true);
         }
 
+        // Precognition cancels superseded requests without invoking onFinish on them;
+        // settle prior pending resolvers so Promises never hang indefinitely.
+        for (const settlePrior of pendingValidateResolvers) {
+            settlePrior(false);
+        }
+        pendingValidateResolvers.clear();
+
         return new Promise<boolean>((resolve) => {
             let settled = false;
             let passed = true;
@@ -783,8 +817,10 @@ export function useFormBuilder(
                     return;
                 }
                 settled = true;
+                pendingValidateResolvers.delete(finish);
                 resolve(ok);
             };
+            pendingValidateResolvers.add(finish);
 
             const config: PrecognitionValidateOptions = {
                 only: targetPaths,
@@ -840,11 +876,16 @@ export function useFormBuilder(
 
             // GATE-0 GOTCHA #1 & #3: Always use validate({ only, headers }) so
             // X-Form-Context-Token + X-Inertia-Error-Bag are sent AND unchanged fields still validate.
-            precogForm.validate(config as never);
+            try {
+                precogForm.validate(config);
+            } catch {
+                finish(false);
+            }
         });
     }
 
     function reset(preserveFields: string[] = []): void {
+        clearLiveValidationTimers();
         const preserved = new Map<string, unknown>();
         for (const path of preserveFields) {
             preserved.set(path, cloneValue(getByPath(values, path)));
@@ -863,6 +904,7 @@ export function useFormBuilder(
     }
 
     function applyPostSubmit(behavior: PostSubmitBehavior, action: ActionSchema | null | undefined, pageArg: unknown): void {
+        clearLiveValidationTimers();
         const flash = readFlashPayload(pageArg, schema.value.id);
         if (flash?.contextToken) {
             contextToken.value = flash.contextToken;
@@ -871,6 +913,8 @@ export function useFormBuilder(
         void autosave.clear();
         clearErrors();
         dirtyGuard.bypass();
+
+        let didReload = false;
 
         if (behavior === 'stay_and_rehydrate') {
             if (flash?.initialValues) {
@@ -892,13 +936,23 @@ export function useFormBuilder(
             const reloadOnly = action?.reloadOnly ?? [];
             if (reloadOnly.length > 0 && typeof router?.reload === 'function') {
                 router.reload({ only: reloadOnly });
+                didReload = true;
             }
         }
 
-        emitEvent('submit-success', {
-            formId: schema.value.id,
-            postSubmit: behavior,
-        });
+        if (didReload) {
+            activeReloadFormIds.add(schema.value.id);
+        }
+        try {
+            emitEvent('submit-success', {
+                formId: schema.value.id,
+                postSubmit: behavior,
+            });
+        } finally {
+            if (didReload) {
+                activeReloadFormIds.delete(schema.value.id);
+            }
+        }
     }
 
     function submit(action: ActionSchema | null = null): Promise<void> {
@@ -908,6 +962,19 @@ export function useFormBuilder(
         activeActionName.value = action?.name ?? null;
 
         return new Promise<void>((resolve) => {
+            let settled = false;
+            const finishSubmit = (): void => {
+                if (settled) {
+                    return;
+                }
+                settled = true;
+                pendingSubmitSettles.delete(finishSubmit);
+                submitting.value = false;
+                activeActionName.value = null;
+                resolve();
+            };
+
+            pendingSubmitSettles.add(finishSubmit);
             submitting.value = true;
 
             const callbacks: InertiaSubmitCallbacks = {
@@ -916,6 +983,12 @@ export function useFormBuilder(
                 preserveState: true,
                 headers: {
                     'X-Form-Context-Token': contextToken.value,
+                },
+                onBefore: () => {
+                    if (disposed) {
+                        finishSubmit();
+                        return false;
+                    }
                 },
                 onSuccess: (page) => {
                     const flash = readFlashPayload(page, schema.value.id);
@@ -927,6 +1000,7 @@ export function useFormBuilder(
                     // When another form's errorBag has errors while ours is empty, Inertia invokes
                     // onError({}) instead of onSuccess(). Treat empty error map as non-error.
                     if (Object.keys(rawErrors).length === 0) {
+                        localErrors.value = {};
                         const flash = readFlashPayload(undefined, schema.value.id);
                         if (flash) {
                             applyPostSubmit(flash.postSubmit ?? defaultPostSubmit, action, undefined);
@@ -946,14 +1020,15 @@ export function useFormBuilder(
                         status: 422,
                     });
                 },
-                onFinish: () => {
-                    submitting.value = false;
-                    activeActionName.value = null;
-                    resolve();
-                },
+                onCancel: finishSubmit,
+                onFinish: finishSubmit,
             };
 
-            activeForm.submit(method, targetUrl, callbacks as never);
+            try {
+                activeForm.submit(method, targetUrl, callbacks);
+            } catch {
+                finishSubmit();
+            }
         });
     }
 
@@ -1115,6 +1190,7 @@ export function useFormBuilder(
             return null;
         }
 
+        const seq = ++loadDraftSeq;
         savingDraft.value = true;
         try {
             const response = await withDraftAbort((signal) =>
@@ -1124,6 +1200,9 @@ export function useFormBuilder(
                     signal,
                 }),
             );
+            if (disposed || seq !== loadDraftSeq) {
+                return null;
+            }
             const draft = response?.draft ?? null;
             if (draft) {
                 activeDraftId.value = draft.id;
@@ -1139,7 +1218,9 @@ export function useFormBuilder(
         } catch {
             return null;
         } finally {
-            savingDraft.value = false;
+            if (!disposed && seq === loadDraftSeq) {
+                savingDraft.value = false;
+            }
         }
     }
 
@@ -1172,7 +1253,10 @@ export function useFormBuilder(
 
     async function discardDraft(): Promise<void> {
         if (activeDraftId.value) {
-            await deleteDraft(activeDraftId.value);
+            const deleted = await deleteDraft(activeDraftId.value);
+            if (!deleted) {
+                return;
+            }
         }
         await autosave.clear();
         reset();
@@ -1243,10 +1327,15 @@ export function useFormBuilder(
     if (getCurrentScope()) {
         onScopeDispose(() => {
             disposed = true;
-            for (const timer of liveValidationTimers.values()) {
-                clearTimeout(timer);
+            clearLiveValidationTimers();
+            for (const settlePrior of pendingValidateResolvers) {
+                settlePrior(false);
             }
-            liveValidationTimers.clear();
+            pendingValidateResolvers.clear();
+            for (const settleSubmit of pendingSubmitSettles) {
+                settleSubmit();
+            }
+            pendingSubmitSettles.clear();
             for (const controller of pendingDraftAborts) {
                 controller.abort();
             }

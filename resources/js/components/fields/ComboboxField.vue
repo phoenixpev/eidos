@@ -214,11 +214,13 @@ function handleClear(): void {
     }
 }
 
-watch(searchText, (term) => {
+function handleSearchInput(event: Event): void {
+    const target = event.target as HTMLInputElement;
+    searchText.value = target.value;
     if (isRemote.value) {
-        remote.setSearch(term);
+        remote.setSearch(target.value);
     }
-});
+}
 
 watch(open, (isOpen) => {
     if (isOpen && isRemote.value && !remote.isWaiting.value && !remote.hasLoaded.value) {
@@ -313,6 +315,7 @@ const singleModelValue = computed<string | number | undefined>(() => {
                             :aria-required="ariaRequired"
                             data-slot="field-input"
                             :class="cn(inputClasses, isClearable ? 'pe-16' : 'pe-9')"
+                            @input="handleSearchInput"
                             @blur="emit('blur', $event)"
                             @focus="emit('focus', $event)"
                         />
@@ -432,6 +435,7 @@ const singleModelValue = computed<string | number | undefined>(() => {
                             :aria-required="ariaRequired"
                             data-slot="field-input"
                             :class="cn(inputClasses, isClearable ? 'pe-16' : 'pe-9')"
+                            @input="handleSearchInput"
                             @blur="emit('blur', $event)"
                             @focus="emit('focus', $event)"
                         />
