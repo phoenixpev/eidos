@@ -1,0 +1,78 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Eidos\Forms\Fields\Traits;
+
+trait HasSecurity
+{
+    protected bool $encrypted = false;
+
+    protected bool $redacted = false;
+
+    protected bool $sensitive = false;
+
+    protected bool $excludeFromDrafts = false;
+
+    protected bool $excludeFromAutosave = false;
+
+    public function encrypted(bool $encrypted = true): static
+    {
+        $this->encrypted = $encrypted;
+
+        return $this;
+    }
+
+    public function isEncrypted(): bool
+    {
+        return $this->encrypted;
+    }
+
+    public function redacted(bool $redacted = true): static
+    {
+        $this->redacted = $redacted;
+
+        return $this;
+    }
+
+    public function isRedacted(): bool
+    {
+        return $this->redacted;
+    }
+
+    public function sensitive(bool $sensitive = true): static
+    {
+        $this->sensitive = $sensitive;
+
+        return $this;
+    }
+
+    public function isSensitive(): bool
+    {
+        return $this->sensitive;
+    }
+
+    public function excludeFromDrafts(bool $exclude = true): static
+    {
+        $this->excludeFromDrafts = $exclude;
+
+        return $this;
+    }
+
+    public function isExcludedFromDrafts(): bool
+    {
+        return $this->excludeFromDrafts;
+    }
+
+    public function excludeFromAutosave(bool $exclude = true): static
+    {
+        $this->excludeFromAutosave = $exclude;
+
+        return $this;
+    }
+
+    public function isExcludedFromAutosave(): bool
+    {
+        return $this->excludeFromAutosave;
+    }
+}
