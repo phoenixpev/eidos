@@ -118,19 +118,48 @@ it('verifies all 8 ContextSigner checks in order', function (): void {
         ->toBe('tenant-a');
 });
 
-it('encrypts with __fb_enc marker without double-encrypting and decrypts nested payloads cleanly', function (): void {
+it('encrypts with __fb_enc marker without trusting client markers in encryptValue(), enforces declared paths and context binding, and detects/strips markers', function (): void {
     $once = FieldEncryption::encryptValue('123-45-6789');
     expect($once)->toHaveKey(FieldEncryption::MARKER_KEY);
     expect(FieldEncryption::isEncrypted($once))->toBeTrue();
     expect($once[FieldEncryption::MARKER_KEY])->not->toContain('123-45-6789');
 
+    // Hardened contract: encryptValue() does NOT trust or skip marker-shaped arrays.
     $twice = FieldEncryption::encryptValue($once);
-    expect($twice)->toBe($once);
-    expect(FieldEncryption::decryptValue($twice))->toBe('123-45-6789');
+    expect($twice)->not->toBe($once);
+    expect(FieldEncryption::isEncrypted($twice))->toBeTrue();
+    expect(FieldEncryption::decryptValue($twice))->toBe($once);
+    expect(FieldEncryption::decryptValue($once))->toBe('123-45-6789');
+
+    // Context-bound encryption rejects missing or mismatched context, and rejects legacy envelopes when context is required.
+    $ctxEncrypted = FieldEncryption::encryptValue('bound-secret', 'ctx-alpha');
+    expect(FieldEncryption::decryptValue($ctxEncrypted, 'ctx-alpha'))->toBe('bound-secret');
+    expect(FieldEncryption::decryptValue($ctxEncrypted, 'ctx-beta'))->toBeNull();
+    expect(FieldEncryption::decryptValue($ctxEncrypted))->toBeNull();
+    expect(FieldEncryption::decryptValue($once, 'ctx-alpha'))->toBeNull();
 
     // Plain strings and non-marker arrays pass through decryptValue untouched.
     expect(FieldEncryption::decryptValue('plain'))->toBe('plain');
     expect(FieldEncryption::decryptValue(['__fb_enc' => 'x', 'extra' => 'y']))->toBe(['__fb_enc' => 'x', 'extra' => 'y']);
+
+    // containsMarker() and stripMarkers() detect and remove nested markers safely.
+    $dirtyInput = [
+        'name' => 'Alice',
+        'forged' => $once,
+        'nested' => ['marker' => $once, 'keep' => 'yes'],
+        'list' => ['safe', $once, ['inner' => $once, 'label' => 'row']],
+        'not_a_marker' => ['__fb_enc' => 'x', 'extra' => 'y'],
+    ];
+    expect(FieldEncryption::containsMarker($dirtyInput))->toBeTrue();
+    expect(FieldEncryption::containsMarker(['__fb_enc' => 'x', 'extra' => 'y']))->toBeFalse();
+    expect(FieldEncryption::containsMarker(['plain' => 'value']))->toBeFalse();
+    expect(FieldEncryption::stripMarkers($once))->toBeNull();
+    expect(FieldEncryption::stripMarkers($dirtyInput))->toBe([
+        'name' => 'Alice',
+        'nested' => ['keep' => 'yes'],
+        'list' => ['safe', ['label' => 'row']],
+        'not_a_marker' => ['__fb_enc' => 'x', 'extra' => 'y'],
+    ]);
 
     $payload = [
         'name' => 'Alice',
@@ -142,17 +171,34 @@ it('encrypts with __fb_enc marker without double-encrypting and decrypts nested 
         ],
     ];
 
-    $encrypted = FieldEncryption::encryptPayload($payload, ['ssn', 'empty_secret', 'items.*.api_key']);
+    $declaredPaths = ['ssn', 'empty_secret', 'items.*.api_key'];
+    $encrypted = FieldEncryption::encryptPayload($payload, $declaredPaths);
     expect($encrypted['name'])->toBe('Alice');
     expect($encrypted['empty_secret'])->toBeNull();
     expect(FieldEncryption::isEncrypted($encrypted['ssn']))->toBeTrue();
     expect(FieldEncryption::isEncrypted($encrypted['items'][0]['api_key']))->toBeTrue();
     expect(FieldEncryption::isEncrypted($encrypted['items'][1]['api_key']))->toBeTrue();
 
-    // Encrypting again preserves identical ciphertexts.
-    expect(FieldEncryption::encryptPayload($encrypted, ['ssn', 'items.*.api_key']))->toBe($encrypted);
+    // Encrypting an already-encrypted server payload via encryptPayload() preserves ciphertexts.
+    expect(FieldEncryption::encryptPayload($encrypted, $declaredPaths))->toBe($encrypted);
 
-    expect(FieldEncryption::decryptPayload($encrypted))->toBe($payload);
+    // Without declared paths, decryptPayload() leaves markers untouched.
+    expect(FieldEncryption::decryptPayload($encrypted))->toBe($encrypted);
+    expect(FieldEncryption::decryptPayload($encrypted, $declaredPaths))->toBe($payload);
+
+    // Arbitrary undeclared marker stays undecrypted even when other paths are declared.
+    $withUndeclared = [...$encrypted, 'arbitrary' => FieldEncryption::encryptValue('do-not-decrypt')];
+    $partiallyDecrypted = FieldEncryption::decryptPayload($withUndeclared, ['ssn']);
+    expect($partiallyDecrypted['ssn'])->toBe('999-00-1111');
+    expect($partiallyDecrypted['arbitrary'])->toBe($withUndeclared['arbitrary']);
+    expect(FieldEncryption::isEncrypted($partiallyDecrypted['items'][0]['api_key']))->toBeTrue();
+
+    // Context-bound payload round-trip and mismatch rejection.
+    $ctxPayload = FieldEncryption::encryptPayload($payload, $declaredPaths, 'form:vault|user:1');
+    expect(FieldEncryption::decryptPayload($ctxPayload, $declaredPaths, 'form:vault|user:1'))->toBe($payload);
+    $wrongCtx = FieldEncryption::decryptPayload($ctxPayload, $declaredPaths, 'form:vault|user:2');
+    expect($wrongCtx['ssn'])->toBeNull();
+    expect($wrongCtx['items'][0]['api_key'])->toBeNull();
 });
 
 it('redacts exact and wildcard paths with [REDACTED]', function (): void {
@@ -228,8 +274,8 @@ it('generates deterministic SSR-safe DOM IDs matching slug parity rules includin
     expect(IdHelper::errorId('my-form', 'email'))->toBe('fb-my-form-email-error');
     expect(IdHelper::labelId('my-form', 'email'))->toBe('fb-my-form-email-label');
 
-    // Empty / punctuation-only slug edge case documented accurately.
+    // Empty / punctuation-only slug edge case falls back to safe non-trailing-dash IDs.
     expect(IdHelper::slug('!!!'))->toBe('');
-    expect(IdHelper::make('my-form', '!!!'))->toBe('fb-my-form-');
-    expect(IdHelper::make('', ''))->toBe('fb--');
+    expect(IdHelper::make('my-form', '!!!'))->toBe('fb-my-form-field');
+    expect(IdHelper::make('', ''))->toBe('fb-form-field');
 });

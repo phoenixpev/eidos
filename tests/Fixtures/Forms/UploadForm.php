@@ -33,7 +33,7 @@ final class UploadForm extends AbstractForm
             TextInput::make('title')->label('Title')->required(),
             FileUpload::make('document')
                 ->label('Document')
-                ->accept(['application/pdf', 'text/plain', 'image/svg+xml'])
+                ->accept(['application/pdf', 'text/plain'])
                 ->maxFileSize(2048)
                 ->disk('public')
                 ->directory('permanent/docs'),
