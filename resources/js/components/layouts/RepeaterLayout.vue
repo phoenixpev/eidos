@@ -336,6 +336,28 @@ function commitRows(nextRows: Record<string, unknown>[]): void {
     runtime.setValue(repeaterPath.value, nextRows);
 }
 
+function restoreFocusAfterAdd(newIndex: number): void {
+    void nextTick(() => {
+        if (!rootRef.value) {
+            return;
+        }
+        const rowEl = rootRef.value.querySelector<HTMLElement>(
+            `[data-repeater-index="${newIndex}"]`,
+        );
+        const target =
+            rowEl?.querySelector<HTMLElement>(
+                '[data-slot="field-input"]:not([disabled]):not([tabindex="-1"]):not(.sr-only), input:not([type="hidden"]):not([disabled]):not([tabindex="-1"]):not(.sr-only), select:not([disabled]):not([tabindex="-1"]):not(.sr-only), textarea:not([disabled]):not([tabindex="-1"]):not(.sr-only)',
+            ) ??
+            rootRef.value.querySelector<HTMLButtonElement>(
+                'button[data-repeater-action="add"]:not(:disabled)',
+            ) ??
+            rowEl?.querySelector<HTMLButtonElement>(
+                'button[data-repeater-action="remove"]:not(:disabled)',
+            );
+        target?.focus();
+    });
+}
+
 function addItem(): void {
     if (!canAdd.value) {
         return;
@@ -347,6 +369,7 @@ function addItem(): void {
         expandedKeys.value = [...expandedKeys.value, key];
     }
     commitRows(nextRows);
+    restoreFocusAfterAdd(nextRows.length - 1);
 }
 
 function removeItem(index: number): void {
@@ -377,12 +400,14 @@ function cloneItem(index: number): void {
     const cloned = cloneValue(source);
     const key = getRowKey(cloned);
     const nextRows = [...rows.value];
-    nextRows.splice(index + 1, 0, cloned);
+    const newIndex = index + 1;
+    nextRows.splice(newIndex, 0, cloned);
     if (isCollapsible.value) {
         expandedKeys.value = [...expandedKeys.value, key];
     }
     commitRows(nextRows);
     applyRemappedErrors((oldIdx) => (oldIdx > index ? oldIdx + 1 : oldIdx));
+    restoreFocusAfterAdd(newIndex);
 }
 
 function moveItem(from: number, to: number): void {

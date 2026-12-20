@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui';
-import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue';
 import { useOptionalFormRuntime, useRepeaterRow } from '../../composables/context';
 import { useRemoteOptions } from '../../composables/useRemoteOptions';
 import { cn } from '../../engine/cn';
@@ -26,6 +26,16 @@ const open = shallowRef(false);
 const localSearch = shallowRef('');
 const activeIndex = shallowRef(0);
 const searchInputRef = useTemplateRef<HTMLInputElement>('searchInput');
+let focusRafId: number | null = null;
+
+function cancelFocusRaf(): void {
+    if (focusRafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(focusRafId);
+        focusRafId = null;
+    }
+}
+
+onBeforeUnmount(cancelFocusRaf);
 
 const isRemote = computed(() => props.field.remote !== null);
 const isSearchable = computed(() =>
@@ -220,6 +230,83 @@ function handleSearchKeydown(event: KeyboardEvent): void {
     }
 }
 
+function findFirstEnabledIndex(): number {
+    const idx = visibleOptions.value.findIndex((opt) => !isOptionBlocked(opt));
+    return idx >= 0 ? idx : 0;
+}
+
+function findLastEnabledIndex(): number {
+    for (let i = visibleOptions.value.length - 1; i >= 0; i -= 1) {
+        const opt = visibleOptions.value[i];
+        if (opt && !isOptionBlocked(opt)) {
+            return i;
+        }
+    }
+    return Math.max(0, visibleOptions.value.length - 1);
+}
+
+function stepEnabledIndex(start: number, delta: 1 | -1): number {
+    const count = visibleOptions.value.length;
+    if (count === 0) {
+        return 0;
+    }
+    for (let step = 1; step <= count; step += 1) {
+        const candidate = (start + delta * step + count) % count;
+        const opt = visibleOptions.value[candidate];
+        if (opt && !isOptionBlocked(opt)) {
+            return candidate;
+        }
+    }
+    return Math.min(Math.max(start, 0), count - 1);
+}
+
+function focusActiveOption(): void {
+    void nextTick(() => {
+        if (typeof document === 'undefined' || visibleOptions.value.length === 0) {
+            return;
+        }
+        const idx = Math.min(Math.max(activeIndex.value, 0), visibleOptions.value.length - 1);
+        const el = document.getElementById(optionId(idx));
+        el?.focus();
+        if (el && typeof el.scrollIntoView === 'function') {
+            el.scrollIntoView({ block: 'nearest' });
+        }
+    });
+}
+
+function handleListboxKeydown(event: KeyboardEvent): void {
+    if (isSearchable.value) {
+        return;
+    }
+    const count = visibleOptions.value.length;
+    if (count === 0) {
+        return;
+    }
+    if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        activeIndex.value = stepEnabledIndex(activeIndex.value, 1);
+        focusActiveOption();
+    } else if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        activeIndex.value = stepEnabledIndex(activeIndex.value, -1);
+        focusActiveOption();
+    } else if (event.key === 'Home') {
+        event.preventDefault();
+        activeIndex.value = findFirstEnabledIndex();
+        focusActiveOption();
+    } else if (event.key === 'End') {
+        event.preventDefault();
+        activeIndex.value = findLastEnabledIndex();
+        focusActiveOption();
+    } else if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        const opt = visibleOptions.value[activeIndex.value];
+        if (opt) {
+            toggleOption(opt);
+        }
+    }
+}
+
 watch(
     () => visibleOptions.value.length,
     (count) => {
@@ -232,14 +319,26 @@ watch(
 );
 
 watch(open, (isOpen) => {
+    cancelFocusRaf();
     if (isOpen) {
-        activeIndex.value = 0;
+        activeIndex.value = findFirstEnabledIndex();
         if (isRemote.value && !remote.isWaiting.value && !remote.hasLoaded.value) {
             void remote.fetchOptions({ targetPage: 1 });
         }
-        requestAnimationFrame(() => {
-            searchInputRef.value?.focus();
-        });
+        if (typeof requestAnimationFrame === 'function') {
+            focusRafId = requestAnimationFrame(() => {
+                focusRafId = null;
+                if (isSearchable.value) {
+                    searchInputRef.value?.focus();
+                } else {
+                    focusActiveOption();
+                }
+            });
+        } else if (isSearchable.value) {
+            void nextTick(() => searchInputRef.value?.focus());
+        } else {
+            focusActiveOption();
+        }
     } else {
         localSearch.value = '';
         if (isRemote.value && remote.search.value !== '') {
@@ -325,11 +424,11 @@ const activeOptionId = computed<string | undefined>(() => {
                         <button
                             :id="id"
                             type="button"
-                            role="combobox"
+                            :role="isSearchable ? undefined : 'combobox'"
                             :disabled="isControlDisabled"
                             :aria-expanded="open"
                             :aria-controls="open ? listboxId : undefined"
-                            aria-haspopup="listbox"
+                            :aria-haspopup="isSearchable ? 'dialog' : 'listbox'"
                             :aria-describedby="describedBy"
                             :aria-invalid="invalid"
                             :aria-required="ariaRequired"
@@ -435,6 +534,7 @@ const activeOptionId = computed<string | undefined>(() => {
                                 aria-multiselectable="true"
                                 :aria-label="field.label"
                                 class="max-h-60 overflow-y-auto p-1"
+                                @keydown="handleListboxKeydown"
                             >
                                 <button
                                     v-for="(opt, idx) in visibleOptions"
@@ -442,6 +542,7 @@ const activeOptionId = computed<string | undefined>(() => {
                                     :key="`${typeof opt.value}:${String(opt.value)}`"
                                     type="button"
                                     role="option"
+                                    :tabindex="isSearchable ? -1 : idx === activeIndex ? 0 : -1"
                                     :aria-selected="isSelected(opt.value)"
                                     :disabled="isOptionBlocked(opt)"
                                     :class="
@@ -453,6 +554,7 @@ const activeOptionId = computed<string | undefined>(() => {
                                         )
                                     "
                                     @mouseenter="activeIndex = idx"
+                                    @mousedown.prevent
                                     @click="toggleOption(opt)"
                                 >
                                     <span

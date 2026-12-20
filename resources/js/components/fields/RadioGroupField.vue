@@ -179,6 +179,7 @@ watch(
                             :id="optionDomId(opt.value, idx)"
                             :value="String(opt.value)"
                             :disabled="isControlDisabled || opt.disabled"
+                            data-slot="field-input"
                             :class="
                                 cn(
                                     'border-fb-border bg-fb-surface data-[state=checked]:border-fb-primary focus-visible:ring-fb-ring mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-full border transition-colors motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2',

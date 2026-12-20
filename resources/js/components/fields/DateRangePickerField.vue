@@ -26,11 +26,11 @@ function normalizeDateValue(raw: unknown): string {
 }
 
 const minBound = computed(() => {
-    const val = normalizeDateValue(props.field.props.min);
+    const val = normalizeDateValue(props.field.props.minDate ?? props.field.props.min);
     return val || undefined;
 });
 const maxBound = computed(() => {
-    const val = normalizeDateValue(props.field.props.max);
+    const val = normalizeDateValue(props.field.props.maxDate ?? props.field.props.max);
     return val || undefined;
 });
 const clearable = computed(() => props.field.props.clearable !== false);

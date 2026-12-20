@@ -153,24 +153,35 @@ async function focusField(entry: SummaryEntry): Promise<void> {
         typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
             ? CSS.escape(entry.path)
             : entry.path.replace(/"/g, '\\"');
-    const wrapper =
-        document.getElementById(fieldId) ??
-        document.querySelector<HTMLElement>(`[data-form-field="${escapedPath}"]`);
+    const byId = document.getElementById(fieldId);
+    const fieldWrapper = document.querySelector<HTMLElement>(
+        `[data-form-field="${escapedPath}"]`,
+    );
+    const primarySelector =
+        '[data-slot="field-input"]:not([disabled]):not([tabindex="-1"]):not(.sr-only), input:not([type="hidden"]):not([disabled]):not([tabindex="-1"]):not(.sr-only), select:not([disabled]):not([tabindex="-1"]):not(.sr-only), textarea:not([disabled]):not([tabindex="-1"]):not(.sr-only)';
+    const fallbackSelector =
+        'button:not([disabled]):not([tabindex="-1"]):not(.sr-only), [tabindex]:not([tabindex="-1"]):not([disabled]):not(.sr-only)';
 
-    if (!wrapper) {
+    const directFocusable =
+        byId &&
+        !byId.matches('[tabindex="-1"], .sr-only, [disabled]') &&
+        byId.matches(
+            'input:not([type="hidden"]), select, textarea, [data-slot="field-input"], button, [tabindex]',
+        )
+            ? byId
+            : null;
+
+    const container = fieldWrapper ?? byId;
+    if (!container) {
         return;
     }
 
     const focusTarget =
-        wrapper.matches('input:not([type="hidden"]), select, textarea, [data-slot="field-input"], button, [tabindex]')
-            ? wrapper
-            : (wrapper.querySelector<HTMLElement>(
-                  '[data-slot="field-input"]:not([disabled]), input:not([type="hidden"]):not([disabled]), select:not([disabled]), textarea:not([disabled])',
-              ) ??
-              wrapper.querySelector<HTMLElement>(
-                  'button:not([disabled]), [tabindex]:not([tabindex="-1"])',
-              ) ??
-              wrapper);
+        directFocusable ??
+        container.querySelector<HTMLElement>(primarySelector) ??
+        container.querySelector<HTMLElement>(fallbackSelector) ??
+        fieldWrapper ??
+        container;
 
     const reduceMotion =
         typeof window !== 'undefined' &&

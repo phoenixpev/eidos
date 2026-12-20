@@ -5,6 +5,7 @@ export const MIN_HEADING_LEVEL = 2;
 export const MAX_HEADING_LEVEL = 6;
 
 export const MAX_REGEX_LENGTH = 256;
+export const MAX_REGEX_SUBJECT_LENGTH = 16384;
 
 export const MULTI_VALUE_COMPONENTS = new Set<string>([
     'multi-select',

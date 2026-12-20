@@ -402,6 +402,8 @@ const pendingAnnouncement = computed(() => {
         : `Uploading ${count} images...`;
 });
 
+const helperMetaId = computed(() => `${props.id}-meta`);
+
 const helperMeta = computed(() => {
     const parts: string[] = [];
     if (minDimensionsLabel.value) {
@@ -415,6 +417,13 @@ const helperMeta = computed(() => {
     }
     return parts.join(' • ');
 });
+
+function mergeDescribedBy(base: string | undefined): string | undefined {
+    const ids = [base, helperMeta.value ? helperMetaId.value : undefined].filter(
+        (item): item is string => Boolean(item),
+    );
+    return ids.length > 0 ? ids.join(' ') : undefined;
+}
 </script>
 
 <template>
@@ -441,10 +450,9 @@ const helperMeta = computed(() => {
                     :multiple="isMultiple"
                     :disabled="isControlDisabled"
                     :required="required && items.length === 0"
-                    :aria-describedby="describedBy"
+                    :aria-describedby="mergeDescribedBy(describedBy)"
                     :aria-invalid="invalid"
                     :aria-required="ariaRequired"
-                    data-slot="field-input"
                     @change="handleFileInputChange"
                 />
 
@@ -470,7 +478,14 @@ const helperMeta = computed(() => {
                     <button
                         type="button"
                         :disabled="isControlDisabled"
-                        :aria-label="items.length > 0 ? 'Replace avatar image' : 'Upload avatar image'"
+                        :aria-label="
+                            items.length > 0
+                                ? `Replace ${field.label}`
+                                : `Upload ${field.label}`
+                        "
+                        :aria-describedby="mergeDescribedBy(describedBy)"
+                        :aria-invalid="invalid"
+                        data-slot="field-input"
                         :class="
                             cn(
                                 'border-fb-border bg-fb-surface-muted focus-visible:ring-fb-ring relative flex size-20 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 border-dashed transition-colors motion-safe:duration-150 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2',
@@ -522,8 +537,17 @@ const helperMeta = computed(() => {
                             <button
                                 type="button"
                                 :disabled="isControlDisabled"
+                                :aria-label="
+                                    items.length > 0
+                                        ? `Change ${field.label}`
+                                        : `Upload ${field.label}`
+                                "
+                                :aria-describedby="mergeDescribedBy(describedBy)"
+                                :aria-invalid="invalid"
                                 class="fb-touch-target border-fb-border bg-fb-surface text-fb-foreground hover:bg-fb-surface-muted focus-visible:ring-fb-ring inline-flex items-center rounded-[var(--radius-fb-input)] border px-3 py-1.5 text-xs font-medium disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2"
                                 @click="openFilePicker"
+                                @blur="emit('blur', $event)"
+                                @focus="emit('focus', $event)"
                             >
                                 {{ items.length > 0 ? 'Change photo' : 'Upload photo' }}
                             </button>
@@ -536,7 +560,7 @@ const helperMeta = computed(() => {
                                 Remove
                             </button>
                         </div>
-                        <p v-if="helperMeta" class="text-fb-muted text-xs">
+                        <p v-if="helperMeta" :id="helperMetaId" class="text-fb-muted text-xs">
                             {{ helperMeta }}
                         </p>
                     </div>
@@ -581,13 +605,23 @@ const helperMeta = computed(() => {
                                 <button
                                     type="button"
                                     :disabled="isControlDisabled"
+                                    :aria-label="
+                                        isMultiple
+                                            ? `Browse images for ${field.label}`
+                                            : `Browse image for ${field.label}`
+                                    "
+                                    :aria-describedby="mergeDescribedBy(describedBy)"
+                                    :aria-invalid="invalid"
+                                    data-slot="field-input"
                                     class="fb-touch-target text-fb-primary focus-visible:ring-fb-ring rounded-sm font-medium underline-offset-4 hover:underline disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2"
                                     @click="openFilePicker"
+                                    @blur="emit('blur', $event)"
+                                    @focus="emit('focus', $event)"
                                 >
                                     browse
                                 </button>
                             </p>
-                            <p v-if="helperMeta" class="text-fb-muted text-xs">
+                            <p v-if="helperMeta" :id="helperMetaId" class="text-fb-muted text-xs">
                                 {{ helperMeta }}
                             </p>
                         </div>
