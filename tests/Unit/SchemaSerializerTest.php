@@ -3,6 +3,12 @@
 declare(strict_types=1);
 
 use Eidos\Forms\Facades\FormBuilder;
+use Eidos\Forms\Fields\RadioGroup;
+use Eidos\Forms\Fields\Textarea;
+use Eidos\Forms\Fields\TextInput;
+use Eidos\Forms\Forms\AbstractForm;
+use Eidos\Forms\Forms\FormConfig;
+use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Tests\Fixtures\Forms\KitchenSinkForm;
 use Eidos\Forms\Tests\Fixtures\Models\Project;
 use Illuminate\Http\Request;
@@ -163,4 +169,103 @@ it('issues lazy schema_load tokens through FormBuilder facade', function (): voi
     $token = FormBuilder::schemaToken(KitchenSinkForm::class, request: $request);
 
     expect($token)->toBeString()->not->toBe('');
+});
+
+it('encodes empty top-level maps as JSON objects and emits hardened RadioGroup, Repeater, and optional text contracts', function (): void {
+    $emptyForm = new class extends AbstractForm
+    {
+        public function id(): string
+        {
+            return 'minimal-contract-form';
+        }
+
+        public function configure(FormConfig $config): void
+        {
+            $config->endpoint('/minimal-contract', 'POST');
+        }
+
+        public function schema(): array
+        {
+            return [
+                TextInput::make('note')->label('Note'),
+                Textarea::make('description')->label('Description'),
+                RadioGroup::make('plan')
+                    ->label('Plan')
+                    ->options(['basic' => 'Basic', 'pro' => 'Pro'])
+                    ->card(),
+                RadioGroup::make('mode')
+                    ->label('Mode')
+                    ->options(['fast' => 'Fast', 'safe' => 'Safe']),
+            ];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return $data;
+        }
+    };
+
+    $props = $emptyForm->toInertiaProps(makeSchemaRequest());
+
+    expect($props['initialValues'])->toBeInstanceOf(stdClass::class);
+    expect($props['readOnlyValues'])->toBeInstanceOf(stdClass::class);
+    expect($props['deprecatedFields'])->toBeInstanceOf(stdClass::class);
+
+    $json = json_encode($props, JSON_THROW_ON_ERROR);
+    expect($json)->toContain('"initialValues":{}');
+    expect($json)->toContain('"readOnlyValues":{}');
+    expect($json)->toContain('"deprecatedFields":{}');
+
+    $byName = [];
+    foreach (collectNodesByComponent($props['schema']) as $node) {
+        if (($node['name'] ?? '') !== '') {
+            $byName[$node['name']] = $node;
+        }
+    }
+
+    expect($byName['plan']['props']['layout'])->toBe('cards');
+    expect($byName['mode']['props']['layout'])->toBe('list');
+
+    $repeaterForm = new class extends AbstractForm
+    {
+        public function id(): string
+        {
+            return 'repeater-contract-form';
+        }
+
+        public function configure(FormConfig $config): void
+        {
+            $config->endpoint('/repeater-contract', 'POST');
+        }
+
+        public function schema(): array
+        {
+            return [
+                Repeater::make('entries')
+                    ->label('Entries')
+                    ->minItems(2)
+                    ->emptyState('No entries yet')
+                    ->schema([
+                        TextInput::make('value')->label('Value'),
+                    ]),
+            ];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return $data;
+        }
+    };
+
+    $repeaterProps = $repeaterForm->toInertiaProps(makeSchemaRequest());
+    $entriesNode = collect(collectNodesByComponent($repeaterProps['schema']))->firstWhere('name', 'entries');
+    expect($entriesNode['props']['emptyMessage'])->toBe('No entries yet');
+
+    $repeater = Repeater::make('entries')->minItems(2)->schema([TextInput::make('value')]);
+    expect($repeater->getRules([]))->toContain('required', 'array', 'min:2');
+    expect($repeater->getRules([])[0])->toBe('required');
+
+    expect(TextInput::make('note')->getRules([]))->toContain('nullable', 'string');
+    expect(Textarea::make('description')->getRules([]))->toContain('nullable', 'string');
+    expect(TextInput::make('required_note')->required()->getRules([]))->not->toContain('nullable');
 });

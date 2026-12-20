@@ -44,7 +44,7 @@ beforeEach(function (): void {
     UploadForm::$lastHandledData = null;
 });
 
-it('rejects executable extensions (.php, .htaccess, .svgz) and spoofed MIME types via finfo', function (string $filename, string $content): void {
+it('rejects executable extensions (.php, .htaccess, .svg, .svgz) and spoofed MIME types via finfo', function (string $filename, string $content): void {
     $user = TestUser::query()->create(['name' => 'Sec Up', 'email' => uniqid('sec', true).'@test.local']);
     $token = UploadForm::make()->toInertiaProps(uploadRequestFor($user))['contextToken'];
 
@@ -59,6 +59,7 @@ it('rejects executable extensions (.php, .htaccess, .svgz) and spoofed MIME type
 })->with([
     'php shell' => ['shell.php', '<?php echo 1;'],
     'htaccess' => ['.htaccess', 'AddType application/x-httpd-php .txt'],
+    'svg vector' => ['vector.svg', '<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>'],
     'svgz compressed' => ['icon.svgz', "\x1f\x8b\x08\x00"],
     'spoofed php renamed to pdf' => ['invoice.pdf', '<?php echo "not a pdf"; ?>'],
 ]);
@@ -116,20 +117,18 @@ it('validates ImageUpload minDimensions and stores valid PNG dimensions accurate
     $this->get((string) $unsigned)->assertForbidden();
 });
 
-it('forces Content-Disposition attachment and X-Content-Type-Options nosniff for SVG previews and supports DELETE', function (): void {
-    $user = TestUser::query()->create(['name' => 'Svg Up', 'email' => 'svg-up@test.local']);
+it('forces attachment, nosniff, CSP sandbox, and Referrer-Policy no-referrer for non-image previews and supports DELETE', function (): void {
+    $user = TestUser::query()->create(['name' => 'Doc Up', 'email' => 'doc-up@test.local']);
     $other = TestUser::query()->create(['name' => 'Other Up', 'email' => 'other-up@test.local']);
 
     $userToken = UploadForm::make()->toInertiaProps(uploadRequestFor($user))['contextToken'];
     $otherToken = UploadForm::make()->toInertiaProps(uploadRequestFor($other))['contextToken'];
 
-    $svg = '<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>';
-
     $resp = $this->actingAs($user)
         ->withHeader('X-Form-Context-Token', $userToken)
         ->postJson('/_form-builder/upload-form/uploads/temp', [
             'field' => 'document',
-            'file' => UploadedFile::fake()->createWithContent('vector.svg', $svg),
+            'file' => UploadedFile::fake()->createWithContent('notes.txt', 'Plain text document body'),
         ])
         ->assertCreated();
 
@@ -138,8 +137,10 @@ it('forces Content-Disposition attachment and X-Content-Type-Options nosniff for
 
     $this->get($previewUrl)
         ->assertOk()
+        ->assertHeader('Content-Disposition', 'attachment; filename="notes.txt"')
         ->assertHeader('X-Content-Type-Options', 'nosniff')
-        ->assertHeader('Content-Disposition', 'attachment; filename="vector.svg"');
+        ->assertHeader('Content-Security-Policy', 'sandbox')
+        ->assertHeader('Referrer-Policy', 'no-referrer');
 
     // Other user cannot delete someone else's upload (404).
     $this->actingAs($other)

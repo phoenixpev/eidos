@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Eidos\Forms\Tests\Fixtures\Forms\HandlesSubmissionController;
 use Eidos\Forms\Tests\Fixtures\Forms\OnboardingWizardForm;
+use Eidos\Forms\Tests\Fixtures\Forms\OptionalTextForm;
 use Eidos\Forms\Tests\Fixtures\Forms\SecondaryValidationForm;
 use Eidos\Forms\Tests\Fixtures\Models\TestUser;
 use Illuminate\Http\Request;
@@ -214,4 +215,41 @@ it('isolates errorBags across two forms on the same page for both Precognition a
     expect($errorsBag->hasBag('secondary-form'))->toBeTrue();
     expect($errorsBag->getBag('onboarding-wizard')->has('nickname'))->toBeFalse();
     expect($errorsBag->getBag('secondary-form')->has('items'))->toBeFalse();
+});
+
+it('returns 204 for blank or null optional TextInput and Textarea fields during Precognition validation', function (array $payload): void {
+    $user = TestUser::query()->create(['name' => 'Opt Prec', 'email' => uniqid('opt', true).'@test.local']);
+    $token = OptionalTextForm::make()->toInertiaProps(precognitionRequestFor($user))['contextToken'];
+
+    $this->actingAs($user)
+        ->withHeaders([
+            'Precognition' => 'true',
+            'X-Form-Context-Token' => $token,
+        ])
+        ->postJson('/_form-builder/optional-text/validate', $payload)
+        ->assertNoContent()
+        ->assertHeader('Precognition', 'true')
+        ->assertHeader('Precognition-Success', 'true');
+})->with([
+    'empty strings' => [['title' => 'Valid Title', 'nickname' => '', 'bio' => '']],
+    'null values' => [['title' => 'Valid Title', 'nickname' => null, 'bio' => null]],
+    'omitted optional keys' => [['title' => 'Valid Title']],
+]);
+
+it('still returns 422 when optional TextInput or Textarea receives a non-string value or required TextInput is blank', function (): void {
+    $user = TestUser::query()->create(['name' => 'Opt Invalid', 'email' => 'opt-invalid@test.local']);
+    $token = OptionalTextForm::make()->toInertiaProps(precognitionRequestFor($user))['contextToken'];
+
+    $this->actingAs($user)
+        ->withHeaders([
+            'Precognition' => 'true',
+            'X-Form-Context-Token' => $token,
+        ])
+        ->postJson('/_form-builder/optional-text/validate', [
+            'title' => '',
+            'nickname' => ['not-a-string'],
+            'bio' => ['also-not-a-string'],
+        ])
+        ->assertStatus(422)
+        ->assertJsonStructure(['message', 'errors' => ['title', 'nickname', 'bio']]);
 });
