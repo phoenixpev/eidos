@@ -155,6 +155,9 @@ function readFlashPayload(pageInput: unknown, formId: string): FormFlashPayload 
             initialValues: isPlainObject(raw.initialValues) ? raw.initialValues : undefined,
             contextToken: typeof raw.contextToken === 'string' ? raw.contextToken : undefined,
             message: typeof raw.message === 'string' ? raw.message : undefined,
+            reloadOnly: Array.isArray(raw.reloadOnly)
+                ? raw.reloadOnly.filter((item): item is string => typeof item === 'string')
+                : undefined,
         };
     };
 
@@ -250,7 +253,9 @@ function collectExcludedAutosavePaths(nodes: SchemaNode[], prefix = ''): string[
             if (node.nodeType === 'field') {
                 if (node.excludeFromAutosave === true) {
                     if (currentPrefix) {
-                        const rel = node.path.startsWith('$.') ? node.path.slice(2) : node.name;
+                        const rel = node.path.startsWith('$.')
+                            ? node.path.slice(2)
+                            : node.path || node.name;
                         excluded.push(`${currentPrefix}.${rel}`);
                     } else {
                         excluded.push(node.path);
@@ -258,9 +263,10 @@ function collectExcludedAutosavePaths(nodes: SchemaNode[], prefix = ''): string[
                 }
             } else if (node.nodeType === 'container') {
                 if (REPEATER_COMPONENTS.has(node.component)) {
-                    const containerPath = currentPrefix
-                        ? `${currentPrefix}.${node.name}`
-                        : node.path;
+                    const rel = node.path.startsWith('$.')
+                        ? node.path.slice(2)
+                        : node.path || node.name;
+                    const containerPath = currentPrefix ? `${currentPrefix}.${rel}` : node.path;
                     walk(node.children, `${containerPath}.*`);
                 } else {
                     walk(node.children, currentPrefix);
@@ -933,7 +939,9 @@ export function useFormBuilder(
             reset(action?.preserveFields ?? []);
         } else if (behavior === 'close_and_refresh_parent') {
             options.onCloseModal?.();
-            const reloadOnly = action?.reloadOnly ?? [];
+            const actionReloadOnly = action?.reloadOnly ?? [];
+            const reloadOnly =
+                actionReloadOnly.length > 0 ? actionReloadOnly : (flash?.reloadOnly ?? []);
             if (reloadOnly.length > 0 && typeof router?.reload === 'function') {
                 router.reload({ only: reloadOnly });
                 didReload = true;

@@ -1,4 +1,4 @@
-import { MAX_REGEX_LENGTH } from '../registry/constants';
+import { MAX_REGEX_LENGTH, MAX_REGEX_SUBJECT_LENGTH } from '../registry/constants';
 import type { ConditionAst, ConditionLeaf, RepeaterRowScope } from '../types';
 import { getByPath } from './path';
 
@@ -156,7 +156,8 @@ function evaluateLeaf(
             if (
                 typeof fieldValue !== 'string' ||
                 typeof target !== 'string' ||
-                target.length > MAX_REGEX_LENGTH
+                target.length > MAX_REGEX_LENGTH ||
+                fieldValue.length > MAX_REGEX_SUBJECT_LENGTH
             ) {
                 return false;
             }

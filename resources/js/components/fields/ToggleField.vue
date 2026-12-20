@@ -75,7 +75,7 @@ function handleUpdate(value: unknown): void {
                     @focus="emit('focus', $event)"
                 >
                     <SwitchThumb
-                        class="bg-fb-surface pointer-events-none block size-4 rounded-full shadow-xs ring-0 transition-transform motion-safe:duration-150 data-[state=checked]:translate-x-5 rtl:data-[state=checked]:-translate-x-5 data-[state=unchecked]:translate-x-0"
+                        class="border-fb-border bg-fb-surface pointer-events-none block size-4 rounded-full border shadow-xs ring-0 transition-transform motion-safe:duration-150 data-[state=checked]:translate-x-5 data-[state=checked]:border-transparent rtl:data-[state=checked]:-translate-x-5 data-[state=unchecked]:translate-x-0"
                     />
                 </SwitchRoot>
 
