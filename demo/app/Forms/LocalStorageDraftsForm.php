@@ -53,13 +53,15 @@ final class LocalStorageDraftsForm extends DraftsAndAutosaveForm
                     ->columnSpan(['default' => 12, 'md' => 6]),
 
                 TextInput::make('recovery_note')
-                    ->label('Recovery Note (Unencrypted in local_storage)')
+                    ->label('Recovery Note')
+                    ->hint('Unencrypted in local_storage; encrypted in database drafts.')
                     ->placeholder('Unencrypted in browser autosave; encrypted in database drafts...')
                     ->encrypted()
                     ->columnSpan(['default' => 12, 'md' => 6]),
 
                 PasswordInput::make('api_secret')
-                    ->label('API Secret (Never Persisted)')
+                    ->label('API Secret')
+                    ->hint('Excluded from drafts and browser storage.')
                     ->placeholder('Excluded from draft & autosave payloads')
                     ->revealable()
                     ->columnSpan(['default' => 12, 'md' => 6]),
