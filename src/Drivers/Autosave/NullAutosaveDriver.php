@@ -1,0 +1,27 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Eidos\Forms\Drivers\Autosave;
+
+use Eidos\Forms\Contracts\AutosaveDriverContract;
+
+final class NullAutosaveDriver implements AutosaveDriverContract
+{
+    public function save(AutosaveKey $key, AutosavePayload $payload): ?AutosaveRecord
+    {
+        return null;
+    }
+
+    public function find(AutosaveKey $key): ?AutosaveRecord
+    {
+        return null;
+    }
+
+    public function delete(AutosaveKey $key): void {}
+
+    public function pruneExpired(): int
+    {
+        return 0;
+    }
+}
