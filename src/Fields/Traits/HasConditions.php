@@ -10,6 +10,7 @@ use Eidos\Forms\Conditions\ConditionEvaluator;
 use Eidos\Forms\Conditions\HiddenStateCleaner;
 use Eidos\Forms\DataProviders\OptionItem;
 use Eidos\Forms\Enums\ClearWhenHidden;
+use stdClass;
 
 trait HasConditions
 {
@@ -223,7 +224,7 @@ trait HasConditions
     }
 
     /**
-     * @return list<array{when: array<string, mixed>, attributes: array<string, mixed>}>
+     * @return list<array{when: array<string, mixed>, attributes: array<string, mixed>|stdClass}>
      */
     protected function serializeOverrides(): array
     {
@@ -239,7 +240,7 @@ trait HasConditions
 
                 return [
                     'when' => $entry['when']->toArray(),
-                    'attributes' => $attributes,
+                    'attributes' => $attributes === [] ? new stdClass : $attributes,
                 ];
             },
             $this->overrides,

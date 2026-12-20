@@ -9,6 +9,7 @@ use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Http\Middleware\RunFormMiddleware;
 use Eidos\Forms\Http\Middleware\VerifyFormContextToken;
 use Eidos\Forms\Support\ContextTokenPayload;
+use Eidos\Forms\Support\PrecognitionResponse;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -32,26 +33,7 @@ final class ValidateFormController
 
         $result = $form->validateRequest($request, isSubmit: false);
 
-        $headers = [
-            'Precognition' => 'true',
-            'Vary' => 'Precognition',
-        ];
-
-        $errorBag = $this->sanitizeErrorBag($request->header('X-Inertia-Error-Bag'));
-        if ($errorBag !== null) {
-            $headers['X-Inertia-Error-Bag'] = $errorBag;
-        }
-
-        if ($result['valid']) {
-            $headers['Precognition-Success'] = 'true';
-
-            return new Response('', 204, $headers);
-        }
-
-        return new JsonResponse([
-            'message' => $this->summarizeErrors($result['errors']),
-            'errors' => $result['errors'],
-        ], 422, $headers);
+        return PrecognitionResponse::make($request, $result);
     }
 
     private function resolveForm(Request $request): ?AbstractForm
@@ -69,48 +51,5 @@ final class ValidateFormController
         $resolved = $this->container->make($context->formClass);
 
         return $resolved instanceof AbstractForm ? $resolved : null;
-    }
-
-    private function sanitizeErrorBag(mixed $raw): ?string
-    {
-        if (! is_string($raw) || $raw === '') {
-            return null;
-        }
-
-        $cleaned = preg_replace('/[^a-zA-Z0-9_-]/', '', $raw);
-        if (! is_string($cleaned) || $cleaned === '') {
-            return null;
-        }
-
-        return substr($cleaned, 0, 120);
-    }
-
-    /**
-     * @param  array<string, list<string>>  $errors
-     */
-    private function summarizeErrors(array $errors): string
-    {
-        $first = null;
-        $totalMessages = 0;
-
-        foreach ($errors as $messages) {
-            foreach ($messages as $message) {
-                $first ??= $message;
-                $totalMessages++;
-            }
-        }
-
-        if ($first === null) {
-            return 'The given data was invalid.';
-        }
-
-        $remaining = $totalMessages - 1;
-        if ($remaining === 0) {
-            return $first;
-        }
-
-        $plural = $remaining === 1 ? 'error' : 'errors';
-
-        return "{$first} (and {$remaining} more {$plural}.)";
     }
 }

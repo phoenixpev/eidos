@@ -21,7 +21,9 @@ final class FormConfig
 {
     private const ALLOWED_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
 
-    private const ALLOWED_MODAL_SIDES = ['left', 'right', 'top', 'bottom', 'center'];
+    private const ALLOWED_MODAL_SIZES = ['sm', 'md', 'lg', 'xl', '2xl', 'full'];
+
+    private const ALLOWED_MODAL_SIDES = ['left', 'right'];
 
     protected string $endpointUrl = '';
 
@@ -252,9 +254,9 @@ final class FormConfig
 
     public function modal(string $size = 'lg', string $side = 'right', bool $hideTitle = false): static
     {
-        $normalizedSize = trim($size);
-        if ($normalizedSize === '') {
-            throw new \InvalidArgumentException('Modal size cannot be empty.');
+        $normalizedSize = strtolower(trim($size));
+        if (! in_array($normalizedSize, self::ALLOWED_MODAL_SIZES, true)) {
+            throw new \InvalidArgumentException("Invalid modal size [{$size}].");
         }
 
         $normalizedSide = strtolower(trim($side));

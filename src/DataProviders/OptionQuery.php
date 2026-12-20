@@ -21,7 +21,13 @@ final readonly class OptionQuery
 
     public function offset(): int
     {
-        return max(0, (max(1, $this->page) - 1) * max(1, $this->perPage));
+        $page = max(1, $this->page) - 1;
+        $perPage = max(1, $this->perPage);
+        if ($page > intdiv(PHP_INT_MAX, $perPage)) {
+            return PHP_INT_MAX;
+        }
+
+        return $page * $perPage;
     }
 
     public function dependency(string $key, mixed $default = null): mixed

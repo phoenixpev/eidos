@@ -13,6 +13,8 @@ use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\Query\Builder;
+use Illuminate\Database\QueryException;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
 
@@ -76,7 +78,7 @@ final class DatabaseDraftDriver implements DraftDriverContract
 
             $createdAt = $this->parseUtc(property_exists($existingRow, 'created_at') ? $existingRow->created_at : null) ?? $now;
         } else {
-            $this->connection->table($this->table)->insert([
+            $insertRow = [
                 'id' => $draftId,
                 'tenant_id' => $key->tenantIdString(),
                 'form_key' => $key->formKey,
@@ -90,9 +92,41 @@ final class DatabaseDraftDriver implements DraftDriverContract
                 'expires_at' => $expiresAt->toDateTimeString(),
                 'created_at' => $now->toDateTimeString(),
                 'updated_at' => $now->toDateTimeString(),
-            ]);
+            ];
 
             $createdAt = $now;
+
+            try {
+                $this->connection->table($this->table)->insert($insertRow);
+            } catch (QueryException $exception) {
+                if (! $this->isUniqueConstraintViolation($exception)) {
+                    throw $exception;
+                }
+
+                $collidingRow = $this->applyScope($this->connection->table($this->table), $key)
+                    ->where('id', $draftId)
+                    ->first();
+
+                if ($collidingRow !== null) {
+                    $this->applyScope($this->connection->table($this->table), $key)
+                        ->where('id', $draftId)
+                        ->update([
+                            'label' => $payload->label,
+                            'version' => $payload->version,
+                            'schema_hash' => $payload->schemaHash,
+                            'last_active_step' => $payload->lastActiveStep,
+                            'payload' => $encodedPayload,
+                            'expires_at' => $expiresAt->toDateTimeString(),
+                            'updated_at' => $now->toDateTimeString(),
+                        ]);
+
+                    $createdAt = $this->parseUtc(property_exists($collidingRow, 'created_at') ? $collidingRow->created_at : null) ?? $now;
+                } else {
+                    $draftId = Str::orderedUuid()->toString();
+                    $insertRow['id'] = $draftId;
+                    $this->connection->table($this->table)->insert($insertRow);
+                }
+            }
         }
 
         $record = new DraftRecord(
@@ -153,6 +187,20 @@ final class DatabaseDraftDriver implements DraftDriverContract
         $rows = $this->applyNotExpired(
             $this->applyScope($this->connection->table($this->table), $key),
         )
+            ->select([
+                'id',
+                'tenant_id',
+                'form_key',
+                'owner_key',
+                'subject_id',
+                'label',
+                'version',
+                'schema_hash',
+                'last_active_step',
+                'expires_at',
+                'created_at',
+                'updated_at',
+            ])
             ->orderByDesc('updated_at')
             ->orderByDesc('created_at')
             ->get();
@@ -199,10 +247,47 @@ final class DatabaseDraftDriver implements DraftDriverContract
 
     public function pruneExpired(): int
     {
-        return $this->connection->table($this->table)
-            ->whereNotNull('expires_at')
-            ->where('expires_at', '<=', CarbonImmutable::now('UTC')->toDateTimeString())
-            ->delete();
+        $now = CarbonImmutable::now('UTC')->toDateTimeString();
+        $totalDeleted = 0;
+
+        while (true) {
+            /** @var list<string> $ids */
+            $ids = $this->connection->table($this->table)
+                ->whereNotNull('expires_at')
+                ->where('expires_at', '<=', $now)
+                ->limit(1000)
+                ->pluck('id')
+                ->filter(static fn (mixed $id): bool => is_string($id) && $id !== '')
+                ->values()
+                ->all();
+
+            if ($ids === []) {
+                break;
+            }
+
+            $deleted = $this->connection->table($this->table)
+                ->whereIn('id', $ids)
+                ->delete();
+
+            $totalDeleted += $deleted;
+
+            if ($deleted === 0) {
+                break;
+            }
+        }
+
+        return $totalDeleted;
+    }
+
+    private function isUniqueConstraintViolation(QueryException $exception): bool
+    {
+        if ($exception instanceof UniqueConstraintViolationException) {
+            return true;
+        }
+
+        $sqlState = (string) $exception->getCode();
+
+        return in_array($sqlState, ['23000', '23505'], true);
     }
 
     private function applyScope(Builder $query, DraftKey $key): Builder

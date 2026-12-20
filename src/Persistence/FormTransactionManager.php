@@ -6,6 +6,7 @@ namespace Eidos\Forms\Persistence;
 
 use Closure;
 use Illuminate\Container\Container as IlluminateContainer;
+use Illuminate\Database\Connection;
 use Illuminate\Database\ConnectionResolverInterface;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -16,7 +17,7 @@ final class FormTransactionManager
     /**
      * Stack of active transaction ledger frames supporting nested `run()` calls.
      *
-     * @var list<array{files: list<array{disk: string, path: string}>, cleanups: list<Closure>}>
+     * @var list<array{files: list<array{disk: string, path: string, form_id: string|null}>, cleanups: list<Closure>}>
      */
     private array $frames = [];
 
@@ -24,14 +25,18 @@ final class FormTransactionManager
         private readonly ?ConnectionResolverInterface $db = null,
     ) {}
 
-    public function run(Closure $callback): mixed
+    public function run(Closure $callback, ?string $connectionName = null): mixed
     {
         $this->frames[] = [
             'files' => [],
             'cleanups' => [],
         ];
 
-        $connection = $this->db !== null ? $this->db->connection() : DB::connection();
+        $connection = $this->db !== null
+            ? $this->db->connection($connectionName)
+            : DB::connection($connectionName);
+
+        $hadOuterTransaction = $connection->transactionLevel() > 0;
 
         try {
             $result = $connection->transaction(static fn (): mixed => $callback());
@@ -60,12 +65,21 @@ final class FormTransactionManager
             return $result;
         }
 
-        $this->runPostCommitCleanups($frame['cleanups']);
+        $cleanups = $frame['cleanups'];
+        if ($cleanups !== []) {
+            if (($hadOuterTransaction || $connection->transactionLevel() > 0) && $connection instanceof Connection) {
+                $connection->afterCommit(function () use ($cleanups): void {
+                    $this->runPostCommitCleanups($cleanups);
+                });
+            } else {
+                $this->runPostCommitCleanups($cleanups);
+            }
+        }
 
         return $result;
     }
 
-    public function trackFile(string $disk, string $path): void
+    public function trackFile(string $disk, string $path, ?string $formId = null): void
     {
         if ($this->frames === []) {
             return;
@@ -75,6 +89,7 @@ final class FormTransactionManager
         $this->frames[$frameIndex]['files'][] = [
             'disk' => $disk,
             'path' => str_replace('\\', '/', $path),
+            'form_id' => $formId,
         ];
     }
 
@@ -91,20 +106,26 @@ final class FormTransactionManager
     }
 
     /**
-     * @param  list<array{disk: string, path: string}>  $files
+     * @param  list<array{disk: string, path: string, form_id: string|null}>  $files
      */
     private function rollbackTrackedFiles(array $files): void
     {
         foreach ($files as $entry) {
             try {
                 $storage = Storage::disk($entry['disk']);
-                if ($storage->exists($entry['path'])) {
-                    $storage->delete($entry['path']);
+                if (! $storage->delete($entry['path'])) {
+                    $this->logWarning('Failed to delete promoted form upload during rollback.', [
+                        'disk' => $entry['disk'],
+                        'path' => $entry['path'],
+                        'form_id' => $entry['form_id'],
+                    ]);
                 }
             } catch (\Throwable $cleanupException) {
                 $this->logWarning('Failed to roll back promoted form upload.', [
                     'disk' => $entry['disk'],
                     'path' => $entry['path'],
+                    'form_id' => $entry['form_id'],
+                    'exception' => $cleanupException::class,
                     'error' => $cleanupException->getMessage(),
                 ]);
             }
@@ -121,6 +142,7 @@ final class FormTransactionManager
                 $cleanup();
             } catch (\Throwable $cleanupException) {
                 $this->logWarning('Failed to run post-commit form upload cleanup.', [
+                    'exception' => $cleanupException::class,
                     'error' => $cleanupException->getMessage(),
                 ]);
             }

@@ -38,7 +38,7 @@ final class OptimisticLockGuard
         }
 
         $fresh = $query->first();
-        if (! $fresh instanceof Model) {
+        if (! $fresh instanceof Model || (method_exists($fresh, 'trashed') && $fresh->trashed() === true)) {
             throw new OptimisticLockException(
                 message: 'This record was deleted or is no longer available.',
                 currentUpdatedAt: null,
@@ -66,7 +66,7 @@ final class OptimisticLockGuard
     private static function normalizeTimestamp(mixed $value): string
     {
         if ($value instanceof DateTimeInterface) {
-            return CarbonImmutable::instance($value)->setTimezone('UTC')->format(DATE_ATOM);
+            return CarbonImmutable::instance($value)->setTimezone('UTC')->format('Y-m-d\TH:i:s.uP');
         }
 
         if (is_scalar($value)) {

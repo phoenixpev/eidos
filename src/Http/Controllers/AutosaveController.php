@@ -18,6 +18,7 @@ use Eidos\Forms\Http\Middleware\RunFormMiddleware;
 use Eidos\Forms\Http\Middleware\VerifyFormContextToken;
 use Eidos\Forms\Support\ContextTokenPayload;
 use Eidos\Forms\Support\FieldEncryption;
+use Eidos\Forms\Support\PathResolver;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Validation\Factory as ValidatorFactory;
 use Illuminate\Http\JsonResponse;
@@ -77,7 +78,18 @@ final class AutosaveController
             }
         }
 
-        $cleanValues = $this->stripPaths($values, $form->getExcludedFromAutosavePaths());
+        $withoutExcluded = PathResolver::forgetAtPaths($values, $form->getExcludedFromAutosavePaths());
+        $strippedValues = FieldEncryption::stripMarkers($withoutExcluded);
+        /** @var array<string, mixed> $cleanValues */
+        $cleanValues = [];
+        if (is_array($strippedValues)) {
+            foreach ($strippedValues as $valKey => $val) {
+                if (is_string($valKey)) {
+                    $cleanValues[$valKey] = $val;
+                }
+            }
+        }
+
         $encryptedValues = FieldEncryption::encryptPayload($cleanValues, $form->getEncryptedPaths());
 
         $record = $driver->save($this->buildAutosaveKey($context), new AutosavePayload(
@@ -152,69 +164,6 @@ final class AutosaveController
             subjectId: $context->subjectId,
             tenantId: $context->tenantId,
         );
-    }
-
-    /**
-     * @param  array<string, mixed>  $data
-     * @param  list<string>  $paths
-     * @return array<string, mixed>
-     */
-    private function stripPaths(array $data, array $paths): array
-    {
-        foreach ($paths as $path) {
-            if ($path === '') {
-                continue;
-            }
-
-            /** @var array<string, mixed> $data */
-            $data = $this->stripSegments($data, explode('.', $path));
-        }
-
-        return $data;
-    }
-
-    /**
-     * @param  array<int|string, mixed>  $data
-     * @param  list<string>  $segments
-     * @return array<int|string, mixed>
-     */
-    private function stripSegments(array $data, array $segments): array
-    {
-        $segment = array_shift($segments);
-        if ($segment === null) {
-            return $data;
-        }
-
-        if ($segment === '*') {
-            foreach ($data as $key => $value) {
-                if ($segments === []) {
-                    unset($data[$key]);
-                } elseif (is_array($value)) {
-                    $data[$key] = $this->stripSegments($value, $segments);
-                }
-            }
-
-            return $data;
-        }
-
-        $matchedKey = null;
-        if (array_key_exists($segment, $data)) {
-            $matchedKey = $segment;
-        } elseif (ctype_digit($segment) && array_key_exists((int) $segment, $data)) {
-            $matchedKey = (int) $segment;
-        }
-
-        if ($matchedKey === null) {
-            return $data;
-        }
-
-        if ($segments === []) {
-            unset($data[$matchedKey]);
-        } elseif (is_array($data[$matchedKey])) {
-            $data[$matchedKey] = $this->stripSegments($data[$matchedKey], $segments);
-        }
-
-        return $data;
     }
 
     private function invalidContextResponse(): JsonResponse
