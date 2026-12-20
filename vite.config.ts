@@ -33,9 +33,15 @@ export default defineConfig({
         },
         rollupOptions: {
             external: (id) =>
-                ['vue', '@inertiajs/vue3', 'reka-ui', '@lucide/vue', 'tailwindcss'].some(
-                    (pkg) => id === pkg || id.startsWith(`${pkg}/`),
-                ),
+                [
+                    'vue',
+                    '@inertiajs/vue3',
+                    'reka-ui',
+                    '@lucide/vue',
+                    'tailwindcss',
+                    'clsx',
+                    'tailwind-merge',
+                ].some((pkg) => id === pkg || id.startsWith(`${pkg}/`)),
         },
     },
 });

@@ -9,8 +9,11 @@
 /demo/database/*.sqlite
 /demo/storage/logs/*.log
 /demo/storage/framework/sessions/*
+!demo/storage/framework/sessions/.gitkeep
 /demo/storage/framework/views/*
+!demo/storage/framework/views/.gitkeep
 /demo/storage/framework/cache/data/*
+!demo/storage/framework/cache/data/.gitkeep
 /demo/bootstrap/cache/*.php
 /.phpunit.result.cache
 /coverage/
