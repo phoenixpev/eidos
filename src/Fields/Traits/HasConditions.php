@@ -1,0 +1,285 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Eidos\Forms\Fields\Traits;
+
+use Closure;
+use Eidos\Forms\Conditions\Condition;
+use Eidos\Forms\Conditions\ConditionEvaluator;
+use Eidos\Forms\Conditions\HiddenStateCleaner;
+use Eidos\Forms\DataProviders\OptionItem;
+use Eidos\Forms\Enums\ClearWhenHidden;
+
+trait HasConditions
+{
+    protected Condition|Closure|bool|null $visibleCondition = null;
+
+    protected Condition|Closure|bool|null $hiddenCondition = null;
+
+    protected Condition|Closure|bool|null $disabledCondition = null;
+
+    protected Condition|Closure|bool|null $readonlyCondition = null;
+
+    protected Condition|Closure|bool|null $requiredCondition = null;
+
+    protected ?Condition $fetchCondition = null;
+
+    /** @var list<array{when: Condition, attributes: array<string, mixed>}> */
+    protected array $overrides = [];
+
+    protected ?ClearWhenHidden $clearWhenHidden = null;
+
+    /**
+     * @param Condition|array<string, mixed>|Closure|bool $condition
+     */
+    public function visibleWhen(Condition|array|Closure|bool $condition): static
+    {
+        $this->visibleCondition = is_array($condition)
+            ? Condition::fromArray($condition)
+            : $condition;
+
+        return $this;
+    }
+
+    /**
+     * @param Condition|array<string, mixed>|Closure|bool $condition
+     */
+    public function hiddenWhen(Condition|array|Closure|bool $condition): static
+    {
+        $this->hiddenCondition = is_array($condition)
+            ? Condition::fromArray($condition)
+            : $condition;
+
+        return $this;
+    }
+
+    /**
+     * @param Condition|array<string, mixed>|Closure|bool $condition
+     */
+    public function disabledWhen(Condition|array|Closure|bool $condition): static
+    {
+        $this->disabledCondition = is_array($condition)
+            ? Condition::fromArray($condition)
+            : $condition;
+
+        return $this;
+    }
+
+    /**
+     * @param Condition|array<string, mixed>|Closure|bool $condition
+     */
+    public function readonlyWhen(Condition|array|Closure|bool $condition): static
+    {
+        $this->readonlyCondition = is_array($condition)
+            ? Condition::fromArray($condition)
+            : $condition;
+
+        return $this;
+    }
+
+    /**
+     * @param Condition|array<string, mixed>|Closure|bool $condition
+     */
+    public function requiredWhen(Condition|array|Closure|bool $condition): static
+    {
+        $this->requiredCondition = is_array($condition)
+            ? Condition::fromArray($condition)
+            : $condition;
+
+        return $this;
+    }
+
+    /**
+     * @param Condition|array<string, mixed>|null $condition
+     */
+    public function fetchWhen(Condition|array|null $condition): static
+    {
+        $this->fetchCondition = is_array($condition)
+            ? Condition::fromArray($condition)
+            : $condition;
+
+        return $this;
+    }
+
+    /**
+     * @param Condition|array<string, mixed> $when
+     * @param array<string, mixed> $attributes
+     */
+    public function overrideWhen(Condition|array $when, array $attributes): static
+    {
+        $this->overrides[] = [
+            'when' => is_array($when) ? Condition::fromArray($when) : $when,
+            'attributes' => $attributes,
+        ];
+
+        return $this;
+    }
+
+    public function clearWhenHidden(ClearWhenHidden|string $policy): static
+    {
+        $this->clearWhenHidden = is_string($policy)
+            ? ClearWhenHidden::from($policy)
+            : $policy;
+
+        return $this;
+    }
+
+    public function getClearWhenHidden(): ClearWhenHidden
+    {
+        return $this->clearWhenHidden ?? ClearWhenHidden::OnSubmit;
+    }
+
+    protected function getClearWhenHiddenOrNull(): ?ClearWhenHidden
+    {
+        return $this->clearWhenHidden;
+    }
+
+    /**
+     * @param array<string, mixed> $state
+     * @param array<string, mixed> $context
+     */
+    protected function evaluateVisibility(array $state, array $context = []): bool
+    {
+        if (! $this->evaluateConditionNode($this->visibleCondition, $state, $context, true)) {
+            return false;
+        }
+
+        if ($this->hiddenCondition !== null && $this->evaluateConditionNode($this->hiddenCondition, $state, $context, false)) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * @param array<string, mixed> $state
+     * @param array<string, mixed> $context
+     */
+    protected function evaluateRequiredCondition(array $state, array $context = []): bool
+    {
+        return $this->evaluateConditionNode($this->requiredCondition, $state, $context, false);
+    }
+
+    /**
+     * @param array<string, mixed> $state
+     * @param array<string, mixed> $context
+     */
+    protected function evaluateDisabledCondition(array $state, array $context = []): bool
+    {
+        return $this->evaluateConditionNode($this->disabledCondition, $state, $context, false);
+    }
+
+    /**
+     * @param array<string, mixed> $state
+     * @param array<string, mixed> $context
+     */
+    protected function evaluateReadonlyCondition(array $state, array $context = []): bool
+    {
+        return $this->evaluateConditionNode($this->readonlyCondition, $state, $context, false);
+    }
+
+    /**
+     * @return array{
+     *     visible: array<string, mixed>|null,
+     *     disabled: array<string, mixed>|null,
+     *     readonly: array<string, mixed>|null,
+     *     required: array<string, mixed>|null,
+     *     fetch: array<string, mixed>|null,
+     * }
+     */
+    protected function serializeConditions(): array
+    {
+        return [
+            'visible' => $this->serializeVisibleCondition(),
+            'disabled' => $this->disabledCondition instanceof Condition ? $this->disabledCondition->toArray() : null,
+            'readonly' => $this->readonlyCondition instanceof Condition ? $this->readonlyCondition->toArray() : null,
+            'required' => $this->requiredCondition instanceof Condition ? $this->requiredCondition->toArray() : null,
+            'fetch' => $this->fetchCondition?->toArray(),
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    protected function serializeVisibleCondition(): ?array
+    {
+        $visible = $this->visibleCondition instanceof Condition ? $this->visibleCondition : null;
+        $hidden = $this->hiddenCondition instanceof Condition ? Condition::not($this->hiddenCondition) : null;
+
+        if ($visible !== null && $hidden !== null) {
+            return Condition::and($visible, $hidden)->toArray();
+        }
+
+        if ($visible !== null) {
+            return $visible->toArray();
+        }
+
+        if ($hidden !== null) {
+            return $hidden->toArray();
+        }
+
+        return null;
+    }
+
+    /**
+     * @return list<array{when: array<string, mixed>, attributes: array<string, mixed>}>
+     */
+    protected function serializeOverrides(): array
+    {
+        return array_map(
+            function (array $entry): array {
+                $attributes = $entry['attributes'];
+                if (isset($attributes['options']) && is_array($attributes['options'])) {
+                    $attributes['options'] = array_map(
+                        static fn (mixed $item): mixed => $item instanceof OptionItem ? $item->toArray() : $item,
+                        array_values($attributes['options']),
+                    );
+                }
+
+                return [
+                    'when' => $entry['when']->toArray(),
+                    'attributes' => $attributes,
+                ];
+            },
+            $this->overrides,
+        );
+    }
+
+    /**
+     * @param array<string, mixed> $state
+     * @param array<string, mixed> $context
+     */
+    private function evaluateConditionNode(
+        Condition|Closure|bool|null $condition,
+        array $state,
+        array $context,
+        bool $default,
+    ): bool {
+        if ($condition === null) {
+            return $default;
+        }
+
+        if (is_bool($condition)) {
+            return $condition;
+        }
+
+        if ($condition instanceof Closure) {
+            return (bool) $condition($state, $context);
+        }
+
+        /** @var list<array<string, mixed>> $frames */
+        $frames = [];
+        $rawFrames = $context[HiddenStateCleaner::CONTEXT_FRAMES_KEY] ?? null;
+        if (is_array($rawFrames)) {
+            foreach ($rawFrames as $frame) {
+                if (is_array($frame)) {
+                    /** @var array<string, mixed> $frame */
+                    $frames[] = $frame;
+                }
+            }
+        }
+
+        return (new ConditionEvaluator())->evaluate($condition, $state, $frames);
+    }
+}
