@@ -623,8 +623,7 @@ final class TempUploadStore
             }
 
             if (
-                $rule !== ''
-                && ($clientExtension === $rule || $guessedExtension === $rule)
+                ($clientExtension === $rule || $guessedExtension === $rule)
                 && $this->mimeAgreesWithExtension($mime, $guessedExtension, $rule)
             ) {
                 return true;

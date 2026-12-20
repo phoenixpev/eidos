@@ -45,6 +45,7 @@ return [
         'forbidden_provider' => 'You are not allowed to query options for this field.',
         'forbidden_upload_field' => 'You are not allowed to upload files for this field.',
         'draft_not_found' => 'The requested draft could not be found.',
+        'record_not_found' => 'The requested record could not be found.',
         'upload_not_found' => 'The requested upload could not be found.',
         'optimistic_lock' => 'This record was updated by someone else. Please reload and try again.',
         'rate_limited' => 'Too many requests. Please wait a moment and try again.',
