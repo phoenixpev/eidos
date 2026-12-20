@@ -594,10 +594,11 @@ final class SchemaSerializer
                     continue;
                 }
 
+                $repeaterNodes = [...$node->getChildren(), ...$node->getPivotSchema()];
                 $hydratedRows = [];
                 foreach ($rows as $row) {
                     $hydratedRow = [];
-                    $this->collectModelValues($node->getChildren(), $row, $context, null, $hydratedRow);
+                    $this->collectModelValues($repeaterNodes, $row, $context, null, $hydratedRow);
                     $hydratedRows[] = $hydratedRow;
                 }
 
@@ -841,8 +842,9 @@ final class SchemaSerializer
                     continue;
                 }
 
+                $repeaterNodes = [...$node->getChildren(), ...$node->getPivotSchema()];
                 $childUnauthorized = [];
-                foreach ($node->getChildren() as $child) {
+                foreach ($repeaterNodes as $child) {
                     if (! $this->nodeCanBeSeen($child, $authContext)) {
                         $this->recordUnauthorizedPaths($child, null, $childUnauthorized);
                     }
@@ -859,7 +861,7 @@ final class SchemaSerializer
                         PathResolver::forget($rowData, $childPath);
                     }
 
-                    $this->stripUnauthorizedRepeaterChildValues($node->getChildren(), $authContext, $rowData, null);
+                    $this->stripUnauthorizedRepeaterChildValues($repeaterNodes, $authContext, $rowData, null);
                     $rows[$index] = $rowData;
                 }
 

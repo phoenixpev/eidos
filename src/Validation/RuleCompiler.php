@@ -10,6 +10,7 @@ use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\OptionProviderContract;
 use Eidos\Forms\Enums\ClearWhenHidden;
+use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Support\PathResolver;
 
 final class RuleCompiler
@@ -220,6 +221,10 @@ final class RuleCompiler
                 return;
             }
 
+            $repeaterNodes = $container instanceof Repeater
+                ? [...$container->getChildren(), ...$container->getPivotSchema()]
+                : $container->getChildren();
+
             foreach ($rows as $index => $row) {
                 if (! is_array($row)) {
                     continue;
@@ -227,7 +232,7 @@ final class RuleCompiler
 
                 /** @var array<string, mixed> $row */
                 $this->collectNodes(
-                    nodes: $container->getChildren(),
+                    nodes: $repeaterNodes,
                     state: $state,
                     context: $context,
                     bailByDefault: $bailByDefault,

@@ -520,11 +520,11 @@
         },
         {
             "name": "eidos/laravel-forms",
-            "version": "dev-subagent-Demo-Backend-Engineer-backend-coder-65ecddcb",
+            "version": "dev-master",
             "dist": {
                 "type": "path",
                 "url": "..",
-                "reference": "11fb4dd3609189e075a8df35aa885e14275fc15a"
+                "reference": "1856e929c31100a1d3d4f4277931af44a6fd0b3c"
             },
             "require": {
                 "ext-fileinfo": "*",

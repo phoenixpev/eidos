@@ -353,6 +353,7 @@ final class TempUploadStore
 
         $files = array_map(fn (string $path): string => $this->normalizePath($path), $storage->files($tempDir));
         $referencedFiles = [];
+        $deletedFiles = [];
         $deletedCount = 0;
 
         foreach ($files as $filePath) {
@@ -380,6 +381,7 @@ final class TempUploadStore
             if ($timestamp <= $cutoff) {
                 if ($storedPath !== null && $storedPath !== '' && $storage->exists($storedPath)) {
                     $storage->delete($storedPath);
+                    $deletedFiles[$storedPath] = true;
                 }
                 $storage->delete($filePath);
                 $deletedCount++;
@@ -389,11 +391,15 @@ final class TempUploadStore
         }
 
         foreach ($files as $filePath) {
-            if (str_ends_with($filePath, '.meta.json') || isset($referencedFiles[$filePath])) {
+            if (
+                str_ends_with($filePath, '.meta.json')
+                || isset($referencedFiles[$filePath])
+                || isset($deletedFiles[$filePath])
+            ) {
                 continue;
             }
 
-            if ($storage->lastModified($filePath) <= $cutoff) {
+            if ($storage->exists($filePath) && $storage->lastModified($filePath) <= $cutoff) {
                 $storage->delete($filePath);
                 $deletedCount++;
             }

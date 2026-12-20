@@ -34,6 +34,7 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use PHPUnit\Framework\Assert;
+use Symfony\Component\HttpFoundation\Response;
 
 final class TestableForm
 {
@@ -352,7 +353,7 @@ final class TestableForm
         try {
             $result = $form->submit($request);
             $this->errors = [];
-            $this->successful = true;
+            $this->successful = ! ($result instanceof Response && $result->getStatusCode() >= 400);
             $this->response = $result;
         } catch (ValidationException $exception) {
             $normalized = [];
