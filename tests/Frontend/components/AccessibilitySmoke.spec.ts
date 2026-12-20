@@ -208,6 +208,9 @@ describe('Cycle 2 accessibility smoke checks', () => {
 
         await trigger.trigger('click');
         await flush();
+        await flush();
+
+        expect(trigger.attributes('aria-expanded')).toBe('true');
 
         const comboboxes = document.body.querySelectorAll('[role="combobox"]');
         expect(comboboxes).toHaveLength(1);

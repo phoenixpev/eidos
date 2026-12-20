@@ -156,11 +156,40 @@ describe('DateFields', () => {
         });
         const rangeInputs = rangeWrapper.findAll('input[type="date"]');
         expect(rangeInputs).toHaveLength(2);
-        for (const input of rangeInputs) {
+        expect(rangeInputs[0]?.attributes('min')).toBe('2026-01-01');
+        expect(rangeInputs[0]?.attributes('max')).toBe('2026-02-10');
+        expect(rangeInputs[1]?.attributes('min')).toBe('2026-02-01');
+        expect(rangeInputs[1]?.attributes('max')).toBe('2026-12-31');
+        rangeWrapper.unmount();
+
+        const emptyRangeWrapper = mount(DateRangePickerField, {
+            props: {
+                field: makeField({
+                    component: 'date-range',
+                    name: 'empty_window',
+                    path: 'empty_window',
+                    label: 'Empty Window',
+                    props: {
+                        minDate: '2026-01-01T00:00:00Z',
+                        maxDate: '2026-12-31T23:59:59Z',
+                    },
+                }),
+                modelValue: null,
+                id: 'fb-demo-empty-window',
+                errors: [],
+                disabled: false,
+                readonly: false,
+                required: false,
+                loading: false,
+            },
+        });
+        const emptyRangeInputs = emptyRangeWrapper.findAll('input[type="date"]');
+        expect(emptyRangeInputs).toHaveLength(2);
+        for (const input of emptyRangeInputs) {
             expect(input.attributes('min')).toBe('2026-01-01');
             expect(input.attributes('max')).toBe('2026-12-31');
         }
-        rangeWrapper.unmount();
+        emptyRangeWrapper.unmount();
 
         const dateTimeWrapper = mount(DateTimePickerField, {
             props: {
