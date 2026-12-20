@@ -1,0 +1,34 @@
+{
+    "compilerOptions": {
+        "target": "ES2022",
+        "module": "ESNext",
+        "moduleResolution": "bundler",
+        "lib": ["ES2022", "DOM", "DOM.Iterable"],
+        "types": ["node", "vite/client"],
+        "strict": true,
+        "noEmit": true,
+        "jsx": "preserve",
+        "isolatedModules": true,
+        "esModuleInterop": true,
+        "resolveJsonModule": true,
+        "skipLibCheck": true,
+        "noUncheckedIndexedAccess": true,
+        "exactOptionalPropertyTypes": false,
+        "paths": {
+            "@/*": ["./resources/js/*"],
+            "@eidos/laravel-forms/icons/lucide": ["../resources/js/icons/lucide.ts"],
+            "@eidos/laravel-forms": ["../resources/js/index.ts"],
+            "vue": ["./node_modules/vue"],
+            "@inertiajs/vue3": ["./node_modules/@inertiajs/vue3"],
+            "reka-ui": ["./node_modules/reka-ui"],
+            "@lucide/vue": ["./node_modules/@lucide/vue"],
+            "clsx": ["./node_modules/clsx"],
+            "tailwind-merge": ["./node_modules/tailwind-merge"]
+        }
+    },
+    "include": [
+        "resources/js/**/*.ts",
+        "resources/js/**/*.vue",
+        "vite.config.ts"
+    ]
+}
