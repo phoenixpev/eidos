@@ -12,29 +12,39 @@ const emit = defineEmits<{
     focus: [event: FocusEvent];
 }>();
 
-const min = computed(() =>
-    typeof props.field.props.min === 'string' ? props.field.props.min : undefined,
-);
-const max = computed(() =>
-    typeof props.field.props.max === 'string' ? props.field.props.max : undefined,
-);
 const step = computed(() => {
     const raw = props.field.props.step;
     return typeof raw === 'number' || typeof raw === 'string' ? raw : undefined;
 });
+const hasSecondsStep = computed(() => {
+    const num = Number(step.value);
+    return Number.isFinite(num) && num > 0 && num % 60 !== 0;
+});
 const clearable = computed(() => props.field.props.clearable === true);
 
-const normalizedValue = computed(() => {
-    if (!props.modelValue) {
+function normalizeDateTimeValue(raw: unknown): string {
+    if (typeof raw !== 'string' || raw.length === 0) {
         return '';
     }
-    // Convert SQL-style 'YYYY-MM-DD HH:mm:ss' or ISO timestamps to HTML datetime-local 'YYYY-MM-DDTHH:mm'
-    const cleaned = props.modelValue
+    // Convert SQL-style 'YYYY-MM-DD HH:mm:ss' or ISO timestamps to HTML datetime-local format
+    const cleaned = raw
         .trim()
         .replace(' ', 'T')
         .replace(/(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})$/i, '');
-    return cleaned.length > 16 ? cleaned.slice(0, 16) : cleaned;
+    const maxLen = hasSecondsStep.value ? 19 : 16;
+    return cleaned.length > maxLen ? cleaned.slice(0, maxLen) : cleaned;
+}
+
+const min = computed(() => {
+    const val = normalizeDateTimeValue(props.field.props.minDateTime ?? props.field.props.min);
+    return val || undefined;
 });
+const max = computed(() => {
+    const val = normalizeDateTimeValue(props.field.props.maxDateTime ?? props.field.props.max);
+    return val || undefined;
+});
+
+const normalizedValue = computed(() => normalizeDateTimeValue(props.modelValue));
 
 function handleInput(event: Event): void {
     const target = event.target as HTMLInputElement;

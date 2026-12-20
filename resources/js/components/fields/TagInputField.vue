@@ -44,7 +44,7 @@ const maxTags = computed<number>(() => {
 });
 
 const delimiter = computed<string>(() => {
-    const raw = props.field.props.delimiter;
+    const raw = props.field.props.separator ?? props.field.props.delimiter;
     return typeof raw === 'string' && raw.length > 0 ? raw : ',';
 });
 
@@ -340,7 +340,7 @@ watch(
                         v-for="tag in tags"
                         :key="tag"
                         :value="tag"
-                        class="border-fb-border bg-fb-surface-muted text-fb-foreground inline-flex max-w-full items-center gap-1 rounded-[var(--radius-fb-input)] border ps-2 pe-1 py-0.5 text-xs font-medium"
+                        class="border-fb-border bg-fb-surface-muted text-fb-foreground data-[state=active]:border-fb-primary data-[state=active]:ring-2 data-[state=active]:ring-fb-ring inline-flex max-w-full items-center gap-1 rounded-[var(--radius-fb-input)] border ps-2 pe-1 py-0.5 text-xs font-medium"
                     >
                         <TagsInputItemText class="truncate">
                             {{ tagLabel(tag) }}
@@ -399,33 +399,38 @@ watch(
 
                 <div
                     v-if="isListboxVisible"
-                    :id="listboxId"
-                    role="listbox"
-                    :aria-label="`${field.label} suggestions`"
-                    class="border-fb-border bg-fb-surface text-fb-foreground z-40 max-h-56 overflow-y-auto rounded-[var(--radius-fb-card)] border p-1 shadow-md"
+                    class="border-fb-border bg-fb-surface text-fb-foreground z-40 overflow-hidden rounded-[var(--radius-fb-card)] border shadow-md"
                 >
-                    <button
-                        v-for="(opt, idx) in filteredSuggestions"
-                        :id="optionId(idx)"
-                        :key="`${typeof opt.value}:${String(opt.value)}`"
-                        type="button"
-                        role="option"
-                        :aria-selected="idx === activeIndex"
-                        :disabled="opt.disabled"
-                        :class="
-                            cn(
-                                'fb-touch-target hover:bg-fb-surface-muted focus-visible:ring-fb-ring flex w-full items-center rounded-[var(--radius-fb-input)] px-2.5 py-1.5 text-start text-sm disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2',
-                                idx === activeIndex && 'bg-fb-surface-muted',
-                            )
-                        "
-                        @mouseenter="activeIndex = idx"
-                        @mousedown.prevent
-                        @click="selectSuggestion(opt)"
+                    <div
+                        :id="listboxId"
+                        role="listbox"
+                        :aria-label="`${field.label} suggestions`"
+                        class="max-h-56 overflow-y-auto p-1"
                     >
-                        <slot name="option" :option="opt" :selected="false">
-                            <OptionTemplateRenderer :option="opt" :template="optionTemplate" />
-                        </slot>
-                    </button>
+                        <button
+                            v-for="(opt, idx) in filteredSuggestions"
+                            :id="optionId(idx)"
+                            :key="`${typeof opt.value}:${String(opt.value)}`"
+                            type="button"
+                            role="option"
+                            tabindex="-1"
+                            :aria-selected="idx === activeIndex"
+                            :disabled="opt.disabled"
+                            :class="
+                                cn(
+                                    'fb-touch-target hover:bg-fb-surface-muted focus-visible:ring-fb-ring flex w-full items-center rounded-[var(--radius-fb-input)] px-2.5 py-1.5 text-start text-sm disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2',
+                                    idx === activeIndex && 'bg-fb-surface-muted',
+                                )
+                            "
+                            @mouseenter="activeIndex = idx"
+                            @mousedown.prevent
+                            @click="selectSuggestion(opt)"
+                        >
+                            <slot name="option" :option="opt" :selected="false">
+                                <OptionTemplateRenderer :option="opt" :template="optionTemplate" />
+                            </slot>
+                        </button>
+                    </div>
 
                     <RemoteOptionsFooter
                         v-if="isRemote"

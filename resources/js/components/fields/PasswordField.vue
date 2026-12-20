@@ -20,6 +20,7 @@ const autocomplete = computed(() =>
         : 'current-password',
 );
 
+const revealable = computed(() => props.field.props.revealable !== false);
 const showStrengthMeter = computed(() => props.field.props.showStrengthMeter === true);
 const maxLength = computed<number | null>(() => {
     const raw = props.field.props.maxLength ?? props.field.props.maxlength;
@@ -84,7 +85,7 @@ function handleInput(event: Event): void {
                     <input
                         :id="id"
                         :name="field.path"
-                        :type="revealed ? 'text' : 'password'"
+                        :type="revealable && revealed ? 'text' : 'password'"
                         :value="rawValue"
                         :placeholder="field.placeholder ?? undefined"
                         :disabled="disabled"
@@ -96,13 +97,14 @@ function handleInput(event: Event): void {
                         :aria-invalid="invalid"
                         :aria-required="ariaRequired"
                         data-slot="field-input"
-                        :class="cn(inputClasses, 'pe-11')"
+                        :class="cn(inputClasses, revealable && 'pe-11')"
                         @input="handleInput"
                         @blur="emit('blur', $event)"
                         @focus="emit('focus', $event)"
                     />
 
                     <button
+                        v-if="revealable"
                         type="button"
                         :disabled="disabled"
                         :aria-label="revealed ? 'Hide password' : 'Show password'"

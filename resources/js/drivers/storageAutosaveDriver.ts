@@ -61,11 +61,12 @@ function isQuotaExceededError(error: unknown): boolean {
 
 export function createStorageAutosaveDriver(storageType: 'local' | 'session'): AutosaveDriver {
     let quotaPaused = false;
+    let quotaErrorMessage: string | null = null;
 
     return {
         async save(entry, ctx): Promise<AutosaveSaveResult | null> {
             if (quotaPaused) {
-                return null;
+                throw new Error(quotaErrorMessage ?? 'Autosave storage quota exceeded.');
             }
             const storage = getStorage(storageType);
             if (!storage) {
@@ -86,7 +87,11 @@ export function createStorageAutosaveDriver(storageType: 'local' | 'session'): A
             } catch (error) {
                 if (isQuotaExceededError(error)) {
                     quotaPaused = true;
-                    return null;
+                    quotaErrorMessage =
+                        error instanceof Error && error.message
+                            ? error.message
+                            : 'Autosave storage quota exceeded.';
+                    throw error instanceof Error ? error : new Error(quotaErrorMessage);
                 }
                 throw error;
             }
@@ -121,12 +126,12 @@ export function createStorageAutosaveDriver(storageType: 'local' | 'session'): A
                 parsed = JSON.parse(raw);
             } catch {
                 safeRemove(storage, key);
-                return null;
+                throw new Error('Stored autosave draft was corrupt and has been cleared.');
             }
 
             if (!isValidStoredEntry(parsed)) {
                 safeRemove(storage, key);
-                return null;
+                throw new Error('Stored autosave draft had an invalid format and has been cleared.');
             }
 
             if (isExpired(parsed.savedAt, ctx.ttlHours)) {
@@ -145,6 +150,7 @@ export function createStorageAutosaveDriver(storageType: 'local' | 'session'): A
 
         async clear(ctx): Promise<void> {
             quotaPaused = false;
+            quotaErrorMessage = null;
             const storage = getStorage(storageType);
             if (!storage) {
                 return;

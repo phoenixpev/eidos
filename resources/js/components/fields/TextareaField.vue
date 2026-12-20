@@ -19,7 +19,9 @@ const rows = computed(() => {
     return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : 3;
 });
 
-const autosize = computed(() => props.field.props.autosize === true);
+const autosize = computed(
+    () => (props.field.props.autoResize ?? props.field.props.autosize) === true,
+);
 const resizable = computed(() => props.field.props.resizable !== false);
 
 const maxLength = computed<number | null>(() => {

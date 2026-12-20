@@ -1,5 +1,9 @@
 <script setup lang="ts">
 import {
+    PopoverContent,
+    PopoverPortal,
+    PopoverRoot,
+    PopoverTrigger,
     SelectContent,
     SelectGroup,
     SelectIcon,
@@ -13,7 +17,7 @@ import {
     SelectValue,
     SelectViewport,
 } from 'reka-ui';
-import { computed, shallowRef, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue';
 import { useOptionalFormRuntime, useRepeaterRow } from '../../composables/context';
 import { useRemoteOptions } from '../../composables/useRemoteOptions';
 import { cn } from '../../engine/cn';
@@ -37,6 +41,18 @@ const rowScope = useRepeaterRow();
 
 const open = shallowRef(false);
 const localSearch = shallowRef('');
+const activeIndex = shallowRef(0);
+const searchInputRef = useTemplateRef<HTMLInputElement>('searchInput');
+let focusRafId: number | null = null;
+
+function cancelFocusRaf(): void {
+    if (focusRafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(focusRafId);
+        focusRafId = null;
+    }
+}
+
+onBeforeUnmount(cancelFocusRaf);
 
 const isRemote = computed(() => props.field.remote !== null);
 const isNative = computed(() => !isRemote.value && props.field.props.native === true);
@@ -232,25 +248,174 @@ function handleClear(): void {
     }
 }
 
+interface IndexedOptionEntry {
+    option: OptionItem;
+    index: number;
+}
+
+interface IndexedGroupedOptions {
+    label: string | null;
+    items: IndexedOptionEntry[];
+}
+
+const indexedGroupedOptions = computed<IndexedGroupedOptions[]>(() => {
+    let cursor = 0;
+    return groupedOptions.value.map((group) => ({
+        label: group.label,
+        items: group.items.map((option) => ({
+            option,
+            index: cursor++,
+        })),
+    }));
+});
+
+const flatDisplayOptions = computed<OptionItem[]>(() =>
+    indexedGroupedOptions.value.flatMap((group) => group.items.map((entry) => entry.option)),
+);
+
+const listboxId = computed(() => `${props.id}-listbox`);
+
+function optionId(index: number): string {
+    return `${listboxId.value}-opt-${index}`;
+}
+
+function groupLabelId(index: number): string {
+    return `${listboxId.value}-group-${index}`;
+}
+
+const activeOptionId = computed<string | undefined>(() => {
+    if (!open.value || !isSearchable.value || flatDisplayOptions.value.length === 0) {
+        return undefined;
+    }
+    const idx = Math.min(Math.max(activeIndex.value, 0), flatDisplayOptions.value.length - 1);
+    const opt = flatDisplayOptions.value[idx];
+    return opt && !opt.disabled ? optionId(idx) : undefined;
+});
+
+function findFirstEnabledIndex(): number {
+    const idx = flatDisplayOptions.value.findIndex((opt) => !opt.disabled);
+    return idx >= 0 ? idx : 0;
+}
+
+function stepEnabledIndex(start: number, delta: 1 | -1): number {
+    const count = flatDisplayOptions.value.length;
+    if (count === 0) {
+        return 0;
+    }
+    for (let step = 1; step <= count; step += 1) {
+        const candidate = (start + delta * step + count) % count;
+        const opt = flatDisplayOptions.value[candidate];
+        if (opt && !opt.disabled) {
+            return candidate;
+        }
+    }
+    return Math.min(Math.max(start, 0), count - 1);
+}
+
+function scrollActiveOptionIntoView(): void {
+    void nextTick(() => {
+        if (typeof document === 'undefined') {
+            return;
+        }
+        const el = document.getElementById(optionId(activeIndex.value));
+        if (el && typeof el.scrollIntoView === 'function') {
+            el.scrollIntoView({ block: 'nearest' });
+        }
+    });
+}
+
+function selectSearchableOption(opt: OptionItem): void {
+    if (isControlDisabled.value || opt.disabled) {
+        return;
+    }
+    handleSelectUpdate(toItemValue(opt.value));
+    open.value = false;
+}
+
 function handleSearchInput(event: Event): void {
     const target = event.target as HTMLInputElement;
     localSearch.value = target.value;
+    activeIndex.value = 0;
     if (isRemote.value) {
         remote.setSearch(target.value);
+    } else {
+        void nextTick(() => {
+            activeIndex.value = findFirstEnabledIndex();
+        });
     }
 }
 
 function handleSearchKeydown(event: KeyboardEvent): void {
-    if (event.key !== 'Escape') {
-        event.stopPropagation();
+    if (event.key === 'Escape') {
+        return;
     }
+    const count = flatDisplayOptions.value.length;
+    if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        if (count > 0) {
+            activeIndex.value = stepEnabledIndex(
+                activeIndex.value < count ? activeIndex.value : -1,
+                1,
+            );
+            scrollActiveOptionIntoView();
+        }
+        return;
+    }
+    if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        if (count > 0) {
+            activeIndex.value = stepEnabledIndex(activeIndex.value, -1);
+            scrollActiveOptionIntoView();
+        }
+        return;
+    }
+    if (event.key === 'Enter') {
+        event.preventDefault();
+        const opt = flatDisplayOptions.value[activeIndex.value];
+        if (opt && !opt.disabled) {
+            selectSearchableOption(opt);
+        }
+        return;
+    }
+    event.stopPropagation();
 }
 
-watch(open, (isOpen) => {
-    if (isOpen && isRemote.value && !remote.isWaiting.value && !remote.hasLoaded.value) {
-        void remote.fetchOptions({ targetPage: 1 });
+watch(flatDisplayOptions, (list) => {
+    if (list.length === 0) {
+        activeIndex.value = 0;
+        return;
     }
-    if (!isOpen) {
+    const current = list[activeIndex.value];
+    if (!current || current.disabled) {
+        activeIndex.value = findFirstEnabledIndex();
+    }
+});
+
+watch(open, (isOpen) => {
+    cancelFocusRaf();
+    if (isOpen) {
+        if (isRemote.value && !remote.isWaiting.value && !remote.hasLoaded.value) {
+            void remote.fetchOptions({ targetPage: 1 });
+        }
+        if (isSearchable.value) {
+            const selectedIdx = flatDisplayOptions.value.findIndex(
+                (opt) =>
+                    props.modelValue !== null &&
+                    props.modelValue !== undefined &&
+                    opt.value === props.modelValue &&
+                    !opt.disabled,
+            );
+            activeIndex.value = selectedIdx >= 0 ? selectedIdx : findFirstEnabledIndex();
+            if (typeof requestAnimationFrame === 'function') {
+                focusRafId = requestAnimationFrame(() => {
+                    focusRafId = null;
+                    searchInputRef.value?.focus();
+                });
+            } else {
+                void nextTick(() => searchInputRef.value?.focus());
+            }
+        }
+    } else {
         localSearch.value = '';
         if (isRemote.value && remote.search.value !== '') {
             remote.setSearch('');
@@ -306,6 +471,280 @@ watch(
                     {{ opt.label }}
                 </option>
             </select>
+
+            <div v-else-if="isSearchable" :class="selectShellClasses">
+                <PopoverRoot v-model:open="open">
+                    <PopoverTrigger as-child>
+                        <button
+                            :id="id"
+                            type="button"
+                            :disabled="isControlDisabled"
+                            :aria-expanded="open"
+                            :aria-controls="open ? listboxId : undefined"
+                            aria-haspopup="dialog"
+                            :aria-describedby="describedBy"
+                            :aria-invalid="invalid"
+                            :aria-required="ariaRequired"
+                            data-slot="field-input"
+                            :class="
+                                cn(
+                                    'fb-touch-target flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-1.5 bg-transparent text-fb-foreground outline-none text-start',
+                                    DENSITY_CLASSES[density].textSize,
+                                    DENSITY_CLASSES[density].inputPadding,
+                                    canClear && 'pe-1',
+                                    isControlDisabled && 'cursor-not-allowed',
+                                    field.inputClass,
+                                )
+                            "
+                            @keydown.down.prevent="!isControlDisabled && (open = true)"
+                            @blur="emit('blur', $event)"
+                            @focus="emit('focus', $event)"
+                        >
+                            <span class="min-w-0 flex-1 truncate">
+                                <slot
+                                    v-if="selectedOption"
+                                    name="option"
+                                    :option="selectedOption"
+                                    :selected="true"
+                                >
+                                    <OptionTemplateRenderer
+                                        :option="selectedOption"
+                                        :template="optionTemplate"
+                                        :selected="true"
+                                        :compact="true"
+                                    />
+                                </slot>
+                                <span v-else class="text-fb-muted">{{ effectivePlaceholder }}</span>
+                            </span>
+                            <span aria-hidden="true" class="text-fb-muted shrink-0">
+                                <svg
+                                    v-if="loading || remote.loading.value"
+                                    class="size-4 motion-safe:animate-spin"
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    stroke-width="2"
+                                    stroke-linecap="round"
+                                >
+                                    <path d="M21 12a9 9 0 1 1-6.219-8.56" />
+                                </svg>
+                                <svg
+                                    v-else
+                                    class="size-4"
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    stroke-width="2"
+                                    stroke-linecap="round"
+                                    stroke-linejoin="round"
+                                >
+                                    <path d="m6 9 6 6 6-6" />
+                                </svg>
+                            </span>
+                        </button>
+                    </PopoverTrigger>
+
+                    <PopoverPortal>
+                        <PopoverContent
+                            align="start"
+                            :side-offset="4"
+                            class="border-fb-border bg-fb-surface text-fb-foreground z-50 w-[var(--reka-popover-trigger-width)] min-w-56 overflow-hidden rounded-[var(--radius-fb-card)] border shadow-md"
+                        >
+                            <div class="border-fb-border border-b p-2">
+                                <input
+                                    ref="searchInput"
+                                    type="search"
+                                    role="combobox"
+                                    aria-autocomplete="list"
+                                    :aria-expanded="open"
+                                    :aria-controls="listboxId"
+                                    :aria-activedescendant="activeOptionId"
+                                    :value="localSearch"
+                                    placeholder="Search options..."
+                                    aria-label="Search options"
+                                    class="border-fb-border bg-fb-surface text-fb-foreground placeholder:text-fb-muted focus-visible:ring-fb-ring w-full rounded-[var(--radius-fb-input)] border px-2.5 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2"
+                                    @input="handleSearchInput"
+                                    @keydown="handleSearchKeydown"
+                                />
+                            </div>
+
+                            <div
+                                :id="listboxId"
+                                role="listbox"
+                                :aria-label="field.label"
+                                class="max-h-60 overflow-y-auto p-1"
+                            >
+                                <template
+                                    v-for="(group, groupIdx) in indexedGroupedOptions"
+                                    :key="group.label ?? `group-${groupIdx}`"
+                                >
+                                    <div
+                                        v-if="group.label"
+                                        role="group"
+                                        :aria-labelledby="groupLabelId(groupIdx)"
+                                    >
+                                        <div
+                                            :id="groupLabelId(groupIdx)"
+                                            class="text-fb-muted px-2.5 py-1.5 text-xs font-semibold"
+                                        >
+                                            {{ group.label }}
+                                        </div>
+
+                                        <button
+                                            v-for="entry in group.items"
+                                            :id="optionId(entry.index)"
+                                            :key="toItemValue(entry.option.value)"
+                                            type="button"
+                                            role="option"
+                                            tabindex="-1"
+                                            :aria-selected="props.modelValue === entry.option.value"
+                                            :disabled="entry.option.disabled"
+                                            :class="
+                                                cn(
+                                                    'fb-touch-target hover:bg-fb-surface-muted focus-visible:ring-fb-ring relative flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-fb-input)] py-1.5 ps-2.5 pe-8 text-start text-sm outline-none select-none disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2',
+                                                    entry.index === activeIndex && 'bg-fb-surface-muted',
+                                                    props.modelValue === entry.option.value && 'text-fb-primary',
+                                                )
+                                            "
+                                            @mouseenter="activeIndex = entry.index"
+                                            @mousedown.prevent
+                                            @click="selectSearchableOption(entry.option)"
+                                        >
+                                            <span class="min-w-0 flex-1">
+                                                <slot
+                                                    name="option"
+                                                    :option="entry.option"
+                                                    :selected="props.modelValue === entry.option.value"
+                                                >
+                                                    <OptionTemplateRenderer
+                                                        :option="entry.option"
+                                                        :template="optionTemplate"
+                                                        :selected="props.modelValue === entry.option.value"
+                                                    />
+                                                </slot>
+                                            </span>
+                                            <span
+                                                v-if="props.modelValue === entry.option.value"
+                                                aria-hidden="true"
+                                                class="text-fb-primary absolute end-2 inline-flex items-center"
+                                            >
+                                                <svg
+                                                    class="size-4"
+                                                    viewBox="0 0 24 24"
+                                                    fill="none"
+                                                    stroke="currentColor"
+                                                    stroke-width="2"
+                                                    stroke-linecap="round"
+                                                    stroke-linejoin="round"
+                                                >
+                                                    <path d="M20 6 9 17l-5-5" />
+                                                </svg>
+                                            </span>
+                                        </button>
+                                    </div>
+
+                                    <template v-else>
+                                        <button
+                                            v-for="entry in group.items"
+                                            :id="optionId(entry.index)"
+                                            :key="toItemValue(entry.option.value)"
+                                            type="button"
+                                            role="option"
+                                            tabindex="-1"
+                                            :aria-selected="props.modelValue === entry.option.value"
+                                            :disabled="entry.option.disabled"
+                                            :class="
+                                                cn(
+                                                    'fb-touch-target hover:bg-fb-surface-muted focus-visible:ring-fb-ring relative flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-fb-input)] py-1.5 ps-2.5 pe-8 text-start text-sm outline-none select-none disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2',
+                                                    entry.index === activeIndex && 'bg-fb-surface-muted',
+                                                    props.modelValue === entry.option.value && 'text-fb-primary',
+                                                )
+                                            "
+                                            @mouseenter="activeIndex = entry.index"
+                                            @mousedown.prevent
+                                            @click="selectSearchableOption(entry.option)"
+                                        >
+                                            <span class="min-w-0 flex-1">
+                                                <slot
+                                                    name="option"
+                                                    :option="entry.option"
+                                                    :selected="props.modelValue === entry.option.value"
+                                                >
+                                                    <OptionTemplateRenderer
+                                                        :option="entry.option"
+                                                        :template="optionTemplate"
+                                                        :selected="props.modelValue === entry.option.value"
+                                                    />
+                                                </slot>
+                                            </span>
+                                            <span
+                                                v-if="props.modelValue === entry.option.value"
+                                                aria-hidden="true"
+                                                class="text-fb-primary absolute end-2 inline-flex items-center"
+                                            >
+                                                <svg
+                                                    class="size-4"
+                                                    viewBox="0 0 24 24"
+                                                    fill="none"
+                                                    stroke="currentColor"
+                                                    stroke-width="2"
+                                                    stroke-linecap="round"
+                                                    stroke-linejoin="round"
+                                                >
+                                                    <path d="M20 6 9 17l-5-5" />
+                                                </svg>
+                                            </span>
+                                        </button>
+                                    </template>
+                                </template>
+                            </div>
+
+                            <RemoteOptionsFooter
+                                v-if="isRemote"
+                                :loading="remote.loading.value"
+                                :loading-more="remote.loadingMore.value"
+                                :error="remote.error.value"
+                                :has-more="remote.hasMore.value"
+                                :empty="flatDisplayOptions.length === 0"
+                                :count="flatDisplayOptions.length"
+                                :is-waiting="remote.isWaiting.value"
+                                :waiting-placeholder="remote.waitingPlaceholder.value"
+                                :has-loaded="remote.hasLoaded.value"
+                                @retry="remote.retry"
+                                @load-more="remote.loadMore"
+                            />
+                            <p
+                                v-else-if="flatDisplayOptions.length === 0"
+                                class="text-fb-muted px-3 py-2.5 text-center text-xs"
+                            >
+                                No options found.
+                            </p>
+                        </PopoverContent>
+                    </PopoverPortal>
+                </PopoverRoot>
+
+                <button
+                    v-if="canClear"
+                    type="button"
+                    class="text-fb-muted hover:text-fb-foreground focus-visible:ring-fb-ring me-1 inline-flex size-6 shrink-0 items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2"
+                    aria-label="Clear selection"
+                    @click.stop="handleClear"
+                >
+                    <svg
+                        aria-hidden="true"
+                        class="size-3.5"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                    >
+                        <path d="M18 6 6 18" />
+                        <path d="m6 6 12 12" />
+                    </svg>
+                </button>
+            </div>
 
             <div v-else :class="selectShellClasses">
                 <SelectRoot
@@ -385,21 +824,6 @@ watch(
                             :side-offset="4"
                             class="border-fb-border bg-fb-surface text-fb-foreground z-50 max-h-80 min-w-[var(--reka-select-trigger-width)] overflow-hidden rounded-[var(--radius-fb-card)] border shadow-md"
                         >
-                            <div
-                                v-if="isSearchable"
-                                class="border-fb-border border-b p-2"
-                            >
-                                <input
-                                    type="search"
-                                    :value="localSearch"
-                                    placeholder="Search options..."
-                                    aria-label="Search options"
-                                    class="border-fb-border bg-fb-surface text-fb-foreground placeholder:text-fb-muted focus-visible:ring-fb-ring w-full rounded-[var(--radius-fb-input)] border px-2.5 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2"
-                                    @input="handleSearchInput"
-                                    @keydown="handleSearchKeydown"
-                                />
-                            </div>
-
                             <SelectViewport class="max-h-60 overflow-y-auto p-1">
                                 <SelectGroup
                                     v-for="(group, groupIdx) in groupedOptions"

@@ -12,12 +12,14 @@ const emit = defineEmits<{
     focus: [event: FocusEvent];
 }>();
 
-const min = computed(() =>
-    typeof props.field.props.min === 'string' ? props.field.props.min : undefined,
-);
-const max = computed(() =>
-    typeof props.field.props.max === 'string' ? props.field.props.max : undefined,
-);
+const min = computed(() => {
+    const raw = props.field.props.minTime ?? props.field.props.min;
+    return typeof raw === 'string' && raw.length > 0 ? raw : undefined;
+});
+const max = computed(() => {
+    const raw = props.field.props.maxTime ?? props.field.props.max;
+    return typeof raw === 'string' && raw.length > 0 ? raw : undefined;
+});
 const step = computed(() => {
     const raw = props.field.props.step;
     return typeof raw === 'number' || typeof raw === 'string' ? raw : undefined;

@@ -97,7 +97,7 @@ function handleConfirm(): void {
             <DialogContent
                 :data-slot="DATA_SLOT.modalContent"
                 :data-state="open ? 'open' : 'closed'"
-                class="fixed start-1/2 top-1/2 z-[60] w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-[var(--radius-fb-card)] border border-fb-border bg-fb-surface p-6 text-fb-foreground shadow-xl focus:outline-none rtl:translate-x-1/2"
+                class="fixed start-1/2 top-1/2 z-[60] max-h-[calc(100vh-2rem)] w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-y-auto overscroll-contain rounded-[var(--radius-fb-card)] border border-fb-border bg-fb-surface p-6 text-fb-foreground shadow-xl focus:outline-none rtl:translate-x-1/2"
                 @escape-key-down="handleEscapeOrOutside"
                 @pointer-down-outside="handleEscapeOrOutside"
             >

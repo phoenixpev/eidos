@@ -71,7 +71,7 @@ const tabEntries = computed(() => {
 });
 
 const defaultTab = computed<string>(() => {
-    const requested = props.node.props.defaultTab;
+    const requested = props.node.props.activeTab ?? props.node.props.defaultTab;
     if (typeof requested === 'string' && tabEntries.value.some((t) => t.key === requested)) {
         return requested;
     }

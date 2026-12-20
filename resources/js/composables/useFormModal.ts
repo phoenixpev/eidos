@@ -50,11 +50,6 @@ export function useFormModal(options: UseFormModalOptions = {}): UseFormModalRet
         }
     }
 
-    function buildSchemaUrl(req: LazySchemaRequest): string {
-        const separator = req.url.includes('?') ? '&' : '?';
-        return `${req.url}${separator}token=${encodeURIComponent(req.token)}`;
-    }
-
     async function loadSchema(req: LazySchemaRequest): Promise<FormSchema | null> {
         abortFetch();
         const controller = new AbortController();
@@ -64,7 +59,7 @@ export function useFormModal(options: UseFormModalOptions = {}): UseFormModalRet
         error.value = null;
 
         try {
-            const loaded = await formFetch<FormSchema>(buildSchemaUrl(req), {
+            const loaded = await formFetch<FormSchema>(req.url, {
                 method: 'GET',
                 contextToken: req.token,
                 signal: controller.signal,

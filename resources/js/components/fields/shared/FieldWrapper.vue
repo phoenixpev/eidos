@@ -370,7 +370,7 @@ async function handleCopy(): Promise<void> {
                     </span>
                 </slot>
 
-                <TooltipProvider v-if="resolvedTooltip" :delay-duration="250">
+                <TooltipProvider v-if="resolvedTooltip && resolvedLabelPosition !== 'hidden'" :delay-duration="250">
                     <TooltipRoot>
                         <TooltipTrigger as-child>
                             <button
@@ -445,7 +445,7 @@ async function handleCopy(): Promise<void> {
                     </label>
                 </slot>
 
-                <TooltipProvider v-if="resolvedTooltip" :delay-duration="250">
+                <TooltipProvider v-if="resolvedTooltip && resolvedLabelPosition !== 'hidden'" :delay-duration="250">
                     <TooltipRoot>
                         <TooltipTrigger as-child>
                             <button
