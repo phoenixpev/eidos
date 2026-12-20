@@ -1,0 +1,690 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Eidos\Forms\Forms;
+
+use Eidos\Forms\Enums\ActionPosition;
+use Eidos\Forms\Enums\ClearWhenHidden;
+use Eidos\Forms\Enums\Density;
+use Eidos\Forms\Enums\ErrorDisplayStrategy;
+use Eidos\Forms\Enums\ErrorPlacement;
+use Eidos\Forms\Enums\FormMode;
+use Eidos\Forms\Enums\LabelPosition;
+use Eidos\Forms\Enums\ThemePreset;
+use Eidos\Forms\Enums\ValidationMode;
+use Eidos\Forms\Enums\WizardNavigation;
+use Illuminate\Container\Container as IlluminateContainer;
+use Illuminate\Contracts\Config\Repository as ConfigRepository;
+
+final class FormConfig
+{
+    private const ALLOWED_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
+
+    private const ALLOWED_MODAL_SIDES = ['left', 'right', 'top', 'bottom', 'center'];
+
+    protected string $endpointUrl = '';
+
+    protected string $endpointMethod = 'POST';
+
+    protected ?string $validateEndpoint = null;
+
+    protected FormMode $mode = FormMode::SinglePage;
+
+    protected Density $density = Density::Comfortable;
+
+    protected ThemePreset $theme = ThemePreset::Default;
+
+    protected int $columns = 12;
+
+    protected int $gap = 4;
+
+    protected LabelPosition $labelPosition = LabelPosition::Top;
+
+    protected ClearWhenHidden $clearWhenHidden = ClearWhenHidden::OnSubmit;
+
+    protected ?string $timezone = null;
+
+    protected string $fallbackTimezone = 'UTC';
+
+    protected WizardNavigation $wizardNavigation = WizardNavigation::Linear;
+
+    protected ErrorDisplayStrategy $errorDisplayStrategy = ErrorDisplayStrategy::First;
+
+    protected ErrorPlacement $errorPlacement = ErrorPlacement::Inline;
+
+    protected bool $dirtyGuard = true;
+
+    protected bool $showProgress = true;
+
+    protected string $modalSize = 'lg';
+
+    protected string $modalSide = 'right';
+
+    protected bool $hideModalTitle = false;
+
+    protected ?ActionPosition $actionPosition = null;
+
+    /** @var list<string> */
+    protected array $middleware = [];
+
+    protected ValidationMode $validationMode = ValidationMode::OnSubmit;
+
+    protected bool $usePrecognition = true;
+
+    protected int $validationDebounceMs = 350;
+
+    protected bool $bailByDefault = false;
+
+    protected bool $draftsEnabled = false;
+
+    protected string $draftDriver = 'database';
+
+    protected int $draftTtlDays = 30;
+
+    protected bool $purgeDraftsOnSubmit = true;
+
+    protected bool $autosaveEnabled = false;
+
+    protected string $autosaveDriver = 'local_storage';
+
+    protected int $autosaveDebounceMs = 1500;
+
+    protected int $autosaveTtlHours = 72;
+
+    protected bool $purgeAutosaveOnSubmit = true;
+
+    protected bool $optimisticLockEnabled = true;
+
+    protected string $optimisticLockColumn = 'updated_at';
+
+    protected bool $idempotencyEnabled = true;
+
+    /** @var class-string|null */
+    protected ?string $dtoClass = null;
+
+    private function __construct(
+        protected readonly string $formId,
+        protected readonly string $routePrefix,
+    ) {}
+
+    public static function fromDefaults(string $formId): self
+    {
+        $configRepo = self::resolveConfigRepository();
+        $routePrefix = trim(self::readString($configRepo, 'form-builder.route_prefix', '_form-builder'), '/');
+        if ($routePrefix === '') {
+            $routePrefix = '_form-builder';
+        }
+
+        $instance = new self($formId, $routePrefix);
+
+        $mode = FormMode::tryFrom(self::readString($configRepo, 'form-builder.defaults.mode', 'single_page'));
+        $instance->mode = $mode ?? FormMode::SinglePage;
+
+        $instance->columns = max(1, min(12, self::readInt($configRepo, 'form-builder.defaults.columns', 12)));
+        $instance->gap = max(0, self::readInt($configRepo, 'form-builder.defaults.gap', 4));
+
+        $density = Density::tryFrom(self::readString($configRepo, 'form-builder.defaults.density', 'comfortable'));
+        $instance->density = $density ?? Density::Comfortable;
+
+        $theme = ThemePreset::tryFrom(self::readString($configRepo, 'form-builder.defaults.theme', 'default'));
+        $instance->theme = $theme ?? ThemePreset::Default;
+
+        $labelPosition = LabelPosition::tryFrom(self::readString($configRepo, 'form-builder.defaults.label_position', 'top'));
+        $instance->labelPosition = $labelPosition ?? LabelPosition::Top;
+
+        $clearWhenHidden = ClearWhenHidden::tryFrom(self::readString($configRepo, 'form-builder.defaults.clear_when_hidden', 'on_submit'));
+        $instance->clearWhenHidden = $clearWhenHidden ?? ClearWhenHidden::OnSubmit;
+
+        $rawTimezone = $configRepo?->get('form-builder.defaults.timezone');
+        $instance->timezone = is_string($rawTimezone) && $rawTimezone !== '' ? $rawTimezone : null;
+        $instance->fallbackTimezone = self::readString($configRepo, 'app.timezone', 'UTC');
+
+        $wizardNav = WizardNavigation::tryFrom(self::readString($configRepo, 'form-builder.defaults.wizard_navigation', 'linear'));
+        $instance->wizardNavigation = $wizardNav ?? WizardNavigation::Linear;
+
+        $strategy = ErrorDisplayStrategy::tryFrom(self::readString($configRepo, 'form-builder.defaults.error_display.strategy', 'first'));
+        $instance->errorDisplayStrategy = $strategy ?? ErrorDisplayStrategy::First;
+
+        $placement = ErrorPlacement::tryFrom(self::readString($configRepo, 'form-builder.defaults.error_display.placement', 'inline'));
+        $instance->errorPlacement = $placement ?? ErrorPlacement::Inline;
+
+        $validationMode = ValidationMode::tryFrom(self::readString($configRepo, 'form-builder.validation.mode', 'on_submit'));
+        $instance->validationMode = $validationMode ?? ValidationMode::OnSubmit;
+
+        $instance->usePrecognition = self::readBool($configRepo, 'form-builder.validation.use_precognition', true);
+        $instance->validationDebounceMs = max(0, self::readInt($configRepo, 'form-builder.validation.debounce_ms', 350));
+        $instance->bailByDefault = self::readBool($configRepo, 'form-builder.validation.bail_by_default', false);
+
+        $instance->draftsEnabled = self::readBool($configRepo, 'form-builder.drafts.enabled', false);
+        $instance->draftDriver = self::readString($configRepo, 'form-builder.drafts.driver', 'database');
+        $instance->draftTtlDays = max(1, self::readInt($configRepo, 'form-builder.drafts.ttl_days', 30));
+        $instance->purgeDraftsOnSubmit = self::readBool($configRepo, 'form-builder.drafts.purge_on_submit', true);
+
+        $instance->autosaveEnabled = self::readBool($configRepo, 'form-builder.autosave.enabled', false);
+        $instance->autosaveDriver = self::readString($configRepo, 'form-builder.autosave.driver', 'local_storage');
+        $instance->autosaveDebounceMs = max(0, self::readInt($configRepo, 'form-builder.autosave.debounce_ms', 1500));
+        $instance->autosaveTtlHours = max(1, self::readInt($configRepo, 'form-builder.autosave.ttl_hours', 72));
+        $instance->purgeAutosaveOnSubmit = self::readBool($configRepo, 'form-builder.autosave.purge_on_submit', true);
+
+        $instance->idempotencyEnabled = self::readBool($configRepo, 'form-builder.security.idempotency', true);
+
+        return $instance;
+    }
+
+    public function applyProfile(?FormProfile $profile): static
+    {
+        $profile?->applyTo($this);
+
+        return $this;
+    }
+
+    public function endpoint(string $url, string $method = 'POST'): static
+    {
+        $normalizedMethod = strtoupper(trim($method));
+        if (! in_array($normalizedMethod, self::ALLOWED_METHODS, true)) {
+            throw new \InvalidArgumentException("Unsupported form HTTP method [{$method}].");
+        }
+
+        $this->endpointUrl = $url;
+        $this->endpointMethod = $normalizedMethod;
+
+        return $this;
+    }
+
+    public function validateEndpoint(?string $url): static
+    {
+        $this->validateEndpoint = $url !== '' ? $url : null;
+
+        return $this;
+    }
+
+    public function drafts(
+        bool $enabled = true,
+        ?string $driver = null,
+        ?int $ttlDays = null,
+        ?bool $purgeOnSubmit = null,
+    ): static {
+        $this->draftsEnabled = $enabled;
+
+        if ($driver !== null && $driver !== '') {
+            $this->draftDriver = $driver;
+        }
+
+        if ($ttlDays !== null) {
+            $this->draftTtlDays = max(1, $ttlDays);
+        }
+
+        if ($purgeOnSubmit !== null) {
+            $this->purgeDraftsOnSubmit = $purgeOnSubmit;
+        }
+
+        return $this;
+    }
+
+    public function autosave(
+        bool $enabled = true,
+        ?string $driver = null,
+        ?int $debounceMs = null,
+        ?int $ttlHours = null,
+        ?bool $purgeOnSubmit = null,
+    ): static {
+        $this->autosaveEnabled = $enabled;
+
+        if ($driver !== null && $driver !== '') {
+            $this->autosaveDriver = $driver;
+        }
+
+        if ($debounceMs !== null) {
+            $this->autosaveDebounceMs = max(0, $debounceMs);
+        }
+
+        if ($ttlHours !== null) {
+            $this->autosaveTtlHours = max(1, $ttlHours);
+        }
+
+        if ($purgeOnSubmit !== null) {
+            $this->purgeAutosaveOnSubmit = $purgeOnSubmit;
+        }
+
+        return $this;
+    }
+
+    public function modal(string $size = 'lg', string $side = 'right', bool $hideTitle = false): static
+    {
+        $normalizedSize = trim($size);
+        if ($normalizedSize === '') {
+            throw new \InvalidArgumentException('Modal size cannot be empty.');
+        }
+
+        $normalizedSide = strtolower(trim($side));
+        if (! in_array($normalizedSide, self::ALLOWED_MODAL_SIDES, true)) {
+            throw new \InvalidArgumentException("Invalid modal side [{$side}].");
+        }
+
+        $this->modalSize = $normalizedSize;
+        $this->modalSide = $normalizedSide;
+        $this->hideModalTitle = $hideTitle;
+
+        return $this;
+    }
+
+    public function mode(FormMode $mode): static
+    {
+        $this->mode = $mode;
+
+        return $this;
+    }
+
+    public function density(Density $density): static
+    {
+        $this->density = $density;
+
+        return $this;
+    }
+
+    public function theme(ThemePreset $theme): static
+    {
+        $this->theme = $theme;
+
+        return $this;
+    }
+
+    public function columns(int $columns): static
+    {
+        $this->columns = max(1, min(12, $columns));
+
+        return $this;
+    }
+
+    public function gap(int $gap): static
+    {
+        $this->gap = max(0, $gap);
+
+        return $this;
+    }
+
+    public function labelPosition(LabelPosition $position): static
+    {
+        $this->labelPosition = $position;
+
+        return $this;
+    }
+
+    public function clearWhenHidden(ClearWhenHidden $policy): static
+    {
+        $this->clearWhenHidden = $policy;
+
+        return $this;
+    }
+
+    public function wizardNavigation(WizardNavigation $navigation): static
+    {
+        $this->wizardNavigation = $navigation;
+
+        return $this;
+    }
+
+    public function errorDisplay(
+        ErrorDisplayStrategy $strategy,
+        ErrorPlacement $placement = ErrorPlacement::Inline,
+    ): static {
+        $this->errorDisplayStrategy = $strategy;
+        $this->errorPlacement = $placement;
+
+        return $this;
+    }
+
+    public function dirtyGuard(bool $enabled = true): static
+    {
+        $this->dirtyGuard = $enabled;
+
+        return $this;
+    }
+
+    public function showProgress(bool $show = true): static
+    {
+        $this->showProgress = $show;
+
+        return $this;
+    }
+
+    public function actionPosition(?ActionPosition $position): static
+    {
+        $this->actionPosition = $position;
+
+        return $this;
+    }
+
+    /**
+     * @param string|list<string> $middleware
+     */
+    public function middleware(string|array $middleware): static
+    {
+        $items = is_array($middleware) ? $middleware : [$middleware];
+        $normalized = [];
+
+        foreach ($items as $entry) {
+            $trimmed = trim($entry);
+            if ($trimmed !== '' && ! in_array($trimmed, $normalized, true)) {
+                $normalized[] = $trimmed;
+            }
+        }
+
+        $this->middleware = $normalized;
+
+        return $this;
+    }
+
+    public function validation(
+        ValidationMode $mode,
+        ?bool $usePrecognition = null,
+        ?int $debounceMs = null,
+        ?bool $bailByDefault = null,
+    ): static {
+        $this->validationMode = $mode;
+
+        if ($usePrecognition !== null) {
+            $this->usePrecognition = $usePrecognition;
+        }
+
+        if ($debounceMs !== null) {
+            $this->validationDebounceMs = max(0, $debounceMs);
+        }
+
+        if ($bailByDefault !== null) {
+            $this->bailByDefault = $bailByDefault;
+        }
+
+        return $this;
+    }
+
+    public function usePrecognition(bool $use = true): static
+    {
+        $this->usePrecognition = $use;
+
+        return $this;
+    }
+
+    public function validationDebounce(int $ms): static
+    {
+        $this->validationDebounceMs = max(0, $ms);
+
+        return $this;
+    }
+
+    public function bailByDefault(bool $bail = true): static
+    {
+        $this->bailByDefault = $bail;
+
+        return $this;
+    }
+
+    public function timezone(?string $timezone): static
+    {
+        $this->timezone = $timezone !== '' ? $timezone : null;
+
+        return $this;
+    }
+
+    public function optimisticLock(bool $enabled = true, string $column = 'updated_at'): static
+    {
+        $this->optimisticLockEnabled = $enabled;
+        $this->optimisticLockColumn = $column !== '' ? $column : 'updated_at';
+
+        return $this;
+    }
+
+    public function idempotency(bool $enabled = true): static
+    {
+        $this->idempotencyEnabled = $enabled;
+
+        return $this;
+    }
+
+    /**
+     * @param class-string|null $dtoClass
+     */
+    public function dto(?string $dtoClass): static
+    {
+        if ($dtoClass !== null && ! class_exists($dtoClass)) {
+            throw new \InvalidArgumentException("DTO class [{$dtoClass}] does not exist.");
+        }
+
+        $this->dtoClass = $dtoClass;
+
+        return $this;
+    }
+
+    public function getRoutePrefix(): string
+    {
+        return $this->routePrefix;
+    }
+
+    public function getEndpointUrl(): string
+    {
+        return $this->endpointUrl;
+    }
+
+    public function getEndpointMethod(): string
+    {
+        return $this->endpointMethod;
+    }
+
+    public function getValidateEndpoint(): string
+    {
+        return $this->validateEndpoint ?? "/{$this->routePrefix}/{$this->formId}/validate";
+    }
+
+    public function getMode(): FormMode
+    {
+        return $this->mode;
+    }
+
+    public function getDensity(): Density
+    {
+        return $this->density;
+    }
+
+    public function getTheme(): ThemePreset
+    {
+        return $this->theme;
+    }
+
+    public function getColumns(): int
+    {
+        return $this->columns;
+    }
+
+    public function getGap(): int
+    {
+        return $this->gap;
+    }
+
+    public function getLabelPosition(): LabelPosition
+    {
+        return $this->labelPosition;
+    }
+
+    public function getClearWhenHidden(): ClearWhenHidden
+    {
+        return $this->clearWhenHidden;
+    }
+
+    public function getTimezone(): string
+    {
+        return $this->timezone ?? $this->fallbackTimezone;
+    }
+
+    public function getWizardNavigation(): WizardNavigation
+    {
+        return $this->wizardNavigation;
+    }
+
+    /**
+     * @return array{strategy: string, placement: string}
+     */
+    public function getErrorDisplay(): array
+    {
+        return [
+            'strategy' => $this->errorDisplayStrategy->value,
+            'placement' => $this->errorPlacement->value,
+        ];
+    }
+
+    public function hasDirtyGuard(): bool
+    {
+        return $this->dirtyGuard;
+    }
+
+    public function showsProgress(): bool
+    {
+        return $this->showProgress;
+    }
+
+    /**
+     * @return array{size: string, side: string, hideTitle: bool}
+     */
+    public function getModal(): array
+    {
+        return [
+            'size' => $this->modalSize,
+            'side' => $this->modalSide,
+            'hideTitle' => $this->hideModalTitle,
+        ];
+    }
+
+    public function getActionPosition(): ?ActionPosition
+    {
+        return $this->actionPosition;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getMiddleware(): array
+    {
+        return $this->middleware;
+    }
+
+    public function getValidationMode(): ValidationMode
+    {
+        return $this->validationMode;
+    }
+
+    public function usesPrecognition(): bool
+    {
+        return $this->usePrecognition;
+    }
+
+    public function getValidationDebounceMs(): int
+    {
+        return $this->validationDebounceMs;
+    }
+
+    public function bailsByDefault(): bool
+    {
+        return $this->bailByDefault;
+    }
+
+    public function draftsEnabled(): bool
+    {
+        return $this->draftsEnabled;
+    }
+
+    public function getDraftDriver(): string
+    {
+        return $this->draftDriver;
+    }
+
+    public function getDraftTtlDays(): int
+    {
+        return $this->draftTtlDays;
+    }
+
+    public function purgesDraftsOnSubmit(): bool
+    {
+        return $this->purgeDraftsOnSubmit;
+    }
+
+    public function autosaveEnabled(): bool
+    {
+        return $this->autosaveEnabled;
+    }
+
+    public function getAutosaveDriver(): string
+    {
+        return $this->autosaveDriver;
+    }
+
+    public function getAutosaveDebounceMs(): int
+    {
+        return $this->autosaveDebounceMs;
+    }
+
+    public function getAutosaveTtlHours(): int
+    {
+        return $this->autosaveTtlHours;
+    }
+
+    public function purgesAutosaveOnSubmit(): bool
+    {
+        return $this->purgeAutosaveOnSubmit;
+    }
+
+    public function usesOptimisticLock(): bool
+    {
+        return $this->optimisticLockEnabled;
+    }
+
+    public function getOptimisticLockColumn(): string
+    {
+        return $this->optimisticLockColumn;
+    }
+
+    public function usesIdempotency(): bool
+    {
+        return $this->idempotencyEnabled;
+    }
+
+    /**
+     * @return class-string|null
+     */
+    public function getDtoClass(): ?string
+    {
+        return $this->dtoClass;
+    }
+
+    private static function resolveConfigRepository(): ?ConfigRepository
+    {
+        $container = IlluminateContainer::getInstance();
+        if (! $container->bound('config')) {
+            return null;
+        }
+
+        $repo = $container->make('config');
+
+        return $repo instanceof ConfigRepository ? $repo : null;
+    }
+
+    private static function readString(?ConfigRepository $repo, string $key, string $default): string
+    {
+        $value = $repo?->get($key, $default);
+
+        return is_string($value) && $value !== '' ? $value : $default;
+    }
+
+    private static function readInt(?ConfigRepository $repo, string $key, int $default): int
+    {
+        $value = $repo?->get($key, $default);
+
+        return is_int($value) ? $value : (is_numeric($value) ? (int) $value : $default);
+    }
+
+    private static function readBool(?ConfigRepository $repo, string $key, bool $default): bool
+    {
+        $value = $repo?->get($key, $default);
+
+        return is_bool($value) ? $value : $default;
+    }
+}
