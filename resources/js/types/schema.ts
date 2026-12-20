@@ -1,0 +1,433 @@
+export type FormMode =
+    | 'single_page'
+    | 'multi_step'
+    | 'modal'
+    | 'slide_over'
+    | 'view'
+    | 'freeform';
+
+export type ValidationMode =
+    | 'on_submit'
+    | 'per_step'
+    | 'per_field'
+    | 'on_blur'
+    | 'blur_then_live';
+
+export type ClearWhenHidden = 'on_hidden' | 'on_hidden_container' | 'on_submit' | 'never';
+
+export type DependencyBehavior = 'clear_and_refetch' | 'keep_valid_only' | 'refetch_only';
+
+export type OptionTemplate =
+    | 'simple'
+    | 'with_description'
+    | 'avatar_with_subtitle'
+    | 'badge_row';
+
+export type ConditionOperator =
+    | 'equals'
+    | 'not_equals'
+    | 'in'
+    | 'not_in'
+    | 'gt'
+    | 'gte'
+    | 'lt'
+    | 'lte'
+    | 'filled'
+    | 'empty'
+    | 'is_true'
+    | 'is_false'
+    | 'contains'
+    | 'not_contains'
+    | 'starts_with'
+    | 'ends_with'
+    | 'regex';
+
+export type ThemePreset = 'default' | 'minimal' | 'bordered';
+
+export type Density = 'compact' | 'comfortable' | 'spacious';
+
+export type LabelPosition = 'top' | 'left' | 'hidden';
+
+export type ErrorDisplayStrategy = 'first' | 'all';
+
+export type ErrorPlacement = 'inline' | 'tooltip' | 'summary_only';
+
+export type ActionPosition = 'header' | 'footer' | 'footer_sticky' | 'both' | 'custom';
+
+export type ActionAlign = 'start' | 'center' | 'end' | 'between';
+
+export type PostSubmitBehavior =
+    | 'redirect'
+    | 'stay_and_rehydrate'
+    | 'reset_and_stay'
+    | 'close_and_refresh_parent';
+
+export type WizardNavigation = 'linear' | 'free';
+
+export type ActionType =
+    | 'submit'
+    | 'save_draft'
+    | 'discard_draft'
+    | 'cancel'
+    | 'reset'
+    | 'next_step'
+    | 'previous_step'
+    | 'custom';
+
+export type ActionVariant =
+    | 'primary'
+    | 'secondary'
+    | 'outline'
+    | 'ghost'
+    | 'destructive'
+    | 'link';
+
+export type ModalSize = 'sm' | 'md' | 'lg' | 'xl' | '2xl' | 'full';
+
+export type SlideOverSide = 'left' | 'right';
+
+export type BreakpointKey = 'default' | 'sm' | 'md' | 'lg' | 'xl';
+
+export type ResponsiveSpan = Partial<Record<BreakpointKey, number>>;
+
+export type HttpMethod =
+    | 'GET'
+    | 'POST'
+    | 'PUT'
+    | 'PATCH'
+    | 'DELETE'
+    | 'get'
+    | 'post'
+    | 'put'
+    | 'patch'
+    | 'delete';
+
+export type AutosaveDriverType =
+    | 'local_storage'
+    | 'session_storage'
+    | 'database'
+    | 'cache'
+    | 'null';
+
+export interface ConditionLeaf {
+    op: ConditionOperator;
+    field: string;
+    value?: unknown;
+}
+
+export interface ConditionAnd {
+    and: ConditionAst[];
+}
+
+export interface ConditionOr {
+    or: ConditionAst[];
+}
+
+export interface ConditionNot {
+    not: ConditionAst;
+}
+
+export type ConditionAst = ConditionLeaf | ConditionAnd | ConditionOr | ConditionNot;
+
+export interface FieldOverrideAttributes {
+    label?: string;
+    placeholder?: string | null;
+    hint?: string | null;
+    tooltip?: string | null;
+    prefix?: string | null;
+    suffix?: string | null;
+    icon?: string | null;
+    required?: boolean;
+    disabled?: boolean;
+    readonly?: boolean;
+    options?: OptionItem[];
+    wrapperClass?: string | null;
+    inputClass?: string | null;
+}
+
+export interface ConditionOverride {
+    when: ConditionAst;
+    attributes: FieldOverrideAttributes;
+}
+
+export interface FieldConditions {
+    visible: ConditionAst | null;
+    disabled: ConditionAst | null;
+    readonly: ConditionAst | null;
+    required: ConditionAst | null;
+    fetch: ConditionAst | null;
+}
+
+export interface ContainerConditions {
+    visible: ConditionAst | null;
+    disabled: ConditionAst | null;
+    readonly: ConditionAst | null;
+}
+
+export interface DisplayConditions {
+    visible: ConditionAst | null;
+}
+
+export interface ActionConditions {
+    visible: ConditionAst | null;
+    disabled: ConditionAst | null;
+}
+
+export interface OptionItem {
+    value: string | number;
+    label: string;
+    description?: string;
+    group?: string;
+    disabled?: boolean;
+    meta?: Record<string, unknown>;
+}
+
+export interface RemoteOptionsMeta {
+    current_page: number;
+    per_page: number;
+    has_more: boolean;
+    total: number | null;
+}
+
+export interface RemoteOptionsConfig {
+    endpoint: string;
+    dependsOn: string[];
+    dependencyBehavior: DependencyBehavior;
+    searchable: boolean;
+    minChars: number;
+    debounceMs: number;
+    paginated: boolean;
+    perPage: number;
+    optionTemplate: OptionTemplate;
+    waitingPlaceholder: string | null;
+    hydratedSelected: OptionItem[];
+}
+
+export interface UploadedFilePayload {
+    token: string;
+    name: string;
+    size: number;
+    mime: string;
+    width?: number | null;
+    height?: number | null;
+    previewUrl?: string | null;
+}
+
+export interface DateRangeValue {
+    start: string;
+    end: string;
+}
+
+export interface ErrorDisplayConfig {
+    strategy: ErrorDisplayStrategy;
+    placement: ErrorPlacement;
+}
+
+export interface FieldSchema {
+    nodeType: 'field';
+    component: string;
+    name: string;
+    path: string;
+    label: string;
+    placeholder: string | null;
+    hint: string | null;
+    tooltip: string | null;
+    prefix: string | null;
+    suffix: string | null;
+    icon: string | null;
+    copyable: boolean;
+    columnSpan: ResponsiveSpan | null;
+    columnStart: ResponsiveSpan | null;
+    labelPosition: LabelPosition | null;
+    wrapperClass: string | null;
+    inputClass: string | null;
+    default: unknown;
+    required: boolean;
+    disabled: boolean;
+    readonly: boolean;
+    clearWhenHidden: ClearWhenHidden | null;
+    validateOn: ValidationMode | null;
+    validationDebounceMs: number | null;
+    errorDisplay: ErrorDisplayConfig | null;
+    inputMask: string | null;
+    unmaskOnSubmit: boolean;
+    deprecated: string | null;
+    excludeFromAutosave?: boolean;
+    excludeFromDrafts?: boolean;
+    conditions: FieldConditions;
+    overrides: ConditionOverride[];
+    props: Record<string, unknown>;
+    options: OptionItem[];
+    remote: RemoteOptionsConfig | null;
+}
+
+export interface ContainerSchema {
+    nodeType: 'container';
+    component: string;
+    name: string;
+    path: string;
+    label: string | null;
+    description: string | null;
+    icon: string | null;
+    columnSpan: ResponsiveSpan | null;
+    columnStart: ResponsiveSpan | null;
+    disabled: boolean;
+    readonly: boolean;
+    conditions: ContainerConditions;
+    props: Record<string, unknown>;
+    children: SchemaNode[];
+}
+
+export interface DisplaySchema {
+    nodeType: 'display';
+    component: string;
+    name: string;
+    path: string;
+    columnSpan: ResponsiveSpan | null;
+    conditions: DisplayConditions;
+    overrides: ConditionOverride[];
+    props: Record<string, unknown>;
+}
+
+export type SchemaNode = FieldSchema | ContainerSchema | DisplaySchema;
+
+export interface ConfirmDialogSchema {
+    title: string;
+    description: string;
+    confirmLabel: string;
+    cancelLabel: string;
+    destructive: boolean;
+}
+
+export interface ActionSchema {
+    type: ActionType;
+    name: string;
+    label: string;
+    loadingLabel: string;
+    variant: ActionVariant;
+    icon: string | null;
+    disabled: boolean;
+    conditions: ActionConditions;
+    confirm: ConfirmDialogSchema | null;
+    url: string | null;
+    postSubmit: PostSubmitBehavior | null;
+    preserveFields: string[];
+    reloadOnly: string[];
+}
+
+export interface ActionAreaSchema {
+    position: ActionPosition;
+    align: ActionAlign;
+    items: ActionSchema[];
+}
+
+export interface PendingAutosaveRestore {
+    savedAt: string;
+    lastActiveStep: string | null;
+    version: number;
+    values: Record<string, unknown>;
+}
+
+export interface DraftSummary {
+    id: string;
+    label: string | null;
+    version: number;
+    lastActiveStep: string | null;
+    updatedAt: string;
+}
+
+export interface DraftRecord extends DraftSummary {
+    values: Record<string, unknown>;
+}
+
+export interface FormModalUiConfig {
+    size: ModalSize;
+    side: SlideOverSide;
+    hideTitle: boolean;
+}
+
+export interface FormUiConfig {
+    theme: ThemePreset;
+    density: Density;
+    columns: number;
+    gap: number;
+    labelPosition: LabelPosition;
+    showProgress: boolean;
+    dirtyGuard: boolean;
+    clearWhenHidden: ClearWhenHidden;
+    timezone: string;
+    wizardNavigation: WizardNavigation;
+    errorDisplay: ErrorDisplayConfig;
+    modal: FormModalUiConfig;
+}
+
+export interface FormValidationConfig {
+    mode: ValidationMode;
+    usePrecognition: boolean;
+    endpoint: string;
+    debounceMs: number;
+}
+
+export interface FormAutosaveConfig {
+    enabled: boolean;
+    driver: AutosaveDriverType;
+    debounceMs: number;
+    endpoint: string | null;
+    ttlHours: number;
+    pendingRestore: PendingAutosaveRestore | null;
+}
+
+export interface FormDraftsConfig {
+    enabled: boolean;
+    activeDraftId: string | null;
+    endpoint: string | null;
+    availableDrafts: DraftSummary[];
+}
+
+export interface FormEndpointConfig {
+    url: string;
+    method: HttpMethod;
+}
+
+export interface FormSchema {
+    id: string;
+    version: number;
+    contextToken: string;
+    errorBag: string;
+    mode: FormMode;
+    endpoint: FormEndpointConfig;
+    ui: FormUiConfig;
+    validation: FormValidationConfig;
+    autosave: FormAutosaveConfig;
+    drafts: FormDraftsConfig;
+    initialValues: Record<string, unknown>;
+    readOnlyValues: Record<string, unknown>;
+    deprecatedFields: Record<string, string>;
+    schema: SchemaNode[];
+    actions: ActionAreaSchema;
+}
+
+export interface FormFlashPayload {
+    formId: string;
+    postSubmit?: PostSubmitBehavior;
+    initialValues?: Record<string, unknown>;
+    contextToken?: string;
+    message?: string;
+}
+
+export interface FieldComponentProps<TValue = unknown> {
+    field: FieldSchema;
+    modelValue: TValue;
+    id: string;
+    errors: string[];
+    disabled: boolean;
+    readonly: boolean;
+    required: boolean;
+    loading: boolean;
+}
+
+export interface ApiErrorPayload {
+    error: string;
+    message: string;
+    currentUpdatedAt?: string;
+}
