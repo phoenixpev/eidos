@@ -1,0 +1,220 @@
+<?php
+
+declare(strict_types=1);
+
+use Carbon\CarbonImmutable;
+use Eidos\Forms\Drivers\Draft\DraftKey;
+use Eidos\Forms\Drivers\Draft\DraftManager;
+use Eidos\Forms\Drivers\Draft\DraftPayload;
+use Eidos\Forms\Events\DraftRestored;
+use Eidos\Forms\Support\FieldEncryption;
+use Eidos\Forms\Tests\Fixtures\Forms\EncryptedDraftForm;
+use Eidos\Forms\Tests\Fixtures\Models\TestUser;
+use Illuminate\Http\Request;
+use Illuminate\Session\ArraySessionHandler;
+use Illuminate\Session\Store;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
+
+function draftRequestFor(TestUser $user): Request
+{
+    $request = Request::create('/encrypted-draft', 'GET');
+    $session = new Store('test', new ArraySessionHandler(120), 'sess_draft_'.$user->id);
+    $session->start();
+    $request->setLaravelSession($session);
+    $request->setUserResolver(static fn (): TestUser => $user);
+
+    return $request;
+}
+
+it('persists encrypted fields as __fb_enc, excludes PasswordInput and excludeFromDrafts, dispatches DraftRestored on show, and isolates owners', function (): void {
+    Event::fake([DraftRestored::class]);
+
+    $alice = TestUser::query()->create(['name' => 'Alice', 'email' => 'alice-dr@test.local']);
+    $bob = TestUser::query()->create(['name' => 'Bob', 'email' => 'bob-dr@test.local']);
+
+    $aliceToken = EncryptedDraftForm::make()->toInertiaProps(draftRequestFor($alice))['contextToken'];
+    $bobToken = EncryptedDraftForm::make()->toInertiaProps(draftRequestFor($bob))['contextToken'];
+
+    // Store new draft (201).
+    $storeResp = $this->actingAs($alice)
+        ->withHeader('X-Form-Context-Token', $aliceToken)
+        ->postJson('/_form-builder/encrypted-draft/drafts', [
+            'label' => 'My Encrypted Draft',
+            'lastActiveStep' => 'security',
+            'values' => [
+                'full_name' => 'Alice Mercer',
+                'tax_id' => 'TAX-98765',
+                'password' => 'TopSecret123!',
+                'secret_pin' => '9999',
+                'secret' => ['ssn' => '123-45-6789'],
+                'credentials' => [
+                    ['service' => 'aws', 'api_key' => 'AKIA_SECRET', 'row_password' => 'RowPass!'],
+                ],
+            ],
+        ])
+        ->assertCreated()
+        ->assertJsonPath('draft.label', 'My Encrypted Draft')
+        ->assertJsonPath('draft.version', 2);
+
+    $draftId = (string) $storeResp->json('draft.id');
+
+    // Inspect raw DB row directly: ciphertext markers present, plaintext/passwords absent!
+    $rawRow = DB::table('form_drafts')->where('id', $draftId)->first();
+    expect($rawRow)->not->toBeNull();
+    $storedJson = (string) $rawRow->payload;
+    expect($storedJson)->not->toContain('TAX-98765');
+    expect($storedJson)->not->toContain('123-45-6789');
+    expect($storedJson)->not->toContain('AKIA_SECRET');
+    expect($storedJson)->not->toContain('TopSecret123!');
+    expect($storedJson)->not->toContain('9999');
+    expect($storedJson)->not->toContain('RowPass!');
+
+    $decodedRaw = json_decode($storedJson, true, 512, JSON_THROW_ON_ERROR);
+    expect(FieldEncryption::isEncrypted($decodedRaw['tax_id']))->toBeTrue();
+    expect(FieldEncryption::isEncrypted($decodedRaw['secret']['ssn']))->toBeTrue();
+    expect(FieldEncryption::isEncrypted($decodedRaw['credentials'][0]['api_key']))->toBeTrue();
+    expect($decodedRaw)->not->toHaveKey('password');
+    expect($decodedRaw)->not->toHaveKey('secret_pin');
+    expect($decodedRaw['credentials'][0])->not->toHaveKey('row_password');
+
+    // Updating existing draft returns 200.
+    $this->actingAs($alice)
+        ->withHeader('X-Form-Context-Token', $aliceToken)
+        ->postJson('/_form-builder/encrypted-draft/drafts', [
+            'draftId' => $draftId,
+            'label' => 'Updated Draft Label',
+            'values' => [
+                'full_name' => 'Alice Mercer Jr.',
+                'tax_id' => 'TAX-11111',
+                'password' => 'StillExcluded',
+            ],
+        ])
+        ->assertOk()
+        ->assertJsonPath('draft.label', 'Updated Draft Label');
+
+    // Owner restores decrypted values and triggers DraftRestored.
+    $showResp = $this->actingAs($alice)
+        ->withHeader('X-Form-Context-Token', $aliceToken)
+        ->getJson("/_form-builder/encrypted-draft/drafts/{$draftId}")
+        ->assertOk()
+        ->assertJsonPath('draft.payload.full_name', 'Alice Mercer Jr.')
+        ->assertJsonPath('draft.payload.tax_id', 'TAX-11111');
+
+    expect($showResp->json('draft.payload'))->not->toHaveKey('password');
+    Event::assertDispatched(DraftRestored::class, static fn (DraftRestored $e): bool => $e->draftId === $draftId && $e->formId === 'encrypted-draft');
+
+    // Bob cannot view or delete Alice's draft (404 owner isolation).
+    $this->actingAs($bob)
+        ->withHeader('X-Form-Context-Token', $bobToken)
+        ->getJson("/_form-builder/encrypted-draft/drafts/{$draftId}")
+        ->assertNotFound()
+        ->assertJsonPath('error', 'draft_not_found');
+
+    $this->actingAs($bob)
+        ->withHeader('X-Form-Context-Token', $bobToken)
+        ->deleteJson("/_form-builder/encrypted-draft/drafts/{$draftId}")
+        ->assertNotFound();
+
+    // Alice can list and delete her draft.
+    $this->actingAs($alice)
+        ->withHeader('X-Form-Context-Token', $aliceToken)
+        ->getJson('/_form-builder/encrypted-draft/drafts')
+        ->assertOk()
+        ->assertJsonCount(1, 'data');
+
+    $this->actingAs($alice)
+        ->withHeader('X-Form-Context-Token', $aliceToken)
+        ->deleteJson("/_form-builder/encrypted-draft/drafts/{$draftId}")
+        ->assertNoContent();
+
+    expect(DB::table('form_drafts')->where('id', $draftId)->exists())->toBeFalse();
+});
+
+it('runs migrateDraft(), applies aliasFrom(), drops unknown keys, and decrypts older v1 drafts on show', function (): void {
+    $user = TestUser::query()->create(['name' => 'Mig User', 'email' => 'mig@test.local']);
+    $token = EncryptedDraftForm::make()->toInertiaProps(draftRequestFor($user))['contextToken'];
+
+    $driver = app(DraftManager::class)->driver('database');
+    $draftKey = new DraftKey(formKey: 'encrypted-draft', ownerKey: 'user:'.$user->id);
+
+    $oldDraft = $driver->save($draftKey, new DraftPayload(
+        payload: [
+            'legacy_name' => 'Old Alias Name',
+            'old_tax' => '9988',
+            'deleted_field' => 'should-be-dropped',
+            'secret' => ['ssn' => FieldEncryption::encryptValue('555-55-5555')],
+        ],
+        version: 1,
+        label: 'Legacy v1 Draft',
+    ));
+
+    $resp = $this->actingAs($user)
+        ->withHeader('X-Form-Context-Token', $token)
+        ->getJson("/_form-builder/encrypted-draft/drafts/{$oldDraft->id}")
+        ->assertOk();
+
+    expect($resp->json('draft.payload'))->toBe([
+        'full_name' => 'Old Alias Name',
+        'tax_id' => 'MIGRATED-9988',
+        'secret' => ['ssn' => '555-55-5555'],
+    ]);
+    expect($resp->json('draft.payload'))->not->toHaveKey('deleted_field');
+    expect($resp->json('draft.payload'))->not->toHaveKey('old_tax');
+});
+
+it('supports database, cache, session, and null draft drivers cleanly', function (): void {
+    $key = new DraftKey(formKey: 'driver-test', ownerKey: 'user:77', subjectId: 'proj-1');
+    $manager = app(DraftManager::class);
+
+    foreach (['database', 'cache', 'session'] as $driverName) {
+        $driver = $manager->driver($driverName);
+        $saved = $driver->save($key, new DraftPayload(
+            payload: ['title' => "Saved in {$driverName}"],
+            version: 1,
+            label: "Label {$driverName}",
+        ));
+
+        expect($driver->find($key, $saved->id)?->payload)->toBe(['title' => "Saved in {$driverName}"]);
+        expect($driver->list($key))->toHaveCount(1);
+
+        $driver->delete($key, $saved->id);
+        expect($driver->find($key, $saved->id))->toBeNull();
+    }
+
+    $nullDriver = $manager->driver('null');
+    $nullRecord = $nullDriver->save($key, new DraftPayload(payload: ['x' => 1], version: 1));
+    expect($nullDriver->find($key, $nullRecord->id))->toBeNull();
+    expect($nullDriver->list($key)->isEmpty())->toBeTrue();
+    expect($nullDriver->pruneExpired())->toBe(0);
+});
+
+it('purges draft on submit when purge_on_submit is enabled and prunes expired database drafts', function (): void {
+    $user = TestUser::query()->create(['name' => 'Purge User', 'email' => 'purge@test.local']);
+    $driver = app(DraftManager::class)->driver('database');
+    $draftKey = new DraftKey(formKey: 'encrypted-draft', ownerKey: 'user:'.$user->id);
+
+    $activeDraft = $driver->save($draftKey, new DraftPayload(
+        payload: ['full_name' => 'Drafted Name'],
+        version: 2,
+    ));
+
+    $driver->save($draftKey, new DraftPayload(
+        payload: ['full_name' => 'Expired Name'],
+        version: 2,
+        expiresAt: CarbonImmutable::now('UTC')->subMinutes(5),
+    ));
+
+    expect($driver->pruneExpired())->toBe(1);
+
+    $req = draftRequestFor($user);
+    $token = EncryptedDraftForm::make()->withDraft($activeDraft->id)->toInertiaProps($req)['contextToken'];
+
+    $submitReq = Request::create('/encrypted-draft', 'POST', ['full_name' => 'Final Name']);
+    $submitReq->headers->set('X-Form-Context-Token', $token);
+    $submitReq->setUserResolver(static fn (): TestUser => $user);
+
+    EncryptedDraftForm::make()->withDraft($activeDraft->id)->submit($submitReq);
+
+    expect($driver->find($draftKey, $activeDraft->id))->toBeNull();
+});
