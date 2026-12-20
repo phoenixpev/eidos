@@ -1,0 +1,861 @@
+{
+  "version": 1,
+  "description": "Canonical shared PHP/TS Condition AST parity fixture consumed by ConditionEvaluator.php and evaluateCondition.ts (Spec §6.1). frames is ordered outermost-to-innermost row objects excluding root state.",
+  "cases": [
+    {
+      "name": "null ast returns true",
+      "ast": null,
+      "state": {},
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "equals matches identical string",
+      "ast": { "op": "equals", "field": "country", "value": "US" },
+      "state": { "country": "US" },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "equals rejects different string case",
+      "ast": { "op": "equals", "field": "country", "value": "us" },
+      "state": { "country": "US" },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "equals treats int 10 and float 10.0 as equal",
+      "ast": { "op": "equals", "field": "amount", "value": 10.0 },
+      "state": { "amount": 10 },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "equals rejects string '1' vs number 1",
+      "ast": { "op": "equals", "field": "code", "value": 1 },
+      "state": { "code": "1" },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "equals rejects null vs empty string",
+      "ast": { "op": "equals", "field": "note", "value": "" },
+      "state": { "note": null },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "equals rejects false vs 0",
+      "ast": { "op": "equals", "field": "flag", "value": 0 },
+      "state": { "flag": false },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "equals rejects true vs 1",
+      "ast": { "op": "equals", "field": "flag", "value": 1 },
+      "state": { "flag": true },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "equals matches missing key with null",
+      "ast": { "op": "equals", "field": "missing_key", "value": null },
+      "state": {},
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "not_equals returns false for missing key vs null",
+      "ast": { "op": "not_equals", "field": "missing_key", "value": null },
+      "state": {},
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "not_equals returns true for string '1' vs number 1",
+      "ast": { "op": "not_equals", "field": "code", "value": 1 },
+      "state": { "code": "1" },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "not_equals returns false for equal numbers 10 vs 10.0",
+      "ast": { "op": "not_equals", "field": "amount", "value": 10.0 },
+      "state": { "amount": 10 },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "in matches scalar string in target array",
+      "ast": { "op": "in", "field": "role", "value": ["admin", "owner"] },
+      "state": { "role": "admin" },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "in uses equals numeric semantics 10 in [10.0, 20]",
+      "ast": { "op": "in", "field": "tier", "value": [10.0, 20] },
+      "state": { "tier": 10 },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "in rejects string '1' against [1, 2]",
+      "ast": { "op": "in", "field": "tier", "value": [1, 2] },
+      "state": { "tier": "1" },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "in returns false when target is not an array",
+      "ast": { "op": "in", "field": "role", "value": "admin" },
+      "state": { "role": "admin" },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "in returns false when field value is an array",
+      "ast": { "op": "in", "field": "roles", "value": ["admin", "editor"] },
+      "state": { "roles": ["admin"] },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "not_in returns true for null not in ['a', 'b']",
+      "ast": { "op": "not_in", "field": "status", "value": ["a", "b"] },
+      "state": { "status": null },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "not_in returns false when scalar is in array",
+      "ast": { "op": "not_in", "field": "status", "value": ["a", "b"] },
+      "state": { "status": "a" },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "not_in returns true when target is non-array",
+      "ast": { "op": "not_in", "field": "status", "value": "a" },
+      "state": { "status": "a" },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "not_in returns true when field value is an array",
+      "ast": { "op": "not_in", "field": "roles", "value": ["admin"] },
+      "state": { "roles": ["admin"] },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "gt compares numbers",
+      "ast": { "op": "gt", "field": "qty", "value": 5 },
+      "state": { "qty": 10 },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "gt returns false when equal",
+      "ast": { "op": "gt", "field": "qty", "value": 5 },
+      "state": { "qty": 5 },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "gt compares numeric strings numerically",
+      "ast": { "op": "gt", "field": "qty", "value": "2" },
+      "state": { "qty": "10" },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "gt compares ISO dates",
+      "ast": { "op": "gt", "field": "start_date", "value": "2026-12-01" },
+      "state": { "start_date": "2026-12-20" },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "gt returns false for null field",
+      "ast": { "op": "gt", "field": "qty", "value": 0 },
+      "state": { "qty": null },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "gt returns false for empty string field",
+      "ast": { "op": "gt", "field": "qty", "value": 0 },
+      "state": { "qty": "" },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "gt returns false for non-numeric strings",
+      "ast": { "op": "gt", "field": "label", "value": "aaa" },
+      "state": { "label": "zzz" },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "gt returns false when comparing ISO date with number",
+      "ast": { "op": "gt", "field": "start_date", "value": 2026 },
+      "state": { "start_date": "2026-12-20" },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "gte returns true when equal number",
+      "ast": { "op": "gte", "field": "qty", "value": 5 },
+      "state": { "qty": 5 },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "gte returns true for equal ISO date",
+      "ast": { "op": "gte", "field": "due", "value": "2026-06-15" },
+      "state": { "due": "2026-06-15" },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "gte returns false for smaller numeric string",
+      "ast": { "op": "gte", "field": "score", "value": "10.5" },
+      "state": { "score": "9.9" },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "gte returns false for null",
+      "ast": { "op": "gte", "field": "score", "value": null },
+      "state": { "score": 5 },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "lt compares numbers",
+      "ast": { "op": "lt", "field": "qty", "value": 10 },
+      "state": { "qty": 3 },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "lt compares negative numbers",
+      "ast": { "op": "lt", "field": "temp", "value": -2 },
+      "state": { "temp": -5 },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "lt compares ISO dates",
+      "ast": { "op": "lt", "field": "end_date", "value": "2026-12-31" },
+      "state": { "end_date": "2026-01-01" },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "lt returns false for non-numeric strings",
+      "ast": { "op": "lt", "field": "code", "value": "b" },
+      "state": { "code": "a" },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "lte returns true when equal",
+      "ast": { "op": "lte", "field": "qty", "value": 5 },
+      "state": { "qty": 5 },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "lte compares numeric string and number",
+      "ast": { "op": "lte", "field": "qty", "value": 10 },
+      "state": { "qty": "10.0" },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "lte returns false for later ISO date",
+      "ast": { "op": "lte", "field": "end_date", "value": "2026-01-01" },
+      "state": { "end_date": "2026-01-02" },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "filled returns true for 0",
+      "ast": { "op": "filled", "field": "v" },
+      "state": { "v": 0 },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "filled returns true for string '0'",
+      "ast": { "op": "filled", "field": "v" },
+      "state": { "v": "0" },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "filled returns true for false",
+      "ast": { "op": "filled", "field": "v" },
+      "state": { "v": false },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "filled returns false for empty string",
+      "ast": { "op": "filled", "field": "v" },
+      "state": { "v": "" },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "filled returns false for whitespace-only string",
+      "ast": { "op": "filled", "field": "v" },
+      "state": { "v": "   " },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "filled returns false for null",
+      "ast": { "op": "filled", "field": "v" },
+      "state": { "v": null },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "filled returns false for empty array",
+      "ast": { "op": "filled", "field": "v" },
+      "state": { "v": [] },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "filled returns true for non-empty array",
+      "ast": { "op": "filled", "field": "v" },
+      "state": { "v": ["x"] },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "filled returns false for missing key",
+      "ast": { "op": "filled", "field": "missing" },
+      "state": {},
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "empty returns false for 0",
+      "ast": { "op": "empty", "field": "v" },
+      "state": { "v": 0 },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "empty returns false for string '0'",
+      "ast": { "op": "empty", "field": "v" },
+      "state": { "v": "0" },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "empty returns false for false",
+      "ast": { "op": "empty", "field": "v" },
+      "state": { "v": false },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "empty returns true for empty string",
+      "ast": { "op": "empty", "field": "v" },
+      "state": { "v": "" },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "empty returns true for whitespace-only string",
+      "ast": { "op": "empty", "field": "v" },
+      "state": { "v": "   " },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "empty returns true for null",
+      "ast": { "op": "empty", "field": "v" },
+      "state": { "v": null },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "empty returns true for empty array",
+      "ast": { "op": "empty", "field": "v" },
+      "state": { "v": [] },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "empty returns true for missing key",
+      "ast": { "op": "empty", "field": "missing" },
+      "state": {},
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "is_true accepts boolean true",
+      "ast": { "op": "is_true", "field": "v" },
+      "state": { "v": true },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "is_true accepts integer 1",
+      "ast": { "op": "is_true", "field": "v" },
+      "state": { "v": 1 },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "is_true accepts string '1'",
+      "ast": { "op": "is_true", "field": "v" },
+      "state": { "v": "1" },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "is_true accepts string 'true'",
+      "ast": { "op": "is_true", "field": "v" },
+      "state": { "v": "true" },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "is_true rejects string 'yes'",
+      "ast": { "op": "is_true", "field": "v" },
+      "state": { "v": "yes" },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "is_true rejects integer 2",
+      "ast": { "op": "is_true", "field": "v" },
+      "state": { "v": 2 },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "is_true rejects null and empty string",
+      "ast": {
+        "or": [
+          { "op": "is_true", "field": "a" },
+          { "op": "is_true", "field": "b" }
+        ]
+      },
+      "state": { "a": null, "b": "" },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "is_false accepts boolean false",
+      "ast": { "op": "is_false", "field": "v" },
+      "state": { "v": false },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "is_false accepts integer 0",
+      "ast": { "op": "is_false", "field": "v" },
+      "state": { "v": 0 },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "is_false accepts string '0'",
+      "ast": { "op": "is_false", "field": "v" },
+      "state": { "v": "0" },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "is_false accepts string 'false'",
+      "ast": { "op": "is_false", "field": "v" },
+      "state": { "v": "false" },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "is_false accepts null",
+      "ast": { "op": "is_false", "field": "v" },
+      "state": { "v": null },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "is_false accepts missing key",
+      "ast": { "op": "is_false", "field": "missing" },
+      "state": {},
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "is_false rejects empty string",
+      "ast": { "op": "is_false", "field": "v" },
+      "state": { "v": "" },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "is_false rejects string 'no'",
+      "ast": { "op": "is_false", "field": "v" },
+      "state": { "v": "no" },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "is_false rejects boolean true",
+      "ast": { "op": "is_false", "field": "v" },
+      "state": { "v": true },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "contains matches array element with equals semantics",
+      "ast": { "op": "contains", "field": "codes", "value": 10.0 },
+      "state": { "codes": [5, 10, 20] },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "contains rejects array mismatch with strict type",
+      "ast": { "op": "contains", "field": "codes", "value": "10" },
+      "state": { "codes": [10, 20] },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "contains matches case-sensitive substring",
+      "ast": { "op": "contains", "field": "bio", "value": "Laravel" },
+      "state": { "bio": "Built with Laravel and Vue" },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "contains rejects wrong-case substring",
+      "ast": { "op": "contains", "field": "bio", "value": "laravel" },
+      "state": { "bio": "Built with Laravel and Vue" },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "contains returns false for null field",
+      "ast": { "op": "contains", "field": "bio", "value": "a" },
+      "state": { "bio": null },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "contains returns false for numeric field",
+      "ast": { "op": "contains", "field": "count", "value": "1" },
+      "state": { "count": 123 },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "not_contains returns true for null field",
+      "ast": { "op": "not_contains", "field": "bio", "value": "a" },
+      "state": { "bio": null },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "not_contains returns false when array contains element",
+      "ast": { "op": "not_contains", "field": "tags", "value": "vip" },
+      "state": { "tags": ["new", "vip"] },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "not_contains returns true when substring absent",
+      "ast": { "op": "not_contains", "field": "bio", "value": "Django" },
+      "state": { "bio": "Built with Laravel" },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "starts_with matches case-sensitive prefix",
+      "ast": { "op": "starts_with", "field": "sku", "value": "PRD-" },
+      "state": { "sku": "PRD-100" },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "starts_with rejects wrong case",
+      "ast": { "op": "starts_with", "field": "sku", "value": "prd-" },
+      "state": { "sku": "PRD-100" },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "starts_with returns false for non-string field",
+      "ast": { "op": "starts_with", "field": "sku", "value": "12" },
+      "state": { "sku": 1234 },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "ends_with matches case-sensitive suffix",
+      "ast": { "op": "ends_with", "field": "email", "value": "@acme.com" },
+      "state": { "email": "alice@acme.com" },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "ends_with rejects wrong case",
+      "ast": { "op": "ends_with", "field": "email", "value": "@ACME.COM" },
+      "state": { "email": "alice@acme.com" },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "ends_with returns false for non-string target",
+      "ast": { "op": "ends_with", "field": "code", "value": 9 },
+      "state": { "code": "abc9" },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "regex matches valid bare pattern",
+      "ast": { "op": "regex", "field": "postal", "value": "^[A-Z]{2}\\d+$" },
+      "state": { "postal": "AB1234" },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "regex rejects non-matching value",
+      "ast": { "op": "regex", "field": "postal", "value": "^[A-Z]{2}\\d+$" },
+      "state": { "postal": "123AB" },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "regex matches pattern containing forward slash",
+      "ast": { "op": "regex", "field": "path", "value": "^foo/bar/\\d+$" },
+      "state": { "path": "foo/bar/42" },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "regex supports unicode flag /u property escape",
+      "ast": { "op": "regex", "field": "city", "value": "^\\p{L}+$" },
+      "state": { "city": "Café" },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "regex invalid syntax returns false cleanly",
+      "ast": { "op": "regex", "field": "text", "value": "[unclosed" },
+      "state": { "text": "hello" },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "regex pattern of exactly 256 chars matches",
+      "ast": {
+        "op": "regex",
+        "field": "text",
+        "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "state": {
+        "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "regex pattern longer than 256 chars returns false",
+      "ast": {
+        "op": "regex",
+        "field": "text",
+        "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "state": {
+        "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "regex returns false for non-string field value",
+      "ast": { "op": "regex", "field": "num", "value": "^\\d+$" },
+      "state": { "num": 12345 },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "regex returns false for non-string pattern",
+      "ast": { "op": "regex", "field": "text", "value": 123 },
+      "state": { "text": "123" },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "empty and combinator returns true",
+      "ast": { "and": [] },
+      "state": {},
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "empty or combinator returns false",
+      "ast": { "or": [] },
+      "state": {},
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "and combinator fails when one child fails",
+      "ast": {
+        "and": [
+          { "op": "equals", "field": "a", "value": 1 },
+          { "op": "equals", "field": "b", "value": 2 }
+        ]
+      },
+      "state": { "a": 1, "b": 3 },
+      "frames": [],
+      "expected": false
+    },
+    {
+      "name": "or combinator succeeds when second child passes",
+      "ast": {
+        "or": [
+          { "op": "equals", "field": "a", "value": 9 },
+          { "op": "equals", "field": "b", "value": 2 }
+        ]
+      },
+      "state": { "a": 1, "b": 2 },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "not combinator negates inner leaf",
+      "ast": {
+        "not": { "op": "equals", "field": "status", "value": "archived" }
+      },
+      "state": { "status": "active" },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "nested and/or/not combinators evaluate accurately",
+      "ast": {
+        "and": [
+          { "op": "is_true", "field": "enabled" },
+          {
+            "or": [
+              { "op": "in", "field": "country", "value": ["US", "CA"] },
+              {
+                "and": [
+                  { "op": "equals", "field": "country", "value": "GB" },
+                  { "not": { "op": "empty", "field": "vat_id" } }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "state": { "enabled": "1", "country": "GB", "vat_id": "GB123456" },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "dot path resolves nested object property",
+      "ast": { "op": "equals", "field": "billing.country", "value": "DE" },
+      "state": { "billing": { "country": "DE" } },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "array index dot path resolves nested row property",
+      "ast": { "op": "gte", "field": "items.0.qty", "value": 3 },
+      "state": { "items": [{ "qty": 4 }, { "qty": 1 }] },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "out of bounds array index resolves to null",
+      "ast": { "op": "equals", "field": "items.5.qty", "value": null },
+      "state": { "items": [{ "qty": 4 }] },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "relative $.qty resolves against current repeater frame",
+      "ast": { "op": "gt", "field": "$.qty", "value": 2 },
+      "state": { "qty": 0 },
+      "frames": [{ "qty": 5 }],
+      "expected": true
+    },
+    {
+      "name": "relative $.nested.code resolves inside current frame",
+      "ast": { "op": "equals", "field": "$.meta.code", "value": "OK" },
+      "state": { "meta": { "code": "NO" } },
+      "frames": [{ "meta": { "code": "OK" } }],
+      "expected": true
+    },
+    {
+      "name": "relative $.qty falls back to root when frames is empty",
+      "ast": { "op": "equals", "field": "$.qty", "value": 7 },
+      "state": { "qty": 7 },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "parent ../currency resolves root state from single frame",
+      "ast": { "op": "equals", "field": "../currency", "value": "EUR" },
+      "state": { "currency": "EUR" },
+      "frames": [{ "currency": "USD", "qty": 2 }],
+      "expected": true
+    },
+    {
+      "name": "parent ../tier resolves outer frame from nested frame",
+      "ast": { "op": "equals", "field": "../tier", "value": "enterprise" },
+      "state": { "tier": "free" },
+      "frames": [
+        { "tier": "enterprise" },
+        { "tier": "starter", "sku": "X" }
+      ],
+      "expected": true
+    },
+    {
+      "name": "chained ../../currency resolves root from nested frame",
+      "ast": { "op": "equals", "field": "../../currency", "value": "GBP" },
+      "state": { "currency": "GBP" },
+      "frames": [
+        { "currency": "EUR" },
+        { "currency": "USD", "qty": 1 }
+      ],
+      "expected": true
+    },
+    {
+      "name": "stepping past root from single frame resolves to null",
+      "ast": { "op": "equals", "field": "../../currency", "value": null },
+      "state": { "currency": "GBP" },
+      "frames": [{ "qty": 1 }],
+      "expected": true
+    },
+    {
+      "name": "stepping past root with no frames resolves to null",
+      "ast": { "op": "equals", "field": "../currency", "value": null },
+      "state": { "currency": "GBP" },
+      "frames": [],
+      "expected": true
+    },
+    {
+      "name": "chained ../../../field past root from two frames resolves to null",
+      "ast": { "op": "empty", "field": "../../../currency" },
+      "state": { "currency": "GBP" },
+      "frames": [{ "a": 1 }, { "b": 2 }],
+      "expected": true
+    }
+  ]
+}
