@@ -32,9 +32,14 @@ export const HEADING_LEVEL_KEY: InjectionKey<ComputedRef<number>> =
 export const REPEATER_ROW_KEY: InjectionKey<ComputedRef<RepeaterRowScope | null>> =
     Symbol('eidos:form-builder:repeater-row');
 
-const fallbackPluginContext: FormBuilderPluginContext = {
-    registry: createRegistry(),
-};
+let fallbackPluginContext: FormBuilderPluginContext | null = null;
+
+function getFallbackPluginContext(): FormBuilderPluginContext {
+    if (!fallbackPluginContext) {
+        fallbackPluginContext = { registry: createRegistry() };
+    }
+    return fallbackPluginContext;
+}
 
 export function clampHeadingLevel(level: number): number {
     if (!Number.isFinite(level)) {
@@ -49,7 +54,7 @@ export function provideFormBuilderPlugin(context: FormBuilderPluginContext): For
 }
 
 export function useFormBuilderPlugin(): FormBuilderPluginContext {
-    return inject(FORM_BUILDER_PLUGIN_KEY, fallbackPluginContext);
+    return inject(FORM_BUILDER_PLUGIN_KEY, getFallbackPluginContext, true);
 }
 
 export function useFormBuilderRegistry(): FormBuilderRegistry {
