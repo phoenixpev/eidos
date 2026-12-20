@@ -359,3 +359,232 @@ describe('collectHiddenFieldsToClear policies', () => {
         expect(original.gallery).toHaveLength(1);
     });
 });
+
+describe('applyClearHiddenToSnapshot cascade clearing', () => {
+    it('cascades reverse-declared 3-group prefixed conditions to clear both b.tier and c.vat', () => {
+        const cascadeSchema: SchemaNode[] = [
+            makeContainer({
+                component: 'group',
+                name: 'group_c',
+                path: 'c',
+                children: [
+                    makeField({
+                        name: 'vat',
+                        path: 'c.vat',
+                        clearWhenHidden: 'on_submit',
+                        conditions: {
+                            visible: { op: 'equals', field: 'b.tier', value: 'enterprise' },
+                            disabled: null,
+                            readonly: null,
+                            required: null,
+                            fetch: null,
+                        },
+                    }),
+                    makeField({
+                        name: 'country',
+                        path: 'c.country',
+                        clearWhenHidden: 'on_submit',
+                    }),
+                ],
+            }),
+            makeContainer({
+                component: 'group',
+                name: 'group_b',
+                path: 'b',
+                conditions: {
+                    visible: { op: 'equals', field: 'a.mode', value: 'business' },
+                    disabled: null,
+                    readonly: null,
+                },
+                children: [
+                    makeField({
+                        name: 'tier',
+                        path: 'b.tier',
+                        clearWhenHidden: 'on_submit',
+                    }),
+                ],
+            }),
+            makeContainer({
+                component: 'group',
+                name: 'group_a',
+                path: 'a',
+                children: [
+                    makeField({
+                        name: 'mode',
+                        path: 'a.mode',
+                    }),
+                ],
+            }),
+        ];
+
+        const hiddenState: Record<string, unknown> = {
+            a: { mode: 'personal' },
+            b: { tier: 'enterprise' },
+            c: { vat: 'GB123', country: 'GB' },
+        };
+
+        const snapshot = applyClearHiddenToSnapshot(cascadeSchema, hiddenState, 'on_submit');
+
+        expect(snapshot).toEqual({
+            a: { mode: 'personal' },
+            b: { tier: null },
+            c: { vat: null, country: 'GB' },
+        });
+        expect(hiddenState).toEqual({
+            a: { mode: 'personal' },
+            b: { tier: 'enterprise' },
+            c: { vat: 'GB123', country: 'GB' },
+        });
+
+        const visibleState: Record<string, unknown> = {
+            a: { mode: 'business' },
+            b: { tier: 'enterprise' },
+            c: { vat: 'GB123', country: 'GB' },
+        };
+        expect(applyClearHiddenToSnapshot(cascadeSchema, visibleState, 'on_submit')).toEqual(
+            visibleState,
+        );
+    });
+
+    it('terminates cleanly on cyclic cross-group visibility conditions', () => {
+        const cyclicSchema: SchemaNode[] = [
+            makeContainer({
+                component: 'group',
+                name: 'group_a',
+                path: 'a',
+                children: [
+                    makeField({
+                        name: 'x',
+                        path: 'a.x',
+                        clearWhenHidden: 'on_submit',
+                        conditions: {
+                            visible: { op: 'empty', field: 'b.y' },
+                            disabled: null,
+                            readonly: null,
+                            required: null,
+                            fetch: null,
+                        },
+                    }),
+                ],
+            }),
+            makeContainer({
+                component: 'group',
+                name: 'group_b',
+                path: 'b',
+                children: [
+                    makeField({
+                        name: 'y',
+                        path: 'b.y',
+                        clearWhenHidden: 'on_submit',
+                        conditions: {
+                            visible: { op: 'empty', field: 'a.x' },
+                            disabled: null,
+                            readonly: null,
+                            required: null,
+                            fetch: null,
+                        },
+                    }),
+                ],
+            }),
+        ];
+
+        const bothFilled: Record<string, unknown> = {
+            a: { x: 'alpha' },
+            b: { y: 'beta' },
+        };
+        expect(applyClearHiddenToSnapshot(cyclicSchema, bothFilled, 'on_submit')).toEqual({
+            a: { x: null },
+            b: { y: null },
+        });
+        expect(bothFilled).toEqual({
+            a: { x: 'alpha' },
+            b: { y: 'beta' },
+        });
+
+        const oneEmpty: Record<string, unknown> = {
+            a: { x: 'alpha' },
+            b: { y: '' },
+        };
+        expect(applyClearHiddenToSnapshot(cyclicSchema, oneEmpty, 'on_submit')).toEqual({
+            a: { x: 'alpha' },
+            b: { y: null },
+        });
+    });
+
+    it('exits without materializing spurious absent null keys when fields are already cleared', () => {
+        const alreadyClearedSchema: SchemaNode[] = [
+            makeField({ name: 'show', path: 'show', component: 'toggle' }),
+            makeField({
+                name: 'cleared_text',
+                path: 'cleared_text',
+                clearWhenHidden: 'on_submit',
+                conditions: {
+                    visible: { op: 'is_true', field: 'show' },
+                    disabled: null,
+                    readonly: null,
+                    required: null,
+                    fetch: null,
+                },
+            }),
+            makeField({
+                name: 'cleared_tags',
+                path: 'cleared_tags',
+                component: 'multi-select',
+                clearWhenHidden: 'on_submit',
+                conditions: {
+                    visible: { op: 'is_true', field: 'show' },
+                    disabled: null,
+                    readonly: null,
+                    required: null,
+                    fetch: null,
+                },
+            }),
+            makeField({
+                name: 'absent_text',
+                path: 'absent_text',
+                clearWhenHidden: 'on_submit',
+                conditions: {
+                    visible: { op: 'is_true', field: 'show' },
+                    disabled: null,
+                    readonly: null,
+                    required: null,
+                    fetch: null,
+                },
+            }),
+            makeContainer({
+                component: 'group',
+                name: 'absent_group',
+                path: 'absent_group',
+                conditions: {
+                    visible: { op: 'is_true', field: 'show' },
+                    disabled: null,
+                    readonly: null,
+                },
+                children: [
+                    makeField({
+                        name: 'note',
+                        path: 'absent_group.note',
+                        clearWhenHidden: 'on_submit',
+                    }),
+                ],
+            }),
+        ];
+
+        const state: Record<string, unknown> = {
+            show: false,
+            cleared_text: null,
+            cleared_tags: [],
+        };
+
+        const snapshot = applyClearHiddenToSnapshot(alreadyClearedSchema, state, 'on_submit');
+
+        expect(snapshot).toEqual({
+            show: false,
+            cleared_text: null,
+            cleared_tags: [],
+        });
+        expect('absent_text' in snapshot).toBe(false);
+        expect('absent_group' in snapshot).toBe(false);
+        expect(Object.keys(snapshot)).toEqual(['show', 'cleared_text', 'cleared_tags']);
+    });
+});
