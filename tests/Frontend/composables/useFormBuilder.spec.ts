@@ -3,7 +3,7 @@ import { mount, type VueWrapper } from '@vue/test-utils';
 import { defineComponent, h, nextTick } from 'vue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AutosaveStatus, type AutosaveStatusState } from '../../../resources/js/index';
-import type { ActionSchema, FieldSchema, FormBuilderRuntime, FormSchema } from '@/types';
+import type { ActionSchema, ContainerSchema, FieldSchema, FormBuilderRuntime, FormSchema } from '@/types';
 
 interface CapturedXhrRequest {
     url: string;
@@ -216,6 +216,30 @@ function makeField(overrides: Partial<FieldSchema> = {}): FieldSchema {
         props: {},
         options: [],
         remote: null,
+        ...overrides,
+    };
+}
+
+function makeContainer(overrides: Partial<ContainerSchema> = {}): ContainerSchema {
+    return {
+        nodeType: 'container',
+        component: 'group',
+        name: 'group',
+        path: 'group',
+        label: 'Group',
+        description: null,
+        icon: null,
+        columnSpan: { default: 12 },
+        columnStart: null,
+        disabled: false,
+        readonly: false,
+        conditions: {
+            visible: null,
+            disabled: null,
+            readonly: null,
+        },
+        props: {},
+        children: [],
         ...overrides,
     };
 }
@@ -1048,5 +1072,188 @@ describe('useFormBuilder (Gate 1b FE Precognition + ErrorBag + Post-Submit)', ()
         } finally {
             window.localStorage.clear();
         }
+    });
+
+    it('cascades reverse-declared 3-group prefixed on_hidden conditions immediately when a.mode changes', () => {
+        const schema = makeSchema({
+            id: 'cascade-live-form',
+            initialValues: {
+                a: { mode: 'business' },
+                b: { tier: 'enterprise' },
+                c: { vat: 'GB123', country: 'GB' },
+            },
+            schema: [
+                makeContainer({
+                    component: 'group',
+                    name: 'group_c',
+                    path: 'c',
+                    children: [
+                        makeField({
+                            name: 'vat',
+                            path: 'c.vat',
+                            clearWhenHidden: 'on_hidden',
+                            conditions: {
+                                visible: { op: 'equals', field: 'b.tier', value: 'enterprise' },
+                                disabled: null,
+                                readonly: null,
+                                required: null,
+                                fetch: null,
+                            },
+                        }),
+                        makeField({
+                            name: 'country',
+                            path: 'c.country',
+                            clearWhenHidden: 'on_hidden',
+                        }),
+                    ],
+                }),
+                makeContainer({
+                    component: 'group',
+                    name: 'group_b',
+                    path: 'b',
+                    conditions: {
+                        visible: { op: 'equals', field: 'a.mode', value: 'business' },
+                        disabled: null,
+                        readonly: null,
+                    },
+                    children: [
+                        makeField({
+                            name: 'tier',
+                            path: 'b.tier',
+                            clearWhenHidden: 'on_hidden',
+                        }),
+                    ],
+                }),
+                makeContainer({
+                    component: 'group',
+                    name: 'group_a',
+                    path: 'a',
+                    children: [
+                        makeField({
+                            name: 'mode',
+                            path: 'a.mode',
+                        }),
+                    ],
+                }),
+            ],
+        });
+
+        const { form, unmount } = mountFormBuilder(schema);
+
+        expect(form.getValue('b.tier')).toBe('enterprise');
+        expect(form.getValue('c.vat')).toBe('GB123');
+        expect(form.getValue('c.country')).toBe('GB');
+
+        form.setValue('a.mode', 'personal');
+
+        expect(form.getValue('a.mode')).toBe('personal');
+        expect(form.getValue('b.tier')).toBeNull();
+        expect(form.getValue('c.vat')).toBeNull();
+        expect(form.getValue('c.country')).toBe('GB');
+        unmount();
+    });
+
+    it('cascades sibling prefixed groups and parent frame conditions inside a repeater row via runLiveClearHidden()', () => {
+        const schema = makeSchema({
+            id: 'repeater-cascade-live-form',
+            initialValues: {
+                group_a: { flag: 'enabled' },
+                items: [
+                    {
+                        group_a: { toggle: true },
+                        group_b: { note: 'row-0-note', keep: 'row-0-keep' },
+                    },
+                    {
+                        group_a: { toggle: true },
+                        group_b: { note: 'row-1-note', keep: 'row-1-keep' },
+                    },
+                ],
+            },
+            schema: [
+                makeContainer({
+                    component: 'repeater',
+                    name: 'items',
+                    path: 'items',
+                    children: [
+                        makeContainer({
+                            component: 'group',
+                            name: 'row_b',
+                            path: 'group_b',
+                            children: [
+                                makeField({
+                                    name: 'note',
+                                    path: 'group_b.note',
+                                    clearWhenHidden: 'on_hidden',
+                                    conditions: {
+                                        visible: { op: 'is_true', field: '$.group_a.toggle' },
+                                        disabled: null,
+                                        readonly: null,
+                                        required: null,
+                                        fetch: null,
+                                    },
+                                }),
+                                makeField({
+                                    name: 'keep',
+                                    path: 'group_b.keep',
+                                    clearWhenHidden: 'on_hidden',
+                                }),
+                            ],
+                        }),
+                        makeContainer({
+                            component: 'group',
+                            name: 'row_a',
+                            path: 'group_a',
+                            conditions: {
+                                visible: {
+                                    op: 'equals',
+                                    field: '../group_a.flag',
+                                    value: 'enabled',
+                                },
+                                disabled: null,
+                                readonly: null,
+                            },
+                            children: [
+                                makeField({
+                                    component: 'toggle',
+                                    name: 'toggle',
+                                    path: 'group_a.toggle',
+                                    clearWhenHidden: 'on_hidden',
+                                }),
+                            ],
+                        }),
+                    ],
+                }),
+                makeContainer({
+                    component: 'group',
+                    name: 'outer_a',
+                    path: 'group_a',
+                    children: [
+                        makeField({
+                            name: 'flag',
+                            path: 'group_a.flag',
+                        }),
+                    ],
+                }),
+            ],
+        });
+
+        const { form, unmount } = mountFormBuilder(schema);
+
+        // Toggling one row clears only that row's sibling prefixed group field
+        form.setValue('items.0.group_a.toggle', false);
+
+        expect(form.getValue('items.0.group_b.note')).toBeNull();
+        expect(form.getValue('items.0.group_b.keep')).toBe('row-0-keep');
+        expect(form.getValue('items.1.group_a.toggle')).toBe(true);
+        expect(form.getValue('items.1.group_b.note')).toBe('row-1-note');
+        expect(form.getValue('items.1.group_b.keep')).toBe('row-1-keep');
+
+        // Disabling the parent flag hides row_a and cascades to clear $.group_b.note in row 1
+        form.setValue('group_a.flag', 'disabled');
+
+        expect(form.getValue('items.1.group_a.toggle')).toBeNull();
+        expect(form.getValue('items.1.group_b.note')).toBeNull();
+        expect(form.getValue('items.1.group_b.keep')).toBe('row-1-keep');
+        unmount();
     });
 });
