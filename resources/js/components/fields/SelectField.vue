@@ -1,0 +1,485 @@
+<script setup lang="ts">
+import {
+    SelectContent,
+    SelectGroup,
+    SelectIcon,
+    SelectItem,
+    SelectItemIndicator,
+    SelectItemText,
+    SelectLabel,
+    SelectPortal,
+    SelectRoot,
+    SelectTrigger,
+    SelectValue,
+    SelectViewport,
+} from 'reka-ui';
+import { computed, shallowRef, watch } from 'vue';
+import { useOptionalFormRuntime, useRepeaterRow } from '../../composables/context';
+import { useRemoteOptions } from '../../composables/useRemoteOptions';
+import { cn } from '../../engine/cn';
+import { EMPTY_SELECT_SENTINEL } from '../../registry/constants';
+import type { FieldComponentProps, OptionItem } from '../../types';
+import FieldWrapper from './shared/FieldWrapper.vue';
+import OptionTemplateRenderer from './shared/OptionTemplateRenderer.vue';
+import RemoteOptionsFooter from './shared/RemoteOptionsFooter.vue';
+
+const props = defineProps<FieldComponentProps<string | number | null>>();
+
+const emit = defineEmits<{
+    'update:modelValue': [value: string | number | null];
+    blur: [event: FocusEvent];
+    focus: [event: FocusEvent];
+}>();
+
+const runtime = useOptionalFormRuntime();
+const rowScope = useRepeaterRow();
+
+const open = shallowRef(false);
+const localSearch = shallowRef('');
+
+const isRemote = computed(() => props.field.remote !== null);
+const isNative = computed(() => !isRemote.value && props.field.props.native === true);
+const isSearchable = computed(() =>
+    isRemote.value
+        ? props.field.remote?.searchable !== false
+        : props.field.props.searchable === true,
+);
+const isClearable = computed(() => props.field.props.clearable === true);
+const optionTemplate = computed(() => props.field.remote?.optionTemplate ?? 'simple');
+
+const effectiveFieldState = computed(() =>
+    runtime ? runtime.getFieldState(props.field, rowScope.value) : null,
+);
+
+const remote = useRemoteOptions({
+    path: () => props.field.path,
+    remote: () => props.field.remote,
+    contextToken: () => runtime?.contextToken.value ?? '',
+    state: () => runtime?.values ?? {},
+    rowScope: () => rowScope.value,
+    visible: () => effectiveFieldState.value?.visible ?? true,
+    fetchAllowed: () => effectiveFieldState.value?.fetchAllowed ?? true,
+    currentValue: () => props.modelValue,
+    onClearValue: () => {
+        emit('update:modelValue', null);
+    },
+    onLoaded: (payload) => {
+        runtime?.emitEvent('remote-loaded', payload);
+    },
+});
+
+const allOptions = computed<OptionItem[]>(() => {
+    if (isRemote.value) {
+        return remote.optionsWithPinned.value;
+    }
+    const base = effectiveFieldState.value?.options ?? props.field.options;
+    const term = localSearch.value.trim().toLowerCase();
+    if (!term || !isSearchable.value) {
+        return base;
+    }
+    return base.filter(
+        (opt) =>
+            opt.label.toLowerCase().includes(term) ||
+            (opt.description?.toLowerCase().includes(term) ?? false),
+    );
+});
+
+const sourceOptions = computed<OptionItem[]>(() =>
+    isRemote.value
+        ? remote.optionsWithPinned.value
+        : (effectiveFieldState.value?.options ?? props.field.options),
+);
+
+const hasExplicitEmptyOption = computed(() =>
+    sourceOptions.value.some((opt) => opt.value === ''),
+);
+
+interface GroupedOptions {
+    label: string | null;
+    items: OptionItem[];
+}
+
+const groupedOptions = computed<GroupedOptions[]>(() => {
+    const groups: GroupedOptions[] = [];
+    const byLabel = new Map<string, OptionItem[]>();
+    const ungrouped: OptionItem[] = [];
+
+    for (const opt of allOptions.value) {
+        if (opt.group) {
+            let bucket = byLabel.get(opt.group);
+            if (!bucket) {
+                bucket = [];
+                byLabel.set(opt.group, bucket);
+                groups.push({ label: opt.group, items: bucket });
+            }
+            bucket.push(opt);
+        } else {
+            ungrouped.push(opt);
+        }
+    }
+
+    if (ungrouped.length > 0) {
+        return [{ label: null, items: ungrouped }, ...groups];
+    }
+    return groups;
+});
+
+function toItemValue(raw: string | number): string {
+    return raw === '' ? EMPTY_SELECT_SENTINEL : String(raw);
+}
+
+const valueByItemKey = computed(() => {
+    const map = new Map<string, string | number>();
+    for (const opt of sourceOptions.value) {
+        map.set(toItemValue(opt.value), opt.value);
+    }
+    return map;
+});
+
+const selectModelValue = computed<string | undefined>(() => {
+    const val = props.modelValue;
+    if (val === null || val === undefined) {
+        return undefined;
+    }
+    if (val === '') {
+        return hasExplicitEmptyOption.value ? EMPTY_SELECT_SENTINEL : undefined;
+    }
+    return String(val);
+});
+
+const isControlDisabled = computed(
+    () => props.disabled || props.readonly || remote.isWaiting.value,
+);
+
+const effectivePlaceholder = computed(() => {
+    if (remote.isWaiting.value) {
+        return remote.waitingPlaceholder.value ?? 'Select a parent option first';
+    }
+    return props.field.placeholder ?? 'Select an option';
+});
+
+const selectedOption = computed<OptionItem | null>(() => {
+    const val = props.modelValue;
+    if (val === null || val === undefined) {
+        return null;
+    }
+    return sourceOptions.value.find((opt) => opt.value === val) ?? null;
+});
+
+const canClear = computed(
+    () =>
+        isClearable.value &&
+        !isControlDisabled.value &&
+        props.modelValue !== null &&
+        props.modelValue !== undefined &&
+        (props.modelValue !== '' || hasExplicitEmptyOption.value),
+);
+
+function mapFromSelectValue(raw: unknown): string | number | null {
+    if (raw === null || raw === undefined || raw === EMPTY_SELECT_SENTINEL) {
+        return raw === EMPTY_SELECT_SENTINEL && hasExplicitEmptyOption.value ? '' : null;
+    }
+    if (typeof raw === 'string' || typeof raw === 'number') {
+        const key = raw === '' ? EMPTY_SELECT_SENTINEL : String(raw);
+        if (key === EMPTY_SELECT_SENTINEL) {
+            return hasExplicitEmptyOption.value ? '' : null;
+        }
+        return valueByItemKey.value.get(key) ?? raw;
+    }
+    return null;
+}
+
+function handleSelectUpdate(raw: unknown): void {
+    const mapped = mapFromSelectValue(raw);
+    emit('update:modelValue', mapped);
+    if (isRemote.value) {
+        const matched = sourceOptions.value.find((opt) => opt.value === mapped);
+        remote.pinSelected(matched ? [matched] : []);
+    }
+}
+
+function handleNativeChange(event: Event): void {
+    const target = event.target as HTMLSelectElement;
+    const raw = target.value;
+    if (raw === '') {
+        emit('update:modelValue', hasExplicitEmptyOption.value ? '' : null);
+        return;
+    }
+    const matched = sourceOptions.value.find((opt) => String(opt.value) === raw);
+    emit('update:modelValue', matched ? matched.value : raw);
+}
+
+function handleClear(): void {
+    emit('update:modelValue', null);
+    if (isRemote.value) {
+        remote.pinSelected([]);
+    }
+}
+
+function handleSearchInput(event: Event): void {
+    const target = event.target as HTMLInputElement;
+    localSearch.value = target.value;
+    if (isRemote.value) {
+        remote.setSearch(target.value);
+    }
+}
+
+function handleSearchKeydown(event: KeyboardEvent): void {
+    if (event.key !== 'Escape') {
+        event.stopPropagation();
+    }
+}
+
+watch(open, (isOpen) => {
+    if (isOpen && isRemote.value && !remote.isWaiting.value && !remote.hasLoaded.value) {
+        void remote.fetchOptions({ targetPage: 1 });
+    }
+    if (!isOpen) {
+        localSearch.value = '';
+        if (isRemote.value && remote.search.value !== '') {
+            remote.setSearch('');
+        }
+    }
+});
+
+watch(
+    () => props.modelValue,
+    (next) => {
+        if (isRemote.value) {
+            remote.syncSelectedFromValues(next);
+        }
+    },
+);
+</script>
+
+<template>
+    <FieldWrapper
+        :field="field"
+        :id="id"
+        :errors="errors"
+        :disabled="isControlDisabled"
+        :readonly="readonly"
+        :required="required"
+        :loading="loading || remote.loading.value"
+        :hide-chrome="!isNative"
+    >
+        <template #default="{ describedBy, invalid, required: ariaRequired, inputClasses }">
+            <select
+                v-if="isNative"
+                :id="id"
+                :name="field.path"
+                :value="props.modelValue === null || props.modelValue === undefined ? '' : String(props.modelValue)"
+                :disabled="isControlDisabled"
+                :required="required"
+                :aria-describedby="describedBy"
+                :aria-invalid="invalid"
+                :aria-required="ariaRequired"
+                data-slot="field-input"
+                :class="inputClasses"
+                @change="handleNativeChange"
+                @blur="emit('blur', $event)"
+                @focus="emit('focus', $event)"
+            >
+                <option value="" disabled>{{ effectivePlaceholder }}</option>
+                <option
+                    v-for="opt in sourceOptions"
+                    :key="toItemValue(opt.value)"
+                    :value="String(opt.value)"
+                    :disabled="opt.disabled"
+                >
+                    {{ opt.label }}
+                </option>
+            </select>
+
+            <div v-else class="relative flex w-full items-center">
+                <SelectRoot
+                    v-model:open="open"
+                    :model-value="selectModelValue"
+                    :name="field.path"
+                    :disabled="isControlDisabled"
+                    :required="required"
+                    @update:model-value="handleSelectUpdate"
+                >
+                    <SelectTrigger
+                        :id="id"
+                        :aria-describedby="describedBy"
+                        :aria-invalid="invalid"
+                        :aria-required="ariaRequired"
+                        data-slot="field-input"
+                        :class="
+                            cn(
+                                inputClasses,
+                                'fb-touch-target flex items-center justify-between gap-2 text-start',
+                                canClear && 'pe-14',
+                            )
+                        "
+                        @blur="emit('blur', $event)"
+                        @focus="emit('focus', $event)"
+                    >
+                        <SelectValue :placeholder="effectivePlaceholder" class="min-w-0 flex-1 truncate">
+                            <template v-if="selectedOption">
+                                <slot
+                                    name="option"
+                                    :option="selectedOption"
+                                    :selected="true"
+                                >
+                                    <OptionTemplateRenderer
+                                        :option="selectedOption"
+                                        :template="optionTemplate"
+                                        :selected="true"
+                                        :compact="true"
+                                    />
+                                </slot>
+                            </template>
+                            <span v-else class="text-fb-muted/80">{{ effectivePlaceholder }}</span>
+                        </SelectValue>
+                        <SelectIcon aria-hidden="true" class="text-fb-muted shrink-0">
+                            <svg
+                                v-if="loading || remote.loading.value"
+                                class="size-4 motion-safe:animate-spin"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="2"
+                                stroke-linecap="round"
+                            >
+                                <path d="M21 12a9 9 0 1 1-6.219-8.56" />
+                            </svg>
+                            <svg
+                                v-else
+                                class="size-4"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="2"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                            >
+                                <path d="m6 9 6 6 6-6" />
+                            </svg>
+                        </SelectIcon>
+                    </SelectTrigger>
+
+                    <SelectPortal>
+                        <SelectContent
+                            position="popper"
+                            :side-offset="4"
+                            class="border-fb-border bg-fb-surface text-fb-foreground z-50 max-h-80 min-w-[var(--reka-select-trigger-width)] overflow-hidden rounded-[var(--radius-fb-card)] border shadow-md"
+                        >
+                            <div
+                                v-if="isSearchable"
+                                class="border-fb-border border-b p-2"
+                            >
+                                <input
+                                    type="search"
+                                    :value="localSearch"
+                                    placeholder="Search options..."
+                                    aria-label="Search options"
+                                    class="border-fb-border bg-fb-surface text-fb-foreground placeholder:text-fb-muted/80 focus-visible:ring-fb-ring w-full rounded-[var(--radius-fb-input)] border px-2.5 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2"
+                                    @input="handleSearchInput"
+                                    @keydown="handleSearchKeydown"
+                                />
+                            </div>
+
+                            <SelectViewport class="max-h-60 overflow-y-auto p-1">
+                                <SelectGroup
+                                    v-for="(group, groupIdx) in groupedOptions"
+                                    :key="group.label ?? `group-${groupIdx}`"
+                                >
+                                    <SelectLabel
+                                        v-if="group.label"
+                                        class="text-fb-muted px-2.5 py-1.5 text-xs font-semibold"
+                                    >
+                                        {{ group.label }}
+                                    </SelectLabel>
+
+                                    <SelectItem
+                                        v-for="opt in group.items"
+                                        :key="toItemValue(opt.value)"
+                                        :value="toItemValue(opt.value)"
+                                        :disabled="opt.disabled"
+                                        :text-value="opt.label"
+                                        class="fb-touch-target data-[highlighted]:bg-fb-surface-muted data-[state=checked]:text-fb-primary relative flex cursor-pointer items-center gap-2 rounded-[var(--radius-fb-input)] py-1.5 ps-2.5 pe-8 text-sm outline-none select-none data-[disabled]:pointer-events-none data-[disabled]:opacity-50"
+                                    >
+                                        <SelectItemText class="min-w-0 flex-1">
+                                            <slot
+                                                name="option"
+                                                :option="opt"
+                                                :selected="props.modelValue === opt.value"
+                                            >
+                                                <OptionTemplateRenderer
+                                                    :option="opt"
+                                                    :template="optionTemplate"
+                                                    :selected="props.modelValue === opt.value"
+                                                />
+                                            </slot>
+                                        </SelectItemText>
+                                        <SelectItemIndicator
+                                            aria-hidden="true"
+                                            class="text-fb-primary absolute end-2 inline-flex items-center"
+                                        >
+                                            <svg
+                                                class="size-4"
+                                                viewBox="0 0 24 24"
+                                                fill="none"
+                                                stroke="currentColor"
+                                                stroke-width="2"
+                                                stroke-linecap="round"
+                                                stroke-linejoin="round"
+                                            >
+                                                <path d="M20 6 9 17l-5-5" />
+                                            </svg>
+                                        </SelectItemIndicator>
+                                    </SelectItem>
+                                </SelectGroup>
+
+                                <RemoteOptionsFooter
+                                    v-if="isRemote"
+                                    :loading="remote.loading.value"
+                                    :loading-more="remote.loadingMore.value"
+                                    :error="remote.error.value"
+                                    :has-more="remote.hasMore.value"
+                                    :empty="allOptions.length === 0"
+                                    :count="allOptions.length"
+                                    :is-waiting="remote.isWaiting.value"
+                                    :waiting-placeholder="remote.waitingPlaceholder.value"
+                                    :has-loaded="remote.hasLoaded.value"
+                                    @retry="remote.retry"
+                                    @load-more="remote.loadMore"
+                                />
+                                <p
+                                    v-else-if="allOptions.length === 0"
+                                    class="text-fb-muted px-3 py-2.5 text-center text-xs"
+                                >
+                                    No options found.
+                                </p>
+                            </SelectViewport>
+                        </SelectContent>
+                    </SelectPortal>
+                </SelectRoot>
+
+                <button
+                    v-if="canClear"
+                    type="button"
+                    class="fb-touch-target text-fb-muted hover:text-fb-foreground focus-visible:ring-fb-ring absolute end-7 inline-flex items-center justify-center rounded-full p-1 focus-visible:outline-none focus-visible:ring-2"
+                    aria-label="Clear selection"
+                    @click.stop="handleClear"
+                >
+                    <svg
+                        aria-hidden="true"
+                        class="size-3.5"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                    >
+                        <path d="M18 6 6 18" />
+                        <path d="m6 6 12 12" />
+                    </svg>
+                </button>
+            </div>
+        </template>
+    </FieldWrapper>
+</template>

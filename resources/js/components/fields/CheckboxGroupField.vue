@@ -1,0 +1,326 @@
+<script setup lang="ts">
+import { CheckboxIndicator, CheckboxRoot } from 'reka-ui';
+import { computed, onMounted, shallowRef, watch } from 'vue';
+import { useOptionalFormRuntime, useRepeaterRow } from '../../composables/context';
+import { useRemoteOptions } from '../../composables/useRemoteOptions';
+import { cn } from '../../engine/cn';
+import type { FieldComponentProps, OptionItem } from '../../types';
+import FieldWrapper from './shared/FieldWrapper.vue';
+import OptionTemplateRenderer from './shared/OptionTemplateRenderer.vue';
+import RemoteOptionsFooter from './shared/RemoteOptionsFooter.vue';
+
+type MultiValue = Array<string | number>;
+
+const props = defineProps<FieldComponentProps<MultiValue | null>>();
+
+const emit = defineEmits<{
+    'update:modelValue': [value: MultiValue];
+    blur: [event: FocusEvent];
+    focus: [event: FocusEvent];
+}>();
+
+const runtime = useOptionalFormRuntime();
+const rowScope = useRepeaterRow();
+
+const localSearch = shallowRef('');
+
+const isRemote = computed(() => props.field.remote !== null);
+const isSearchable = computed(() =>
+    isRemote.value
+        ? props.field.remote?.searchable !== false
+        : props.field.props.searchable === true,
+);
+const optionTemplate = computed(() => props.field.remote?.optionTemplate ?? 'simple');
+const layout = computed(() =>
+    props.field.props.layout === 'cards' ? 'cards' : 'list',
+);
+const orientation = computed(() =>
+    props.field.props.orientation === 'horizontal' ? 'horizontal' : 'vertical',
+);
+
+const COLUMN_GRID_CLASSES: Record<number, string> = {
+    1: 'grid grid-cols-1 gap-2',
+    2: 'grid grid-cols-1 gap-2 sm:grid-cols-2',
+    3: 'grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3',
+    4: 'grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4',
+};
+
+const gridClass = computed(() => {
+    const rawCols = props.field.props.columns;
+    if (typeof rawCols === 'number' && rawCols in COLUMN_GRID_CLASSES) {
+        return COLUMN_GRID_CLASSES[rawCols];
+    }
+    return orientation.value === 'horizontal'
+        ? 'flex flex-wrap gap-x-5 gap-y-2'
+        : 'flex flex-col gap-2';
+});
+
+const effectiveFieldState = computed(() =>
+    runtime ? runtime.getFieldState(props.field, rowScope.value) : null,
+);
+
+const selectedValues = computed<MultiValue>(() =>
+    Array.isArray(props.modelValue) ? props.modelValue : [],
+);
+
+const remote = useRemoteOptions({
+    path: () => props.field.path,
+    remote: () => props.field.remote,
+    contextToken: () => runtime?.contextToken.value ?? '',
+    state: () => runtime?.values ?? {},
+    rowScope: () => rowScope.value,
+    visible: () => effectiveFieldState.value?.visible ?? true,
+    fetchAllowed: () => effectiveFieldState.value?.fetchAllowed ?? true,
+    currentValue: () => selectedValues.value,
+    onClearValue: () => {
+        emit('update:modelValue', []);
+    },
+    onFilterValues: (validValues) => {
+        emit('update:modelValue', validValues);
+    },
+    onLoaded: (payload) => {
+        runtime?.emitEvent('remote-loaded', payload);
+    },
+});
+
+onMounted(() => {
+    if (
+        isRemote.value &&
+        (effectiveFieldState.value?.visible ?? true) &&
+        (effectiveFieldState.value?.fetchAllowed ?? true) &&
+        !remote.hasLoaded.value
+    ) {
+        void remote.fetchOptions({ targetPage: 1 });
+    }
+});
+
+const sourceOptions = computed<OptionItem[]>(() =>
+    isRemote.value
+        ? remote.optionsWithPinned.value
+        : (effectiveFieldState.value?.options ?? props.field.options),
+);
+
+const optionMap = computed(() => {
+    const map = new Map<string, OptionItem>();
+    for (const opt of sourceOptions.value) {
+        map.set(`${typeof opt.value}:${String(opt.value)}`, opt);
+    }
+    for (const opt of remote.selectedOptions.value) {
+        map.set(`${typeof opt.value}:${String(opt.value)}`, opt);
+    }
+    return map;
+});
+
+const visibleOptions = computed<OptionItem[]>(() => {
+    if (isRemote.value) {
+        // Pinned selected items stay at the front via remote.optionsWithPinned
+        // Ensure any currently selected value without a hydrated option still stays visible
+        const existingKeys = new Set(
+            remote.optionsWithPinned.value.map(
+                (opt) => `${typeof opt.value}:${String(opt.value)}`,
+            ),
+        );
+        const fallbacks: OptionItem[] = [];
+        for (const val of selectedValues.value) {
+            const key = `${typeof val}:${String(val)}`;
+            if (!existingKeys.has(key)) {
+                existingKeys.add(key);
+                fallbacks.push({ value: val, label: String(val) });
+            }
+        }
+        return fallbacks.length > 0
+            ? [...fallbacks, ...remote.optionsWithPinned.value]
+            : remote.optionsWithPinned.value;
+    }
+
+    const term = localSearch.value.trim().toLowerCase();
+    if (!term || !isSearchable.value) {
+        return sourceOptions.value;
+    }
+    return sourceOptions.value.filter(
+        (opt) =>
+            isSelected(opt.value) ||
+            opt.label.toLowerCase().includes(term) ||
+            (opt.description?.toLowerCase().includes(term) ?? false),
+    );
+});
+
+const isControlDisabled = computed(
+    () => props.disabled || props.readonly || remote.isWaiting.value,
+);
+
+function isSelected(value: string | number): boolean {
+    return selectedValues.value.includes(value);
+}
+
+function optionDomId(value: string | number, index: number): string {
+    const slug = String(value).replace(/[^a-zA-Z0-9_-]+/g, '-');
+    return `${props.id}-opt-${slug || index}`;
+}
+
+function toggleOption(opt: OptionItem, checkedState: unknown): void {
+    if (isControlDisabled.value || opt.disabled) {
+        return;
+    }
+    const shouldCheck = checkedState === true;
+    const exists = isSelected(opt.value);
+    let next: MultiValue;
+    if (shouldCheck && !exists) {
+        next = [...selectedValues.value, opt.value];
+    } else if (!shouldCheck && exists) {
+        next = selectedValues.value.filter((v) => v !== opt.value);
+    } else {
+        return;
+    }
+
+    emit('update:modelValue', next);
+    if (isRemote.value) {
+        const pinned: OptionItem[] = [];
+        for (const val of next) {
+            const found = optionMap.value.get(`${typeof val}:${String(val)}`);
+            if (found) {
+                pinned.push(found);
+            }
+        }
+        remote.pinSelected(pinned);
+    }
+}
+
+function handleSearchInput(event: Event): void {
+    const target = event.target as HTMLInputElement;
+    localSearch.value = target.value;
+    if (isRemote.value) {
+        remote.setSearch(target.value);
+    }
+}
+
+watch(
+    () => props.modelValue,
+    (next) => {
+        if (isRemote.value) {
+            remote.syncSelectedFromValues(next);
+        }
+    },
+);
+</script>
+
+<template>
+    <FieldWrapper
+        :field="field"
+        :id="id"
+        :errors="errors"
+        :disabled="isControlDisabled"
+        :readonly="readonly"
+        :required="required"
+        :loading="loading || remote.loading.value"
+        :use-fieldset="true"
+        :hide-chrome="true"
+    >
+        <template #default="{ describedBy, invalid, required: ariaRequired }">
+            <div
+                role="group"
+                :aria-describedby="describedBy"
+                :aria-invalid="invalid"
+                :aria-required="ariaRequired"
+                class="space-y-2.5"
+            >
+                <input
+                    v-if="isSearchable && !remote.isWaiting.value"
+                    type="search"
+                    :value="localSearch"
+                    placeholder="Filter options..."
+                    :aria-label="`Filter ${field.label}`"
+                    :disabled="isControlDisabled"
+                    class="border-fb-border bg-fb-surface text-fb-foreground placeholder:text-fb-muted/80 focus-visible:ring-fb-ring w-full rounded-[var(--radius-fb-input)] border px-3 py-1.5 text-sm disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2"
+                    @input="handleSearchInput"
+                />
+
+                <div :class="gridClass">
+                    <label
+                        v-for="(opt, idx) in visibleOptions"
+                        :key="`${typeof opt.value}:${String(opt.value)}`"
+                        :for="optionDomId(opt.value, idx)"
+                        :class="
+                            cn(
+                                'fb-touch-target flex cursor-pointer items-start gap-2.5 text-start transition-colors motion-safe:duration-150',
+                                layout === 'cards' &&
+                                    'border-fb-border bg-fb-surface hover:bg-fb-surface-muted/60 rounded-[var(--radius-fb-card)] border p-3',
+                                layout === 'cards' &&
+                                    isSelected(opt.value) &&
+                                    'border-fb-primary bg-fb-primary/5',
+                                (isControlDisabled || opt.disabled) &&
+                                    'cursor-not-allowed opacity-60',
+                            )
+                        "
+                    >
+                        <CheckboxRoot
+                            :id="optionDomId(opt.value, idx)"
+                            :name="`${field.path}[]`"
+                            :model-value="isSelected(opt.value)"
+                            :disabled="isControlDisabled || opt.disabled"
+                            :class="
+                                cn(
+                                    'border-fb-border bg-fb-surface data-[state=checked]:border-fb-primary data-[state=checked]:bg-fb-primary data-[state=checked]:text-fb-primary-foreground focus-visible:ring-fb-ring mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-[4px] border transition-colors motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2',
+                                    invalid && 'border-fb-danger',
+                                )
+                            "
+                            @update:model-value="toggleOption(opt, $event)"
+                            @blur="emit('blur', $event)"
+                            @focus="emit('focus', $event)"
+                        >
+                            <CheckboxIndicator class="flex items-center justify-center">
+                                <svg
+                                    aria-hidden="true"
+                                    class="size-3"
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    stroke-width="3"
+                                    stroke-linecap="round"
+                                    stroke-linejoin="round"
+                                >
+                                    <path d="M20 6 9 17l-5-5" />
+                                </svg>
+                            </CheckboxIndicator>
+                        </CheckboxRoot>
+
+                        <span class="min-w-0 flex-1">
+                            <slot
+                                name="option"
+                                :option="opt"
+                                :selected="isSelected(opt.value)"
+                            >
+                                <OptionTemplateRenderer
+                                    :option="opt"
+                                    :template="optionTemplate"
+                                    :selected="isSelected(opt.value)"
+                                />
+                            </slot>
+                        </span>
+                    </label>
+                </div>
+
+                <RemoteOptionsFooter
+                    v-if="isRemote"
+                    :loading="remote.loading.value"
+                    :loading-more="remote.loadingMore.value"
+                    :error="remote.error.value"
+                    :has-more="remote.hasMore.value"
+                    :empty="visibleOptions.length === 0"
+                    :count="visibleOptions.length"
+                    :is-waiting="remote.isWaiting.value"
+                    :waiting-placeholder="remote.waitingPlaceholder.value"
+                    :has-loaded="remote.hasLoaded.value"
+                    @retry="remote.retry"
+                    @load-more="remote.loadMore"
+                />
+                <p
+                    v-else-if="visibleOptions.length === 0"
+                    class="text-fb-muted text-start text-xs"
+                >
+                    No options found.
+                </p>
+            </div>
+        </template>
+    </FieldWrapper>
+</template>
