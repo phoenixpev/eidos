@@ -1,0 +1,117 @@
+<?php
+
+declare(strict_types=1);
+
+use Eidos\Forms\Http\Controllers\AutosaveController;
+use Eidos\Forms\Http\Controllers\DraftController;
+use Eidos\Forms\Http\Controllers\OptionsController;
+use Eidos\Forms\Http\Controllers\SchemaController;
+use Eidos\Forms\Http\Controllers\TempUploadController;
+use Eidos\Forms\Http\Controllers\ValidateFormController;
+use Eidos\Forms\Http\Middleware\FormRateLimiter;
+use Eidos\Forms\Http\Middleware\RunFormMiddleware;
+use Eidos\Forms\Http\Middleware\VerifyFormContextToken;
+use Illuminate\Support\Facades\Route;
+
+$prefix = config('form-builder.route_prefix', '_form-builder');
+$middleware = config('form-builder.middleware', ['web']);
+
+Route::prefix(is_string($prefix) ? $prefix : '_form-builder')
+    ->middleware(is_array($middleware) ? $middleware : ['web'])
+    ->name('form-builder.')
+    ->group(static function (): void {
+        Route::get('/{formKey}/schema', [SchemaController::class, 'show'])
+            ->middleware([
+                VerifyFormContextToken::class.':schema_load',
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':options',
+            ])
+            ->name('schema');
+
+        Route::post('/{formKey}/validate', ValidateFormController::class)
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':validate',
+            ])
+            ->name('validate');
+
+        Route::post('/{formKey}/fields/{field}/options', OptionsController::class)
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':options',
+            ])
+            ->name('options');
+
+        Route::get('/{formKey}/drafts', [DraftController::class, 'index'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':drafts',
+            ])
+            ->name('drafts.index');
+
+        Route::post('/{formKey}/drafts', [DraftController::class, 'store'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':drafts',
+            ])
+            ->name('drafts.store');
+
+        Route::get('/{formKey}/drafts/{draftId}', [DraftController::class, 'show'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':drafts',
+            ])
+            ->name('drafts.show');
+
+        Route::delete('/{formKey}/drafts/{draftId}', [DraftController::class, 'destroy'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':drafts',
+            ])
+            ->name('drafts.destroy');
+
+        Route::post('/{formKey}/autosave', [AutosaveController::class, 'store'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':autosave',
+            ])
+            ->name('autosave.store');
+
+        Route::delete('/{formKey}/autosave', [AutosaveController::class, 'destroy'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':autosave',
+            ])
+            ->name('autosave.destroy');
+
+        Route::post('/{formKey}/uploads/temp', [TempUploadController::class, 'store'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':uploads',
+            ])
+            ->name('uploads.store');
+
+        Route::get('/{formKey}/uploads/temp/{token}/preview', [TempUploadController::class, 'preview'])
+            ->middleware([
+                'signed',
+                FormRateLimiter::class.':options',
+            ])
+            ->name('uploads.preview');
+
+        Route::delete('/{formKey}/uploads/temp/{token}', [TempUploadController::class, 'destroy'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':uploads',
+            ])
+            ->name('uploads.destroy');
+    });

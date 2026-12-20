@@ -1,0 +1,49 @@
+<?php
+
+declare(strict_types=1);
+
+namespace {{ namespace }};
+
+use Eidos\Forms\Actions\ActionArea;
+use Eidos\Forms\Actions\CancelAction;
+use Eidos\Forms\Actions\SubmitAction;
+use Eidos\Forms\Enums\FormMode;
+use Eidos\Forms\Enums\PostSubmitBehavior;
+use Eidos\Forms\Fields\TextInput;
+use Eidos\Forms\Forms\AbstractForm;
+use Eidos\Forms\Forms\FormConfig;
+
+final class {{ class }} extends AbstractForm
+{
+    public function configure(FormConfig $config): void
+    {
+        $config
+            ->mode(FormMode::Modal)
+            ->endpoint('/{{ formId }}');
+    }
+
+    /**
+     * @return list<\Eidos\Forms\Contracts\NodeContract>
+     */
+    public function schema(): array
+    {
+        return [
+            TextInput::make('name')
+                ->label('Name')
+                ->required(),
+        ];
+    }
+
+    public function actions(): ActionArea
+    {
+        return ActionArea::make([
+            CancelAction::make(),
+            SubmitAction::make()->postSubmit(PostSubmitBehavior::CloseAndRefreshParent),
+        ]);
+    }
+
+    public function handle(mixed $data): mixed
+    {
+        return back();
+    }
+}

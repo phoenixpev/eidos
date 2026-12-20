@@ -1,0 +1,17 @@
+/Specs/
+/vendor/
+/node_modules/
+/dist/
+/demo/vendor/
+/demo/node_modules/
+/demo/public/build/
+/demo/.env
+/demo/database/*.sqlite
+/demo/storage/logs/*.log
+/demo/storage/framework/sessions/*
+/demo/storage/framework/views/*
+/demo/storage/framework/cache/data/*
+/.phpunit.result.cache
+/coverage/
+.DS_Store
+Thumbs.db

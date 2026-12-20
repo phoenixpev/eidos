@@ -1,0 +1,30 @@
+<script setup lang="ts">
+import type { FieldComponentProps } from '@eidos/laravel-forms';
+
+const props = defineProps<FieldComponentProps<string | null>>();
+
+const emit = defineEmits<{
+    'update:modelValue': [value: string | null];
+    blur: [];
+}>();
+</script>
+
+<template>
+    <div :data-form-field="props.field.path" data-slot="field-wrapper">
+        <label v-if="props.field.label" :for="props.id" data-slot="field-label">
+            {{ props.field.label }}
+        </label>
+        <input
+            :id="props.id"
+            type="text"
+            :value="props.modelValue ?? ''"
+            :disabled="props.disabled"
+            :readonly="props.readonly"
+            :aria-invalid="props.errors.length > 0 ? 'true' : undefined"
+            :aria-required="props.required ? 'true' : undefined"
+            data-slot="field-input"
+            @input="emit('update:modelValue', ($event.target as HTMLInputElement).value)"
+            @blur="emit('blur')"
+        />
+    </div>
+</template>
