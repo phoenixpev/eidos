@@ -2,9 +2,17 @@
 
 declare(strict_types=1);
 
+use Eidos\Forms\Drivers\Autosave\AutosaveKey;
+use Eidos\Forms\Drivers\Autosave\AutosaveManager;
+use Eidos\Forms\Drivers\Autosave\AutosavePayload;
+use Eidos\Forms\Drivers\Draft\DraftKey;
+use Eidos\Forms\Drivers\Draft\DraftManager;
+use Eidos\Forms\Drivers\Draft\DraftPayload;
+use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Facades\FormBuilder;
 use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Tests\Fixtures\Forms\AuthScopedForm;
+use Eidos\Forms\Tests\Fixtures\Forms\NestedAuthRepeaterForm;
 use Eidos\Forms\Tests\Fixtures\Models\Project;
 use Eidos\Forms\Tests\Fixtures\Models\TestUser;
 use Illuminate\Http\Request;
@@ -205,4 +213,150 @@ it('rejects missing, tampered, and wrong-user context tokens with 403 invalid_co
         ->postJson('/_form-builder/auth-scoped/validate', ['title' => 'Hello'])
         ->assertForbidden()
         ->assertJsonPath('error', 'invalid_context_token');
+});
+
+it('strips canSee(false) fields nested inside Section/Grid/Group within a Repeater from initialValues and autosave.pendingRestore.values', function (): void {
+    $member = TestUser::query()->create(['name' => 'Member Nested', 'email' => 'member-nested@test.local', 'role' => 'user']);
+    $admin = TestUser::query()->create(['name' => 'Admin Nested', 'email' => 'admin-nested@test.local', 'role' => 'admin']);
+
+    $memberOwner = 'user:'.$member->id;
+    $adminOwner = 'user:'.$admin->id;
+
+    $sensitiveRows = [
+        'title' => 'Quarterly Plan',
+        'items' => [
+            [
+                'label' => 'Item One',
+                'secret_cost' => '99999',
+                'meta' => [
+                    'public_note' => 'visible note',
+                    'secret_flag' => 'INTERNAL_ONLY',
+                ],
+            ],
+        ],
+    ];
+
+    $draftManager = app(DraftManager::class)->driver('database');
+    $memberDraft = $draftManager->save(
+        new DraftKey(formKey: 'nested-auth-repeater', ownerKey: $memberOwner),
+        new DraftPayload(payload: $sensitiveRows, version: 1),
+    );
+    $adminDraft = $draftManager->save(
+        new DraftKey(formKey: 'nested-auth-repeater', ownerKey: $adminOwner),
+        new DraftPayload(payload: $sensitiveRows, version: 1),
+    );
+
+    $autosaveManager = app(AutosaveManager::class)->driver('database');
+    $autosaveManager->save(
+        new AutosaveKey(formKey: 'nested-auth-repeater', ownerKey: $memberOwner),
+        new AutosavePayload(payload: $sensitiveRows, version: 1),
+    );
+    $autosaveManager->save(
+        new AutosaveKey(formKey: 'nested-auth-repeater', ownerKey: $adminOwner),
+        new AutosavePayload(payload: $sensitiveRows, version: 1),
+    );
+
+    $memberProps = NestedAuthRepeaterForm::make()
+        ->withDraft($memberDraft->id)
+        ->toInertiaProps(authRequestFor($member));
+
+    expect($memberProps['initialValues']['items'][0])->toBe([
+        'label' => 'Item One',
+        'meta' => ['public_note' => 'visible note'],
+    ]);
+    expect($memberProps['initialValues']['items'][0])->not->toHaveKey('secret_cost');
+    expect($memberProps['initialValues']['items'][0]['meta'])->not->toHaveKey('secret_flag');
+
+    expect($memberProps['autosave']['pendingRestore'])->not->toBeNull();
+    expect($memberProps['autosave']['pendingRestore']['values']['items'][0])->toBe([
+        'label' => 'Item One',
+        'meta' => ['public_note' => 'visible note'],
+    ]);
+    expect($memberProps['autosave']['pendingRestore']['values']['items'][0])->not->toHaveKey('secret_cost');
+    expect($memberProps['autosave']['pendingRestore']['values']['items'][0]['meta'])->not->toHaveKey('secret_flag');
+
+    // Admin still receives the authorized nested fields in both places.
+    $adminProps = NestedAuthRepeaterForm::make()
+        ->withDraft($adminDraft->id)
+        ->toInertiaProps(authRequestFor($admin));
+
+    expect($adminProps['initialValues']['items'][0]['secret_cost'])->toBe('99999');
+    expect($adminProps['initialValues']['items'][0]['meta']['secret_flag'])->toBe('INTERNAL_ONLY');
+    expect($adminProps['autosave']['pendingRestore']['values']['items'][0]['secret_cost'])->toBe('99999');
+    expect($adminProps['autosave']['pendingRestore']['values']['items'][0]['meta']['secret_flag'])->toBe('INTERNAL_ONLY');
+});
+
+it('rejects ?token= query string context tokens with 403 invalid_context_token and accepts header or POST body tokens', function (): void {
+    $alice = TestUser::query()->create(['name' => 'Alice Qs', 'email' => 'alice-qs@test.local']);
+    $schemaToken = FormBuilder::schemaToken(AuthScopedForm::class, request: authRequestFor($alice));
+    $formToken = AuthScopedForm::make()->toInertiaProps(authRequestFor($alice))['contextToken'];
+
+    // GET query string rejected.
+    $this->actingAs($alice)
+        ->getJson('/_form-builder/auth-scoped/schema?token='.urlencode($schemaToken))
+        ->assertForbidden()
+        ->assertJsonPath('error', 'invalid_context_token');
+
+    // POST query string rejected.
+    $this->actingAs($alice)
+        ->postJson('/_form-builder/auth-scoped/validate?token='.urlencode($formToken), ['title' => 'Hello'])
+        ->assertForbidden()
+        ->assertJsonPath('error', 'invalid_context_token');
+
+    // Header token succeeds.
+    $this->actingAs($alice)
+        ->withHeader('X-Form-Context-Token', $formToken)
+        ->postJson('/_form-builder/auth-scoped/validate', ['title' => 'Hello'])
+        ->assertNoContent();
+
+    // POST JSON body token succeeds.
+    $this->actingAs($alice)
+        ->postJson('/_form-builder/auth-scoped/validate', [
+            'title' => 'Hello',
+            'contextToken' => $formToken,
+        ])
+        ->assertNoContent();
+});
+
+it('rejects a create-mode context token when submitting an edit-mode form bound to a record', function (): void {
+    $member = TestUser::query()->create(['name' => 'Member Bind', 'email' => 'member-bind@test.local', 'role' => 'user']);
+    $project = Project::query()->create([
+        'title' => 'Original Project',
+        'internal_code' => 'LOCKED-100',
+    ])->refresh();
+
+    $createReq = authRequestFor($member);
+    $createToken = AuthScopedForm::make()->toInertiaProps($createReq)['contextToken'];
+    $payload = ContextSigner::verify($createToken, $createReq, 'auth-scoped');
+    expect($payload->subjectType)->toBeNull();
+    expect($payload->subjectId)->toBeNull();
+
+    $submitRequest = Request::create('/auth-scoped', 'POST', ['title' => 'Tampered Title']);
+    $submitRequest->headers->set('X-Form-Context-Token', $createToken);
+    $submitRequest->headers->set('Accept', 'application/json');
+    $submitRequest->setUserResolver(static fn (): TestUser => $member);
+
+    expect(static fn () => AuthScopedForm::make()->forRecord($project)->submit($submitRequest))
+        ->toThrow(InvalidContextTokenException::class);
+
+    expect($project->fresh()?->title)->toBe('Original Project');
+});
+
+it('hashes guest session IDs with HMAC-SHA256 in ownerKey instead of exposing the raw session ID', function (): void {
+    // Laravel Session\Store enforces 40-character alphanumeric session IDs.
+    $rawSessionId = str_repeat('a1b2', 10);
+    $guestReq = Request::create('/auth-scoped', 'GET');
+    $session = new Store('test', new ArraySessionHandler(120), $rawSessionId);
+    $session->start();
+    expect($session->getId())->toBe($rawSessionId);
+    $guestReq->setLaravelSession($session);
+
+    $props = AuthScopedForm::make()->toInertiaProps($guestReq);
+    $payload = ContextSigner::verify($props['contextToken'], $guestReq, 'auth-scoped');
+
+    $expectedOwnerKey = 'guest:'.hash_hmac('sha256', $rawSessionId, (string) config('app.key'));
+
+    expect($payload->ownerKey)->not->toContain($rawSessionId);
+    expect($payload->ownerKey)->toMatch('/^guest:[0-9a-f]{64}$/');
+    expect($payload->ownerKey)->toBe($expectedOwnerKey);
 });

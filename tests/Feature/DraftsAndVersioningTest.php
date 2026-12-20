@@ -55,7 +55,11 @@ it('persists encrypted fields as __fb_enc, excludes PasswordInput and excludeFro
         ])
         ->assertCreated()
         ->assertJsonPath('draft.label', 'My Encrypted Draft')
-        ->assertJsonPath('draft.version', 2);
+        ->assertJsonPath('draft.version', 2)
+        ->assertJsonPath('draft.values.full_name', 'Alice Mercer')
+        ->assertJsonPath('draft.values.tax_id', 'TAX-98765');
+
+    expect($storeResp->json('draft'))->not->toHaveKeys(['ownerKey', 'tenantId', 'schemaHash', 'payload']);
 
     $draftId = (string) $storeResp->json('draft.id');
 
@@ -79,7 +83,7 @@ it('persists encrypted fields as __fb_enc, excludes PasswordInput and excludeFro
     expect($decodedRaw['credentials'][0])->not->toHaveKey('row_password');
 
     // Updating existing draft returns 200.
-    $this->actingAs($alice)
+    $updateResp = $this->actingAs($alice)
         ->withHeader('X-Form-Context-Token', $aliceToken)
         ->postJson('/_form-builder/encrypted-draft/drafts', [
             'draftId' => $draftId,
@@ -91,17 +95,21 @@ it('persists encrypted fields as __fb_enc, excludes PasswordInput and excludeFro
             ],
         ])
         ->assertOk()
-        ->assertJsonPath('draft.label', 'Updated Draft Label');
+        ->assertJsonPath('draft.label', 'Updated Draft Label')
+        ->assertJsonPath('draft.values.full_name', 'Alice Mercer Jr.');
+
+    expect($updateResp->json('draft'))->not->toHaveKeys(['ownerKey', 'tenantId', 'schemaHash', 'payload']);
 
     // Owner restores decrypted values and triggers DraftRestored.
     $showResp = $this->actingAs($alice)
         ->withHeader('X-Form-Context-Token', $aliceToken)
         ->getJson("/_form-builder/encrypted-draft/drafts/{$draftId}")
         ->assertOk()
-        ->assertJsonPath('draft.payload.full_name', 'Alice Mercer Jr.')
-        ->assertJsonPath('draft.payload.tax_id', 'TAX-11111');
+        ->assertJsonPath('draft.values.full_name', 'Alice Mercer Jr.')
+        ->assertJsonPath('draft.values.tax_id', 'TAX-11111');
 
-    expect($showResp->json('draft.payload'))->not->toHaveKey('password');
+    expect($showResp->json('draft'))->not->toHaveKeys(['ownerKey', 'tenantId', 'schemaHash', 'payload']);
+    expect($showResp->json('draft.values'))->not->toHaveKey('password');
     Event::assertDispatched(DraftRestored::class, static fn (DraftRestored $e): bool => $e->draftId === $draftId && $e->formId === 'encrypted-draft');
 
     // Bob cannot view or delete Alice's draft (404 owner isolation).
@@ -117,11 +125,13 @@ it('persists encrypted fields as __fb_enc, excludes PasswordInput and excludeFro
         ->assertNotFound();
 
     // Alice can list and delete her draft.
-    $this->actingAs($alice)
+    $indexResp = $this->actingAs($alice)
         ->withHeader('X-Form-Context-Token', $aliceToken)
         ->getJson('/_form-builder/encrypted-draft/drafts')
         ->assertOk()
         ->assertJsonCount(1, 'data');
+
+    expect($indexResp->json('data.0'))->not->toHaveKeys(['ownerKey', 'tenantId', 'schemaHash', 'payload']);
 
     $this->actingAs($alice)
         ->withHeader('X-Form-Context-Token', $aliceToken)
@@ -154,13 +164,14 @@ it('runs migrateDraft(), applies aliasFrom(), drops unknown keys, and decrypts o
         ->getJson("/_form-builder/encrypted-draft/drafts/{$oldDraft->id}")
         ->assertOk();
 
-    expect($resp->json('draft.payload'))->toBe([
+    expect($resp->json('draft'))->not->toHaveKeys(['ownerKey', 'tenantId', 'schemaHash', 'payload']);
+    expect($resp->json('draft.values'))->toBe([
         'full_name' => 'Old Alias Name',
         'tax_id' => 'MIGRATED-9988',
         'secret' => ['ssn' => '555-55-5555'],
     ]);
-    expect($resp->json('draft.payload'))->not->toHaveKey('deleted_field');
-    expect($resp->json('draft.payload'))->not->toHaveKey('old_tax');
+    expect($resp->json('draft.values'))->not->toHaveKey('deleted_field');
+    expect($resp->json('draft.values'))->not->toHaveKey('old_tax');
 });
 
 it('supports database, cache, session, and null draft drivers cleanly', function (): void {
@@ -217,4 +228,63 @@ it('purges draft on submit when purge_on_submit is enabled and prunes expired da
     EncryptedDraftForm::make()->withDraft($activeDraft->id)->submit($submitReq);
 
     expect($driver->find($draftKey, $activeDraft->id))->toBeNull();
+});
+
+it('strips client-supplied __fb_enc markers on POST /drafts and never acts as a decryption oracle on GET /drafts/{id}', function (): void {
+    $alice = TestUser::query()->create(['name' => 'Oracle Probe', 'email' => 'oracle@test.local']);
+    $aliceToken = EncryptedDraftForm::make()->toInertiaProps(draftRequestFor($alice))['contextToken'];
+    $forgedMarker = [FieldEncryption::MARKER_KEY => $aliceToken];
+    $encryptedSecretMarker = FieldEncryption::encryptValue('TOP-SECRET-VALUE');
+
+    $storeResp = $this->actingAs($alice)
+        ->withHeader('X-Form-Context-Token', $aliceToken)
+        ->postJson('/_form-builder/encrypted-draft/drafts', [
+            'label' => 'Oracle Attempt',
+            'values' => [
+                'full_name' => 'Oracle Probe',
+                'tax_id' => $forgedMarker,
+                'oracle_probe' => $forgedMarker,
+                'oracle_direct' => $encryptedSecretMarker,
+                'secret' => ['ssn' => $forgedMarker],
+                'credentials' => [
+                    ['service' => 'aws', 'api_key' => $forgedMarker],
+                ],
+            ],
+        ])
+        ->assertCreated()
+        ->assertJsonPath('draft.values.full_name', 'Oracle Probe')
+        ->assertJsonPath('draft.values.credentials.0.service', 'aws');
+
+    $draftId = (string) $storeResp->json('draft.id');
+    expect($storeResp->json('draft'))->not->toHaveKeys(['ownerKey', 'tenantId', 'schemaHash', 'payload']);
+    expect($storeResp->json('draft.values'))->not->toHaveKeys(['tax_id', 'oracle_probe', 'oracle_direct']);
+    expect($storeResp->json('draft.values.secret') ?? [])->not->toHaveKey('ssn');
+    expect($storeResp->json('draft.values.credentials.0'))->not->toHaveKey('api_key');
+
+    $rawRow = DB::table('form_drafts')->where('id', $draftId)->first();
+    expect($rawRow)->not->toBeNull();
+    $storedJson = (string) $rawRow->payload;
+    expect($storedJson)->not->toContain(FieldEncryption::MARKER_KEY);
+    expect($storedJson)->not->toContain($aliceToken);
+    expect($storedJson)->not->toContain('TOP-SECRET-VALUE');
+
+    $showResp = $this->actingAs($alice)
+        ->withHeader('X-Form-Context-Token', $aliceToken)
+        ->getJson("/_form-builder/encrypted-draft/drafts/{$draftId}")
+        ->assertOk()
+        ->assertJsonPath('draft.values.full_name', 'Oracle Probe')
+        ->assertJsonPath('draft.values.credentials.0.service', 'aws');
+
+    expect($showResp->json('draft'))->not->toHaveKeys(['ownerKey', 'tenantId', 'schemaHash', 'payload']);
+    expect($showResp->json('draft.values'))->not->toHaveKeys(['tax_id', 'oracle_probe', 'oracle_direct']);
+    expect($showResp->json('draft.values.secret') ?? [])->not->toHaveKey('ssn');
+    expect($showResp->json('draft.values.credentials.0'))->not->toHaveKey('api_key');
+
+    $responseBody = (string) $showResp->getContent();
+    expect($responseBody)->not->toContain(FieldEncryption::MARKER_KEY);
+    expect($responseBody)->not->toContain($aliceToken);
+    expect($responseBody)->not->toContain('TOP-SECRET-VALUE');
+    expect($responseBody)->not->toContain('formClass');
+    expect($responseBody)->not->toContain('idempotencyKey');
+    expect($responseBody)->not->toContain('allowedUploads');
 });
