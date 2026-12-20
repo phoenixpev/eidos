@@ -1,6 +1,8 @@
 @import "tailwindcss";
 @import "@eidos/laravel-forms/theme.css";
 
+@source "../../../resources/js/**/*.{vue,ts}";
+
 @custom-variant dark (&:where(.dark, .dark *));
 
 @layer base {
