@@ -13,6 +13,12 @@ import type {
     ThemeConfig,
 } from '../types';
 import { DEFAULT_BASE_HEADING_LEVEL } from './constants';
+import {
+    defaultActionComponents,
+    defaultDisplayComponents,
+    defaultFieldComponents,
+    defaultLayoutComponents,
+} from './defaults';
 
 const DEFAULT_THEME_CONFIG: ThemeConfig = {
     preset: 'default',
@@ -48,6 +54,11 @@ export function createRegistry(options: FormBuilderPluginOptions = {}): FormBuil
         ['cache', serverAutosaveDriver],
         ['null', nullAutosaveDriver],
     ]);
+
+    registerMap(fields, defaultFieldComponents);
+    registerMap(display, defaultDisplayComponents);
+    registerMap(layouts, defaultLayoutComponents);
+    registerMap(actions, defaultActionComponents);
 
     registerMap(fields, options.fields);
     registerMap(display, options.display);
