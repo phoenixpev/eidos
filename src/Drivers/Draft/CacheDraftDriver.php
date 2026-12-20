@@ -160,11 +160,12 @@ final class CacheDraftDriver implements DraftDriverContract
             return [];
         }
 
+        /** @var non-empty-array<int|string, mixed> $raw */
         $active = [];
         $pruned = false;
 
         foreach ($raw as $id => $entry) {
-            if ((! is_string($id) && ! is_int($id)) || ! is_array($entry)) {
+            if (! is_array($entry)) {
                 $pruned = true;
 
                 continue;
