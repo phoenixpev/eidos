@@ -1,0 +1,182 @@
+import type { ComputedRef, DeepReadonly, Ref } from 'vue';
+import type { FormBuilderEvents } from './events';
+import type {
+    ActionSchema,
+    ContainerSchema,
+    DraftRecord,
+    DraftSummary,
+    FieldSchema,
+    FormSchema,
+    OptionItem,
+    PendingAutosaveRestore,
+    RemoteOptionsMeta,
+} from './schema';
+
+export type FormState = 'idle' | 'submitting' | 'invalid' | 'saving';
+
+export type AutosaveStatus = 'idle' | 'saving' | 'saved' | 'error';
+
+export type StepStatus = 'active' | 'complete' | 'incomplete' | 'has-errors';
+
+export interface StepRuntimeState {
+    name: string;
+    label: string;
+    index: number;
+    visible: boolean;
+    status: StepStatus;
+    errorCount: number;
+    skippable: boolean;
+    optional: boolean;
+}
+
+export interface RepeaterRowScope {
+    path: string;
+    index: number;
+    row: Record<string, unknown>;
+    parent: RepeaterRowScope | null;
+}
+
+export interface AutosaveStoredEntry {
+    savedAt: string;
+    version: number;
+    lastActiveStep: string | null;
+    clientTabId?: string;
+    values: Record<string, unknown>;
+}
+
+export interface AutosaveSaveResult {
+    savedAt: string;
+    version: number;
+}
+
+export interface AutosaveDriverContext {
+    formId: string;
+    version: number;
+    endpoint: string | null;
+    contextToken: string;
+    ttlHours: number;
+    clientTabId: string;
+    signal?: AbortSignal;
+}
+
+export interface AutosaveDriver {
+    save(entry: AutosaveStoredEntry, ctx: AutosaveDriverContext): Promise<AutosaveSaveResult | null>;
+    load(ctx: AutosaveDriverContext): Promise<AutosaveStoredEntry | null>;
+    clear(ctx: AutosaveDriverContext): Promise<void>;
+}
+
+export interface RemoteOptionsResponse {
+    data: OptionItem[];
+    selected?: OptionItem[];
+    meta: RemoteOptionsMeta;
+}
+
+export interface FieldEffectiveState {
+    visible: boolean;
+    disabled: boolean;
+    readonly: boolean;
+    required: boolean;
+    fetchAllowed: boolean;
+    label: string;
+    placeholder: string | null;
+    hint: string | null;
+    tooltip: string | null;
+    prefix: string | null;
+    suffix: string | null;
+    icon: string | null;
+    options: OptionItem[];
+    wrapperClass: string | null;
+    inputClass: string | null;
+}
+
+export interface ContainerEffectiveState {
+    visible: boolean;
+    disabled: boolean;
+    readonly: boolean;
+    errorCount: number;
+    compositeErrors: string[];
+    isDirty: boolean;
+}
+
+export type FormBuilderEventEmitter = <K extends keyof FormBuilderEvents>(
+    event: K,
+    ...args: FormBuilderEvents[K]
+) => void;
+
+export interface AutosaveController {
+    status: Readonly<Ref<AutosaveStatus>>;
+    savedAt: Readonly<Ref<string | null>>;
+    error: Readonly<Ref<string | null>>;
+    pendingRestore: Readonly<Ref<PendingAutosaveRestore | null>>;
+    scheduleSave: () => void;
+    saveNow: () => Promise<void>;
+    restore: () => void;
+    discard: () => Promise<void>;
+    clear: () => Promise<void>;
+    cancelPending: () => void;
+}
+
+export interface FormBuilderRuntime {
+    schema: Readonly<Ref<FormSchema>>;
+    contextToken: Readonly<Ref<string>>;
+    values: Record<string, unknown>;
+    initialValues: Readonly<Ref<Record<string, unknown>>>;
+    isDirty: ComputedRef<boolean>;
+    dirtyFields: ComputedRef<string[]>;
+    errors: ComputedRef<Record<string, string[]>>;
+    hasErrors: ComputedRef<boolean>;
+    touched: Readonly<Ref<ReadonlySet<string>>>;
+    submitting: Readonly<Ref<boolean>>;
+    validating: Readonly<Ref<boolean>>;
+    savingDraft: Readonly<Ref<boolean>>;
+    formState: ComputedRef<FormState>;
+    activeStep: Readonly<Ref<string | null>>;
+    visibleSteps: ComputedRef<StepRuntimeState[]>;
+    stepStates: ComputedRef<StepRuntimeState[]>;
+    currentStepIndex: ComputedRef<number>;
+    availableDrafts: Readonly<Ref<readonly DraftSummary[]>>;
+    activeDraftId: Readonly<Ref<string | null>>;
+    autosave: AutosaveController;
+    emitEvent: FormBuilderEventEmitter;
+    getValue: (path: string) => unknown;
+    setValue: (path: string, value: unknown) => void;
+    getErrors: (path: string) => string[];
+    getCompositeErrors: (path: string) => string[];
+    getErrorCountForPath: (path: string) => number;
+    setErrors: (errors: Record<string, string | string[]>) => void;
+    setSingleError: (path: string, message: string | string[]) => void;
+    clearErrors: (...paths: string[]) => void;
+    markTouched: (path: string) => void;
+    isTouched: (path: string) => boolean;
+    isFieldDirty: (path: string) => boolean;
+    isContainerDirty: (container: ContainerSchema) => boolean;
+    getFieldState: (
+        field: FieldSchema,
+        rowScope?: RepeaterRowScope | null,
+        parentVisible?: boolean,
+        parentDisabled?: boolean,
+        parentReadonly?: boolean,
+    ) => FieldEffectiveState;
+    getContainerState: (
+        container: ContainerSchema,
+        rowScope?: RepeaterRowScope | null,
+        parentVisible?: boolean,
+        parentDisabled?: boolean,
+        parentReadonly?: boolean,
+    ) => ContainerEffectiveState;
+    handleFieldBlur: (path: string, field?: FieldSchema) => void;
+    validateFields: (paths?: string[]) => Promise<boolean>;
+    submit: (action?: ActionSchema | null) => Promise<void>;
+    reset: (preserveFields?: string[]) => void;
+    goToStep: (stepName: string) => Promise<boolean>;
+    nextStep: () => Promise<boolean>;
+    previousStep: () => void;
+    saveDraft: (label?: string) => Promise<DraftRecord | null>;
+    loadDraft: (draftId: string) => Promise<DraftRecord | null>;
+    deleteDraft: (draftId: string) => Promise<boolean>;
+    discardDraft: () => Promise<void>;
+    refreshDrafts: () => Promise<readonly DraftSummary[]>;
+    executeAction: (action: ActionSchema) => Promise<void>;
+    bypassDirtyGuard: () => void;
+    snapshotValues: () => DeepReadonly<Record<string, unknown>>;
+}
