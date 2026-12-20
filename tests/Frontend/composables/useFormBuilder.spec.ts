@@ -2,6 +2,7 @@ import { router } from '@inertiajs/vue3';
 import { mount, type VueWrapper } from '@vue/test-utils';
 import { defineComponent, h, nextTick } from 'vue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AutosaveStatus, type AutosaveStatusState } from '../../../resources/js/index';
 import type { ActionSchema, FieldSchema, FormBuilderRuntime, FormSchema } from '@/types';
 
 interface CapturedXhrRequest {
@@ -381,7 +382,117 @@ describe('useFormBuilder (Gate 1b FE Precognition + ErrorBag + Post-Submit)', ()
         expect(req.headers['precognition-validate-only']).toBe('email,name');
         expect(req.headers['x-form-context-token']).toBe('ctx_initial');
         expect(req.headers['x-inertia-error-bag']).toBe('profile-form');
+        expect(req.data).toEqual({
+            email: 'alice@example.com',
+            name: 'Alice',
+            show_vat: false,
+            vat_number: null,
+            contextToken: 'ctx_initial',
+        });
         unmount();
+    });
+
+    it('exports AutosaveStatus component and AutosaveStatusState type without TS2749 collision', () => {
+        const state: AutosaveStatusState = 'idle';
+        expect(AutosaveStatus).toBeDefined();
+        expect(state).toBe('idle');
+    });
+
+    it('recovers from malformed array initialValues and sends typed values + contextToken on validateFields()', async () => {
+        mockedState.precogHandler = () => make204();
+
+        const { form, unmount } = mountFormBuilder(
+            makeSchema({
+                initialValues: [] as unknown as Record<string, unknown>,
+            }),
+        );
+
+        form.setValue('email', 'alice@example.com');
+        expect(form.getValue('email')).toBe('alice@example.com');
+
+        const ok = await form.validateFields(['email']);
+        expect(ok).toBe(true);
+        expect(mockedState.capturedRequests).toHaveLength(1);
+        expect(mockedState.capturedRequests[0]?.data).toMatchObject({
+            email: 'alice@example.com',
+            contextToken: 'ctx_initial',
+        });
+        unmount();
+    });
+
+    it('bypasses dirty guard for non-GET submits while submitting and resets submitting cleanly when canceled', async () => {
+        let beforeListener: ((event: { detail?: { visit?: { method?: string } } }) => boolean | void) | null =
+            null;
+        vi.spyOn(router, 'on').mockImplementation((event, callback) => {
+            if (event === 'before') {
+                beforeListener = callback as (event: {
+                    detail?: { visit?: { method?: string } };
+                }) => boolean | void;
+            }
+            return vi.fn();
+        });
+        const previousConfirm = Object.getOwnPropertyDescriptor(window, 'confirm');
+        const confirmSpy = vi.fn<(message?: string) => boolean>(() => false);
+        Object.defineProperty(window, 'confirm', {
+            writable: true,
+            configurable: true,
+            value: confirmSpy,
+        });
+
+        try {
+            let capturedOpts: {
+                onCancel?: () => void;
+                onFinish?: () => void;
+                onSuccess?: (page: unknown) => void;
+            } | null = null;
+            const postSpy = vi.spyOn(router, 'post').mockImplementation((_url, _data, opts) => {
+                capturedOpts = opts as typeof capturedOpts;
+            });
+
+            const { form, unmount } = mountFormBuilder(makeSchema());
+            form.setValue('name', 'Dirty Alice');
+            expect(form.isDirty.value).toBe(true);
+            expect(beforeListener).not.toBeNull();
+
+            // Normal GET navigation while dirty and not submitting is still guarded
+            expect(beforeListener!({ detail: { visit: { method: 'get' } } })).toBe(false);
+            expect(confirmSpy).toHaveBeenCalledTimes(1);
+            confirmSpy.mockClear();
+
+            // Start in-flight POST submit; non-GET visit must bypass dirty guard
+            const firstSubmit = form.submit();
+            expect(form.submitting.value).toBe(true);
+            expect(beforeListener!({ detail: { visit: { method: 'post' } } })).toBeUndefined();
+            expect(confirmSpy).not.toHaveBeenCalled();
+
+            // Simulate canceled/aborted submit without onFinish — submitting must reset cleanly
+            capturedOpts!.onCancel?.();
+            await firstSubmit;
+            expect(form.submitting.value).toBe(false);
+
+            // Subsequent submit must not be wedged
+            postSpy.mockImplementationOnce((_url, _data, opts) => {
+                opts?.onSuccess?.({
+                    component: 'Test',
+                    url: '/profile',
+                    version: null,
+                    clearHistory: false,
+                    encryptHistory: false,
+                    props: { errors: {} },
+                } as never);
+                opts?.onFinish?.({} as never);
+            });
+            await form.submit();
+            expect(postSpy).toHaveBeenCalledTimes(2);
+            expect(form.submitting.value).toBe(false);
+            unmount();
+        } finally {
+            if (previousConfirm) {
+                Object.defineProperty(window, 'confirm', previousConfirm);
+            } else {
+                Reflect.deleteProperty(window, 'confirm');
+            }
+        }
     });
 
     it('preserves all error messages via withAllErrors() and validates unchanged fields', async () => {
@@ -526,6 +637,42 @@ describe('useFormBuilder (Gate 1b FE Precognition + ErrorBag + Post-Submit)', ()
         expect(events).toContain('submit-success');
         expect(form.contextToken.value).toBe('ctx_rotated_on_quirk');
         expect(form.getValue('email')).toBe('fresh@example.com');
+        unmount();
+    });
+
+    it('clears stale localErrors on cross-bag onError({}) when no flash payload is present', async () => {
+        const events: string[] = [];
+        mockedState.currentPage = { props: {}, flash: undefined };
+
+        const postSpy = vi
+            .spyOn(router, 'post')
+            .mockImplementationOnce((_url, _data, opts) => {
+                opts?.onError?.({ email: 'Stale submit error' });
+                opts?.onFinish?.({} as never);
+            })
+            .mockImplementationOnce((_url, _data, opts) => {
+                opts?.onError?.({});
+                opts?.onFinish?.({} as never);
+            });
+
+        const { form, unmount } = mountFormBuilder(makeSchema(), {
+            onEvent: (event, ..._args) => {
+                events.push(event);
+            },
+        });
+
+        await form.submit();
+        expect(form.getErrors('email')).toEqual(['Stale submit error']);
+        events.length = 0;
+
+        await form.submit();
+
+        expect(postSpy).toHaveBeenCalledTimes(2);
+        expect(form.getErrors('email')).toEqual([]);
+        expect(form.hasErrors.value).toBe(false);
+        expect(events).not.toContain('validation-failed');
+        expect(events).not.toContain('submit-error');
+        expect(events).not.toContain('submit-success');
         unmount();
     });
 
