@@ -17,9 +17,10 @@ use App\Forms\ValidationModesForm;
 use App\Forms\ViewAndFreeformForm;
 use App\Models\DemoProject;
 use Eidos\Forms\Enums\ValidationMode;
-use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Facades\FormBuilder;
+use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Crypt;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -171,11 +172,44 @@ final class DemoController
 
     public function submitDraftsAndAutosave(Request $request): mixed
     {
-        try {
-            return DraftsAndAutosaveForm::make()->submit($request);
-        } catch (InvalidContextTokenException) {
-            return LocalStorageDraftsForm::make()->submit($request);
+        $databaseForm = DraftsAndAutosaveForm::make();
+        $localForm = LocalStorageDraftsForm::make();
+
+        $targetFormId = $this->resolveSubmittedFormId($request);
+        $form = $targetFormId === $localForm->id() ? $localForm : $databaseForm;
+
+        return $form->submit($request);
+    }
+
+    private function resolveSubmittedFormId(Request $request): ?string
+    {
+        $token = $request->header('X-Form-Context-Token');
+        if (! is_string($token) || trim($token) === '') {
+            $token = $request->input('contextToken', $request->input('_contextToken', ''));
         }
+
+        if (is_string($token) && trim($token) !== '') {
+            try {
+                $decoded = json_decode(Crypt::decryptString(trim($token)), true, 512, JSON_THROW_ON_ERROR);
+                if (is_array($decoded) && isset($decoded['formId']) && is_string($decoded['formId'])) {
+                    return $decoded['formId'];
+                }
+            } catch (DecryptException|\JsonException) {
+                // Fall through to form_id / errorBag hints; submit() performs authoritative verification.
+            }
+        }
+
+        $formId = $request->input('form_id');
+        if (is_string($formId) && $formId !== '') {
+            return $formId;
+        }
+
+        $errorBag = $request->header('X-Inertia-Error-Bag');
+        if (is_string($errorBag) && $errorBag !== '') {
+            return $errorBag;
+        }
+
+        return null;
     }
 
     public function repeaters(Request $request): Response
