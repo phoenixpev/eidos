@@ -13,7 +13,11 @@ import {
     type MaybeRefOrGetter,
 } from 'vue';
 import { REPEATER_COMPONENTS } from '../registry/constants';
-import { applyClearHiddenToSnapshot, collectHiddenFieldsToClear } from '../engine/clearHidden';
+import {
+    MAX_CASCADE_PASSES,
+    applyClearHiddenToSnapshot,
+    collectHiddenFieldsToClear,
+} from '../engine/clearHidden';
 import { formFetch, FormHttpError } from '../engine/http';
 import {
     cloneValue,
@@ -701,15 +705,23 @@ export function useFormBuilder(
     }
 
     function runLiveClearHidden(): void {
-        const toClear = collectHiddenFieldsToClear(schema.value.schema, values, {
-            formDefault: schema.value.ui.clearWhenHidden,
-            phase: 'live',
-        });
+        for (let pass = 0; pass < MAX_CASCADE_PASSES; pass += 1) {
+            const toClear = collectHiddenFieldsToClear(schema.value.schema, values, {
+                formDefault: schema.value.ui.clearWhenHidden,
+                phase: 'live',
+            });
 
-        for (const entry of toClear) {
-            const current = getByPath(values, entry.path);
-            if (!deepEqual(current, entry.clearedValue)) {
-                setByPathMutable(values, entry.path, cloneValue(entry.clearedValue));
+            let changed = false;
+            for (const entry of toClear) {
+                const current = getByPath(values, entry.path);
+                if (!deepEqual(current, entry.clearedValue)) {
+                    setByPathMutable(values, entry.path, cloneValue(entry.clearedValue));
+                    changed = true;
+                }
+            }
+
+            if (!changed) {
+                break;
             }
         }
     }
