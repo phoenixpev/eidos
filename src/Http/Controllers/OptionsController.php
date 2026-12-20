@@ -52,10 +52,10 @@ final class OptionsController
 
         $validator = $this->validatorFactory->make($request->all(), [
             'search' => ['nullable', 'string', 'max:255'],
-            'page' => ['nullable', 'integer', 'min:1'],
+            'page' => ['nullable', 'integer', 'min:1', 'max:10000'],
             'perPage' => ['nullable', 'integer', 'min:1', 'max:100'],
-            'dependencies' => ['nullable', 'array'],
-            'selected' => ['nullable', 'array'],
+            'dependencies' => ['nullable', 'array', 'max:50'],
+            'selected' => ['nullable', 'array', 'max:100'],
             'selected.*' => [
                 static function (string $attribute, mixed $value, Closure $fail): void {
                     if ($value !== null && ! is_int($value) && ! is_string($value)) {
@@ -74,7 +74,7 @@ final class OptionsController
 
         $validated = $validator->validated();
         $search = isset($validated['search']) && is_string($validated['search']) ? $validated['search'] : '';
-        $page = isset($validated['page']) && is_numeric($validated['page']) ? max(1, (int) $validated['page']) : 1;
+        $page = isset($validated['page']) && is_numeric($validated['page']) ? max(1, min(10000, (int) $validated['page'])) : 1;
         $perPage = isset($validated['perPage']) && is_numeric($validated['perPage']) ? max(1, min(100, (int) $validated['perPage'])) : 20;
 
         /** @var array<string, mixed> $dependencies */

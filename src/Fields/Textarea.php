@@ -73,6 +73,10 @@ class Textarea extends AbstractField
     {
         $rules = parent::getRules($state);
 
+        if ($this->shouldPrependNullable($rules, $state)) {
+            array_unshift($rules, 'nullable');
+        }
+
         if (! in_array('string', $rules, true)) {
             $rules[] = 'string';
         }

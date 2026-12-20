@@ -150,4 +150,27 @@ abstract class AbstractField implements FieldContract
     {
         return [];
     }
+
+    /**
+     * Determine whether an optional string field should accept null/blank submissions.
+     *
+     * @param  list<mixed>  $rules
+     * @param  array<string, mixed>  $state
+     */
+    protected function shouldPrependNullable(array $rules, array $state): bool
+    {
+        if ($this->required || in_array('required', $rules, true) || in_array('nullable', $rules, true)) {
+            return false;
+        }
+
+        if (
+            $this->requiredCondition !== null
+            && ! ($this->requiredCondition instanceof \Closure)
+            && $this->evaluateRequiredCondition($state)
+        ) {
+            return false;
+        }
+
+        return true;
+    }
 }

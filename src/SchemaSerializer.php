@@ -35,6 +35,7 @@ use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
@@ -116,7 +117,10 @@ final class SchemaSerializer
 
         $initialValues = $form->afterFill($initialValues);
 
-        // Strip unauthorized keys from initialValues and collect serialized nodes + allowlists.
+        // Strip unauthorized keys before serializeNodes() invokes OptionProvider::resolveSelected().
+        $this->stripUnauthorizedValuesFromNodes($nodes, $authContext, $initialValues);
+
+        // Collect serialized nodes + allowlists.
         /** @var array<string, class-string<OptionProviderContract>> $allowedProviders */
         $allowedProviders = [];
         /** @var list<string> $allowedUploads */
@@ -140,6 +144,7 @@ final class SchemaSerializer
             modelData: $modelData,
             displayPrefix: null,
             trackingPrefix: null,
+            unauthorizedPrefix: null,
             repeaterPath: null,
             ancestorCannotSee: false,
             ancestorCannotEdit: false,
@@ -150,9 +155,13 @@ final class SchemaSerializer
             unauthorizedPaths: $unauthorizedPaths,
         );
 
-        foreach ($unauthorizedPaths as $path) {
-            PathResolver::forget($initialValues, $path);
-            unset($readOnlyValues[$path]);
+        if ($unauthorizedPaths !== []) {
+            /** @var array<string, mixed> $cleanedInitialValues */
+            $cleanedInitialValues = PathResolver::forgetAtPaths($initialValues, $unauthorizedPaths);
+            $initialValues = $cleanedInitialValues;
+            foreach ($unauthorizedPaths as $path) {
+                unset($readOnlyValues[$path]);
+            }
         }
 
         $this->stripUnauthorizedRepeaterChildValues($nodes, $authContext, $initialValues, null);
@@ -166,7 +175,6 @@ final class SchemaSerializer
                 ownerKey: $ownerKeyForDrivers,
                 subject: $subject,
                 subjectId: $subjectId,
-                unauthorizedPaths: $unauthorizedPaths,
                 nodes: $nodes,
                 authContext: $authContext,
             );
@@ -246,12 +254,29 @@ final class SchemaSerializer
                 'endpoint' => "/{$routePrefix}/{$formId}/drafts",
                 'availableDrafts' => $availableDrafts,
             ],
-            'initialValues' => $initialValues,
-            'readOnlyValues' => $readOnlyValues,
-            'deprecatedFields' => $deprecatedFields,
+            'initialValues' => $initialValues === [] ? new stdClass : $initialValues,
+            'readOnlyValues' => $readOnlyValues === [] ? new stdClass : $readOnlyValues,
+            'deprecatedFields' => $deprecatedFields === [] ? new stdClass : $deprecatedFields,
             'schema' => $serializedSchema,
             'actions' => $actions,
         ];
+    }
+
+    /**
+     * Strip unauthorized (`canSee(false)`) fields and nested repeater child values in place.
+     *
+     * @param  array<string, mixed>  $values
+     */
+    public function stripUnauthorizedValues(AbstractForm $form, array &$values, ?Request $request = null): void
+    {
+        $authContext = [
+            'user' => $request?->user(),
+            'record' => $form->getRecord(),
+            'form' => $form,
+            'request' => $request,
+        ];
+
+        $this->stripUnauthorizedValuesFromNodes($form->schema(), $authContext, $values);
     }
 
     /**
@@ -306,6 +331,7 @@ final class SchemaSerializer
         array $modelData,
         ?string $displayPrefix,
         ?string $trackingPrefix,
+        ?string $unauthorizedPrefix,
         ?string $repeaterPath,
         bool $ancestorCannotSee,
         bool $ancestorCannotEdit,
@@ -321,7 +347,7 @@ final class SchemaSerializer
             $canSee = ! $ancestorCannotSee && $this->nodeCanBeSeen($node, $authContext);
 
             if (! $canSee) {
-                $this->recordUnauthorizedPaths($node, $trackingPrefix, $unauthorizedPaths);
+                $this->recordUnauthorizedPaths($node, $unauthorizedPrefix, $unauthorizedPaths);
 
                 continue;
             }
@@ -333,9 +359,10 @@ final class SchemaSerializer
                 if ($isRepeater) {
                     $containerDisplayPath = $this->joinPath($displayPrefix, $node->getName());
                     $containerTrackingPath = $this->joinPath($trackingPrefix, $node->getName());
+                    $containerUnauthorizedPrefix = $this->joinPath($unauthorizedPrefix, $node->getName()).'.*';
 
                     $children = $this->serializeNodes(
-                        nodes: $node->getChildren(),
+                        nodes: [...$node->getChildren(), ...$node->getPivotSchema()],
                         authContext: $authContext,
                         config: $config,
                         formId: $formId,
@@ -346,6 +373,7 @@ final class SchemaSerializer
                         modelData: $modelData,
                         displayPrefix: null,
                         trackingPrefix: $containerTrackingPath,
+                        unauthorizedPrefix: $containerUnauthorizedPrefix,
                         repeaterPath: $containerTrackingPath,
                         ancestorCannotSee: false,
                         ancestorCannotEdit: ! $containerCanEdit,
@@ -382,6 +410,9 @@ final class SchemaSerializer
                 $nextTrackingPrefix = $groupPrefix !== null && $groupPrefix !== ''
                     ? $this->joinPath($trackingPrefix, $groupPrefix)
                     : $trackingPrefix;
+                $nextUnauthorizedPrefix = $groupPrefix !== null && $groupPrefix !== ''
+                    ? $this->joinPath($unauthorizedPrefix, $groupPrefix)
+                    : $unauthorizedPrefix;
 
                 $children = $this->serializeNodes(
                     nodes: $node->getChildren(),
@@ -395,6 +426,7 @@ final class SchemaSerializer
                     modelData: $modelData,
                     displayPrefix: $nextDisplayPrefix,
                     trackingPrefix: $nextTrackingPrefix,
+                    unauthorizedPrefix: $nextUnauthorizedPrefix,
                     repeaterPath: $repeaterPath,
                     ancestorCannotSee: false,
                     ancestorCannotEdit: ! $containerCanEdit,
@@ -595,10 +627,25 @@ final class SchemaSerializer
                 }
 
                 $repeaterNodes = [...$node->getChildren(), ...$node->getPivotSchema()];
+                $keyName = $this->resolveRepeaterKeyName($node, $source);
                 $hydratedRows = [];
                 foreach ($rows as $row) {
                     $hydratedRow = [];
                     $this->collectModelValues($repeaterNodes, $row, $context, null, $hydratedRow);
+
+                    if ($keyName !== null && ! array_key_exists($keyName, $hydratedRow)) {
+                        $rawKey = $row instanceof Model
+                            ? ['exists' => true, 'value' => $row->getKey()]
+                            : $this->readAttribute($row, $keyName);
+                        if (
+                            $rawKey['exists']
+                            && (is_int($rawKey['value']) || is_string($rawKey['value']))
+                            && $rawKey['value'] !== ''
+                        ) {
+                            $hydratedRow[$keyName] = $rawKey['value'];
+                        }
+                    }
+
                     $hydratedRows[] = $hydratedRow;
                 }
 
@@ -626,8 +673,14 @@ final class SchemaSerializer
                     }
                 } elseif ($groupPrefix !== null && $groupPrefix !== '') {
                     $nested = $this->readAttribute($source, $groupPrefix);
-                    if ($nested['exists'] && ($nested['value'] instanceof Model || is_array($nested['value']))) {
-                        $nextSource = $nested['value'];
+                    if ($nested['exists']) {
+                        if ($nested['value'] === null) {
+                            continue;
+                        }
+
+                        if ($nested['value'] instanceof Model || is_array($nested['value'])) {
+                            $nextSource = $nested['value'];
+                        }
                     }
                 }
 
@@ -730,13 +783,30 @@ final class SchemaSerializer
         if ($relationship !== null && $source instanceof Model) {
             $related = $source->getRelationValue($relationship);
             if ($related instanceof Collection) {
+                $pivotFieldNames = $this->collectPivotFieldNames($repeater->getPivotSchema());
                 $rows = [];
                 foreach ($related as $item) {
                     if ($item instanceof Model) {
                         $rowData = $item->attributesToArray();
+                        $itemKeyName = $item->getKeyName();
+                        $itemKey = $item->getKey();
+                        if ((is_int($itemKey) || is_string($itemKey)) && $itemKey !== '' && ! array_key_exists($itemKeyName, $rowData)) {
+                            $rowData[$itemKeyName] = $itemKey;
+                        }
+
                         $pivot = $item->getRelationValue('pivot');
                         if ($pivot instanceof Model) {
-                            $rowData = [...$rowData, ...$pivot->attributesToArray()];
+                            foreach ($pivot->attributesToArray() as $pivotKey => $pivotValue) {
+                                if ($pivotKey === $itemKeyName) {
+                                    continue;
+                                }
+
+                                if ($pivotFieldNames !== [] && isset($pivotFieldNames[$pivotKey])) {
+                                    $rowData[$pivotKey] = $pivotValue;
+                                } elseif ($pivotFieldNames === [] && ! array_key_exists($pivotKey, $rowData)) {
+                                    $rowData[$pivotKey] = $pivotValue;
+                                }
+                            }
                         }
                         $rows[] = $rowData;
                     } elseif (is_array($item)) {
@@ -821,6 +891,112 @@ final class SchemaSerializer
 
     /**
      * @param  list<NodeContract>  $nodes
+     * @return array<string, true>
+     */
+    private function collectPivotFieldNames(array $nodes): array
+    {
+        $names = [];
+        foreach ($nodes as $node) {
+            if ($node instanceof Group && $node->getPrefix() !== null && $node->getPrefix() !== '') {
+                $names[$node->getPrefix()] = true;
+
+                continue;
+            }
+
+            if ($node instanceof ContainerContract) {
+                foreach ($this->collectPivotFieldNames($node->getChildren()) as $childName => $present) {
+                    $names[$childName] = $present;
+                }
+
+                continue;
+            }
+
+            if ($node instanceof FieldContract && $node->getName() !== '') {
+                $names[$node->getName()] = true;
+            }
+        }
+
+        return $names;
+    }
+
+    /**
+     * @param  Model|array<int|string, mixed>  $source
+     */
+    private function resolveRepeaterKeyName(Repeater $repeater, Model|array $source): ?string
+    {
+        $relationship = $repeater->getRelationship();
+        if ($relationship === null) {
+            return null;
+        }
+
+        if ($source instanceof Model && method_exists($source, $relationship)) {
+            $relation = $source->{$relationship}();
+            if ($relation instanceof Relation) {
+                return $relation->getRelated()->getKeyName();
+            }
+        }
+
+        return 'id';
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $authContext
+     * @param  array<string, mixed>  $data
+     */
+    private function stripUnauthorizedValuesFromNodes(array $nodes, array $authContext, array &$data): void
+    {
+        $unauthorizedPaths = [];
+        $this->collectUnauthorizedNodePaths($nodes, $authContext, null, $unauthorizedPaths);
+
+        if ($unauthorizedPaths !== []) {
+            /** @var array<string, mixed> $cleaned */
+            $cleaned = PathResolver::forgetAtPaths($data, $unauthorizedPaths);
+            $data = $cleaned;
+        }
+
+        $this->stripUnauthorizedRepeaterChildValues($nodes, $authContext, $data, null);
+    }
+
+    /**
+     * Recursively collect unauthorized leaf/container paths within a node subtree,
+     * respecting `Group::getPrefix()` and handling `canSee(false)` on fields and containers.
+     *
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $authContext
+     * @param  list<string>  $paths
+     */
+    private function collectUnauthorizedNodePaths(
+        array $nodes,
+        array $authContext,
+        ?string $prefix,
+        array &$paths,
+    ): void {
+        foreach ($nodes as $node) {
+            if (! $this->nodeCanBeSeen($node, $authContext)) {
+                $this->recordUnauthorizedPaths($node, $prefix, $paths);
+
+                continue;
+            }
+
+            if ($node instanceof Repeater) {
+                // Visible repeater rows are stripped recursively by stripUnauthorizedRepeaterChildValues().
+                continue;
+            }
+
+            if ($node instanceof ContainerContract) {
+                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
+                    ? $this->joinPath($prefix, $groupPrefix)
+                    : $prefix;
+
+                $this->collectUnauthorizedNodePaths($node->getChildren(), $authContext, $nextPrefix, $paths);
+            }
+        }
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
      * @param  array<string, mixed>  $authContext
      * @param  array<string, mixed>  $data
      */
@@ -844,11 +1020,7 @@ final class SchemaSerializer
 
                 $repeaterNodes = [...$node->getChildren(), ...$node->getPivotSchema()];
                 $childUnauthorized = [];
-                foreach ($repeaterNodes as $child) {
-                    if (! $this->nodeCanBeSeen($child, $authContext)) {
-                        $this->recordUnauthorizedPaths($child, null, $childUnauthorized);
-                    }
-                }
+                $this->collectUnauthorizedNodePaths($repeaterNodes, $authContext, null, $childUnauthorized);
 
                 foreach ($rows as $index => $row) {
                     if (! is_array($row)) {
@@ -857,8 +1029,9 @@ final class SchemaSerializer
 
                     /** @var array<string, mixed> $rowData */
                     $rowData = $row;
-                    foreach ($childUnauthorized as $childPath) {
-                        PathResolver::forget($rowData, $childPath);
+                    if ($childUnauthorized !== []) {
+                        /** @var array<string, mixed> $rowData */
+                        $rowData = PathResolver::forgetAtPaths($rowData, $childUnauthorized);
                     }
 
                     $this->stripUnauthorizedRepeaterChildValues($repeaterNodes, $authContext, $rowData, null);
@@ -936,10 +1109,9 @@ final class SchemaSerializer
     }
 
     /**
-     * @param  list<string>  $unauthorizedPaths
      * @param  list<NodeContract>  $nodes
      * @param  array<string, mixed>  $authContext
-     * @return array{savedAt: string|null, lastActiveStep: string|null, version: int, values: array<string, mixed>}|null
+     * @return array{savedAt: string|null, lastActiveStep: string|null, version: int, values: array<string, mixed>|stdClass}|null
      */
     private function loadPendingAutosave(
         AbstractForm $form,
@@ -947,7 +1119,6 @@ final class SchemaSerializer
         string $ownerKey,
         ?Model $subject,
         int|string|null $subjectId,
-        array $unauthorizedPaths,
         array $nodes,
         array $authContext,
     ): ?array {
@@ -979,16 +1150,13 @@ final class SchemaSerializer
         }
 
         $values = $form->hydrateDraftPayload($record->payload, $record->version);
-        foreach ($unauthorizedPaths as $path) {
-            PathResolver::forget($values, $path);
-        }
-        $this->stripUnauthorizedRepeaterChildValues($nodes, $authContext, $values, null);
+        $this->stripUnauthorizedValuesFromNodes($nodes, $authContext, $values);
 
         return [
             'savedAt' => $this->formatTimestamp($record->savedAt),
             'lastActiveStep' => $record->lastActiveStep,
             'version' => $record->version,
-            'values' => $values,
+            'values' => $values === [] ? new stdClass : $values,
         ];
     }
 

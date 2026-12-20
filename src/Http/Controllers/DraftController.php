@@ -15,12 +15,15 @@ use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Http\Middleware\RunFormMiddleware;
 use Eidos\Forms\Http\Middleware\VerifyFormContextToken;
+use Eidos\Forms\SchemaSerializer;
 use Eidos\Forms\Support\ContextTokenPayload;
 use Eidos\Forms\Support\FieldEncryption;
+use Eidos\Forms\Support\PathResolver;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Validation\Factory as ValidatorFactory;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Str;
 use Symfony\Component\HttpFoundation\Response;
 
 final class DraftController
@@ -59,8 +62,14 @@ final class DraftController
 
         [$context, $form] = $resolved;
 
+        $draftDriverName = $form->getConfig()->getDraftDriver();
+        $draftIdRules = ['nullable', 'string', 'max:120'];
+        if ($draftDriverName === 'database') {
+            $draftIdRules[] = 'uuid';
+        }
+
         $validator = $this->validatorFactory->make($request->all(), [
-            'draftId' => ['nullable', 'string', 'max:120'],
+            'draftId' => $draftIdRules,
             'label' => ['nullable', 'string', 'max:255'],
             'lastActiveStep' => ['nullable', 'string', 'max:120'],
             'values' => ['present', 'array'],
@@ -97,7 +106,18 @@ final class DraftController
         $existing = $draftId !== null ? $driver->find($key, $draftId) : null;
         $isNew = $existing === null;
 
-        $cleanValues = $this->stripPaths($values, $form->getExcludedFromDraftPaths());
+        $withoutExcluded = PathResolver::forgetAtPaths($values, $form->getExcludedFromDraftPaths());
+        $strippedValues = FieldEncryption::stripMarkers($withoutExcluded);
+        /** @var array<string, mixed> $cleanValues */
+        $cleanValues = [];
+        if (is_array($strippedValues)) {
+            foreach ($strippedValues as $valKey => $val) {
+                if (is_string($valKey)) {
+                    $cleanValues[$valKey] = $val;
+                }
+            }
+        }
+
         $encryptedValues = FieldEncryption::encryptPayload($cleanValues, $form->getEncryptedPaths());
 
         $record = $driver->save($key, new DraftPayload(
@@ -110,10 +130,7 @@ final class DraftController
             expiresAt: CarbonImmutable::now('UTC')->addDays($form->getConfig()->getDraftTtlDays()),
         ));
 
-        $responseDraft = $record->toArray();
-        $responseDraft['payload'] = $cleanValues;
-
-        return new JsonResponse(['draft' => $responseDraft], $isNew ? 201 : 200);
+        return new JsonResponse(['draft' => $record->toApiArray($cleanValues)], $isNew ? 201 : 200);
     }
 
     public function show(Request $request, string $formKey, string $draftId): JsonResponse
@@ -124,6 +141,10 @@ final class DraftController
         }
 
         [$context, $form] = $resolved;
+        if ($form->getConfig()->getDraftDriver() === 'database' && ! Str::isUuid($draftId)) {
+            return $this->notFoundResponse();
+        }
+
         $driver = $this->resolveDriver($form);
         $key = $this->buildDraftKey($context);
 
@@ -133,6 +154,10 @@ final class DraftController
         }
 
         $hydratedPayload = $form->hydrateDraftPayload($record->payload, $record->version);
+        $serializer = $this->container->make(SchemaSerializer::class);
+        if ($serializer instanceof SchemaSerializer) {
+            $serializer->stripUnauthorizedValues($form, $hydratedPayload, $request);
+        }
 
         $this->dispatchEvent(new DraftRestored(
             formId: $context->formId,
@@ -143,10 +168,7 @@ final class DraftController
             toVersion: $form->version(),
         ));
 
-        $responseDraft = $record->toArray();
-        $responseDraft['payload'] = $hydratedPayload;
-
-        return new JsonResponse(['draft' => $responseDraft], 200);
+        return new JsonResponse(['draft' => $record->toApiArray($hydratedPayload)], 200);
     }
 
     public function destroy(Request $request, string $formKey, string $draftId): Response
@@ -157,6 +179,10 @@ final class DraftController
         }
 
         [$context, $form] = $resolved;
+        if ($form->getConfig()->getDraftDriver() === 'database' && ! Str::isUuid($draftId)) {
+            return $this->notFoundResponse();
+        }
+
         $driver = $this->resolveDriver($form);
         $key = $this->buildDraftKey($context);
 
@@ -208,69 +234,6 @@ final class DraftController
             subjectId: $context->subjectId,
             tenantId: $context->tenantId,
         );
-    }
-
-    /**
-     * @param  array<string, mixed>  $data
-     * @param  list<string>  $paths
-     * @return array<string, mixed>
-     */
-    private function stripPaths(array $data, array $paths): array
-    {
-        foreach ($paths as $path) {
-            if ($path === '') {
-                continue;
-            }
-
-            /** @var array<string, mixed> $data */
-            $data = $this->stripSegments($data, explode('.', $path));
-        }
-
-        return $data;
-    }
-
-    /**
-     * @param  array<int|string, mixed>  $data
-     * @param  list<string>  $segments
-     * @return array<int|string, mixed>
-     */
-    private function stripSegments(array $data, array $segments): array
-    {
-        $segment = array_shift($segments);
-        if ($segment === null) {
-            return $data;
-        }
-
-        if ($segment === '*') {
-            foreach ($data as $key => $value) {
-                if ($segments === []) {
-                    unset($data[$key]);
-                } elseif (is_array($value)) {
-                    $data[$key] = $this->stripSegments($value, $segments);
-                }
-            }
-
-            return $data;
-        }
-
-        $matchedKey = null;
-        if (array_key_exists($segment, $data)) {
-            $matchedKey = $segment;
-        } elseif (ctype_digit($segment) && array_key_exists((int) $segment, $data)) {
-            $matchedKey = (int) $segment;
-        }
-
-        if ($matchedKey === null) {
-            return $data;
-        }
-
-        if ($segments === []) {
-            unset($data[$matchedKey]);
-        } elseif (is_array($data[$matchedKey])) {
-            $data[$matchedKey] = $this->stripSegments($data[$matchedKey], $segments);
-        }
-
-        return $data;
     }
 
     private function dispatchEvent(object $event): void

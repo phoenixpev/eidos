@@ -156,8 +156,13 @@ final class TempUploadController
             'Content-Type' => $mime,
             'Content-Disposition' => "{$disposition}; filename=\"{$safeFilename}\"",
             'X-Content-Type-Options' => 'nosniff',
+            'Referrer-Policy' => 'no-referrer',
             'Cache-Control' => 'private, max-age=300',
         ];
+
+        if ($disposition === 'attachment') {
+            $headers['Content-Security-Policy'] = 'sandbox';
+        }
 
         $stream = $storage->readStream($storedPath);
         if (! is_resource($stream)) {
@@ -202,7 +207,7 @@ final class TempUploadController
         foreach ($nodes as $node) {
             if ($node instanceof Repeater) {
                 $nextPrefix = $this->joinPath($prefix, $node->getName());
-                $found = $this->findUploadField($node->getChildren(), $targetPath, $nextPrefix);
+                $found = $this->findUploadField([...$node->getChildren(), ...$node->getPivotSchema()], $targetPath, $nextPrefix);
                 if ($found !== null) {
                     return $found;
                 }

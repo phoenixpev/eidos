@@ -30,22 +30,34 @@ final class PruneDraftsCommand extends Command
             $draftHandled = false;
             $autosaveHandled = false;
 
+            $draftDriver = null;
             try {
-                /** @var DraftDriverContract $draftDriver */
-                $draftDriver = $drafts->driver($explicitDriver);
-                $draftPruned = $draftDriver->pruneExpired();
-                $draftHandled = true;
+                $resolvedDraftDriver = $drafts->driver($explicitDriver);
+                if ($resolvedDraftDriver instanceof DraftDriverContract) {
+                    $draftDriver = $resolvedDraftDriver;
+                }
             } catch (InvalidArgumentException) {
-                $draftHandled = false;
+                $draftDriver = null;
             }
 
+            if ($draftDriver !== null) {
+                $draftPruned = $draftDriver->pruneExpired();
+                $draftHandled = true;
+            }
+
+            $autosaveDriver = null;
             try {
-                /** @var AutosaveDriverContract $autosaveDriver */
-                $autosaveDriver = $autosaves->driver($explicitDriver);
+                $resolvedAutosaveDriver = $autosaves->driver($explicitDriver);
+                if ($resolvedAutosaveDriver instanceof AutosaveDriverContract) {
+                    $autosaveDriver = $resolvedAutosaveDriver;
+                }
+            } catch (InvalidArgumentException) {
+                $autosaveDriver = null;
+            }
+
+            if ($autosaveDriver !== null) {
                 $autosavePruned = $autosaveDriver->pruneExpired();
                 $autosaveHandled = true;
-            } catch (InvalidArgumentException) {
-                $autosaveHandled = false;
             }
 
             if (! $draftHandled && ! $autosaveHandled) {
@@ -59,15 +71,22 @@ final class PruneDraftsCommand extends Command
             return self::SUCCESS;
         }
 
+        $draftDriverName = $drafts->getDefaultDriver();
+        $autosaveDriverName = $autosaves->getDefaultDriver();
+
         /** @var DraftDriverContract $draftDriver */
-        $draftDriver = $drafts->driver($drafts->getDefaultDriver());
+        $draftDriver = $drafts->driver($draftDriverName);
         $draftPruned = $draftDriver->pruneExpired();
 
         /** @var AutosaveDriverContract $autosaveDriver */
-        $autosaveDriver = $autosaves->driver($autosaves->getDefaultDriver());
+        $autosaveDriver = $autosaves->driver($autosaveDriverName);
         $autosavePruned = $autosaveDriver->pruneExpired();
 
-        $this->info("Pruned {$draftPruned} expired draft(s) and {$autosavePruned} expired autosave(s).");
+        if (in_array($autosaveDriverName, ['local_storage', 'session_storage'], true)) {
+            $this->warn("Default autosave driver [{$autosaveDriverName}] is client-only; server-side autosave pruning was skipped.");
+        }
+
+        $this->info("Pruned {$draftPruned} expired draft(s) [driver: {$draftDriverName}] and {$autosavePruned} expired autosave(s) [driver: {$autosaveDriverName}].");
 
         return self::SUCCESS;
     }

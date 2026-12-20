@@ -9,7 +9,10 @@ use Eidos\Forms\Events\TempFileUploaded;
 use Eidos\Forms\Exceptions\InvalidUploadTokenException;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Container\Container;
+use Illuminate\Contracts\Filesystem\Filesystem;
+use Illuminate\Filesystem\FilesystemAdapter;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\URL;
@@ -20,22 +23,45 @@ final class TempUploadStore
 {
     private const BLOCKED_EXTENSIONS = [
         'php',
+        'php1',
+        'php2',
         'php3',
         'php4',
         'php5',
         'php7',
         'php8',
+        'pht',
         'phtml',
+        'phps',
         'phar',
+        'inc',
         'exe',
+        'dll',
+        'msi',
         'bat',
         'cmd',
+        'ps1',
+        'vbs',
         'sh',
         'js',
+        'mjs',
+        'cjs',
         'html',
         'htm',
-        'htaccess',
+        'xhtml',
+        'shtml',
+        'xml',
+        'svg',
         'svgz',
+        'htaccess',
+        'htpasswd',
+        'user.ini',
+        'asp',
+        'aspx',
+        'jsp',
+        'cgi',
+        'pl',
+        'py',
     ];
 
     private const TOKEN_PATTERN = '/^tmp_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i';
@@ -99,10 +125,11 @@ final class TempUploadStore
             ]);
         }
 
+        $effectiveMaxSizeKb = $maxSizeKb ?? $this->defaultMaxSizeKb();
         $size = (int) ($file->getSize() ?: 0);
-        if ($maxSizeKb !== null && $size > ($maxSizeKb * 1024)) {
+        if ($effectiveMaxSizeKb > 0 && $size > ($effectiveMaxSizeKb * 1024)) {
             throw ValidationException::withMessages([
-                'file' => ["The uploaded file must not exceed {$maxSizeKb} KB."],
+                'file' => ["The uploaded file must not exceed {$effectiveMaxSizeKb} KB."],
             ]);
         }
 
@@ -171,9 +198,16 @@ final class TempUploadStore
             'createdAt' => $createdAt,
         ];
 
-        $metaWritten = $storage->put($metaPath, json_encode($metadata, JSON_THROW_ON_ERROR));
+        try {
+            $metaWritten = $storage->put($metaPath, json_encode($metadata, JSON_THROW_ON_ERROR));
+        } catch (\Throwable $exception) {
+            self::safeDelete($storage, $storedPath, $tempDisk, $formId);
+
+            throw $exception;
+        }
+
         if (! $metaWritten) {
-            $storage->delete($storedPath);
+            self::safeDelete($storage, $storedPath, $tempDisk, $formId);
 
             throw new \RuntimeException('Failed to persist temporary upload metadata.');
         }
@@ -258,15 +292,11 @@ final class TempUploadStore
         $metaPath = $this->metaPathForUuid($uuid, $storedPath);
 
         $storage = Storage::disk($disk);
-        if ($storedPath !== '' && $storage->exists($storedPath)) {
-            $storage->delete($storedPath);
+        if ($storedPath !== '') {
+            self::safeDelete($storage, $storedPath, $disk, $formId);
         }
 
-        if ($storage->exists($metaPath)) {
-            $storage->delete($metaPath);
-        }
-
-        return true;
+        return self::safeDelete($storage, $metaPath, $disk, $formId);
     }
 
     public function promote(
@@ -323,16 +353,12 @@ final class TempUploadStore
             throw new \RuntimeException('Failed to promote temporary upload to permanent storage.');
         }
 
-        $transactions->trackFile($targetDisk, $targetPath);
+        $transactions->trackFile($targetDisk, $targetPath, $formId);
 
-        $transactions->afterCommit(static function () use ($tempDisk, $storedPath, $metaPath): void {
+        $transactions->afterCommit(static function () use ($tempDisk, $storedPath, $metaPath, $formId): void {
             $cleanupStorage = Storage::disk($tempDisk);
-            if ($cleanupStorage->exists($storedPath)) {
-                $cleanupStorage->delete($storedPath);
-            }
-            if ($cleanupStorage->exists($metaPath)) {
-                $cleanupStorage->delete($metaPath);
-            }
+            self::safeDelete($cleanupStorage, $storedPath, $tempDisk, $formId);
+            self::safeDelete($cleanupStorage, $metaPath, $tempDisk, $formId);
         });
 
         return $targetPath;
@@ -347,21 +373,27 @@ final class TempUploadStore
         $tempDir = $this->defaultTempDirectory();
         $storage = Storage::disk($tempDisk);
 
-        if (! $storage->exists($tempDir)) {
-            return 0;
-        }
-
-        $files = array_map(fn (string $path): string => $this->normalizePath($path), $storage->files($tempDir));
         $referencedFiles = [];
         $deletedFiles = [];
+        /** @var list<array{0: string, 1: int|null}> $nonMetaCandidates */
+        $nonMetaCandidates = [];
         $deletedCount = 0;
 
-        foreach ($files as $filePath) {
+        $entries = $this->listTempEntries($storage, $tempDir);
+
+        foreach ($entries as [$filePath, $attrTimestamp]) {
             if (! str_ends_with($filePath, '.meta.json')) {
+                $nonMetaCandidates[] = [$filePath, $attrTimestamp];
+
                 continue;
             }
 
-            $rawMeta = $storage->get($filePath);
+            try {
+                $rawMeta = $storage->get($filePath);
+            } catch (\Throwable) {
+                continue;
+            }
+
             $meta = is_string($rawMeta) ? json_decode($rawMeta, true) : null;
             $storedPath = is_array($meta) && is_string($meta['storedPath'] ?? null)
                 ? $this->normalizePath($meta['storedPath'])
@@ -376,36 +408,83 @@ final class TempUploadStore
                 }
             }
 
-            $timestamp ??= $storage->lastModified($filePath);
+            $timestamp ??= $attrTimestamp;
+            if ($timestamp === null) {
+                try {
+                    $timestamp = $storage->lastModified($filePath);
+                } catch (\Throwable) {
+                    continue;
+                }
+            }
 
             if ($timestamp <= $cutoff) {
-                if ($storedPath !== null && $storedPath !== '' && $storage->exists($storedPath)) {
-                    $storage->delete($storedPath);
+                if ($storedPath !== null && $storedPath !== '') {
+                    self::safeDelete($storage, $storedPath, $tempDisk, null);
                     $deletedFiles[$storedPath] = true;
                 }
-                $storage->delete($filePath);
-                $deletedCount++;
+
+                if (self::safeDelete($storage, $filePath, $tempDisk, null)) {
+                    $deletedCount++;
+                }
             } elseif ($storedPath !== null && $storedPath !== '') {
                 $referencedFiles[$storedPath] = true;
             }
         }
 
-        foreach ($files as $filePath) {
-            if (
-                str_ends_with($filePath, '.meta.json')
-                || isset($referencedFiles[$filePath])
-                || isset($deletedFiles[$filePath])
-            ) {
+        foreach ($nonMetaCandidates as [$filePath, $attrTimestamp]) {
+            if (isset($referencedFiles[$filePath]) || isset($deletedFiles[$filePath])) {
                 continue;
             }
 
-            if ($storage->exists($filePath) && $storage->lastModified($filePath) <= $cutoff) {
-                $storage->delete($filePath);
+            $timestamp = $attrTimestamp;
+            if ($timestamp === null) {
+                try {
+                    $timestamp = $storage->lastModified($filePath);
+                } catch (\Throwable) {
+                    continue;
+                }
+            }
+
+            if ($timestamp <= $cutoff && self::safeDelete($storage, $filePath, $tempDisk, null)) {
                 $deletedCount++;
             }
         }
 
         return $deletedCount;
+    }
+
+    /**
+     * Stream recursive directory contents using Flysystem attributes to avoid per-file HEAD calls.
+     *
+     * @return \Generator<int, array{0: string, 1: int|null}>
+     */
+    private function listTempEntries(Filesystem $storage, string $tempDir): \Generator
+    {
+        if ($storage instanceof FilesystemAdapter) {
+            try {
+                foreach ($storage->getDriver()->listContents($tempDir, true) as $attributes) {
+                    if ($attributes->isFile()) {
+                        yield [$this->normalizePath($attributes->path()), $attributes->lastModified()];
+                    }
+                }
+            } catch (\Throwable) {
+                return;
+            }
+
+            return;
+        }
+
+        try {
+            if (! $storage->exists($tempDir)) {
+                return;
+            }
+
+            foreach ($storage->allFiles($tempDir) as $path) {
+                yield [$this->normalizePath($path), null];
+            }
+        } catch (\Throwable) {
+            return;
+        }
     }
 
     /**
@@ -459,7 +538,11 @@ final class TempUploadStore
 
     private function assertSafeExtension(string $originalName, string $clientExtension, string $guessedExtension): void
     {
-        if (strtolower(basename($originalName)) === '.htaccess') {
+        $lowerBase = strtolower(basename($originalName));
+        if (
+            in_array($lowerBase, ['.htaccess', '.htpasswd', '.user.ini', 'user.ini'], true)
+            || str_ends_with($lowerBase, '.user.ini')
+        ) {
             throw ValidationException::withMessages([
                 'file' => ['This file type is not permitted.'],
             ]);
@@ -520,7 +603,11 @@ final class TempUploadStore
 
             if (str_starts_with($rule, '.')) {
                 $ext = ltrim($rule, '.');
-                if ($ext !== '' && ($clientExtension === $ext || $guessedExtension === $ext)) {
+                if (
+                    $ext !== ''
+                    && ($clientExtension === $ext || $guessedExtension === $ext)
+                    && $this->mimeAgreesWithExtension($mime, $guessedExtension, $ext)
+                ) {
                     return true;
                 }
 
@@ -535,12 +622,46 @@ final class TempUploadStore
                 continue;
             }
 
-            if ($clientExtension === $rule || $guessedExtension === $rule) {
+            if (
+                $rule !== ''
+                && ($clientExtension === $rule || $guessedExtension === $rule)
+                && $this->mimeAgreesWithExtension($mime, $guessedExtension, $rule)
+            ) {
                 return true;
             }
         }
 
         return false;
+    }
+
+    private function mimeAgreesWithExtension(string $mime, string $guessedExtension, string $ext): bool
+    {
+        if ($guessedExtension !== '' && $guessedExtension === $ext) {
+            return true;
+        }
+
+        if ($mime === '' || $mime === 'application/octet-stream') {
+            return false;
+        }
+
+        return match ($ext) {
+            'jpg', 'jpeg' => in_array($mime, ['image/jpeg', 'image/pjpeg'], true),
+            'tif', 'tiff' => $mime === 'image/tiff',
+            'png' => $mime === 'image/png',
+            'gif' => $mime === 'image/gif',
+            'webp' => $mime === 'image/webp',
+            'avif' => $mime === 'image/avif',
+            'pdf' => $mime === 'application/pdf',
+            'csv' => in_array($mime, ['text/csv', 'text/plain', 'application/csv', 'text/x-csv'], true),
+            'json' => in_array($mime, ['application/json', 'text/json', 'text/plain'], true),
+            'md' => in_array($mime, ['text/markdown', 'text/x-markdown', 'text/plain'], true),
+            'txt' => str_starts_with($mime, 'text/'),
+            'zip' => $mime === 'application/zip',
+            'docx' => in_array($mime, ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/zip'], true),
+            'xlsx' => in_array($mime, ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/zip'], true),
+            'pptx' => in_array($mime, ['application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/zip'], true),
+            default => false,
+        };
     }
 
     /**
@@ -672,6 +793,13 @@ final class TempUploadStore
         return $this->normalizeDirectory(is_string($dir) ? $dir : 'form-builder/tmp');
     }
 
+    private function defaultMaxSizeKb(): int
+    {
+        $max = $this->readConfig('form-builder.uploads.max_size_kb', 10240);
+
+        return is_int($max) && $max > 0 ? $max : (is_numeric($max) && (int) $max > 0 ? (int) $max : 10240);
+    }
+
     private function defaultPruneAfterHours(): int
     {
         $hours = $this->readConfig('form-builder.uploads.prune_after_hours', 24);
@@ -705,5 +833,49 @@ final class TempUploadStore
 
         $dispatcher = $this->container->make('events');
         $dispatcher->dispatch($event);
+    }
+
+    private static function safeDelete(Filesystem $storage, string $path, string $disk, ?string $formId): bool
+    {
+        if ($path === '') {
+            return false;
+        }
+
+        try {
+            $deleted = $storage->delete($path);
+            if (! $deleted) {
+                self::logWarning('Failed to delete temporary form upload.', [
+                    'disk' => $disk,
+                    'path' => $path,
+                    'form_id' => $formId,
+                ]);
+            }
+
+            return $deleted;
+        } catch (\Throwable $exception) {
+            self::logWarning('Exception while deleting temporary form upload.', [
+                'disk' => $disk,
+                'path' => $path,
+                'form_id' => $formId,
+                'exception' => $exception::class,
+                'error' => $exception->getMessage(),
+            ]);
+
+            return false;
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $context
+     */
+    private static function logWarning(string $message, array $context): void
+    {
+        try {
+            if (IlluminateContainer::getInstance()->bound('log')) {
+                Log::warning($message, $context);
+            }
+        } catch (\Throwable) {
+            // Logging failure must never break upload cleanup or mask primary exceptions.
+        }
     }
 }

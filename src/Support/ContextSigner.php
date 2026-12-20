@@ -116,6 +116,12 @@ final class ContextSigner
             throw new InvalidContextTokenException('Unable to resolve guest session identifier.');
         }
 
-        return 'guest:'.$sessionId;
+        $appKey = config('app.key');
+        $signingKey = is_string($appKey) ? $appKey : '';
+        if ($signingKey === '') {
+            throw new InvalidContextTokenException('Application key is required for guest form context tokens.');
+        }
+
+        return 'guest:'.hash_hmac('sha256', $sessionId, $signingKey);
     }
 }
