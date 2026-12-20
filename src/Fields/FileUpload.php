@@ -1,0 +1,191 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Eidos\Forms\Fields;
+
+class FileUpload extends AbstractField
+{
+    private const ALLOWED_UPLOAD_MODES = ['async_temp', 'direct'];
+
+    protected bool $multiple = false;
+
+    /** @var list<string> */
+    protected array $accept = [];
+
+    protected ?int $maxFileSizeKb = null;
+
+    protected ?int $maxFiles = null;
+
+    protected ?string $disk = null;
+
+    protected ?string $directory = null;
+
+    protected string $uploadMode = 'async_temp';
+
+    protected bool $previewable = true;
+
+    public function getComponent(): string
+    {
+        return 'file';
+    }
+
+    public function multiple(bool $multiple = true): static
+    {
+        $this->multiple = $multiple;
+
+        return $this;
+    }
+
+    public function isMultiple(): bool
+    {
+        return $this->multiple;
+    }
+
+    /**
+     * @param list<string>|string $types
+     */
+    public function accept(array|string $types): static
+    {
+        $list = is_array($types) ? $types : explode(',', $types);
+        $normalized = [];
+
+        foreach ($list as $type) {
+            $trimmed = trim($type);
+            if ($trimmed !== '' && ! in_array($trimmed, $normalized, true)) {
+                $normalized[] = $trimmed;
+            }
+        }
+
+        $this->accept = $normalized;
+
+        return $this;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getAcceptedTypes(): array
+    {
+        return $this->accept;
+    }
+
+    public function maxFileSize(int $kb): static
+    {
+        $this->maxFileSizeKb = max(1, $kb);
+
+        return $this;
+    }
+
+    public function getMaxFileSizeKb(): ?int
+    {
+        return $this->maxFileSizeKb;
+    }
+
+    public function maxFiles(?int $max): static
+    {
+        $this->maxFiles = $max !== null ? max(1, $max) : null;
+
+        return $this;
+    }
+
+    public function getMaxFiles(): ?int
+    {
+        return $this->maxFiles;
+    }
+
+    public function disk(?string $disk): static
+    {
+        $this->disk = $disk;
+
+        return $this;
+    }
+
+    public function getDisk(): ?string
+    {
+        return $this->disk;
+    }
+
+    public function directory(?string $directory): static
+    {
+        $this->directory = $directory;
+
+        return $this;
+    }
+
+    public function getDirectory(): ?string
+    {
+        return $this->directory;
+    }
+
+    public function uploadMode(string $mode): static
+    {
+        if (! in_array($mode, self::ALLOWED_UPLOAD_MODES, true)) {
+            throw new \InvalidArgumentException("Invalid upload mode [{$mode}]. Expected 'async_temp' or 'direct'.");
+        }
+
+        $this->uploadMode = $mode;
+
+        return $this;
+    }
+
+    public function getUploadMode(): string
+    {
+        return $this->uploadMode;
+    }
+
+    public function previewable(bool $previewable = true): static
+    {
+        $this->previewable = $previewable;
+
+        return $this;
+    }
+
+    public function isPreviewable(): bool
+    {
+        return $this->previewable;
+    }
+
+    /**
+     * @param array<string, mixed> $state
+     * @return list<mixed>
+     */
+    public function getRules(array $state): array
+    {
+        $rules = parent::getRules($state);
+
+        if ($this->multiple) {
+            if (! in_array('array', $rules, true)) {
+                $rules[] = 'array';
+            }
+
+            if ($this->maxFiles !== null) {
+                $rules[] = "max:{$this->maxFiles}";
+            }
+        }
+
+        return $rules;
+    }
+
+    /**
+     * @param array<string, mixed> $context
+     * @return array<string, mixed>
+     */
+    protected function getComponentProps(array $context = []): array
+    {
+        $props = [
+            'multiple' => $this->multiple,
+            'accept' => $this->accept,
+            'maxFileSize' => $this->maxFileSizeKb,
+            'maxFiles' => $this->maxFiles,
+            'uploadMode' => $this->uploadMode,
+            'previewable' => $this->previewable,
+        ];
+
+        if (isset($context['uploadEndpoint']) && is_string($context['uploadEndpoint']) && $context['uploadEndpoint'] !== '') {
+            $props['uploadEndpoint'] = $context['uploadEndpoint'];
+        }
+
+        return $props;
+    }
+}
