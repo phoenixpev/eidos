@@ -3,6 +3,17 @@
 declare(strict_types=1);
 
 use Eidos\Forms\Conditions\Condition;
+use Eidos\Forms\Fields\CheckboxGroup;
+use Eidos\Forms\Fields\Combobox;
+use Eidos\Forms\Fields\CurrencyInput;
+use Eidos\Forms\Fields\DatePicker;
+use Eidos\Forms\Fields\DateRangePicker;
+use Eidos\Forms\Fields\DateTimePicker;
+use Eidos\Forms\Fields\FileUpload;
+use Eidos\Forms\Fields\MultiSelect;
+use Eidos\Forms\Fields\NumberInput;
+use Eidos\Forms\Fields\Select;
+use Eidos\Forms\Fields\TagInput;
 use Eidos\Forms\Fields\TextInput;
 use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Support\Sanitizer;
@@ -10,6 +21,7 @@ use Eidos\Forms\Tests\Fixtures\Support\CustomPrefixSanitizer;
 use Eidos\Forms\Validation\FormValidator;
 use Eidos\Forms\Validation\MessageResolver;
 use Eidos\Forms\Validation\RuleCompiler;
+use Illuminate\Validation\Rule;
 
 it('applies all eight built-in sanitizers, invokable classes, and closures in declared order', function (): void {
     $sanitizer = new Sanitizer;
@@ -182,3 +194,60 @@ it('compiles repeater rules and retains composite container + child errors when 
     expect($result['errors'])->toHaveKey('items.0.qty');
     expect($result['errors'])->not->toHaveKey('other');
 });
+
+it('prepends nullable to optional non-text fields and skips nullable when required or conditionally required', function (Closure $factory, string $expectedRule): void {
+    $optionalField = $factory();
+    $optionalRules = $optionalField->getRules(['flag' => '0']);
+    expect($optionalRules[0])->toBe('nullable');
+    if ($expectedRule !== '') {
+        expect($optionalRules)->toContain($expectedRule);
+    }
+
+    $validator = new FormValidator;
+    $nullResult = $validator->validate(
+        nodes: [$optionalField],
+        data: [$optionalField->getName() => null],
+        formId: 'nullable-parity',
+    );
+    expect($nullResult['valid'])->toBeTrue();
+
+    // Negative modifiers must NOT prepend 'nullable'.
+    $requiredField = $factory()->required();
+    expect($requiredField->getRules(['flag' => '0']))->not->toContain('nullable');
+
+    $rulesRequiredField = $factory()->rules(['required']);
+    expect($rulesRequiredField->getRules(['flag' => '0']))->not->toContain('nullable');
+
+    $rulesRequiredIfField = $factory()->rules(['required_if:flag,1']);
+    expect($rulesRequiredIfField->getRules(['flag' => '0']))->not->toContain('nullable');
+    $requiredIfFail = $validator->validate(
+        nodes: [TextInput::make('flag'), $rulesRequiredIfField],
+        data: ['flag' => '1', $rulesRequiredIfField->getName() => null],
+        formId: 'nullable-parity',
+    );
+    expect($requiredIfFail['valid'])->toBeFalse();
+    expect($requiredIfFail['errors'])->toHaveKey($rulesRequiredIfField->getName());
+
+    $ruleObjectRequiredIfField = $factory()->rules([Rule::requiredIf(true)]);
+    expect($ruleObjectRequiredIfField->getRules(['flag' => '0']))->not->toContain('nullable');
+    $ruleObjectFail = $validator->validate(
+        nodes: [$ruleObjectRequiredIfField],
+        data: [$ruleObjectRequiredIfField->getName() => null],
+        formId: 'nullable-parity',
+    );
+    expect($ruleObjectFail['valid'])->toBeFalse();
+    expect($ruleObjectFail['errors'])->toHaveKey($ruleObjectRequiredIfField->getName());
+})->with([
+    'NumberInput' => [static fn () => NumberInput::make('amount'), 'numeric'],
+    'NumberInput integer' => [static fn () => NumberInput::make('count')->integer(), 'integer'],
+    'CurrencyInput' => [static fn () => CurrencyInput::make('price'), 'numeric'],
+    'DatePicker' => [static fn () => DatePicker::make('due_date'), 'date'],
+    'DateTimePicker' => [static fn () => DateTimePicker::make('meeting_at'), 'date'],
+    'DateRangePicker' => [static fn () => DateRangePicker::make('period'), 'array'],
+    'MultiSelect' => [static fn () => MultiSelect::make('roles')->options(['a' => 'A', 'b' => 'B']), 'array'],
+    'CheckboxGroup' => [static fn () => CheckboxGroup::make('scopes')->options(['a' => 'A', 'b' => 'B']), 'array'],
+    'TagInput' => [static fn () => TagInput::make('tags'), 'array'],
+    'FileUpload multiple' => [static fn () => FileUpload::make('files')->multiple(), 'array'],
+    'Combobox multiple' => [static fn () => Combobox::make('assignees')->multiple(), 'array'],
+    'Select static options' => [static fn () => Select::make('status')->options(['open' => 'Open', 'closed' => 'Closed']), ''],
+]);

@@ -1,0 +1,258 @@
+import { mount, type VueWrapper } from '@vue/test-utils';
+import { nextTick } from 'vue';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import FileUploadField from '@/components/fields/FileUploadField.vue';
+import MultiSelectField from '@/components/fields/MultiSelectField.vue';
+import TagInputField from '@/components/fields/TagInputField.vue';
+import type { FieldSchema } from '@/types';
+
+function makeField(overrides: Partial<FieldSchema> = {}): FieldSchema {
+    return {
+        nodeType: 'field',
+        component: 'text',
+        name: 'field',
+        path: 'field',
+        label: 'Field',
+        placeholder: null,
+        hint: null,
+        tooltip: null,
+        prefix: null,
+        suffix: null,
+        icon: null,
+        copyable: false,
+        columnSpan: { default: 12 },
+        columnStart: null,
+        labelPosition: null,
+        wrapperClass: null,
+        inputClass: null,
+        default: null,
+        required: false,
+        disabled: false,
+        readonly: false,
+        clearWhenHidden: null,
+        validateOn: null,
+        validationDebounceMs: null,
+        errorDisplay: null,
+        inputMask: null,
+        unmaskOnSubmit: true,
+        deprecated: null,
+        conditions: {
+            visible: null,
+            disabled: null,
+            readonly: null,
+            required: null,
+            fetch: null,
+        },
+        overrides: [],
+        props: {},
+        options: [],
+        remote: null,
+        ...overrides,
+    };
+}
+
+async function flush(): Promise<void> {
+    await Promise.resolve();
+    await nextTick();
+    await Promise.resolve();
+    await nextTick();
+}
+
+describe('Cycle 2 accessibility smoke checks', () => {
+    const wrappers: VueWrapper[] = [];
+
+    function track<T extends VueWrapper>(wrapper: T): T {
+        wrappers.push(wrapper);
+        return wrapper;
+    }
+
+    afterEach(() => {
+        wrappers.splice(0).forEach((w) => w.unmount());
+        document.body.innerHTML = '';
+        vi.unstubAllGlobals();
+    });
+
+    it('keeps TagInputField options at tabindex="-1" and places empty state and RemoteOptionsFooter outside role="listbox"', async () => {
+        // Static suggestions: option tabindex + empty-state <p> outside listbox
+        const staticWrapper = track(
+            mount(TagInputField, {
+                props: {
+                    field: makeField({
+                        component: 'tag-input',
+                        name: 'tags',
+                        path: 'tags',
+                        label: 'Tags',
+                        options: [
+                            { value: 'vue', label: 'Vue' },
+                            { value: 'ts', label: 'TypeScript' },
+                        ],
+                    }),
+                    modelValue: [],
+                    id: 'fb-tags-static',
+                    errors: [],
+                    disabled: false,
+                    readonly: false,
+                    required: false,
+                    loading: false,
+                },
+            }),
+        );
+
+        const input = staticWrapper.get('input[data-slot="field-input"]');
+        await input.trigger('focus');
+        await flush();
+
+        const listbox = staticWrapper.get('[role="listbox"]');
+        const options = listbox.findAll('[role="option"]');
+        expect(options).toHaveLength(2);
+        for (const opt of options) {
+            expect(opt.attributes('tabindex')).toBe('-1');
+        }
+
+        await input.setValue('zzzz-no-match');
+        await flush();
+        expect(listbox.text()).not.toContain('No matching suggestions.');
+        const emptyParagraph = staticWrapper
+            .findAll('p')
+            .find((p) => p.text().includes('No matching suggestions.'));
+        expect(emptyParagraph).toBeDefined();
+        expect(listbox.element.contains(emptyParagraph!.element)).toBe(false);
+
+        // Remote suggestions: RemoteOptionsFooter lives outside role="listbox"
+        const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+            new Response(
+                JSON.stringify({
+                    data: [],
+                    meta: { current_page: 1, per_page: 20, has_more: false, total: 0 },
+                }),
+                { status: 200, headers: { 'content-type': 'application/json' } },
+            ),
+        );
+        vi.stubGlobal('fetch', fetchMock);
+
+        const remoteWrapper = track(
+            mount(TagInputField, {
+                props: {
+                    field: makeField({
+                        component: 'tag-input',
+                        name: 'remote_tags',
+                        path: 'remote_tags',
+                        label: 'Remote Tags',
+                        remote: {
+                            endpoint: '/_form-builder/demo/fields/remote_tags/options',
+                            dependsOn: [],
+                            dependencyBehavior: 'clear_and_refetch',
+                            searchable: true,
+                            minChars: 0,
+                            debounceMs: 0,
+                            paginated: false,
+                            perPage: 20,
+                            optionTemplate: 'simple',
+                            waitingPlaceholder: null,
+                            hydratedSelected: [],
+                        },
+                    }),
+                    modelValue: [],
+                    id: 'fb-tags-remote',
+                    errors: [],
+                    disabled: false,
+                    readonly: false,
+                    required: false,
+                    loading: false,
+                },
+            }),
+        );
+
+        await remoteWrapper.get('input[data-slot="field-input"]').trigger('focus');
+        await flush();
+        await flush();
+
+        const remoteListbox = remoteWrapper.get('[role="listbox"]');
+        const liveStatus = remoteWrapper.find('[aria-live="polite"]');
+        expect(liveStatus.exists()).toBe(true);
+        expect(remoteListbox.element.contains(liveStatus.element)).toBe(false);
+        expect(remoteListbox.text()).not.toContain('No options found.');
+        expect(remoteWrapper.text()).toContain('No options found.');
+    });
+
+    it('exposes role="combobox" only on MultiSelectField search input in searchable mode and sets tabindex="-1" on options', async () => {
+        const wrapper = track(
+            mount(MultiSelectField, {
+                attachTo: document.body,
+                props: {
+                    field: makeField({
+                        component: 'multi-select',
+                        name: 'roles',
+                        path: 'roles',
+                        label: 'Roles',
+                        props: { searchable: true },
+                        options: [
+                            { value: 'admin', label: 'Admin' },
+                            { value: 'editor', label: 'Editor' },
+                        ],
+                    }),
+                    modelValue: [],
+                    id: 'fb-roles-a11y',
+                    errors: [],
+                    disabled: false,
+                    readonly: false,
+                    required: false,
+                    loading: false,
+                },
+            }),
+        );
+
+        const trigger = wrapper.get('#fb-roles-a11y');
+        expect(trigger.attributes('role')).toBeUndefined();
+        expect(trigger.attributes('aria-haspopup')).toBe('dialog');
+
+        await trigger.trigger('click');
+        await flush();
+
+        const comboboxes = document.body.querySelectorAll('[role="combobox"]');
+        expect(comboboxes).toHaveLength(1);
+        expect(comboboxes[0]?.tagName).toBe('INPUT');
+
+        const options = Array.from(document.body.querySelectorAll('[role="option"]'));
+        expect(options).toHaveLength(2);
+        expect(options.every((opt) => opt.getAttribute('tabindex') === '-1')).toBe(true);
+    });
+
+    it('wires FileUploadField browse button aria-label, aria-describedby, data-slot="field-input", and keeps aria-live="polite" mounted at 0 pending uploads', () => {
+        const wrapper = track(
+            mount(FileUploadField, {
+                props: {
+                    field: makeField({
+                        component: 'file',
+                        name: 'document',
+                        path: 'document',
+                        label: 'Document',
+                        hint: 'Upload a PDF',
+                        props: {
+                            accept: ['application/pdf'],
+                            maxFileSize: 1024,
+                        },
+                    }),
+                    modelValue: null,
+                    id: 'fb-doc-a11y',
+                    errors: ['Document is required.'],
+                    disabled: false,
+                    readonly: false,
+                    required: true,
+                    loading: false,
+                },
+            }),
+        );
+
+        const browseBtn = wrapper.get('button[data-slot="field-input"]');
+        expect(browseBtn.attributes('aria-label')).toBe('Browse file for Document');
+        expect(browseBtn.attributes('aria-describedby')).toBe(
+            'fb-doc-a11y-hint fb-doc-a11y-error fb-doc-a11y-meta',
+        );
+        expect(browseBtn.attributes('aria-invalid')).toBe('true');
+
+        const liveRegion = wrapper.find('[aria-live="polite"]');
+        expect(liveRegion.exists()).toBe(true);
+        expect(liveRegion.text()).toBe('');
+    });
+});

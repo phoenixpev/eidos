@@ -853,4 +853,200 @@ describe('useFormBuilder (Gate 1b FE Precognition + ErrorBag + Post-Submit)', ()
         expect(mockedState.capturedRequests).toHaveLength(2);
         unmount();
     });
+
+    it('excludes prefixed Group password fields inside single and nested Repeaters from local_storage autosave', async () => {
+        window.localStorage.clear();
+        try {
+            const schema = makeSchema({
+                id: 'prefixed-autosave-form',
+                autosave: {
+                    enabled: true,
+                    driver: 'local_storage',
+                    debounceMs: 0,
+                    endpoint: null,
+                    ttlHours: 24,
+                    pendingRestore: null,
+                },
+                initialValues: {
+                    credentials: [
+                        {
+                            auth: {
+                                username: 'svc-account',
+                                token: 'top-secret-token',
+                            },
+                        },
+                    ],
+                    outer: [
+                        {
+                            meta: {
+                                credentials: [
+                                    {
+                                        auth: {
+                                            label: 'Primary Key',
+                                            secret: 'nested-secret-value',
+                                        },
+                                    },
+                                ],
+                            },
+                        },
+                    ],
+                },
+                schema: [
+                    {
+                        nodeType: 'container',
+                        component: 'repeater',
+                        name: 'credentials',
+                        path: 'credentials',
+                        label: 'Credentials',
+                        description: null,
+                        icon: null,
+                        columnSpan: { default: 12 },
+                        columnStart: null,
+                        disabled: false,
+                        readonly: false,
+                        conditions: { visible: null, disabled: null, readonly: null },
+                        props: {},
+                        children: [
+                            {
+                                nodeType: 'container',
+                                component: 'group',
+                                name: 'auth_group',
+                                path: 'auth',
+                                label: 'Auth',
+                                description: null,
+                                icon: null,
+                                columnSpan: { default: 12 },
+                                columnStart: null,
+                                disabled: false,
+                                readonly: false,
+                                conditions: { visible: null, disabled: null, readonly: null },
+                                props: {},
+                                children: [
+                                    makeField({
+                                        name: 'username',
+                                        path: 'auth.username',
+                                        label: 'Username',
+                                    }),
+                                    makeField({
+                                        component: 'password',
+                                        name: 'token',
+                                        path: 'auth.token',
+                                        label: 'Token',
+                                        excludeFromAutosave: true,
+                                    }),
+                                ],
+                            },
+                        ],
+                    },
+                    {
+                        nodeType: 'container',
+                        component: 'repeater',
+                        name: 'outer',
+                        path: 'outer',
+                        label: 'Outer',
+                        description: null,
+                        icon: null,
+                        columnSpan: { default: 12 },
+                        columnStart: null,
+                        disabled: false,
+                        readonly: false,
+                        conditions: { visible: null, disabled: null, readonly: null },
+                        props: {},
+                        children: [
+                            {
+                                nodeType: 'container',
+                                component: 'group',
+                                name: 'meta_group',
+                                path: 'meta',
+                                label: 'Meta',
+                                description: null,
+                                icon: null,
+                                columnSpan: { default: 12 },
+                                columnStart: null,
+                                disabled: false,
+                                readonly: false,
+                                conditions: { visible: null, disabled: null, readonly: null },
+                                props: {},
+                                children: [
+                                    {
+                                        nodeType: 'container',
+                                        component: 'repeater',
+                                        name: 'credentials',
+                                        path: 'meta.credentials',
+                                        label: 'Nested Credentials',
+                                        description: null,
+                                        icon: null,
+                                        columnSpan: { default: 12 },
+                                        columnStart: null,
+                                        disabled: false,
+                                        readonly: false,
+                                        conditions: { visible: null, disabled: null, readonly: null },
+                                        props: {},
+                                        children: [
+                                            {
+                                                nodeType: 'container',
+                                                component: 'group',
+                                                name: 'nested_auth_group',
+                                                path: 'auth',
+                                                label: 'Nested Auth',
+                                                description: null,
+                                                icon: null,
+                                                columnSpan: { default: 12 },
+                                                columnStart: null,
+                                                disabled: false,
+                                                readonly: false,
+                                                conditions: {
+                                                    visible: null,
+                                                    disabled: null,
+                                                    readonly: null,
+                                                },
+                                                props: {},
+                                                children: [
+                                                    makeField({
+                                                        name: 'label',
+                                                        path: 'auth.label',
+                                                        label: 'Label',
+                                                    }),
+                                                    makeField({
+                                                        component: 'password',
+                                                        name: 'secret',
+                                                        path: 'auth.secret',
+                                                        label: 'Secret',
+                                                        excludeFromAutosave: true,
+                                                    }),
+                                                ],
+                                            },
+                                        ],
+                                    },
+                                ],
+                            },
+                        ],
+                    },
+                ],
+            });
+
+            const { form, unmount } = mountFormBuilder(schema);
+            await form.autosave.saveNow();
+
+            const raw = window.localStorage.getItem('fb:autosave:prefixed-autosave-form');
+            expect(raw).not.toBeNull();
+            expect(raw).not.toContain('top-secret-token');
+            expect(raw).not.toContain('nested-secret-value');
+
+            const stored = JSON.parse(raw!) as { values: Record<string, unknown> };
+            expect(stored.values).toEqual({
+                credentials: [{ auth: { username: 'svc-account' } }],
+                outer: [{ meta: { credentials: [{ auth: { label: 'Primary Key' } }] } }],
+            });
+
+            // In-memory values remain untouched
+            expect(form.getValue('credentials.0.auth.token')).toBe('top-secret-token');
+            expect(form.getValue('outer.0.meta.credentials.0.auth.secret')).toBe(
+                'nested-secret-value',
+            );
+            unmount();
+        } finally {
+            window.localStorage.clear();
+        }
+    });
 });
