@@ -1,0 +1,715 @@
+<script setup lang="ts">
+import {
+    TooltipContent,
+    TooltipPortal,
+    TooltipProvider,
+    TooltipRoot,
+    TooltipTrigger,
+} from 'reka-ui';
+import { computed, onBeforeUnmount, shallowRef, useSlots } from 'vue';
+import { useFormBuilderRegistry, useOptionalFormRuntime } from '../../../composables/context';
+import { cn } from '../../../engine/cn';
+import {
+    buildFieldCountId,
+    buildFieldErrorId,
+    buildFieldHintId,
+} from '../../../engine/id';
+import {
+    DENSITY_CLASSES,
+    LABEL_POSITION_CLASSES,
+    THEME_PRESET_CLASSES,
+} from '../../../engine/theme';
+import { DATA_SLOT } from '../../../registry/constants';
+import type { ErrorDisplayConfig, FieldSchema, LabelPosition } from '../../../types';
+
+const props = withDefaults(
+    defineProps<{
+        field: FieldSchema;
+        id: string;
+        errors?: string[];
+        disabled?: boolean;
+        readonly?: boolean;
+        required?: boolean;
+        loading?: boolean;
+        inlineLabel?: boolean;
+        useFieldset?: boolean;
+        hideChrome?: boolean;
+        characterCount?: number | null;
+        maxLength?: number | null;
+        showCharacterCount?: boolean;
+        copyValue?: string | number | null;
+        label?: string;
+        hint?: string | null;
+        tooltip?: string | null;
+        prefix?: string | null;
+        suffix?: string | null;
+        icon?: string | null;
+        labelPosition?: LabelPosition;
+        errorDisplay?: ErrorDisplayConfig;
+    }>(),
+    {
+        errors: () => [],
+        disabled: false,
+        readonly: false,
+        required: false,
+        loading: false,
+        inlineLabel: false,
+        useFieldset: false,
+        hideChrome: false,
+        characterCount: null,
+        maxLength: null,
+        showCharacterCount: false,
+        copyValue: undefined,
+        label: undefined,
+        hint: undefined,
+        tooltip: undefined,
+        prefix: undefined,
+        suffix: undefined,
+        icon: undefined,
+        labelPosition: undefined,
+        errorDisplay: undefined,
+    },
+);
+
+const slots = useSlots();
+const runtime = useOptionalFormRuntime();
+const registry = useFormBuilderRegistry();
+
+const copied = shallowRef(false);
+const errorTooltipOpen = shallowRef(false);
+let copyTimer: ReturnType<typeof setTimeout> | null = null;
+
+onBeforeUnmount(() => {
+    if (copyTimer !== null) {
+        clearTimeout(copyTimer);
+        copyTimer = null;
+    }
+});
+
+const themePreset = computed(() => runtime?.schema.value.ui.theme ?? registry.theme.preset);
+const density = computed(() => runtime?.schema.value.ui.density ?? registry.theme.density);
+
+const presetStyles = computed(() => THEME_PRESET_CLASSES[themePreset.value]);
+const densityStyles = computed(() => DENSITY_CLASSES[density.value]);
+
+const resolvedLabel = computed(() => props.label ?? props.field.label);
+const resolvedHint = computed(() => (props.hint !== undefined ? props.hint : props.field.hint));
+const resolvedTooltip = computed(() =>
+    props.tooltip !== undefined ? props.tooltip : props.field.tooltip,
+);
+const resolvedPrefix = computed(() =>
+    props.prefix !== undefined ? props.prefix : props.field.prefix,
+);
+const resolvedSuffix = computed(() =>
+    props.suffix !== undefined ? props.suffix : props.field.suffix,
+);
+const resolvedIconName = computed(() => (props.icon !== undefined ? props.icon : props.field.icon));
+const resolvedIcon = computed(() => registry.resolveIcon(resolvedIconName.value));
+
+const resolvedLabelPosition = computed<LabelPosition>(
+    () =>
+        props.labelPosition ??
+        props.field.labelPosition ??
+        runtime?.schema.value.ui.labelPosition ??
+        registry.theme.labelPosition,
+);
+
+const positionStyles = computed(() => LABEL_POSITION_CLASSES[resolvedLabelPosition.value]);
+
+const resolvedErrorDisplay = computed<ErrorDisplayConfig>(
+    () =>
+        props.errorDisplay ??
+        props.field.errorDisplay ??
+        runtime?.schema.value.ui.errorDisplay ??
+        registry.theme.errorDisplay,
+);
+
+const visibleErrors = computed<string[]>(() => {
+    if (props.errors.length === 0) {
+        return [];
+    }
+    return resolvedErrorDisplay.value.strategy === 'first'
+        ? props.errors.slice(0, 1)
+        : props.errors;
+});
+
+const hasError = computed(() => visibleErrors.value.length > 0);
+const showInlineErrors = computed(
+    () => hasError.value && resolvedErrorDisplay.value.placement === 'inline',
+);
+const showTooltipErrors = computed(
+    () => hasError.value && resolvedErrorDisplay.value.placement === 'tooltip',
+);
+
+const hintId = computed(() => buildFieldHintId(props.id));
+const errorId = computed(() => buildFieldErrorId(props.id));
+const countId = computed(() => buildFieldCountId(props.id));
+
+const shouldShowCount = computed(
+    () => props.showCharacterCount && props.characterCount !== null,
+);
+
+const describedBy = computed<string | undefined>(() => {
+    const ids: string[] = [];
+    if (resolvedHint.value) {
+        ids.push(hintId.value);
+    }
+    if (hasError.value && resolvedErrorDisplay.value.placement !== 'summary_only') {
+        ids.push(errorId.value);
+    }
+    if (shouldShowCount.value) {
+        ids.push(countId.value);
+    }
+    return ids.length > 0 ? ids.join(' ') : undefined;
+});
+
+const dataState = computed(() => {
+    if (hasError.value) {
+        return 'invalid';
+    }
+    if (props.disabled) {
+        return 'disabled';
+    }
+    if (props.readonly) {
+        return 'readonly';
+    }
+    if (props.loading) {
+        return 'loading';
+    }
+    return 'default';
+});
+
+const hasAddonChrome = computed(
+    () =>
+        !props.hideChrome &&
+        Boolean(resolvedIcon.value || resolvedPrefix.value || resolvedSuffix.value || props.field.copyable),
+);
+
+const showHeaderLabel = computed(
+    () => !props.inlineLabel && (Boolean(resolvedLabel.value) || Boolean(slots.label)),
+);
+
+const wrapperClasses = computed(() =>
+    cn(
+        'w-full min-w-0',
+        densityStyles.value.fieldGap,
+        positionStyles.value.wrapper,
+        props.field.wrapperClass,
+    ),
+);
+
+const labelClasses = computed(() =>
+    cn(
+        'text-fb-foreground inline-flex items-center gap-1.5 text-start',
+        densityStyles.value.labelSize,
+        props.disabled && 'opacity-60',
+    ),
+);
+
+const chromeClasses = computed(() =>
+    cn(
+        'flex w-full min-w-0 items-stretch overflow-hidden transition-colors motion-safe:duration-150',
+        presetStyles.value.fieldInput,
+        'focus-within:ring-2 focus-within:ring-fb-ring',
+        themePreset.value === 'minimal' && 'focus-within:border-fb-primary focus-within:ring-0',
+        hasError.value && 'border-fb-danger focus-within:ring-fb-danger',
+        props.disabled && 'cursor-not-allowed opacity-60',
+        props.readonly && 'bg-fb-surface-muted/60',
+    ),
+);
+
+const inputClasses = computed(() =>
+    cn(
+        'w-full min-w-0 bg-transparent text-fb-foreground placeholder:text-fb-muted/80 transition-colors motion-safe:duration-150',
+        densityStyles.value.textSize,
+        hasAddonChrome.value
+            ? 'border-0 outline-none focus-visible:outline-none focus-visible:ring-0'
+            : presetStyles.value.fieldInput,
+        !hasAddonChrome.value && hasError.value && 'border-fb-danger focus-visible:ring-fb-danger',
+        props.disabled && 'cursor-not-allowed opacity-60',
+        props.readonly && !hasAddonChrome.value && 'bg-fb-surface-muted/60',
+        densityStyles.value.inputPadding,
+        props.field.inputClass,
+    ),
+);
+
+const countText = computed(() => {
+    const current = props.characterCount ?? 0;
+    return props.maxLength !== null ? `${current} / ${props.maxLength}` : String(current);
+});
+
+const countOverLimit = computed(
+    () => props.maxLength !== null && props.characterCount !== null && props.characterCount > props.maxLength,
+);
+
+function getTextToCopy(): string {
+    if (props.copyValue !== undefined) {
+        return props.copyValue === null ? '' : String(props.copyValue);
+    }
+    if (runtime) {
+        const current = runtime.getValue(props.field.path);
+        return current === null || current === undefined ? '' : String(current);
+    }
+    return '';
+}
+
+function fallbackCopyText(text: string): boolean {
+    if (typeof document === 'undefined') {
+        return false;
+    }
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    textarea.style.pointerEvents = 'none';
+    document.body.appendChild(textarea);
+    try {
+        textarea.select();
+        return document.execCommand('copy');
+    } catch {
+        return false;
+    } finally {
+        document.body.removeChild(textarea);
+    }
+}
+
+async function handleCopy(): Promise<void> {
+    const text = getTextToCopy();
+    if (!text) {
+        return;
+    }
+
+    let success = false;
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        try {
+            await navigator.clipboard.writeText(text);
+            success = true;
+        } catch {
+            success = fallbackCopyText(text);
+        }
+    } else {
+        success = fallbackCopyText(text);
+    }
+
+    if (!success) {
+        return;
+    }
+
+    copied.value = true;
+    if (copyTimer !== null) {
+        clearTimeout(copyTimer);
+    }
+    copyTimer = setTimeout(() => {
+        copied.value = false;
+        copyTimer = null;
+    }, 1800);
+}
+</script>
+
+<template>
+    <component
+        :is="useFieldset ? 'fieldset' : 'div'"
+        :data-slot="DATA_SLOT.fieldWrapper"
+        :data-form-field="field.path"
+        :data-state="dataState"
+        :class="wrapperClasses"
+    >
+        <!-- Keep <legend> as a direct child of <fieldset> for WCAG / screen-reader compatibility -->
+        <legend
+            v-if="useFieldset && showHeaderLabel"
+            :data-slot="DATA_SLOT.fieldLabel"
+            :class="
+                cn(
+                    resolvedLabelPosition === 'hidden'
+                        ? 'sr-only'
+                        : cn('mb-1 flex w-full items-center justify-between gap-2 text-start', positionStyles.label),
+                )
+            "
+        >
+            <span class="inline-flex min-w-0 items-center gap-1.5">
+                <slot
+                    name="label"
+                    :id="id"
+                    :label="resolvedLabel"
+                    :required="required"
+                >
+                    <span :class="labelClasses">
+                        <span>{{ resolvedLabel }}</span>
+                        <span
+                            v-if="required"
+                            aria-hidden="true"
+                            class="text-fb-danger font-semibold"
+                        >*</span>
+                    </span>
+                </slot>
+
+                <TooltipProvider v-if="resolvedTooltip" :delay-duration="250">
+                    <TooltipRoot>
+                        <TooltipTrigger as-child>
+                            <button
+                                type="button"
+                                class="fb-touch-target text-fb-muted hover:text-fb-foreground focus-visible:ring-fb-ring inline-flex items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2"
+                                :aria-label="`Help for ${resolvedLabel}`"
+                            >
+                                <svg
+                                    aria-hidden="true"
+                                    class="size-3.5"
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    stroke-width="2"
+                                    stroke-linecap="round"
+                                    stroke-linejoin="round"
+                                >
+                                    <circle cx="12" cy="12" r="10" />
+                                    <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
+                                    <path d="M12 17h.01" />
+                                </svg>
+                            </button>
+                        </TooltipTrigger>
+                        <TooltipPortal>
+                            <TooltipContent
+                                side="top"
+                                :side-offset="6"
+                                class="bg-fb-foreground text-fb-surface z-50 max-w-xs rounded-[var(--radius-fb-input)] px-2.5 py-1.5 text-xs shadow-md"
+                            >
+                                {{ resolvedTooltip }}
+                            </TooltipContent>
+                        </TooltipPortal>
+                    </TooltipRoot>
+                </TooltipProvider>
+            </span>
+
+            <span
+                v-if="showTooltipErrors"
+                class="inline-flex shrink-0 items-center"
+            >
+                <TooltipProvider :delay-duration="150">
+                    <TooltipRoot v-model:open="errorTooltipOpen">
+                        <TooltipTrigger as-child>
+                            <button
+                                type="button"
+                                class="fb-touch-target text-fb-danger focus-visible:ring-fb-danger inline-flex items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2"
+                                :aria-label="`Validation error for ${resolvedLabel}`"
+                                @click="errorTooltipOpen = !errorTooltipOpen"
+                            >
+                                <svg
+                                    aria-hidden="true"
+                                    class="size-4"
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    stroke-width="2"
+                                    stroke-linecap="round"
+                                    stroke-linejoin="round"
+                                >
+                                    <circle cx="12" cy="12" r="10" />
+                                    <path d="M12 8v4" />
+                                    <path d="M12 16h.01" />
+                                </svg>
+                            </button>
+                        </TooltipTrigger>
+                        <TooltipPortal>
+                            <TooltipContent
+                                side="top"
+                                :side-offset="6"
+                                class="bg-fb-danger text-fb-danger-foreground z-50 max-w-xs rounded-[var(--radius-fb-input)] px-2.5 py-1.5 text-xs shadow-md"
+                            >
+                                <ul class="space-y-0.5">
+                                    <li v-for="(err, idx) in visibleErrors" :key="idx">
+                                        {{ err }}
+                                    </li>
+                                </ul>
+                            </TooltipContent>
+                        </TooltipPortal>
+                    </TooltipRoot>
+                </TooltipProvider>
+                <span :id="errorId" role="alert" class="sr-only">
+                    {{ visibleErrors.join(' ') }}
+                </span>
+            </span>
+        </legend>
+
+        <div
+            v-else-if="showHeaderLabel"
+            :class="
+                cn(
+                    resolvedLabelPosition === 'hidden'
+                        ? 'sr-only'
+                        : cn('flex items-center justify-between gap-2', positionStyles.label),
+                )
+            "
+        >
+            <div class="inline-flex min-w-0 items-center gap-1.5">
+                <slot
+                    name="label"
+                    :id="id"
+                    :label="resolvedLabel"
+                    :required="required"
+                >
+                    <label
+                        :for="id"
+                        :data-slot="DATA_SLOT.fieldLabel"
+                        :class="labelClasses"
+                    >
+                        <span>{{ resolvedLabel }}</span>
+                        <span
+                            v-if="required"
+                            aria-hidden="true"
+                            class="text-fb-danger font-semibold"
+                        >*</span>
+                    </label>
+                </slot>
+
+                <TooltipProvider v-if="resolvedTooltip" :delay-duration="250">
+                    <TooltipRoot>
+                        <TooltipTrigger as-child>
+                            <button
+                                type="button"
+                                class="fb-touch-target text-fb-muted hover:text-fb-foreground focus-visible:ring-fb-ring inline-flex items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2"
+                                :aria-label="`Help for ${resolvedLabel}`"
+                            >
+                                <svg
+                                    aria-hidden="true"
+                                    class="size-3.5"
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    stroke-width="2"
+                                    stroke-linecap="round"
+                                    stroke-linejoin="round"
+                                >
+                                    <circle cx="12" cy="12" r="10" />
+                                    <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3" />
+                                    <path d="M12 17h.01" />
+                                </svg>
+                            </button>
+                        </TooltipTrigger>
+                        <TooltipPortal>
+                            <TooltipContent
+                                side="top"
+                                :side-offset="6"
+                                class="bg-fb-foreground text-fb-surface z-50 max-w-xs rounded-[var(--radius-fb-input)] px-2.5 py-1.5 text-xs shadow-md"
+                            >
+                                {{ resolvedTooltip }}
+                            </TooltipContent>
+                        </TooltipPortal>
+                    </TooltipRoot>
+                </TooltipProvider>
+            </div>
+
+            <div
+                v-if="showTooltipErrors"
+                class="inline-flex shrink-0 items-center"
+            >
+                <TooltipProvider :delay-duration="150">
+                    <TooltipRoot v-model:open="errorTooltipOpen">
+                        <TooltipTrigger as-child>
+                            <button
+                                type="button"
+                                class="fb-touch-target text-fb-danger focus-visible:ring-fb-danger inline-flex items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2"
+                                :aria-label="`Validation error for ${resolvedLabel}`"
+                                @click="errorTooltipOpen = !errorTooltipOpen"
+                            >
+                                <svg
+                                    aria-hidden="true"
+                                    class="size-4"
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    stroke-width="2"
+                                    stroke-linecap="round"
+                                    stroke-linejoin="round"
+                                >
+                                    <circle cx="12" cy="12" r="10" />
+                                    <path d="M12 8v4" />
+                                    <path d="M12 16h.01" />
+                                </svg>
+                            </button>
+                        </TooltipTrigger>
+                        <TooltipPortal>
+                            <TooltipContent
+                                side="top"
+                                :side-offset="6"
+                                class="bg-fb-danger text-fb-danger-foreground z-50 max-w-xs rounded-[var(--radius-fb-input)] px-2.5 py-1.5 text-xs shadow-md"
+                            >
+                                <ul class="space-y-0.5">
+                                    <li v-for="(err, idx) in visibleErrors" :key="idx">
+                                        {{ err }}
+                                    </li>
+                                </ul>
+                            </TooltipContent>
+                        </TooltipPortal>
+                    </TooltipRoot>
+                </TooltipProvider>
+                <span :id="errorId" role="alert" class="sr-only">
+                    {{ visibleErrors.join(' ') }}
+                </span>
+            </div>
+        </div>
+
+        <div :class="cn('flex min-w-0 flex-col gap-1', resolvedLabelPosition === 'left' && !inlineLabel && positionStyles.control)">
+            <div v-if="hasAddonChrome" :class="chromeClasses">
+                <span
+                    v-if="resolvedIcon"
+                    aria-hidden="true"
+                    class="text-fb-muted flex shrink-0 items-center ps-3"
+                >
+                    <component :is="resolvedIcon" class="size-4" />
+                </span>
+
+                <span
+                    v-if="resolvedPrefix"
+                    class="border-fb-border bg-fb-surface-muted/60 text-fb-muted flex shrink-0 items-center border-e px-2.5 text-xs font-medium whitespace-nowrap"
+                >
+                    {{ resolvedPrefix }}
+                </span>
+
+                <div class="min-w-0 flex-1">
+                    <slot
+                        :id="id"
+                        :described-by="describedBy"
+                        :invalid="hasError ? 'true' : undefined"
+                        :required="required ? 'true' : undefined"
+                        :input-classes="inputClasses"
+                        :in-chrome="true"
+                    />
+                </div>
+
+                <span
+                    v-if="resolvedSuffix"
+                    class="border-fb-border bg-fb-surface-muted/60 text-fb-muted flex shrink-0 items-center border-s px-2.5 text-xs font-medium whitespace-nowrap"
+                >
+                    {{ resolvedSuffix }}
+                </span>
+
+                <button
+                    v-if="field.copyable"
+                    type="button"
+                    class="fb-touch-target border-fb-border text-fb-muted hover:bg-fb-surface-muted hover:text-fb-foreground focus-visible:ring-fb-ring inline-flex shrink-0 items-center justify-center border-s px-2.5 focus-visible:outline-none focus-visible:ring-2"
+                    :aria-label="copied ? `Copied ${resolvedLabel}` : `Copy ${resolvedLabel}`"
+                    @click="handleCopy"
+                >
+                    <svg
+                        v-if="copied"
+                        aria-hidden="true"
+                        class="text-fb-success size-4"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                    >
+                        <path d="M20 6 9 17l-5-5" />
+                    </svg>
+                    <svg
+                        v-else
+                        aria-hidden="true"
+                        class="size-4"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                    >
+                        <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+                        <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+                    </svg>
+                </button>
+            </div>
+
+            <slot
+                v-else
+                :id="id"
+                :described-by="describedBy"
+                :invalid="hasError ? 'true' : undefined"
+                :required="required ? 'true' : undefined"
+                :input-classes="inputClasses"
+                :in-chrome="false"
+            />
+
+            <span v-if="field.copyable" class="sr-only" aria-live="polite">
+                {{ copied ? 'Copied to clipboard' : '' }}
+            </span>
+
+            <div
+                v-if="resolvedHint || shouldShowCount"
+                class="flex items-start justify-between gap-2"
+            >
+                <p
+                    v-if="resolvedHint"
+                    :id="hintId"
+                    :data-slot="DATA_SLOT.fieldHint"
+                    class="text-fb-muted text-start text-xs leading-relaxed"
+                >
+                    {{ resolvedHint }}
+                </p>
+                <span v-else />
+
+                <span
+                    v-if="shouldShowCount"
+                    :id="countId"
+                    :data-slot="DATA_SLOT.fieldCount"
+                    :class="
+                        cn(
+                            'shrink-0 text-end text-xs tabular-nums',
+                            countOverLimit ? 'text-fb-danger font-medium' : 'text-fb-muted',
+                        )
+                    "
+                >
+                    {{ countText }}
+                </span>
+            </div>
+
+            <slot
+                v-if="showInlineErrors"
+                name="error"
+                :errors="visibleErrors"
+                :error-id="errorId"
+                :placement="resolvedErrorDisplay.placement"
+            >
+                <div
+                    :id="errorId"
+                    :data-slot="DATA_SLOT.fieldError"
+                    role="alert"
+                    class="text-fb-danger flex flex-col gap-0.5 text-start text-xs"
+                >
+                    <p
+                        v-for="(err, idx) in visibleErrors"
+                        :key="idx"
+                        class="flex items-start gap-1.5"
+                    >
+                        <svg
+                            aria-hidden="true"
+                            class="mt-0.5 size-3.5 shrink-0"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                        >
+                            <circle cx="12" cy="12" r="10" />
+                            <path d="M12 8v4" />
+                            <path d="M12 16h.01" />
+                        </svg>
+                        <span>{{ err }}</span>
+                    </p>
+                </div>
+            </slot>
+
+            <div
+                v-if="showTooltipErrors && inlineLabel"
+                :id="errorId"
+                :data-slot="DATA_SLOT.fieldError"
+                role="alert"
+                class="text-fb-danger text-start text-xs"
+            >
+                {{ visibleErrors.join(' ') }}
+            </div>
+        </div>
+    </component>
+</template>
