@@ -2,18 +2,25 @@
 
 declare(strict_types=1);
 
+use Eidos\Forms\Casts\CarbonImmutableCast;
 use Eidos\Forms\Facades\FormBuilder;
+use Eidos\Forms\Fields\DatePicker;
+use Eidos\Forms\Fields\DateRangePicker;
+use Eidos\Forms\Fields\DateTimePicker;
 use Eidos\Forms\Fields\RadioGroup;
 use Eidos\Forms\Fields\Textarea;
 use Eidos\Forms\Fields\TextInput;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
+use Eidos\Forms\Forms\FormSubmissionResult;
 use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Tests\Fixtures\Forms\KitchenSinkForm;
 use Eidos\Forms\Tests\Fixtures\Models\Project;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Session\ArraySessionHandler;
 use Illuminate\Session\Store;
+use Illuminate\Support\Carbon;
 
 function collectNodesByComponent(array $nodes): array
 {
@@ -268,4 +275,87 @@ it('encodes empty top-level maps as JSON objects and emits hardened RadioGroup, 
     expect(TextInput::make('note')->getRules([]))->toContain('nullable', 'string');
     expect(Textarea::make('description')->getRules([]))->toContain('nullable', 'string');
     expect(TextInput::make('required_note')->required()->getRules([]))->not->toContain('nullable');
+});
+
+it('encodes empty FormSubmissionResult flash initialValues as JSON object', function (): void {
+    $payload = FormSubmissionResult::stayAndRehydrate(initialValues: [])->toFlashPayload('test');
+
+    expect($payload['initialValues'])->toBeInstanceOf(stdClass::class);
+
+    $json = json_encode($payload, JSON_THROW_ON_ERROR);
+    expect($json)->toContain('"initialValues":{}');
+    expect($json)->not->toContain('"initialValues":[]');
+});
+
+it('formats uncast Carbon attributes for HTML date inputs while keeping explicit CarbonImmutableCast authoritative', function (): void {
+    $record = new class extends Model
+    {
+        protected $guarded = [];
+
+        protected $dateFormat = 'Y-m-d H:i:s';
+
+        protected $casts = [
+            'launch_date' => 'date',
+            'meeting_at' => 'datetime',
+            'start_date' => 'date',
+            'end_date' => 'date',
+            'custom_date' => 'date',
+        ];
+    };
+
+    $record->setRawAttributes([
+        'launch_date' => '2026-12-01',
+        'meeting_at' => '2026-12-01 14:30:00',
+        'start_date' => '2026-12-01',
+        'end_date' => '2027-03-31',
+        'custom_date' => '2026-12-01',
+    ], sync: true);
+
+    expect($record->getAttribute('launch_date'))->toBeInstanceOf(Carbon::class);
+    expect($record->getAttribute('meeting_at'))->toBeInstanceOf(Carbon::class);
+    expect($record->getAttribute('start_date'))->toBeInstanceOf(Carbon::class);
+    expect($record->getAttribute('end_date'))->toBeInstanceOf(Carbon::class);
+    expect($record->getAttribute('custom_date'))->toBeInstanceOf(Carbon::class);
+
+    $form = new class extends AbstractForm
+    {
+        public function id(): string
+        {
+            return 'carbon-date-hydration-form';
+        }
+
+        public function configure(FormConfig $config): void
+        {
+            $config->endpoint('/carbon-dates', 'POST');
+        }
+
+        public function schema(): array
+        {
+            return [
+                DatePicker::make('launch_date')->label('Launch date'),
+                DateTimePicker::make('meeting_at')->label('Meeting time'),
+                DateRangePicker::make('period')
+                    ->label('Period')
+                    ->mapTo('start_date', 'end_date'),
+                DatePicker::make('custom_date')
+                    ->label('Custom date')
+                    ->cast(new CarbonImmutableCast('d/m/Y')),
+            ];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return $data;
+        }
+    };
+
+    $props = $form->forRecord($record)->toInertiaProps(makeSchemaRequest());
+
+    expect($props['initialValues']['launch_date'])->toBe('2026-12-01');
+    expect($props['initialValues']['meeting_at'])->toBe('2026-12-01T14:30');
+    expect($props['initialValues']['period'])->toBe([
+        'start' => '2026-12-01',
+        'end' => '2027-03-31',
+    ]);
+    expect($props['initialValues']['custom_date'])->toBe('01/12/2026');
 });
