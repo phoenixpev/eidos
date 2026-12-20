@@ -46,6 +46,11 @@ class DateTimePicker extends AbstractField
         return $this;
     }
 
+    public function getFormat(): string
+    {
+        return $this->format;
+    }
+
     public function displayFormat(?string $format): static
     {
         $this->displayFormat = $format;
