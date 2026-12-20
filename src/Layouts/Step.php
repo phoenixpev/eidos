@@ -1,0 +1,87 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Eidos\Forms\Layouts;
+
+final class Step extends AbstractContainer
+{
+    protected bool $skippable = false;
+
+    protected bool $optional = false;
+
+    /** @var array<string, int>|null */
+    protected ?array $columns = null;
+
+    protected int $gap = 4;
+
+    private function __construct(string $name, ?string $label = null)
+    {
+        $this->name = $name;
+        $this->label = $label;
+    }
+
+    public static function make(string $name, ?string $label = null): self
+    {
+        return new self($name, $label);
+    }
+
+    public function getComponent(): string
+    {
+        return 'step';
+    }
+
+    public function skippable(bool $skippable = true): static
+    {
+        $this->skippable = $skippable;
+
+        return $this;
+    }
+
+    public function optional(bool $optional = true): static
+    {
+        $this->optional = $optional;
+
+        return $this;
+    }
+
+    public function isSkippable(): bool
+    {
+        return $this->skippable;
+    }
+
+    public function isOptional(): bool
+    {
+        return $this->optional;
+    }
+
+    /**
+     * @param int|array<string, int>|null $columns
+     */
+    public function columns(int|array|null $columns): static
+    {
+        $this->columns = $this->normalizeResponsiveValue($columns, allowFull: false);
+
+        return $this;
+    }
+
+    public function gap(int $gap): static
+    {
+        $this->gap = $gap;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    protected function containerProps(): array
+    {
+        return [
+            'skippable' => $this->skippable,
+            'optional' => $this->optional,
+            'columns' => $this->columns,
+            'gap' => $this->gap,
+        ];
+    }
+}
