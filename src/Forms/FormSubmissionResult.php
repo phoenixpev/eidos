@@ -1,0 +1,111 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Eidos\Forms\Forms;
+
+use Eidos\Forms\Enums\PostSubmitBehavior;
+
+final readonly class FormSubmissionResult
+{
+    /**
+     * @param array<string, mixed>|null $initialValues
+     * @param list<string> $reloadOnly
+     */
+    public function __construct(
+        public PostSubmitBehavior $postSubmit,
+        public mixed $response = null,
+        public ?array $initialValues = null,
+        public ?string $contextToken = null,
+        public ?string $message = null,
+        public array $reloadOnly = [],
+    ) {}
+
+    public static function redirect(mixed $response, ?string $message = null): self
+    {
+        return new self(
+            postSubmit: PostSubmitBehavior::Redirect,
+            response: $response,
+            message: $message,
+        );
+    }
+
+    /**
+     * @param array<string, mixed>|null $initialValues
+     */
+    public static function stayAndRehydrate(
+        ?array $initialValues = null,
+        ?string $contextToken = null,
+        ?string $message = null,
+        mixed $response = null,
+    ): self {
+        return new self(
+            postSubmit: PostSubmitBehavior::StayAndRehydrate,
+            response: $response,
+            initialValues: $initialValues,
+            contextToken: $contextToken,
+            message: $message,
+        );
+    }
+
+    /**
+     * @param array<string, mixed>|null $initialValues
+     */
+    public static function resetAndStay(
+        ?array $initialValues = null,
+        ?string $contextToken = null,
+        ?string $message = null,
+        mixed $response = null,
+    ): self {
+        return new self(
+            postSubmit: PostSubmitBehavior::ResetAndStay,
+            response: $response,
+            initialValues: $initialValues,
+            contextToken: $contextToken,
+            message: $message,
+        );
+    }
+
+    /**
+     * @param list<string> $reloadOnly
+     * @param array<string, mixed>|null $initialValues
+     */
+    public static function closeAndRefreshParent(
+        array $reloadOnly = [],
+        ?string $message = null,
+        ?array $initialValues = null,
+        ?string $contextToken = null,
+        mixed $response = null,
+    ): self {
+        return new self(
+            postSubmit: PostSubmitBehavior::CloseAndRefreshParent,
+            response: $response,
+            initialValues: $initialValues,
+            contextToken: $contextToken,
+            message: $message,
+            reloadOnly: array_values($reloadOnly),
+        );
+    }
+
+    /**
+     * @return array{
+     *     formId: string,
+     *     postSubmit: string,
+     *     initialValues: array<string, mixed>|null,
+     *     contextToken: string|null,
+     *     message: string|null,
+     *     reloadOnly: list<string>,
+     * }
+     */
+    public function toFlashPayload(string $formId): array
+    {
+        return [
+            'formId' => $formId,
+            'postSubmit' => $this->postSubmit->value,
+            'initialValues' => $this->initialValues,
+            'contextToken' => $this->contextToken,
+            'message' => $this->message,
+            'reloadOnly' => $this->reloadOnly,
+        ];
+    }
+}
