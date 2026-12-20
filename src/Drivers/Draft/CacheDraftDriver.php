@@ -164,11 +164,13 @@ final class CacheDraftDriver implements DraftDriverContract
         $pruned = false;
 
         foreach ($raw as $id => $entry) {
-            if (! is_string($id) || ! is_array($entry)) {
+            if ((! is_string($id) && ! is_int($id)) || ! is_array($entry)) {
                 $pruned = true;
 
                 continue;
             }
+
+            $idKey = (string) $id;
 
             /** @var array<string, mixed> $entry */
             $record = DraftRecord::fromArray($entry);
@@ -178,7 +180,7 @@ final class CacheDraftDriver implements DraftDriverContract
                 continue;
             }
 
-            $active[$id] = $record;
+            $active[$idKey] = $record;
         }
 
         if ($pruned) {

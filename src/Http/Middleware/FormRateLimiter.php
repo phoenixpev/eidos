@@ -39,7 +39,7 @@ final class FormRateLimiter
             }
 
             $keyPart = is_scalar($limit->key) ? (string) $limit->key : '';
-            $key = md5($limiterName.$keyPart);
+            $key = hash('sha256', $limiterName.'|'.$keyPart);
 
             if ($this->limiter->tooManyAttempts($key, $limit->maxAttempts)) {
                 $retryAfter = max(1, $this->limiter->availableIn($key));

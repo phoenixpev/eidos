@@ -192,6 +192,17 @@ class Repeater extends AbstractContainer
         $auto = [];
 
         if ($this->minItems !== null || $this->maxItems !== null) {
+            if (
+                $this->minItems !== null
+                && $this->minItems > 0
+                && ! in_array('required', $rules, true)
+                && ! in_array('nullable', $rules, true)
+                && ! in_array('sometimes', $rules, true)
+                && ! in_array('present', $rules, true)
+            ) {
+                $auto[] = 'required';
+            }
+
             if (! in_array('array', $rules, true)) {
                 $auto[] = 'array';
             }
@@ -221,6 +232,7 @@ class Repeater extends AbstractContainer
             'cloneable' => $this->cloneable,
             'itemLabel' => $this->itemLabel,
             'emptyState' => $this->emptyState,
+            'emptyMessage' => $this->emptyState,
             'orderColumn' => $this->orderColumn,
         ];
     }

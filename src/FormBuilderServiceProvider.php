@@ -63,17 +63,17 @@ final class FormBuilderServiceProvider extends ServiceProvider
             static fn (Application $app): FormValidator => new FormValidator(container: $app),
         );
 
-        $this->app->singleton(
+        $this->app->scoped(
             DraftManager::class,
             static fn (Application $app): DraftManager => new DraftManager($app),
         );
 
-        $this->app->singleton(
+        $this->app->scoped(
             AutosaveManager::class,
             static fn (Application $app): AutosaveManager => new AutosaveManager($app),
         );
 
-        $this->app->singleton(
+        $this->app->scoped(
             FormTransactionManager::class,
             static function (Application $app): FormTransactionManager {
                 $db = $app->bound('db') ? $app->make('db') : null;
@@ -95,11 +95,27 @@ final class FormBuilderServiceProvider extends ServiceProvider
                     ? $rawTtl
                     : (is_numeric($rawTtl) && (int) $rawTtl > 0 ? (int) $rawTtl : 86400);
 
+                $rawLock = $config instanceof ConfigRepository
+                    ? $config->get('form-builder.security.idempotency_lock_seconds', 30)
+                    : 30;
+                $lockSeconds = is_int($rawLock) && $rawLock > 0
+                    ? $rawLock
+                    : (is_numeric($rawLock) && (int) $rawLock > 0 ? (int) $rawLock : 30);
+
+                $rawWait = $config instanceof ConfigRepository
+                    ? $config->get('form-builder.security.idempotency_wait_seconds', 5)
+                    : 5;
+                $waitSeconds = is_int($rawWait) && $rawWait >= 0
+                    ? $rawWait
+                    : (is_numeric($rawWait) && (int) $rawWait >= 0 ? (int) $rawWait : 5);
+
                 $cache = $app->bound('cache.store') ? $app->make('cache.store') : null;
 
                 return new IdempotencyStore(
                     cache: $cache instanceof CacheRepository ? $cache : null,
                     defaultTtlSeconds: $ttl,
+                    lockSeconds: $lockSeconds,
+                    waitSeconds: $waitSeconds,
                 );
             },
         );
@@ -129,7 +145,7 @@ final class FormBuilderServiceProvider extends ServiceProvider
                 __DIR__.'/../config/form-builder.php' => $this->app->configPath('form-builder.php'),
             ], 'form-builder-config');
 
-            $this->publishes([
+            $this->publishesMigrations([
                 __DIR__.'/../database/migrations/create_form_drafts_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp).'_create_form_drafts_table.php'),
                 __DIR__.'/../database/migrations/create_form_autosaves_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 1).'_create_form_autosaves_table.php'),
             ], 'form-builder-migrations');

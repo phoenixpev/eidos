@@ -4,11 +4,19 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Support;
 
+use Illuminate\Container\Container as IlluminateContainer;
+use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\Log;
+use JsonException;
 
 final class FieldEncryption
 {
     public const MARKER_KEY = '__fb_enc';
+
+    private const CONTEXT_KEY = '__fb_ctx';
+
+    private const VALUE_KEY = '__fb_val';
 
     public static function isEncrypted(mixed $value): bool
     {
@@ -18,31 +26,100 @@ final class FieldEncryption
             && is_string($value[self::MARKER_KEY]);
     }
 
-    /**
-     * @return array{__fb_enc: string}
-     */
-    public static function encryptValue(mixed $value): array
+    public static function containsMarker(mixed $value): bool
     {
+        if (! is_array($value)) {
+            return false;
+        }
+
         if (self::isEncrypted($value)) {
-            /** @var array{__fb_enc: string} $value */
+            return true;
+        }
+
+        foreach ($value as $item) {
+            if (self::containsMarker($item)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static function stripMarkers(mixed $value): mixed
+    {
+        if (! is_array($value)) {
             return $value;
         }
 
+        if (self::isEncrypted($value)) {
+            return null;
+        }
+
+        $wasList = array_is_list($value);
+
+        foreach ($value as $key => $item) {
+            if (self::isEncrypted($item)) {
+                unset($value[$key]);
+            } elseif (is_array($item)) {
+                $value[$key] = self::stripMarkers($item);
+            }
+        }
+
+        return $wasList ? array_values($value) : $value;
+    }
+
+    /**
+     * @return array{__fb_enc: string}
+     */
+    public static function encryptValue(mixed $value, ?string $context = null): array
+    {
+        $envelope = $context !== null
+            ? [
+                self::CONTEXT_KEY => $context,
+                self::VALUE_KEY => $value,
+            ]
+            : $value;
+
         return [
-            self::MARKER_KEY => Crypt::encryptString(json_encode($value, JSON_THROW_ON_ERROR)),
+            self::MARKER_KEY => Crypt::encryptString(json_encode($envelope, JSON_THROW_ON_ERROR)),
         ];
     }
 
-    public static function decryptValue(mixed $value): mixed
+    public static function decryptValue(mixed $value, ?string $context = null): mixed
     {
         if (! self::isEncrypted($value)) {
             return $value;
         }
 
         /** @var array{__fb_enc: string} $value */
-        $plaintext = Crypt::decryptString($value[self::MARKER_KEY]);
+        try {
+            $plaintext = Crypt::decryptString($value[self::MARKER_KEY]);
+            $decoded = json_decode($plaintext, true, 512, JSON_THROW_ON_ERROR);
+        } catch (DecryptException|JsonException $exception) {
+            self::logDecryptFailure($exception);
 
-        return json_decode($plaintext, true, 512, JSON_THROW_ON_ERROR);
+            return null;
+        }
+
+        $isContextEnvelope = is_array($decoded)
+            && count($decoded) === 2
+            && array_key_exists(self::CONTEXT_KEY, $decoded)
+            && array_key_exists(self::VALUE_KEY, $decoded)
+            && is_string($decoded[self::CONTEXT_KEY]);
+
+        if ($context !== null) {
+            if (! $isContextEnvelope || ! hash_equals($context, $decoded[self::CONTEXT_KEY])) {
+                return null;
+            }
+
+            return $decoded[self::VALUE_KEY];
+        }
+
+        if ($isContextEnvelope) {
+            return null;
+        }
+
+        return $decoded;
     }
 
     /**
@@ -52,7 +129,7 @@ final class FieldEncryption
      * @param  list<string>  $encryptedPaths
      * @return array<string, mixed>
      */
-    public static function encryptPayload(array $payload, array $encryptedPaths): array
+    public static function encryptPayload(array $payload, array $encryptedPaths, ?string $context = null): array
     {
         if ($encryptedPaths === []) {
             return $payload;
@@ -63,38 +140,42 @@ final class FieldEncryption
             $encryptedPaths,
             static fn (mixed $value): mixed => ($value === null || self::isEncrypted($value))
                 ? $value
-                : self::encryptValue($value),
+                : self::encryptValue($value, $context),
         );
     }
 
     /**
-     * Recursively decrypt any wrapped {"__fb_enc": "..."} values inside a payload.
+     * Decrypt wrapped {"__fb_enc": "..."} values strictly at declared encrypted dot paths.
      *
      * @param  array<string, mixed>  $payload
+     * @param  list<string>  $encryptedPaths
      * @return array<string, mixed>
      */
-    public static function decryptPayload(array $payload): array
+    public static function decryptPayload(array $payload, array $encryptedPaths = [], ?string $context = null): array
     {
-        /** @var array<string, mixed> $decrypted */
-        $decrypted = self::decryptArray($payload);
-
-        return $decrypted;
-    }
-
-    /**
-     * @param  array<int|string, mixed>  $data
-     * @return array<int|string, mixed>
-     */
-    private static function decryptArray(array $data): array
-    {
-        foreach ($data as $key => $value) {
-            if (self::isEncrypted($value)) {
-                $data[$key] = self::decryptValue($value);
-            } elseif (is_array($value)) {
-                $data[$key] = self::decryptArray($value);
-            }
+        if ($encryptedPaths === []) {
+            return $payload;
         }
 
-        return $data;
+        return PathResolver::transformAtPaths(
+            $payload,
+            $encryptedPaths,
+            static fn (mixed $value): mixed => self::isEncrypted($value)
+                ? self::decryptValue($value, $context)
+                : $value,
+        );
+    }
+
+    private static function logDecryptFailure(DecryptException|JsonException $exception): void
+    {
+        try {
+            if (IlluminateContainer::getInstance()->bound('log')) {
+                Log::warning('Failed to decrypt stored form field value.', [
+                    'exception' => $exception::class,
+                ]);
+            }
+        } catch (\Throwable) {
+            // Logging failure must never break draft hydration.
+        }
     }
 }

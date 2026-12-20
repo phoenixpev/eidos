@@ -217,6 +217,27 @@ final class PathResolver
     }
 
     /**
+     * Remove values matching exact or wildcard (`*`) dot paths.
+     *
+     * @param  array<string, mixed>  $data
+     * @param  list<string>  $paths
+     * @return array<string, mixed>
+     */
+    public static function forgetAtPaths(array $data, array $paths): array
+    {
+        foreach ($paths as $path) {
+            if ($path === '') {
+                continue;
+            }
+
+            /** @var array<string, mixed> $data */
+            $data = self::forgetSegments($data, explode('.', $path));
+        }
+
+        return $data;
+    }
+
+    /**
      * Apply a transformer to every existing value matching exact or wildcard (`*`) dot paths.
      *
      * @param  array<string, mixed>  $data
@@ -278,6 +299,50 @@ final class PathResolver
             $data[$matchedKey] = $transformer($data[$matchedKey]);
         } elseif (is_array($data[$matchedKey])) {
             $data[$matchedKey] = self::transformSegments($data[$matchedKey], $segments, $transformer);
+        }
+
+        return $data;
+    }
+
+    /**
+     * @param  array<int|string, mixed>  $data
+     * @param  list<string>  $segments
+     * @return array<int|string, mixed>
+     */
+    private static function forgetSegments(array $data, array $segments): array
+    {
+        $segment = array_shift($segments);
+        if ($segment === null) {
+            return $data;
+        }
+
+        if ($segment === '*') {
+            foreach ($data as $key => $value) {
+                if ($segments === []) {
+                    unset($data[$key]);
+                } elseif (is_array($value)) {
+                    $data[$key] = self::forgetSegments($value, $segments);
+                }
+            }
+
+            return $data;
+        }
+
+        $matchedKey = null;
+        if (array_key_exists($segment, $data)) {
+            $matchedKey = $segment;
+        } elseif (ctype_digit($segment) && array_key_exists((int) $segment, $data)) {
+            $matchedKey = (int) $segment;
+        }
+
+        if ($matchedKey === null) {
+            return $data;
+        }
+
+        if ($segments === []) {
+            unset($data[$matchedKey]);
+        } elseif (is_array($data[$matchedKey])) {
+            $data[$matchedKey] = self::forgetSegments($data[$matchedKey], $segments);
         }
 
         return $data;

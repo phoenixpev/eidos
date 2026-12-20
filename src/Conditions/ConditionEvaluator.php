@@ -11,6 +11,8 @@ final class ConditionEvaluator
 {
     private const MAX_REGEX_LENGTH = 256;
 
+    private const MAX_REGEX_SUBJECT_LENGTH = 16384;
+
     /**
      * Evaluate a Condition AST against root form state and optional repeater row frames.
      *
@@ -190,11 +192,16 @@ final class ConditionEvaluator
             return false;
         }
 
-        if (strlen($target) > self::MAX_REGEX_LENGTH) {
+        if (strlen($target) > self::MAX_REGEX_LENGTH || strlen($actual) > self::MAX_REGEX_SUBJECT_LENGTH) {
             return false;
         }
 
-        $pattern = '/'.str_replace('/', '\/', $target).'/u';
+        $escaped = preg_replace('/(?<!\\\\)\//', '\/', $target);
+        if (! is_string($escaped)) {
+            return false;
+        }
+
+        $pattern = '/'.$escaped.'/u';
         $matched = false;
 
         set_error_handler(static fn (): bool => true);

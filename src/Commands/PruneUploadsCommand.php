@@ -20,13 +20,17 @@ final class PruneUploadsCommand extends Command
         $hours = null;
 
         if ($rawHours !== null && $rawHours !== '') {
-            if (! is_numeric($rawHours) || (int) $rawHours < 1) {
+            $validatedHours = is_int($rawHours)
+                ? ($rawHours >= 1 ? $rawHours : false)
+                : (is_string($rawHours) ? filter_var($rawHours, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) : false);
+
+            if ($validatedHours === false) {
                 $this->error('The --hours option must be a positive integer.');
 
                 return self::FAILURE;
             }
 
-            $hours = (int) $rawHours;
+            $hours = $validatedHours;
         }
 
         $deleted = $uploads->pruneExpired($hours);

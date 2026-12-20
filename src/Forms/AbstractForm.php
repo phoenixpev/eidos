@@ -47,6 +47,7 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Session\Store;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use ReflectionClass;
@@ -268,7 +269,7 @@ abstract class AbstractForm
      */
     public function hydrateDraftPayload(array $rawPayload, int $fromVersion): array
     {
-        $data = FieldEncryption::decryptPayload($rawPayload);
+        $data = FieldEncryption::decryptPayload($rawPayload, $this->getEncryptedPaths());
 
         if ($fromVersion < $this->version()) {
             $data = $this->migrateDraft($data, $fromVersion);
@@ -308,7 +309,9 @@ abstract class AbstractForm
      */
     public function getRedactedPaths(): array
     {
-        return $this->collectSecurityPaths(static fn (FieldContract $field): bool => $field->isRedacted());
+        return $this->collectSecurityPaths(
+            static fn (FieldContract $field): bool => $field->isRedacted() || $field->isEncrypted() || $field->isSensitive(),
+        );
     }
 
     /**
@@ -518,7 +521,7 @@ abstract class AbstractForm
 
         $transactions = $container->make(FormTransactionManager::class);
 
-        $result = $transactions->run(function () use ($container, $config, $payload, $transactions, &$persistable, $validated): mixed {
+        $result = $transactions->run(function () use ($container, $config, $payload, $transactions, $authContext, &$persistable, $validated): mixed {
             if ($this->record !== null && $this->record->exists && $config->usesOptimisticLock()) {
                 $guard = $container->make(OptimisticLockGuard::class);
 
@@ -536,7 +539,7 @@ abstract class AbstractForm
                 $hydrator = $container->make(DtoHydrator::class);
 
                 if ($this->record !== null) {
-                    $this->persistRecord($container, $persistable, $validated);
+                    $this->persistRecord($container, $persistable, $validated, $authContext);
                 }
 
                 $dto = $hydrator->hydrate($dtoClass, $persistable);
@@ -545,17 +548,31 @@ abstract class AbstractForm
             }
 
             if ($this->record !== null) {
-                $this->persistRecord($container, $persistable, $validated);
+                $this->persistRecord($container, $persistable, $validated, $authContext);
             }
 
             return $this->handle($persistable);
-        });
+        }, $this->record?->getConnectionName());
 
-        $this->afterSave($result, $persistable);
+        // Isolate post-commit hooks so failures after commit never prevent IdempotencyStore
+        // from persisting the replay payload and triggering duplicate writes on retry.
+        try {
+            $this->afterSave($result, $persistable);
+        } catch (\Throwable $exception) {
+            $this->logPostCommitWarning($container, 'Form afterSave hook failed after transaction commit.', $payload, $exception);
+        }
 
-        $this->purgeDraftsAndAutosaves($container, $config, $payload->ownerKey, $subjectId);
+        try {
+            $this->purgeDraftsAndAutosaves($container, $config, $payload->ownerKey, $subjectId);
+        } catch (\Throwable $exception) {
+            $this->logPostCommitWarning($container, 'Failed to purge form drafts or autosaves after transaction commit.', $payload, $exception);
+        }
 
-        $this->dispatchSubmittedEvent($container, $payload, $subjectId, $actionName, $persistable);
+        try {
+            $this->dispatchSubmittedEvent($container, $payload, $subjectId, $actionName, $persistable);
+        } catch (\Throwable $exception) {
+            $this->logPostCommitWarning($container, 'Failed to dispatch FormSubmitted event after transaction commit.', $payload, $exception);
+        }
 
         return $this->buildPostSubmitOutcome(
             request: $request,
@@ -572,8 +589,9 @@ abstract class AbstractForm
     /**
      * @param  array<string, mixed>  $persistable
      * @param  array<string, mixed>  $validated
+     * @param  array<string, mixed>  $authContext
      */
-    private function persistRecord(Container $container, array $persistable, array $validated): void
+    private function persistRecord(Container $container, array $persistable, array $validated, array $authContext = []): void
     {
         if ($this->record === null) {
             return;
@@ -586,6 +604,7 @@ abstract class AbstractForm
             data: $persistable,
             schema: $this->schema(),
             state: $validated,
+            context: $authContext,
         );
     }
 
@@ -639,7 +658,7 @@ abstract class AbstractForm
                     }
 
                     /** @var array<string, mixed> $row */
-                    $this->promoteNodeUploads($node->getChildren(), $row, $payload, $uploadStore, $transactions, null, $containerTracking);
+                    $this->promoteNodeUploads([...$node->getChildren(), ...$node->getPivotSchema()], $row, $payload, $uploadStore, $transactions, null, $containerTracking);
                     $rows[$index] = $row;
                 }
 
@@ -1085,6 +1104,8 @@ abstract class AbstractForm
                     continue;
                 }
 
+                $repeaterNodes = [...$node->getChildren(), ...$node->getPivotSchema()];
+                $keyName = $this->resolveRepeaterKeyName($node);
                 $rows = [];
                 foreach ($resolved['value'] as $row) {
                     if (! is_array($row)) {
@@ -1093,7 +1114,15 @@ abstract class AbstractForm
 
                     /** @var array<string, mixed> $row */
                     $hydratedRow = [];
-                    $this->hydrateKnownNodes($node->getChildren(), $row, $rootSource, null, $hydratedRow);
+                    $this->hydrateKnownNodes($repeaterNodes, $row, $rootSource, null, $hydratedRow);
+
+                    if ($keyName !== null && ! array_key_exists($keyName, $hydratedRow)) {
+                        $rawKey = $row[$keyName] ?? ($keyName === 'id' ? ($row['id'] ?? null) : null);
+                        if ((is_int($rawKey) || is_string($rawKey)) && $rawKey !== '') {
+                            $hydratedRow[$keyName] = $rawKey;
+                        }
+                    }
+
                     $rows[] = $hydratedRow;
                 }
 
@@ -1293,7 +1322,7 @@ abstract class AbstractForm
         foreach ($nodes as $node) {
             if ($node instanceof Repeater) {
                 $nextPrefix = $this->joinPath($prefix, $node->getName()).'.*';
-                $this->walkSecurityPaths($node->getChildren(), $nextPrefix, $predicate, $paths);
+                $this->walkSecurityPaths([...$node->getChildren(), ...$node->getPivotSchema()], $nextPrefix, $predicate, $paths);
 
                 continue;
             }
@@ -1344,19 +1373,53 @@ abstract class AbstractForm
     private function assertBoundRecordMatchesToken(ContextTokenPayload $payload): void
     {
         if ($this->record === null) {
+            if ($payload->subjectType !== null || $payload->subjectId !== null) {
+                throw new InvalidContextTokenException('The form context token is bound to a record and cannot be used without a matching record.');
+            }
+
             return;
         }
 
-        if ($payload->subjectType !== null && $payload->subjectType !== $this->record::class) {
+        if ($payload->subjectType === null || $payload->subjectType !== $this->record::class) {
             throw new InvalidContextTokenException('The form context token does not match the target record type.');
         }
 
-        if ($payload->subjectId !== null) {
-            $rawKey = $this->record->getKey();
-            $currentId = is_int($rawKey) || is_string($rawKey) ? (string) $rawKey : '';
-            if (! hash_equals((string) $payload->subjectId, $currentId)) {
-                throw new InvalidContextTokenException('The form context token does not match the target record.');
+        if (! $this->record->exists) {
+            if ($payload->subjectId !== null) {
+                throw new InvalidContextTokenException('The form context token does not match an unsaved record.');
             }
+
+            return;
+        }
+
+        if ($payload->subjectId === null) {
+            throw new InvalidContextTokenException('The form context token is missing required record binding.');
+        }
+
+        $rawKey = $this->record->getKey();
+        $currentId = is_int($rawKey) || is_string($rawKey) ? (string) $rawKey : '';
+        if ($currentId === '' || ! hash_equals((string) $payload->subjectId, $currentId)) {
+            throw new InvalidContextTokenException('The form context token does not match the target record.');
+        }
+    }
+
+    private function logPostCommitWarning(
+        Container $container,
+        string $message,
+        ContextTokenPayload $payload,
+        \Throwable $exception,
+    ): void {
+        try {
+            if ($container->bound('log')) {
+                Log::warning($message, [
+                    'form_id' => $this->id(),
+                    'idempotency_key_hash' => hash('sha256', $payload->idempotencyKey),
+                    'exception' => $exception::class,
+                    'error' => $exception->getMessage(),
+                ]);
+            }
+        } catch (\Throwable) {
+            // Logging failure must never override the committed submission outcome.
         }
     }
 

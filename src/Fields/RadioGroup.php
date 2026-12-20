@@ -51,7 +51,9 @@ class RadioGroup extends AbstractOptionField
         return [
             'columns' => $this->columns,
             'direction' => $this->direction,
+            'orientation' => $this->direction,
             'card' => $this->card,
+            'layout' => $this->card ? 'cards' : 'list',
         ];
     }
 }

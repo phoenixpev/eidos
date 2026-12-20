@@ -22,10 +22,7 @@ final class VerifyFormContextToken
     {
         $formKey = $request->route('formKey');
         if (! is_string($formKey) || $formKey === '') {
-            return new JsonResponse([
-                'error' => InvalidContextTokenException::ERROR_CODE,
-                'message' => 'The form context token is invalid or has expired.',
-            ], InvalidContextTokenException::STATUS_CODE);
+            return $this->invalidContextResponse();
         }
 
         $token = $this->extractToken($request);
@@ -38,11 +35,8 @@ final class VerifyFormContextToken
                 expectedFormKey: $formKey,
                 allowSchemaLoad: $allowSchemaLoad,
             );
-        } catch (InvalidContextTokenException $exception) {
-            return new JsonResponse([
-                'error' => InvalidContextTokenException::ERROR_CODE,
-                'message' => $exception->getMessage(),
-            ], InvalidContextTokenException::STATUS_CODE);
+        } catch (InvalidContextTokenException) {
+            return $this->invalidContextResponse();
         }
 
         $request->attributes->set(self::CONTEXT_ATTRIBUTE, $payload);
@@ -57,16 +51,29 @@ final class VerifyFormContextToken
             return trim($headerToken);
         }
 
-        $bodyToken = $request->input('contextToken', $request->input('_contextToken'));
-        if (is_string($bodyToken) && trim($bodyToken) !== '') {
-            return trim($bodyToken);
-        }
-
-        $queryToken = $request->query('token');
-        if (is_string($queryToken) && trim($queryToken) !== '') {
-            return trim($queryToken);
+        if (! $request->isMethod('GET') && ! $request->isMethod('HEAD')) {
+            $bodyToken = $request->isJson()
+                ? $request->json('contextToken', $request->json('_contextToken'))
+                : $request->post('contextToken', $request->post('_contextToken'));
+            if (is_string($bodyToken) && trim($bodyToken) !== '') {
+                return trim($bodyToken);
+            }
         }
 
         return '';
+    }
+
+    private function invalidContextResponse(): JsonResponse
+    {
+        $key = 'form-builder::form-builder.errors.invalid_context_token';
+        $translated = trans($key);
+        $message = is_string($translated) && $translated !== $key
+            ? $translated
+            : 'The form context token is invalid or has expired.';
+
+        return new JsonResponse([
+            'error' => InvalidContextTokenException::ERROR_CODE,
+            'message' => $message,
+        ], InvalidContextTokenException::STATUS_CODE);
     }
 }

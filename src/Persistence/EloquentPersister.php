@@ -28,24 +28,45 @@ final class EloquentPersister
      * @param  array<string, mixed>  $data
      * @param  list<NodeContract>  $schema
      * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $context
      */
-    public function persist(Model $record, array $data, array $schema, array $state = []): Model
+    public function persist(Model $record, array $data, array $schema, array $state = [], array $context = []): Model
     {
-        $effectiveState = $state !== [] ? $state : $data;
-        $attributes = [];
-        /** @var list<Closure(Model): void> $relationCallbacks */
-        $relationCallbacks = [];
+        $execute = function () use ($record, $data, $schema, $state, $context): Model {
+            $effectiveState = $state !== [] ? $state : $data;
+            $attributes = [];
+            /** @var list<Closure(Model): bool> $relationCallbacks */
+            $relationCallbacks = [];
 
-        $this->collectPersistencePlan($schema, $data, $effectiveState, $attributes, $relationCallbacks);
+            $this->collectPersistencePlan($schema, $data, $effectiveState, $attributes, $relationCallbacks, $context);
 
-        $record->fill($attributes);
-        $record->save();
+            $record->fill($attributes);
+            $parentChanged = ! $record->exists || $record->isDirty();
+            $record->save();
 
-        foreach ($relationCallbacks as $callback) {
-            $callback($record);
+            $relationsChanged = false;
+            foreach ($relationCallbacks as $callback) {
+                if ($callback($record)) {
+                    $relationsChanged = true;
+                }
+            }
+
+            if ($relationsChanged && ! $parentChanged && $record->usesTimestamps()) {
+                $record->touch();
+            }
+
+            return $record;
+        };
+
+        $connection = $record->getConnection();
+        if ($connection->transactionLevel() === 0) {
+            /** @var Model $persisted */
+            $persisted = $connection->transaction($execute);
+
+            return $persisted;
         }
 
-        return $record;
+        return $execute();
     }
 
     /**
@@ -53,7 +74,8 @@ final class EloquentPersister
      * @param  array<string, mixed>  $data
      * @param  array<string, mixed>  $state
      * @param  array<string, mixed>  $attributes
-     * @param  list<Closure(Model): void>  $relationCallbacks
+     * @param  list<Closure(Model): bool>  $relationCallbacks
+     * @param  array<string, mixed>  $context
      */
     private function collectPersistencePlan(
         array $nodes,
@@ -61,22 +83,27 @@ final class EloquentPersister
         array $state,
         array &$attributes,
         array &$relationCallbacks,
+        array $context,
     ): void {
         foreach ($nodes as $node) {
+            if (! $this->nodeCanBeSeen($node, $context) || ! $this->nodeCanBeEdited($node, $context)) {
+                continue;
+            }
+
             if ($node instanceof Repeater) {
-                $this->planRepeater($node, $data, $state, $attributes, $relationCallbacks);
+                $this->planRepeater($node, $data, $state, $attributes, $relationCallbacks, $context);
 
                 continue;
             }
 
             if ($node instanceof Group) {
-                $this->planGroup($node, $data, $state, $attributes, $relationCallbacks);
+                $this->planGroup($node, $data, $state, $attributes, $relationCallbacks, $context);
 
                 continue;
             }
 
             if ($node instanceof ContainerContract) {
-                $this->collectPersistencePlan($node->getChildren(), $data, $state, $attributes, $relationCallbacks);
+                $this->collectPersistencePlan($node->getChildren(), $data, $state, $attributes, $relationCallbacks, $context);
 
                 continue;
             }
@@ -108,7 +135,8 @@ final class EloquentPersister
      * @param  array<string, mixed>  $data
      * @param  array<string, mixed>  $state
      * @param  array<string, mixed>  $attributes
-     * @param  list<Closure(Model): void>  $relationCallbacks
+     * @param  list<Closure(Model): bool>  $relationCallbacks
+     * @param  array<string, mixed>  $context
      */
     private function planGroup(
         Group $group,
@@ -116,6 +144,7 @@ final class EloquentPersister
         array $state,
         array &$attributes,
         array &$relationCallbacks,
+        array $context,
     ): void {
         $relationship = $group->getRelationship();
         $prefix = $group->getPrefix();
@@ -133,8 +162,8 @@ final class EloquentPersister
             }
 
             $children = $group->getChildren();
-            $relationCallbacks[] = function (Model $parent) use ($relationship, $children, $groupData, $state): void {
-                $this->persistSingularRelation($parent, $relationship, $children, $groupData, $state);
+            $relationCallbacks[] = function (Model $parent) use ($relationship, $children, $groupData, $state, $context): bool {
+                return $this->persistSingularRelation($parent, $relationship, $children, $groupData, $state, $context);
             };
 
             return;
@@ -148,7 +177,7 @@ final class EloquentPersister
             /** @var array<string, mixed> $nestedData */
             $nestedData = $data[$prefix];
             $nestedAttributes = [];
-            $this->collectPersistencePlan($group->getChildren(), $nestedData, $state, $nestedAttributes, $relationCallbacks);
+            $this->collectPersistencePlan($group->getChildren(), $nestedData, $state, $nestedAttributes, $relationCallbacks, $context);
 
             if ($nestedAttributes !== []) {
                 $attributes[$prefix] = $nestedAttributes;
@@ -157,14 +186,15 @@ final class EloquentPersister
             return;
         }
 
-        $this->collectPersistencePlan($group->getChildren(), $data, $state, $attributes, $relationCallbacks);
+        $this->collectPersistencePlan($group->getChildren(), $data, $state, $attributes, $relationCallbacks, $context);
     }
 
     /**
      * @param  array<string, mixed>  $data
      * @param  array<string, mixed>  $state
      * @param  array<string, mixed>  $attributes
-     * @param  list<Closure(Model): void>  $relationCallbacks
+     * @param  list<Closure(Model): bool>  $relationCallbacks
+     * @param  array<string, mixed>  $context
      */
     private function planRepeater(
         Repeater $repeater,
@@ -172,6 +202,7 @@ final class EloquentPersister
         array $state,
         array &$attributes,
         array &$relationCallbacks,
+        array $context,
     ): void {
         $name = $repeater->getName();
         if ($name === '' || ! array_key_exists($name, $data) || ! is_array($data[$name])) {
@@ -188,14 +219,14 @@ final class EloquentPersister
             return;
         }
 
-        $relationCallbacks[] = function (Model $parent) use ($relationship, $repeater, $rows, $state): void {
-            $this->persistRepeaterRelation($parent, $relationship, $repeater, $rows, $state);
+        $relationCallbacks[] = function (Model $parent) use ($relationship, $repeater, $rows, $state, $context): bool {
+            return $this->persistRepeaterRelation($parent, $relationship, $repeater, $rows, $state, $context);
         };
     }
 
     /**
      * @param  array<string, mixed>  $data
-     * @param  list<Closure(Model): void>  $relationCallbacks
+     * @param  list<Closure(Model): bool>  $relationCallbacks
      */
     private function planOptionRelationship(
         AbstractOptionField $field,
@@ -212,11 +243,15 @@ final class EloquentPersister
         $rawValue = $data[$name];
         $keys = $this->normalizeRelationKeys($rawValue);
 
-        $relationCallbacks[] = static function (Model $parent) use ($relationship, $keys): void {
+        $relationCallbacks[] = static function (Model $parent) use ($relationship, $keys): bool {
             $relation = $parent->{$relationship}();
             if ($relation instanceof BelongsToMany) {
-                $relation->sync($keys);
+                $changes = $relation->sync($keys);
+
+                return $changes['attached'] !== [] || $changes['detached'] !== [] || $changes['updated'] !== [];
             }
+
+            return false;
         };
     }
 
@@ -224,6 +259,7 @@ final class EloquentPersister
      * @param  list<NodeContract>  $children
      * @param  array<string, mixed>  $groupData
      * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $context
      */
     private function persistSingularRelation(
         Model $parent,
@@ -231,35 +267,43 @@ final class EloquentPersister
         array $children,
         array $groupData,
         array $state,
-    ): void {
+        array $context,
+    ): bool {
         $relation = $parent->{$relationship}();
         if (! $relation instanceof HasOne && ! $relation instanceof MorphOne) {
-            return;
+            return false;
         }
 
         $childAttributes = [];
-        /** @var list<Closure(Model): void> $nestedCallbacks */
+        /** @var list<Closure(Model): bool> $nestedCallbacks */
         $nestedCallbacks = [];
 
-        $this->collectPersistencePlan($children, $groupData, $state, $childAttributes, $nestedCallbacks);
+        $this->collectPersistencePlan($children, $groupData, $state, $childAttributes, $nestedCallbacks, $context);
 
         $related = $relation->first();
         if ($related instanceof Model) {
             $related->fill($childAttributes);
+            $changed = $related->isDirty();
             $related->save();
         } else {
             $related = $relation->make($childAttributes);
             $relation->save($related);
+            $changed = true;
         }
 
         foreach ($nestedCallbacks as $callback) {
-            $callback($related);
+            if ($callback($related)) {
+                $changed = true;
+            }
         }
+
+        return $changed;
     }
 
     /**
      * @param  array<int|string, mixed>  $rows
      * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $context
      */
     private function persistRepeaterRelation(
         Model $parent,
@@ -267,31 +311,34 @@ final class EloquentPersister
         Repeater $repeater,
         array $rows,
         array $state,
-    ): void {
+        array $context,
+    ): bool {
         $relation = $parent->{$relationship}();
 
         if ($relation instanceof HasMany || $relation instanceof MorphMany) {
-            $this->syncHasManyRelation($relation, $repeater, $rows, $state);
-
-            return;
+            return $this->syncHasManyRelation($relation, $repeater, $rows, $state, $context);
         }
 
         if ($relation instanceof BelongsToMany) {
-            $this->syncBelongsToManyRepeater($relation, $repeater, $rows, $state);
+            return $this->syncBelongsToManyRepeater($relation, $repeater, $rows, $state, $context);
         }
+
+        return false;
     }
 
     /**
      * @param  HasMany<Model, Model>|MorphMany<Model, Model>  $relation
      * @param  array<int|string, mixed>  $rows
      * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $context
      */
     private function syncHasManyRelation(
         HasMany|MorphMany $relation,
         Repeater $repeater,
         array $rows,
         array $state,
-    ): void {
+        array $context,
+    ): bool {
         $relatedKeyName = $relation->getRelated()->getKeyName();
         $orderColumn = $repeater->getOrderColumn();
         $children = $repeater->getChildren();
@@ -307,6 +354,7 @@ final class EloquentPersister
 
         /** @var array<string, true> $retainedKeys */
         $retainedKeys = [];
+        $changed = false;
         $position = 0;
 
         foreach ($rows as $row) {
@@ -316,10 +364,10 @@ final class EloquentPersister
 
             /** @var array<string, mixed> $row */
             $rowAttributes = [];
-            /** @var list<Closure(Model): void> $nestedCallbacks */
+            /** @var list<Closure(Model): bool> $nestedCallbacks */
             $nestedCallbacks = [];
 
-            $this->collectPersistencePlan($children, $row, $state, $rowAttributes, $nestedCallbacks);
+            $this->collectPersistencePlan($children, $row, $state, $rowAttributes, $nestedCallbacks, $context);
 
             // Never allow mass-assignment to mutate the primary key.
             unset($rowAttributes[$relatedKeyName]);
@@ -334,11 +382,15 @@ final class EloquentPersister
             if ($incomingKeyString !== '' && isset($existingByKey[$incomingKeyString])) {
                 $model = $existingByKey[$incomingKeyString];
                 $model->fill($rowAttributes);
+                if ($model->isDirty()) {
+                    $changed = true;
+                }
                 $model->save();
                 $retainedKeys[$incomingKeyString] = true;
             } else {
                 $model = $relation->make($rowAttributes);
                 $relation->save($model);
+                $changed = true;
                 $newKey = $model->getKey();
                 if (is_int($newKey) || is_string($newKey)) {
                     $retainedKeys[(string) $newKey] = true;
@@ -346,7 +398,9 @@ final class EloquentPersister
             }
 
             foreach ($nestedCallbacks as $callback) {
-                $callback($model);
+                if ($callback($model)) {
+                    $changed = true;
+                }
             }
 
             $position++;
@@ -355,21 +409,26 @@ final class EloquentPersister
         foreach ($existingByKey as $key => $existingModel) {
             if (! isset($retainedKeys[$key])) {
                 $existingModel->delete();
+                $changed = true;
             }
         }
+
+        return $changed;
     }
 
     /**
      * @param  BelongsToMany<Model, Model>  $relation
      * @param  array<int|string, mixed>  $rows
      * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $context
      */
     private function syncBelongsToManyRepeater(
         BelongsToMany $relation,
         Repeater $repeater,
         array $rows,
         array $state,
-    ): void {
+        array $context,
+    ): bool {
         $relatedKeyName = $relation->getRelated()->getKeyName();
         $pivotSchema = $repeater->getPivotSchema();
         $orderColumn = $repeater->getOrderColumn();
@@ -402,11 +461,11 @@ final class EloquentPersister
                 : $row;
             /** @var array<string, mixed> $pivotSource */
             $pivotAttributes = [];
-            /** @var list<Closure(Model): void> $unusedCallbacks */
+            /** @var list<Closure(Model): bool> $unusedCallbacks */
             $unusedCallbacks = [];
 
             if ($pivotSchema !== []) {
-                $this->collectPersistencePlan($pivotSchema, $pivotSource, $state, $pivotAttributes, $unusedCallbacks);
+                $this->collectPersistencePlan($pivotSchema, $pivotSource, $state, $pivotAttributes, $unusedCallbacks, $context);
             }
 
             if ($orderColumn !== null) {
@@ -417,7 +476,9 @@ final class EloquentPersister
             $position++;
         }
 
-        $relation->sync($syncPayload);
+        $changes = $relation->sync($syncPayload);
+
+        return $changes['attached'] !== [] || $changes['detached'] !== [] || $changes['updated'] !== [];
     }
 
     /**
@@ -471,13 +532,47 @@ final class EloquentPersister
             return [];
         }
 
+        /** @var array<string, true> $seen */
+        $seen = [];
         $keys = [];
         foreach ($raw as $entry) {
-            if ((is_int($entry) || is_string($entry)) && $entry !== '' && ! in_array($entry, $keys, true)) {
-                $keys[] = $entry;
+            if ((! is_int($entry) && ! is_string($entry)) || $entry === '') {
+                continue;
             }
+
+            $lookup = (is_int($entry) ? 'i:' : 's:').$entry;
+            if (isset($seen[$lookup])) {
+                continue;
+            }
+
+            $seen[$lookup] = true;
+            $keys[] = $entry;
         }
 
         return $keys;
+    }
+
+    /**
+     * @param  array<string, mixed>  $context
+     */
+    private function nodeCanBeSeen(NodeContract $node, array $context): bool
+    {
+        if (method_exists($node, 'canBeSeen')) {
+            return $node->canBeSeen($context) !== false;
+        }
+
+        return true;
+    }
+
+    /**
+     * @param  array<string, mixed>  $context
+     */
+    private function nodeCanBeEdited(NodeContract $node, array $context): bool
+    {
+        if (method_exists($node, 'canBeEdited')) {
+            return $node->canBeEdited($context) !== false;
+        }
+
+        return true;
     }
 }
