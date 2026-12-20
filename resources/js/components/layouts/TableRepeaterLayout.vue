@@ -1,0 +1,519 @@
+<script setup lang="ts">
+import { computed, defineComponent, inject, toRaw, type PropType } from 'vue';
+import {
+    provideRepeaterRow,
+    useFormBuilderRegistry,
+    useFormRuntime,
+    useNextHeadingLevel,
+    useRepeaterRow,
+} from '../../composables/context';
+import { cn } from '../../engine/cn';
+import {
+    cloneValue,
+    collectFieldNodes,
+    deepEqual,
+    getByPath,
+    isPlainObject,
+    resolveFieldModelPath,
+    setByPathMutable,
+} from '../../engine/path';
+import { ACTION_VARIANT_CLASSES, THEME_PRESET_CLASSES } from '../../engine/theme';
+import { DATA_SLOT, REPEATER_COMPONENTS } from '../../registry/constants';
+import type { ContainerSchema, FieldSchema, RepeaterRowScope, SchemaNode } from '../../types';
+import FormField from '../core/FormField.vue';
+import { FORM_VIEW_MODE_KEY } from '../core/FormProvider.vue';
+
+const RepeaterRowProvider = defineComponent({
+    name: 'TableRepeaterRowProvider',
+    props: {
+        scope: {
+            type: Object as PropType<RepeaterRowScope>,
+            required: true,
+        },
+    },
+    setup(providerProps, { slots }) {
+        provideRepeaterRow(() => providerProps.scope);
+        return () => slots.default?.();
+    },
+});
+
+const props = withDefaults(
+    defineProps<{
+        node: ContainerSchema;
+        parentVisible?: boolean;
+        parentDisabled?: boolean;
+        parentReadonly?: boolean;
+        rowScope?: RepeaterRowScope | null;
+    }>(),
+    {
+        parentVisible: true,
+        parentDisabled: false,
+        parentReadonly: false,
+        rowScope: undefined,
+    },
+);
+
+const runtime = useFormRuntime();
+const registry = useFormBuilderRegistry();
+const injectedRowScope = useRepeaterRow();
+const headingLevel = useNextHeadingLevel();
+const isViewMode = inject(
+    FORM_VIEW_MODE_KEY,
+    computed(() => false),
+);
+
+const effectiveParentScope = computed<RepeaterRowScope | null>(() => {
+    return props.rowScope !== undefined ? props.rowScope : injectedRowScope.value;
+});
+
+const repeaterPath = computed<string>(() =>
+    resolveFieldModelPath(props.node.path, effectiveParentScope.value),
+);
+
+const containerState = computed(() =>
+    runtime.getContainerState(
+        props.node,
+        effectiveParentScope.value,
+        props.parentVisible,
+        props.parentDisabled,
+        props.parentReadonly,
+    ),
+);
+
+const compositeErrors = computed<string[]>(() => runtime.getCompositeErrors(repeaterPath.value));
+
+const columns = computed<FieldSchema[]>(() =>
+    collectFieldNodes(props.node.children, { includeRepeaters: false }).map((field) => ({
+        ...field,
+        labelPosition: 'hidden',
+    })),
+);
+
+const rows = computed<Record<string, unknown>[]>(() => {
+    const raw = runtime.getValue(repeaterPath.value);
+    if (!Array.isArray(raw)) {
+        return [];
+    }
+    return raw.map((item) => (isPlainObject(item) ? item : {}));
+});
+
+const rowKeyMap = new WeakMap<object, string>();
+let rowKeyCounter = 0;
+
+function getRowKey(row: Record<string, unknown>): string {
+    const raw = toRaw(row);
+    const existing = rowKeyMap.get(raw);
+    if (existing) {
+        return existing;
+    }
+    rowKeyCounter += 1;
+    const key = `trow-${rowKeyCounter}`;
+    rowKeyMap.set(raw, key);
+    return key;
+}
+
+const minItems = computed<number>(() => {
+    const raw = props.node.props.minItems;
+    return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 0;
+});
+
+const maxItems = computed<number | null>(() => {
+    const raw = props.node.props.maxItems;
+    return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : null;
+});
+
+const addLabel = computed<string>(() => {
+    return typeof props.node.props.addLabel === 'string' && props.node.props.addLabel.length > 0
+        ? props.node.props.addLabel
+        : 'Add item';
+});
+
+const emptyMessage = computed<string>(() => {
+    return typeof props.node.props.emptyMessage === 'string' &&
+        props.node.props.emptyMessage.length > 0
+        ? props.node.props.emptyMessage
+        : 'No items added yet.';
+});
+
+const isCloneable = computed<boolean>(() => props.node.props.cloneable === true);
+const isReorderable = computed<boolean>(() => props.node.props.reorderable !== false);
+
+const preset = computed(() => runtime.schema.value.ui.theme);
+const headingTag = computed<string>(() => `h${headingLevel.value}`);
+
+const isInteractive = computed<boolean>(
+    () => !containerState.value.disabled && !containerState.value.readonly && !isViewMode.value,
+);
+const canAdd = computed<boolean>(
+    () => isInteractive.value && (maxItems.value === null || rows.value.length < maxItems.value),
+);
+const canRemove = computed<boolean>(
+    () => isInteractive.value && rows.value.length > minItems.value,
+);
+
+const plusIcon = computed(() => registry.resolveIcon('plus'));
+const trashIcon = computed(() => registry.resolveIcon('trash-2'));
+const copyIcon = computed(() => registry.resolveIcon('copy'));
+const arrowUpIcon = computed(() => registry.resolveIcon('arrow-up'));
+const arrowDownIcon = computed(() => registry.resolveIcon('arrow-down'));
+
+function stripRepeaterPrefix(fieldPath: string): string {
+    if (fieldPath.startsWith('$.')) {
+        return fieldPath.slice(2);
+    }
+    const base = props.node.path;
+    if (base && fieldPath.startsWith(`${base}.`)) {
+        return fieldPath.slice(base.length + 1);
+    }
+    if (props.node.name && fieldPath.startsWith(`${props.node.name}.`)) {
+        return fieldPath.slice(props.node.name.length + 1);
+    }
+    return fieldPath;
+}
+
+function buildDefaultRow(nodes: SchemaNode[]): Record<string, unknown> {
+    const row: Record<string, unknown> = {};
+
+    const walk = (list: SchemaNode[]): void => {
+        for (const child of list) {
+            if (child.nodeType === 'display') {
+                continue;
+            }
+            if (child.nodeType === 'container') {
+                if (REPEATER_COMPONENTS.has(child.component)) {
+                    setByPathMutable(row, stripRepeaterPrefix(child.path), []);
+                    continue;
+                }
+                walk(child.children);
+                continue;
+            }
+            setByPathMutable(
+                row,
+                stripRepeaterPrefix(child.path),
+                child.default !== undefined ? cloneValue(child.default) : null,
+            );
+        }
+    };
+
+    walk(nodes);
+    return row;
+}
+
+const rowItems = computed(() =>
+    rows.value.map((row, index) => {
+        const key = getRowKey(row);
+        const itemPath = `${repeaterPath.value}.${index}`;
+        const scope: RepeaterRowScope = {
+            path: itemPath,
+            index,
+            row,
+            parent: effectiveParentScope.value,
+        };
+        const errorCount = runtime.getErrorCountForPath(itemPath);
+        const initialRow = getByPath(runtime.initialValues.value as Record<string, unknown>, itemPath);
+        const isDirty = !deepEqual(row, initialRow);
+        return { key, index, row, scope, errorCount, isDirty };
+    }),
+);
+
+function commitRows(nextRows: Record<string, unknown>[]): void {
+    runtime.setValue(repeaterPath.value, nextRows);
+}
+
+function addItem(): void {
+    if (!canAdd.value) {
+        return;
+    }
+    commitRows([...rows.value, buildDefaultRow(props.node.children)]);
+}
+
+function removeItem(index: number): void {
+    if (!canRemove.value) {
+        return;
+    }
+    commitRows(rows.value.filter((_, idx) => idx !== index));
+}
+
+function cloneItem(index: number): void {
+    if (!canAdd.value || !isCloneable.value) {
+        return;
+    }
+    const source = rows.value[index];
+    if (!source) {
+        return;
+    }
+    const nextRows = [...rows.value];
+    nextRows.splice(index + 1, 0, cloneValue(source));
+    commitRows(nextRows);
+}
+
+function moveItem(from: number, to: number): void {
+    if (!isInteractive.value || !isReorderable.value) {
+        return;
+    }
+    if (to < 0 || to >= rows.value.length || from === to) {
+        return;
+    }
+    const nextRows = [...rows.value];
+    const [moved] = nextRows.splice(from, 1);
+    if (!moved) {
+        return;
+    }
+    nextRows.splice(to, 0, moved);
+    commitRows(nextRows);
+}
+
+const iconButtonClasses =
+    'inline-flex items-center justify-center rounded-[var(--radius-fb-input)] p-1.5 text-fb-muted fb-touch-target motion-safe:transition-colors hover:bg-fb-surface-muted hover:text-fb-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring disabled:cursor-not-allowed disabled:opacity-40 print:hidden';
+</script>
+
+<template>
+    <div
+        v-if="containerState.visible"
+        :data-slot="DATA_SLOT.repeater"
+        :data-form-field="repeaterPath"
+        :data-invalid="containerState.errorCount > 0 ? 'true' : undefined"
+        :data-dirty="containerState.isDirty ? 'true' : undefined"
+        class="space-y-3"
+    >
+        <div
+            v-if="props.node.label || props.node.description || canAdd"
+            class="flex flex-wrap items-center justify-between gap-2 text-start"
+        >
+            <div class="min-w-0 space-y-0.5">
+                <div v-if="props.node.label" class="flex flex-wrap items-center gap-2">
+                    <component :is="headingTag" class="text-sm font-semibold text-fb-foreground">
+                        {{ props.node.label }}
+                    </component>
+                    <span
+                        v-if="containerState.isDirty"
+                        class="inline-block size-2 rounded-full bg-fb-warning"
+                        title="Unsaved changes"
+                    >
+                        <span class="sr-only">Unsaved changes</span>
+                    </span>
+                    <span
+                        v-if="containerState.errorCount > 0"
+                        class="inline-flex items-center rounded-full bg-fb-danger px-2 py-0.5 text-xs font-medium text-fb-danger-foreground"
+                    >
+                        {{ containerState.errorCount }}
+                        <span class="sr-only">
+                            {{ containerState.errorCount === 1 ? 'error' : 'errors' }}
+                        </span>
+                    </span>
+                </div>
+                <p v-if="props.node.description" class="text-sm text-fb-muted">
+                    {{ props.node.description }}
+                </p>
+            </div>
+
+            <button
+                v-if="isInteractive && rows.length > 0"
+                type="button"
+                :disabled="!canAdd"
+                :class="
+                    cn(
+                        'inline-flex items-center gap-1.5 rounded-[var(--radius-fb-input)] px-3 py-1.5 text-xs font-medium fb-touch-target motion-safe:transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 print:hidden',
+                        ACTION_VARIANT_CLASSES.outline,
+                    )
+                "
+                @click="addItem"
+            >
+                <component :is="plusIcon" v-if="plusIcon" class="size-3.5" aria-hidden="true" />
+                <svg
+                    v-else
+                    class="size-3.5"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    aria-hidden="true"
+                >
+                    <path d="M12 5v14M5 12h14" stroke-linecap="round" />
+                </svg>
+                <span>{{ addLabel }}</span>
+            </button>
+        </div>
+
+        <div
+            v-if="compositeErrors.length > 0"
+            :data-slot="DATA_SLOT.fieldError"
+            role="alert"
+            class="rounded-[var(--radius-fb-input)] border border-fb-danger/40 bg-fb-danger/5 px-3 py-2 text-start text-sm text-fb-danger"
+        >
+            <p v-for="(err, idx) in compositeErrors" :key="idx">
+                {{ err }}
+            </p>
+        </div>
+
+        <div
+            v-if="rowItems.length === 0"
+            class="flex flex-col items-center justify-center gap-3 rounded-[var(--radius-fb-card)] border border-dashed border-fb-border bg-fb-surface-muted/40 px-4 py-8 text-center"
+        >
+            <p class="text-sm text-fb-muted">{{ emptyMessage }}</p>
+            <button
+                v-if="canAdd"
+                type="button"
+                :class="
+                    cn(
+                        'inline-flex items-center gap-1.5 rounded-[var(--radius-fb-input)] px-4 py-2 text-sm font-medium fb-touch-target motion-safe:transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 print:hidden',
+                        ACTION_VARIANT_CLASSES.primary,
+                    )
+                "
+                @click="addItem"
+            >
+                <component :is="plusIcon" v-if="plusIcon" class="size-4" aria-hidden="true" />
+                <svg
+                    v-else
+                    class="size-4"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    aria-hidden="true"
+                >
+                    <path d="M12 5v14M5 12h14" stroke-linecap="round" />
+                </svg>
+                <span>{{ addLabel }}</span>
+            </button>
+        </div>
+
+        <div
+            v-else
+            :class="cn('overflow-x-auto', THEME_PRESET_CLASSES[preset].card)"
+        >
+            <table class="w-full min-w-full border-collapse text-start text-sm">
+                <caption v-if="props.node.label" class="sr-only">
+                    {{ props.node.label }}
+                </caption>
+                <thead class="border-b border-fb-border bg-fb-surface-muted/60">
+                    <tr>
+                        <th
+                            v-for="col in columns"
+                            :key="col.path || col.name"
+                            scope="col"
+                            class="px-3 py-2.5 text-start text-xs font-semibold text-fb-foreground"
+                        >
+                            <span>{{ col.label }}</span>
+                            <span
+                                v-if="col.required"
+                                class="ms-0.5 text-fb-danger"
+                                aria-hidden="true"
+                            >*</span>
+                            <span v-if="col.required" class="sr-only"> (required)</span>
+                        </th>
+                        <th
+                            v-if="isInteractive"
+                            scope="col"
+                            class="w-px whitespace-nowrap px-3 py-2.5 text-end text-xs font-semibold text-fb-foreground print:hidden"
+                        >
+                            <span class="sr-only">Row actions</span>
+                        </th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-fb-border">
+                    <tr
+                        v-for="item in rowItems"
+                        :key="item.key"
+                        :data-slot="DATA_SLOT.repeaterItem"
+                        :data-repeater-index="item.index"
+                        :data-invalid="item.errorCount > 0 ? 'true' : undefined"
+                        :data-dirty="item.isDirty ? 'true' : undefined"
+                        :class="cn('align-top', item.errorCount > 0 ? 'bg-fb-danger/5' : '')"
+                    >
+                        <RepeaterRowProvider :scope="item.scope">
+                            <td
+                                v-for="col in columns"
+                                :key="col.path || col.name"
+                                class="min-w-32 px-3 py-2"
+                            >
+                                <FormField
+                                    :field="col"
+                                    :row-scope="item.scope"
+                                    :parent-visible="containerState.visible"
+                                    :parent-disabled="containerState.disabled"
+                                    :parent-readonly="containerState.readonly"
+                                />
+                            </td>
+                        </RepeaterRowProvider>
+                        <td
+                            v-if="isInteractive"
+                            class="whitespace-nowrap px-2 py-2 text-end print:hidden"
+                        >
+                            <div class="inline-flex items-center justify-end gap-0.5">
+                                <span
+                                    v-if="item.isDirty"
+                                    class="me-1 inline-block size-1.5 rounded-full bg-fb-warning"
+                                    title="Unsaved changes"
+                                >
+                                    <span class="sr-only">Unsaved changes</span>
+                                </span>
+                                <span
+                                    v-if="item.errorCount > 0"
+                                    class="me-1 inline-flex items-center rounded-full bg-fb-danger px-1.5 py-0.5 text-[11px] font-semibold leading-none text-fb-danger-foreground"
+                                >
+                                    {{ item.errorCount }}
+                                    <span class="sr-only">
+                                        {{ item.errorCount === 1 ? 'error' : 'errors' }}
+                                    </span>
+                                </span>
+                                <template v-if="isReorderable">
+                                    <button
+                                        type="button"
+                                        :disabled="item.index === 0"
+                                        :aria-label="`Move row ${item.index + 1} up`"
+                                        :class="iconButtonClasses"
+                                        @click="moveItem(item.index, item.index - 1)"
+                                    >
+                                        <component :is="arrowUpIcon" v-if="arrowUpIcon" class="size-4" aria-hidden="true" />
+                                        <svg v-else class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                                            <path d="m18 15-6-6-6 6" stroke-linecap="round" stroke-linejoin="round" />
+                                        </svg>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        :disabled="item.index === rowItems.length - 1"
+                                        :aria-label="`Move row ${item.index + 1} down`"
+                                        :class="iconButtonClasses"
+                                        @click="moveItem(item.index, item.index + 1)"
+                                    >
+                                        <component :is="arrowDownIcon" v-if="arrowDownIcon" class="size-4" aria-hidden="true" />
+                                        <svg v-else class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                                            <path d="m6 9 6 6 6-6" stroke-linecap="round" stroke-linejoin="round" />
+                                        </svg>
+                                    </button>
+                                </template>
+                                <button
+                                    v-if="isCloneable"
+                                    type="button"
+                                    :disabled="!canAdd"
+                                    :aria-label="`Duplicate row ${item.index + 1}`"
+                                    :class="iconButtonClasses"
+                                    @click="cloneItem(item.index)"
+                                >
+                                    <component :is="copyIcon" v-if="copyIcon" class="size-4" aria-hidden="true" />
+                                    <svg v-else class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                                        <rect x="9" y="9" width="11" height="11" rx="2" />
+                                        <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                                    </svg>
+                                </button>
+                                <button
+                                    type="button"
+                                    :disabled="!canRemove"
+                                    :aria-label="`Remove row ${item.index + 1}`"
+                                    :class="cn(iconButtonClasses, 'hover:text-fb-danger')"
+                                    @click="removeItem(item.index)"
+                                >
+                                    <component :is="trashIcon" v-if="trashIcon" class="size-4" aria-hidden="true" />
+                                    <svg v-else class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                                        <path d="M3 6h18M8 6V4h8v2m-9 0 1 14h8l1-14" stroke-linecap="round" stroke-linejoin="round" />
+                                    </svg>
+                                </button>
+                            </div>
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+</template>

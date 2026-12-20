@@ -1,0 +1,267 @@
+<script setup lang="ts">
+import { TabsContent, TabsList, TabsRoot, TabsTrigger } from 'reka-ui';
+import { computed, inject, shallowRef, watch } from 'vue';
+import {
+    useFormBuilderRegistry,
+    useFormRuntime,
+    useNextHeadingLevel,
+} from '../../composables/context';
+import { cn } from '../../engine/cn';
+import { resolveGapClass, resolveGridColsClass } from '../../engine/theme';
+import { DATA_SLOT } from '../../registry/constants';
+import type { ContainerSchema, RepeaterRowScope } from '../../types';
+import FormNode from '../core/FormNode.vue';
+import { FORM_VIEW_MODE_KEY } from '../core/FormProvider.vue';
+
+const props = withDefaults(
+    defineProps<{
+        node: ContainerSchema;
+        parentVisible?: boolean;
+        parentDisabled?: boolean;
+        parentReadonly?: boolean;
+        rowScope?: RepeaterRowScope | null;
+    }>(),
+    {
+        parentVisible: true,
+        parentDisabled: false,
+        parentReadonly: false,
+        rowScope: undefined,
+    },
+);
+
+const runtime = useFormRuntime();
+const registry = useFormBuilderRegistry();
+const headingLevel = useNextHeadingLevel();
+const isViewMode = inject(
+    FORM_VIEW_MODE_KEY,
+    computed(() => false),
+);
+
+const containerState = computed(() =>
+    runtime.getContainerState(
+        props.node,
+        props.rowScope ?? null,
+        props.parentVisible,
+        props.parentDisabled,
+        props.parentReadonly,
+    ),
+);
+
+const headingTag = computed<string>(() => `h${headingLevel.value}`);
+
+const tabEntries = computed(() => {
+    return props.node.children
+        .filter(
+            (child): child is ContainerSchema =>
+                child.nodeType === 'container' && child.component === 'tab',
+        )
+        .map((tab) => ({
+            node: tab,
+            state: runtime.getContainerState(
+                tab,
+                props.rowScope ?? null,
+                containerState.value.visible,
+                containerState.value.disabled,
+                containerState.value.readonly,
+            ),
+            icon: registry.resolveIcon(tab.icon),
+            key: tab.name || tab.path,
+        }))
+        .filter((entry) => entry.state.visible);
+});
+
+const defaultTab = computed<string>(() => {
+    const requested = props.node.props.defaultTab;
+    if (typeof requested === 'string' && tabEntries.value.some((t) => t.key === requested)) {
+        return requested;
+    }
+    return tabEntries.value[0]?.key ?? '';
+});
+
+const activeTab = shallowRef<string>(defaultTab.value);
+
+watch(
+    tabEntries,
+    (entries) => {
+        if (entries.length === 0) {
+            activeTab.value = '';
+            return;
+        }
+        if (!entries.some((entry) => entry.key === activeTab.value)) {
+            const first = entries[0];
+            if (first) {
+                activeTab.value = first.key;
+            }
+        }
+    },
+    { immediate: true },
+);
+
+const gap = computed<number>(() => {
+    const raw = props.node.props.gap;
+    return typeof raw === 'number' && Number.isFinite(raw) ? raw : runtime.schema.value.ui.gap;
+});
+
+function getTabGridClasses(tab: ContainerSchema): string {
+    const cols =
+        typeof tab.props.columns === 'number' && Number.isFinite(tab.props.columns)
+            ? tab.props.columns
+            : runtime.schema.value.ui.columns;
+    const tabGap =
+        typeof tab.props.gap === 'number' && Number.isFinite(tab.props.gap)
+            ? tab.props.gap
+            : gap.value;
+    return cn('grid', resolveGridColsClass(cols), resolveGapClass(tabGap));
+}
+
+function handleTabChange(next: string | number): void {
+    activeTab.value = String(next);
+}
+</script>
+
+<template>
+    <div
+        v-if="containerState.visible && tabEntries.length > 0"
+        :data-invalid="containerState.errorCount > 0 ? 'true' : undefined"
+        :data-dirty="containerState.isDirty ? 'true' : undefined"
+        class="space-y-3"
+    >
+        <div
+            v-if="containerState.compositeErrors.length > 0"
+            :data-slot="DATA_SLOT.fieldError"
+            role="alert"
+            class="rounded-[var(--radius-fb-input)] border border-fb-danger/40 bg-fb-danger/5 px-3 py-2 text-start text-sm text-fb-danger"
+        >
+            <p v-for="(err, idx) in containerState.compositeErrors" :key="idx">
+                {{ err }}
+            </p>
+        </div>
+
+        <div v-if="isViewMode" class="space-y-6">
+            <section
+                v-for="tab in tabEntries"
+                :key="tab.key"
+                class="space-y-3 break-inside-avoid rounded-[var(--radius-fb-card)] border border-fb-border p-4 print:border-0 print:p-0"
+            >
+                <div class="flex items-center gap-2 border-b border-fb-border pb-2 text-start">
+                    <component
+                        :is="tab.icon"
+                        v-if="tab.icon"
+                        class="size-4 shrink-0 text-fb-muted"
+                        aria-hidden="true"
+                    />
+                    <component :is="headingTag" class="text-sm font-semibold text-fb-foreground">
+                        {{ tab.node.label ?? tab.node.name }}
+                    </component>
+                </div>
+                <p v-if="tab.node.description" class="text-start text-sm text-fb-muted">
+                    {{ tab.node.description }}
+                </p>
+                <div :class="getTabGridClasses(tab.node)">
+                    <FormNode
+                        v-for="child in tab.node.children"
+                        :key="child.path || child.name"
+                        :node="child"
+                        :parent-visible="tab.state.visible"
+                        :parent-disabled="tab.state.disabled"
+                        :parent-readonly="tab.state.readonly"
+                        :row-scope="props.rowScope"
+                    />
+                </div>
+            </section>
+        </div>
+
+        <TabsRoot
+            v-else
+            :model-value="activeTab"
+            :unmount-on-hide="false"
+            class="space-y-4"
+            @update:model-value="handleTabChange"
+        >
+            <TabsList
+                class="flex flex-wrap gap-1 border-b border-fb-border pb-px print:hidden"
+                :aria-label="props.node.label ?? 'Form sections'"
+            >
+                <TabsTrigger
+                    v-for="tab in tabEntries"
+                    :key="tab.key"
+                    :value="tab.key"
+                    :disabled="tab.state.disabled"
+                    :class="
+                        cn(
+                            'inline-flex items-center gap-2 border-b-2 border-transparent px-3 py-2 text-sm font-medium text-fb-muted fb-touch-target',
+                            'motion-safe:transition-colors hover:text-fb-foreground',
+                            'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-fb-ring',
+                            'data-[state=active]:border-fb-primary data-[state=active]:text-fb-foreground',
+                            'disabled:cursor-not-allowed disabled:opacity-50',
+                        )
+                    "
+                >
+                    <component
+                        :is="tab.icon"
+                        v-if="tab.icon"
+                        class="size-4 shrink-0"
+                        aria-hidden="true"
+                    />
+                    <span>{{ tab.node.label ?? tab.node.name }}</span>
+                    <span
+                        v-if="tab.state.isDirty"
+                        class="inline-block size-1.5 rounded-full bg-fb-warning"
+                        title="Unsaved changes"
+                    >
+                        <span class="sr-only">Unsaved changes</span>
+                    </span>
+                    <span
+                        v-if="tab.state.errorCount > 0"
+                        class="inline-flex min-w-5 items-center justify-center rounded-full bg-fb-danger px-1.5 py-0.5 text-[11px] font-semibold leading-none text-fb-danger-foreground"
+                    >
+                        {{ tab.state.errorCount }}
+                        <span class="sr-only">
+                            {{ tab.state.errorCount === 1 ? 'error' : 'errors' }}
+                        </span>
+                    </span>
+                </TabsTrigger>
+            </TabsList>
+
+            <TabsContent
+                v-for="tab in tabEntries"
+                :key="tab.key"
+                :value="tab.key"
+                class="space-y-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring data-[state=inactive]:hidden print:block! print:space-y-3 print:border-t print:border-fb-border print:pt-4"
+            >
+                <div class="hidden items-center gap-2 text-start print:flex">
+                    <component :is="headingTag" class="text-sm font-semibold text-fb-foreground">
+                        {{ tab.node.label ?? tab.node.name }}
+                    </component>
+                </div>
+
+                <p v-if="tab.node.description" class="text-start text-sm text-fb-muted">
+                    {{ tab.node.description }}
+                </p>
+
+                <div
+                    v-if="tab.state.compositeErrors.length > 0"
+                    :data-slot="DATA_SLOT.fieldError"
+                    role="alert"
+                    class="rounded-[var(--radius-fb-input)] border border-fb-danger/40 bg-fb-danger/5 px-3 py-2 text-start text-sm text-fb-danger"
+                >
+                    <p v-for="(err, idx) in tab.state.compositeErrors" :key="idx">
+                        {{ err }}
+                    </p>
+                </div>
+
+                <div :class="getTabGridClasses(tab.node)">
+                    <FormNode
+                        v-for="child in tab.node.children"
+                        :key="child.path || child.name"
+                        :node="child"
+                        :parent-visible="tab.state.visible"
+                        :parent-disabled="tab.state.disabled"
+                        :parent-readonly="tab.state.readonly"
+                        :row-scope="props.rowScope"
+                    />
+                </div>
+            </TabsContent>
+        </TabsRoot>
+    </div>
+</template>
