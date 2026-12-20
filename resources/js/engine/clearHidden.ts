@@ -8,11 +8,14 @@ import type {
 import { evaluateCondition } from './evaluateCondition';
 import {
     cloneValue,
+    deepEqual,
     getByPath,
     isPlainObject,
     resolveFieldModelPath,
     setByPathMutable,
 } from './path';
+
+export const MAX_CASCADE_PASSES = 10;
 
 export interface ClearHiddenEntry {
     path: string;
@@ -158,13 +161,24 @@ export function applyClearHiddenToSnapshot(
     formDefault: ClearWhenHidden,
 ): Record<string, unknown> {
     const snapshot = cloneValue(state);
-    const toClear = collectHiddenFieldsToClear(nodes, snapshot, {
-        formDefault,
-        phase: 'submit',
-    });
 
-    for (const entry of toClear) {
-        setByPathMutable(snapshot, entry.path, entry.clearedValue);
+    for (let pass = 0; pass < MAX_CASCADE_PASSES; pass += 1) {
+        const toClear = collectHiddenFieldsToClear(nodes, snapshot, {
+            formDefault,
+            phase: 'submit',
+        });
+
+        let changed = false;
+        for (const entry of toClear) {
+            if (!deepEqual(getByPath(snapshot, entry.path), entry.clearedValue)) {
+                setByPathMutable(snapshot, entry.path, cloneValue(entry.clearedValue));
+                changed = true;
+            }
+        }
+
+        if (!changed) {
+            break;
+        }
     }
 
     return snapshot;
