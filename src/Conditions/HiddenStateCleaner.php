@@ -26,6 +26,8 @@ final class HiddenStateCleaner
 {
     public const CONTEXT_FRAMES_KEY = '__frames';
 
+    private const MAX_CASCADE_PASSES = 10;
+
     /**
      * Clean submitted/live state against authorization, visibility, and clearWhenHidden rules.
      *
@@ -42,25 +44,13 @@ final class HiddenStateCleaner
         array $context = [],
         bool $isSubmit = true,
     ): array {
-        $cleaned = $state;
-        $hiddenPaths = [];
-
-        $this->walkNodes(
+        return $this->runPasses(
             nodes: $nodes,
-            snapshot: $state,
-            cleaned: $cleaned,
-            hiddenPaths: $hiddenPaths,
+            state: $state,
             originalState: $originalState,
             context: $context,
             isSubmit: $isSubmit,
-            ancestorCannotSee: false,
-            ancestorCannotEdit: false,
-            ancestorHidden: false,
-            frames: [],
-            currentPrefix: null,
-        );
-
-        return $cleaned;
+        )['cleaned'];
     }
 
     /**
@@ -77,30 +67,73 @@ final class HiddenStateCleaner
         array $context = [],
         bool $isSubmit = true,
     ): array {
-        $cleaned = $state;
-        $hiddenPaths = [];
-
-        $this->walkNodes(
+        return $this->runPasses(
             nodes: $nodes,
-            snapshot: $state,
-            cleaned: $cleaned,
-            hiddenPaths: $hiddenPaths,
+            state: $state,
             originalState: [],
             context: $context,
             isSubmit: $isSubmit,
-            ancestorCannotSee: false,
-            ancestorCannotEdit: false,
-            ancestorHidden: false,
-            frames: [],
-            currentPrefix: null,
-        );
+        )['hiddenPaths'];
+    }
 
-        return array_values(array_unique($hiddenPaths));
+    /**
+     * Re-run passes until state stabilizes (bounded by MAX_CASCADE_PASSES for cycles).
+     *
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $originalState
+     * @param  array<string, mixed>  $context
+     * @return array{cleaned: array<string, mixed>, hiddenPaths: list<string>}
+     */
+    private function runPasses(
+        array $nodes,
+        array $state,
+        array $originalState,
+        array $context,
+        bool $isSubmit,
+    ): array {
+        $cleaned = $state;
+        /** @var list<string> $allHiddenPaths */
+        $allHiddenPaths = [];
+
+        for ($pass = 0; $pass < self::MAX_CASCADE_PASSES; $pass++) {
+            $snapshot = $cleaned;
+            /** @var list<string> $passHiddenPaths */
+            $passHiddenPaths = [];
+
+            $this->walkNodes(
+                nodes: $nodes,
+                snapshot: $snapshot,
+                cleaned: $cleaned,
+                hiddenPaths: $passHiddenPaths,
+                originalState: $originalState,
+                context: $context,
+                isSubmit: $isSubmit,
+                ancestorCannotSee: false,
+                ancestorCannotEdit: false,
+                ancestorHidden: false,
+                frames: [],
+                currentPrefix: null,
+            );
+
+            if ($passHiddenPaths !== []) {
+                $allHiddenPaths = [...$allHiddenPaths, ...$passHiddenPaths];
+            }
+
+            if ($cleaned === $snapshot) {
+                break;
+            }
+        }
+
+        return [
+            'cleaned' => $cleaned,
+            'hiddenPaths' => array_values(array_unique($allHiddenPaths)),
+        ];
     }
 
     /**
      * @param  list<NodeContract>  $nodes
-     * @param  array<string, mixed>  $snapshot  Immutable original state for condition evaluation.
+     * @param  array<string, mixed>  $snapshot  Immutable state snapshot for the current pass.
      * @param  array<string, mixed>  $cleaned
      * @param  list<string>  $hiddenPaths
      * @param  array<string, mixed>  $originalState
