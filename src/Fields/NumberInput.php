@@ -65,6 +65,10 @@ class NumberInput extends AbstractField
         $rules = parent::getRules($state);
         $typeRule = $this->integer ? 'integer' : 'numeric';
 
+        if ($this->shouldPrependNullable($rules, $state)) {
+            array_unshift($rules, 'nullable');
+        }
+
         if (! in_array($typeRule, $rules, true)) {
             $rules[] = $typeRule;
         }

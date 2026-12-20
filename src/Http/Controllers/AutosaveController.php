@@ -90,9 +90,11 @@ final class AutosaveController
             }
         }
 
-        $encryptedValues = FieldEncryption::encryptPayload($cleanValues, $form->getEncryptedPaths());
+        $autosaveKey = $this->buildAutosaveKey($context);
+        $encryptionContext = FieldEncryption::scopeContext($autosaveKey->scopeHash());
+        $encryptedValues = FieldEncryption::encryptPayload($cleanValues, $form->getEncryptedPaths(), $encryptionContext);
 
-        $record = $driver->save($this->buildAutosaveKey($context), new AutosavePayload(
+        $record = $driver->save($autosaveKey, new AutosavePayload(
             payload: $encryptedValues,
             version: $form->version(),
             lastActiveStep: $lastActiveStep,

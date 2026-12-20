@@ -32,6 +32,7 @@ use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Persistence\OptimisticLockGuard;
 use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\ContextTokenPayload;
+use Eidos\Forms\Support\FieldEncryption;
 use Eidos\Forms\Support\PathResolver;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Auth\Authenticatable;
@@ -1111,7 +1112,11 @@ final class SchemaSerializer
         if ($activeDraftId !== null && ! $hasExplicitOverride) {
             $activeDraft = $driver->find($draftKey, $activeDraftId);
             if ($activeDraft !== null) {
-                $overrideValues = $form->hydrateDraftPayload($activeDraft->payload, $activeDraft->version);
+                $overrideValues = $form->hydrateDraftPayload(
+                    $activeDraft->payload,
+                    $activeDraft->version,
+                    FieldEncryption::scopeContext($draftKey->scopeHash()),
+                );
             }
         }
 
@@ -1162,7 +1167,11 @@ final class SchemaSerializer
             return null;
         }
 
-        $values = $form->hydrateDraftPayload($record->payload, $record->version);
+        $values = $form->hydrateDraftPayload(
+            $record->payload,
+            $record->version,
+            FieldEncryption::scopeContext($autosaveKey->scopeHash()),
+        );
         $this->stripUnauthorizedValuesFromNodes($nodes, $authContext, $values);
 
         return [

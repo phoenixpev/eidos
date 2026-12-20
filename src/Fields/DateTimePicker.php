@@ -87,6 +87,10 @@ class DateTimePicker extends AbstractField
     {
         $rules = parent::getRules($state);
 
+        if ($this->shouldPrependNullable($rules, $state)) {
+            array_unshift($rules, 'nullable');
+        }
+
         if (! in_array('date', $rules, true)) {
             $rules[] = 'date';
         }
