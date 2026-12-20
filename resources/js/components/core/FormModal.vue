@@ -15,6 +15,7 @@ import {
     useHeadingLevel,
     useOptionalFormRuntime,
 } from '../../composables/context';
+import { didSubmitActionReload } from '../../composables/useFormBuilder';
 import { useFormModal, type LazySchemaRequest } from '../../composables/useFormModal';
 import { cn } from '../../engine/cn';
 import {
@@ -104,13 +105,18 @@ const providerRef = ref<InstanceType<typeof FormProvider> | null>(null);
 
 const hasDefaultSlot = computed<boolean>(() => Boolean(slots.default));
 
+let closingInternally = false;
+let closingExternally = false;
+
 const modalCtrl = useFormModal({
     schema: props.schema,
     lazy: props.lazy,
     dirtyGuard: props.dirtyGuard,
     onClosed: () => {
-        emit('update:open', false);
-        emit('close');
+        if (!closingExternally) {
+            emit('update:open', false);
+            emit('close');
+        }
     },
 });
 
@@ -126,9 +132,7 @@ const activeSchema = computed<FormSchema | null>(() => {
     if (props.schema) {
         return props.schema;
     }
-    // `useFormModal().schema` is wrapped in Vue `readonly()` (DeepReadonly);
-    // FormProvider treats `schema` strictly as read-only input.
-    return (modalCtrl.schema.value as FormSchema | null) ?? null;
+    return modalCtrl.schema.value;
 });
 
 // Track dirty state from either ancestor runtime (wrapper mode) or inner FormProvider (standalone mode)
@@ -157,6 +161,18 @@ watch(
                 void modalCtrl.open({ schema: props.schema });
             } else {
                 void modalCtrl.open();
+            }
+        } else if (!nextOpen && prevOpen && !closingInternally) {
+            if (hasDefaultSlot.value && ancestorRuntime) {
+                ancestorRuntime.bypassDirtyGuard();
+            } else if (providerRef.value?.runtime) {
+                providerRef.value.runtime.bypassDirtyGuard();
+            }
+            closingExternally = true;
+            try {
+                modalCtrl.forceClose();
+            } finally {
+                closingExternally = false;
             }
         }
     },
@@ -273,7 +289,12 @@ function forceClose(): void {
     } else if (providerRef.value?.runtime) {
         providerRef.value.runtime.bypassDirtyGuard();
     }
-    modalCtrl.forceClose();
+    closingInternally = true;
+    try {
+        modalCtrl.forceClose();
+    } finally {
+        closingInternally = false;
+    }
 }
 
 function handleOpenChange(nextOpen: boolean): void {
@@ -302,10 +323,11 @@ function handleDiscardConfirmed(): void {
 }
 
 function handleSubmitSuccess(payload: { formId: string; postSubmit: PostSubmitBehavior }): void {
+    const alreadyReloaded = didSubmitActionReload(payload.formId);
     emit('submit-success', payload);
     if (payload.postSubmit === 'close_and_refresh_parent') {
         forceClose();
-        if (props.reloadOnly.length > 0 && typeof router?.reload === 'function') {
+        if (!alreadyReloaded && props.reloadOnly.length > 0 && typeof router?.reload === 'function') {
             router.reload({ only: props.reloadOnly });
         }
     }
@@ -377,7 +399,7 @@ defineExpose({
                     </button>
                 </div>
 
-                <div class="flex-1 overflow-y-auto px-5 py-4">
+                <div class="flex-1 overflow-y-auto overscroll-contain px-5 py-4">
                     <slot v-if="hasDefaultSlot" />
 
                     <div
@@ -385,7 +407,7 @@ defineExpose({
                         role="status"
                         aria-busy="true"
                         aria-label="Loading form"
-                        class="space-y-4 animate-pulse"
+                        class="space-y-4 motion-safe:animate-pulse"
                     >
                         <div class="space-y-2">
                             <div class="h-4 w-28 rounded bg-fb-surface-muted" />

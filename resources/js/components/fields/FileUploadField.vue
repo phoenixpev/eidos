@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, ref, shallowRef, useTemplateRef } from 'vue';
 import { useOptionalFormRuntime } from '../../composables/context';
 import { cn } from '../../engine/cn';
-import { formFetch } from '../../engine/http';
+import { formFetch, isAbortError } from '../../engine/http';
 import type { FieldComponentProps, UploadedFilePayload } from '../../types';
 import FieldWrapper from './shared/FieldWrapper.vue';
 
@@ -30,8 +30,11 @@ const isDragging = shallowRef(false);
 const uploadError = shallowRef<string | null>(null);
 const pendingUploads = ref<PendingUpload[]>([]);
 let pendingCounter = 0;
+let singleUploadSeq = 0;
+let activeSingleUploadController: AbortController | null = null;
 
 onBeforeUnmount(() => {
+    activeSingleUploadController = null;
     for (const item of pendingUploads.value) {
         item.controller.abort();
     }
@@ -57,7 +60,10 @@ const maxSizeBytes = computed<number | null>(() => {
     if (typeof bytes === 'number' && Number.isFinite(bytes) && bytes > 0) {
         return bytes;
     }
-    const kb = props.field.props.maxSizeKb ?? props.field.props.maxSize;
+    const kb =
+        props.field.props.maxFileSize ??
+        props.field.props.maxSizeKb ??
+        props.field.props.maxSize;
     if (typeof kb === 'number' && Number.isFinite(kb) && kb > 0) {
         return kb * 1024;
     }
@@ -128,7 +134,10 @@ function validateFileClientSide(file: File): string | null {
     return null;
 }
 
-async function uploadSingleFile(file: File): Promise<UploadedFilePayload | null> {
+async function uploadSingleFile(
+    file: File,
+    onControllerCreated?: (controller: AbortController) => void,
+): Promise<UploadedFilePayload | null> {
     if (!uploadEndpoint.value) {
         uploadError.value = 'Upload endpoint is not configured.';
         return null;
@@ -141,6 +150,7 @@ async function uploadSingleFile(file: File): Promise<UploadedFilePayload | null>
     }
 
     const controller = new AbortController();
+    onControllerCreated?.(controller);
     const pendingId = `upload-${++pendingCounter}`;
     pendingUploads.value = [
         ...pendingUploads.value,
@@ -165,13 +175,16 @@ async function uploadSingleFile(file: File): Promise<UploadedFilePayload | null>
 
         return result;
     } catch (err) {
-        if (err instanceof Error && err.name === 'AbortError') {
+        if (isAbortError(err)) {
             return null;
         }
         uploadError.value =
             err instanceof Error ? err.message : `Failed to upload "${file.name}".`;
         return null;
     } finally {
+        if (activeSingleUploadController === controller) {
+            activeSingleUploadController = null;
+        }
         pendingUploads.value = pendingUploads.value.filter((item) => item.id !== pendingId);
     }
 }
@@ -187,11 +200,30 @@ async function processFiles(fileList: FileList | File[]): Promise<void> {
 
     uploadError.value = null;
 
-    let selected: File[];
     if (!isMultiple.value) {
-        selected = incoming.slice(0, 1);
-    } else if (maxFiles.value !== null) {
-        const remaining = maxFiles.value - items.value.length;
+        const firstFile = incoming[0];
+        if (!firstFile) {
+            return;
+        }
+        activeSingleUploadController?.abort();
+        const seq = ++singleUploadSeq;
+        const result = await uploadSingleFile(firstFile, (controller) => {
+            activeSingleUploadController = controller;
+        });
+        if (seq !== singleUploadSeq || !result) {
+            return;
+        }
+        const previous = items.value[0];
+        commitList([result]);
+        if (previous?.token && uploadEndpoint.value) {
+            void deleteTempUploadBestEffort(previous.token);
+        }
+        return;
+    }
+
+    let selected: File[];
+    if (maxFiles.value !== null) {
+        const remaining = maxFiles.value - items.value.length - pendingUploads.value.length;
         if (remaining <= 0) {
             uploadError.value = `Maximum of ${maxFiles.value} files reached.`;
             return;
@@ -216,15 +248,7 @@ async function processFiles(fileList: FileList | File[]): Promise<void> {
         return;
     }
 
-    if (isMultiple.value) {
-        commitList([...items.value, ...uploaded]);
-    } else {
-        const previous = items.value[0];
-        commitList(uploaded);
-        if (previous?.token && uploadEndpoint.value) {
-            void deleteTempUploadBestEffort(previous.token);
-        }
-    }
+    commitList([...items.value, ...uploaded]);
 }
 
 async function deleteTempUploadBestEffort(token: string): Promise<void> {
@@ -319,10 +343,21 @@ function moveItem(index: number, delta: -1 | 1): void {
     commitList(next);
 }
 
+const formattedAccept = computed(() => {
+    if (!accept.value) {
+        return '';
+    }
+    return accept.value
+        .split(',')
+        .map((part) => part.trim())
+        .filter((part) => part.length > 0)
+        .join(', ');
+});
+
 const helperMeta = computed(() => {
     const parts: string[] = [];
-    if (accept.value) {
-        parts.push(`Accepted: ${accept.value}`);
+    if (formattedAccept.value) {
+        parts.push(`Accepted: ${formattedAccept.value}`);
     }
     if (maxSizeBytes.value !== null) {
         parts.push(`Max size: ${formatBytes(maxSizeBytes.value)}`);
@@ -348,14 +383,13 @@ const helperMeta = computed(() => {
         <template #default="{ describedBy, invalid, required: ariaRequired }">
             <div class="space-y-2.5">
                 <div
-                    :tabindex="isControlDisabled ? -1 : 0"
                     :class="
                         cn(
                             'border-fb-border bg-fb-surface-muted/30 flex flex-col items-center justify-center gap-2 rounded-[var(--radius-fb-card)] border-2 border-dashed px-4 py-6 text-center transition-colors motion-safe:duration-150',
                             isDragging && 'border-fb-primary bg-fb-primary/5',
                             invalid && 'border-fb-danger',
                             isControlDisabled && 'cursor-not-allowed opacity-60',
-                            'focus-visible:ring-fb-ring focus-visible:outline-none focus-visible:ring-2',
+                            'focus-within:ring-fb-ring focus-within:ring-2',
                         )
                     "
                     @dragenter.prevent="handleDragOver"
@@ -363,13 +397,12 @@ const helperMeta = computed(() => {
                     @dragleave="handleDragLeave"
                     @drop="handleDrop"
                     @paste="handlePaste"
-                    @blur="emit('blur', $event)"
-                    @focus="emit('focus', $event)"
                 >
                     <input
                         :id="id"
                         ref="fileInput"
                         type="file"
+                        tabindex="-1"
                         class="sr-only"
                         :name="field.path"
                         :accept="accept"
@@ -451,7 +484,7 @@ const helperMeta = computed(() => {
                 <ul v-if="items.length > 0" class="space-y-1.5">
                     <li
                         v-for="(item, idx) in items"
-                        :key="`${item.token}-${idx}`"
+                        :key="item.token"
                         class="border-fb-border bg-fb-surface flex items-center gap-2.5 rounded-[var(--radius-fb-input)] border px-3 py-2 text-sm"
                     >
                         <svg

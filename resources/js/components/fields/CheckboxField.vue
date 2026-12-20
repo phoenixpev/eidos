@@ -18,6 +18,14 @@ const description = computed<string | null>(() => {
     const raw = props.field.props.description;
     return typeof raw === 'string' && raw.length > 0 ? raw : null;
 });
+const descriptionId = computed(() => `${props.id}-description`);
+
+function mergeDescribedBy(base: string | undefined): string | undefined {
+    const ids = [base, description.value ? descriptionId.value : undefined].filter(
+        (item): item is string => Boolean(item),
+    );
+    return ids.length > 0 ? ids.join(' ') : undefined;
+}
 
 function handleUpdate(value: unknown): void {
     emit('update:modelValue', value === true);
@@ -44,7 +52,7 @@ function handleUpdate(value: unknown): void {
                     :model-value="checked"
                     :disabled="disabled || readonly"
                     :required="required"
-                    :aria-describedby="describedBy"
+                    :aria-describedby="mergeDescribedBy(describedBy)"
                     :aria-invalid="invalid"
                     :aria-required="ariaRequired"
                     data-slot="field-input"
@@ -88,7 +96,7 @@ function handleUpdate(value: unknown): void {
                         <span>{{ field.label }}</span>
                         <span v-if="required" aria-hidden="true" class="text-fb-danger ms-1 font-semibold">*</span>
                     </label>
-                    <p v-if="description" class="text-fb-muted text-xs leading-relaxed">
+                    <p v-if="description" :id="descriptionId" class="text-fb-muted text-xs leading-relaxed">
                         {{ description }}
                     </p>
                 </div>

@@ -92,12 +92,12 @@ function handleConfirm(): void {
     <DialogRoot :open="open" @update:open="handleOpenChange">
         <DialogPortal>
             <DialogOverlay
-                class="fixed inset-0 z-50 bg-black/50 backdrop-blur-[1px] motion-safe:transition-opacity"
+                class="fixed inset-0 z-[60] bg-black/50 backdrop-blur-[1px] motion-safe:transition-opacity"
             />
             <DialogContent
                 :data-slot="DATA_SLOT.modalContent"
                 :data-state="open ? 'open' : 'closed'"
-                class="fixed start-1/2 top-1/2 z-50 w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-[var(--radius-fb-card)] border border-fb-border bg-fb-surface p-6 text-fb-foreground shadow-xl focus:outline-none rtl:translate-x-1/2"
+                class="fixed start-1/2 top-1/2 z-[60] w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-[var(--radius-fb-card)] border border-fb-border bg-fb-surface p-6 text-fb-foreground shadow-xl focus:outline-none rtl:translate-x-1/2"
                 @escape-key-down="handleEscapeOrOutside"
                 @pointer-down-outside="handleEscapeOrOutside"
             >
@@ -128,12 +128,12 @@ function handleConfirm(): void {
                         <component
                             :is="loaderIcon"
                             v-if="loading && loaderIcon"
-                            class="size-4 animate-spin"
+                            class="size-4 motion-safe:animate-spin"
                             aria-hidden="true"
                         />
                         <svg
                             v-else-if="loading"
-                            class="size-4 animate-spin"
+                            class="size-4 motion-safe:animate-spin"
                             viewBox="0 0 24 24"
                             fill="none"
                             stroke="currentColor"

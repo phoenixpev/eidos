@@ -1,5 +1,6 @@
 import {
     computed,
+    getCurrentInstance,
     inject,
     provide,
     toValue,
@@ -32,15 +33,6 @@ export const HEADING_LEVEL_KEY: InjectionKey<ComputedRef<number>> =
 export const REPEATER_ROW_KEY: InjectionKey<ComputedRef<RepeaterRowScope | null>> =
     Symbol('eidos:form-builder:repeater-row');
 
-let fallbackPluginContext: FormBuilderPluginContext | null = null;
-
-function getFallbackPluginContext(): FormBuilderPluginContext {
-    if (!fallbackPluginContext) {
-        fallbackPluginContext = { registry: createRegistry() };
-    }
-    return fallbackPluginContext;
-}
-
 export function clampHeadingLevel(level: number): number {
     if (!Number.isFinite(level)) {
         return DEFAULT_BASE_HEADING_LEVEL;
@@ -54,7 +46,10 @@ export function provideFormBuilderPlugin(context: FormBuilderPluginContext): For
 }
 
 export function useFormBuilderPlugin(): FormBuilderPluginContext {
-    return inject(FORM_BUILDER_PLUGIN_KEY, getFallbackPluginContext, true);
+    if (!getCurrentInstance()) {
+        return { registry: createRegistry() };
+    }
+    return inject(FORM_BUILDER_PLUGIN_KEY, () => ({ registry: createRegistry() }), true);
 }
 
 export function useFormBuilderRegistry(): FormBuilderRegistry {
@@ -67,6 +62,11 @@ export function provideFormRuntime(runtime: FormBuilderRuntime): FormBuilderRunt
 }
 
 export function useFormRuntime(): FormBuilderRuntime {
+    if (!getCurrentInstance()) {
+        throw new Error(
+            '[@eidos/laravel-forms] useFormRuntime() requires an ancestor <FormProvider> or <FormRenderer>.',
+        );
+    }
     const runtime = inject(FORM_RUNTIME_KEY);
     if (!runtime) {
         throw new Error(
@@ -77,6 +77,9 @@ export function useFormRuntime(): FormBuilderRuntime {
 }
 
 export function useOptionalFormRuntime(): FormBuilderRuntime | null {
+    if (!getCurrentInstance()) {
+        return null;
+    }
     return inject(FORM_RUNTIME_KEY, null);
 }
 
@@ -89,9 +92,13 @@ export function provideHeadingLevel(
 }
 
 export function useHeadingLevel(): ComputedRef<number> {
+    if (!getCurrentInstance()) {
+        return computed(() => DEFAULT_BASE_HEADING_LEVEL);
+    }
     return inject(
         HEADING_LEVEL_KEY,
-        computed(() => DEFAULT_BASE_HEADING_LEVEL),
+        () => computed(() => DEFAULT_BASE_HEADING_LEVEL),
+        true,
     );
 }
 
@@ -114,8 +121,12 @@ export function provideRepeaterRow(
 }
 
 export function useRepeaterRow(): ComputedRef<RepeaterRowScope | null> {
+    if (!getCurrentInstance()) {
+        return computed(() => null);
+    }
     return inject(
         REPEATER_ROW_KEY,
-        computed(() => null),
+        () => computed(() => null),
+        true,
     );
 }

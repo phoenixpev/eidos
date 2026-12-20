@@ -130,7 +130,7 @@ function getIndicatorClasses(step: StepRuntimeState): string {
         return cn(base, 'bg-fb-primary text-fb-primary-foreground');
     }
     if (step.status === 'complete') {
-        return cn(base, 'bg-fb-success text-white');
+        return cn(base, 'bg-fb-success text-fb-success-foreground');
     }
     return cn(base, 'border border-fb-border bg-fb-surface-muted text-fb-muted');
 }
@@ -294,12 +294,12 @@ function handleStepClick(stepName: string, index: number): void {
                 <component
                     :is="loaderIcon"
                     v-if="runtime.validating.value && loaderIcon"
-                    class="size-4 animate-spin"
+                    class="size-4 motion-safe:animate-spin"
                     aria-hidden="true"
                 />
                 <svg
                     v-else-if="runtime.validating.value"
-                    class="size-4 animate-spin"
+                    class="size-4 motion-safe:animate-spin"
                     viewBox="0 0 24 24"
                     fill="none"
                     stroke="currentColor"

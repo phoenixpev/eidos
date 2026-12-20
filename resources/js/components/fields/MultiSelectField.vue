@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui';
-import { computed, shallowRef, useTemplateRef, watch } from 'vue';
+import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue';
 import { useOptionalFormRuntime, useRepeaterRow } from '../../composables/context';
 import { useRemoteOptions } from '../../composables/useRemoteOptions';
 import { cn } from '../../engine/cn';
@@ -186,7 +186,19 @@ function handleSearchInput(event: Event): void {
     }
 }
 
-function handleListKeydown(event: KeyboardEvent): void {
+function scrollActiveOptionIntoView(): void {
+    void nextTick(() => {
+        if (typeof document === 'undefined') {
+            return;
+        }
+        const el = document.getElementById(optionId(activeIndex.value));
+        if (el && typeof el.scrollIntoView === 'function') {
+            el.scrollIntoView({ block: 'nearest' });
+        }
+    });
+}
+
+function handleSearchKeydown(event: KeyboardEvent): void {
     const count = visibleOptions.value.length;
     if (count === 0) {
         return;
@@ -194,15 +206,11 @@ function handleListKeydown(event: KeyboardEvent): void {
     if (event.key === 'ArrowDown') {
         event.preventDefault();
         activeIndex.value = (activeIndex.value + 1) % count;
+        scrollActiveOptionIntoView();
     } else if (event.key === 'ArrowUp') {
         event.preventDefault();
         activeIndex.value = (activeIndex.value - 1 + count) % count;
-    } else if (event.key === 'Home') {
-        event.preventDefault();
-        activeIndex.value = 0;
-    } else if (event.key === 'End') {
-        event.preventDefault();
-        activeIndex.value = count - 1;
+        scrollActiveOptionIntoView();
     } else if (event.key === 'Enter') {
         event.preventDefault();
         const opt = visibleOptions.value[activeIndex.value];
@@ -211,6 +219,17 @@ function handleListKeydown(event: KeyboardEvent): void {
         }
     }
 }
+
+watch(
+    () => visibleOptions.value.length,
+    (count) => {
+        if (count === 0) {
+            activeIndex.value = 0;
+        } else if (activeIndex.value >= count) {
+            activeIndex.value = count - 1;
+        }
+    },
+);
 
 watch(open, (isOpen) => {
     if (isOpen) {
@@ -239,6 +258,18 @@ watch(
 );
 
 const listboxId = computed(() => `${props.id}-listbox`);
+
+function optionId(index: number): string {
+    return `${listboxId.value}-opt-${index}`;
+}
+
+const activeOptionId = computed<string | undefined>(() => {
+    if (!open.value || visibleOptions.value.length === 0) {
+        return undefined;
+    }
+    const idx = Math.min(Math.max(activeIndex.value, 0), visibleOptions.value.length - 1);
+    return optionId(idx);
+});
 </script>
 
 <template>
@@ -318,7 +349,7 @@ const listboxId = computed(() => `${props.id}-listbox`);
                                 :class="
                                     cn(
                                         'min-w-0 flex-1 truncate text-sm',
-                                        pinnedSelectedItems.length === 0 && 'text-fb-muted/80',
+                                        pinnedSelectedItems.length === 0 && 'text-fb-muted',
                                     )
                                 "
                             >
@@ -367,7 +398,6 @@ const listboxId = computed(() => `${props.id}-listbox`);
                             align="start"
                             :side-offset="4"
                             class="border-fb-border bg-fb-surface text-fb-foreground z-50 w-[var(--reka-popover-trigger-width)] min-w-56 overflow-hidden rounded-[var(--radius-fb-card)] border shadow-md"
-                            @keydown="handleListKeydown"
                         >
                             <div
                                 v-if="isSearchable || (isClearable && selectedValues.length > 0)"
@@ -377,11 +407,17 @@ const listboxId = computed(() => `${props.id}-listbox`);
                                     v-if="isSearchable"
                                     ref="searchInput"
                                     type="search"
+                                    role="combobox"
+                                    aria-autocomplete="list"
+                                    :aria-expanded="open"
+                                    :aria-controls="listboxId"
+                                    :aria-activedescendant="activeOptionId"
                                     :value="localSearch"
                                     placeholder="Search options..."
                                     aria-label="Search options"
-                                    class="border-fb-border bg-fb-surface text-fb-foreground placeholder:text-fb-muted/80 focus-visible:ring-fb-ring min-w-0 flex-1 rounded-[var(--radius-fb-input)] border px-2.5 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2"
+                                    class="border-fb-border bg-fb-surface text-fb-foreground placeholder:text-fb-muted focus-visible:ring-fb-ring min-w-0 flex-1 rounded-[var(--radius-fb-input)] border px-2.5 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2"
                                     @input="handleSearchInput"
+                                    @keydown="handleSearchKeydown"
                                 />
                                 <button
                                     v-if="isClearable && selectedValues.length > 0"
@@ -402,6 +438,7 @@ const listboxId = computed(() => `${props.id}-listbox`);
                             >
                                 <button
                                     v-for="(opt, idx) in visibleOptions"
+                                    :id="optionId(idx)"
                                     :key="`${typeof opt.value}:${String(opt.value)}`"
                                     type="button"
                                     role="option"

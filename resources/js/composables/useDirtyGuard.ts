@@ -60,7 +60,11 @@ export function useDirtyGuard(options: UseDirtyGuardOptions) {
     }
 
     if (typeof router?.on === 'function') {
-        removeRouterListener = router.on('before', () => {
+        removeRouterListener = router.on('before', (event) => {
+            const method = event?.detail?.visit?.method?.toLowerCase();
+            if (method && method !== 'get' && options.shouldBypass?.()) {
+                return;
+            }
             if (!shouldBlock()) {
                 return;
             }

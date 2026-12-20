@@ -170,12 +170,16 @@ const shouldShowCount = computed(
     () => props.showCharacterCount && props.characterCount !== null,
 );
 
+const rendersErrorNode = computed(
+    () => showInlineErrors.value || showTooltipErrors.value,
+);
+
 const describedBy = computed<string | undefined>(() => {
     const ids: string[] = [];
     if (resolvedHint.value) {
         ids.push(hintId.value);
     }
-    if (hasError.value && resolvedErrorDisplay.value.placement !== 'summary_only') {
+    if (rendersErrorNode.value) {
         ids.push(errorId.value);
     }
     if (shouldShowCount.value) {
@@ -231,8 +235,9 @@ const chromeClasses = computed(() =>
     cn(
         'flex w-full min-w-0 items-stretch overflow-hidden transition-colors motion-safe:duration-150',
         presetStyles.value.fieldInput,
-        'focus-within:ring-2 focus-within:ring-fb-ring',
-        themePreset.value === 'minimal' && 'focus-within:border-fb-primary focus-within:ring-0',
+        themePreset.value === 'minimal'
+            ? 'focus-within:border-fb-primary focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-fb-ring'
+            : 'focus-within:ring-2 focus-within:ring-fb-ring',
         hasError.value && 'border-fb-danger focus-within:ring-fb-danger',
         props.disabled && 'cursor-not-allowed opacity-60',
         props.readonly && 'bg-fb-surface-muted/60',
@@ -241,7 +246,7 @@ const chromeClasses = computed(() =>
 
 const inputClasses = computed(() =>
     cn(
-        'w-full min-w-0 bg-transparent text-fb-foreground placeholder:text-fb-muted/80 transition-colors motion-safe:duration-150',
+        'w-full min-w-0 bg-transparent text-fb-foreground placeholder:text-fb-muted transition-colors motion-safe:duration-150',
         densityStyles.value.textSize,
         hasAddonChrome.value
             ? 'border-0 outline-none focus-visible:outline-none focus-visible:ring-0'
@@ -401,55 +406,6 @@ async function handleCopy(): Promise<void> {
                     </TooltipRoot>
                 </TooltipProvider>
             </span>
-
-            <span
-                v-if="showTooltipErrors"
-                class="inline-flex shrink-0 items-center"
-            >
-                <TooltipProvider :delay-duration="150">
-                    <TooltipRoot v-model:open="errorTooltipOpen">
-                        <TooltipTrigger as-child>
-                            <button
-                                type="button"
-                                class="fb-touch-target text-fb-danger focus-visible:ring-fb-danger inline-flex items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2"
-                                :aria-label="`Validation error for ${resolvedLabel}`"
-                                @click="errorTooltipOpen = !errorTooltipOpen"
-                            >
-                                <svg
-                                    aria-hidden="true"
-                                    class="size-4"
-                                    viewBox="0 0 24 24"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    stroke-width="2"
-                                    stroke-linecap="round"
-                                    stroke-linejoin="round"
-                                >
-                                    <circle cx="12" cy="12" r="10" />
-                                    <path d="M12 8v4" />
-                                    <path d="M12 16h.01" />
-                                </svg>
-                            </button>
-                        </TooltipTrigger>
-                        <TooltipPortal>
-                            <TooltipContent
-                                side="top"
-                                :side-offset="6"
-                                class="bg-fb-danger text-fb-danger-foreground z-50 max-w-xs rounded-[var(--radius-fb-input)] px-2.5 py-1.5 text-xs shadow-md"
-                            >
-                                <ul class="space-y-0.5">
-                                    <li v-for="(err, idx) in visibleErrors" :key="idx">
-                                        {{ err }}
-                                    </li>
-                                </ul>
-                            </TooltipContent>
-                        </TooltipPortal>
-                    </TooltipRoot>
-                </TooltipProvider>
-                <span :id="errorId" role="alert" class="sr-only">
-                    {{ visibleErrors.join(' ') }}
-                </span>
-            </span>
         </legend>
 
         <div
@@ -457,12 +413,18 @@ async function handleCopy(): Promise<void> {
             :class="
                 cn(
                     resolvedLabelPosition === 'hidden'
-                        ? 'sr-only'
+                        ? 'flex items-center justify-end gap-1'
                         : cn('flex items-center justify-between gap-2', positionStyles.label),
                 )
             "
         >
-            <div class="inline-flex min-w-0 items-center gap-1.5">
+            <div
+                :class="
+                    resolvedLabelPosition === 'hidden'
+                        ? 'sr-only'
+                        : 'inline-flex min-w-0 items-center gap-1.5'
+                "
+            >
                 <slot
                     name="label"
                     :id="id"
@@ -521,7 +483,7 @@ async function handleCopy(): Promise<void> {
             </div>
 
             <div
-                v-if="showTooltipErrors"
+                v-if="showTooltipErrors && !inlineLabel"
                 class="inline-flex shrink-0 items-center"
             >
                 <TooltipProvider :delay-duration="150">
@@ -568,6 +530,55 @@ async function handleCopy(): Promise<void> {
                     {{ visibleErrors.join(' ') }}
                 </span>
             </div>
+        </div>
+
+        <div
+            v-if="showTooltipErrors && !inlineLabel && (useFieldset || !showHeaderLabel)"
+            class="flex items-center justify-end"
+        >
+            <TooltipProvider :delay-duration="150">
+                <TooltipRoot v-model:open="errorTooltipOpen">
+                    <TooltipTrigger as-child>
+                        <button
+                            type="button"
+                            class="fb-touch-target text-fb-danger focus-visible:ring-fb-danger inline-flex items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2"
+                            :aria-label="`Validation error for ${resolvedLabel}`"
+                            @click="errorTooltipOpen = !errorTooltipOpen"
+                        >
+                            <svg
+                                aria-hidden="true"
+                                class="size-4"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="2"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                            >
+                                <circle cx="12" cy="12" r="10" />
+                                <path d="M12 8v4" />
+                                <path d="M12 16h.01" />
+                            </svg>
+                        </button>
+                    </TooltipTrigger>
+                    <TooltipPortal>
+                        <TooltipContent
+                            side="top"
+                            :side-offset="6"
+                            class="bg-fb-danger text-fb-danger-foreground z-50 max-w-xs rounded-[var(--radius-fb-input)] px-2.5 py-1.5 text-xs shadow-md"
+                        >
+                            <ul class="space-y-0.5">
+                                <li v-for="(err, idx) in visibleErrors" :key="idx">
+                                    {{ err }}
+                                </li>
+                            </ul>
+                        </TooltipContent>
+                    </TooltipPortal>
+                </TooltipRoot>
+            </TooltipProvider>
+            <span :id="errorId" role="alert" class="sr-only">
+                {{ visibleErrors.join(' ') }}
+            </span>
         </div>
 
         <div :class="cn('flex min-w-0 flex-col gap-1', resolvedLabelPosition === 'left' && !inlineLabel && positionStyles.control)">
