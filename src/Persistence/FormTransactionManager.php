@@ -45,9 +45,6 @@ final class FormTransactionManager
         }
 
         $frame = array_pop($this->frames);
-        if ($frame === null) {
-            return $result;
-        }
 
         if ($this->frames !== []) {
             $parentIndex = count($this->frames) - 1;
@@ -94,7 +91,7 @@ final class FormTransactionManager
     }
 
     /**
-     * @param list<array{disk: string, path: string}> $files
+     * @param  list<array{disk: string, path: string}>  $files
      */
     private function rollbackTrackedFiles(array $files): void
     {
@@ -115,7 +112,7 @@ final class FormTransactionManager
     }
 
     /**
-     * @param list<Closure> $cleanups
+     * @param  list<Closure>  $cleanups
      */
     private function runPostCommitCleanups(array $cleanups): void
     {
@@ -131,7 +128,7 @@ final class FormTransactionManager
     }
 
     /**
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $context
      */
     private function logWarning(string $message, array $context): void
     {

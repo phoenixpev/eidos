@@ -1,0 +1,55 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Eidos\Forms\Facades;
+
+use Closure;
+use Eidos\Forms\Actions\AbstractAction;
+use Eidos\Forms\Contracts\AutosaveDriverContract;
+use Eidos\Forms\Contracts\ContainerContract;
+use Eidos\Forms\Contracts\DraftDriverContract;
+use Eidos\Forms\Contracts\NodeContract;
+use Eidos\Forms\Contracts\OptionProviderContract;
+use Eidos\Forms\Drivers\Autosave\AutosaveManager;
+use Eidos\Forms\Drivers\Draft\DraftManager;
+use Eidos\Forms\FormBuilderRegistry;
+use Eidos\Forms\Forms\AbstractForm;
+use Eidos\Forms\Testing\TestableForm;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Facade;
+
+/**
+ * @method static FormBuilderRegistry register(class-string<AbstractForm> $formClass, ?string $key = null)
+ * @method static AbstractForm resolve(string $formKey, ?Model $subject = null)
+ * @method static array<string, class-string<AbstractForm>> all()
+ * @method static bool hasForm(string $formKey)
+ * @method static FormBuilderRegistry registerField(string $alias, class-string<NodeContract> $class)
+ * @method static array<string, class-string<NodeContract>> getFields()
+ * @method static FormBuilderRegistry registerLayout(string $alias, class-string<ContainerContract> $class)
+ * @method static array<string, class-string<ContainerContract>> getLayouts()
+ * @method static FormBuilderRegistry registerAction(string $alias, class-string<AbstractAction> $class)
+ * @method static array<string, class-string<AbstractAction>> getActions()
+ * @method static FormBuilderRegistry registerOptionProvider(string $alias, class-string<OptionProviderContract> $class)
+ * @method static array<string, class-string<OptionProviderContract>> getOptionProviders()
+ * @method static FormBuilderRegistry registerDraftDriver(string $name, Closure $callback)
+ * @method static FormBuilderRegistry registerAutosaveDriver(string $name, Closure $callback)
+ * @method static array<string, Closure> getDraftDrivers()
+ * @method static array<string, Closure> getAutosaveDrivers()
+ * @method static DraftManager draftManager()
+ * @method static AutosaveManager autosaveManager()
+ * @method static DraftDriverContract draftDriver(?string $name = null)
+ * @method static AutosaveDriverContract autosaveDriver(?string $name = null)
+ * @method static string schemaToken(class-string<AbstractForm> $formClass, ?Model $subject = null, ?Request $request = null)
+ * @method static TestableForm test(class-string<AbstractForm> $formClass)
+ *
+ * @see FormBuilderRegistry
+ */
+final class FormBuilder extends Facade
+{
+    protected static function getFacadeAccessor(): string
+    {
+        return FormBuilderRegistry::class;
+    }
+}

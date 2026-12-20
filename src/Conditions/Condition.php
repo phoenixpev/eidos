@@ -16,7 +16,7 @@ final readonly class Condition
     ];
 
     /**
-     * @param list<self> $children
+     * @param  list<self>  $children
      */
     private function __construct(
         public ?Operator $operator = null,
@@ -48,19 +48,19 @@ final readonly class Condition
     }
 
     /**
-     * @param list<mixed> $values
+     * @param  list<mixed>  $values
      */
     public static function in(string $field, array $values): self
     {
-        return self::where($field, Operator::In, array_values($values));
+        return self::where($field, Operator::In, $values);
     }
 
     /**
-     * @param list<mixed> $values
+     * @param  list<mixed>  $values
      */
     public static function notIn(string $field, array $values): self
     {
-        return self::where($field, Operator::NotIn, array_values($values));
+        return self::where($field, Operator::NotIn, $values);
     }
 
     public static function gt(string $field, mixed $value): self
@@ -153,29 +153,29 @@ final readonly class Condition
     }
 
     /**
-     * @param list<self> $conditions
+     * @param  list<self>  $conditions
      */
     public static function all(array $conditions): self
     {
         return new self(
             combinator: 'and',
-            children: array_values($conditions),
+            children: $conditions,
         );
     }
 
     /**
-     * @param list<self> $conditions
+     * @param  list<self>  $conditions
      */
     public static function any(array $conditions): self
     {
         return new self(
             combinator: 'or',
-            children: array_values($conditions),
+            children: $conditions,
         );
     }
 
     /**
-     * @param array<string, mixed> $ast
+     * @param  array<string, mixed>  $ast
      */
     public static function fromArray(array $ast): self
     {
@@ -283,7 +283,7 @@ final readonly class Condition
     }
 
     /**
-     * @param array<mixed, mixed> $children
+     * @param  array<mixed, mixed>  $children
      * @return list<self>
      */
     private static function parseChildren(array $children): array

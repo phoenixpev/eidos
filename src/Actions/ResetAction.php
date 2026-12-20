@@ -27,11 +27,11 @@ final class ResetAction extends AbstractAction
     }
 
     /**
-     * @param list<string> $fields
+     * @param  list<string>  $fields
      */
     public function preserveFields(array $fields): static
     {
-        $this->preserveFields = array_values($fields);
+        $this->preserveFields = $fields;
 
         return $this;
     }

@@ -239,7 +239,7 @@ final class SessionDraftDriver implements DraftDriverContract
     }
 
     /**
-     * @param array<string, DraftRecord> $records
+     * @param  array<string, DraftRecord>  $records
      */
     private function writeBucket(DraftKey $key, array $records): void
     {
@@ -257,7 +257,7 @@ final class SessionDraftDriver implements DraftDriverContract
     }
 
     /**
-     * @param array<string, DraftRecord> $records
+     * @param  array<string, DraftRecord>  $records
      * @return list<DraftRecord>
      */
     private function sortRecords(array $records): array
@@ -282,8 +282,6 @@ final class SessionDraftDriver implements DraftDriverContract
         }
 
         $dispatcher = $this->container->make('events');
-        if (is_object($dispatcher) && method_exists($dispatcher, 'dispatch')) {
-            $dispatcher->dispatch($event);
-        }
+        $dispatcher->dispatch($event);
     }
 }

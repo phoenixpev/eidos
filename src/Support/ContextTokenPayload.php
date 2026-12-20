@@ -10,9 +10,9 @@ use Eidos\Forms\Exceptions\InvalidContextTokenException;
 final readonly class ContextTokenPayload
 {
     /**
-     * @param array<string, class-string<OptionProviderContract>> $allowedProviders
-     * @param list<string> $allowedUploads
-     * @param array<string, mixed> $meta
+     * @param  array<string, class-string<OptionProviderContract>>  $allowedProviders
+     * @param  list<string>  $allowedUploads
+     * @param  array<string, mixed>  $meta
      */
     public function __construct(
         public int $v,
@@ -76,7 +76,7 @@ final readonly class ContextTokenPayload
     }
 
     /**
-     * @param array<mixed, mixed> $data
+     * @param  array<mixed, mixed>  $data
      */
     public static function fromArray(array $data): self
     {
@@ -158,7 +158,7 @@ final readonly class ContextTokenPayload
     }
 
     /**
-     * @param array<mixed, mixed> $data
+     * @param  array<mixed, mixed>  $data
      */
     private static function requireString(array $data, string $key): string
     {
@@ -171,7 +171,7 @@ final readonly class ContextTokenPayload
     }
 
     /**
-     * @param array<mixed, mixed> $data
+     * @param  array<mixed, mixed>  $data
      */
     private static function requireInt(array $data, string $key): int
     {
@@ -184,7 +184,7 @@ final readonly class ContextTokenPayload
     }
 
     /**
-     * @param array<mixed, mixed> $data
+     * @param  array<mixed, mixed>  $data
      */
     private static function optionalString(array $data, string $key): ?string
     {
@@ -201,7 +201,7 @@ final readonly class ContextTokenPayload
     }
 
     /**
-     * @param array<mixed, mixed> $data
+     * @param  array<mixed, mixed>  $data
      */
     private static function optionalIntOrString(array $data, string $key): int|string|null
     {

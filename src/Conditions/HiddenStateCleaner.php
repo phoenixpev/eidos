@@ -28,10 +28,10 @@ final class HiddenStateCleaner
     /**
      * Clean submitted/live state against authorization, visibility, and clearWhenHidden rules.
      *
-     * @param list<NodeContract> $nodes
-     * @param array<string, mixed> $state
-     * @param array<string, mixed> $originalState Bound model values preserved when `canEdit(false)`.
-     * @param array<string, mixed> $context
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $originalState  Bound model values preserved when `canEdit(false)`.
+     * @param  array<string, mixed>  $context
      * @return array<string, mixed>
      */
     public function clean(
@@ -65,9 +65,9 @@ final class HiddenStateCleaner
     /**
      * Return concrete field/container paths excluded from validation under current state.
      *
-     * @param list<NodeContract> $nodes
-     * @param array<string, mixed> $state
-     * @param array<string, mixed> $context
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $context
      * @return list<string>
      */
     public function hiddenPaths(
@@ -98,13 +98,13 @@ final class HiddenStateCleaner
     }
 
     /**
-     * @param list<NodeContract> $nodes
-     * @param array<string, mixed> $snapshot Immutable original state for condition evaluation.
-     * @param array<string, mixed> $cleaned
-     * @param list<string> $hiddenPaths
-     * @param array<string, mixed> $originalState
-     * @param array<string, mixed> $context
-     * @param list<array<string, mixed>> $frames
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $snapshot  Immutable original state for condition evaluation.
+     * @param  array<string, mixed>  $cleaned
+     * @param  list<string>  $hiddenPaths
+     * @param  array<string, mixed>  $originalState
+     * @param  array<string, mixed>  $context
+     * @param  list<array<string, mixed>>  $frames
      */
     private function walkNodes(
         array $nodes,
@@ -165,13 +165,13 @@ final class HiddenStateCleaner
     }
 
     /**
-     * @param array<string, mixed> $snapshot
-     * @param array<string, mixed> $cleaned
-     * @param list<string> $hiddenPaths
-     * @param array<string, mixed> $originalState
-     * @param array<string, mixed> $context
-     * @param array<string, mixed> $evalContext
-     * @param list<array<string, mixed>> $frames
+     * @param  array<string, mixed>  $snapshot
+     * @param  array<string, mixed>  $cleaned
+     * @param  list<string>  $hiddenPaths
+     * @param  array<string, mixed>  $originalState
+     * @param  array<string, mixed>  $context
+     * @param  array<string, mixed>  $evalContext
+     * @param  list<array<string, mixed>>  $frames
      */
     private function walkContainer(
         ContainerContract $container,
@@ -284,12 +284,12 @@ final class HiddenStateCleaner
     }
 
     /**
-     * @param array<string, mixed> $snapshot
-     * @param array<string, mixed> $cleaned
-     * @param list<string> $hiddenPaths
-     * @param array<string, mixed> $originalState
-     * @param array<string, mixed> $context
-     * @param array<string, mixed> $evalContext
+     * @param  array<string, mixed>  $snapshot
+     * @param  array<string, mixed>  $cleaned
+     * @param  list<string>  $hiddenPaths
+     * @param  array<string, mixed>  $originalState
+     * @param  array<string, mixed>  $context
+     * @param  array<string, mixed>  $evalContext
      */
     private function walkField(
         FieldContract $field,
@@ -346,8 +346,8 @@ final class HiddenStateCleaner
     }
 
     /**
-     * @param array<string, mixed> $cleaned
-     * @param array<string, mixed> $originalState
+     * @param  array<string, mixed>  $cleaned
+     * @param  array<string, mixed>  $originalState
      */
     private function restoreOrForget(array &$cleaned, array $originalState, string $path): void
     {
@@ -361,7 +361,7 @@ final class HiddenStateCleaner
     private function resolveFieldPath(FieldContract $field, ?string $currentPrefix): string
     {
         if ($currentPrefix !== null && $currentPrefix !== '') {
-            return "{$currentPrefix}." . $field->getName();
+            return "{$currentPrefix}.".$field->getName();
         }
 
         $path = $field->getPath();
@@ -370,7 +370,7 @@ final class HiddenStateCleaner
     }
 
     /**
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $context
      */
     private function nodeCanBeSeen(NodeContract $node, array $context): bool
     {
@@ -382,7 +382,7 @@ final class HiddenStateCleaner
     }
 
     /**
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $context
      */
     private function nodeCanBeEdited(NodeContract $node, array $context): bool
     {

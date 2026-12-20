@@ -39,13 +39,12 @@ use Eidos\Forms\Support\Redactor;
 use Eidos\Forms\Testing\TestableForm;
 use Eidos\Forms\Validation\FormValidator;
 use Illuminate\Container\Container as IlluminateContainer;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Container\Container;
-use Illuminate\Contracts\Translation\Translator;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Session\Store;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -70,7 +69,7 @@ abstract class AbstractForm
     {
         $instance = IlluminateContainer::getInstance()->make(static::class, $args);
         if (! $instance instanceof static) {
-            throw new \RuntimeException('Unable to resolve form class [' . static::class . '].');
+            throw new \RuntimeException('Unable to resolve form class ['.static::class.'].');
         }
 
         return $instance;
@@ -157,7 +156,7 @@ abstract class AbstractForm
     }
 
     /**
-     * @param array<string, mixed> $data
+     * @param  array<string, mixed>  $data
      * @return array<string, mixed>
      */
     public function migrateDraft(array $data, int $fromVersion): array
@@ -166,7 +165,7 @@ abstract class AbstractForm
     }
 
     /**
-     * @param array<string, mixed> $data
+     * @param  array<string, mixed>  $data
      * @return array<string, mixed>
      */
     public function beforeFill(array $data): array
@@ -175,7 +174,7 @@ abstract class AbstractForm
     }
 
     /**
-     * @param array<string, mixed> $data
+     * @param  array<string, mixed>  $data
      * @return array<string, mixed>
      */
     public function afterFill(array $data): array
@@ -184,7 +183,7 @@ abstract class AbstractForm
     }
 
     /**
-     * @param array<string, mixed> $data
+     * @param  array<string, mixed>  $data
      * @return array<string, mixed>
      */
     public function beforeValidate(array $data): array
@@ -193,7 +192,7 @@ abstract class AbstractForm
     }
 
     /**
-     * @param array<string, mixed> $data
+     * @param  array<string, mixed>  $data
      * @return array<string, mixed>
      */
     public function beforeSave(array $data): array
@@ -202,7 +201,7 @@ abstract class AbstractForm
     }
 
     /**
-     * @param array<string, mixed> $changes
+     * @param  array<string, mixed>  $changes
      */
     public function afterSave(mixed $result, array $changes): void {}
 
@@ -244,16 +243,10 @@ abstract class AbstractForm
     {
         $container = $this->resolveContainer();
         if ($request === null && $container->bound('request')) {
-            $bound = $container->make('request');
-            if ($bound instanceof Request) {
-                $request = $bound;
-            }
+            $request = $container->make('request');
         }
 
         $serializer = $container->make(SchemaSerializer::class);
-        if (! $serializer instanceof SchemaSerializer) {
-            $serializer = new SchemaSerializer($container);
-        }
 
         return $serializer->serialize($this, $request, $this->draftId);
     }
@@ -269,7 +262,7 @@ abstract class AbstractForm
     /**
      * Decrypt, version-migrate, map `aliasFrom()` renames, and drop unknown keys from draft/autosave payloads.
      *
-     * @param array<string, mixed> $rawPayload
+     * @param  array<string, mixed>  $rawPayload
      * @return array<string, mixed>
      */
     public function hydrateDraftPayload(array $rawPayload, int $fromVersion): array
@@ -289,8 +282,8 @@ abstract class AbstractForm
     /**
      * Extract persistable values respecting `shouldSave()`, casts, dehydrate callbacks, and `DateRangePicker::mapTo()`.
      *
-     * @param array<string, mixed> $validated
-     * @param array<string, mixed> $state
+     * @param  array<string, mixed>  $validated
+     * @param  array<string, mixed>  $state
      * @return array<string, mixed>
      */
     public function extractPersistableData(array $validated, array $state): array
@@ -336,7 +329,7 @@ abstract class AbstractForm
     /**
      * Run cleaning, sanitization, and validation against an HTTP request without invoking persistence or `handle()`.
      *
-     * @param list<string>|null $onlyKeys
+     * @param  list<string>|null  $onlyKeys
      * @return array{data: array<string, mixed>, errors: array<string, list<string>>, valid: bool}
      */
     public function validateRequest(Request $request, ?array $onlyKeys = null, bool $isSubmit = false): array
@@ -382,9 +375,6 @@ abstract class AbstractForm
         );
 
         $validator = $container->make(FormValidator::class);
-        if (! $validator instanceof FormValidator) {
-            $validator = new FormValidator();
-        }
 
         return $validator->validate(
             nodes: $this->schema(),
@@ -434,9 +424,6 @@ abstract class AbstractForm
         try {
             if ($config->usesIdempotency()) {
                 $idempotencyStore = $container->make(IdempotencyStore::class);
-                if (! $idempotencyStore instanceof IdempotencyStore) {
-                    throw new \RuntimeException('IdempotencyStore is not properly bound in the container.');
-                }
 
                 $replay = $idempotencyStore->remember(
                     key: $payload->idempotencyKey,
@@ -506,9 +493,6 @@ abstract class AbstractForm
         );
 
         $validator = $container->make(FormValidator::class);
-        if (! $validator instanceof FormValidator) {
-            $validator = new FormValidator();
-        }
 
         $validation = $validator->validate(
             nodes: $this->schema(),
@@ -532,16 +516,10 @@ abstract class AbstractForm
         $persistable = $this->beforeSave($persistable);
 
         $transactions = $container->make(FormTransactionManager::class);
-        if (! $transactions instanceof FormTransactionManager) {
-            throw new \RuntimeException('FormTransactionManager is not properly bound in the container.');
-        }
 
         $result = $transactions->run(function () use ($container, $config, $payload, $transactions, &$persistable, $validated): mixed {
             if ($this->record !== null && $this->record->exists && $config->usesOptimisticLock()) {
                 $guard = $container->make(OptimisticLockGuard::class);
-                if (! $guard instanceof OptimisticLockGuard) {
-                    throw new \RuntimeException('OptimisticLockGuard is not properly bound in the container.');
-                }
 
                 $guard->assertUnchanged(
                     model: $this->record,
@@ -555,9 +533,6 @@ abstract class AbstractForm
             $dtoClass = $config->getDtoClass();
             if ($dtoClass !== null) {
                 $hydrator = $container->make(DtoHydrator::class);
-                if (! $hydrator instanceof DtoHydrator) {
-                    throw new \RuntimeException('DtoHydrator is not properly bound in the container.');
-                }
 
                 if ($this->record !== null) {
                     $this->persistRecord($container, $persistable, $validated);
@@ -594,8 +569,8 @@ abstract class AbstractForm
     }
 
     /**
-     * @param array<string, mixed> $persistable
-     * @param array<string, mixed> $validated
+     * @param  array<string, mixed>  $persistable
+     * @param  array<string, mixed>  $validated
      */
     private function persistRecord(Container $container, array $persistable, array $validated): void
     {
@@ -604,9 +579,6 @@ abstract class AbstractForm
         }
 
         $persister = $container->make(EloquentPersister::class);
-        if (! $persister instanceof EloquentPersister) {
-            throw new \RuntimeException('EloquentPersister is not properly bound in the container.');
-        }
 
         $this->record = $persister->persist(
             record: $this->record,
@@ -617,7 +589,7 @@ abstract class AbstractForm
     }
 
     /**
-     * @param array<string, mixed> $persistable
+     * @param  array<string, mixed>  $persistable
      */
     private function promoteUploads(
         Container $container,
@@ -634,16 +606,13 @@ abstract class AbstractForm
         }
 
         $uploadStore = $container->make(TempUploadStore::class);
-        if (! $uploadStore instanceof TempUploadStore) {
-            throw new \RuntimeException('TempUploadStore is not properly bound in the container.');
-        }
 
         $this->promoteNodeUploads($this->schema(), $persistable, $payload, $uploadStore, $transactions, null, null);
     }
 
     /**
-     * @param list<NodeContract> $nodes
-     * @param array<string, mixed> $data
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $data
      */
     private function promoteNodeUploads(
         array $nodes,
@@ -773,7 +742,7 @@ abstract class AbstractForm
     }
 
     /**
-     * @param array<int|string, mixed> $data
+     * @param  array<int|string, mixed>  $data
      */
     private function containsTempUploadToken(array $data): bool
     {
@@ -802,15 +771,13 @@ abstract class AbstractForm
     ): void {
         if ($config->draftsEnabled() && $config->purgesDraftsOnSubmit() && $container->bound(DraftManager::class)) {
             $draftManager = $container->make(DraftManager::class);
-            if ($draftManager instanceof DraftManager) {
-                $draftKey = new DraftKey(
-                    formKey: $this->id(),
-                    ownerKey: $ownerKey,
-                    subjectId: $subjectId,
-                    tenantId: null,
-                );
-                $draftManager->driver($config->getDraftDriver())->delete($draftKey, $this->draftId);
-            }
+            $draftKey = new DraftKey(
+                formKey: $this->id(),
+                ownerKey: $ownerKey,
+                subjectId: $subjectId,
+                tenantId: null,
+            );
+            $draftManager->driver($config->getDraftDriver())->delete($draftKey, $this->draftId);
         }
 
         if (
@@ -820,20 +787,18 @@ abstract class AbstractForm
             && $container->bound(AutosaveManager::class)
         ) {
             $autosaveManager = $container->make(AutosaveManager::class);
-            if ($autosaveManager instanceof AutosaveManager) {
-                $autosaveKey = new AutosaveKey(
-                    formKey: $this->id(),
-                    ownerKey: $ownerKey,
-                    subjectId: $subjectId,
-                    tenantId: null,
-                );
-                $autosaveManager->driver($config->getAutosaveDriver())->delete($autosaveKey);
-            }
+            $autosaveKey = new AutosaveKey(
+                formKey: $this->id(),
+                ownerKey: $ownerKey,
+                subjectId: $subjectId,
+                tenantId: null,
+            );
+            $autosaveManager->driver($config->getAutosaveDriver())->delete($autosaveKey);
         }
     }
 
     /**
-     * @param array<string, mixed> $persistable
+     * @param  array<string, mixed>  $persistable
      */
     private function dispatchSubmittedEvent(
         Container $container,
@@ -859,14 +824,12 @@ abstract class AbstractForm
         );
 
         $dispatcher = $container->make('events');
-        if (method_exists($dispatcher, 'dispatch')) {
-            $dispatcher->dispatch($event);
-        }
+        $dispatcher->dispatch($event);
     }
 
     /**
-     * @param array<string, mixed> $authContext
-     * @param array<string, mixed> $validated
+     * @param  array<string, mixed>  $authContext
+     * @param  array<string, mixed>  $validated
      * @return array{response: mixed, replay: array<string, mixed>}
      */
     private function buildPostSubmitOutcome(
@@ -969,7 +932,7 @@ abstract class AbstractForm
     }
 
     /**
-     * @param array<string, mixed>|null $flash
+     * @param  array<string, mixed>|null  $flash
      * @return array<string, mixed>
      */
     private function buildReplayPayload(mixed $response, ?array $flash): array
@@ -1004,9 +967,6 @@ abstract class AbstractForm
         ];
     }
 
-    /**
-     * @param array<string, mixed> $replay
-     */
     private function reconstructReplayResponse(mixed $replay, Request $request): mixed
     {
         if (! is_array($replay)) {
@@ -1019,7 +979,10 @@ abstract class AbstractForm
             $status = isset($replay['status']) && is_int($replay['status']) ? $replay['status'] : 302;
             $redirect = new RedirectResponse($replay['url'], $status);
             if ($request->hasSession()) {
-                $redirect->setSession($request->session());
+                $session = $request->session();
+                if ($session instanceof Store) {
+                    $redirect->setSession($session);
+                }
                 if (isset($replay['flash']) && is_array($replay['flash'])) {
                     $redirect->with('formBuilder', $replay['flash']);
                 }
@@ -1042,26 +1005,26 @@ abstract class AbstractForm
     }
 
     /**
-     * @param array<string, mixed> $flashPayload
+     * @param  array<string, mixed>  $flashPayload
      */
     private function redirectBack(array $flashPayload): RedirectResponse
     {
         $container = $this->resolveContainer();
         if ($container->bound('redirect')) {
             $redirector = $container->make('redirect');
-            if (is_object($redirector) && method_exists($redirector, 'back')) {
-                $response = $redirector->back();
-                if ($response instanceof RedirectResponse) {
-                    return $response->with('formBuilder', $flashPayload);
-                }
-            }
+            $response = $redirector->back();
+
+            return $response->with('formBuilder', $flashPayload);
         }
 
         $redirect = new RedirectResponse('/');
         if ($container->bound('request')) {
             $request = $container->make('request');
-            if ($request instanceof Request && $request->hasSession()) {
-                $redirect->setSession($request->session());
+            if ($request->hasSession()) {
+                $session = $request->session();
+                if ($session instanceof Store) {
+                    $redirect->setSession($session);
+                }
                 $redirect->with('formBuilder', $flashPayload);
             }
         }
@@ -1101,10 +1064,10 @@ abstract class AbstractForm
     }
 
     /**
-     * @param list<NodeContract> $nodes
-     * @param array<string, mixed> $source
-     * @param array<string, mixed> $rootSource
-     * @param array<string, mixed> $hydrated
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $source
+     * @param  array<string, mixed>  $rootSource
+     * @param  array<string, mixed>  $hydrated
      */
     private function hydrateKnownNodes(
         array $nodes,
@@ -1162,9 +1125,9 @@ abstract class AbstractForm
     }
 
     /**
-     * @param array<string, mixed> $source
-     * @param array<string, mixed> $rootSource
-     * @param list<string> $aliases
+     * @param  array<string, mixed>  $source
+     * @param  array<string, mixed>  $rootSource
+     * @param  list<string>  $aliases
      * @return array{exists: bool, value: mixed}
      */
     private function readWithAliasFallback(
@@ -1203,10 +1166,10 @@ abstract class AbstractForm
     }
 
     /**
-     * @param list<NodeContract> $nodes
-     * @param array<string, mixed> $validated
-     * @param array<string, mixed> $state
-     * @param array<string, mixed> $persistable
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $validated
+     * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $persistable
      */
     private function extractNodes(
         array $nodes,
@@ -1298,7 +1261,7 @@ abstract class AbstractForm
     }
 
     /**
-     * @param callable(FieldContract): bool $predicate
+     * @param  callable(FieldContract): bool  $predicate
      * @return list<string>
      */
     private function collectSecurityPaths(callable $predicate): array
@@ -1310,15 +1273,15 @@ abstract class AbstractForm
     }
 
     /**
-     * @param list<NodeContract> $nodes
-     * @param callable(FieldContract): bool $predicate
-     * @param list<string> $paths
+     * @param  list<NodeContract>  $nodes
+     * @param  callable(FieldContract): bool  $predicate
+     * @param  list<string>  $paths
      */
     private function walkSecurityPaths(array $nodes, ?string $prefix, callable $predicate, array &$paths): void
     {
         foreach ($nodes as $node) {
             if ($node instanceof Repeater) {
-                $nextPrefix = $this->joinPath($prefix, $node->getName()) . '.*';
+                $nextPrefix = $this->joinPath($prefix, $node->getName()).'.*';
                 $this->walkSecurityPaths($node->getChildren(), $nextPrefix, $predicate, $paths);
 
                 continue;
@@ -1373,7 +1336,7 @@ abstract class AbstractForm
             return;
         }
 
-        if ($payload->subjectType !== null && $this->record::class !== $payload->subjectType) {
+        if ($payload->subjectType !== null && $payload->subjectType !== $this->record::class) {
             throw new InvalidContextTokenException('The form context token does not match the target record type.');
         }
 
@@ -1412,22 +1375,18 @@ abstract class AbstractForm
 
     private function resolveSerializer(Container $container): SchemaSerializer
     {
-        $serializer = $container->make(SchemaSerializer::class);
-
-        return $serializer instanceof SchemaSerializer ? $serializer : new SchemaSerializer($container);
+        return $container->make(SchemaSerializer::class);
     }
 
     private function optimisticLockMessage(Container $container, OptimisticLockException $exception): string
     {
         if ($container->bound('translator')) {
             $translator = $container->make('translator');
-            if ($translator instanceof Translator) {
-                $key = 'form-builder::form-builder.errors.optimistic_lock';
-                if ($translator->has($key)) {
-                    $translated = $translator->get($key);
-                    if (is_string($translated)) {
-                        return $translated;
-                    }
+            $key = 'form-builder::form-builder.errors.optimistic_lock';
+            if ($translator->has($key)) {
+                $translated = $translator->get($key);
+                if (is_string($translated)) {
+                    return $translated;
                 }
             }
         }
@@ -1442,9 +1401,6 @@ abstract class AbstractForm
         }
 
         $config = $container->make('config');
-        if (! $config instanceof ConfigRepository) {
-            return 86400;
-        }
 
         $ttl = $config->get('form-builder.security.idempotency_ttl_seconds', 86400);
 
@@ -1458,9 +1414,6 @@ abstract class AbstractForm
         }
 
         $config = $container->make('config');
-        if (! $config instanceof ConfigRepository) {
-            return 240;
-        }
 
         $ttl = $config->get('form-builder.security.context_ttl_minutes', 240);
 

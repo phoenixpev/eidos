@@ -357,7 +357,7 @@ final class FormConfig
     }
 
     /**
-     * @param string|list<string> $middleware
+     * @param  string|list<string>  $middleware
      */
     public function middleware(string|array $middleware): static
     {
@@ -443,7 +443,7 @@ final class FormConfig
     }
 
     /**
-     * @param class-string|null $dtoClass
+     * @param  class-string|null  $dtoClass
      */
     public function dto(?string $dtoClass): static
     {
@@ -662,9 +662,7 @@ final class FormConfig
             return null;
         }
 
-        $repo = $container->make('config');
-
-        return $repo instanceof ConfigRepository ? $repo : null;
+        return $container->make('config');
     }
 
     private static function readString(?ConfigRepository $repo, string $key, string $default): string

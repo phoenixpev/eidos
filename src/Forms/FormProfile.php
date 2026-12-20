@@ -71,7 +71,7 @@ final class FormProfile
 
     public static function make(): self
     {
-        return new self();
+        return new self;
     }
 
     public function mode(FormMode $mode): static
@@ -188,7 +188,7 @@ final class FormProfile
     }
 
     /**
-     * @param string|list<string> $middleware
+     * @param  string|list<string>  $middleware
      */
     public function middleware(string|array $middleware): static
     {

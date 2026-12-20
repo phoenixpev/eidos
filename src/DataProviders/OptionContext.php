@@ -9,8 +9,8 @@ use Illuminate\Contracts\Auth\Authenticatable;
 final readonly class OptionContext
 {
     /**
-     * @param array<string, mixed> $dependencies
-     * @param array<string, mixed> $meta
+     * @param  array<string, mixed>  $dependencies
+     * @param  array<string, mixed>  $meta
      */
     public function __construct(
         public ?string $formId = null,

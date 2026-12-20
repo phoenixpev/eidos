@@ -104,7 +104,7 @@ final class ContextSigner
                 throw new InvalidContextTokenException('Authenticated user identifier is invalid.');
             }
 
-            return 'user:' . (string) $identifier;
+            return 'user:'.(string) $identifier;
         }
 
         if (! $request->hasSession()) {
@@ -116,6 +116,6 @@ final class ContextSigner
             throw new InvalidContextTokenException('Unable to resolve guest session identifier.');
         }
 
-        return 'guest:' . $sessionId;
+        return 'guest:'.$sessionId;
     }
 }

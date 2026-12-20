@@ -47,7 +47,7 @@ final class NullDraftDriver implements DraftDriverContract
     public function list(DraftKey $key): Collection
     {
         /** @var Collection<int, DraftRecord> $empty */
-        $empty = new Collection();
+        $empty = new Collection;
 
         return $empty;
     }

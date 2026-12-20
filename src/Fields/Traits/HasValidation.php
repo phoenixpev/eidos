@@ -45,7 +45,7 @@ trait HasValidation
     }
 
     /**
-     * @param string|list<mixed> $rules
+     * @param  string|list<mixed>  $rules
      */
     public function rules(string|array $rules): static
     {
@@ -72,7 +72,7 @@ trait HasValidation
     }
 
     /**
-     * @param array<string, mixed> $state
+     * @param  array<string, mixed>  $state
      * @return list<mixed>
      */
     public function getRules(array $state): array
@@ -83,11 +83,11 @@ trait HasValidation
             array_unshift($compiled, 'required');
         }
 
-        return array_values($compiled);
+        return $compiled;
     }
 
     /**
-     * @param array<string, string> $messages
+     * @param  array<string, string>  $messages
      */
     public function messages(array $messages): static
     {
@@ -99,7 +99,7 @@ trait HasValidation
     }
 
     /**
-     * @param array<string, string> $messages
+     * @param  array<string, string>  $messages
      */
     public function validationMessages(array $messages): static
     {

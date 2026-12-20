@@ -8,7 +8,6 @@ use Carbon\CarbonImmutable;
 use Eidos\Forms\Events\TempFileUploaded;
 use Eidos\Forms\Exceptions\InvalidUploadTokenException;
 use Illuminate\Container\Container as IlluminateContainer;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Route;
@@ -51,8 +50,8 @@ final class TempUploadStore
     /**
      * Validate and store an uploaded file as a temporary upload with a JSON sidecar.
      *
-     * @param list<string>|null $acceptedTypes
-     * @param array{width?: int, height?: int}|null $minDimensions
+     * @param  list<string>|null  $acceptedTypes
+     * @param  array{width?: int, height?: int}|null  $minDimensions
      * @return array{
      *     token: string,
      *     name: string,
@@ -309,9 +308,7 @@ final class TempUploadStore
             try {
                 $copied = $targetStorage->writeStream($targetPath, $stream);
             } finally {
-                if (is_resource($stream)) {
-                    fclose($stream);
-                }
+                fclose($stream);
             }
         } else {
             $contents = $tempStorage->get($storedPath);
@@ -492,7 +489,7 @@ final class TempUploadStore
     }
 
     /**
-     * @param list<string> $acceptedTypes
+     * @param  list<string>  $acceptedTypes
      */
     private function matchesAcceptedTypes(
         string $mime,
@@ -559,8 +556,8 @@ final class TempUploadStore
             return [null, null];
         }
 
-        $width = isset($info[0]) && is_int($info[0]) && $info[0] > 0 ? $info[0] : null;
-        $height = isset($info[1]) && is_int($info[1]) && $info[1] > 0 ? $info[1] : null;
+        $width = $info[0] > 0 ? $info[0] : null;
+        $height = $info[1] > 0 ? $info[1] : null;
 
         return [$width, $height];
     }
@@ -614,7 +611,7 @@ final class TempUploadStore
     }
 
     /**
-     * @param array<string, mixed> $metadata
+     * @param  array<string, mixed>  $metadata
      */
     private function resolveDiskFromMeta(array $metadata): string
     {
@@ -690,9 +687,6 @@ final class TempUploadStore
         }
 
         $config = $this->container->make('config');
-        if (! $config instanceof ConfigRepository) {
-            return $default;
-        }
 
         return $config->get($key, $default);
     }
@@ -704,8 +698,6 @@ final class TempUploadStore
         }
 
         $dispatcher = $this->container->make('events');
-        if (is_object($dispatcher) && method_exists($dispatcher, 'dispatch')) {
-            $dispatcher->dispatch($event);
-        }
+        $dispatcher->dispatch($event);
     }
 }

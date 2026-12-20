@@ -15,7 +15,7 @@ final class Columns extends AbstractContainer
     protected int $gap = 4;
 
     /**
-     * @param int|array<string, int> $count
+     * @param  int|array<string, int>  $count
      */
     private function __construct(int|array $count = 2, string $name = '')
     {
@@ -24,7 +24,7 @@ final class Columns extends AbstractContainer
     }
 
     /**
-     * @param int|array<string, int> $count
+     * @param  int|array<string, int>  $count
      */
     public static function make(int|array $count = 2, string $name = ''): self
     {
@@ -37,7 +37,7 @@ final class Columns extends AbstractContainer
     }
 
     /**
-     * @param int|array<string, int> $count
+     * @param  int|array<string, int>  $count
      */
     public function columns(int|array $count): static
     {
@@ -47,11 +47,11 @@ final class Columns extends AbstractContainer
     }
 
     /**
-     * @param list<int>|null $ratios
+     * @param  list<int>|null  $ratios
      */
     public function ratios(?array $ratios): static
     {
-        $this->ratios = $ratios !== null ? array_values($ratios) : null;
+        $this->ratios = $ratios;
 
         return $this;
     }

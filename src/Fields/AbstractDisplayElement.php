@@ -35,8 +35,8 @@ abstract class AbstractDisplayElement implements NodeContract
     abstract public function getComponent(): string;
 
     /**
-     * @param array<string, mixed> $state
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $context
      */
     public function isVisible(array $state, array $context = []): bool
     {
@@ -48,7 +48,7 @@ abstract class AbstractDisplayElement implements NodeContract
     }
 
     /**
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $context
      * @return array<string, mixed>
      */
     public function toArray(array $context = []): array
@@ -72,7 +72,7 @@ abstract class AbstractDisplayElement implements NodeContract
     }
 
     /**
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $context
      * @return array<string, mixed>
      */
     protected function getComponentProps(array $context = []): array

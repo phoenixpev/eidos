@@ -15,16 +15,16 @@ use Eidos\Forms\Support\PathResolver;
 final class RuleCompiler
 {
     public function __construct(
-        private readonly MessageResolver $messageResolver = new MessageResolver(),
+        private readonly MessageResolver $messageResolver = new MessageResolver,
     ) {}
 
     /**
      * Compile validation rules, messages, attributes, sanitizers, and remote providers.
      *
-     * @param list<NodeContract> $nodes
-     * @param array<string, mixed> $state
-     * @param array<string, string> $formMessages
-     * @param array<string, mixed> $context
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $state
+     * @param  array<string, string>  $formMessages
+     * @param  array<string, mixed>  $context
      * @return array{
      *     rules: array<string, list<mixed>>,
      *     messages: array<string, string>,
@@ -78,15 +78,15 @@ final class RuleCompiler
     }
 
     /**
-     * @param list<NodeContract> $nodes
-     * @param array<string, mixed> $state
-     * @param array<string, mixed> $context
-     * @param list<array<string, mixed>> $frames
-     * @param array<string, list<mixed>> $rules
-     * @param array<string, list<string|callable>> $sanitizers
-     * @param array<string, OptionProviderContract|class-string<OptionProviderContract>> $remoteProviders
-     * @param array<string, FieldContract> $fields
-     * @param list<string> $containers
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $context
+     * @param  list<array<string, mixed>>  $frames
+     * @param  array<string, list<mixed>>  $rules
+     * @param  array<string, list<string|callable>>  $sanitizers
+     * @param  array<string, OptionProviderContract|class-string<OptionProviderContract>>  $remoteProviders
+     * @param  array<string, FieldContract>  $fields
+     * @param  list<string>  $containers
      */
     private function collectNodes(
         array $nodes,
@@ -152,15 +152,15 @@ final class RuleCompiler
     }
 
     /**
-     * @param array<string, mixed> $state
-     * @param array<string, mixed> $context
-     * @param array<string, mixed> $evalContext
-     * @param list<array<string, mixed>> $frames
-     * @param array<string, list<mixed>> $rules
-     * @param array<string, list<string|callable>> $sanitizers
-     * @param array<string, OptionProviderContract|class-string<OptionProviderContract>> $remoteProviders
-     * @param array<string, FieldContract> $fields
-     * @param list<string> $containers
+     * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $context
+     * @param  array<string, mixed>  $evalContext
+     * @param  list<array<string, mixed>>  $frames
+     * @param  array<string, list<mixed>>  $rules
+     * @param  array<string, list<string|callable>>  $sanitizers
+     * @param  array<string, OptionProviderContract|class-string<OptionProviderContract>>  $remoteProviders
+     * @param  array<string, FieldContract>  $fields
+     * @param  list<string>  $containers
      */
     private function collectContainer(
         ContainerContract $container,
@@ -266,13 +266,13 @@ final class RuleCompiler
     }
 
     /**
-     * @param array<string, mixed> $state
-     * @param array<string, mixed> $context
-     * @param array<string, mixed> $evalContext
-     * @param array<string, list<mixed>> $rules
-     * @param array<string, list<string|callable>> $sanitizers
-     * @param array<string, OptionProviderContract|class-string<OptionProviderContract>> $remoteProviders
-     * @param array<string, FieldContract> $fields
+     * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $context
+     * @param  array<string, mixed>  $evalContext
+     * @param  array<string, list<mixed>>  $rules
+     * @param  array<string, list<string|callable>>  $sanitizers
+     * @param  array<string, OptionProviderContract|class-string<OptionProviderContract>>  $remoteProviders
+     * @param  array<string, FieldContract>  $fields
      */
     private function collectField(
         FieldContract $field,
@@ -298,7 +298,7 @@ final class RuleCompiler
         }
 
         $path = $currentPrefix !== null && $currentPrefix !== ''
-            ? "{$currentPrefix}." . $field->getName()
+            ? "{$currentPrefix}.".$field->getName()
             : ($field->getPath() !== '' ? $field->getPath() : $field->getName());
 
         if ($path === '') {
@@ -341,7 +341,7 @@ final class RuleCompiler
     }
 
     /**
-     * @param list<mixed> $rules
+     * @param  list<mixed>  $rules
      * @return list<mixed>
      */
     private function applyBailPolicy(FieldContract $field, array $rules, bool $bailByDefault): array
@@ -359,11 +359,11 @@ final class RuleCompiler
             array_unshift($rules, 'bail');
         }
 
-        return array_values($rules);
+        return $rules;
     }
 
     /**
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $context
      */
     private function nodeCanBeSeen(NodeContract $node, array $context): bool
     {
@@ -375,7 +375,7 @@ final class RuleCompiler
     }
 
     /**
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $context
      */
     private function nodeCanBeEdited(NodeContract $node, array $context): bool
     {

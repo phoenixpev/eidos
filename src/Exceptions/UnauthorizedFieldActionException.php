@@ -15,7 +15,7 @@ final class UnauthorizedFieldActionException extends FormBuilderException
     public const STATUS_CODE = 403;
 
     /**
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $context
      */
     public function __construct(
         string $message = 'You are not allowed to perform this action on this field.',

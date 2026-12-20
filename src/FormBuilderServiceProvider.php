@@ -1,0 +1,198 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Eidos\Forms;
+
+use Eidos\Forms\Commands\MakeFormCommand;
+use Eidos\Forms\Commands\MakeFormFieldCommand;
+use Eidos\Forms\Commands\MakeOptionProviderCommand;
+use Eidos\Forms\Commands\PruneDraftsCommand;
+use Eidos\Forms\Commands\PruneUploadsCommand;
+use Eidos\Forms\Drivers\Autosave\AutosaveManager;
+use Eidos\Forms\Drivers\Draft\DraftManager;
+use Eidos\Forms\Persistence\DtoHydrator;
+use Eidos\Forms\Persistence\EloquentPersister;
+use Eidos\Forms\Persistence\FormTransactionManager;
+use Eidos\Forms\Persistence\IdempotencyStore;
+use Eidos\Forms\Persistence\OptimisticLockGuard;
+use Eidos\Forms\Persistence\TempUploadStore;
+use Eidos\Forms\Support\ContextSigner;
+use Eidos\Forms\Validation\FormValidator;
+use Illuminate\Cache\RateLimiting\Limit;
+use Illuminate\Contracts\Cache\Repository as CacheRepository;
+use Illuminate\Contracts\Config\Repository as ConfigRepository;
+use Illuminate\Contracts\Foundation\Application;
+use Illuminate\Database\ConnectionResolverInterface;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Support\ServiceProvider;
+
+final class FormBuilderServiceProvider extends ServiceProvider
+{
+    /** @var array<string, string> */
+    private const DEFAULT_RATE_LIMITS = [
+        'options' => '120,1',
+        'validate' => '60,1',
+        'autosave' => '60,1',
+        'drafts' => '60,1',
+        'uploads' => '30,1',
+    ];
+
+    public function register(): void
+    {
+        $this->mergeConfigFrom(__DIR__.'/../config/form-builder.php', 'form-builder');
+
+        $this->app->singleton(
+            FormBuilderRegistry::class,
+            static fn (Application $app): FormBuilderRegistry => new FormBuilderRegistry($app),
+        );
+
+        $this->app->singleton(
+            SchemaSerializer::class,
+            static fn (Application $app): SchemaSerializer => new SchemaSerializer($app),
+        );
+
+        $this->app->singleton(
+            ContextSigner::class,
+            static fn (): ContextSigner => new ContextSigner,
+        );
+
+        $this->app->singleton(
+            FormValidator::class,
+            static fn (Application $app): FormValidator => new FormValidator(container: $app),
+        );
+
+        $this->app->singleton(
+            DraftManager::class,
+            static fn (Application $app): DraftManager => new DraftManager($app),
+        );
+
+        $this->app->singleton(
+            AutosaveManager::class,
+            static fn (Application $app): AutosaveManager => new AutosaveManager($app),
+        );
+
+        $this->app->singleton(
+            FormTransactionManager::class,
+            static function (Application $app): FormTransactionManager {
+                $db = $app->bound('db') ? $app->make('db') : null;
+
+                return new FormTransactionManager(
+                    db: $db instanceof ConnectionResolverInterface ? $db : null,
+                );
+            },
+        );
+
+        $this->app->singleton(
+            IdempotencyStore::class,
+            static function (Application $app): IdempotencyStore {
+                $config = $app->bound('config') ? $app->make('config') : null;
+                $rawTtl = $config instanceof ConfigRepository
+                    ? $config->get('form-builder.security.idempotency_ttl_seconds', 86400)
+                    : 86400;
+                $ttl = is_int($rawTtl) && $rawTtl > 0
+                    ? $rawTtl
+                    : (is_numeric($rawTtl) && (int) $rawTtl > 0 ? (int) $rawTtl : 86400);
+
+                $cache = $app->bound('cache.store') ? $app->make('cache.store') : null;
+
+                return new IdempotencyStore(
+                    cache: $cache instanceof CacheRepository ? $cache : null,
+                    defaultTtlSeconds: $ttl,
+                );
+            },
+        );
+
+        $this->app->singleton(OptimisticLockGuard::class);
+
+        $this->app->singleton(
+            TempUploadStore::class,
+            static fn (Application $app): TempUploadStore => new TempUploadStore($app),
+        );
+
+        $this->app->singleton(EloquentPersister::class);
+        $this->app->singleton(DtoHydrator::class);
+    }
+
+    public function boot(): void
+    {
+        $this->loadRoutesFrom(__DIR__.'/../routes/form-builder.php');
+        $this->loadTranslationsFrom(__DIR__.'/../lang', 'form-builder');
+
+        $this->registerRateLimiters();
+
+        if ($this->app->runningInConsole()) {
+            $timestamp = time();
+
+            $this->publishes([
+                __DIR__.'/../config/form-builder.php' => $this->app->configPath('form-builder.php'),
+            ], 'form-builder-config');
+
+            $this->publishes([
+                __DIR__.'/../database/migrations/create_form_drafts_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp).'_create_form_drafts_table.php'),
+                __DIR__.'/../database/migrations/create_form_autosaves_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 1).'_create_form_autosaves_table.php'),
+            ], 'form-builder-migrations');
+
+            $this->publishes([
+                __DIR__.'/../lang' => $this->app->langPath('vendor/form-builder'),
+            ], 'form-builder-lang');
+
+            $this->publishes([
+                __DIR__.'/../stubs' => $this->app->basePath('stubs/form-builder'),
+            ], 'form-builder-stubs');
+
+            $this->commands([
+                MakeFormCommand::class,
+                MakeFormFieldCommand::class,
+                MakeOptionProviderCommand::class,
+                PruneDraftsCommand::class,
+                PruneUploadsCommand::class,
+            ]);
+        }
+    }
+
+    private function registerRateLimiters(): void
+    {
+        $config = $this->app->bound('config') ? $this->app->make('config') : null;
+        $configured = $config instanceof ConfigRepository
+            ? $config->get('form-builder.security.rate_limits', [])
+            : [];
+
+        foreach (self::DEFAULT_RATE_LIMITS as $bucket => $defaultSpec) {
+            $rawSpec = is_array($configured) && is_string($configured[$bucket] ?? null)
+                ? $configured[$bucket]
+                : $defaultSpec;
+
+            [$maxAttempts, $decayMinutes] = $this->parseRateLimit($rawSpec, $defaultSpec);
+
+            RateLimiter::for("form-builder.{$bucket}", static function (Request $request) use ($maxAttempts, $decayMinutes): Limit {
+                $routeFormKey = $request->route('formKey');
+                $formKey = is_string($routeFormKey) && $routeFormKey !== '' ? $routeFormKey : 'global';
+
+                $actor = $request->user()?->getAuthIdentifier() ?? $request->ip() ?? 'anonymous';
+                $actorKey = is_scalar($actor) ? (string) $actor : 'anonymous';
+
+                return Limit::perMinutes($decayMinutes, $maxAttempts)->by($actorKey.'|'.$formKey);
+            });
+        }
+    }
+
+    /**
+     * @return array{0: int, 1: int}
+     */
+    private function parseRateLimit(string $spec, string $fallback): array
+    {
+        $parts = array_map('trim', explode(',', $spec));
+        $max = is_numeric($parts[0]) ? max(1, (int) $parts[0]) : null;
+        $decay = isset($parts[1]) && is_numeric($parts[1]) ? max(1, (int) $parts[1]) : 1;
+
+        if ($max === null) {
+            $fallbackParts = array_map('trim', explode(',', $fallback));
+            $max = max(1, (int) $fallbackParts[0]);
+            $decay = max(1, (int) ($fallbackParts[1] ?? 1));
+        }
+
+        return [$max, $decay];
+    }
+}

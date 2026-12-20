@@ -61,7 +61,7 @@ final class IdempotencyStore
         }
 
         try {
-            $missSentinel = new stdClass();
+            $missSentinel = new stdClass;
             $cached = $this->cache->get($resultKey, $missSentinel);
 
             if ($cached !== $missSentinel) {

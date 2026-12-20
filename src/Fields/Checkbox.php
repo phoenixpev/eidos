@@ -53,7 +53,7 @@ class Checkbox extends AbstractOptionField
     }
 
     /**
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $context
      * @return array<string, mixed>
      */
     protected function getComponentProps(array $context = []): array

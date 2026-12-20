@@ -7,7 +7,7 @@ namespace Eidos\Forms\DataProviders;
 final readonly class OptionCollection
 {
     /**
-     * @param list<OptionItem> $items
+     * @param  list<OptionItem>  $items
      */
     public function __construct(
         public array $items,
@@ -18,7 +18,7 @@ final readonly class OptionCollection
     ) {}
 
     /**
-     * @param list<OptionItem> $items
+     * @param  list<OptionItem>  $items
      */
     public static function make(
         array $items,

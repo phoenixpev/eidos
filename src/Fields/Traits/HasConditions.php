@@ -31,7 +31,7 @@ trait HasConditions
     protected ?ClearWhenHidden $clearWhenHidden = null;
 
     /**
-     * @param Condition|array<string, mixed>|Closure|bool $condition
+     * @param  Condition|array<string, mixed>|Closure|bool  $condition
      */
     public function visibleWhen(Condition|array|Closure|bool $condition): static
     {
@@ -43,7 +43,7 @@ trait HasConditions
     }
 
     /**
-     * @param Condition|array<string, mixed>|Closure|bool $condition
+     * @param  Condition|array<string, mixed>|Closure|bool  $condition
      */
     public function hiddenWhen(Condition|array|Closure|bool $condition): static
     {
@@ -55,7 +55,7 @@ trait HasConditions
     }
 
     /**
-     * @param Condition|array<string, mixed>|Closure|bool $condition
+     * @param  Condition|array<string, mixed>|Closure|bool  $condition
      */
     public function disabledWhen(Condition|array|Closure|bool $condition): static
     {
@@ -67,7 +67,7 @@ trait HasConditions
     }
 
     /**
-     * @param Condition|array<string, mixed>|Closure|bool $condition
+     * @param  Condition|array<string, mixed>|Closure|bool  $condition
      */
     public function readonlyWhen(Condition|array|Closure|bool $condition): static
     {
@@ -79,7 +79,7 @@ trait HasConditions
     }
 
     /**
-     * @param Condition|array<string, mixed>|Closure|bool $condition
+     * @param  Condition|array<string, mixed>|Closure|bool  $condition
      */
     public function requiredWhen(Condition|array|Closure|bool $condition): static
     {
@@ -91,7 +91,7 @@ trait HasConditions
     }
 
     /**
-     * @param Condition|array<string, mixed>|null $condition
+     * @param  Condition|array<string, mixed>|null  $condition
      */
     public function fetchWhen(Condition|array|null $condition): static
     {
@@ -103,8 +103,8 @@ trait HasConditions
     }
 
     /**
-     * @param Condition|array<string, mixed> $when
-     * @param array<string, mixed> $attributes
+     * @param  Condition|array<string, mixed>  $when
+     * @param  array<string, mixed>  $attributes
      */
     public function overrideWhen(Condition|array $when, array $attributes): static
     {
@@ -136,8 +136,8 @@ trait HasConditions
     }
 
     /**
-     * @param array<string, mixed> $state
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $context
      */
     protected function evaluateVisibility(array $state, array $context = []): bool
     {
@@ -153,8 +153,8 @@ trait HasConditions
     }
 
     /**
-     * @param array<string, mixed> $state
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $context
      */
     protected function evaluateRequiredCondition(array $state, array $context = []): bool
     {
@@ -162,8 +162,8 @@ trait HasConditions
     }
 
     /**
-     * @param array<string, mixed> $state
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $context
      */
     protected function evaluateDisabledCondition(array $state, array $context = []): bool
     {
@@ -171,8 +171,8 @@ trait HasConditions
     }
 
     /**
-     * @param array<string, mixed> $state
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $context
      */
     protected function evaluateReadonlyCondition(array $state, array $context = []): bool
     {
@@ -247,8 +247,8 @@ trait HasConditions
     }
 
     /**
-     * @param array<string, mixed> $state
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $context
      */
     private function evaluateConditionNode(
         Condition|Closure|bool|null $condition,
@@ -280,6 +280,6 @@ trait HasConditions
             }
         }
 
-        return (new ConditionEvaluator())->evaluate($condition, $state, $frames);
+        return (new ConditionEvaluator)->evaluate($condition, $state, $frames);
     }
 }

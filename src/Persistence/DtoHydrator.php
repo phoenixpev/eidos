@@ -13,8 +13,9 @@ final class DtoHydrator
      * Instantiate a plain PHP DTO via constructor named arguments.
      *
      * @template TObject of object
-     * @param class-string<TObject> $dtoClass
-     * @param array<string, mixed> $data
+     *
+     * @param  class-string<TObject>  $dtoClass
+     * @param  array<string, mixed>  $data
      * @return TObject
      */
     public function hydrate(string $dtoClass, array $data): object

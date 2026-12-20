@@ -7,7 +7,7 @@ namespace Eidos\Forms\Events;
 final readonly class FormSubmitted
 {
     /**
-     * @param array<string, mixed> $redactedData Non-secret payload masked via Redactor.
+     * @param  array<string, mixed>  $redactedData  Non-secret payload masked via Redactor.
      */
     public function __construct(
         public string $formId,

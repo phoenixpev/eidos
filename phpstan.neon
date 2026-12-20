@@ -6,3 +6,7 @@ parameters:
     level: 8
     paths:
         - src
+    ignoreErrors:
+        -
+            identifier: trait.unused
+            path: src/Forms/HandlesFormSubmission.php

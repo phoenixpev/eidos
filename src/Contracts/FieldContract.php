@@ -13,7 +13,7 @@ interface FieldContract extends NodeContract
     public function getComponent(): string;
 
     /**
-     * @param array<string, mixed> $state
+     * @param  array<string, mixed>  $state
      * @return list<mixed>
      */
     public function getRules(array $state): array;
@@ -31,7 +31,7 @@ interface FieldContract extends NodeContract
     public function getSanitizers(): array;
 
     /**
-     * @param array<string, mixed> $state
+     * @param  array<string, mixed>  $state
      */
     public function shouldSave(array $state): bool;
 

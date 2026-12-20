@@ -17,7 +17,7 @@ trait HasLayout
     protected ?LabelPosition $labelPosition = null;
 
     /**
-     * @param int|array<string, int> $span
+     * @param  int|array<string, int>  $span
      */
     public function columnSpan(int|array $span): static
     {
@@ -42,7 +42,7 @@ trait HasLayout
     }
 
     /**
-     * @param int|array<string, int> $start
+     * @param  int|array<string, int>  $start
      */
     public function columnStart(int|array $start): static
     {
@@ -74,7 +74,7 @@ trait HasLayout
     }
 
     /**
-     * @param int|array<string, int> $value
+     * @param  int|array<string, int>  $value
      * @return array<string, int>
      */
     private function normalizeResponsiveSpan(int|array $value): array

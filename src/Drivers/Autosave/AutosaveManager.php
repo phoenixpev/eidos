@@ -5,8 +5,6 @@ declare(strict_types=1);
 namespace Eidos\Forms\Drivers\Autosave;
 
 use Eidos\Forms\Contracts\AutosaveDriverContract;
-use Illuminate\Contracts\Cache\Repository as CacheRepository;
-use Illuminate\Database\ConnectionResolverInterface;
 use Illuminate\Support\Manager;
 
 final class AutosaveManager extends Manager
@@ -31,9 +29,6 @@ final class AutosaveManager extends Manager
     public function createDatabaseDriver(): AutosaveDriverContract
     {
         $resolver = $this->container->make('db');
-        if (! $resolver instanceof ConnectionResolverInterface) {
-            throw new \RuntimeException('Database manager is not properly bound in the container.');
-        }
 
         $table = $this->config->get('form-builder.autosave.table', 'form_autosaves');
         $tableName = is_string($table) && $table !== '' ? $table : 'form_autosaves';
@@ -49,9 +44,6 @@ final class AutosaveManager extends Manager
     public function createCacheDriver(): AutosaveDriverContract
     {
         $cache = $this->container->make('cache.store');
-        if (! $cache instanceof CacheRepository) {
-            throw new \RuntimeException('Cache store is not properly bound in the container.');
-        }
 
         return new CacheAutosaveDriver(
             cache: $cache,
@@ -62,7 +54,7 @@ final class AutosaveManager extends Manager
 
     public function createNullDriver(): AutosaveDriverContract
     {
-        return new NullAutosaveDriver();
+        return new NullAutosaveDriver;
     }
 
     private function ttlHours(): int

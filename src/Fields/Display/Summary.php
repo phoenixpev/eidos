@@ -31,21 +31,21 @@ class Summary extends AbstractDisplayElement
     }
 
     /**
-     * @param list<string> $fields
+     * @param  list<string>  $fields
      */
     public function includeFields(array $fields): static
     {
-        $this->includeFields = array_values($fields);
+        $this->includeFields = $fields;
 
         return $this;
     }
 
     /**
-     * @param list<string> $fields
+     * @param  list<string>  $fields
      */
     public function excludeFields(array $fields): static
     {
-        $this->excludeFields = array_values($fields);
+        $this->excludeFields = $fields;
 
         return $this;
     }
@@ -58,7 +58,7 @@ class Summary extends AbstractDisplayElement
     }
 
     /**
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $context
      * @return array<string, mixed>
      */
     protected function getComponentProps(array $context = []): array

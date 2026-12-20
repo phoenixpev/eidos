@@ -103,7 +103,7 @@ class TextInput extends AbstractField
     }
 
     /**
-     * @param array<string, mixed> $state
+     * @param  array<string, mixed>  $state
      * @return list<mixed>
      */
     public function getRules(array $state): array
@@ -134,7 +134,7 @@ class TextInput extends AbstractField
             $hasDelimiters = preg_match('/^\/.*\/[imsxuADSUXJu]*$/s', $this->pattern) === 1;
             $regex = $hasDelimiters
                 ? $this->pattern
-                : '/' . str_replace('/', '\/', $this->pattern) . '/u';
+                : '/'.str_replace('/', '\/', $this->pattern).'/u';
             $rules[] = "regex:{$regex}";
         }
 
@@ -142,7 +142,7 @@ class TextInput extends AbstractField
     }
 
     /**
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $context
      * @return array<string, mixed>
      */
     protected function getComponentProps(array $context = []): array

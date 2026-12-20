@@ -17,7 +17,7 @@ final class Sanitizer
     /**
      * Execute sanitizers in declared order for a single field value.
      *
-     * @param list<string|callable> $sanitizers
+     * @param  list<string|callable>  $sanitizers
      */
     public function sanitizeValue(mixed $value, array $sanitizers): mixed
     {
@@ -31,8 +31,8 @@ final class Sanitizer
     /**
      * Apply per-field sanitizer lists across exact or wildcard dot paths.
      *
-     * @param array<string, mixed> $data
-     * @param array<string, list<string|callable>> $fieldSanitizers
+     * @param  array<string, mixed>  $data
+     * @param  array<string, list<string|callable>>  $fieldSanitizers
      * @return array<string, mixed>
      */
     public function sanitizePayload(array $data, array $fieldSanitizers): array

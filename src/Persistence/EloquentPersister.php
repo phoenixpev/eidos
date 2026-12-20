@@ -25,9 +25,9 @@ final class EloquentPersister
     /**
      * Persist validated form data onto an Eloquent model and its bound relationships.
      *
-     * @param array<string, mixed> $data
-     * @param list<NodeContract> $schema
-     * @param array<string, mixed> $state
+     * @param  array<string, mixed>  $data
+     * @param  list<NodeContract>  $schema
+     * @param  array<string, mixed>  $state
      */
     public function persist(Model $record, array $data, array $schema, array $state = []): Model
     {
@@ -49,11 +49,11 @@ final class EloquentPersister
     }
 
     /**
-     * @param list<NodeContract> $nodes
-     * @param array<string, mixed> $data
-     * @param array<string, mixed> $state
-     * @param array<string, mixed> $attributes
-     * @param list<Closure(Model): void> $relationCallbacks
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $data
+     * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $attributes
+     * @param  list<Closure(Model): void>  $relationCallbacks
      */
     private function collectPersistencePlan(
         array $nodes,
@@ -105,10 +105,10 @@ final class EloquentPersister
     }
 
     /**
-     * @param array<string, mixed> $data
-     * @param array<string, mixed> $state
-     * @param array<string, mixed> $attributes
-     * @param list<Closure(Model): void> $relationCallbacks
+     * @param  array<string, mixed>  $data
+     * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $attributes
+     * @param  list<Closure(Model): void>  $relationCallbacks
      */
     private function planGroup(
         Group $group,
@@ -161,10 +161,10 @@ final class EloquentPersister
     }
 
     /**
-     * @param array<string, mixed> $data
-     * @param array<string, mixed> $state
-     * @param array<string, mixed> $attributes
-     * @param list<Closure(Model): void> $relationCallbacks
+     * @param  array<string, mixed>  $data
+     * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $attributes
+     * @param  list<Closure(Model): void>  $relationCallbacks
      */
     private function planRepeater(
         Repeater $repeater,
@@ -194,8 +194,8 @@ final class EloquentPersister
     }
 
     /**
-     * @param array<string, mixed> $data
-     * @param list<Closure(Model): void> $relationCallbacks
+     * @param  array<string, mixed>  $data
+     * @param  list<Closure(Model): void>  $relationCallbacks
      */
     private function planOptionRelationship(
         AbstractOptionField $field,
@@ -221,9 +221,9 @@ final class EloquentPersister
     }
 
     /**
-     * @param list<NodeContract> $children
-     * @param array<string, mixed> $groupData
-     * @param array<string, mixed> $state
+     * @param  list<NodeContract>  $children
+     * @param  array<string, mixed>  $groupData
+     * @param  array<string, mixed>  $state
      */
     private function persistSingularRelation(
         Model $parent,
@@ -258,8 +258,8 @@ final class EloquentPersister
     }
 
     /**
-     * @param array<int|string, mixed> $rows
-     * @param array<string, mixed> $state
+     * @param  array<int|string, mixed>  $rows
+     * @param  array<string, mixed>  $state
      */
     private function persistRepeaterRelation(
         Model $parent,
@@ -282,9 +282,9 @@ final class EloquentPersister
     }
 
     /**
-     * @param HasMany<Model, Model>|MorphMany<Model, Model> $relation
-     * @param array<int|string, mixed> $rows
-     * @param array<string, mixed> $state
+     * @param  HasMany<Model, Model>|MorphMany<Model, Model>  $relation
+     * @param  array<int|string, mixed>  $rows
+     * @param  array<string, mixed>  $state
      */
     private function syncHasManyRelation(
         HasMany|MorphMany $relation,
@@ -360,9 +360,9 @@ final class EloquentPersister
     }
 
     /**
-     * @param BelongsToMany<Model, Model> $relation
-     * @param array<int|string, mixed> $rows
-     * @param array<string, mixed> $state
+     * @param  BelongsToMany<Model, Model>  $relation
+     * @param  array<int|string, mixed>  $rows
+     * @param  array<string, mixed>  $state
      */
     private function syncBelongsToManyRepeater(
         BelongsToMany $relation,
@@ -421,8 +421,8 @@ final class EloquentPersister
     }
 
     /**
-     * @param array<string, mixed> $data
-     * @param array<string, mixed> $attributes
+     * @param  array<string, mixed>  $data
+     * @param  array<string, mixed>  $attributes
      */
     private function collectMappedDateRange(DateRangePicker $field, array $data, array &$attributes): void
     {

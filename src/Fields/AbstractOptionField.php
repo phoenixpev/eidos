@@ -51,7 +51,7 @@ abstract class AbstractOptionField extends AbstractField
     protected string $relationshipTitleAttribute = 'name';
 
     /**
-     * @param array<int|string, mixed>|class-string<BackedEnum> $options
+     * @param  array<int|string, mixed>|class-string<BackedEnum>  $options
      */
     public function options(array|string $options): static
     {
@@ -101,7 +101,7 @@ abstract class AbstractOptionField extends AbstractField
     }
 
     /**
-     * @param OptionProviderContract|class-string<OptionProviderContract> $provider
+     * @param  OptionProviderContract|class-string<OptionProviderContract>  $provider
      */
     public function remoteOptions(OptionProviderContract|string $provider): static
     {
@@ -132,7 +132,7 @@ abstract class AbstractOptionField extends AbstractField
     }
 
     /**
-     * @param list<string>|string $fields
+     * @param  list<string>|string  $fields
      */
     public function dependsOn(array|string $fields): static
     {
@@ -217,7 +217,7 @@ abstract class AbstractOptionField extends AbstractField
     }
 
     /**
-     * @param list<OptionItem|array<string, mixed>> $items
+     * @param  list<OptionItem|array<string, mixed>>  $items
      */
     public function hydratedSelected(array $items): static
     {
@@ -253,7 +253,7 @@ abstract class AbstractOptionField extends AbstractField
     }
 
     /**
-     * @param array<string, mixed> $state
+     * @param  array<string, mixed>  $state
      * @return list<mixed>
      */
     public function getRules(array $state): array
@@ -272,7 +272,7 @@ abstract class AbstractOptionField extends AbstractField
     }
 
     /**
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $context
      * @return array<string, mixed>|null
      */
     public function getRemoteConfig(array $context = []): ?array
@@ -327,7 +327,7 @@ abstract class AbstractOptionField extends AbstractField
     }
 
     /**
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $context
      */
     private function resolveRemoteEndpoint(array $context, string $path): string
     {
@@ -387,7 +387,7 @@ abstract class AbstractOptionField extends AbstractField
     }
 
     /**
-     * @param array<int|string, mixed> $raw
+     * @param  array<int|string, mixed>  $raw
      * @return list<OptionItem>
      */
     private function normalizeOptionItems(array $raw): array
@@ -440,12 +440,10 @@ abstract class AbstractOptionField extends AbstractField
                 continue;
             }
 
-            if (is_string($key) || is_int($key)) {
-                $items[] = new OptionItem(
-                    value: $key,
-                    label: is_string($entry) ? $entry : (is_scalar($entry) ? (string) $entry : ''),
-                );
-            }
+            $items[] = new OptionItem(
+                value: $key,
+                label: is_string($entry) ? $entry : (is_scalar($entry) ? (string) $entry : ''),
+            );
         }
 
         return $items;

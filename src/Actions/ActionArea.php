@@ -20,7 +20,7 @@ final class ActionArea
 
     public static function make(): self
     {
-        return new self();
+        return new self;
     }
 
     public static function default(): self
@@ -46,11 +46,11 @@ final class ActionArea
     }
 
     /**
-     * @param list<AbstractAction> $actions
+     * @param  list<AbstractAction>  $actions
      */
     public function actions(array $actions): static
     {
-        $this->actions = array_values($actions);
+        $this->actions = $actions;
 
         return $this;
     }
@@ -74,7 +74,7 @@ final class ActionArea
     }
 
     /**
-     * @param array<string, mixed> $context
+     * @param  array<string, mixed>  $context
      * @return array{
      *     position: string,
      *     align: string,
