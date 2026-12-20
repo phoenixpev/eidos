@@ -7,9 +7,9 @@ export const MAX_HEADING_LEVEL = 6;
 export const MAX_REGEX_LENGTH = 256;
 
 export const MULTI_VALUE_COMPONENTS = new Set<string>([
-    'multi_select',
-    'checkbox_group',
-    'tag_input',
+    'multi-select',
+    'checkbox-group',
+    'tag-input',
     'repeater',
     'table_repeater',
 ]);
