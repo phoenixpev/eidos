@@ -41,6 +41,7 @@ use Eidos\Forms\Validation\FormValidator;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -1190,6 +1191,8 @@ abstract class AbstractForm
                     continue;
                 }
 
+                $repeaterNodes = [...$node->getChildren(), ...$node->getPivotSchema()];
+                $keyName = $this->resolveRepeaterKeyName($node);
                 $extractedRows = [];
                 foreach ($rows as $row) {
                     if (! is_array($row)) {
@@ -1198,7 +1201,15 @@ abstract class AbstractForm
 
                     /** @var array<string, mixed> $row */
                     $extractedRow = [];
-                    $this->extractNodes($node->getChildren(), $row, $state, null, $extractedRow);
+                    $this->extractNodes($repeaterNodes, $row, $state, null, $extractedRow);
+
+                    if ($keyName !== null && ! array_key_exists($keyName, $extractedRow)) {
+                        $rawKey = $row[$keyName] ?? ($keyName === 'id' ? ($row['id'] ?? null) : null);
+                        if ((is_int($rawKey) || is_string($rawKey)) && $rawKey !== '') {
+                            $extractedRow[$keyName] = $rawKey;
+                        }
+                    }
+
                     $extractedRows[] = $extractedRow;
                 }
 
@@ -1418,6 +1429,23 @@ abstract class AbstractForm
         $ttl = $config->get('form-builder.security.context_ttl_minutes', 240);
 
         return is_int($ttl) && $ttl > 0 ? $ttl : (is_numeric($ttl) && (int) $ttl > 0 ? (int) $ttl : 240);
+    }
+
+    private function resolveRepeaterKeyName(Repeater $repeater): ?string
+    {
+        $relationship = $repeater->getRelationship();
+        if ($relationship === null) {
+            return null;
+        }
+
+        if ($this->record !== null && method_exists($this->record, $relationship)) {
+            $relation = $this->record->{$relationship}();
+            if ($relation instanceof Relation) {
+                return $relation->getRelated()->getKeyName();
+            }
+        }
+
+        return 'id';
     }
 
     private function joinPath(?string $prefix, string $segment): string

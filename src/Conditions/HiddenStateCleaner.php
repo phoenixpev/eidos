@@ -8,6 +8,7 @@ use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Enums\ClearWhenHidden;
+use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Support\PathResolver;
 
 /**
@@ -232,6 +233,10 @@ final class HiddenStateCleaner
                 return;
             }
 
+            $repeaterNodes = $container instanceof Repeater
+                ? [...$container->getChildren(), ...$container->getPivotSchema()]
+                : $container->getChildren();
+
             foreach ($rows as $index => $row) {
                 if (! is_array($row)) {
                     continue;
@@ -239,7 +244,7 @@ final class HiddenStateCleaner
 
                 /** @var array<string, mixed> $row */
                 $this->walkNodes(
-                    nodes: $container->getChildren(),
+                    nodes: $repeaterNodes,
                     snapshot: $snapshot,
                     cleaned: $cleaned,
                     hiddenPaths: $hiddenPaths,

@@ -11,6 +11,7 @@
 /demo/storage/framework/sessions/*
 /demo/storage/framework/views/*
 /demo/storage/framework/cache/data/*
+/demo/bootstrap/cache/*.php
 /.phpunit.result.cache
 /coverage/
 .DS_Store
