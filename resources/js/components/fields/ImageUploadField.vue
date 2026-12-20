@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, ref, shallowRef, useTemplateRef } from 'vue';
 import { useOptionalFormRuntime } from '../../composables/context';
 import { cn } from '../../engine/cn';
-import { formFetch } from '../../engine/http';
+import { formFetch, isAbortError } from '../../engine/http';
 import type { FieldComponentProps, UploadedFilePayload } from '../../types';
 import FieldWrapper from './shared/FieldWrapper.vue';
 
@@ -16,7 +16,19 @@ interface PendingImage {
     controller: AbortController;
 }
 
-const SAFE_PREVIEW_URL_RE = /^(?:https?:\/\/|\/(?!\/)|blob:|data:image\/(?:png|jpeg|webp|gif);base64,)/i;
+const ALLOWED_PREVIEW_MIMES = new Set([
+    'image/png',
+    'image/jpeg',
+    'image/webp',
+    'image/gif',
+    'image/avif',
+]);
+
+const SAFE_PREVIEW_URL_RE = /^(?:https?:\/\/|\/(?![/\\])|blob:|data:image\/(?:png|jpeg|webp|gif|avif);base64,)/i;
+
+function normalizeMime(mime: string): string {
+    return mime.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+}
 
 const props = defineProps<FieldComponentProps<UploadModelValue>>();
 
@@ -33,11 +45,16 @@ const isDragging = shallowRef(false);
 const uploadError = shallowRef<string | null>(null);
 const pendingUploads = ref<PendingImage[]>([]);
 let pendingCounter = 0;
+let singleUploadSeq = 0;
+let activeSingleUploadController: AbortController | null = null;
 
 onBeforeUnmount(() => {
+    activeSingleUploadController = null;
     for (const item of pendingUploads.value) {
         item.controller.abort();
-        URL.revokeObjectURL(item.previewObjectUrl);
+        if (item.previewObjectUrl) {
+            URL.revokeObjectURL(item.previewObjectUrl);
+        }
     }
     pendingUploads.value = [];
 });
@@ -62,7 +79,10 @@ const maxSizeBytes = computed<number | null>(() => {
     if (typeof bytes === 'number' && Number.isFinite(bytes) && bytes > 0) {
         return bytes;
     }
-    const kb = props.field.props.maxSizeKb ?? props.field.props.maxSize;
+    const kb =
+        props.field.props.maxFileSize ??
+        props.field.props.maxSizeKb ??
+        props.field.props.maxSize;
     if (typeof kb === 'number' && Number.isFinite(kb) && kb > 0) {
         return kb * 1024;
     }
@@ -117,14 +137,14 @@ const isBusy = computed(() => props.loading || pendingUploads.value.length > 0);
 const isControlDisabled = computed(() => props.disabled || props.readonly);
 
 function safePreviewUrl(item: UploadedFilePayload): string | null {
-    if (item.mime.toLowerCase() === 'image/svg+xml') {
+    if (!ALLOWED_PREVIEW_MIMES.has(normalizeMime(item.mime))) {
         return null;
     }
-    const candidate = item.previewUrl;
-    if (!candidate || !SAFE_PREVIEW_URL_RE.test(candidate.trim())) {
+    const candidate = item.previewUrl?.trim();
+    if (!candidate || candidate.includes('\\') || !SAFE_PREVIEW_URL_RE.test(candidate)) {
         return null;
     }
-    return candidate.trim();
+    return candidate;
 }
 
 const avatarPreviewUrl = computed<string | null>(() => {
@@ -161,7 +181,10 @@ function openFilePicker(): void {
     fileInputRef.value?.click();
 }
 
-async function uploadSingleFile(file: File): Promise<UploadedFilePayload | null> {
+async function uploadSingleFile(
+    file: File,
+    onControllerCreated?: (controller: AbortController) => void,
+): Promise<UploadedFilePayload | null> {
     if (!uploadEndpoint.value) {
         uploadError.value = 'Upload endpoint is not configured.';
         return null;
@@ -172,9 +195,11 @@ async function uploadSingleFile(file: File): Promise<UploadedFilePayload | null>
     }
 
     const controller = new AbortController();
+    onControllerCreated?.(controller);
     const pendingId = `image-${++pendingCounter}`;
-    const previewObjectUrl =
-        file.type === 'image/svg+xml' ? '' : URL.createObjectURL(file);
+    const previewObjectUrl = ALLOWED_PREVIEW_MIMES.has(normalizeMime(file.type))
+        ? URL.createObjectURL(file)
+        : '';
 
     pendingUploads.value = [
         ...pendingUploads.value,
@@ -197,13 +222,16 @@ async function uploadSingleFile(file: File): Promise<UploadedFilePayload | null>
             signal: controller.signal,
         });
     } catch (err) {
-        if (err instanceof Error && err.name === 'AbortError') {
+        if (isAbortError(err)) {
             return null;
         }
         uploadError.value =
             err instanceof Error ? err.message : `Failed to upload "${file.name}".`;
         return null;
     } finally {
+        if (activeSingleUploadController === controller) {
+            activeSingleUploadController = null;
+        }
         if (previewObjectUrl) {
             URL.revokeObjectURL(previewObjectUrl);
         }
@@ -222,11 +250,30 @@ async function processFiles(fileList: FileList | File[]): Promise<void> {
 
     uploadError.value = null;
 
-    let selected: File[];
     if (!isMultiple.value) {
-        selected = incoming.slice(0, 1);
-    } else if (maxFiles.value !== null) {
-        const remaining = maxFiles.value - items.value.length;
+        const firstFile = incoming[0];
+        if (!firstFile) {
+            return;
+        }
+        activeSingleUploadController?.abort();
+        const seq = ++singleUploadSeq;
+        const result = await uploadSingleFile(firstFile, (controller) => {
+            activeSingleUploadController = controller;
+        });
+        if (seq !== singleUploadSeq || !result) {
+            return;
+        }
+        const previous = items.value[0];
+        commitList([result]);
+        if (previous?.token && uploadEndpoint.value) {
+            void deleteTempUploadBestEffort(previous.token);
+        }
+        return;
+    }
+
+    let selected: File[];
+    if (maxFiles.value !== null) {
+        const remaining = maxFiles.value - items.value.length - pendingUploads.value.length;
         if (remaining <= 0) {
             uploadError.value = `Maximum of ${maxFiles.value} images reached.`;
             return;
@@ -251,15 +298,7 @@ async function processFiles(fileList: FileList | File[]): Promise<void> {
         return;
     }
 
-    if (isMultiple.value) {
-        commitList([...items.value, ...uploaded]);
-    } else {
-        const previous = items.value[0];
-        commitList(uploaded);
-        if (previous?.token && uploadEndpoint.value) {
-            void deleteTempUploadBestEffort(previous.token);
-        }
-    }
+    commitList([...items.value, ...uploaded]);
 }
 
 async function deleteTempUploadBestEffort(token: string): Promise<void> {
@@ -353,6 +392,16 @@ function moveItem(index: number, delta: -1 | 1): void {
     commitList(next);
 }
 
+const pendingAnnouncement = computed(() => {
+    const count = pendingUploads.value.length;
+    if (count === 0) {
+        return '';
+    }
+    return count === 1
+        ? `Uploading ${pendingUploads.value[0]?.name ?? 'image'}...`
+        : `Uploading ${count} images...`;
+});
+
 const helperMeta = computed(() => {
     const parts: string[] = [];
     if (minDimensionsLabel.value) {
@@ -385,6 +434,7 @@ const helperMeta = computed(() => {
                     :id="id"
                     ref="fileInput"
                     type="file"
+                    tabindex="-1"
                     class="sr-only"
                     :name="field.path"
                     :accept="accept"
@@ -397,6 +447,10 @@ const helperMeta = computed(() => {
                     data-slot="field-input"
                     @change="handleFileInputChange"
                 />
+
+                <span class="sr-only" aria-live="polite">
+                    {{ pendingAnnouncement }}
+                </span>
 
                 <!-- Avatar mode -->
                 <div
@@ -431,7 +485,7 @@ const helperMeta = computed(() => {
                         <img
                             v-if="avatarPreviewUrl && items[0]"
                             :src="avatarPreviewUrl"
-                            :alt="items[0].name"
+                            alt=""
                             class="size-full object-cover"
                         />
                         <svg
@@ -491,14 +545,13 @@ const helperMeta = computed(() => {
                 <!-- Standard dropzone + thumbnail grid -->
                 <template v-else>
                     <div
-                        :tabindex="isControlDisabled ? -1 : 0"
                         :class="
                             cn(
                                 'border-fb-border bg-fb-surface-muted/30 flex flex-col items-center justify-center gap-2 rounded-[var(--radius-fb-card)] border-2 border-dashed px-4 py-6 text-center transition-colors motion-safe:duration-150',
                                 isDragging && 'border-fb-primary bg-fb-primary/5',
                                 invalid && 'border-fb-danger',
                                 isControlDisabled && 'cursor-not-allowed opacity-60',
-                                'focus-visible:ring-fb-ring focus-visible:outline-none focus-visible:ring-2',
+                                'focus-within:ring-fb-ring focus-within:ring-2',
                             )
                         "
                         @dragenter.prevent="handleDragOver"
@@ -506,8 +559,6 @@ const helperMeta = computed(() => {
                         @dragleave="handleDragLeave"
                         @drop="handleDrop"
                         @paste="handlePaste"
-                        @blur="emit('blur', $event)"
-                        @focus="emit('focus', $event)"
                     >
                         <svg
                             aria-hidden="true"
@@ -577,7 +628,7 @@ const helperMeta = computed(() => {
 
                         <div
                             v-for="(item, idx) in items"
-                            :key="`${item.token}-${idx}`"
+                            :key="item.token"
                             class="border-fb-border bg-fb-surface flex flex-col overflow-hidden rounded-[var(--radius-fb-card)] border"
                         >
                             <div class="bg-fb-surface-muted relative aspect-square flex items-center justify-center">

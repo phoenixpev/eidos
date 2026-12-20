@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, shallowRef } from 'vue';
+import { computed, shallowRef, watch } from 'vue';
 import {
     useFormBuilderRegistry,
     useOptionalFormRuntime,
@@ -37,11 +37,36 @@ const confirmOpen = shallowRef(false);
 
 const stateValues = computed<Record<string, unknown>>(() => runtime?.values ?? {});
 
+const isWizard = computed<boolean>(() =>
+    Boolean(runtime && runtime.visibleSteps.value.length > 0),
+);
+
+const isFinalWizardStep = computed<boolean>(() => {
+    if (!runtime || runtime.visibleSteps.value.length === 0) {
+        return true;
+    }
+    return runtime.currentStepIndex.value >= runtime.visibleSteps.value.length - 1;
+});
+
 const isVisible = computed<boolean>(() => {
     if (!parentVisible) {
         return false;
     }
+    if (isWizard.value) {
+        if (action.type === 'next_step' && isFinalWizardStep.value) {
+            return false;
+        }
+        if (action.type === 'submit' && !isFinalWizardStep.value) {
+            return false;
+        }
+    }
     return evaluateCondition(action.conditions.visible, stateValues.value, rowScope, true);
+});
+
+watch(isVisible, (visible) => {
+    if (!visible && confirmOpen.value) {
+        confirmOpen.value = false;
+    }
 });
 
 const isRuntimeLoading = computed<boolean>(() => {
@@ -73,6 +98,9 @@ const isStepBoundaryDisabled = computed<boolean>(() => {
     if (action.type === 'next_step') {
         const lastIndex = runtime.visibleSteps.value.length - 1;
         return lastIndex >= 0 && runtime.currentStepIndex.value >= lastIndex;
+    }
+    if (action.type === 'submit' && isWizard.value) {
+        return !isFinalWizardStep.value;
     }
     return false;
 });
@@ -153,8 +181,11 @@ function handleClick(event: MouseEvent): void {
 }
 
 async function handleConfirmed(): Promise<void> {
-    await runAction();
-    confirmOpen.value = false;
+    try {
+        await runAction();
+    } finally {
+        confirmOpen.value = false;
+    }
 }
 </script>
 
@@ -186,12 +217,12 @@ async function handleConfirmed(): Promise<void> {
             <component
                 :is="loaderIcon"
                 v-if="isRuntimeLoading && loaderIcon"
-                class="size-4 shrink-0 animate-spin"
+                class="size-4 shrink-0 motion-safe:animate-spin"
                 aria-hidden="true"
             />
             <svg
                 v-else-if="isRuntimeLoading"
-                class="size-4 shrink-0 animate-spin"
+                class="size-4 shrink-0 motion-safe:animate-spin"
                 viewBox="0 0 24 24"
                 fill="none"
                 stroke="currentColor"

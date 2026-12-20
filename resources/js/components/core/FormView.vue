@@ -40,7 +40,7 @@ const gridClasses = computed(() =>
         <div :class="gridClasses">
             <FormNode
                 v-for="node in existingRuntime.schema.value.schema"
-                :key="node.path"
+                :key="node.path || node.name"
                 :node="node"
                 :parent-readonly="true"
             />
@@ -55,7 +55,7 @@ const gridClasses = computed(() =>
             <div :class="gridClasses">
                 <FormNode
                     v-for="node in props.schema.schema"
-                    :key="node.path"
+                    :key="node.path || node.name"
                     :node="node"
                     :parent-readonly="true"
                 />

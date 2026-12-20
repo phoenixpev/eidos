@@ -1,5 +1,5 @@
-import { getCurrentScope, onScopeDispose, readonly, shallowRef } from 'vue';
-import { formFetch } from '../engine/http';
+import { getCurrentScope, onScopeDispose, readonly, shallowRef, type Ref } from 'vue';
+import { formFetch, isAbortError } from '../engine/http';
 import type { FormSchema } from '../types';
 
 export interface LazySchemaRequest {
@@ -14,7 +14,23 @@ export interface UseFormModalOptions {
     onClosed?: () => void;
 }
 
-export function useFormModal(options: UseFormModalOptions = {}) {
+export interface UseFormModalReturn {
+    isOpen: Readonly<Ref<boolean>>;
+    schema: Readonly<Ref<FormSchema | null>>;
+    loading: Readonly<Ref<boolean>>;
+    error: Readonly<Ref<string | null>>;
+    isDirty: Readonly<Ref<boolean>>;
+    showDiscardConfirm: Readonly<Ref<boolean>>;
+    open: (override?: { schema?: FormSchema; lazy?: LazySchemaRequest }) => Promise<void>;
+    retry: () => Promise<void>;
+    requestClose: () => void;
+    forceClose: () => void;
+    confirmDiscardClose: () => void;
+    cancelDiscardClose: () => void;
+    setDirty: (dirty: boolean) => void;
+}
+
+export function useFormModal(options: UseFormModalOptions = {}): UseFormModalReturn {
     const isOpen = shallowRef(false);
     const schema = shallowRef<FormSchema | null>(options.schema ?? null);
     const loading = shallowRef(false);
@@ -62,7 +78,7 @@ export function useFormModal(options: UseFormModalOptions = {}) {
             if (disposed || seq !== fetchSeq) {
                 return null;
             }
-            if (err instanceof DOMException && err.name === 'AbortError') {
+            if (isAbortError(err)) {
                 return null;
             }
             error.value = err instanceof Error ? err.message : 'Unable to load form schema.';
@@ -84,6 +100,9 @@ export function useFormModal(options: UseFormModalOptions = {}) {
         isOpen.value = true;
 
         if (override?.schema) {
+            abortFetch();
+            fetchSeq += 1;
+            loading.value = false;
             schema.value = override.schema;
             return;
         }
@@ -105,6 +124,8 @@ export function useFormModal(options: UseFormModalOptions = {}) {
 
     function forceClose(): void {
         abortFetch();
+        fetchSeq += 1;
+        loading.value = false;
         showDiscardConfirm.value = false;
         isDirty.value = false;
         isOpen.value = false;
@@ -141,7 +162,7 @@ export function useFormModal(options: UseFormModalOptions = {}) {
 
     return {
         isOpen: readonly(isOpen),
-        schema: readonly(schema),
+        schema: readonly(schema) as Readonly<Ref<FormSchema | null>>,
         loading: readonly(loading),
         error: readonly(error),
         isDirty: readonly(isDirty),

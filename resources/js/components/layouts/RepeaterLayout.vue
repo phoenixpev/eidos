@@ -10,8 +10,10 @@ import {
     computed,
     defineComponent,
     inject,
+    nextTick,
     ref,
     toRaw,
+    useTemplateRef,
     type PropType,
 } from 'vue';
 import {
@@ -27,6 +29,7 @@ import {
     deepEqual,
     getByPath,
     isPlainObject,
+    remapRepeaterErrors,
     resolveFieldModelPath,
     setByPathMutable,
 } from '../../engine/path';
@@ -76,6 +79,7 @@ const runtime = useFormRuntime();
 const registry = useFormBuilderRegistry();
 const injectedRowScope = useRepeaterRow();
 const headingLevel = useNextHeadingLevel();
+const rootRef = useTemplateRef<HTMLDivElement>('root');
 const isViewMode = inject(
     FORM_VIEW_MODE_KEY,
     computed(() => false),
@@ -141,10 +145,8 @@ const addLabel = computed<string>(() => {
 });
 
 const emptyMessage = computed<string>(() => {
-    return typeof props.node.props.emptyMessage === 'string' &&
-        props.node.props.emptyMessage.length > 0
-        ? props.node.props.emptyMessage
-        : 'No items added yet.';
+    const raw = props.node.props.emptyMessage ?? props.node.props.emptyState;
+    return typeof raw === 'string' && raw.length > 0 ? raw : 'No items added yet.';
 });
 
 const isCollapsible = computed<boolean>(
@@ -267,6 +269,69 @@ if (isCollapsible.value && !defaultCollapsed.value && rowItems.value.length > 0)
     expandedKeys.value = rowItems.value.map((item) => item.key);
 }
 
+function applyRemappedErrors(mapIndex: (oldIndex: number) => number | null): void {
+    const { nextErrors, changed } = remapRepeaterErrors(
+        runtime.errors.value,
+        repeaterPath.value,
+        mapIndex,
+    );
+    if (changed) {
+        runtime.setErrors(nextErrors);
+    }
+}
+
+function restoreFocusAfterMove(targetIndex: number, preferred: 'move-up' | 'move-down'): void {
+    void nextTick(() => {
+        const rowEl = rootRef.value?.querySelector<HTMLElement>(
+            `[data-repeater-index="${targetIndex}"]`,
+        );
+        if (!rowEl) {
+            return;
+        }
+        const alt = preferred === 'move-up' ? 'move-down' : 'move-up';
+        const target =
+            rowEl.querySelector<HTMLButtonElement>(
+                `button[data-repeater-action="${preferred}"]:not(:disabled)`,
+            ) ??
+            rowEl.querySelector<HTMLButtonElement>(
+                `button[data-repeater-action="${alt}"]:not(:disabled)`,
+            ) ??
+            rowEl.querySelector<HTMLButtonElement>(
+                'button[data-repeater-action="remove"]:not(:disabled)',
+            );
+        target?.focus();
+    });
+}
+
+function restoreFocusAfterRemove(removedIndex: number, nextLength: number): void {
+    void nextTick(() => {
+        if (!rootRef.value) {
+            return;
+        }
+        if (nextLength === 0) {
+            rootRef.value
+                .querySelector<HTMLButtonElement>('button[data-repeater-action="add"]:not(:disabled)')
+                ?.focus();
+            return;
+        }
+        const focusIdx = Math.min(removedIndex, nextLength - 1);
+        const rowEl = rootRef.value.querySelector<HTMLElement>(
+            `[data-repeater-index="${focusIdx}"]`,
+        );
+        const target =
+            rowEl?.querySelector<HTMLButtonElement>(
+                'button[data-repeater-action="remove"]:not(:disabled)',
+            ) ??
+            rowEl?.querySelector<HTMLElement>(
+                'input:not([type="hidden"]):not([disabled]), select:not([disabled]), textarea:not([disabled])',
+            ) ??
+            rootRef.value.querySelector<HTMLButtonElement>(
+                'button[data-repeater-action="add"]:not(:disabled)',
+            );
+        target?.focus();
+    });
+}
+
 function commitRows(nextRows: Record<string, unknown>[]): void {
     runtime.setValue(repeaterPath.value, nextRows);
 }
@@ -295,6 +360,10 @@ function removeItem(index: number): void {
         expandedKeys.value = expandedKeys.value.filter((key) => key !== targetKey);
     }
     commitRows(nextRows);
+    applyRemappedErrors((oldIdx) =>
+        oldIdx === index ? null : oldIdx > index ? oldIdx - 1 : oldIdx,
+    );
+    restoreFocusAfterRemove(index, nextRows.length);
 }
 
 function cloneItem(index: number): void {
@@ -313,6 +382,7 @@ function cloneItem(index: number): void {
         expandedKeys.value = [...expandedKeys.value, key];
     }
     commitRows(nextRows);
+    applyRemappedErrors((oldIdx) => (oldIdx > index ? oldIdx + 1 : oldIdx));
 }
 
 function moveItem(from: number, to: number): void {
@@ -329,6 +399,13 @@ function moveItem(from: number, to: number): void {
     }
     nextRows.splice(to, 0, moved);
     commitRows(nextRows);
+    applyRemappedErrors((oldIdx) => {
+        if (oldIdx === from) return to;
+        if (from < to && oldIdx > from && oldIdx <= to) return oldIdx - 1;
+        if (from > to && oldIdx >= to && oldIdx < from) return oldIdx + 1;
+        return oldIdx;
+    });
+    restoreFocusAfterMove(to, to < from ? 'move-up' : 'move-down');
 }
 
 function isExpanded(key: string): boolean {
@@ -342,6 +419,7 @@ const iconButtonClasses =
 <template>
     <div
         v-if="containerState.visible"
+        ref="root"
         :data-slot="DATA_SLOT.repeater"
         :data-form-field="repeaterPath"
         :data-invalid="containerState.errorCount > 0 ? 'true' : undefined"
@@ -382,6 +460,7 @@ const iconButtonClasses =
             <button
                 v-if="isInteractive && rows.length > 0"
                 type="button"
+                data-repeater-action="add"
                 :disabled="!canAdd"
                 :class="
                     cn(
@@ -426,6 +505,7 @@ const iconButtonClasses =
             <button
                 v-if="canAdd"
                 type="button"
+                data-repeater-action="add"
                 :class="
                     cn(
                         'inline-flex items-center gap-1.5 rounded-[var(--radius-fb-input)] px-4 py-2 text-sm font-medium fb-touch-target motion-safe:transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 print:hidden',
@@ -529,6 +609,7 @@ const iconButtonClasses =
                         <template v-if="isReorderable">
                             <button
                                 type="button"
+                                data-repeater-action="move-up"
                                 :disabled="item.index === 0"
                                 :aria-label="`Move item ${item.index + 1} up`"
                                 :class="iconButtonClasses"
@@ -541,6 +622,7 @@ const iconButtonClasses =
                             </button>
                             <button
                                 type="button"
+                                data-repeater-action="move-down"
                                 :disabled="item.index === rowItems.length - 1"
                                 :aria-label="`Move item ${item.index + 1} down`"
                                 :class="iconButtonClasses"
@@ -568,6 +650,7 @@ const iconButtonClasses =
                         </button>
                         <button
                             type="button"
+                            data-repeater-action="remove"
                             :disabled="!canRemove"
                             :aria-label="`Remove item ${item.index + 1}`"
                             :class="cn(iconButtonClasses, 'hover:text-fb-danger')"
@@ -644,6 +727,7 @@ const iconButtonClasses =
                         <template v-if="isReorderable">
                             <button
                                 type="button"
+                                data-repeater-action="move-up"
                                 :disabled="item.index === 0"
                                 :aria-label="`Move item ${item.index + 1} up`"
                                 :class="iconButtonClasses"
@@ -656,6 +740,7 @@ const iconButtonClasses =
                             </button>
                             <button
                                 type="button"
+                                data-repeater-action="move-down"
                                 :disabled="item.index === rowItems.length - 1"
                                 :aria-label="`Move item ${item.index + 1} down`"
                                 :class="iconButtonClasses"
@@ -683,6 +768,7 @@ const iconButtonClasses =
                         </button>
                         <button
                             type="button"
+                            data-repeater-action="remove"
                             :disabled="!canRemove"
                             :aria-label="`Remove item ${item.index + 1}`"
                             :class="cn(iconButtonClasses, 'hover:text-fb-danger')"

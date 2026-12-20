@@ -22,7 +22,7 @@ const props = withDefaults(
     },
 );
 
-const SAFE_IMAGE_URL_RE = /^(?:https?:\/\/|\/(?!\/)|data:image\/(?:png|jpeg|webp|gif);base64,)/i;
+const SAFE_IMAGE_URL_RE = /^(?:https?:\/\/|\/(?![/\\])|data:image\/(?:png|jpeg|webp|gif);base64,)/i;
 
 const BADGE_VARIANT_CLASSES: Record<string, string> = {
     default: 'bg-fb-surface-muted text-fb-muted border-fb-border',
@@ -45,10 +45,11 @@ const avatarUrl = computed<string | null>(() => {
               : typeof meta.avatar_url === 'string'
                 ? meta.avatar_url
                 : null;
-    if (!candidate || !SAFE_IMAGE_URL_RE.test(candidate.trim())) {
+    const trimmed = candidate?.trim();
+    if (!trimmed || trimmed.includes('\\') || !SAFE_IMAGE_URL_RE.test(trimmed)) {
         return null;
     }
-    return candidate.trim();
+    return trimmed;
 });
 
 const initials = computed(() => {
@@ -133,6 +134,7 @@ function badgeClasses(variant: string | undefined): string {
             :alt="''"
             class="bg-fb-surface-muted size-7 shrink-0 rounded-full object-cover"
             loading="lazy"
+            referrerpolicy="no-referrer"
         />
         <span
             v-else

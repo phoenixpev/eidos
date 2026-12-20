@@ -392,3 +392,43 @@ export function collectFieldNodes(
 export function collectFieldPaths(nodes: SchemaNode[]): string[] {
     return collectFieldNodes(nodes).map((field) => field.path);
 }
+
+/**
+ * Remaps index-keyed validation errors under `repeaterPath` after row removal, clone, or reorder.
+ * Returning `null` from `mapIndex` drops errors belonging to the removed row.
+ */
+export function remapRepeaterErrors(
+    currentErrors: Record<string, string[]>,
+    repeaterPath: string,
+    mapIndex: (oldIndex: number) => number | null,
+): { nextErrors: Record<string, string[]>; changed: boolean } {
+    const prefix = `${repeaterPath}.`;
+    const nextErrors: Record<string, string[]> = {};
+    let changed = false;
+
+    for (const [key, messages] of Object.entries(currentErrors)) {
+        if (!key.startsWith(prefix)) {
+            nextErrors[key] = messages;
+            continue;
+        }
+        const match = key.slice(prefix.length).match(/^(\d+)(\..*)?$/);
+        if (!match) {
+            nextErrors[key] = messages;
+            continue;
+        }
+        const oldIndex = Number(match[1]);
+        const suffix = match[2] ?? '';
+        const newIndex = mapIndex(oldIndex);
+        if (newIndex === null) {
+            changed = true;
+            continue;
+        }
+        const nextKey = `${prefix}${newIndex}${suffix}`;
+        if (nextKey !== key) {
+            changed = true;
+        }
+        nextErrors[nextKey] = messages;
+    }
+
+    return { nextErrors, changed };
+}

@@ -47,6 +47,8 @@ const props = withDefaults(
         theme?: Partial<ThemeConfig>;
         baseHeadingLevel?: number;
         open?: boolean;
+        title?: string;
+        description?: string;
         referenceUpdatedAt?: string | null;
     }>(),
     {
@@ -58,6 +60,8 @@ const props = withDefaults(
         theme: undefined,
         baseHeadingLevel: DEFAULT_BASE_HEADING_LEVEL,
         open: undefined,
+        title: undefined,
+        description: undefined,
         referenceUpdatedAt: null,
     },
 );
@@ -158,6 +162,7 @@ const rootClasses = computed<string>(() =>
         THEME_PRESET_CLASSES[effectivePreset.value].root,
         DENSITY_CLASSES[effectiveDensity.value].textSize,
         DENSITY_CLASSES[effectiveDensity.value].formGap,
+        'print:bg-white print:text-black',
     ),
 );
 
@@ -238,6 +243,8 @@ defineExpose({
         :mode="props.schema.mode === 'slide_over' ? 'slide_over' : 'modal'"
         :size="props.schema.ui.modal.size"
         :side="props.schema.ui.modal.side"
+        :title="props.title"
+        :description="props.description"
         :hide-title="props.schema.ui.modal.hideTitle"
         :dirty-guard="props.schema.ui.dirtyGuard"
         @update:open="handleModalOpenChange"

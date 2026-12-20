@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick } from 'vue';
+import { computed, nextTick, useTemplateRef, watch } from 'vue';
 import {
     useFormBuilderRegistry,
     useOptionalFormRuntime,
@@ -22,6 +22,7 @@ const props = defineProps<{
 
 const runtime = useOptionalFormRuntime();
 const registry = useFormBuilderRegistry();
+const summaryRef = useTemplateRef<HTMLDivElement>('summary');
 
 const alertIcon = computed(() => registry.resolveIcon('alert-circle'));
 
@@ -108,6 +109,28 @@ const entries = computed<SummaryEntry[]>(() => {
     return list;
 });
 
+watch(
+    () => runtime?.submitting.value ?? false,
+    (submittingNow, wasSubmitting) => {
+        if (wasSubmitting && !submittingNow && entries.value.length > 0) {
+            void nextTick(() => {
+                summaryRef.value?.focus();
+            });
+        }
+    },
+);
+
+watch(
+    () => entries.value.length,
+    (nextLen, prevLen) => {
+        if (!runtime && nextLen > 0 && prevLen === 0) {
+            void nextTick(() => {
+                summaryRef.value?.focus();
+            });
+        }
+    },
+);
+
 function getTargetHref(path: string): string {
     const formId = runtime?.schema.value.id;
     if (!formId) {
@@ -139,11 +162,15 @@ async function focusField(entry: SummaryEntry): Promise<void> {
     }
 
     const focusTarget =
-        wrapper.matches('input, select, textarea, button, [tabindex]')
+        wrapper.matches('input:not([type="hidden"]), select, textarea, [data-slot="field-input"], button, [tabindex]')
             ? wrapper
             : (wrapper.querySelector<HTMLElement>(
-                  'input:not([type="hidden"]):not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])',
-              ) ?? wrapper);
+                  '[data-slot="field-input"]:not([disabled]), input:not([type="hidden"]):not([disabled]), select:not([disabled]), textarea:not([disabled])',
+              ) ??
+              wrapper.querySelector<HTMLElement>(
+                  'button:not([disabled]), [tabindex]:not([tabindex="-1"])',
+              ) ??
+              wrapper);
 
     const reduceMotion =
         typeof window !== 'undefined' &&
@@ -162,11 +189,11 @@ async function focusField(entry: SummaryEntry): Promise<void> {
 <template>
     <div
         v-if="entries.length > 0"
+        ref="summary"
         :data-slot="DATA_SLOT.errorSummary"
         role="alert"
-        aria-live="assertive"
         tabindex="-1"
-        class="rounded-[var(--radius-fb-card)] border border-fb-danger/40 bg-fb-danger/5 p-4 text-start text-sm text-fb-foreground print:hidden"
+        class="rounded-[var(--radius-fb-card)] border border-fb-danger/40 bg-fb-danger/5 p-4 text-start text-sm text-fb-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-danger print:hidden"
     >
         <div class="flex items-start gap-2.5">
             <component

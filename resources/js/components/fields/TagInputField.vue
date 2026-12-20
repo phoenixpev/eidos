@@ -7,7 +7,7 @@ import {
     TagsInputItemText,
     TagsInputRoot,
 } from 'reka-ui';
-import { computed, shallowRef, watch } from 'vue';
+import { computed, nextTick, shallowRef, watch } from 'vue';
 import { useOptionalFormRuntime, useRepeaterRow } from '../../composables/context';
 import { useRemoteOptions } from '../../composables/useRemoteOptions';
 import { cn } from '../../engine/cn';
@@ -31,6 +31,7 @@ const rowScope = useRepeaterRow();
 
 const inputText = shallowRef('');
 const showSuggestions = shallowRef(false);
+const activeIndex = shallowRef(-1);
 
 const isRemote = computed(() => props.field.remote !== null);
 const optionTemplate = computed(() => props.field.remote?.optionTemplate ?? 'simple');
@@ -144,6 +145,39 @@ function handleTagsUpdate(raw: unknown): void {
     }
 }
 
+const listboxId = computed(() => `${props.id}-listbox`);
+
+function optionId(index: number): string {
+    return `${listboxId.value}-opt-${index}`;
+}
+
+const isListboxVisible = computed(
+    () => hasSuggestions.value && showSuggestions.value && !isControlDisabled.value,
+);
+
+const activeOptionId = computed<string | undefined>(() => {
+    if (
+        !isListboxVisible.value ||
+        activeIndex.value < 0 ||
+        activeIndex.value >= filteredSuggestions.value.length
+    ) {
+        return undefined;
+    }
+    return optionId(activeIndex.value);
+});
+
+function scrollActiveOptionIntoView(): void {
+    void nextTick(() => {
+        if (typeof document === 'undefined' || activeIndex.value < 0) {
+            return;
+        }
+        const el = document.getElementById(optionId(activeIndex.value));
+        if (el && typeof el.scrollIntoView === 'function') {
+            el.scrollIntoView({ block: 'nearest' });
+        }
+    });
+}
+
 function selectSuggestion(opt: OptionItem): void {
     if (isControlDisabled.value || opt.disabled) {
         return;
@@ -162,14 +196,63 @@ function selectSuggestion(opt: OptionItem): void {
         remote.pinSelected(pinned);
     }
     inputText.value = '';
+    activeIndex.value = -1;
 }
 
 function handleInput(event: Event): void {
     const target = event.target as HTMLInputElement;
     inputText.value = target.value;
     showSuggestions.value = true;
+    activeIndex.value = -1;
     if (isRemote.value) {
         remote.setSearch(target.value);
+    }
+}
+
+function handleInputKeydown(event: KeyboardEvent): void {
+    if (!hasSuggestions.value || isControlDisabled.value) {
+        return;
+    }
+    const count = filteredSuggestions.value.length;
+
+    if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        if (!showSuggestions.value) {
+            showSuggestions.value = true;
+        }
+        if (count > 0) {
+            activeIndex.value = (activeIndex.value + 1) % count;
+            scrollActiveOptionIntoView();
+        }
+    } else if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        if (!showSuggestions.value) {
+            showSuggestions.value = true;
+        }
+        if (count > 0) {
+            activeIndex.value = activeIndex.value <= 0 ? count - 1 : activeIndex.value - 1;
+            scrollActiveOptionIntoView();
+        }
+    } else if (event.key === 'Home' && showSuggestions.value && count > 0 && activeIndex.value >= 0) {
+        event.preventDefault();
+        activeIndex.value = 0;
+        scrollActiveOptionIntoView();
+    } else if (event.key === 'End' && showSuggestions.value && count > 0 && activeIndex.value >= 0) {
+        event.preventDefault();
+        activeIndex.value = count - 1;
+        scrollActiveOptionIntoView();
+    } else if (event.key === 'Enter' && showSuggestions.value && activeIndex.value >= 0 && activeIndex.value < count) {
+        const opt = filteredSuggestions.value[activeIndex.value];
+        if (opt) {
+            event.preventDefault();
+            event.stopPropagation();
+            selectSuggestion(opt);
+        }
+    } else if (event.key === 'Escape' && showSuggestions.value) {
+        event.preventDefault();
+        event.stopPropagation();
+        showSuggestions.value = false;
+        activeIndex.value = -1;
     }
 }
 
@@ -186,9 +269,21 @@ function handleBlur(event: FocusEvent): void {
     const container = (event.currentTarget as HTMLElement | null)?.closest('[data-tag-container]');
     if (!related || !container || !container.contains(related)) {
         showSuggestions.value = false;
+        activeIndex.value = -1;
     }
     emit('blur', event);
 }
+
+watch(
+    () => filteredSuggestions.value.length,
+    (count) => {
+        if (count === 0) {
+            activeIndex.value = -1;
+        } else if (activeIndex.value >= count) {
+            activeIndex.value = count - 1;
+        }
+    },
+);
 
 watch(
     () => props.modelValue,
@@ -276,12 +371,18 @@ watch(
                         :value="inputText"
                         :placeholder="effectivePlaceholder"
                         :disabled="isControlDisabled"
+                        :role="hasSuggestions ? 'combobox' : undefined"
+                        :aria-autocomplete="hasSuggestions ? 'list' : undefined"
+                        :aria-expanded="hasSuggestions ? isListboxVisible : undefined"
+                        :aria-controls="isListboxVisible ? listboxId : undefined"
+                        :aria-activedescendant="activeOptionId"
                         :aria-describedby="describedBy"
                         :aria-invalid="invalid"
                         :aria-required="ariaRequired"
                         data-slot="field-input"
-                        class="placeholder:text-fb-muted/80 min-w-24 flex-1 bg-transparent text-sm outline-none"
+                        class="placeholder:text-fb-muted min-w-24 flex-1 bg-transparent text-sm outline-none"
                         @input="handleInput"
+                        @keydown="handleInputKeydown"
                         @focus="handleFocus"
                         @blur="handleBlur"
                     />
@@ -297,20 +398,29 @@ watch(
                 </TagsInputRoot>
 
                 <div
-                    v-if="hasSuggestions && showSuggestions && !isControlDisabled"
+                    v-if="isListboxVisible"
+                    :id="listboxId"
                     role="listbox"
                     :aria-label="`${field.label} suggestions`"
                     class="border-fb-border bg-fb-surface text-fb-foreground z-40 max-h-56 overflow-y-auto rounded-[var(--radius-fb-card)] border p-1 shadow-md"
                 >
                     <button
-                        v-for="opt in filteredSuggestions"
+                        v-for="(opt, idx) in filteredSuggestions"
+                        :id="optionId(idx)"
                         :key="`${typeof opt.value}:${String(opt.value)}`"
                         type="button"
                         role="option"
-                        :aria-selected="false"
+                        :aria-selected="idx === activeIndex"
                         :disabled="opt.disabled"
-                        class="fb-touch-target hover:bg-fb-surface-muted focus-visible:ring-fb-ring flex w-full items-center rounded-[var(--radius-fb-input)] px-2.5 py-1.5 text-start text-sm disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2"
-                        @mousedown.prevent="selectSuggestion(opt)"
+                        :class="
+                            cn(
+                                'fb-touch-target hover:bg-fb-surface-muted focus-visible:ring-fb-ring flex w-full items-center rounded-[var(--radius-fb-input)] px-2.5 py-1.5 text-start text-sm disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2',
+                                idx === activeIndex && 'bg-fb-surface-muted',
+                            )
+                        "
+                        @mouseenter="activeIndex = idx"
+                        @mousedown.prevent
+                        @click="selectSuggestion(opt)"
                     >
                         <slot name="option" :option="opt" :selected="false">
                             <OptionTemplateRenderer :option="opt" :template="optionTemplate" />

@@ -14,7 +14,7 @@ import type {
 
 export type FormState = 'idle' | 'submitting' | 'invalid' | 'saving';
 
-export type AutosaveStatus = 'idle' | 'saving' | 'saved' | 'error';
+export type AutosaveStatusState = 'idle' | 'saving' | 'saved' | 'error';
 
 export type StepStatus = 'active' | 'complete' | 'incomplete' | 'has-errors';
 
@@ -104,7 +104,7 @@ export type FormBuilderEventEmitter = <K extends keyof FormBuilderEvents>(
 ) => void;
 
 export interface AutosaveController {
-    status: Readonly<Ref<AutosaveStatus>>;
+    status: Readonly<Ref<AutosaveStatusState>>;
     savedAt: Readonly<Ref<string | null>>;
     error: Readonly<Ref<string | null>>;
     pendingRestore: Readonly<Ref<PendingAutosaveRestore | null>>;
@@ -139,7 +139,7 @@ export interface FormBuilderRuntime {
     autosave: AutosaveController;
     emitEvent: FormBuilderEventEmitter;
     getValue: (path: string) => unknown;
-    setValue: (path: string, value: unknown) => void;
+    setValue: (path: string, value: unknown, field?: FieldSchema) => void;
     getErrors: (path: string) => string[];
     getCompositeErrors: (path: string) => string[];
     getErrorCountForPath: (path: string) => number;
