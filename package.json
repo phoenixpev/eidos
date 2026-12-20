@@ -3,6 +3,7 @@
     "version": "0.1.0",
     "description": "Vue 3 + Inertia.js v2 + Reka UI v2 + Tailwind CSS v4 frontend engine for eidos/laravel-forms.",
     "type": "module",
+    "sideEffects": false,
     "license": "MIT",
     "files": [
         "dist",
