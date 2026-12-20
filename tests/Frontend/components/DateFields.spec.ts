@@ -1,7 +1,9 @@
 import { mount } from '@vue/test-utils';
 import { describe, expect, it } from 'vitest';
+import DatePickerField from '@/components/fields/DatePickerField.vue';
 import DateRangePickerField from '@/components/fields/DateRangePickerField.vue';
 import DateTimePickerField from '@/components/fields/DateTimePickerField.vue';
+import TimePickerField from '@/components/fields/TimePickerField.vue';
 import type { FieldSchema } from '@/types';
 
 function makeField(overrides: Partial<FieldSchema> = {}): FieldSchema {
@@ -104,6 +106,143 @@ describe('DateFields', () => {
         const input = wrapper.get('input[type="datetime-local"]');
         expect((input.element as HTMLInputElement).value).toBe('2026-12-01T14:30');
         expect(input.attributes('step')).toBe('60');
+        wrapper.unmount();
+    });
+
+    it('binds min/max HTML attributes from PHP minDate/maxDate, minDateTime/maxDateTime, and minTime/maxTime prop keys', () => {
+        const dateWrapper = mount(DatePickerField, {
+            props: {
+                field: makeField({
+                    component: 'date',
+                    name: 'due_date',
+                    path: 'due_date',
+                    label: 'Due date',
+                    props: { minDate: '2026-01-01', maxDate: '2026-12-31' },
+                }),
+                modelValue: '2026-06-15',
+                id: 'fb-demo-due-date',
+                errors: [],
+                disabled: false,
+                readonly: false,
+                required: false,
+                loading: false,
+            },
+        });
+        const dateInput = dateWrapper.get('input[type="date"]');
+        expect(dateInput.attributes('min')).toBe('2026-01-01');
+        expect(dateInput.attributes('max')).toBe('2026-12-31');
+        dateWrapper.unmount();
+
+        const rangeWrapper = mount(DateRangePickerField, {
+            props: {
+                field: makeField({
+                    component: 'date-range',
+                    name: 'window',
+                    path: 'window',
+                    label: 'Window',
+                    props: {
+                        minDate: '2026-01-01T00:00:00Z',
+                        maxDate: '2026-12-31T23:59:59Z',
+                    },
+                }),
+                modelValue: { start: '2026-02-01', end: '2026-02-10' },
+                id: 'fb-demo-window',
+                errors: [],
+                disabled: false,
+                readonly: false,
+                required: false,
+                loading: false,
+            },
+        });
+        const rangeInputs = rangeWrapper.findAll('input[type="date"]');
+        expect(rangeInputs).toHaveLength(2);
+        for (const input of rangeInputs) {
+            expect(input.attributes('min')).toBe('2026-01-01');
+            expect(input.attributes('max')).toBe('2026-12-31');
+        }
+        rangeWrapper.unmount();
+
+        const dateTimeWrapper = mount(DateTimePickerField, {
+            props: {
+                field: makeField({
+                    component: 'datetime',
+                    name: 'starts_at',
+                    path: 'starts_at',
+                    label: 'Starts at',
+                    props: {
+                        minDateTime: '2026-01-01T08:00:30Z',
+                        maxDateTime: '2026-12-31T18:30:45Z',
+                        step: 60,
+                    },
+                }),
+                modelValue: '2026-12-01T14:30:45.000000Z',
+                id: 'fb-demo-starts-at',
+                errors: [],
+                disabled: false,
+                readonly: false,
+                required: false,
+                loading: false,
+            },
+        });
+        const dateTimeInput = dateTimeWrapper.get('input[type="datetime-local"]');
+        expect(dateTimeInput.attributes('min')).toBe('2026-01-01T08:00');
+        expect(dateTimeInput.attributes('max')).toBe('2026-12-31T18:30');
+        expect((dateTimeInput.element as HTMLInputElement).value).toBe('2026-12-01T14:30');
+        dateTimeWrapper.unmount();
+
+        const timeWrapper = mount(TimePickerField, {
+            props: {
+                field: makeField({
+                    component: 'time',
+                    name: 'open_at',
+                    path: 'open_at',
+                    label: 'Open at',
+                    props: { minTime: '09:00', maxTime: '17:30' },
+                }),
+                modelValue: '10:00',
+                id: 'fb-demo-open-at',
+                errors: [],
+                disabled: false,
+                readonly: false,
+                required: false,
+                loading: false,
+            },
+        });
+        const timeInput = timeWrapper.get('input[type="time"]');
+        expect(timeInput.attributes('min')).toBe('09:00');
+        expect(timeInput.attributes('max')).toBe('17:30');
+        timeWrapper.unmount();
+    });
+
+    it('preserves seconds in DateTimePickerField when step is sub-minute (step=1)', () => {
+        const wrapper = mount(DateTimePickerField, {
+            props: {
+                field: makeField({
+                    component: 'datetime',
+                    name: 'logged_at',
+                    path: 'logged_at',
+                    label: 'Logged at',
+                    props: {
+                        minDateTime: '2026-01-01T08:00:15Z',
+                        maxDateTime: '2026-12-31T18:30:59Z',
+                        step: 1,
+                    },
+                }),
+                modelValue: '2026-12-01T14:30:45.000000Z',
+                id: 'fb-demo-logged-at',
+                errors: [],
+                disabled: false,
+                readonly: false,
+                required: false,
+                loading: false,
+            },
+        });
+
+        const input = wrapper.get('input[type="datetime-local"]');
+        expect((input.element as HTMLInputElement).value).toBe('2026-12-01T14:30:45');
+        expect(input.attributes('min')).toBe('2026-01-01T08:00:15');
+        expect(input.attributes('max')).toBe('2026-12-31T18:30:59');
+        expect(input.attributes('step')).toBe('1');
         wrapper.unmount();
     });
 });

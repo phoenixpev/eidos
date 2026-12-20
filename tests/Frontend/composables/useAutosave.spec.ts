@@ -146,7 +146,7 @@ describe('useAutosave', () => {
         unmount();
     });
 
-    it('recovers gracefully from corrupt JSON in storage, purges the entry, and remains idle', async () => {
+    it('recovers gracefully from corrupt JSON in storage, purges the entry, and surfaces an error status', async () => {
         window.localStorage.setItem('fb:autosave:broken-form', '{not-valid-json');
 
         const { autosave, unmount } = mountAutosave({
@@ -159,8 +159,8 @@ describe('useAutosave', () => {
 
         await flushAsync();
 
-        expect(autosave.status.value).toBe('idle');
-        expect(autosave.error.value).toBeNull();
+        expect(autosave.status.value).toBe('error');
+        expect(autosave.error.value).not.toBeNull();
         expect(autosave.pendingRestore.value).toBeNull();
         expect(window.localStorage.getItem('fb:autosave:broken-form')).toBeNull();
         unmount();
@@ -239,20 +239,21 @@ describe('useAutosave', () => {
 
             await expect(autosave.saveNow()).resolves.toBeUndefined();
             expect(setItemSpy).toHaveBeenCalledTimes(1);
-            expect(autosave.status.value).toBe('idle');
-            expect(autosave.error.value).toBeNull();
+            expect(autosave.status.value).toBe('error');
+            expect(autosave.error.value).not.toBeNull();
 
             // Subsequent saves remain paused until clear() resets the quota guard
             await expect(autosave.saveNow()).resolves.toBeUndefined();
             expect(setItemSpy).toHaveBeenCalledTimes(1);
-            expect(autosave.status.value).toBe('idle');
-            expect(autosave.error.value).toBeNull();
+            expect(autosave.status.value).toBe('error');
+            expect(autosave.error.value).not.toBeNull();
 
             shouldThrowQuota = false;
             await autosave.clear();
             await autosave.saveNow();
             expect(setItemSpy).toHaveBeenCalledTimes(2);
             expect(autosave.status.value).toBe('saved');
+            expect(autosave.error.value).toBeNull();
             const stored = JSON.parse(realLocalStorage.getItem('fb:autosave:quota-form') ?? 'null');
             expect(stored.values).toEqual({ title: 'Too large' });
             unmount();

@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+use Carbon\CarbonImmutable;
+use Eidos\Forms\Persistence\TempUploadStore;
 use Eidos\Forms\Tests\Fixtures\Forms\UploadForm;
 use Eidos\Forms\Tests\Fixtures\Models\TestUser;
 use Illuminate\Http\Request;
@@ -200,4 +202,26 @@ it('rolls back promoted permanent file when DB transaction throws while keeping 
     expect($result['document'])->toStartWith('permanent/docs/');
     expect(Storage::disk('public')->exists($result['document']))->toBeTrue();
     expect(Storage::disk('local')->files('form-builder/tmp'))->toBe([]);
+});
+
+it('defaults signed preview URL TTL to 30 minutes when preview_ttl_minutes config key is absent', function (): void {
+    $now = CarbonImmutable::parse('2026-12-20 12:00:00', 'UTC');
+    $this->travelTo($now);
+
+    config()->set('form-builder.uploads', array_diff_key((array) config('form-builder.uploads'), ['preview_ttl_minutes' => true]));
+
+    $stored = app(TempUploadStore::class)->store(
+        file: UploadedFile::fake()->createWithContent('ttl-check.txt', 'TTL body'),
+        ownerKey: 'user:1',
+        formId: 'upload-form',
+        fieldPath: 'document',
+        acceptedTypes: ['text/plain'],
+    );
+
+    expect($stored['previewUrl'])->not->toBeNull();
+    $query = [];
+    parse_str((string) parse_url((string) $stored['previewUrl'], PHP_URL_QUERY), $query);
+
+    expect(isset($query['expires']))->toBeTrue();
+    expect((int) $query['expires'])->toBe($now->addMinutes(30)->getTimestamp());
 });

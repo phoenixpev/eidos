@@ -100,7 +100,7 @@ it('exposes pendingRestore only when server autosave is newer than bound model u
     $driver->save($key, new AutosavePayload(
         payload: [
             'full_name' => 'Restored Name',
-            'tax_id' => FieldEncryption::encryptValue('TAX-RESTORE'),
+            'tax_id' => FieldEncryption::encryptValue('TAX-RESTORE', FieldEncryption::scopeContext($key->scopeHash())),
         ],
         version: 2,
         lastActiveStep: 'step-2',
@@ -180,3 +180,92 @@ it('supports cache, local_storage, session_storage, and null autosave drivers cl
             ->assertNoContent();
     }
 });
+
+it('defeats bottom-up __fb_enc smuggling payloads on POST /autosave and never leaks plaintext in loadPendingAutosave()', function (): void {
+    $user = TestUser::query()->create(['name' => 'Smuggle Auto', 'email' => 'smuggle-auto@test.local']);
+    $token = EncryptedDraftForm::make()->toInertiaProps(autosaveRequestFor($user))['contextToken'];
+    $key = new AutosaveKey(formKey: 'encrypted-draft', ownerKey: 'user:'.$user->id);
+    $validCipher = FieldEncryption::encryptValue('SMUGGLED-AUTO-SECRET', FieldEncryption::scopeContext($key->scopeHash()));
+
+    $decoySmuggle = [
+        FieldEncryption::MARKER_KEY => $validCipher[FieldEncryption::MARKER_KEY],
+        'decoy' => [FieldEncryption::MARKER_KEY => 'x'],
+    ];
+    $extraKeySmuggle = [
+        FieldEncryption::MARKER_KEY => $validCipher[FieldEncryption::MARKER_KEY],
+        'extra' => 'y',
+    ];
+
+    $this->actingAs($user)
+        ->withHeader('X-Form-Context-Token', $token)
+        ->postJson('/_form-builder/encrypted-draft/autosave', [
+            'values' => [
+                'full_name' => 'Smuggle Auto',
+                'tax_id' => $decoySmuggle,
+                'smuggle_extra' => $extraKeySmuggle,
+                'secret' => ['ssn' => $extraKeySmuggle],
+                'credentials' => [
+                    ['service' => 'aws', 'api_key' => $decoySmuggle],
+                ],
+            ],
+        ])
+        ->assertOk();
+
+    $row = DB::table('form_autosaves')->where('scope_hash', $key->scopeHash())->first();
+    expect($row)->not->toBeNull();
+    expect((string) $row->payload)->not->toContain('SMUGGLED-AUTO-SECRET');
+    expect((string) $row->payload)->not->toContain($validCipher[FieldEncryption::MARKER_KEY]);
+
+    $props = EncryptedDraftForm::make()->toInertiaProps(autosaveRequestFor($user));
+    $pending = $props['autosave']['pendingRestore'];
+    expect($pending)->not->toBeNull();
+    expect($pending['values']['full_name'])->toBe('Smuggle Auto');
+    expect($pending['values'])->not->toHaveKeys(['tax_id', 'smuggle_extra']);
+    expect($pending['values']['secret']['ssn'])->toBe(['extra' => 'y']);
+    expect($pending['values']['credentials'][0])->not->toHaveKey('api_key');
+    expect(json_encode($pending['values'], JSON_THROW_ON_ERROR))->not->toContain('SMUGGLED-AUTO-SECRET');
+    expect(json_encode($pending['values'], JSON_THROW_ON_ERROR))->not->toContain(FieldEncryption::MARKER_KEY);
+});
+
+it('fails closed to null for cross-owner, cross-form, cross-subject, legacy 1-arg, and raw ContextSigner ciphertexts in loadPendingAutosave()', function (string $case): void {
+    $alice = TestUser::query()->create(['name' => 'Alice Auto', 'email' => "alice-auto-{$case}@test.local"]);
+    $bob = TestUser::query()->create(['name' => 'Bob Auto', 'email' => "bob-auto-{$case}@test.local"]);
+    $aliceToken = EncryptedDraftForm::make()->toInertiaProps(autosaveRequestFor($alice))['contextToken'];
+
+    $driver = app(AutosaveManager::class)->driver('database');
+    $aliceKey = new AutosaveKey(formKey: 'encrypted-draft', ownerKey: 'user:'.$alice->id);
+    $bobKey = new AutosaveKey(formKey: 'encrypted-draft', ownerKey: 'user:'.$bob->id);
+    $otherFormKey = new AutosaveKey(formKey: 'other-form', ownerKey: 'user:'.$alice->id);
+    $otherSubjectKey = new AutosaveKey(formKey: 'encrypted-draft', ownerKey: 'user:'.$alice->id, subjectId: 'subject-999');
+
+    $ciphertext = match ($case) {
+        'cross_owner' => FieldEncryption::encryptValue('SECRET-AUTO', FieldEncryption::scopeContext($bobKey->scopeHash())),
+        'cross_form' => FieldEncryption::encryptValue('SECRET-AUTO', FieldEncryption::scopeContext($otherFormKey->scopeHash())),
+        'cross_subject' => FieldEncryption::encryptValue('SECRET-AUTO', FieldEncryption::scopeContext($otherSubjectKey->scopeHash())),
+        'un_enveloped_legacy' => FieldEncryption::encryptValue('SECRET-AUTO'),
+        'raw_context_token' => [FieldEncryption::MARKER_KEY => $aliceToken],
+    };
+
+    $driver->save($aliceKey, new AutosavePayload(
+        payload: [
+            'full_name' => 'Safe Auto Name',
+            'tax_id' => $ciphertext,
+        ],
+        version: 2,
+    ));
+
+    $props = EncryptedDraftForm::make()->toInertiaProps(autosaveRequestFor($alice));
+    $pending = $props['autosave']['pendingRestore'];
+    expect($pending)->not->toBeNull();
+    expect($pending['values']['full_name'])->toBe('Safe Auto Name');
+    expect($pending['values']['tax_id'])->toBeNull();
+    expect(json_encode($pending['values'], JSON_THROW_ON_ERROR))->not->toContain('SECRET-AUTO');
+    expect(json_encode($pending['values'], JSON_THROW_ON_ERROR))->not->toContain(FieldEncryption::MARKER_KEY);
+    expect(json_encode($pending['values'], JSON_THROW_ON_ERROR))->not->toContain($aliceToken);
+})->with([
+    'cross_owner',
+    'cross_form',
+    'cross_subject',
+    'un_enveloped_legacy',
+    'raw_context_token',
+]);
