@@ -243,10 +243,10 @@ describe('SelectField', () => {
             }),
         );
 
-        // Open via pointerdown (Reka UI SelectTrigger opens on primary pointerdown / Enter)
-        await wrapper
-            .get('#fb-demo-remote-country')
-            .trigger('pointerdown', { button: 0, pointerType: 'mouse', ctrlKey: false });
+        // Open searchable PopoverRoot via trigger button click
+        const trigger = wrapper.get('#fb-demo-remote-country');
+        expect(trigger.attributes('role')).toBeUndefined();
+        await trigger.trigger('click');
         await flush();
         await flush();
 
@@ -255,8 +255,20 @@ describe('SelectField', () => {
         expect(document.body.textContent).toContain('France');
         expect(document.body.textContent).toContain('United Kingdom');
 
-        const selectRoot = wrapper.findComponent({ name: 'SelectRoot' });
-        selectRoot.vm.$emit('update:modelValue', 'de');
+        const listbox = document.body.querySelector('[role="listbox"]');
+        expect(listbox).not.toBeNull();
+        const searchInput = document.body.querySelector('input[role="combobox"]');
+        expect(searchInput).not.toBeNull();
+        expect(listbox?.contains(searchInput)).toBe(false);
+
+        const options = Array.from(
+            document.body.querySelectorAll<HTMLButtonElement>('[role="option"]'),
+        );
+        expect(options.every((opt) => opt.getAttribute('tabindex') === '-1')).toBe(true);
+
+        const germanyOption = options.find((btn) => btn.textContent?.includes('Germany'));
+        expect(germanyOption).toBeDefined();
+        germanyOption!.click();
         await flush();
         expect(wrapper.emitted('update:modelValue')?.[0]).toEqual(['de']);
     });

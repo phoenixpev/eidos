@@ -140,4 +140,13 @@ describe('evaluateCondition JS-specific edge cases', () => {
             ),
         ).toBe(false);
     });
+
+    it('rejects regex subjects exceeding 16384 characters while matching at the boundary', () => {
+        expect(
+            evaluateCondition({ op: 'regex', field: 'text', value: '^a+$' }, { text: 'a'.repeat(16384) }),
+        ).toBe(true);
+        expect(
+            evaluateCondition({ op: 'regex', field: 'text', value: '^a+$' }, { text: 'a'.repeat(16385) }),
+        ).toBe(false);
+    });
 });

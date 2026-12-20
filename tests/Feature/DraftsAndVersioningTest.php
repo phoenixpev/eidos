@@ -153,7 +153,7 @@ it('runs migrateDraft(), applies aliasFrom(), drops unknown keys, and decrypts o
             'legacy_name' => 'Old Alias Name',
             'old_tax' => '9988',
             'deleted_field' => 'should-be-dropped',
-            'secret' => ['ssn' => FieldEncryption::encryptValue('555-55-5555')],
+            'secret' => ['ssn' => FieldEncryption::encryptValue('555-55-5555', FieldEncryption::scopeContext($draftKey->scopeHash()))],
         ],
         version: 1,
         label: 'Legacy v1 Draft',
@@ -288,3 +288,111 @@ it('strips client-supplied __fb_enc markers on POST /drafts and never acts as a 
     expect($responseBody)->not->toContain('idempotencyKey');
     expect($responseBody)->not->toContain('allowedUploads');
 });
+
+it('defeats bottom-up __fb_enc smuggling payloads on POST /drafts and GET /drafts/{id}', function (): void {
+    $alice = TestUser::query()->create(['name' => 'Smuggle Draft', 'email' => 'smuggle-draft@test.local']);
+    $aliceToken = EncryptedDraftForm::make()->toInertiaProps(draftRequestFor($alice))['contextToken'];
+    $draftKey = new DraftKey(formKey: 'encrypted-draft', ownerKey: 'user:'.$alice->id);
+    $validCipher = FieldEncryption::encryptValue('SMUGGLED-DRAFT-SECRET', FieldEncryption::scopeContext($draftKey->scopeHash()));
+
+    $decoySmuggle = [
+        FieldEncryption::MARKER_KEY => $validCipher[FieldEncryption::MARKER_KEY],
+        'decoy' => [FieldEncryption::MARKER_KEY => 'x'],
+    ];
+    $extraKeySmuggle = [
+        FieldEncryption::MARKER_KEY => $validCipher[FieldEncryption::MARKER_KEY],
+        'extra' => 'y',
+    ];
+
+    $storeResp = $this->actingAs($alice)
+        ->withHeader('X-Form-Context-Token', $aliceToken)
+        ->postJson('/_form-builder/encrypted-draft/drafts', [
+            'label' => 'Smuggle Attempt',
+            'values' => [
+                'full_name' => 'Smuggle Draft',
+                'tax_id' => $decoySmuggle,
+                'smuggle_extra' => $extraKeySmuggle,
+                'secret' => ['ssn' => $extraKeySmuggle],
+                'credentials' => [
+                    ['service' => 'aws', 'api_key' => $decoySmuggle],
+                ],
+            ],
+        ])
+        ->assertCreated();
+
+    $draftId = (string) $storeResp->json('draft.id');
+    expect((string) $storeResp->getContent())->not->toContain('SMUGGLED-DRAFT-SECRET');
+    expect((string) $storeResp->getContent())->not->toContain(FieldEncryption::MARKER_KEY);
+    expect($storeResp->json('draft.values'))->not->toHaveKey('tax_id');
+    expect($storeResp->json('draft.values.smuggle_extra'))->toBe(['extra' => 'y']);
+    expect($storeResp->json('draft.values.secret.ssn'))->toBe(['extra' => 'y']);
+    expect($storeResp->json('draft.values.credentials.0'))->not->toHaveKey('api_key');
+
+    $rawRow = DB::table('form_drafts')->where('id', $draftId)->first();
+    expect($rawRow)->not->toBeNull();
+    expect((string) $rawRow->payload)->not->toContain('SMUGGLED-DRAFT-SECRET');
+    expect((string) $rawRow->payload)->not->toContain($validCipher[FieldEncryption::MARKER_KEY]);
+
+    $showResp = $this->actingAs($alice)
+        ->withHeader('X-Form-Context-Token', $aliceToken)
+        ->getJson("/_form-builder/encrypted-draft/drafts/{$draftId}")
+        ->assertOk();
+
+    expect((string) $showResp->getContent())->not->toContain('SMUGGLED-DRAFT-SECRET');
+    expect((string) $showResp->getContent())->not->toContain(FieldEncryption::MARKER_KEY);
+    expect($showResp->json('draft.values'))->not->toHaveKeys(['tax_id', 'smuggle_extra']);
+    expect($showResp->json('draft.values.secret.ssn'))->toBe(['extra' => 'y']);
+    expect($showResp->json('draft.values.credentials.0'))->not->toHaveKey('api_key');
+});
+
+it('fails closed to null for cross-owner, cross-form, cross-subject, legacy 1-arg, and raw ContextSigner ciphertexts in DraftController::show() and loadDraftState()', function (string $case): void {
+    $alice = TestUser::query()->create(['name' => 'Alice Scope', 'email' => "alice-scope-{$case}@test.local"]);
+    $bob = TestUser::query()->create(['name' => 'Bob Scope', 'email' => "bob-scope-{$case}@test.local"]);
+    $aliceReq = draftRequestFor($alice);
+    $aliceToken = EncryptedDraftForm::make()->toInertiaProps($aliceReq)['contextToken'];
+
+    $driver = app(DraftManager::class)->driver('database');
+    $aliceKey = new DraftKey(formKey: 'encrypted-draft', ownerKey: 'user:'.$alice->id);
+    $bobKey = new DraftKey(formKey: 'encrypted-draft', ownerKey: 'user:'.$bob->id);
+    $otherFormKey = new DraftKey(formKey: 'other-form', ownerKey: 'user:'.$alice->id);
+    $otherSubjectKey = new DraftKey(formKey: 'encrypted-draft', ownerKey: 'user:'.$alice->id, subjectId: 'subject-999');
+
+    $ciphertext = match ($case) {
+        'cross_owner' => FieldEncryption::encryptValue('SECRET-VAL', FieldEncryption::scopeContext($bobKey->scopeHash())),
+        'cross_form' => FieldEncryption::encryptValue('SECRET-VAL', FieldEncryption::scopeContext($otherFormKey->scopeHash())),
+        'cross_subject' => FieldEncryption::encryptValue('SECRET-VAL', FieldEncryption::scopeContext($otherSubjectKey->scopeHash())),
+        'un_enveloped_legacy' => FieldEncryption::encryptValue('SECRET-VAL'),
+        'raw_context_token' => [FieldEncryption::MARKER_KEY => $aliceToken],
+    };
+
+    $saved = $driver->save($aliceKey, new DraftPayload(
+        payload: [
+            'full_name' => 'Safe Name',
+            'tax_id' => $ciphertext,
+        ],
+        version: 2,
+        label: 'Tampered Cipher Draft',
+    ));
+
+    $showResp = $this->actingAs($alice)
+        ->withHeader('X-Form-Context-Token', $aliceToken)
+        ->getJson("/_form-builder/encrypted-draft/drafts/{$saved->id}")
+        ->assertOk()
+        ->assertJsonPath('draft.values.full_name', 'Safe Name')
+        ->assertJsonPath('draft.values.tax_id', null);
+
+    expect((string) $showResp->getContent())->not->toContain('SECRET-VAL');
+    expect((string) $showResp->getContent())->not->toContain(FieldEncryption::MARKER_KEY);
+    expect((string) $showResp->getContent())->not->toContain($aliceToken);
+
+    // SchemaSerializer::loadDraftState() path via withDraft()
+    $props = EncryptedDraftForm::make()->withDraft($saved->id)->toInertiaProps(draftRequestFor($alice));
+    expect($props['initialValues']['full_name'])->toBe('Safe Name');
+    expect($props['initialValues']['tax_id'])->toBeNull();
+})->with([
+    'cross_owner',
+    'cross_form',
+    'cross_subject',
+    'un_enveloped_legacy',
+    'raw_context_token',
+]);

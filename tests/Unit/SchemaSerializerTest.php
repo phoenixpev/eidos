@@ -7,6 +7,8 @@ use Eidos\Forms\Facades\FormBuilder;
 use Eidos\Forms\Fields\DatePicker;
 use Eidos\Forms\Fields\DateRangePicker;
 use Eidos\Forms\Fields\DateTimePicker;
+use Eidos\Forms\Fields\FileUpload;
+use Eidos\Forms\Fields\ImageUpload;
 use Eidos\Forms\Fields\RadioGroup;
 use Eidos\Forms\Fields\Textarea;
 use Eidos\Forms\Fields\TextInput;
@@ -358,4 +360,53 @@ it('formats uncast Carbon attributes for HTML date inputs while keeping explicit
         'end' => '2027-03-31',
     ]);
     expect($props['initialValues']['custom_date'])->toBe('01/12/2026');
+});
+
+it('serializes config form-builder.uploads.max_size_kb when FileUpload or ImageUpload omits maxFileSize()', function (): void {
+    $makeUploadSchemaForm = static fn (): AbstractForm => new class extends AbstractForm
+    {
+        public function id(): string
+        {
+            return 'upload-max-size-form';
+        }
+
+        public function configure(FormConfig $config): void
+        {
+            $config->endpoint('/upload-max-size', 'POST');
+        }
+
+        public function schema(): array
+        {
+            return [
+                FileUpload::make('doc')->label('Document'),
+                ImageUpload::make('avatar')->label('Avatar'),
+                FileUpload::make('small_doc')->label('Small Document')->maxFileSize(512),
+            ];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return $data;
+        }
+    };
+
+    // Default config (10240 KB)
+    config()->set('form-builder.uploads.max_size_kb', 10240);
+    $defaultNodes = collect(collectNodesByComponent($makeUploadSchemaForm()->toInertiaProps(makeSchemaRequest())['schema']))->keyBy('name');
+    expect($defaultNodes['doc']['props']['maxFileSize'])->toBe(10240);
+    expect($defaultNodes['avatar']['props']['maxFileSize'])->toBe(10240);
+    expect($defaultNodes['small_doc']['props']['maxFileSize'])->toBe(512);
+
+    // Custom configured max_size_kb
+    config()->set('form-builder.uploads.max_size_kb', 4096);
+    $customNodes = collect(collectNodesByComponent($makeUploadSchemaForm()->toInertiaProps(makeSchemaRequest())['schema']))->keyBy('name');
+    expect($customNodes['doc']['props']['maxFileSize'])->toBe(4096);
+    expect($customNodes['avatar']['props']['maxFileSize'])->toBe(4096);
+    expect($customNodes['small_doc']['props']['maxFileSize'])->toBe(512);
+
+    // Absent config key falls back to 10240
+    config()->set('form-builder.uploads', array_diff_key((array) config('form-builder.uploads'), ['max_size_kb' => true]));
+    $fallbackNodes = collect(collectNodesByComponent($makeUploadSchemaForm()->toInertiaProps(makeSchemaRequest())['schema']))->keyBy('name');
+    expect($fallbackNodes['doc']['props']['maxFileSize'])->toBe(10240);
+    expect($fallbackNodes['avatar']['props']['maxFileSize'])->toBe(10240);
 });

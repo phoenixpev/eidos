@@ -154,11 +154,14 @@ it('encrypts with __fb_enc marker without trusting client markers in encryptValu
     expect(FieldEncryption::containsMarker(['__fb_enc' => 'x', 'extra' => 'y']))->toBeFalse();
     expect(FieldEncryption::containsMarker(['plain' => 'value']))->toBeFalse();
     expect(FieldEncryption::stripMarkers($once))->toBeNull();
+    expect(FieldEncryption::stripMarkers(['__fb_enc' => 'x', 'extra' => 'y']))->toBe(['extra' => 'y']);
+    expect(FieldEncryption::stripMarkers(['__fb_enc' => $once['__fb_enc'], 'decoy' => ['__fb_enc' => 'x']]))->toBeNull();
+    expect(FieldEncryption::stripMarkers(['__fb_enc' => $once['__fb_enc'], 'extra' => 'y']))->toBe(['extra' => 'y']);
     expect(FieldEncryption::stripMarkers($dirtyInput))->toBe([
         'name' => 'Alice',
         'nested' => ['keep' => 'yes'],
         'list' => ['safe', ['label' => 'row']],
-        'not_a_marker' => ['__fb_enc' => 'x', 'extra' => 'y'],
+        'not_a_marker' => ['extra' => 'y'],
     ]);
 
     $payload = [
@@ -179,8 +182,14 @@ it('encrypts with __fb_enc marker without trusting client markers in encryptValu
     expect(FieldEncryption::isEncrypted($encrypted['items'][0]['api_key']))->toBeTrue();
     expect(FieldEncryption::isEncrypted($encrypted['items'][1]['api_key']))->toBeTrue();
 
-    // Encrypting an already-encrypted server payload via encryptPayload() preserves ciphertexts.
-    expect(FieldEncryption::encryptPayload($encrypted, $declaredPaths))->toBe($encrypted);
+    // Hardened contract: encryptPayload() re-encrypts by default ($skipEncrypted = false).
+    $reEncrypted = FieldEncryption::encryptPayload($encrypted, $declaredPaths);
+    expect($reEncrypted['ssn'])->not->toBe($encrypted['ssn']);
+    expect(FieldEncryption::isEncrypted($reEncrypted['ssn']))->toBeTrue();
+    expect(FieldEncryption::decryptValue($reEncrypted['ssn']))->toBe($encrypted['ssn']);
+
+    // Explicit skipEncrypted: true preserves already-encrypted server payloads.
+    expect(FieldEncryption::encryptPayload($encrypted, $declaredPaths, skipEncrypted: true))->toBe($encrypted);
 
     // Without declared paths, decryptPayload() leaves markers untouched.
     expect(FieldEncryption::decryptPayload($encrypted))->toBe($encrypted);
