@@ -1,0 +1,225 @@
+<script setup lang="ts">
+import { computed, shallowRef } from 'vue';
+import {
+    useFormBuilderRegistry,
+    useOptionalFormRuntime,
+} from '../../composables/context';
+import { cn } from '../../engine/cn';
+import { evaluateCondition } from '../../engine/evaluateCondition';
+import { ACTION_VARIANT_CLASSES } from '../../engine/theme';
+import { DATA_SLOT } from '../../registry/constants';
+import type { ActionSchema, RepeaterRowScope } from '../../types';
+import ConfirmModal from './ConfirmModal.vue';
+
+const {
+    action,
+    disabled = false,
+    loading = false,
+    parentVisible = true,
+    parentDisabled = false,
+    rowScope = null,
+} = defineProps<{
+    action: ActionSchema;
+    disabled?: boolean;
+    loading?: boolean;
+    parentVisible?: boolean;
+    parentDisabled?: boolean;
+    rowScope?: RepeaterRowScope | null;
+}>();
+
+const emit = defineEmits<{
+    trigger: [action: ActionSchema];
+}>();
+
+const runtime = useOptionalFormRuntime();
+const registry = useFormBuilderRegistry();
+const confirmOpen = shallowRef(false);
+
+const stateValues = computed<Record<string, unknown>>(() => runtime?.values ?? {});
+
+const isVisible = computed<boolean>(() => {
+    if (!parentVisible) {
+        return false;
+    }
+    return evaluateCondition(action.conditions.visible, stateValues.value, rowScope, true);
+});
+
+const isRuntimeLoading = computed<boolean>(() => {
+    if (loading) {
+        return true;
+    }
+    if (!runtime) {
+        return false;
+    }
+    if (action.type === 'submit' || (action.type === 'custom' && action.url)) {
+        return runtime.submitting.value;
+    }
+    if (action.type === 'save_draft' || action.type === 'discard_draft') {
+        return runtime.savingDraft.value;
+    }
+    if (action.type === 'next_step') {
+        return runtime.validating.value;
+    }
+    return false;
+});
+
+const isStepBoundaryDisabled = computed<boolean>(() => {
+    if (!runtime) {
+        return false;
+    }
+    if (action.type === 'previous_step') {
+        return runtime.currentStepIndex.value <= 0;
+    }
+    if (action.type === 'next_step') {
+        const lastIndex = runtime.visibleSteps.value.length - 1;
+        return lastIndex >= 0 && runtime.currentStepIndex.value >= lastIndex;
+    }
+    return false;
+});
+
+const effectiveDisabled = computed<boolean>(() => {
+    if (disabled || parentDisabled || action.disabled || isRuntimeLoading.value) {
+        return true;
+    }
+    if (isStepBoundaryDisabled.value) {
+        return true;
+    }
+    return evaluateCondition(action.conditions.disabled, stateValues.value, rowScope, false);
+});
+
+const customComponent = computed(() => {
+    return registry.resolveAction(action.name) ?? registry.resolveAction(action.type);
+});
+
+const iconComponent = computed(() => registry.resolveIcon(action.icon));
+const loaderIcon = computed(() => registry.resolveIcon('loader-circle'));
+
+const buttonType = computed<'submit' | 'button'>(() => {
+    if (action.type === 'submit' && !action.confirm) {
+        return 'submit';
+    }
+    return 'button';
+});
+
+const displayLabel = computed<string>(() => {
+    if (isRuntimeLoading.value && action.loadingLabel) {
+        return action.loadingLabel;
+    }
+    return action.label;
+});
+
+const dataState = computed<string | undefined>(() => {
+    if (isRuntimeLoading.value) {
+        return 'loading';
+    }
+    if (effectiveDisabled.value) {
+        return 'disabled';
+    }
+    return undefined;
+});
+
+const buttonClasses = computed<string>(() =>
+    cn(
+        'inline-flex items-center justify-center gap-2 rounded-[var(--radius-fb-input)] px-4 py-2 text-sm font-medium fb-touch-target',
+        'motion-safe:transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2',
+        'disabled:cursor-not-allowed disabled:opacity-50',
+        ACTION_VARIANT_CLASSES[action.variant] ?? ACTION_VARIANT_CLASSES.secondary,
+    ),
+);
+
+async function runAction(): Promise<void> {
+    emit('trigger', action);
+    if (runtime) {
+        await runtime.executeAction(action);
+    }
+}
+
+function handleClick(event: MouseEvent): void {
+    if (effectiveDisabled.value) {
+        event.preventDefault();
+        return;
+    }
+    if (action.confirm) {
+        event.preventDefault();
+        confirmOpen.value = true;
+        return;
+    }
+    // Always prevent default submit so the exact ActionSchema (name, url, postSubmit)
+    // is forwarded to runtime.executeAction() instead of a generic form submit.
+    if (runtime) {
+        event.preventDefault();
+    }
+    void runAction();
+}
+
+async function handleConfirmed(): Promise<void> {
+    await runAction();
+    confirmOpen.value = false;
+}
+</script>
+
+<template>
+    <template v-if="isVisible">
+        <component
+            :is="customComponent"
+            v-if="customComponent"
+            :action="action"
+            :disabled="effectiveDisabled"
+            :loading="isRuntimeLoading"
+            :data-slot="DATA_SLOT.actionButton"
+            :data-form-action="action.name"
+            :data-state="dataState"
+            @trigger="runAction"
+        />
+
+        <button
+            v-else
+            :type="buttonType"
+            :disabled="effectiveDisabled"
+            :aria-busy="isRuntimeLoading ? 'true' : undefined"
+            :data-slot="DATA_SLOT.actionButton"
+            :data-form-action="action.name"
+            :data-state="dataState"
+            :class="buttonClasses"
+            @click="handleClick"
+        >
+            <component
+                :is="loaderIcon"
+                v-if="isRuntimeLoading && loaderIcon"
+                class="size-4 shrink-0 animate-spin"
+                aria-hidden="true"
+            />
+            <svg
+                v-else-if="isRuntimeLoading"
+                class="size-4 shrink-0 animate-spin"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                aria-hidden="true"
+            >
+                <circle cx="12" cy="12" r="9" class="opacity-25" />
+                <path d="M21 12a9 9 0 0 0-9-9" stroke-linecap="round" />
+            </svg>
+            <component
+                :is="iconComponent"
+                v-else-if="iconComponent"
+                class="size-4 shrink-0"
+                aria-hidden="true"
+            />
+            <span>{{ displayLabel }}</span>
+        </button>
+
+        <ConfirmModal
+            v-if="action.confirm"
+            v-model:open="confirmOpen"
+            :title="action.confirm.title"
+            :description="action.confirm.description"
+            :confirm-label="action.confirm.confirmLabel"
+            :cancel-label="action.confirm.cancelLabel"
+            :destructive="action.confirm.destructive"
+            :loading="isRuntimeLoading"
+            @confirm="handleConfirmed"
+        />
+    </template>
+</template>
