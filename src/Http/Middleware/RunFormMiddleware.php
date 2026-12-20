@@ -45,18 +45,19 @@ final class RunFormMiddleware
             ], InvalidContextTokenException::STATUS_CODE);
         }
 
-        if (
-            $payload->subjectType !== null
-            && $payload->subjectId !== null
-            && class_exists($payload->subjectType)
-            && is_subclass_of($payload->subjectType, Model::class)
-        ) {
+        if ($payload->subjectType !== null && $payload->subjectId !== null) {
+            if (! class_exists($payload->subjectType) || ! is_subclass_of($payload->subjectType, Model::class)) {
+                return $this->recordNotFoundResponse();
+            }
+
             /** @var class-string<Model> $subjectClass */
             $subjectClass = $payload->subjectType;
             $record = $subjectClass::query()->find($payload->subjectId);
-            if ($record instanceof Model) {
-                $form->forRecord($record);
+            if (! $record instanceof Model) {
+                return $this->recordNotFoundResponse();
             }
+
+            $form->forRecord($record);
         }
 
         $request->attributes->set(self::FORM_ATTRIBUTE, $form);
@@ -109,5 +110,19 @@ final class RunFormMiddleware
         }
 
         return $resolved;
+    }
+
+    private function recordNotFoundResponse(): JsonResponse
+    {
+        $key = 'form-builder::form-builder.errors.record_not_found';
+        $translated = trans($key);
+        $message = is_string($translated) && $translated !== $key
+            ? $translated
+            : 'The requested record could not be found.';
+
+        return new JsonResponse([
+            'error' => 'record_not_found',
+            'message' => $message,
+        ], 404);
     }
 }

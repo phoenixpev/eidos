@@ -6,6 +6,7 @@ namespace Eidos\Forms\Drivers\Draft;
 
 use Carbon\CarbonImmutable;
 use DateTimeInterface;
+use stdClass;
 
 final readonly class DraftRecord
 {
@@ -38,6 +39,37 @@ final readonly class DraftRecord
             'label' => $this->label,
             'version' => $this->version,
             'lastActiveStep' => $this->lastActiveStep,
+            'updatedAt' => $this->updatedAt->setTimezone('UTC')->format(DateTimeInterface::ATOM),
+        ];
+    }
+
+    /**
+     * Serialize the draft record for HTTP API JSON responses (omitting internal scope fields).
+     *
+     * @param  array<string, mixed>|null  $values
+     * @return array{
+     *     id: string,
+     *     label: string|null,
+     *     version: int,
+     *     lastActiveStep: string|null,
+     *     values: array<string, mixed>|stdClass,
+     *     expiresAt: string|null,
+     *     createdAt: string,
+     *     updatedAt: string
+     * }
+     */
+    public function toApiArray(?array $values = null): array
+    {
+        $resolvedValues = $values ?? $this->payload;
+
+        return [
+            'id' => $this->id,
+            'label' => $this->label,
+            'version' => $this->version,
+            'lastActiveStep' => $this->lastActiveStep,
+            'values' => $resolvedValues === [] ? new stdClass : $resolvedValues,
+            'expiresAt' => $this->expiresAt?->setTimezone('UTC')->format(DateTimeInterface::ATOM),
+            'createdAt' => $this->createdAt->setTimezone('UTC')->format(DateTimeInterface::ATOM),
             'updatedAt' => $this->updatedAt->setTimezone('UTC')->format(DateTimeInterface::ATOM),
         ];
     }

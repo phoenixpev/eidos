@@ -23,8 +23,8 @@ final class IdHelper
 
     public static function make(string $formId, string $path): string
     {
-        $formSlug = self::slug($formId);
-        $pathSlug = self::slug($path);
+        $formSlug = self::slug($formId) ?: 'form';
+        $pathSlug = self::slug($path) ?: 'field';
 
         return "fb-{$formSlug}-{$pathSlug}";
     }
