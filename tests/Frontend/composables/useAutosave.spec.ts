@@ -2,6 +2,7 @@ import { mount } from '@vue/test-utils';
 import { defineComponent, h, nextTick, ref } from 'vue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useAutosave, type UseAutosaveOptions } from '@/composables/useAutosave';
+import { createStorageAutosaveDriver } from '@/drivers/storageAutosaveDriver';
 import type { AutosaveController, FormAutosaveConfig, PendingAutosaveRestore } from '@/types';
 
 function makeAutosaveConfig(overrides: Partial<FormAutosaveConfig> = {}): FormAutosaveConfig {
@@ -145,7 +146,7 @@ describe('useAutosave', () => {
         unmount();
     });
 
-    it('recovers gracefully from corrupt JSON in storage and transitions status to error', async () => {
+    it('recovers gracefully from corrupt JSON in storage, purges the entry, and remains idle', async () => {
         window.localStorage.setItem('fb:autosave:broken-form', '{not-valid-json');
 
         const { autosave, unmount } = mountAutosave({
@@ -158,11 +159,108 @@ describe('useAutosave', () => {
 
         await flushAsync();
 
-        expect(autosave.status.value).toBe('error');
-        expect(autosave.error.value).toBeTruthy();
+        expect(autosave.status.value).toBe('idle');
+        expect(autosave.error.value).toBeNull();
         expect(autosave.pendingRestore.value).toBeNull();
         expect(window.localStorage.getItem('fb:autosave:broken-form')).toBeNull();
         unmount();
+    });
+
+    it('clears stale pendingRestore when saveNow() persists a new snapshot', async () => {
+        window.localStorage.setItem(
+            'fb:autosave:stale-restore-form',
+            JSON.stringify({
+                savedAt: '2026-12-20T11:30:00.000Z',
+                version: 1,
+                lastActiveStep: 'step-1',
+                values: { title: 'Stale draft' },
+            }),
+        );
+
+        const values = ref<Record<string, unknown>>({ title: 'Current draft' });
+        const { autosave, unmount } = mountAutosave({
+            formId: 'stale-restore-form',
+            version: 1,
+            config: makeAutosaveConfig({ driver: 'local_storage' }),
+            contextToken: 'tok_stale',
+            getValues: () => values.value,
+        });
+
+        await flushAsync();
+        expect(autosave.pendingRestore.value).not.toBeNull();
+
+        await autosave.saveNow();
+
+        expect(autosave.pendingRestore.value).toBeNull();
+        expect(autosave.status.value).toBe('saved');
+        const stored = JSON.parse(
+            window.localStorage.getItem('fb:autosave:stale-restore-form') ?? 'null',
+        );
+        expect(stored.values).toEqual({ title: 'Current draft' });
+        unmount();
+    });
+
+    it('pauses local saves on QuotaExceededError without throwing uncaught', async () => {
+        const driver = createStorageAutosaveDriver('local');
+        const quotaError = new DOMException('Storage quota exceeded.', 'QuotaExceededError');
+        const realLocalStorage = window.localStorage;
+        const previousDescriptor = Object.getOwnPropertyDescriptor(window, 'localStorage');
+        let shouldThrowQuota = true;
+        const setItemSpy = vi.fn((key: string, value: string) => {
+            if (shouldThrowQuota) {
+                throw quotaError;
+            }
+            realLocalStorage.setItem(key, value);
+        });
+        const wrappedStorage: Storage = {
+            get length() {
+                return realLocalStorage.length;
+            },
+            clear: () => realLocalStorage.clear(),
+            getItem: (key: string) => realLocalStorage.getItem(key),
+            key: (index: number) => realLocalStorage.key(index),
+            removeItem: (key: string) => realLocalStorage.removeItem(key),
+            setItem: setItemSpy,
+        };
+        Object.defineProperty(window, 'localStorage', {
+            configurable: true,
+            value: wrappedStorage,
+        });
+
+        try {
+            const { autosave, unmount } = mountAutosave({
+                formId: 'quota-form',
+                version: 1,
+                config: makeAutosaveConfig({ driver: 'local_storage' }),
+                contextToken: 'tok_quota',
+                driver,
+                getValues: () => ({ title: 'Too large' }),
+            });
+
+            await expect(autosave.saveNow()).resolves.toBeUndefined();
+            expect(setItemSpy).toHaveBeenCalledTimes(1);
+            expect(autosave.status.value).toBe('idle');
+            expect(autosave.error.value).toBeNull();
+
+            // Subsequent saves remain paused until clear() resets the quota guard
+            await expect(autosave.saveNow()).resolves.toBeUndefined();
+            expect(setItemSpy).toHaveBeenCalledTimes(1);
+            expect(autosave.status.value).toBe('idle');
+            expect(autosave.error.value).toBeNull();
+
+            shouldThrowQuota = false;
+            await autosave.clear();
+            await autosave.saveNow();
+            expect(setItemSpy).toHaveBeenCalledTimes(2);
+            expect(autosave.status.value).toBe('saved');
+            const stored = JSON.parse(realLocalStorage.getItem('fb:autosave:quota-form') ?? 'null');
+            expect(stored.values).toEqual({ title: 'Too large' });
+            unmount();
+        } finally {
+            if (previousDescriptor) {
+                Object.defineProperty(window, 'localStorage', previousDescriptor);
+            }
+        }
     });
 
     it('detects pendingRestore only when savedAt is newer than referenceUpdatedAt', async () => {

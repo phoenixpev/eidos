@@ -444,4 +444,69 @@ describe('useRemoteOptions', () => {
         expect(result.optionsWithPinned.value[0]).toEqual({ value: 'u1', label: 'Alice Adams' });
         scope.stop();
     });
+
+    it('aborts in-flight request and clears loading when a cached search hits, ignoring delayed stale resolution', async () => {
+        let slowSignal: AbortSignal | undefined;
+        const slowDeferred = createDeferred<Response>();
+
+        fetchMock
+            .mockResolvedValueOnce(
+                makeJsonResponse({
+                    data: [{ value: 'aberdeen', label: 'Aberdeen' }],
+                    meta: { current_page: 1, per_page: 2, has_more: false, total: 1 },
+                }),
+            )
+            .mockImplementationOnce(async (_input, init) => {
+                slowSignal = init?.signal ?? undefined;
+                return slowDeferred.promise;
+            });
+
+        const scope = effectScope();
+        const result = scope.run(() =>
+            useRemoteOptions({
+                path: 'city',
+                remote: makeRemoteConfig({ debounceMs: 0 }),
+                contextToken: 'tok_cache_race',
+                state: {},
+            }),
+        )!;
+
+        // Populate cache for "ab"
+        result.setSearch('ab');
+        await vi.advanceTimersByTimeAsync(0);
+        await flushAsync();
+        expect(result.items.value).toEqual([{ value: 'aberdeen', label: 'Aberdeen' }]);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+
+        // Start slow request for "abc"
+        result.setSearch('abc');
+        await vi.advanceTimersByTimeAsync(0);
+        await flushAsync();
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(result.loading.value).toBe(true);
+        expect(slowSignal?.aborted).toBe(false);
+
+        // Return to cached "ab" while "abc" is still in flight
+        result.setSearch('ab');
+        await vi.advanceTimersByTimeAsync(0);
+        await flushAsync();
+
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(slowSignal?.aborted).toBe(true);
+        expect(result.loading.value).toBe(false);
+        expect(result.items.value).toEqual([{ value: 'aberdeen', label: 'Aberdeen' }]);
+
+        // Delayed "abc" resolution (ignoring abort) must NOT overwrite cached "ab" results
+        slowDeferred.resolve(
+            makeJsonResponse({
+                data: [{ value: 'abc-stale', label: 'ABC Stale' }],
+                meta: { current_page: 1, per_page: 2, has_more: false, total: 1 },
+            }),
+        );
+        await flushAsync();
+
+        expect(result.loading.value).toBe(false);
+        expect(result.items.value).toEqual([{ value: 'aberdeen', label: 'Aberdeen' }]);
+        scope.stop();
+    });
 });
