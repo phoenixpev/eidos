@@ -19,7 +19,9 @@ use Eidos\Forms\Drivers\Draft\DraftRecord;
 use Eidos\Forms\Fields\AbstractDisplayElement;
 use Eidos\Forms\Fields\AbstractField;
 use Eidos\Forms\Fields\AbstractOptionField;
+use Eidos\Forms\Fields\DatePicker;
 use Eidos\Forms\Fields\DateRangePicker;
+use Eidos\Forms\Fields\DateTimePicker;
 use Eidos\Forms\Fields\FileUpload;
 use Eidos\Forms\Fields\PasswordInput;
 use Eidos\Forms\Forms\AbstractForm;
@@ -841,6 +843,17 @@ final class SchemaSerializer
         $cast = $field->getCast();
         if ($cast !== null) {
             $value = $cast->toFrontend($value);
+        } elseif ($field instanceof DatePicker || $field instanceof DateTimePicker) {
+            if ($value instanceof DateTimeInterface) {
+                $value = $value->format($field->getFormat());
+            }
+        } elseif ($field instanceof DateRangePicker && is_array($value)) {
+            $format = $field->getFormat();
+            foreach (['start', 'end'] as $bound) {
+                if (array_key_exists($bound, $value) && $value[$bound] instanceof DateTimeInterface) {
+                    $value[$bound] = $value[$bound]->format($format);
+                }
+            }
         }
 
         if ($field instanceof AbstractField) {

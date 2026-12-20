@@ -91,7 +91,7 @@ final readonly class FormSubmissionResult
      * @return array{
      *     formId: string,
      *     postSubmit: string,
-     *     initialValues: array<string, mixed>|null,
+     *     initialValues: array<string, mixed>|\stdClass|null,
      *     contextToken: string|null,
      *     message: string|null,
      *     reloadOnly: list<string>,
@@ -102,7 +102,7 @@ final readonly class FormSubmissionResult
         return [
             'formId' => $formId,
             'postSubmit' => $this->postSubmit->value,
-            'initialValues' => $this->initialValues,
+            'initialValues' => $this->initialValues === [] ? new \stdClass : $this->initialValues,
             'contextToken' => $this->contextToken,
             'message' => $this->message,
             'reloadOnly' => $this->reloadOnly,
