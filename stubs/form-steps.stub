@@ -1,0 +1,48 @@
+<?php
+
+declare(strict_types=1);
+
+namespace {{ namespace }};
+
+use Eidos\Forms\Enums\FormMode;
+use Eidos\Forms\Fields\TextInput;
+use Eidos\Forms\Forms\AbstractForm;
+use Eidos\Forms\Forms\FormConfig;
+use Eidos\Forms\Layouts\Step;
+
+final class {{ class }} extends AbstractForm
+{
+    public function configure(FormConfig $config): void
+    {
+        $config
+            ->mode(FormMode::MultiStep)
+            ->endpoint('/{{ formId }}');
+    }
+
+    /**
+     * @return list<\Eidos\Forms\Contracts\NodeContract>
+     */
+    public function schema(): array
+    {
+        return [
+            Step::make('details')
+                ->label('Details')
+                ->schema([
+                    TextInput::make('name')
+                        ->label('Name')
+                        ->required(),
+                ]),
+            Step::make('confirm')
+                ->label('Confirm')
+                ->schema([
+                    TextInput::make('notes')
+                        ->label('Notes'),
+                ]),
+        ];
+    }
+
+    public function handle(mixed $data): mixed
+    {
+        return back();
+    }
+}

@@ -1,0 +1,15 @@
+<?php
+
+declare(strict_types=1);
+
+namespace {{ namespace }};
+
+use Eidos\Forms\Fields\AbstractField;
+
+final class {{ class }} extends AbstractField
+{
+    public function getComponent(): string
+    {
+        return '{{ component }}';
+    }
+}

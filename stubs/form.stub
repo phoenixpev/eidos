@@ -1,0 +1,34 @@
+<?php
+
+declare(strict_types=1);
+
+namespace {{ namespace }};
+
+use Eidos\Forms\Fields\TextInput;
+use Eidos\Forms\Forms\AbstractForm;
+use Eidos\Forms\Forms\FormConfig;
+
+final class {{ class }} extends AbstractForm
+{
+    public function configure(FormConfig $config): void
+    {
+        $config->endpoint('/{{ formId }}');
+    }
+
+    /**
+     * @return list<\Eidos\Forms\Contracts\NodeContract>
+     */
+    public function schema(): array
+    {
+        return [
+            TextInput::make('name')
+                ->label('Name')
+                ->required(),
+        ];
+    }
+
+    public function handle(mixed $data): mixed
+    {
+        return back();
+    }
+}

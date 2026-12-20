@@ -1,0 +1,42 @@
+<?php
+
+declare(strict_types=1);
+
+namespace {{ namespace }};
+
+use Eidos\Forms\Contracts\OptionProviderContract;
+use Eidos\Forms\DataProviders\OptionCollection;
+use Eidos\Forms\DataProviders\OptionContext;
+use Eidos\Forms\DataProviders\OptionItem;
+use Eidos\Forms\DataProviders\OptionQuery;
+
+final class {{ class }} implements OptionProviderContract
+{
+    public function search(OptionQuery $query): OptionCollection
+    {
+        return new OptionCollection(
+            items: [],
+            currentPage: $query->page,
+            perPage: $query->perPage,
+            hasMore: false,
+            total: 0,
+        );
+    }
+
+    /**
+     * @param list<int|string> $values
+     * @return list<OptionItem>
+     */
+    public function resolveSelected(array $values, OptionContext $context): array
+    {
+        return [];
+    }
+
+    /**
+     * @param list<int|string> $values
+     */
+    public function validateValues(array $values, OptionContext $context): bool
+    {
+        return $values === [];
+    }
+}

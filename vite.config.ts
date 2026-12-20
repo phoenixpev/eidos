@@ -1,0 +1,41 @@
+import { resolve } from 'node:path';
+import vue from '@vitejs/plugin-vue';
+import dts from 'unplugin-dts/vite';
+import { defineConfig } from 'vite';
+
+export default defineConfig({
+    plugins: [
+        vue(),
+        dts({
+            tsconfigPath: resolve(__dirname, 'tsconfig.json'),
+            include: ['resources/js/**/*.ts', 'resources/js/**/*.vue'],
+            entryRoot: resolve(__dirname, 'resources/js'),
+            outDirs: resolve(__dirname, 'dist'),
+            cleanVueFileName: true,
+        }),
+    ],
+    resolve: {
+        alias: {
+            '@': resolve(__dirname, 'resources/js'),
+        },
+    },
+    build: {
+        outDir: 'dist',
+        emptyOutDir: true,
+        sourcemap: true,
+        lib: {
+            entry: {
+                index: resolve(__dirname, 'resources/js/index.ts'),
+                'icons/lucide': resolve(__dirname, 'resources/js/icons/lucide.ts'),
+            },
+            formats: ['es', 'cjs'],
+            fileName: (format, entryName) => `${entryName}.${format === 'es' ? 'js' : 'cjs'}`,
+        },
+        rollupOptions: {
+            external: (id) =>
+                ['vue', '@inertiajs/vue3', 'reka-ui', '@lucide/vue', 'tailwindcss'].some(
+                    (pkg) => id === pkg || id.startsWith(`${pkg}/`),
+                ),
+        },
+    },
+});
