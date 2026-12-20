@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Fields;
 
+use Illuminate\Container\Container as IlluminateContainer;
+
 class FileUpload extends AbstractField
 {
     private const ALLOWED_UPLOAD_MODES = ['async_temp', 'direct'];
@@ -155,6 +157,10 @@ class FileUpload extends AbstractField
         $rules = parent::getRules($state);
 
         if ($this->multiple) {
+            if ($this->shouldPrependNullable($rules, $state)) {
+                array_unshift($rules, 'nullable');
+            }
+
             if (! in_array('array', $rules, true)) {
                 $rules[] = 'array';
             }
@@ -176,7 +182,7 @@ class FileUpload extends AbstractField
         $props = [
             'multiple' => $this->multiple,
             'accept' => $this->accept,
-            'maxFileSize' => $this->maxFileSizeKb,
+            'maxFileSize' => $this->maxFileSizeKb ?? $this->defaultMaxFileSizeKb(),
             'maxFiles' => $this->maxFiles,
             'uploadMode' => $this->uploadMode,
             'previewable' => $this->previewable,
@@ -187,5 +193,17 @@ class FileUpload extends AbstractField
         }
 
         return $props;
+    }
+
+    private function defaultMaxFileSizeKb(): int
+    {
+        $container = IlluminateContainer::getInstance();
+        if (! $container->bound('config')) {
+            return 10240;
+        }
+
+        $max = $container->make('config')->get('form-builder.uploads.max_size_kb', 10240);
+
+        return is_int($max) && $max > 0 ? $max : (is_numeric($max) && (int) $max > 0 ? (int) $max : 10240);
     }
 }

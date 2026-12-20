@@ -46,6 +46,10 @@ class MultiSelect extends AbstractOptionField
     {
         $rules = parent::getRules($state);
 
+        if ($this->shouldPrependNullable($rules, $state)) {
+            array_unshift($rules, 'nullable');
+        }
+
         if (! in_array('array', $rules, true)) {
             $rules[] = 'array';
         }

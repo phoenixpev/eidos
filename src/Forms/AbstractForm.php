@@ -267,9 +267,9 @@ abstract class AbstractForm
      * @param  array<string, mixed>  $rawPayload
      * @return array<string, mixed>
      */
-    public function hydrateDraftPayload(array $rawPayload, int $fromVersion): array
+    public function hydrateDraftPayload(array $rawPayload, int $fromVersion, ?string $encryptionContext = null): array
     {
-        $data = FieldEncryption::decryptPayload($rawPayload, $this->getEncryptedPaths());
+        $data = FieldEncryption::decryptPayload($rawPayload, $this->getEncryptedPaths(), $encryptionContext);
 
         if ($fromVersion < $this->version()) {
             $data = $this->migrateDraft($data, $fromVersion);
@@ -902,6 +902,7 @@ abstract class AbstractForm
                 $freshInitialValues = $this->afterFill(
                     $serializer->mergeArraysRecursive($defaults, $this->beforeFill($modelData)),
                 );
+                $serializer->stripUnauthorizedValues($this, $freshInitialValues, $request);
             }
         }
 
@@ -969,7 +970,7 @@ abstract class AbstractForm
         if ($response instanceof JsonResponse) {
             return [
                 'kind' => 'json',
-                'data' => $response->getData(true),
+                'json' => json_encode($response->getData(false), JSON_THROW_ON_ERROR),
                 'status' => $response->getStatusCode(),
             ];
         }
@@ -1013,6 +1014,9 @@ abstract class AbstractForm
 
         if ($kind === 'json') {
             $status = isset($replay['status']) && is_int($replay['status']) ? $replay['status'] : 200;
+            if (isset($replay['json']) && is_string($replay['json'])) {
+                return new JsonResponse(json_decode($replay['json'], false, 512, JSON_THROW_ON_ERROR), $status);
+            }
 
             return new JsonResponse($replay['data'] ?? [], $status);
         }
@@ -1365,7 +1369,19 @@ abstract class AbstractForm
             return trim($headerToken);
         }
 
-        $bodyToken = $request->input('contextToken', $request->input('_contextToken', ''));
+        if (in_array($request->getMethod(), ['GET', 'HEAD'], true)) {
+            $queryToken = $request->query('contextToken');
+            if (! is_string($queryToken) || trim($queryToken) === '') {
+                $queryToken = $request->query('_contextToken', '');
+            }
+
+            return is_string($queryToken) ? trim($queryToken) : '';
+        }
+
+        $bodyToken = $request->isJson() ? $request->json('contextToken') : $request->post('contextToken');
+        if (! is_string($bodyToken) || trim($bodyToken) === '') {
+            $bodyToken = $request->isJson() ? $request->json('_contextToken') : $request->post('_contextToken');
+        }
 
         return is_string($bodyToken) ? trim($bodyToken) : '';
     }
