@@ -1,0 +1,132 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Eidos\Forms\Tests;
+
+use Eidos\Forms\FormBuilderServiceProvider;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+use Orchestra\Testbench\TestCase as OrchestraTestCase;
+
+abstract class TestCase extends OrchestraTestCase
+{
+    protected function getPackageProviders($app): array
+    {
+        return [
+            FormBuilderServiceProvider::class,
+        ];
+    }
+
+    protected function defineEnvironment($app): void
+    {
+        $config = $app['config'];
+
+        $config->set('app.key', 'base64:'.base64_encode(str_repeat('a', 32)));
+        $config->set('app.debug', true);
+        $config->set('app.timezone', 'UTC');
+
+        $config->set('database.default', 'testing');
+        $config->set('database.connections.testing', [
+            'driver' => 'sqlite',
+            'database' => ':memory:',
+            'prefix' => '',
+            'foreign_key_constraints' => true,
+        ]);
+
+        $config->set('cache.default', 'array');
+        $config->set('session.driver', 'array');
+
+        $config->set('filesystems.default', 'local');
+        $config->set('filesystems.disks.local', [
+            'driver' => 'local',
+            'root' => storage_path('framework/testing/disks/local'),
+        ]);
+        $config->set('filesystems.disks.public', [
+            'driver' => 'local',
+            'root' => storage_path('framework/testing/disks/public'),
+        ]);
+
+        $config->set('form-builder.uploads.temp_disk', 'local');
+        $config->set('form-builder.uploads.temp_directory', 'form-builder/tmp');
+        $config->set('form-builder.drafts.driver', 'database');
+        $config->set('form-builder.autosave.driver', 'database');
+    }
+
+    protected function defineDatabaseMigrations(): void
+    {
+        $draftsMigration = require __DIR__.'/../database/migrations/create_form_drafts_table.php.stub';
+        $draftsMigration->up();
+
+        $autosavesMigration = require __DIR__.'/../database/migrations/create_form_autosaves_table.php.stub';
+        $autosavesMigration->up();
+
+        $this->createFixtureTables();
+    }
+
+    private function createFixtureTables(): void
+    {
+        Schema::create('test_users', static function (Blueprint $table): void {
+            $table->id();
+            $table->string('name');
+            $table->string('email')->unique();
+            $table->string('role')->default('user');
+            $table->string('password')->default('secret');
+            $table->timestamps();
+        });
+
+        Schema::create('projects', static function (Blueprint $table): void {
+            $table->id();
+            $table->string('title');
+            $table->string('status')->default('draft');
+            $table->integer('budget_cents')->nullable();
+            $table->date('launch_date')->nullable();
+            $table->date('start_date')->nullable();
+            $table->date('end_date')->nullable();
+            $table->string('internal_code')->nullable();
+            $table->string('conditional_code')->nullable();
+            $table->string('attachment_path')->nullable();
+            $table->unsignedInteger('version')->default(1);
+            $table->timestamps();
+        });
+
+        Schema::create('profiles', static function (Blueprint $table): void {
+            $table->id();
+            $table->foreignId('project_id')->constrained('projects')->cascadeOnDelete();
+            $table->string('summary')->nullable();
+            $table->string('website')->nullable();
+            $table->timestamps();
+        });
+
+        Schema::create('line_items', static function (Blueprint $table): void {
+            $table->id();
+            $table->foreignId('project_id')->constrained('projects')->cascadeOnDelete();
+            $table->string('description');
+            $table->unsignedInteger('qty')->default(1);
+            $table->integer('unit_price_cents')->default(0);
+            $table->unsignedInteger('sort_order')->default(0);
+            $table->timestamps();
+        });
+
+        Schema::create('tags', static function (Blueprint $table): void {
+            $table->id();
+            $table->string('name');
+            $table->string('slug')->unique();
+            $table->timestamps();
+        });
+
+        Schema::create('project_tag', static function (Blueprint $table): void {
+            $table->foreignId('project_id')->constrained('projects')->cascadeOnDelete();
+            $table->foreignId('tag_id')->constrained('tags')->cascadeOnDelete();
+            $table->primary(['project_id', 'tag_id']);
+        });
+
+        Schema::create('project_members', static function (Blueprint $table): void {
+            $table->foreignId('project_id')->constrained('projects')->cascadeOnDelete();
+            $table->foreignId('test_user_id')->constrained('test_users')->cascadeOnDelete();
+            $table->string('role')->default('member');
+            $table->unsignedInteger('position')->default(0);
+            $table->primary(['project_id', 'test_user_id']);
+        });
+    }
+}
