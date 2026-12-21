@@ -17,6 +17,7 @@ import { sanitizeSameOriginUrl } from '../../engine/urlSafety';
 import type { FieldComponentProps, OptionItem, RemoteOptionsResponse } from '../../types';
 import type { RichTextMentionConfig } from '../rich-text';
 import {
+    MASTER_ALLOWED_TAGS,
     sanitizeHtml,
     sanitizeImageUrl,
     sanitizeLinkUrl,
@@ -84,6 +85,7 @@ const DEFAULT_TOOLBAR: readonly FormatKey[] = [
 ];
 
 const MAX_DIMENSION = 4096;
+const MAX_PASTED_HTML_LENGTH = 1_000_000;
 const IMAGE_STEP_PX = 16;
 
 const props = defineProps<FieldComponentProps<string | null>>();
@@ -104,19 +106,21 @@ const imageUrlInputId = computed(() => `${props.id}-image-url`);
 const imageAltInputId = computed(() => `${props.id}-image-alt`);
 const imageWidthRangeId = computed(() => `${props.id}-image-width`);
 
-const allowImages = computed(() => props.field.props.allowImages === true);
+const allowImages = computed(() => props.field.props.allowImages !== false);
 
-const effectiveAllowedTags = computed<readonly string[] | null>(() => {
+const effectiveAllowedTags = computed<readonly string[]>(() => {
     const raw = props.field.props.allowedTags;
-    if (!Array.isArray(raw)) {
-        return null;
-    }
-    return raw.filter((tag): tag is string => typeof tag === 'string');
+    const base = Array.isArray(raw)
+        ? raw.filter((tag): tag is string => typeof tag === 'string')
+        : Array.from(MASTER_ALLOWED_TAGS);
+    return allowImages.value
+        ? base
+        : base.filter((tag) => tag.trim().toLowerCase() !== 'img');
 });
 
 const minImageWidth = computed<number>(() => {
     const raw = props.field.props.minImageWidth;
-    const value = typeof raw === 'number' && Number.isFinite(raw) ? Math.round(raw) : 48;
+    const value = typeof raw === 'number' && Number.isFinite(raw) ? Math.round(raw) : 120;
     return Math.min(MAX_DIMENSION, Math.max(1, value));
 });
 
@@ -199,12 +203,19 @@ const activeMentionId = computed<string | undefined>(() => {
     return `${mentionListboxId.value}-opt-${activeMentionIndex.value}`;
 });
 
+const imageSizeLabel = computed(() =>
+    selectedImageHeight.value !== null
+        ? `${selectedImageWidth.value} × ${selectedImageHeight.value} px`
+        : `${selectedImageWidth.value} px`,
+);
+
 let savedSelectionRange: Range | null = null;
 let mentionAbort: AbortController | null = null;
 let mentionTimer: ReturnType<typeof setTimeout> | null = null;
 let mentionRequestSeq = 0;
 let mentionTriggerState: { textNode: Text; startOffset: number; endOffset: number } | null = null;
-let disposed = false;
+let lastEmittedValue: string | null | undefined = undefined;
+let isUnmounted = false;
 
 function clampImageWidth(value: number): number {
     if (!Number.isFinite(value)) {
@@ -224,25 +235,33 @@ function normalizeEmittedValue(cleanHtml: string): string | null {
     return cleanHtml.trim().length === 0 ? null : cleanHtml;
 }
 
+function emitNormalized(cleanHtml: string): void {
+    const normalized = normalizeEmittedValue(cleanHtml);
+    lastEmittedValue = normalized;
+    emit('update:modelValue', normalized);
+}
+
 function writeSanitizedDom(
     el: HTMLElement,
     rawHtml: string | null | undefined,
     options: { scrubIfUnsafe?: boolean } = {},
 ): string {
     const clean = sanitizeHtml(rawHtml ?? '', effectiveAllowedTags.value);
-    const currentClean = sanitizeHtml(el.innerHTML, effectiveAllowedTags.value);
     const selectedIdx =
         selectedImageEl.value && el.contains(selectedImageEl.value)
             ? Array.from(el.querySelectorAll('img')).indexOf(selectedImageEl.value)
             : -1;
 
-    if (!options.scrubIfUnsafe && currentClean === clean) {
-        return clean;
-    }
-
-    const comparableRaw = el.innerHTML.replace(/ data-selected="true"/g, '');
-    if (options.scrubIfUnsafe && comparableRaw === clean) {
-        return clean;
+    if (options.scrubIfUnsafe) {
+        const comparableRaw = el.innerHTML.replace(/ data-selected="true"/g, '');
+        if (comparableRaw === clean) {
+            return clean;
+        }
+    } else {
+        const currentClean = sanitizeHtml(el.innerHTML, effectiveAllowedTags.value);
+        if (currentClean === clean) {
+            return clean;
+        }
     }
 
     if (typeof DOMParser === 'undefined') {
@@ -279,7 +298,7 @@ function emitCurrentContent(): void {
         return;
     }
     const clean = sanitizeHtml(el.innerHTML, effectiveAllowedTags.value);
-    emit('update:modelValue', normalizeEmittedValue(clean));
+    emitNormalized(clean);
 }
 
 function getEditorSelectionRange(): Range | null {
@@ -340,6 +359,62 @@ function findAncestorTag(node: Node | null, tags: readonly string[]): HTMLElemen
     return null;
 }
 
+function findImageAtRange(range: Range): HTMLImageElement | null {
+    const el = editorRef.value;
+    if (!el || !allowImages.value || !isEditable.value) {
+        return null;
+    }
+    const ancestor = range.commonAncestorContainer;
+    if (ancestor.nodeType === 1 && (ancestor as Element).tagName.toLowerCase() === 'img') {
+        return el.contains(ancestor) ? (ancestor as HTMLImageElement) : null;
+    }
+    const container = range.startContainer;
+    if (container.nodeType === 1) {
+        const children = container.childNodes;
+        const atOffset = children[range.startOffset];
+        if (
+            atOffset &&
+            atOffset.nodeType === 1 &&
+            (atOffset as Element).tagName.toLowerCase() === 'img'
+        ) {
+            return el.contains(atOffset) ? (atOffset as HTMLImageElement) : null;
+        }
+        if (range.collapsed && range.startOffset > 0) {
+            const beforeOffset = children[range.startOffset - 1];
+            if (
+                beforeOffset &&
+                beforeOffset.nodeType === 1 &&
+                (beforeOffset as Element).tagName.toLowerCase() === 'img'
+            ) {
+                return el.contains(beforeOffset) ? (beforeOffset as HTMLImageElement) : null;
+            }
+        }
+    } else if (container.nodeType === 3 && range.collapsed) {
+        const textLen = container.nodeValue?.length ?? 0;
+        if (
+            range.startOffset === textLen &&
+            container.nextSibling &&
+            container.nextSibling.nodeType === 1 &&
+            (container.nextSibling as Element).tagName.toLowerCase() === 'img'
+        ) {
+            return el.contains(container.nextSibling)
+                ? (container.nextSibling as HTMLImageElement)
+                : null;
+        }
+        if (
+            range.startOffset === 0 &&
+            container.previousSibling &&
+            container.previousSibling.nodeType === 1 &&
+            (container.previousSibling as Element).tagName.toLowerCase() === 'img'
+        ) {
+            return el.contains(container.previousSibling)
+                ? (container.previousSibling as HTMLImageElement)
+                : null;
+        }
+    }
+    return null;
+}
+
 function syncActiveFormatsFromSelection(): void {
     const range = getEditorSelectionRange();
     if (!range) {
@@ -364,6 +439,15 @@ function syncActiveFormatsFromSelection(): void {
         next.add('link');
     }
     activeFormats.value = next;
+
+    const adjacentImg = findImageAtRange(range);
+    if (adjacentImg) {
+        if (selectedImageEl.value !== adjacentImg) {
+            selectImageElement(adjacentImg);
+        }
+    } else if (selectedImageEl.value) {
+        clearSelectedImage();
+    }
 }
 
 function unwrapElement(target: HTMLElement): void {
@@ -388,6 +472,9 @@ function toggleFormat(key: FormatKey): void {
         linkPanelOpen.value = !linkPanelOpen.value;
         if (linkPanelOpen.value) {
             void nextTick(() => {
+                if (isUnmounted || !linkPanelOpen.value) {
+                    return;
+                }
                 document.getElementById(linkInputId.value)?.focus();
             });
         }
@@ -403,6 +490,9 @@ function toggleFormat(key: FormatKey): void {
         imagePanelOpen.value = !imagePanelOpen.value;
         if (imagePanelOpen.value) {
             void nextTick(() => {
+                if (isUnmounted || !imagePanelOpen.value) {
+                    return;
+                }
                 document.getElementById(imageUrlInputId.value)?.focus();
             });
         }
@@ -714,6 +804,7 @@ function abortMentionRequest(): void {
 }
 
 function closeMentions(): void {
+    mentionRequestSeq += 1;
     clearMentionTimer();
     abortMentionRequest();
     mentionsOpen.value = false;
@@ -771,7 +862,7 @@ function detectMentionTrigger(): {
 
 async function fetchMentions(query: string): Promise<void> {
     const config = mentionConfig.value;
-    if (!config || disposed) {
+    if (!config || isUnmounted) {
         return;
     }
 
@@ -809,7 +900,7 @@ async function fetchMentions(query: string): Promise<void> {
             },
         });
 
-        if (disposed || seq !== mentionRequestSeq) {
+        if (isUnmounted || seq !== mentionRequestSeq) {
             return;
         }
 
@@ -818,13 +909,13 @@ async function fetchMentions(query: string): Promise<void> {
         activeMentionIndex.value = 0;
         mentionError.value = null;
     } catch (err) {
-        if (disposed || seq !== mentionRequestSeq || isAbortError(err)) {
+        if (isUnmounted || seq !== mentionRequestSeq || isAbortError(err)) {
             return;
         }
         mentionItems.value = [];
         mentionError.value = err instanceof Error ? err.message : 'Unable to load mentions.';
     } finally {
-        if (!disposed && seq === mentionRequestSeq) {
+        if (!isUnmounted && seq === mentionRequestSeq) {
             mentionLoading.value = false;
             if (mentionAbort === controller) {
                 mentionAbort = null;
@@ -919,8 +1010,8 @@ function handleEditorInput(): void {
         clearSelectedImage();
     }
     if (el) {
-        const clean = writeSanitizedDom(el, el.innerHTML, { scrubIfUnsafe: true });
-        emit('update:modelValue', normalizeEmittedValue(clean));
+        const clean = sanitizeHtml(el.innerHTML, effectiveAllowedTags.value);
+        emitNormalized(clean);
     }
     evaluateMentions();
 }
@@ -935,7 +1026,11 @@ function handleEditorPaste(event: ClipboardEvent): void {
         return;
     }
 
-    const htmlData = event.clipboardData?.getData('text/html') ?? '';
+    const rawHtmlData = event.clipboardData?.getData('text/html') ?? '';
+    const htmlData =
+        rawHtmlData.length > MAX_PASTED_HTML_LENGTH
+            ? rawHtmlData.slice(0, MAX_PASTED_HTML_LENGTH)
+            : rawHtmlData;
     const plainData = event.clipboardData?.getData('text/plain') ?? '';
 
     const fragment = document.createDocumentFragment();
@@ -949,7 +1044,7 @@ function handleEditorPaste(event: ClipboardEvent): void {
             }
         }
     } else if (plainData.length > 0) {
-        const lines = plainData.split(/\r\n?/);
+        const lines = plainData.split(/\r\n|\r|\n/);
         lines.forEach((line, index) => {
             if (index > 0) {
                 fragment.appendChild(document.createElement('br'));
@@ -1008,7 +1103,12 @@ function handleEditorKeydown(event: KeyboardEvent): void {
 
 function handleEditorClick(event: MouseEvent): void {
     const target = event.target as HTMLElement | null;
-    if (target && target.tagName.toLowerCase() === 'img' && editorRef.value?.contains(target)) {
+    if (
+        allowImages.value &&
+        target &&
+        target.tagName.toLowerCase() === 'img' &&
+        editorRef.value?.contains(target)
+    ) {
         selectImageElement(target as HTMLImageElement);
         return;
     }
@@ -1022,10 +1122,11 @@ function handleEditorFocus(event: FocusEvent): void {
 }
 
 function handleEditorBlur(event: FocusEvent): void {
+    closeMentions();
     const el = editorRef.value;
     if (el) {
         const clean = writeSanitizedDom(el, el.innerHTML, { scrubIfUnsafe: true });
-        emit('update:modelValue', normalizeEmittedValue(clean));
+        emitNormalized(clean);
     }
     emit('blur', event);
 }
@@ -1037,6 +1138,11 @@ function handleSelectionChange(): void {
 watch(
     () => props.modelValue,
     (nextValue) => {
+        const normalizedNext = nextValue ?? null;
+        if (lastEmittedValue !== undefined && normalizedNext === lastEmittedValue) {
+            return;
+        }
+        lastEmittedValue = normalizedNext;
         const el = editorRef.value;
         if (!el) {
             return;
@@ -1051,7 +1157,8 @@ watch(
 onMounted(() => {
     const el = editorRef.value;
     if (el) {
-        writeSanitizedDom(el, props.modelValue);
+        const initialClean = writeSanitizedDom(el, props.modelValue);
+        lastEmittedValue = normalizeEmittedValue(initialClean);
     }
     if (typeof document !== 'undefined') {
         document.addEventListener('selectionchange', handleSelectionChange);
@@ -1059,7 +1166,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
-    disposed = true;
+    isUnmounted = true;
     closeMentions();
     clearSelectedImage();
     if (typeof document !== 'undefined') {
@@ -1073,6 +1180,10 @@ onBeforeUnmount(() => {
         :field="field"
         :id="id"
         :errors="errors"
+        :warnings="warnings"
+        :positive="positiveMessage"
+        :info="infoMessage"
+        :actionable-errors="actionableErrors"
         :disabled="disabled"
         :readonly="readonly"
         :required="required"
@@ -1116,12 +1227,27 @@ onBeforeUnmount(() => {
                             type="button"
                             class="fb-touch-target text-fb-foreground hover:bg-fb-surface-muted focus-visible:ring-fb-ring inline-flex items-center justify-center rounded px-2 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 disabled:cursor-not-allowed disabled:opacity-50"
                             :class="[
-                                activeFormats.has(btn.key) &&
+                                (btn.key === 'link'
+                                    ? linkPanelOpen || activeFormats.has('link')
+                                    : btn.key === 'image'
+                                      ? imagePanelOpen
+                                      : activeFormats.has(btn.key)) &&
                                     'bg-fb-primary text-fb-primary-foreground hover:bg-fb-primary',
                             ]"
                             :aria-label="btn.label"
                             :title="btn.label"
-                            :aria-pressed="activeFormats.has(btn.key)"
+                            :aria-pressed="
+                                btn.key === 'link' || btn.key === 'image'
+                                    ? undefined
+                                    : activeFormats.has(btn.key)
+                            "
+                            :aria-expanded="
+                                btn.key === 'link'
+                                    ? linkPanelOpen
+                                    : btn.key === 'image'
+                                      ? imagePanelOpen
+                                      : undefined
+                            "
                             :disabled="!isEditable"
                             :data-toolbar-action="btn.key"
                             @mousedown="handleToolbarMouseDown($event, btn.key)"
@@ -1230,17 +1356,23 @@ onBeforeUnmount(() => {
                     <div
                         :id="id"
                         ref="editorEl"
-                        role="textbox"
-                        aria-multiline="true"
+                        :role="mentionConfig && mentionsOpen ? 'combobox' : 'textbox'"
+                        :aria-multiline="mentionConfig && mentionsOpen ? undefined : 'true'"
+                        :aria-haspopup="mentionConfig && mentionsOpen ? 'listbox' : undefined"
+                        :aria-autocomplete="mentionConfig && mentionsOpen ? 'list' : undefined"
                         :aria-labelledby="labelId"
                         :aria-describedby="describedBy"
                         :aria-invalid="invalid"
                         :aria-required="ariaRequired"
                         :aria-readonly="readonly ? 'true' : undefined"
                         :aria-disabled="disabled ? 'true' : undefined"
-                        :aria-activedescendant="activeMentionId"
-                        :aria-controls="mentionsOpen && mentionItems.length > 0 ? mentionListboxId : undefined"
-                        :aria-expanded="mentionConfig ? (mentionsOpen ? 'true' : 'false') : undefined"
+                        :aria-activedescendant="mentionConfig && mentionsOpen ? activeMentionId : undefined"
+                        :aria-controls="
+                            mentionConfig && mentionsOpen && mentionItems.length > 0
+                                ? mentionListboxId
+                                : undefined
+                        "
+                        :aria-expanded="mentionConfig && mentionsOpen ? 'true' : undefined"
                         :contenteditable="isEditable"
                         :data-placeholder="field.placeholder ?? undefined"
                         data-slot="field-input"
@@ -1276,6 +1408,7 @@ onBeforeUnmount(() => {
                             :min="minImageWidth"
                             :max="maxImageWidth"
                             :value="selectedImageWidth"
+                            :aria-valuetext="imageSizeLabel"
                             aria-label="Image width"
                             class="accent-fb-primary min-w-[8rem] flex-1"
                             @input="handleResizeSliderInput"
@@ -1289,12 +1422,8 @@ onBeforeUnmount(() => {
                         >
                             +
                         </button>
-                        <span role="status" class="text-fb-muted text-xs tabular-nums">
-                            {{
-                                selectedImageHeight !== null
-                                    ? `${selectedImageWidth} × ${selectedImageHeight} px`
-                                    : `${selectedImageWidth} px`
-                            }}
+                        <span class="text-fb-muted text-xs tabular-nums">
+                            {{ imageSizeLabel }}
                         </span>
                         <button
                             type="button"

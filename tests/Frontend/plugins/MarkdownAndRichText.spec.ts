@@ -158,6 +158,7 @@ describe('MarkdownEditorField', () => {
         });
 
         expect(wrapper.find('[data-slot="markdown-split-container"]').exists()).toBe(true);
+        await flush();
         const preview = wrapper.find('[data-slot="markdown-preview"]');
         expect(preview.text()).toContain('hello world');
 
@@ -216,19 +217,23 @@ describe('RichTextField', () => {
         expect(toolbar.exists()).toBe(true);
         expect(wrapper.find('[data-toolbar-action="image"]').exists()).toBe(false);
 
+        const linkBtn = wrapper.find('[data-toolbar-action="link"]');
+        expect(linkBtn.attributes('aria-pressed')).toBeUndefined();
+        expect(linkBtn.attributes('aria-expanded')).toBe('false');
+
         const boldBtn = wrapper.find('[data-toolbar-action="bold"]');
         expect(boldBtn.classes()).toContain('fb-touch-target');
         expect(boldBtn.attributes('aria-pressed')).toBe('false');
         await boldBtn.trigger('click');
         expect(boldBtn.attributes('aria-pressed')).toBe('true');
 
-        // Paste XSS payload
+        // Paste XSS payload + valid img when allowImages is false
         const pasteEvent = new Event('paste', { bubbles: true, cancelable: true }) as ClipboardEvent;
         Object.defineProperty(pasteEvent, 'clipboardData', {
             value: {
                 getData: (type: string) =>
                     type === 'text/html'
-                        ? '<script>alert(1)</script><strong onmouseover="evil()">Pasted</strong>'
+                        ? '<script>alert(1)</script><img src="https://example.com/blocked.png" alt="no"><strong onmouseover="evil()">Pasted</strong>'
                         : '',
             },
         });
@@ -240,7 +245,124 @@ describe('RichTextField', () => {
         expect(typeof latest).toBe('string');
         expect(latest).toContain('<strong>Pasted</strong>');
         expect(latest).not.toContain('<script');
+        expect(latest).not.toContain('<img');
         expect(latest).not.toContain('onmouseover');
+
+        // Hydrated valid <img> must also be stripped when allowImages is false
+        await wrapper.setProps({
+            modelValue: '<p>Keep</p><img src="https://example.com/hydrated.png" alt="blocked">',
+        });
+        await flush();
+        expect(editor.element.innerHTML).toBe('<p>Keep</p>');
+
+        wrapper.unmount();
+    });
+
+    it('defaults allowImages to true and preserves live typing DOM nodes across self-emitted updates', async () => {
+        const wrapper = mount(RichTextField, {
+            props: {
+                field: makeField({ props: {} }),
+                modelValue: null,
+                id: 'rt-live',
+                errors: [],
+                disabled: false,
+                readonly: false,
+                required: false,
+                loading: false,
+            },
+        });
+        await flush();
+
+        expect(wrapper.find('[data-toolbar-action="image"]').exists()).toBe(true);
+        const editor = wrapper.find('[role="textbox"]');
+        const replaceSpy = vi.spyOn(editor.element, 'replaceChildren');
+
+        const line1 = document.createElement('div');
+        line1.textContent = 'First line';
+        const line2 = document.createElement('div');
+        line2.textContent = 'Second line';
+        editor.element.appendChild(line1);
+        editor.element.appendChild(line2);
+
+        await editor.trigger('input');
+        await flush();
+
+        expect(replaceSpy).not.toHaveBeenCalled();
+        expect(editor.element.contains(line1)).toBe(true);
+        expect(editor.element.contains(line2)).toBe(true);
+
+        const emitted = wrapper.emitted('update:modelValue');
+        const lastEmitted = emitted?.[emitted.length - 1]?.[0] as string;
+        expect(lastEmitted).toContain('First line');
+        expect(lastEmitted).toContain('Second line');
+
+        // Echoing back self-emitted modelValue short-circuits without rewriting live DOM
+        await wrapper.setProps({ modelValue: lastEmitted });
+        await flush();
+        expect(replaceSpy).not.toHaveBeenCalled();
+        expect(editor.element.contains(line1)).toBe(true);
+
+        // External update rewrites DOM
+        await wrapper.setProps({ modelValue: '<p>External update</p>' });
+        await flush();
+        expect(editor.element.innerHTML).toBe('<p>External update</p>');
+
+        // Plain-text paste splits Unix \n newlines into <br>
+        const pastePlain = new Event('paste', { bubbles: true, cancelable: true }) as ClipboardEvent;
+        Object.defineProperty(pastePlain, 'clipboardData', {
+            value: {
+                getData: (type: string) => (type === 'text/plain' ? 'alpha\nbeta\r\ngamma\rdelta' : ''),
+            },
+        });
+        editor.element.dispatchEvent(pastePlain);
+        await flush();
+        expect(editor.element.innerHTML).toContain('alpha<br>beta<br>gamma<br>delta');
+
+        wrapper.unmount();
+    });
+
+    it('supports keyboard image selection and binds aria-valuetext without status chatter', async () => {
+        const wrapper = mount(RichTextField, {
+            props: {
+                field: makeField({ props: {} }),
+                modelValue: '<p>Before <img src="https://example.com/a.png" alt="Photo" width="240" height="120"> after</p>',
+                id: 'rt-kbd-img',
+                errors: [],
+                warnings: ['Check image alt text'],
+                disabled: false,
+                readonly: false,
+                required: false,
+                loading: false,
+            },
+        });
+        await flush();
+
+        expect(wrapper.text()).toContain('Check image alt text');
+
+        const imageBtn = wrapper.find('[data-toolbar-action="image"]');
+        expect(imageBtn.attributes('aria-pressed')).toBeUndefined();
+        expect(imageBtn.attributes('aria-expanded')).toBe('false');
+
+        const editor = wrapper.find('[role="textbox"]');
+        const p = editor.element.querySelector('p')!;
+        const img = editor.element.querySelector('img')!;
+        const selection = window.getSelection();
+        const range = document.createRange();
+        const imgIdx = Array.from(p.childNodes).indexOf(img);
+        range.setStart(p, imgIdx);
+        range.collapse(true);
+        selection?.removeAllRanges();
+        selection?.addRange(range);
+
+        await editor.trigger('keyup', { key: 'ArrowRight' });
+        await flush();
+
+        const resizeBar = wrapper.find('[data-slot="richtext-image-resize"]');
+        expect(resizeBar.exists()).toBe(true);
+        const slider = resizeBar.find('input[type="range"]');
+        expect(slider.attributes('min')).toBe('120');
+        expect(slider.attributes('aria-valuetext')).toBe('240 × 120 px');
+        expect(resizeBar.find('[role="status"]').exists()).toBe(false);
 
         wrapper.unmount();
     });
@@ -365,6 +487,12 @@ describe('RichTextField', () => {
 
         const listbox = wrapper.find('[role="listbox"]');
         expect(listbox.exists()).toBe(true);
+        expect(editor.attributes('role')).toBe('combobox');
+        expect(editor.attributes('aria-multiline')).toBeUndefined();
+        expect(editor.attributes('aria-haspopup')).toBe('listbox');
+        expect(editor.attributes('aria-autocomplete')).toBe('list');
+        expect(editor.attributes('aria-expanded')).toBe('true');
+        expect(editor.attributes('aria-controls')).toBe('rt-mention-mentions-listbox');
         expect(editor.attributes('aria-activedescendant')).toBe('rt-mention-mentions-listbox-opt-0');
 
         await editor.trigger('keydown', { key: 'ArrowDown' });
@@ -380,8 +508,75 @@ describe('RichTextField', () => {
         expect(chip.attributes('data-mention-label')).toBe('Aaron');
         expect(chip.text()).toBe('@Aaron');
         expect(wrapper.find('[role="listbox"]').exists()).toBe(false);
+        expect(editor.attributes('role')).toBe('textbox');
+        expect(editor.attributes('aria-multiline')).toBe('true');
+        expect(editor.attributes('aria-expanded')).toBeUndefined();
+        expect(editor.attributes('aria-controls')).toBeUndefined();
+        expect(editor.attributes('aria-activedescendant')).toBeUndefined();
 
         wrapper.unmount();
+
+        // Blur closes mentions and invalidates stale in-flight requests
+        let resolveStale!: (res: Response) => void;
+        fetchMock.mockImplementationOnce(
+            () =>
+                new Promise<Response>((resolve) => {
+                    resolveStale = resolve;
+                }),
+        );
+        const staleWrapper = mount(RichTextField, {
+            props: {
+                field: makeField({
+                    props: {
+                        mentions: {
+                            endpoint: '/_form-builder/demo/options/body.__mentions',
+                            trigger: '@',
+                            minChars: 1,
+                            debounceMs: 0,
+                        },
+                    },
+                }),
+                modelValue: null,
+                id: 'rt-mention-stale',
+                errors: [],
+                disabled: false,
+                readonly: false,
+                required: false,
+                loading: false,
+            },
+            global: {
+                provide: {
+                    [FORM_RUNTIME_KEY as symbol]: makeMinimalRuntime('tok_mention_stale'),
+                },
+            },
+        });
+        await flush();
+        const staleEditor = staleWrapper.find('[role="textbox"]');
+        const staleText = document.createTextNode('@z');
+        staleEditor.element.appendChild(staleText);
+        setCaretAtEnd(staleText);
+        await staleEditor.trigger('input');
+        await flush();
+
+        expect(staleEditor.attributes('role')).toBe('combobox');
+        await staleEditor.trigger('blur');
+        await flush();
+        expect(staleEditor.attributes('role')).toBe('textbox');
+        expect(staleWrapper.find('[data-slot="richtext-mentions-popup"]').exists()).toBe(false);
+
+        resolveStale(
+            new Response(
+                JSON.stringify({
+                    data: [{ value: 'u-99', label: 'Zoe' }],
+                    meta: { current_page: 1, per_page: 10, has_more: false, total: 1 },
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } },
+            ),
+        );
+        await flush();
+        expect(staleWrapper.find('[role="listbox"]').exists()).toBe(false);
+        expect(staleEditor.attributes('role')).toBe('textbox');
+        staleWrapper.unmount();
 
         // Cross-origin mention endpoint must be blocked without issuing fetch
         fetchMock.mockClear();

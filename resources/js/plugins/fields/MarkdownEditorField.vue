@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, shallowRef, useTemplateRef } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, shallowRef, useTemplateRef } from 'vue';
 import FieldWrapper from '../../components/fields/shared/FieldWrapper.vue';
 import { cn } from '../../engine/cn';
 import type { FieldComponentProps } from '../../types';
@@ -68,6 +68,16 @@ const writeTabRef = useTemplateRef<HTMLButtonElement>('writeTabEl');
 const previewTabRef = useTemplateRef<HTMLButtonElement>('previewTabEl');
 
 const activeTab = shallowRef<'write' | 'preview'>('write');
+const isMounted = shallowRef(false);
+let isUnmounted = false;
+
+onMounted(() => {
+    isMounted.value = true;
+});
+
+onBeforeUnmount(() => {
+    isUnmounted = true;
+});
 
 const previewMode = computed<'tab' | 'split'>(() =>
     props.field.props.previewMode === 'split' ? 'split' : 'tab',
@@ -100,7 +110,9 @@ const textValue = computed(() =>
     props.modelValue === null || props.modelValue === undefined ? '' : String(props.modelValue),
 );
 
-const renderedPreview = computed(() => renderSafeMarkdown(textValue.value, allowHtml.value));
+const renderedPreview = computed(() =>
+    isMounted.value ? renderSafeMarkdown(textValue.value, allowHtml.value) : '',
+);
 
 const isEditable = computed(() => !props.disabled && !props.readonly);
 const writeTabId = computed(() => `${props.id}-tab-write`);
@@ -202,6 +214,9 @@ function insertSnippet(action: MarkdownAction): void {
     emit('update:modelValue', nextValue);
 
     void nextTick(() => {
+        if (isUnmounted) {
+            return;
+        }
         const nextEl = textareaRef.value;
         if (!nextEl) {
             return;
@@ -216,6 +231,9 @@ function insertSnippet(action: MarkdownAction): void {
 function switchTab(next: 'write' | 'preview'): void {
     activeTab.value = next;
     void nextTick(() => {
+        if (isUnmounted) {
+            return;
+        }
         if (next === 'write') {
             writeTabRef.value?.focus();
         } else {
@@ -243,6 +261,10 @@ function handleTabKeydown(event: KeyboardEvent): void {
         :field="field"
         :id="id"
         :errors="errors"
+        :warnings="warnings"
+        :positive="positiveMessage"
+        :info="infoMessage"
+        :actionable-errors="actionableErrors"
         :disabled="disabled"
         :readonly="readonly"
         :required="required"
@@ -363,7 +385,10 @@ function handleTabKeydown(event: KeyboardEvent): void {
                         data-slot="markdown-preview"
                         class="fb-markdown-preview text-fb-foreground min-h-[8rem] px-3 py-2 text-sm"
                     >
-                        <p v-if="!renderedPreview" class="text-fb-muted italic">
+                        <p v-if="!isMounted && textValue.trim()" class="text-fb-muted italic">
+                            Loading preview…
+                        </p>
+                        <p v-else-if="!renderedPreview" class="text-fb-muted italic">
                             Nothing to preview yet.
                         </p>
                         <!-- Always sanitized through renderSafeMarkdown() -> sanitizeHtml() -->
@@ -414,7 +439,10 @@ function handleTabKeydown(event: KeyboardEvent): void {
                         data-slot="markdown-preview"
                         class="fb-markdown-preview text-fb-foreground min-h-[8rem] px-3 py-2 text-sm"
                     >
-                        <p v-if="!renderedPreview" class="text-fb-muted italic">
+                        <p v-if="!isMounted && textValue.trim()" class="text-fb-muted italic">
+                            Loading preview…
+                        </p>
+                        <p v-else-if="!renderedPreview" class="text-fb-muted italic">
                             Nothing to preview yet.
                         </p>
                         <!-- Always sanitized through renderSafeMarkdown() -> sanitizeHtml() -->
