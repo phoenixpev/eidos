@@ -431,7 +431,7 @@ const activeOptionId = computed<string | undefined>(() => {
                             :aria-haspopup="isSearchable ? 'dialog' : 'listbox'"
                             :aria-describedby="describedBy"
                             :aria-invalid="invalid"
-                            :aria-required="ariaRequired"
+                            :aria-required="isSearchable ? undefined : ariaRequired"
                             data-slot="field-input"
                             :class="
                                 cn(
@@ -511,6 +511,7 @@ const activeOptionId = computed<string | undefined>(() => {
                                     :aria-expanded="open"
                                     :aria-controls="listboxId"
                                     :aria-activedescendant="activeOptionId"
+                                    :aria-required="ariaRequired"
                                     :value="localSearch"
                                     placeholder="Search options..."
                                     aria-label="Search options"
@@ -554,7 +555,7 @@ const activeOptionId = computed<string | undefined>(() => {
                                         )
                                     "
                                     @mouseenter="activeIndex = idx"
-                                    @mousedown.prevent
+                                    @mousedown="isSearchable && $event.preventDefault()"
                                     @click="toggleOption(opt)"
                                 >
                                     <span

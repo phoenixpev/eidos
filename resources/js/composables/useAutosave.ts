@@ -8,7 +8,6 @@ import {
     type MaybeRefOrGetter,
 } from 'vue';
 import { isAbortError } from '../engine/http';
-import { cloneValue, deleteByPathMutable } from '../engine/path';
 import type {
     AutosaveController,
     AutosaveDriver,
@@ -18,6 +17,7 @@ import type {
     PendingAutosaveRestore,
 } from '../types';
 import { useFormBuilderRegistry } from './context';
+import { stripExcludedPaths } from './internal/stripExcludedPaths';
 
 export interface UseAutosaveOptions {
     formId: MaybeRefOrGetter<string>;
@@ -38,50 +38,6 @@ function createClientTabId(): string {
         return crypto.randomUUID();
     }
     return 'tab-ssr';
-}
-
-function deleteWildcardPath(target: unknown, segments: string[], idx: number): void {
-    const segment = segments[idx];
-    if (segment === undefined || typeof target !== 'object' || target === null) {
-        return;
-    }
-    const isLast = idx === segments.length - 1;
-    if (segment === '*') {
-        if (Array.isArray(target)) {
-            if (isLast) {
-                target.length = 0;
-            } else {
-                for (const item of target) {
-                    deleteWildcardPath(item, segments, idx + 1);
-                }
-            }
-        }
-        return;
-    }
-    if (Array.isArray(target)) {
-        return;
-    }
-    const rec = target as Record<string, unknown>;
-    if (isLast) {
-        delete rec[segment];
-        return;
-    }
-    deleteWildcardPath(rec[segment], segments, idx + 1);
-}
-
-function stripExcludedPaths(
-    values: Record<string, unknown>,
-    excludePaths: string[],
-): Record<string, unknown> {
-    const cloned = cloneValue(values);
-    for (const path of excludePaths) {
-        if (path.includes('.*')) {
-            deleteWildcardPath(cloned, path.split('.').filter(Boolean), 0);
-        } else {
-            deleteByPathMutable(cloned, path);
-        }
-    }
-    return cloned;
 }
 
 function isNewerThan(candidateIso: string, baselineIso: string | null | undefined): boolean {
