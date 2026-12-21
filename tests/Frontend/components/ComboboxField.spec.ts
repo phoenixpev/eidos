@@ -260,6 +260,9 @@ describe('ComboboxField', () => {
         await flush();
         expect(document.body.querySelector('[role="listbox"]')).not.toBeNull();
 
+        // Advance fake clock past mount timestamp so Vue's _vts <= invoker.attached guard does not drop the bubbled @keydown
+        await vi.advanceTimersByTimeAsync(1);
+
         // First Escape closes the popup and calls preventDefault before bubbling to <form>
         const firstEscape = new KeyboardEvent('keydown', {
             key: 'Escape',
