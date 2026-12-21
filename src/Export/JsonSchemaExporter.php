@@ -1199,12 +1199,14 @@ final class JsonSchemaExporter
         bool $canEdit,
         bool $hasCustomRules,
     ): array {
-        $label = $this->resolveFieldText($field, $field->getLabel());
-        if ($label !== null && $label !== '') {
-            $schema['title'] = $label;
-        }
+        $isReadonly = false;
 
         if ($field instanceof AbstractField) {
+            $label = $this->resolveFieldText($field, $field->getLabel());
+            if ($label !== null && $label !== '') {
+                $schema['title'] = $label;
+            }
+
             $hint = $this->resolveFieldText($field, $field->getHint());
             if ($hint !== null && $hint !== '') {
                 $schema['description'] = $hint;
@@ -1223,9 +1225,11 @@ final class JsonSchemaExporter
                     }
                 }
             }
+
+            $isReadonly = $field->isReadonly();
         }
 
-        if (! $canEdit || $field->isReadonly()) {
+        if (! $canEdit || $isReadonly) {
             $schema['readOnly'] = true;
         }
 
@@ -1416,9 +1420,6 @@ final class JsonSchemaExporter
         }
 
         $translator = $container->make('translator');
-        if (! is_object($translator) || ! method_exists($translator, 'get')) {
-            return $value;
-        }
 
         $translated = $translator->get($value, [], $field->getLocale());
 
