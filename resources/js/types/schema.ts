@@ -376,6 +376,7 @@ export interface FormAutosaveConfig {
     debounceMs: number;
     endpoint: string | null;
     ttlHours: number;
+    storageScope?: string | null;
     pendingRestore: PendingAutosaveRestore | null;
 }
 

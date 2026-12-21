@@ -353,4 +353,114 @@ describe('useAutosave', () => {
         expect(window.localStorage.getItem('fb:autosave:restore-form')).toBeNull();
         second.unmount();
     });
+
+    const singleTenantCases: Array<{ label: string; config: Partial<FormAutosaveConfig> }> = [
+        { label: 'omitted', config: {} },
+        { label: 'null', config: { storageScope: null } },
+        { label: 'empty string', config: { storageScope: '' } },
+    ];
+
+    it.each(singleTenantCases)(
+        'keeps legacy fb:autosave:{formId} key when storageScope is $label',
+        async ({ config }) => {
+            const { autosave, unmount } = mountAutosave({
+                formId: 'single-tenant-form',
+                version: 1,
+                config: makeAutosaveConfig({ driver: 'local_storage', ...config }),
+                contextToken: 'tok_single',
+                getValues: () => ({ title: 'Single tenant' }),
+            });
+
+            await autosave.saveNow();
+
+            expect(window.localStorage.length).toBe(1);
+            const stored = JSON.parse(
+                window.localStorage.getItem('fb:autosave:single-tenant-form') ?? 'null',
+            );
+            expect(stored.values).toEqual({ title: 'Single tenant' });
+
+            await autosave.discard();
+            expect(window.localStorage.getItem('fb:autosave:single-tenant-form')).toBeNull();
+            unmount();
+        },
+    );
+
+    it.each(['local_storage', 'session_storage'] as const)(
+        'isolates drafts across storageScope values in %s',
+        async (driver) => {
+            const storage =
+                driver === 'local_storage' ? window.localStorage : window.sessionStorage;
+
+            const tenantA = mountAutosave({
+                formId: 'scoped-form',
+                version: 1,
+                config: makeAutosaveConfig({ driver, storageScope: 'scope-a' }),
+                contextToken: 'tok_a',
+                getValues: () => ({ title: 'Tenant A draft' }),
+            });
+            await tenantA.autosave.saveNow();
+            tenantA.unmount();
+
+            expect(storage.getItem('fb:autosave:scoped-form')).toBeNull();
+            expect(storage.getItem('fb:autosave:scope-b:scoped-form')).toBeNull();
+            expect(
+                JSON.parse(storage.getItem('fb:autosave:scope-a:scoped-form') ?? 'null').values,
+            ).toEqual({ title: 'Tenant A draft' });
+
+            // Loading and discarding under scope-b must not read or delete scope-a's draft
+            const tenantB = mountAutosave({
+                formId: 'scoped-form',
+                version: 1,
+                config: makeAutosaveConfig({ driver, storageScope: 'scope-b' }),
+                contextToken: 'tok_b',
+                getValues: () => ({ title: 'Tenant B draft' }),
+            });
+            await flushAsync();
+            expect(tenantB.autosave.pendingRestore.value).toBeNull();
+
+            await tenantB.autosave.discard();
+            expect(
+                JSON.parse(storage.getItem('fb:autosave:scope-a:scoped-form') ?? 'null').values,
+            ).toEqual({ title: 'Tenant A draft' });
+
+            await tenantB.autosave.saveNow();
+            expect(
+                JSON.parse(storage.getItem('fb:autosave:scope-b:scoped-form') ?? 'null').values,
+            ).toEqual({ title: 'Tenant B draft' });
+            expect(
+                JSON.parse(storage.getItem('fb:autosave:scope-a:scoped-form') ?? 'null').values,
+            ).toEqual({ title: 'Tenant A draft' });
+
+            await tenantB.autosave.discard();
+            expect(storage.getItem('fb:autosave:scope-b:scoped-form')).toBeNull();
+            tenantB.unmount();
+
+            // Unscoped (single-tenant) load and discard must not touch scope-a's draft either
+            const unscoped = mountAutosave({
+                formId: 'scoped-form',
+                version: 1,
+                config: makeAutosaveConfig({ driver, storageScope: null }),
+                contextToken: 'tok_unscoped',
+                getValues: () => ({ title: '' }),
+            });
+            await flushAsync();
+            expect(unscoped.autosave.pendingRestore.value).toBeNull();
+            await unscoped.autosave.discard();
+            unscoped.unmount();
+
+            // Re-mounting scope-a still restores Tenant A's untouched draft
+            const tenantAReloaded = mountAutosave({
+                formId: 'scoped-form',
+                version: 1,
+                config: makeAutosaveConfig({ driver, storageScope: 'scope-a' }),
+                contextToken: 'tok_a_reload',
+                getValues: () => ({ title: '' }),
+            });
+            await flushAsync();
+            expect(tenantAReloaded.autosave.pendingRestore.value?.values).toEqual({
+                title: 'Tenant A draft',
+            });
+            tenantAReloaded.unmount();
+        },
+    );
 });
