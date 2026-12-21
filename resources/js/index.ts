@@ -108,6 +108,18 @@ export {
     type UseFormTelemetryReturn,
 } from './composables/useFormTelemetry';
 export {
+    DEFAULT_POLL_INITIAL_MS,
+    DEFAULT_POLL_MAX_MS,
+    DEFAULT_POLL_TIMEOUT_SECONDS,
+    DEFAULT_RESCAN_NOT_ALLOWED_MESSAGE,
+    DEFAULT_SCAN_TIMEOUT_MESSAGE,
+    deriveUploadItemState,
+    isTerminalUploadStatus,
+    useUploadStatus,
+    type UseUploadStatusOptions,
+    type UseUploadStatusReturn,
+} from './composables/useUploadStatus';
+export {
     DEFAULT_VIRTUAL_ESTIMATE_SIZE,
     DEFAULT_VIRTUAL_OVERSCAN,
     DEFAULT_VIRTUAL_THRESHOLD,
@@ -201,6 +213,11 @@ export {
     default as FieldReviewBadge,
     type FieldReviewBadgeProps,
 } from './components/fields/shared/FieldReviewBadge.vue';
+export {
+    default as FormUploadScanStatus,
+    type FormUploadScanDisplayState,
+    type FormUploadScanStatusProps,
+} from './components/fields/shared/FormUploadScanStatus.vue';
 export { default as OptionTemplateRenderer } from './components/fields/shared/OptionTemplateRenderer.vue';
 export { default as RemoteOptionsFooter } from './components/fields/shared/RemoteOptionsFooter.vue';
 
