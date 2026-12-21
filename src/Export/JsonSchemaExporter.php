@@ -11,6 +11,7 @@ use Eidos\Forms\Casts\EnumCast;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
+use Eidos\Forms\Contracts\ProvidesJsonSchema;
 use Eidos\Forms\Fields\AbstractDisplayElement;
 use Eidos\Forms\Fields\AbstractField;
 use Eidos\Forms\Fields\AbstractOptionField;
@@ -1014,6 +1015,21 @@ final class JsonSchemaExporter
      */
     private function buildFieldTypeSchema(FieldContract $field, array $mappedSchema): array
     {
+        if ($field instanceof ProvidesJsonSchema) {
+            $customSchema = $field->toJsonSchemaProperty();
+            if (
+                array_key_exists('type', $customSchema)
+                || array_key_exists('oneOf', $customSchema)
+                || array_key_exists('anyOf', $customSchema)
+                || array_key_exists('const', $customSchema)
+                || array_key_exists('enum', $customSchema)
+            ) {
+                unset($mappedSchema['type']);
+            }
+
+            return [...$mappedSchema, ...$customSchema];
+        }
+
         if ($field instanceof TextInput) {
             $schema = $mappedSchema;
             $schema['type'] = 'string';

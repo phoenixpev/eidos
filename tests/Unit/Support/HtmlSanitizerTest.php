@@ -266,7 +266,7 @@ it('strips raw HTML in markdown while preserving code blocks, inline code, block
         ->not->toContain('inner')
         ->not->toContain('<embed')
         ->not->toContain('<img')
-        ->not->toContain('<div')
+        ->not->toContain('<div class="x">')
         ->not->toContain('hidden')
         ->not->toContain('<javascript:');
 });

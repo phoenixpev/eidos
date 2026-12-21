@@ -103,8 +103,14 @@ final class SpatieMediaLibraryAdapter implements MediaLibraryAdapterContract
         $mediaMime = $this->extractStringProperty($media, 'mime_type') ?? $meta->mime;
         $mediaSize = $this->extractIntProperty($media, 'size') ?? $meta->size;
 
-        if ($transactions !== null && $mediaDisk !== null && $mediaDisk !== '' && $relativePath !== null) {
-            $transactions->trackFile($mediaDisk, $relativePath, $meta->formId);
+        if ($transactions !== null) {
+            if (method_exists($media, 'delete')) {
+                $transactions->onRollback(function () use ($media): void {
+                    $this->invoke($media, 'delete');
+                });
+            } elseif ($mediaDisk !== null && $mediaDisk !== '' && $relativePath !== null) {
+                $transactions->trackFile($mediaDisk, $relativePath, $meta->formId);
+            }
         }
 
         return new MediaReference(

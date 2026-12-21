@@ -38,6 +38,7 @@ use Eidos\Forms\Fields\DateRangePicker;
 use Eidos\Forms\Fields\DateTimePicker;
 use Eidos\Forms\Fields\FileUpload;
 use Eidos\Forms\Fields\PasswordInput;
+use Eidos\Forms\Fields\RichText;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
 use Eidos\Forms\Formulas\FormulaParser;
@@ -1138,6 +1139,24 @@ final class SchemaSerializer
 
                         $fieldContext['hydratedSelected'] = $providerInstance->resolveSelected($selectedValues, $optionContext);
                     }
+                }
+
+                if ($node instanceof RichText && $node->getMentionsProvider() !== null) {
+                    $mentionsProvider = $node->getMentionsProvider();
+                    $mentionsProviderClass = $mentionsProvider instanceof OptionProviderContract
+                        ? $mentionsProvider::class
+                        : $mentionsProvider;
+
+                    if (! class_exists($mentionsProviderClass) || ! is_a($mentionsProviderClass, OptionProviderContract::class, true)) {
+                        throw new \InvalidArgumentException("Mention provider [{$mentionsProviderClass}] must implement ".OptionProviderContract::class.'.');
+                    }
+
+                    $mentionsKey = "{$trackingPath}.__mentions";
+                    if ($fieldCanEdit) {
+                        $allowedProviders[$mentionsKey] = $mentionsProviderClass;
+                    }
+
+                    $fieldContext['mentionsEndpoint'] = "/{$routePrefix}/{$formId}/fields/".rawurlencode($mentionsKey).'/options';
                 }
 
                 $uploadTrackingPath = null;

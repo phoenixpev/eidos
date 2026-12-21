@@ -39,7 +39,7 @@ class ColorPicker extends AbstractField implements ProvidesFakeData, ProvidesJso
     }
 
     /**
-     * @param  list<string>  $swatches
+     * @param  array<string>  $swatches
      */
     public function swatches(array $swatches): static
     {

@@ -52,7 +52,7 @@ class RichText extends AbstractField implements ProvidesFakeData, ProvidesJsonSc
     }
 
     /**
-     * @param  list<string>  $toolbar
+     * @param  array<string>  $toolbar
      */
     public function toolbar(array $toolbar): static
     {
@@ -62,7 +62,7 @@ class RichText extends AbstractField implements ProvidesFakeData, ProvidesJsonSc
     }
 
     /**
-     * @param  list<string>|null  $tags
+     * @param  array<string>|null  $tags
      */
     public function allowedTags(?array $tags): static
     {

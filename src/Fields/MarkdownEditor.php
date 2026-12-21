@@ -58,7 +58,7 @@ class MarkdownEditor extends AbstractField implements ProvidesFakeData, Provides
     }
 
     /**
-     * @param  list<string>  $toolbar
+     * @param  array<string>  $toolbar
      */
     public function toolbar(array $toolbar): static
     {

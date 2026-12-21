@@ -133,6 +133,13 @@ final class TempUploadController
             maxSizeKb: $uploadField->getMaxFileSizeKb(),
             minDimensions: $uploadField instanceof ImageUpload ? $uploadField->getMinDimensions() : null,
             tenantId: $context->tenantId,
+            aspectRatio: $uploadField instanceof ImageUpload ? $uploadField->getAspectRatio() : null,
+            aspectRatioTolerance: $uploadField instanceof ImageUpload ? $uploadField->getAspectRatioTolerance() : null,
+            resizeMaxWidth: $uploadField instanceof ImageUpload ? $uploadField->getResizeMaxWidth() : null,
+            resizeMaxHeight: $uploadField instanceof ImageUpload ? $uploadField->getResizeMaxHeight() : null,
+            convertToWebp: $uploadField instanceof ImageUpload ? $uploadField->shouldConvertToWebp() : false,
+            webpQuality: $uploadField instanceof ImageUpload ? $uploadField->getWebpQuality() : 85,
+            stripExif: $uploadField instanceof ImageUpload ? $uploadField->shouldStripExif() : false,
         );
 
         return new JsonResponse([

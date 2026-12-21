@@ -91,6 +91,9 @@ return [
         'pdf_too_large' => 'The generated PDF exceeds the maximum allowed size.',
         'spam_verification_failed' => 'The spam verification check could not be completed. Please try again.',
         'invalid_schema_definition' => 'The stored form schema definition is invalid.',
+        'image_aspect_ratio' => 'The image aspect ratio must be :ratio.',
+        'invalid_signature' => 'The provided signature payload is invalid.',
+        'media_adapter_unavailable' => 'The requested media adapter is not available.',
     ],
 
     'deferred_errors' => [
