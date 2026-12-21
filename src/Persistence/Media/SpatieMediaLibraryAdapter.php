@@ -17,6 +17,50 @@ final class SpatieMediaLibraryAdapter implements MediaLibraryAdapterContract
 
     private const HAS_MEDIA_INTERFACE = 'Spatie\\MediaLibrary\\HasMedia';
 
+    /** @var list<string> */
+    private const array BLOCKED_EXTENSIONS = [
+        'php',
+        'php1',
+        'php2',
+        'php3',
+        'php4',
+        'php5',
+        'php7',
+        'php8',
+        'pht',
+        'phtml',
+        'phps',
+        'phar',
+        'inc',
+        'exe',
+        'dll',
+        'msi',
+        'bat',
+        'cmd',
+        'ps1',
+        'vbs',
+        'sh',
+        'js',
+        'mjs',
+        'cjs',
+        'html',
+        'htm',
+        'xhtml',
+        'shtml',
+        'xml',
+        'svg',
+        'svgz',
+        'htaccess',
+        'htpasswd',
+        'user.ini',
+        'asp',
+        'aspx',
+        'jsp',
+        'cgi',
+        'pl',
+        'py',
+    ];
+
     public function __construct(
         private readonly string $defaultCollection = 'default',
         private readonly string $mediaModelClass = self::DEFAULT_MEDIA_MODEL,
@@ -35,16 +79,18 @@ final class SpatieMediaLibraryAdapter implements MediaLibraryAdapterContract
     ): MediaReference {
         $hasMediaInterface = $this->hasMediaInterface();
         if (! interface_exists($hasMediaInterface)) {
-            throw new FormBuilderException(
-                'The [spatie/laravel-medialibrary] package is not installed. Install it or change [form-builder.uploads.media_adapter] in config/form-builder.php.',
-                'media_adapter_unavailable',
-                500,
-            );
+            $key = 'form-builder::form-builder.errors.media_adapter_unavailable';
+            $translated = trans($key);
+            $message = is_string($translated) && $translated !== '' && $translated !== $key
+                ? $translated
+                : 'The [spatie/laravel-medialibrary] package is not installed. Install it or change [form-builder.uploads.media_adapter] in config/form-builder.php.';
+
+            throw new FormBuilderException($message, 'media_adapter_unavailable', 500);
         }
 
-        if ($model === null || ! is_a($model, $hasMediaInterface)) {
+        if ($model === null || ! is_a($model, $hasMediaInterface) || ! $model->exists) {
             throw new FormBuilderException(
-                'The target model must implement Spatie\\MediaLibrary\\HasMedia to use the spatie media adapter.',
+                'The target model must be a persisted model implementing Spatie\\MediaLibrary\\HasMedia to use the spatie media adapter.',
                 'media_model_invalid',
                 422,
             );
@@ -66,8 +112,16 @@ final class SpatieMediaLibraryAdapter implements MediaLibraryAdapterContract
                 $adder = $this->applyFluent($adder, 'preservingOriginal');
             }
 
+            $safeExtension = $this->resolveSafeExtension($meta);
+            $storageFileName = Str::uuid()->toString().($safeExtension !== '' ? '.'.$safeExtension : '');
+            $displayName = $this->sanitizeFileName($meta->originalName);
+
+            if (method_exists($adder, 'usingName')) {
+                $adder = $this->applyFluent($adder, 'usingName', [$displayName]);
+            }
+
             if (method_exists($adder, 'usingFileName')) {
-                $adder = $this->applyFluent($adder, 'usingFileName', [$this->sanitizeFileName($meta->originalName)]);
+                $adder = $this->applyFluent($adder, 'usingFileName', [$storageFileName]);
             }
 
             if ($meta->customProperties !== [] && method_exists($adder, 'withCustomProperties')) {
@@ -282,8 +336,13 @@ final class SpatieMediaLibraryAdapter implements MediaLibraryAdapterContract
         }
 
         $path = $this->invoke($media, 'getPath');
+        if (! is_string($path) || trim($path) === '') {
+            return null;
+        }
 
-        return is_string($path) && trim($path) !== '' ? str_replace('\\', '/', trim($path)) : null;
+        $normalized = str_replace('\\', '/', trim($path));
+
+        return $this->isRelativePath($normalized) ? $normalized : null;
     }
 
     private function extractUrl(object $media): ?string
@@ -343,13 +402,84 @@ final class SpatieMediaLibraryAdapter implements MediaLibraryAdapterContract
         return ! str_contains('/'.$path.'/', '/../');
     }
 
+    private function resolveSafeExtension(MediaUploadMeta $meta): string
+    {
+        $tempExt = strtolower(pathinfo($meta->tempPath, PATHINFO_EXTENSION));
+        if ($this->isSafeExtension($tempExt)) {
+            return $tempExt;
+        }
+
+        $mimeExt = $this->extensionForMime($meta->mime);
+        if ($this->isSafeExtension($mimeExt)) {
+            return $mimeExt;
+        }
+
+        $sanitizedOriginal = $this->sanitizeFileName($meta->originalName);
+        if ($sanitizedOriginal !== 'upload') {
+            $originalExt = strtolower(pathinfo($sanitizedOriginal, PATHINFO_EXTENSION));
+            if ($this->isSafeExtension($originalExt)) {
+                return $originalExt;
+            }
+        }
+
+        return '';
+    }
+
+    private function extensionForMime(string $mime): string
+    {
+        return match (strtolower(trim($mime))) {
+            'image/jpeg', 'image/pjpeg' => 'jpg',
+            'image/png' => 'png',
+            'image/webp' => 'webp',
+            'image/gif' => 'gif',
+            'image/avif' => 'avif',
+            'image/tiff' => 'tiff',
+            'application/pdf' => 'pdf',
+            'text/plain' => 'txt',
+            'text/csv', 'application/csv', 'text/x-csv' => 'csv',
+            'application/json', 'text/json' => 'json',
+            'text/markdown', 'text/x-markdown' => 'md',
+            'application/zip' => 'zip',
+            'application/vnd.openxmlformats-officedocument.wordprocessingml.document' => 'docx',
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' => 'xlsx',
+            'application/vnd.openxmlformats-officedocument.presentationml.presentation' => 'pptx',
+            default => '',
+        };
+    }
+
+    private function isSafeExtension(string $extension): bool
+    {
+        return $extension !== ''
+            && preg_match('/^[a-z0-9]{1,10}\z/', $extension) === 1
+            && ! in_array($extension, self::BLOCKED_EXTENSIONS, true);
+    }
+
     private function sanitizeFileName(string $name): string
     {
         $base = basename(str_replace('\\', '/', $name));
         $cleaned = preg_replace('/[\x00-\x1F\x7F";]+/', '', $base) ?? 'upload';
-        $trimmed = trim($cleaned);
+        $trimmed = rtrim(ltrim($cleaned), ". \t");
 
-        return $trimmed !== '' ? Str::substr($trimmed, 0, 255) : 'upload';
+        if ($trimmed === '' || $trimmed === '.' || $trimmed === '..' || str_starts_with($trimmed, '.')) {
+            return 'upload';
+        }
+
+        $lower = strtolower($trimmed);
+        if (in_array($lower, ['.htaccess', '.htpasswd', '.user.ini', 'user.ini'], true) || str_ends_with($lower, '.user.ini')) {
+            return 'upload';
+        }
+
+        $ext = strtolower(pathinfo($trimmed, PATHINFO_EXTENSION));
+        if ($ext !== '' && in_array($ext, self::BLOCKED_EXTENSIONS, true)) {
+            $stem = rtrim(trim(pathinfo($trimmed, PATHINFO_FILENAME)), ". \t");
+            if ($stem === '' || $stem === '.' || $stem === '..' || str_starts_with($stem, '.')) {
+                return 'upload';
+            }
+
+            $trimmed = $stem;
+        }
+
+        return Str::substr($trimmed, 0, 255);
     }
 
     // Returned as plain string so PHPStan does not report class.notFound without spatie/laravel-medialibrary.

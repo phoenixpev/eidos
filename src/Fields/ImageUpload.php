@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Eidos\Forms\Fields;
 
 use Eidos\Forms\Support\ImageProcessor;
+use Illuminate\Container\Container as IlluminateContainer;
 use InvalidArgumentException;
 
 class ImageUpload extends FileUpload
@@ -18,9 +19,11 @@ class ImageUpload extends FileUpload
 
     protected ?string $aspectRatioLabel = null;
 
-    protected float $aspectRatioTolerance = 0.02;
+    protected ?float $aspectRatioTolerance = null;
 
     protected bool $cropper = false;
+
+    protected bool $cropperExplicitlySet = false;
 
     protected ?int $resizeMaxWidth = null;
 
@@ -74,9 +77,9 @@ class ImageUpload extends FileUpload
         return $this->minDimensions;
     }
 
-    public function imageAspectRatio(string|float|int|null $ratio, float $tolerance = 0.02): static
+    public function imageAspectRatio(string|float|int|null $ratio, ?float $tolerance = null): static
     {
-        if (! is_finite($tolerance) || $tolerance < 0.0) {
+        if ($tolerance !== null && (! is_finite($tolerance) || $tolerance < 0.0)) {
             throw new InvalidArgumentException('Aspect ratio tolerance must be a non-negative finite number.');
         }
 
@@ -95,6 +98,10 @@ class ImageUpload extends FileUpload
             ? trim($ratio)
             : rtrim(rtrim(number_format($parsed, 2, '.', ''), '0'), '.');
 
+        if (! $this->cropperExplicitlySet) {
+            $this->cropper = true;
+        }
+
         return $this;
     }
 
@@ -108,7 +115,7 @@ class ImageUpload extends FileUpload
         return $this->aspectRatioLabel;
     }
 
-    public function getAspectRatioTolerance(): float
+    public function getAspectRatioTolerance(): ?float
     {
         return $this->aspectRatioTolerance;
     }
@@ -116,6 +123,7 @@ class ImageUpload extends FileUpload
     public function cropper(bool $enabled = true): static
     {
         $this->cropper = $enabled;
+        $this->cropperExplicitlySet = true;
 
         return $this;
     }
@@ -185,8 +193,22 @@ class ImageUpload extends FileUpload
             'minDimensions' => $this->minDimensions,
             'aspectRatio' => $this->aspectRatio,
             'aspectRatioLabel' => $this->aspectRatioLabel,
-            'aspectRatioTolerance' => $this->aspectRatioTolerance,
+            'aspectRatioTolerance' => $this->aspectRatioTolerance ?? $this->defaultAspectRatioTolerance(),
             'cropper' => $this->cropper,
         ];
+    }
+
+    private function defaultAspectRatioTolerance(): float
+    {
+        $container = IlluminateContainer::getInstance();
+        if (! $container->bound('config')) {
+            return 0.02;
+        }
+
+        $tolerance = $container->make('config')->get('form-builder.uploads.image_aspect_tolerance', 0.02);
+
+        return is_numeric($tolerance) && is_finite((float) $tolerance) && (float) $tolerance >= 0.0
+            ? (float) $tolerance
+            : 0.02;
     }
 }

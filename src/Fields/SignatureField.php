@@ -36,20 +36,8 @@ class SignatureField extends AbstractField implements ProvidesFakeData, Provides
 
     private const string FAKE_PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 
-    private const string SAFE_COLOR_PATTERN = '/^(?:none|currentColor|transparent|#[0-9a-fA-F]{3,8}|[a-zA-Z]{3,24}|rgba?\([\d.,\s%]+\)|hsla?\([\d.,\s%]+\))\z/i';
-
-    private const string SAFE_PROP_COLOR_PATTERN = '/^(?:none|transparent|#[0-9a-f]{3,4}|#[0-9a-f]{6}|#[0-9a-f]{8}|rgba?\(\s*\d{1,3}(?:\.\d+)?%?(?:\s*,\s*|\s+)\d{1,3}(?:\.\d+)?%?(?:\s*,\s*|\s+)\d{1,3}(?:\.\d+)?%?(?:\s*(?:,|\/)\s*(?:0|1|0?\.\d+|\d{1,3}%))?\s*\)|hsla?\(\s*-?\d+(?:\.\d+)?(?:deg|rad|grad|turn)?(?:\s*,\s*|\s+)\d{1,3}(?:\.\d+)?%(?:\s*,\s*|\s+)\d{1,3}(?:\.\d+)?%(?:\s*(?:,|\/)\s*(?:0|1|0?\.\d+|\d{1,3}%))?\s*\)|oklch\(\s*\d+(?:\.\d+)?%?\s+\d+(?:\.\d+)?\s+-?\d+(?:\.\d+)?(?:deg|rad|grad|turn)?(?:\s*\/\s*(?:0|1|0?\.\d+|\d{1,3}%))?\s*\))\z/i';
-
-    /** @var array<string, list<string>> */
-    private const array ALLOWED_SVG_TAGS = [
-        'svg' => ['viewBox', 'width', 'height', 'xmlns', 'fill', 'stroke', 'role', 'aria-label'],
-        'g' => ['fill', 'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'opacity'],
-        'path' => ['d', 'fill', 'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'opacity', 'stroke-opacity', 'fill-opacity'],
-        'polyline' => ['points', 'fill', 'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'opacity'],
-        'line' => ['x1', 'y1', 'x2', 'y2', 'fill', 'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'opacity'],
-        'circle' => ['cx', 'cy', 'r', 'fill', 'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'opacity'],
-        'rect' => ['x', 'y', 'width', 'height', 'rx', 'ry', 'fill', 'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'opacity'],
-    ];
+    /** @var list<string> */
+    private const array DRAWABLE_SVG_TAGS = ['path', 'polyline', 'line', 'circle', 'rect'];
 
     protected string $outputFormat = 'png';
 
@@ -174,38 +162,46 @@ class SignatureField extends AbstractField implements ProvidesFakeData, Provides
 
             $format = $value['format'] ?? null;
             if (! is_string($format) || $format !== $this->outputFormat) {
-                $fail("The {$attribute} field format must match [{$this->outputFormat}].");
+                $fail($this->invalidSignatureMessage("The {$attribute} field format must match [{$this->outputFormat}]."));
 
                 return;
             }
 
             $dataUrl = $value['dataUrl'] ?? null;
             if (! is_string($dataUrl) || $dataUrl === '') {
-                $fail("The {$attribute} field dataUrl must be a non-empty base64 data URL.");
+                $fail($this->invalidSignatureMessage("The {$attribute} field dataUrl must be a non-empty base64 data URL."));
             } else {
                 $this->validateDataUrl($attribute, $format, $dataUrl, $fail);
             }
 
-            if (! array_key_exists('strokesCount', $value) || ! is_int($value['strokesCount']) || $value['strokesCount'] < 0) {
-                $fail("The {$attribute} field strokesCount must be a non-negative integer.");
+            $strokesCount = $value['strokesCount'] ?? null;
+            $hasValidStrokesCount = array_key_exists('strokesCount', $value) && is_int($strokesCount) && $strokesCount >= 0;
+            if (! $hasValidStrokesCount) {
+                $fail($this->invalidSignatureMessage("The {$attribute} field strokesCount must be a non-negative integer."));
             }
 
             $signedAt = $value['signedAt'] ?? null;
             if (! is_string($signedAt) || ! $this->isValidIsoTimestamp($signedAt)) {
-                $fail("The {$attribute} field signedAt must be a valid ISO-8601 timestamp.");
+                $fail($this->invalidSignatureMessage("The {$attribute} field signedAt must be a valid ISO-8601 timestamp."));
+            }
+
+            $typedName = $value['typedName'] ?? null;
+            $hasTypedName = is_string($typedName) && trim($typedName) !== '';
+
+            if ($hasValidStrokesCount && $strokesCount === 0 && ! $hasTypedName) {
+                $fail($this->invalidSignatureMessage("The {$attribute} field must contain at least one stroke or a typed signer name."));
             }
 
             if ($this->requireTypedName) {
-                $typedName = $value['typedName'] ?? null;
-                if (! is_string($typedName) || trim($typedName) === '') {
-                    $fail("The {$attribute} field requires a typed signer name.");
+                if (! $hasTypedName) {
+                    $fail($this->invalidSignatureMessage("The {$attribute} field requires a typed signer name."));
                 }
-            } elseif (array_key_exists('typedName', $value) && $value['typedName'] !== null && ! is_string($value['typedName'])) {
-                $fail("The {$attribute} field typedName must be a string or null.");
+            } elseif (array_key_exists('typedName', $value) && $typedName !== null && ! is_string($typedName)) {
+                $fail($this->invalidSignatureMessage("The {$attribute} field typedName must be a string or null."));
             }
 
             if (array_key_exists('consentText', $value) && $value['consentText'] !== null && ! is_string($value['consentText'])) {
-                $fail("The {$attribute} field consentText must be a string or null.");
+                $fail($this->invalidSignatureMessage("The {$attribute} field consentText must be a string or null."));
             }
         };
 
@@ -245,7 +241,7 @@ class SignatureField extends AbstractField implements ProvidesFakeData, Provides
     public function generateFakeValue(int $seed, array $context = []): mixed
     {
         if ($this->outputFormat === 'svg') {
-            $strokeColor = preg_match(self::SAFE_COLOR_PATTERN, trim($this->penColor)) === 1
+            $strokeColor = HtmlSanitizer::isValidSvgColor($this->penColor)
                 ? trim($this->penColor)
                 : '#0f172a';
             $svg = sprintf(
@@ -285,7 +281,7 @@ class SignatureField extends AbstractField implements ProvidesFakeData, Provides
     {
         $issues = [];
 
-        if (preg_match(self::SAFE_PROP_COLOR_PATTERN, trim($this->penColor)) !== 1) {
+        if (! HtmlSanitizer::isValidSvgColor($this->penColor, allowNamedColors: false)) {
             $issues[] = [
                 'rule' => 'signature_invalid_pen_color',
                 'severity' => 'warning',
@@ -295,7 +291,7 @@ class SignatureField extends AbstractField implements ProvidesFakeData, Provides
             ];
         }
 
-        if (preg_match(self::SAFE_PROP_COLOR_PATTERN, trim($this->backgroundColor)) !== 1) {
+        if (! HtmlSanitizer::isValidSvgColor($this->backgroundColor, allowNamedColors: false)) {
             $issues[] = [
                 'rule' => 'signature_invalid_background_color',
                 'severity' => 'warning',
@@ -345,34 +341,34 @@ class SignatureField extends AbstractField implements ProvidesFakeData, Provides
             : '/^data:image\/svg\+xml;base64,([A-Za-z0-9+\/]+={0,2})\z/i';
 
         if (preg_match($pattern, $dataUrl, $matches) !== 1) {
-            $fail("The {$attribute} field dataUrl must be a valid base64 {$format} data URL.");
+            $fail($this->invalidSignatureMessage("The {$attribute} field dataUrl must be a valid base64 {$format} data URL."));
 
             return;
         }
 
         $base64 = $matches[1];
         if (strlen($base64) > self::MAX_BASE64_LENGTH) {
-            $fail("The {$attribute} field signature exceeds the 512 KB limit.");
+            $fail($this->invalidSignatureMessage("The {$attribute} field signature exceeds the 512 KB limit."));
 
             return;
         }
 
         $decoded = base64_decode($base64, true);
         if (! is_string($decoded) || $decoded === '') {
-            $fail("The {$attribute} field dataUrl contains invalid base64 data.");
+            $fail($this->invalidSignatureMessage("The {$attribute} field dataUrl contains invalid base64 data."));
 
             return;
         }
 
         if (strlen($decoded) > self::MAX_DECODED_BYTES) {
-            $fail("The {$attribute} field signature exceeds the 512 KB limit.");
+            $fail($this->invalidSignatureMessage("The {$attribute} field signature exceeds the 512 KB limit."));
 
             return;
         }
 
         if ($format === 'png') {
             if (! str_starts_with($decoded, self::PNG_MAGIC_BYTES)) {
-                $fail("The {$attribute} field PNG signature has invalid PNG magic bytes.");
+                $fail($this->invalidSignatureMessage("The {$attribute} field PNG signature has invalid PNG magic bytes."));
             }
 
             return;
@@ -380,7 +376,7 @@ class SignatureField extends AbstractField implements ProvidesFakeData, Provides
 
         $svgError = $this->validateRawSignatureSvg($decoded);
         if ($svgError !== null) {
-            $fail("The {$attribute} field SVG signature is invalid: {$svgError}");
+            $fail($this->invalidSignatureMessage("The {$attribute} field SVG signature is invalid: {$svgError}"));
         }
     }
 
@@ -428,9 +424,14 @@ class SignatureField extends AbstractField implements ProvidesFakeData, Provides
             return 'root element uses an invalid XML namespace.';
         }
 
-        $treeError = $this->validateSvgElement($root, 0, isRoot: true);
+        $drawableCount = 0;
+        $treeError = $this->validateSvgElement($root, 0, isRoot: true, drawableCount: $drawableCount);
         if ($treeError !== null) {
             return $treeError;
+        }
+
+        if ($drawableCount === 0) {
+            return 'SVG must contain at least one drawable vector element.';
         }
 
         try {
@@ -442,7 +443,7 @@ class SignatureField extends AbstractField implements ProvidesFakeData, Provides
         return null;
     }
 
-    private function validateSvgElement(DOMElement $element, int $depth, bool $isRoot): ?string
+    private function validateSvgElement(DOMElement $element, int $depth, bool $isRoot, int &$drawableCount): ?string
     {
         if ($depth > self::MAX_SVG_DEPTH) {
             return 'SVG nesting depth exceeds maximum allowed.';
@@ -451,7 +452,7 @@ class SignatureField extends AbstractField implements ProvidesFakeData, Provides
         $tag = $element->localName;
         if (
             $tag === null
-            || ! array_key_exists($tag, self::ALLOWED_SVG_TAGS)
+            || ! array_key_exists($tag, HtmlSanitizer::ALLOWED_SVG_TAGS)
             || $element->prefix !== ''
             || ($tag === 'svg' && ! $isRoot)
             || ($element->namespaceURI !== null && $element->namespaceURI !== '' && $element->namespaceURI !== self::SVG_NAMESPACE)
@@ -459,7 +460,7 @@ class SignatureField extends AbstractField implements ProvidesFakeData, Provides
             return "disallowed SVG element <{$tag}>.";
         }
 
-        $allowedAttrs = self::ALLOWED_SVG_TAGS[$tag];
+        $allowedAttrs = HtmlSanitizer::ALLOWED_SVG_TAGS[$tag];
 
         foreach ($element->attributes as $attr) {
             $attrName = $attr->nodeName;
@@ -479,9 +480,13 @@ class SignatureField extends AbstractField implements ProvidesFakeData, Provides
             }
         }
 
+        if (in_array($tag, self::DRAWABLE_SVG_TAGS, true) && $this->isDrawableSvgElement($tag, $element)) {
+            $drawableCount++;
+        }
+
         foreach ($element->childNodes as $child) {
             if ($child instanceof DOMElement) {
-                $childError = $this->validateSvgElement($child, $depth + 1, isRoot: false);
+                $childError = $this->validateSvgElement($child, $depth + 1, isRoot: false, drawableCount: $drawableCount);
                 if ($childError !== null) {
                     return $childError;
                 }
@@ -501,6 +506,23 @@ class SignatureField extends AbstractField implements ProvidesFakeData, Provides
         return null;
     }
 
+    private function isDrawableSvgElement(string $tag, DOMElement $element): bool
+    {
+        return match ($tag) {
+            'path' => $element->hasAttribute('d') && trim($element->getAttribute('d')) !== '',
+            'polyline' => $element->hasAttribute('points') && trim($element->getAttribute('points')) !== '',
+            'line' => $element->hasAttribute('x1') && $element->hasAttribute('y1') && $element->hasAttribute('x2') && $element->hasAttribute('y2'),
+            'circle' => $element->hasAttribute('r') && is_numeric(trim($element->getAttribute('r'))) && (float) trim($element->getAttribute('r')) > 0.0,
+            'rect' => $element->hasAttribute('width')
+                && is_numeric(trim($element->getAttribute('width')))
+                && (float) trim($element->getAttribute('width')) > 0.0
+                && $element->hasAttribute('height')
+                && is_numeric(trim($element->getAttribute('height')))
+                && (float) trim($element->getAttribute('height')) > 0.0,
+            default => false,
+        };
+    }
+
     private function isValidSvgAttributeValue(string $name, string $value): bool
     {
         if (preg_match('/[\x00-\x1F\x7F]/', $value) === 1) {
@@ -516,18 +538,28 @@ class SignatureField extends AbstractField implements ProvidesFakeData, Provides
         return match ($name) {
             'xmlns' => $value === self::SVG_NAMESPACE,
             'role' => $trimmed === 'img',
-            'aria-label' => $trimmed !== '' && mb_strlen($trimmed) <= 256,
+            'aria-label' => $trimmed !== '' && mb_strlen($trimmed) <= 256 && preg_match('/\p{C}/u', $trimmed) !== 1,
             'd' => preg_match('/^[MmLlHhVvCcSsQqTtAaZz0-9eE.,+\-\s]*\z/', $value) === 1,
             'points' => preg_match('/^[0-9eE.,+\-\s]*\z/', $value) === 1,
             'viewBox' => preg_match('/^\s*-?\d+(?:\.\d+)?[\s,]+-?\d+(?:\.\d+)?[\s,]+\d+(?:\.\d+)?[\s,]+\d+(?:\.\d+)?\s*\z/', $value) === 1,
             'width', 'height', 'stroke-width' => preg_match('/^\d+(?:\.\d+)?(?:px)?\z/i', $trimmed) === 1,
             'x', 'y', 'x1', 'y1', 'x2', 'y2', 'cx', 'cy', 'r', 'rx', 'ry' => preg_match('/^-?\d+(?:\.\d+)?\z/', $trimmed) === 1,
-            'opacity', 'stroke-opacity', 'fill-opacity' => is_numeric($trimmed) && (float) $trimmed >= 0.0 && (float) $trimmed <= 1.0,
+            'opacity', 'stroke-opacity', 'fill-opacity' => is_numeric($trimmed) && is_finite((float) $trimmed) && (float) $trimmed >= 0.0 && (float) $trimmed <= 1.0,
             'stroke-linecap' => in_array($trimmed, ['butt', 'round', 'square'], true),
             'stroke-linejoin' => in_array($trimmed, ['miter', 'round', 'bevel', 'arcs', 'miter-clip'], true),
-            'fill', 'stroke' => $trimmed !== '' && preg_match(self::SAFE_COLOR_PATTERN, $trimmed) === 1,
+            'fill', 'stroke' => HtmlSanitizer::isValidSvgColor($value),
             default => false,
         };
+    }
+
+    private function invalidSignatureMessage(string $fallback): string
+    {
+        $key = 'form-builder::form-builder.errors.invalid_signature';
+        $translated = trans($key);
+
+        return is_string($translated) && $translated !== '' && $translated !== $key
+            ? $translated
+            : $fallback;
     }
 
     private function isValidIsoTimestamp(string $value): bool
