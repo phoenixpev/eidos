@@ -1,7 +1,10 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
-import { defineComponent, h, nextTick, readonly, ref, shallowRef } from 'vue';
+import { defineComponent, h, nextTick, provide, readonly, ref, shallowRef } from 'vue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FORM_RUNTIME_KEY } from '@/composables/context';
+import { useFormBuilder } from '@/composables/useFormBuilder';
+import { useFormShortcuts } from '@/composables/useFormShortcuts';
+import ActionButton from '@/components/actions/ActionButton.vue';
 import FileUploadField from '@/components/fields/FileUploadField.vue';
 import ImageUploadField from '@/components/fields/ImageUploadField.vue';
 import {
@@ -11,8 +14,10 @@ import {
     deriveUploadItemState,
     isTerminalUploadStatus,
     useUploadStatus,
+    type ActionSchema,
     type FieldSchema,
     type FileFieldScanSchema,
+    type FormSchema,
     type TempUploadStatusResponse,
     type TempUploadWireStatus,
     type UploadedFilePayload,
@@ -765,6 +770,7 @@ describe('Upload scan integration (FileUploadField & ImageUploadField)', () => {
             'scan_failed',
         );
         expect(denied.wrapper.text()).toContain(DEFAULT_RESCAN_NOT_ALLOWED_MESSAGE);
+        expect(denied.wrapper.find('[data-action="retry-scan"]').exists()).toBe(false);
         await vi.advanceTimersByTimeAsync(10_000);
         expect(fetchMock).toHaveBeenCalledTimes(1);
 
@@ -946,5 +952,513 @@ describe('Upload scan integration (FileUploadField & ImageUploadField)', () => {
 
         await vi.advanceTimersByTimeAsync(15_000);
         expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('commits FileUploadField multi-file uploads immediately so early scan completion survives and unmount mid-batch suppresses emits', async () => {
+        let resolveUploadB!: (res: Response) => void;
+        fetchMock
+            .mockResolvedValueOnce(
+                makeJsonResponse(
+                    makeUploadPayload(TOKEN_A, {
+                        name: 'first.pdf',
+                        status: 'scanning',
+                        scan: { status: 'pending' },
+                    }),
+                ),
+            )
+            .mockImplementationOnce(
+                () =>
+                    new Promise<Response>((resolve) => {
+                        resolveUploadB = resolve;
+                    }),
+            )
+            .mockResolvedValueOnce(
+                makeJsonResponse(
+                    makeStatusResponse(TOKEN_A, 'clean', {
+                        previewUrl: PREVIEW_URL_A,
+                    }),
+                ),
+            );
+
+        const { wrapper, model } = mountHostedField({
+            component: 'file',
+            fieldProps: {
+                multiple: true,
+                scanning: makeScanSchema(),
+            },
+        });
+
+        await triggerFileSelection(wrapper, [
+            makeFile('first.pdf', 'application/pdf'),
+            makeFile('second.pdf', 'application/pdf'),
+        ]);
+        await settle();
+
+        // File A is already committed before File B finishes uploading.
+        expect(payloadContainsToken(model.value, TOKEN_A)).toBe(true);
+
+        // File A's scan completes clean while File B is still uploading.
+        await vi.advanceTimersByTimeAsync(1000);
+        await settle();
+
+        const listAfterCleanA = Array.isArray(model.value) ? model.value : [];
+        expect(listAfterCleanA.find((item) => item.token === TOKEN_A)?.status).toBe('clean');
+
+        // File B resolves -> both A (clean) and B (scanning) are preserved.
+        resolveUploadB(
+            makeJsonResponse(
+                makeUploadPayload(TOKEN_B, {
+                    name: 'second.pdf',
+                    status: 'scanning',
+                    scan: { status: 'pending' },
+                }),
+            ),
+        );
+        await settle();
+
+        const finalList = Array.isArray(model.value) ? model.value : [];
+        expect(finalList.find((item) => item.token === TOKEN_A)?.status).toBe('clean');
+        expect(finalList.find((item) => item.token === TOKEN_B)?.status).toBe('scanning');
+
+        // Unmount mid-batch suppresses post-unmount emit and attempts DELETE cleanup.
+        fetchMock.mockReset();
+        let resolveLateUpload!: (res: Response) => void;
+        fetchMock
+            .mockImplementationOnce(
+                () =>
+                    new Promise<Response>((resolve) => {
+                        resolveLateUpload = resolve;
+                    }),
+            )
+            .mockResolvedValueOnce(new Response(null, { status: 204 }));
+
+        const unmounting = mountHostedField({
+            component: 'file',
+            fieldProps: {
+                multiple: true,
+                scanning: makeScanSchema(),
+            },
+        });
+
+        await triggerFileSelection(unmounting.wrapper, [
+            makeFile('late-a.pdf', 'application/pdf'),
+            makeFile('late-b.pdf', 'application/pdf'),
+        ]);
+        await flushPromises();
+
+        unmounting.wrapper.unmount();
+        resolveLateUpload(
+            makeJsonResponse(
+                makeUploadPayload(TOKEN_A, {
+                    name: 'late-a.pdf',
+                    status: 'scanning',
+                    scan: { status: 'pending' },
+                }),
+            ),
+        );
+        await settle();
+
+        expect(unmounting.emittedValues).toHaveLength(0);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(fetchMock.mock.calls[1]?.[1]?.method).toBe('DELETE');
+    });
+
+    it('excludes rejected and quarantined+unscannable items from modelValue with polite status, supports case-insensitive %7btoken%7d, and guards implicit submit buttons', async () => {
+        fetchMock
+            .mockResolvedValueOnce(
+                makeJsonResponse(
+                    makeUploadPayload(TOKEN_A, {
+                        name: 'oversize.pdf',
+                        status: 'quarantined',
+                        scan: { status: 'unscannable', message: 'File exceeds scan limit.' },
+                        previewUrl: null,
+                    }),
+                ),
+            )
+            .mockResolvedValueOnce(
+                makeJsonResponse(
+                    makeUploadPayload(TOKEN_B, {
+                        name: 'rejected.pdf',
+                        status: 'rejected',
+                        scan: { status: 'unscannable', message: 'Rejected by policy.' },
+                        previewUrl: null,
+                    }),
+                ),
+            );
+
+        const { wrapper, model, emittedValues } = mountHostedField({
+            component: 'file',
+            fieldProps: {
+                multiple: true,
+                scanning: makeScanSchema({
+                    statusEndpoint: `${UPLOAD_ENDPOINT}/%7btoken%7d/status`,
+                    rescanEndpoint: `${UPLOAD_ENDPOINT}/%7BTOKEN%7D/rescan`,
+                }),
+            },
+        });
+
+        await triggerFileSelection(wrapper, [
+            makeFile('oversize.pdf', 'application/pdf'),
+            makeFile('rejected.pdf', 'application/pdf'),
+        ]);
+        await settle();
+
+        expect(emittedValues).toHaveLength(0);
+        expect(model.value).toBeNull();
+        expect(wrapper.find('[role="alert"]').exists()).toBe(false);
+        expect(wrapper.find(`[data-form-upload="${TOKEN_A}"]`).attributes('data-state')).toBe(
+            'rejected',
+        );
+        expect(wrapper.find(`[data-form-upload="${TOKEN_B}"]`).attributes('data-state')).toBe(
+            'rejected',
+        );
+
+        // Verify lowercase %7btoken%7d resolution and implicit <button> submit guard.
+        fetchMock.mockReset();
+        fetchMock.mockResolvedValueOnce(
+            makeJsonResponse(makeStatusResponse(TOKEN_A, 'clean')),
+        );
+        const onImplicitSubmit = vi.fn();
+        const implicitVal = ref<UploadModelValue>(
+            makeUploadPayload(TOKEN_A, {
+                name: 'scan-me.pdf',
+                status: 'scanning',
+                scan: { status: 'pending' },
+            }),
+        );
+        const implicitField = makeUploadField('file', {
+            scanning: makeScanSchema({
+                statusEndpoint: `${UPLOAD_ENDPOINT}/%7btoken%7d/status`,
+            }),
+        });
+        const ImplicitHost = defineComponent({
+            setup() {
+                return () =>
+                    h(
+                        'form',
+                        {
+                            'data-testid': 'implicit-form',
+                            onSubmit: (event: Event) => {
+                                event.preventDefault();
+                                onImplicitSubmit();
+                            },
+                        },
+                        [
+                            h(FileUploadField, {
+                                field: implicitField,
+                                modelValue: implicitVal.value,
+                                id: 'fb-implicit-file',
+                                errors: [],
+                                disabled: false,
+                                readonly: false,
+                                required: false,
+                                loading: false,
+                                'onUpdate:modelValue': (next: UploadModelValue) => {
+                                    implicitVal.value = next;
+                                },
+                            }),
+                            h('button', { 'data-testid': 'implicit-submit' }, 'Send'),
+                        ],
+                    );
+            },
+        });
+        const implicitWrapper = mount(ImplicitHost, { attachTo: document.body });
+        wrappers.push(implicitWrapper);
+        await settle();
+
+        const implicitBtn = implicitWrapper.get('[data-testid="implicit-submit"]');
+        expect(implicitBtn.attributes('aria-disabled')).toBe('true');
+        await implicitBtn.trigger('click');
+        expect(onImplicitSubmit).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(1000);
+        await settle();
+        expect(resolveUrl(fetchMock.mock.calls[0]![0])).toBe(
+            `${UPLOAD_ENDPOINT}/${TOKEN_A}/status`,
+        );
+        expect(implicitBtn.attributes('aria-disabled')).toBeUndefined();
+    });
+
+    it('renders responsive scanning grid classes, Checking.../Blocked states, avatar replacement overlay, and restores focus on Remove', async () => {
+        // Scanning grid classes + Checking... + Blocked
+        const scanningGrid = mountHostedField({
+            component: 'image',
+            initialValue: [
+                makeUploadPayload(TOKEN_A, {
+                    name: 'pending.png',
+                    mime: 'image/png',
+                    status: 'scanning',
+                    scan: { status: 'pending' },
+                    previewUrl: null,
+                }),
+                makeUploadPayload(TOKEN_B, {
+                    name: 'bad.png',
+                    mime: 'image/png',
+                    status: 'infected',
+                    scan: { status: 'infected', message: 'Malware' },
+                    previewUrl: null,
+                }),
+            ],
+            fieldProps: {
+                multiple: true,
+                scanning: makeScanSchema(),
+            },
+        });
+        await settle();
+
+        const grid = scanningGrid.wrapper.get('.grid');
+        expect(grid.classes()).toContain('grid-cols-1');
+        expect(grid.classes()).toContain('sm:grid-cols-2');
+        expect(grid.classes()).toContain('lg:grid-cols-3');
+        expect(scanningGrid.wrapper.get(`[data-form-upload="${TOKEN_A}"]`).text()).toContain(
+            'Checking…',
+        );
+        expect(scanningGrid.wrapper.get(`[data-form-upload="${TOKEN_B}"]`).text()).toContain(
+            'Blocked',
+        );
+        expect(scanningGrid.wrapper.get(`[data-form-upload="${TOKEN_A}"]`).classes()).toContain(
+            'scroll-mt-6',
+        );
+        expect(scanningGrid.wrapper.get(`[data-form-upload="${TOKEN_A}"]`).classes()).toContain(
+            'focus:ring-2',
+        );
+
+        // Focus restoration on Remove (infected item removed -> focus falls back to field-input or neighbor)
+        fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+        const removeInfectedBtn = scanningGrid.wrapper.get(
+            `[data-form-upload="${TOKEN_B}"] [data-action="remove-upload"]`,
+        );
+        (removeInfectedBtn.element as HTMLElement).focus();
+        await removeInfectedBtn.trigger('click');
+        await settle();
+        expect(document.activeElement).toBe(
+            scanningGrid.wrapper.get(`[data-form-upload="${TOKEN_A}"]`).element,
+        );
+
+        // Inert grid keeps original column classes untouched.
+        const inertGrid = mountHostedField({
+            component: 'image',
+            initialValue: makeUploadPayload(TOKEN_A, {
+                name: 'inert.png',
+                mime: 'image/png',
+                previewUrl: PREVIEW_URL_A,
+            }),
+        });
+        await settle();
+        const inertEl = inertGrid.wrapper.get('.grid');
+        expect(inertEl.classes()).toContain('grid-cols-2');
+        expect(inertEl.classes()).toContain('sm:grid-cols-3');
+        expect(inertEl.classes()).toContain('lg:grid-cols-4');
+
+        // Avatar mode replacement dims preview, shows spinner, and suppresses superseded "Ready" banner.
+        let resolveReplace!: (res: Response) => void;
+        fetchMock.mockImplementationOnce(
+            () =>
+                new Promise<Response>((resolve) => {
+                    resolveReplace = resolve;
+                }),
+        );
+        const avatar = mountHostedField({
+            component: 'image',
+            initialValue: makeUploadPayload(TOKEN_A, {
+                name: 'old.png',
+                mime: 'image/png',
+                status: 'clean',
+                scan: { status: 'clean' },
+                previewUrl: PREVIEW_URL_A,
+            }),
+            fieldProps: {
+                avatarMode: true,
+                scanning: makeScanSchema(),
+            },
+        });
+        await settle();
+        expect(avatar.wrapper.text()).toContain('Ready');
+
+        await triggerFileSelection(avatar.wrapper, [makeFile('new.png', 'image/png')]);
+        await settle();
+
+        expect(avatar.wrapper.get('img').classes()).toContain('opacity-40');
+        expect(avatar.wrapper.find('svg.motion-safe\\:animate-spin').exists()).toBe(true);
+        expect(avatar.wrapper.text()).not.toContain('Ready');
+        expect(avatar.wrapper.text()).toContain('Uploading…');
+
+        resolveReplace(
+            makeJsonResponse(
+                makeUploadPayload(TOKEN_B, {
+                    name: 'new.png',
+                    mime: 'image/png',
+                    status: 'clean',
+                    scan: { status: 'clean' },
+                    previewUrl: PREVIEW_URL_B,
+                }),
+            ),
+        );
+        await settle();
+        expect(avatar.wrapper.text()).toContain('Ready');
+    });
+
+    it('blocks runtime.submit(), Mod+Enter shortcut, and confirm-enabled ActionButton while scans are pending', async () => {
+        const submitAction: ActionSchema = {
+            type: 'submit',
+            name: 'submit',
+            label: 'Submit',
+            loadingLabel: 'Submitting…',
+            variant: 'primary',
+            icon: null,
+            disabled: false,
+            shortcut: null,
+            conditions: { visible: null, disabled: null },
+            confirm: {
+                title: 'Confirm submit',
+                description: 'Proceed?',
+                confirmLabel: 'Yes',
+                cancelLabel: 'No',
+                destructive: false,
+            },
+            url: null,
+            postSubmit: 'stay_and_rehydrate',
+            preserveFields: [],
+            reloadOnly: [],
+        };
+        const uploadField = makeUploadField('file', { scanning: makeScanSchema() });
+        const formSchema: FormSchema = {
+            id: 'guarded-upload-form',
+            version: 1,
+            contextToken: 'ctx_guard',
+            errorBag: 'guarded-upload-form',
+            mode: 'single_page',
+            endpoint: { url: '/guarded-submit', method: 'POST' },
+            ui: {
+                theme: 'default',
+                density: 'comfortable',
+                columns: 12,
+                gap: 4,
+                labelPosition: 'top',
+                showProgress: false,
+                dirtyGuard: false,
+                clearWhenHidden: 'on_submit',
+                timezone: 'UTC',
+                wizardNavigation: 'linear',
+                errorDisplay: { strategy: 'all', placement: 'inline' },
+                modal: { size: 'lg', side: 'right', hideTitle: false },
+                shortcuts: {
+                    enabled: true,
+                    submit: 'Mod+Enter',
+                    saveDraft: 'Mod+S',
+                    escape: 'auto',
+                },
+            },
+            validation: {
+                mode: 'on_submit',
+                usePrecognition: false,
+                endpoint: '',
+                debounceMs: 350,
+            },
+            autosave: {
+                enabled: false,
+                driver: 'null',
+                debounceMs: 1500,
+                endpoint: null,
+                ttlHours: 72,
+                pendingRestore: null,
+            },
+            drafts: {
+                enabled: false,
+                activeDraftId: null,
+                endpoint: null,
+                availableDrafts: [],
+            },
+            initialValues: {
+                document: makeUploadPayload(TOKEN_A, {
+                    name: 'pending.pdf',
+                    status: 'scanning',
+                    scan: { status: 'pending' },
+                }),
+            },
+            readOnlyValues: {},
+            deprecatedFields: {},
+            schema: [uploadField],
+            actions: {
+                position: 'footer',
+                align: 'end',
+                items: [submitAction],
+            },
+        };
+
+        let capturedRuntime: ReturnType<typeof useFormBuilder> | null = null;
+        const initialPendingDoc = makeUploadPayload(TOKEN_A, {
+            name: 'pending.pdf',
+            status: 'scanning',
+            scan: { status: 'pending' },
+        });
+        const docValue = ref<UploadModelValue>(initialPendingDoc);
+        const GuardedHost = defineComponent({
+            setup() {
+                const runtime = useFormBuilder(() => formSchema, { submitMode: 'json' });
+                capturedRuntime = runtime;
+                provide(FORM_RUNTIME_KEY, runtime);
+                const formEl = ref<HTMLFormElement | null>(null);
+                useFormShortcuts({ target: formEl, runtime, isMac: false });
+
+                return () =>
+                    h(
+                        'form',
+                        {
+                            ref: formEl,
+                            'data-form-id': formSchema.id,
+                            'data-testid': 'guarded-form',
+                            onSubmit: (event: Event) => event.preventDefault(),
+                        },
+                        [
+                            h(FileUploadField, {
+                                field: uploadField,
+                                modelValue: docValue.value,
+                                id: 'fb-guarded-doc',
+                                errors: [],
+                                disabled: false,
+                                readonly: false,
+                                required: false,
+                                loading: false,
+                                'onUpdate:modelValue': (next: UploadModelValue) => {
+                                    docValue.value = next;
+                                    runtime.setValue('document', next);
+                                },
+                            }),
+                            h(ActionButton, { action: submitAction }),
+                        ],
+                    );
+            },
+        });
+
+        const wrapper = mount(GuardedHost, { attachTo: document.body });
+        wrappers.push(wrapper);
+        await settle();
+
+        const pendingItem = wrapper.get('[data-slot="upload-item"]');
+        const form = wrapper.get('[data-testid="guarded-form"]');
+        expect(form.attributes('data-pending-scans')).toBe('true');
+
+        // 1. Direct runtime.submit() is blocked and focuses pending upload item.
+        await capturedRuntime!.submit();
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(document.activeElement).toBe(pendingItem.element);
+
+        // 2. Ctrl+Enter shortcut is blocked and focuses pending upload item.
+        (wrapper.get('[data-slot="action-button"]').element as HTMLElement).focus();
+        await form.trigger('keydown', { key: 'Enter', ctrlKey: true });
+        await settle();
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(capturedRuntime!.pendingConfirmAction.value).toBeNull();
+        expect(document.activeElement).toBe(pendingItem.element);
+
+        // 3. confirm-enabled type="button" ActionButton cannot bypass pending scan guard.
+        const actionBtn = wrapper.get('[data-slot="action-button"]');
+        expect(actionBtn.attributes('type')).toBe('button');
+        await actionBtn.trigger('click');
+        await settle();
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(capturedRuntime!.pendingConfirmAction.value).toBeNull();
+        expect(document.activeElement).toBe(pendingItem.element);
     });
 });
