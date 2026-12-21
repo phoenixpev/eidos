@@ -916,7 +916,8 @@ watch(
                         <PopoverContent
                             align="start"
                             :side-offset="4"
-                            class="border-fb-border bg-fb-surface text-fb-foreground z-50 w-[var(--reka-popover-trigger-width)] min-w-56 overflow-hidden rounded-[var(--radius-fb-card)] border shadow-md"
+                            class="border-fb-border bg-fb-surface text-fb-foreground w-[var(--reka-popover-trigger-width)] min-w-56 overflow-hidden rounded-[var(--radius-fb-card)] border shadow-md"
+                            :style="{ zIndex: 48 + modalDepth * 10 }"
                             @open-auto-focus="handlePopoverOpenAutoFocus"
                         >
                             <div v-if="isSearchable" class="border-fb-border border-b p-2">
@@ -1224,7 +1225,8 @@ watch(
                         <SelectContent
                             position="popper"
                             :side-offset="4"
-                            class="border-fb-border bg-fb-surface text-fb-foreground z-50 max-h-80 min-w-[var(--reka-select-trigger-width)] overflow-hidden rounded-[var(--radius-fb-card)] border shadow-md"
+                            class="border-fb-border bg-fb-surface text-fb-foreground max-h-80 min-w-[var(--reka-select-trigger-width)] overflow-hidden rounded-[var(--radius-fb-card)] border shadow-md"
+                            :style="{ zIndex: 48 + modalDepth * 10 }"
                         >
                             <SelectViewport class="max-h-60 overflow-y-auto p-1">
                                 <SelectGroup
