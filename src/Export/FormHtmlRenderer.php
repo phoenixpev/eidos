@@ -6,12 +6,15 @@ namespace Eidos\Forms\Export;
 
 use DateTimeInterface;
 use Eidos\Forms\Drivers\Pdf\PdfOptions;
+use Eidos\Forms\Support\FieldEncryption;
 use Eidos\Forms\Support\PathResolver;
 use Eidos\Forms\Support\Redactor;
 use Stringable;
 
 final class FormHtmlRenderer
 {
+    private const MAX_VALUE_DEPTH = 16;
+
     /**
      * Render a self-contained, print-styled HTML document from serialized form schema nodes and values.
      *
@@ -404,6 +407,12 @@ HTML;
 
             $type = is_string($row[$typeKey] ?? null) ? $row[$typeKey] : '';
             $definition = $blockMap[$type] ?? null;
+
+            // Skip unknown or feature/permission-gated block types when block definitions exist.
+            if ($blockMap !== [] && $definition === null) {
+                continue;
+            }
+
             $blockLabel = $definition !== null ? $definition['label'] : ($type !== '' ? $type : "Block {$displayIndex}");
             $blockData = is_array($row[$dataKey] ?? null) ? $row[$dataKey] : [];
             $dataPrefix = $this->joinPath($this->joinPath($effectivePath, (string) $rowKey), $dataKey);
@@ -542,8 +551,13 @@ HTML;
         array $optionMap,
         string $currentPath,
         array $redactedPatterns,
+        int $depth = 0,
     ): string {
         if ($currentPath !== '' && $this->isRedactedPath($currentPath, $redactedPatterns)) {
+            return '<span class="fb-redacted">'.$this->e(Redactor::MASK).'</span>';
+        }
+
+        if (FieldEncryption::isEncrypted($value)) {
             return '<span class="fb-redacted">'.$this->e(Redactor::MASK).'</span>';
         }
 
@@ -576,7 +590,11 @@ HTML;
         }
 
         if (is_array($value)) {
-            return $this->formatArrayValue($value, $optionMap, $currentPath, $redactedPatterns);
+            if ($depth >= self::MAX_VALUE_DEPTH) {
+                return '<span class="fb-empty">&mdash;</span>';
+            }
+
+            return $this->formatArrayValue($value, $optionMap, $currentPath, $redactedPatterns, $depth + 1);
         }
 
         return '<span class="fb-empty">&mdash;</span>';
@@ -592,6 +610,7 @@ HTML;
         array $optionMap,
         string $currentPath,
         array $redactedPatterns,
+        int $depth = 0,
     ): string {
         if ($value === []) {
             return '<span class="fb-empty">&mdash;</span>';
@@ -662,23 +681,35 @@ HTML;
             $itemsHtml = '<ul class="fb-list">';
             foreach ($value as $index => $item) {
                 $itemPath = $this->joinPath($currentPath, (string) $index);
-                $itemsHtml .= '<li>'.$this->formatValue($item, $optionMap, $itemPath, $redactedPatterns).'</li>';
+                $itemsHtml .= '<li>'.$this->formatValue($item, $optionMap, $itemPath, $redactedPatterns, $depth).'</li>';
             }
             $itemsHtml .= '</ul>';
 
             return $itemsHtml;
         }
 
-        return $this->formatArray($value, $currentPath, $redactedPatterns);
+        return $this->formatArray($value, $currentPath, $redactedPatterns, $depth);
     }
 
     /**
      * @param  array<array-key, mixed>  $data
      * @param  list<list<string>>  $redactedPatterns
      */
-    private function formatArray(array $data, string $currentPath, array $redactedPatterns): string
-    {
+    private function formatArray(
+        array $data,
+        string $currentPath,
+        array $redactedPatterns,
+        int $depth = 0,
+    ): string {
         if ($data === []) {
+            return '<span class="fb-empty">&mdash;</span>';
+        }
+
+        if (FieldEncryption::isEncrypted($data)) {
+            return '<span class="fb-redacted">'.$this->e(Redactor::MASK).'</span>';
+        }
+
+        if ($depth > self::MAX_VALUE_DEPTH) {
             return '<span class="fb-empty">&mdash;</span>';
         }
 
@@ -687,7 +718,7 @@ HTML;
             $entryPath = $this->joinPath($currentPath, (string) $key);
             $html .= '<tr>';
             $html .= '<td class="fb-kv-key">'.$this->e((string) $key).'</td>';
-            $html .= '<td>'.$this->formatValue($val, [], $entryPath, $redactedPatterns).'</td>';
+            $html .= '<td>'.$this->formatValue($val, [], $entryPath, $redactedPatterns, $depth + 1).'</td>';
             $html .= '</tr>';
         }
         $html .= '</table>';

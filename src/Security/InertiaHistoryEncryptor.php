@@ -8,6 +8,7 @@ use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Layouts\BlockBuilder;
+use Eidos\Forms\Layouts\Repeater;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Foundation\Application;
@@ -113,6 +114,10 @@ final class InertiaHistoryEncryptor
                 }
             }
 
+            if ($node instanceof Repeater && $this->hasSensitiveNodes($node->getPivotSchema(), $context)) {
+                return true;
+            }
+
             if ($node instanceof ContainerContract && $this->hasSensitiveNodes($node->getChildren(), $context)) {
                 return true;
             }
@@ -206,6 +211,10 @@ final class InertiaHistoryEncryptor
         }
 
         if (! is_object($root)) {
+            return false;
+        }
+
+        if (! method_exists($root, 'encryptHistory')) {
             return false;
         }
 

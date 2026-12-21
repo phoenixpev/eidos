@@ -18,6 +18,8 @@ final class DatabaseTelemetryDriver implements TelemetryDriverContract
 {
     private const MAX_VALIDATION_FAILURES = 20;
 
+    private const MAX_STEP_DROP_OFFS = 100;
+
     private const PRUNE_BATCH_SIZE = 500;
 
     public function __construct(
@@ -27,21 +29,28 @@ final class DatabaseTelemetryDriver implements TelemetryDriverContract
 
     public function record(TelemetryEvent $event): void
     {
-        $this->table()->insert([
-            'id' => Str::uuid()->toString(),
-            'tenant_id' => $event->tenantId,
-            'form_key' => $event->formKey,
-            'form_version' => $event->formVersion,
-            'event_type' => $event->eventType->value,
-            'step_name' => $event->stepName,
-            'field_path' => $event->fieldPath,
-            'rule_name' => $event->ruleName,
-            'duration_ms' => $event->durationMs,
-            'session_hash' => $event->sessionHash,
-            'occurred_at' => CarbonImmutable::instance($event->occurredAt)
-                ->setTimezone('UTC')
-                ->toDateTimeString(),
-        ]);
+        $this->table()->insert($this->formatEventRow($event));
+    }
+
+    /**
+     * Persist multiple telemetry events using chunked bulk inserts.
+     *
+     * @param  list<TelemetryEvent>  $events
+     */
+    public function recordMany(array $events): void
+    {
+        if ($events === []) {
+            return;
+        }
+
+        $rows = [];
+        foreach ($events as $event) {
+            $rows[] = $this->formatEventRow($event);
+        }
+
+        foreach (array_chunk($rows, self::PRUNE_BATCH_SIZE) as $chunk) {
+            $this->table()->insert($chunk);
+        }
     }
 
     /**
@@ -59,6 +68,7 @@ final class DatabaseTelemetryDriver implements TelemetryDriverContract
         $normalizedTenantId = TenantContext::normalize($tenantId);
 
         $countRows = $this->scopedQuery($formKey, $normalizedTenantId, $since)
+            ->whereIn('event_type', array_column(TelemetryEventType::cases(), 'value'))
             ->select('event_type')
             ->selectRaw('COUNT(*) as aggregate_count')
             ->groupBy('event_type')
@@ -88,6 +98,7 @@ final class DatabaseTelemetryDriver implements TelemetryDriverContract
             ->groupBy('step_name')
             ->orderByDesc('aggregate_count')
             ->orderBy('step_name')
+            ->limit(self::MAX_STEP_DROP_OFFS)
             ->get();
 
         /** @var array<string, int> $stepDropOffs */
@@ -102,7 +113,6 @@ final class DatabaseTelemetryDriver implements TelemetryDriverContract
         $validationFailureRows = $this->scopedQuery($formKey, $normalizedTenantId, $since)
             ->where('event_type', TelemetryEventType::ValidationFailed->value)
             ->whereNotNull('field_path')
-            ->whereNotNull('rule_name')
             ->select(['field_path', 'rule_name'])
             ->selectRaw('COUNT(*) as aggregate_count')
             ->groupBy(['field_path', 'rule_name'])
@@ -116,9 +126,10 @@ final class DatabaseTelemetryDriver implements TelemetryDriverContract
         $topValidationFailures = [];
         foreach ($validationFailureRows as $row) {
             $fieldPath = $this->stringProperty($row, 'field_path');
-            $ruleName = $this->stringProperty($row, 'rule_name');
+            $rawRuleName = $this->stringProperty($row, 'rule_name');
+            $ruleName = $rawRuleName !== null && $rawRuleName !== '' ? $rawRuleName : 'unknown';
 
-            if ($fieldPath !== null && $fieldPath !== '' && $ruleName !== null && $ruleName !== '') {
+            if ($fieldPath !== null && $fieldPath !== '') {
                 $topValidationFailures[] = [
                     'fieldPath' => $fieldPath,
                     'ruleName' => $ruleName,
@@ -135,15 +146,20 @@ final class DatabaseTelemetryDriver implements TelemetryDriverContract
         ];
     }
 
-    public function pruneOlderThan(int $days): int
+    public function pruneOlderThan(int $days, ?int $maxBatches = null): int
     {
+        if ($maxBatches !== null && $maxBatches < 1) {
+            return 0;
+        }
+
         $cutoff = CarbonImmutable::now('UTC')
             ->subDays(max(0, $days))
             ->toDateTimeString();
 
         $totalDeleted = 0;
+        $batches = 0;
 
-        while (true) {
+        while ($maxBatches === null || $batches < $maxBatches) {
             /** @var list<string> $ids */
             $ids = $this->table()
                 ->where('occurred_at', '<', $cutoff)
@@ -162,6 +178,7 @@ final class DatabaseTelemetryDriver implements TelemetryDriverContract
                 ->delete();
 
             $totalDeleted += $deleted;
+            $batches++;
 
             if ($deleted === 0) {
                 break;
@@ -169,6 +186,40 @@ final class DatabaseTelemetryDriver implements TelemetryDriverContract
         }
 
         return $totalDeleted;
+    }
+
+    /**
+     * @return array{
+     *     id: string,
+     *     tenant_id: string|null,
+     *     form_key: string,
+     *     form_version: int,
+     *     event_type: string,
+     *     step_name: string|null,
+     *     field_path: string|null,
+     *     rule_name: string|null,
+     *     duration_ms: int|null,
+     *     session_hash: string|null,
+     *     occurred_at: string,
+     * }
+     */
+    private function formatEventRow(TelemetryEvent $event): array
+    {
+        return [
+            'id' => Str::orderedUuid()->toString(),
+            'tenant_id' => $event->tenantId,
+            'form_key' => $event->formKey,
+            'form_version' => $event->formVersion,
+            'event_type' => $event->eventType->value,
+            'step_name' => $event->stepName,
+            'field_path' => $event->fieldPath,
+            'rule_name' => $event->ruleName,
+            'duration_ms' => $event->durationMs,
+            'session_hash' => $event->sessionHash,
+            'occurred_at' => CarbonImmutable::instance($event->occurredAt)
+                ->setTimezone('UTC')
+                ->toDateTimeString(),
+        ];
     }
 
     private function table(): Builder

@@ -8,13 +8,19 @@ use Eidos\Forms\Contracts\PdfDriverContract;
 use Eidos\Forms\Exceptions\FormBuilderException;
 use Eidos\Forms\Exceptions\PdfDriverNotConfiguredException;
 use Eidos\Forms\Support\WebhookUrlGuard;
+use GuzzleHttp\Exception\TransferException;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Factory as HttpFactory;
+use Illuminate\Http\Client\HttpClientException;
+use Psr\Http\Message\ResponseInterface;
+use Throwable;
 
 final class GotenbergPdfDriver implements PdfDriverContract
 {
     private const CONVERT_PATH = '/forms/chromium/convert/html';
+
+    private const STREAM_CHUNK_BYTES = 65_536;
 
     /** @var array<string, array{width: float, height: float}> */
     private const PAPER_INCHES = [
@@ -78,6 +84,31 @@ final class GotenbergPdfDriver implements PdfDriverContract
             'timeout' => $timeout,
             'connect_timeout' => min(15, $timeout),
             'proxy' => '',
+            'stream' => true,
+            'on_headers' => static function (ResponseInterface $psrResponse) use ($maxPdfBytes): void {
+                $status = $psrResponse->getStatusCode();
+                if ($status >= 300 && $status < 400) {
+                    return;
+                }
+
+                $contentLength = trim($psrResponse->getHeaderLine('Content-Length'));
+                if ($contentLength !== '' && ctype_digit($contentLength) && (int) $contentLength > $maxPdfBytes) {
+                    if ($status >= 200 && $status < 300) {
+                        throw new FormBuilderException(
+                            'Generated PDF exceeds the maximum allowed size.',
+                            'pdf_too_large',
+                            413,
+                        );
+                    }
+
+                    throw new FormBuilderException(
+                        "PDF rendering service failed with HTTP status {$status}.",
+                        'pdf_render_failed',
+                        502,
+                        ['status' => $status],
+                    );
+                }
+            },
         ];
 
         $isIpLiteral = filter_var($safe['host'], FILTER_VALIDATE_IP) !== false;
@@ -134,41 +165,83 @@ final class GotenbergPdfDriver implements PdfDriverContract
 
         try {
             $response = $request->post($safe['url'], $fields);
-        } catch (ConnectionException) {
+        } catch (FormBuilderException $exception) {
+            throw $exception;
+        } catch (ConnectionException $exception) {
+            $this->rethrowWrappedTransportException($exception);
+        } catch (HttpClientException|TransferException $exception) {
+            $this->rethrowWrappedTransportException($exception);
+        }
+
+        $stream = $response->toPsrResponse()->getBody();
+        try {
+            $status = $response->status();
+            if ($status >= 300 && $status < 400) {
+                throw new FormBuilderException(
+                    'PDF rendering service returned a disallowed redirect response.',
+                    'pdf_render_failed',
+                    502,
+                    ['status' => $status],
+                );
+            }
+
+            if (! $response->successful()) {
+                throw new FormBuilderException(
+                    "PDF rendering service failed with HTTP status {$status}.",
+                    'pdf_render_failed',
+                    502,
+                    ['status' => $status],
+                );
+            }
+
+            $contentLength = trim($response->header('Content-Length'));
+            if ($contentLength !== '' && ctype_digit($contentLength) && (int) $contentLength > $maxPdfBytes) {
+                throw new FormBuilderException(
+                    'Generated PDF exceeds the maximum allowed size.',
+                    'pdf_too_large',
+                    413,
+                );
+            }
+
+            $contentType = strtolower(trim($response->header('Content-Type')));
+            if (! str_starts_with($contentType, 'application/pdf')) {
+                throw new FormBuilderException(
+                    'PDF rendering service returned an unexpected content type.',
+                    'pdf_render_failed',
+                    502,
+                    ['status' => $status],
+                );
+            }
+
+            $body = '';
+            while (! $stream->eof()) {
+                $chunk = $stream->read(self::STREAM_CHUNK_BYTES);
+                if ($chunk === '') {
+                    break;
+                }
+
+                if (strlen($body) + strlen($chunk) > $maxPdfBytes) {
+                    throw new FormBuilderException(
+                        'Generated PDF exceeds the maximum allowed size.',
+                        'pdf_too_large',
+                        413,
+                    );
+                }
+
+                $body .= $chunk;
+            }
+        } catch (TransferException $exception) {
             throw new FormBuilderException(
-                'PDF rendering service could not be reached.',
+                'PDF rendering service stream could not be read.',
                 'pdf_render_failed',
                 502,
+                ['exception' => $exception::class],
+                $exception,
             );
+        } finally {
+            $stream->close();
         }
 
-        $status = $response->status();
-        if ($status >= 300 && $status < 400) {
-            throw new FormBuilderException(
-                'PDF rendering service returned a disallowed redirect response.',
-                'pdf_render_failed',
-                502,
-            );
-        }
-
-        if (! $response->successful()) {
-            throw new FormBuilderException(
-                "PDF rendering service failed with HTTP status {$status}.",
-                'pdf_render_failed',
-                502,
-            );
-        }
-
-        $contentLength = $response->header('Content-Length');
-        if ($contentLength !== '' && ctype_digit($contentLength) && (int) $contentLength > $maxPdfBytes) {
-            throw new FormBuilderException(
-                'Generated PDF exceeds the maximum allowed size.',
-                'pdf_too_large',
-                413,
-            );
-        }
-
-        $body = $response->body();
         if ($body === '') {
             throw new FormBuilderException(
                 'PDF rendering service returned an empty response.',
@@ -177,15 +250,31 @@ final class GotenbergPdfDriver implements PdfDriverContract
             );
         }
 
-        if (strlen($body) > $maxPdfBytes) {
+        if (! str_starts_with($body, '%PDF-')) {
             throw new FormBuilderException(
-                'Generated PDF exceeds the maximum allowed size.',
-                'pdf_too_large',
-                413,
+                'PDF rendering service returned an invalid PDF document.',
+                'pdf_render_failed',
+                502,
             );
         }
 
         return $body;
+    }
+
+    private function rethrowWrappedTransportException(Throwable $exception): never
+    {
+        $previous = $exception->getPrevious();
+        if ($previous instanceof FormBuilderException) {
+            throw $previous;
+        }
+
+        throw new FormBuilderException(
+            'PDF rendering service could not be reached.',
+            'pdf_render_failed',
+            502,
+            ['exception' => $exception::class],
+            $exception,
+        );
     }
 
     private function resolveHttpFactory(): HttpFactory
