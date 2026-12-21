@@ -570,3 +570,123 @@ it('consumes singleUse guest links only after commit and returns 410 guest_link_
         ->assertJsonPath('error', 'guest_link_consumed');
     expect(GuestLinkTestAllowedForm::$handleCalls)->toBe(3);
 });
+
+it('revokes consumed single-use guest tokens on auxiliary endpoints, rejects disabled guest links, forwards guestContext, and enforces pre-commit replay protection', function (): void {
+    $now = CarbonImmutable::parse('2026-12-21 12:00:00 UTC');
+    Carbon::setTestNow($now);
+    CarbonImmutable::setTestNow($now);
+
+    // 1. guestContext is forwarded to $authContext['guestContext'] during GuestFormController@show.
+    $contextForm = new class extends AbstractForm
+    {
+        public function id(): string
+        {
+            return 'guest-context-test';
+        }
+
+        public function configure(FormConfig $config): void
+        {
+            $config->endpoint('/__test-guest-context', 'POST')->allowGuestLinks(true);
+        }
+
+        public function schema(): array
+        {
+            return [
+                TextInput::make('name')->required(),
+                TextInput::make('vip_note')
+                    ->canSee(static fn (array $ctx): bool => ($ctx['guestContext']['tier'] ?? null) === 'vip'),
+            ];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return $data;
+        }
+    };
+    FormBuilder::register($contextForm::class);
+    FormBuilder::register(GuestLinkTestAllowedForm::class);
+    FormBuilder::register(GuestLinkTestDisabledForm::class);
+    Route::post('/__test-guest-idemp-replay', static fn (Request $request) => GuestLinkTestAllowedForm::make()->submit($request))
+        ->middleware('web');
+
+    $vipUrl = FormBuilder::signedGuestUrl($contextForm::class, $now->addMinutes(15), context: ['tier' => 'vip']);
+    $vipResp = $this->getJson($vipUrl)->assertOk();
+    $vipNames = array_column($vipResp->json('schema'), 'name');
+    expect($vipNames)->toContain('vip_note');
+
+    // 2. Single-use consumed link returns 410 on same-idempotencyKey submit replay AND 403 on auxiliary endpoints.
+    GuestLinkTestAllowedForm::$idempotency = true;
+    GuestLinkTestAllowedForm::$throwInHandle = false;
+    GuestLinkTestAllowedForm::$handleCalls = 0;
+
+    $sessionCookie = (string) config('session.cookie', 'laravel_session');
+    $sessionId = 'guestRevokeAuxSess0000000000000000000001';
+    $this->withCredentials()->withCookie($sessionCookie, $sessionId);
+    $this->app['session']->driver()->setId($sessionId);
+    $this->app['session']->driver()->start();
+
+    $singleUseUrl = FormBuilder::signedGuestUrl(GuestLinkTestAllowedForm::class, $now->addMinutes(15), singleUse: true);
+    $mintedToken = (string) $this->getJson($singleUseUrl)->assertOk()->json('contextToken');
+
+    $this->withHeader('X-Form-Context-Token', $mintedToken)
+        ->postJson('/__test-guest-idemp-replay', ['full_name' => 'First'])
+        ->assertOk();
+    expect(GuestLinkTestAllowedForm::$handleCalls)->toBe(1);
+
+    // Same contextToken (same idempotencyKey!) MUST return 410 guest_link_consumed, not cached 200 replay!
+    $this->withHeader('X-Form-Context-Token', $mintedToken)
+        ->postJson('/__test-guest-idemp-replay', ['full_name' => 'Replay'])
+        ->assertStatus(410)
+        ->assertJsonPath('error', 'guest_link_consumed');
+    expect(GuestLinkTestAllowedForm::$handleCalls)->toBe(1);
+
+    // Auxiliary endpoint (/validate and /schema) rejects consumed single-use token with 403.
+    $this->withHeader('X-Form-Context-Token', $mintedToken)
+        ->postJson('/_form-builder/guest-link-test-allowed/validate', ['full_name' => 'After Consume'])
+        ->assertForbidden()
+        ->assertJsonPath('error', 'invalid_context_token');
+
+    $this->withHeader('X-Form-Context-Token', $mintedToken)
+        ->getJson('/_form-builder/guest-link-test-allowed/schema')
+        ->assertForbidden()
+        ->assertJsonPath('error', 'invalid_context_token');
+
+    // 3. Forged guest_link:* token targeting a form with allowGuestLinks(false) is rejected by RunFormMiddleware and submit().
+    $forgedGuestFormToken = ContextSigner::issue(new ContextTokenPayload(
+        v: 1,
+        purpose: 'form',
+        formClass: GuestLinkTestDisabledForm::class,
+        formId: 'guest-link-test-disabled',
+        version: 1,
+        subjectType: null,
+        subjectId: null,
+        tenantId: null,
+        ownerKey: ContextSigner::GUEST_LINK_PREFIX.'forged-link-1',
+        idempotencyKey: 'idem-forged-disabled',
+        optimisticLockHash: null,
+        allowedProviders: [],
+        allowedUploads: [],
+        issuedAt: $now->getTimestamp(),
+        expiresAt: $now->addMinutes(15)->getTimestamp(),
+    ));
+    $this->app['session']->driver()->put(
+        ContextSigner::GUEST_SESSION_KEY_PREFIX.'forged-link-1',
+        ContextSigner::guestSessionBinding(
+            tap(Request::create('/'), fn (Request $r) => $r->setLaravelSession($this->app['session']->driver())),
+            ContextSigner::GUEST_LINK_PREFIX.'forged-link-1',
+        ),
+    );
+    $this->app['session']->driver()->save();
+
+    $this->withHeader('X-Form-Context-Token', $forgedGuestFormToken)
+        ->postJson('/_form-builder/guest-link-test-disabled/validate', ['note' => 'Nope'])
+        ->assertForbidden()
+        ->assertJsonPath('error', 'guest_link_disabled');
+
+    Route::post('/__test-guest-disabled-submit', static fn (Request $request) => GuestLinkTestDisabledForm::make()->submit($request))
+        ->middleware('web');
+    $this->withHeader('X-Form-Context-Token', $forgedGuestFormToken)
+        ->postJson('/__test-guest-disabled-submit', ['note' => 'Nope'])
+        ->assertForbidden()
+        ->assertJsonPath('error', 'guest_link_disabled');
+});

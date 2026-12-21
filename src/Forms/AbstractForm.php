@@ -8,6 +8,7 @@ use Carbon\CarbonImmutable;
 use Eidos\Forms\Actions\AbstractAction;
 use Eidos\Forms\Actions\ActionArea;
 use Eidos\Forms\Availability\AvailabilityGuard;
+use Eidos\Forms\Collaboration\DraftHandoffStore;
 use Eidos\Forms\Collaboration\ReviewCommentStore;
 use Eidos\Forms\Collaboration\ReviewLockEnforcer;
 use Eidos\Forms\Compliance\ConsentSnapshotRecorder;
@@ -51,11 +52,13 @@ use Eidos\Forms\Fields\DateRangePicker;
 use Eidos\Forms\Fields\FileUpload;
 use Eidos\Forms\Fields\MatrixField;
 use Eidos\Forms\Fields\MultiSelect;
+use Eidos\Forms\Fields\PasswordInput;
 use Eidos\Forms\Fields\TagInput;
 use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Formulas\FormulaAst;
 use Eidos\Forms\Formulas\FormulaEvaluator;
 use Eidos\Forms\Formulas\FormulaParser;
+use Eidos\Forms\Http\Middleware\VerifyFormContextToken;
 use Eidos\Forms\Jobs\ProcessDeferredSubmissionJob;
 use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Group;
@@ -91,8 +94,6 @@ use Eidos\Forms\Validation\FormValidator;
 use Eidos\Forms\Validation\SoftValidator;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Bus\Dispatcher as BusDispatcher;
-use Illuminate\Contracts\Cache\LockProvider;
-use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\Relation;
@@ -899,6 +900,11 @@ abstract class AbstractForm
             'form' => $this,
             'request' => $request,
         ];
+        $verifiedToken = $this->resolveVerifiedContextToken($request, $container);
+        $handoffStage = $verifiedToken !== null ? $this->extractHandoffStage($verifiedToken) : null;
+        if ($handoffStage !== null) {
+            $authContext['stage'] = $handoffStage;
+        }
 
         $effective = $serializer->resolveEffectiveSchema($this, $request, $authContext);
         $config = $effective['config'];
@@ -1068,6 +1074,7 @@ abstract class AbstractForm
             expectedFormKey: $this->id(),
             allowSchemaLoad: false,
             expectedTenantId: $expectedTenantId,
+            allowConsumedGuestLink: true,
         );
 
         $this->assertBoundRecordMatchesToken($payload);
@@ -1080,13 +1087,43 @@ abstract class AbstractForm
         $liveResponse = null;
 
         $execute = function () use ($container, $config, $request, $payload, $actionName, &$liveResponse): array {
-            $outcome = $this->executeSubmitPipeline($container, $config, $request, $payload, $actionName);
+            $outcome = $this->executeSubmitPipelineUnlocked(
+                $container,
+                $config,
+                $request,
+                $payload,
+                $actionName,
+                $this->extractSingleUseGuestLink($payload),
+            );
             $liveResponse = $outcome['response'];
 
             return $outcome['replay'];
         };
 
         try {
+            if (
+                str_starts_with($payload->ownerKey, ContextSigner::GUEST_LINK_PREFIX)
+                && ! $config->allowsGuestLinks()
+            ) {
+                throw new FormBuilderException(
+                    message: $this->translatedError($container, 'form-builder::form-builder.errors.guest_link_disabled', [], 'Guest links are not enabled for this form.'),
+                    errorCode: 'guest_link_disabled',
+                    statusCode: 403,
+                );
+            }
+
+            $singleUseGuestLink = $this->extractSingleUseGuestLink($payload);
+            if (
+                $singleUseGuestLink !== null
+                && ContextSigner::isGuestLinkConsumed($this->id(), $singleUseGuestLink['linkId'], $payload->tenantId)
+            ) {
+                throw new FormBuilderException(
+                    message: $this->translatedError($container, 'form-builder::form-builder.errors.guest_link_consumed', [], 'This guest link has already been used.'),
+                    errorCode: 'guest_link_consumed',
+                    statusCode: 410,
+                );
+            }
+
             if ($config->usesIdempotency()) {
                 $idempotencyStore = $container->make(IdempotencyStore::class);
 
@@ -1109,7 +1146,7 @@ abstract class AbstractForm
             ])->errorBag($this->errorBag());
         } catch (FormBuilderException $exception) {
             if (
-                ($exception->statusCode === 403 && in_array($exception->errorCode, ['forbidden_inline_field', 'forbidden_action'], true))
+                ($exception->statusCode === 403 && in_array($exception->errorCode, ['forbidden_inline_field', 'forbidden_action', 'guest_link_disabled'], true))
                 || in_array($exception->errorCode, [FormClosedException::ERROR_CODE, QuotaExceededException::ERROR_CODE, 'guest_link_consumed'], true)
             ) {
                 if ($request->expectsJson() && ! $request->header('X-Inertia')) {
@@ -1130,61 +1167,6 @@ abstract class AbstractForm
     }
 
     abstract public function handle(mixed $data): mixed;
-
-    /**
-     * @return array{response: mixed, replay: array<string, mixed>}
-     */
-    private function executeSubmitPipeline(
-        Container $container,
-        FormConfig $config,
-        Request $request,
-        ContextTokenPayload $payload,
-        ?string $actionName,
-    ): array {
-        $singleUseGuestLink = $this->extractSingleUseGuestLink($payload);
-        if ($singleUseGuestLink === null) {
-            return $this->executeSubmitPipelineUnlocked($container, $config, $request, $payload, $actionName, null);
-        }
-
-        $cacheStore = ContextSigner::guestLinkCacheStore()->getStore();
-        $lock = $cacheStore instanceof LockProvider
-            ? $cacheStore->lock(
-                ContextSigner::guestLinkLockKey($this->id(), $singleUseGuestLink['linkId'], $payload->tenantId),
-                30,
-            )
-            : null;
-
-        if ($lock !== null) {
-            try {
-                $lock->block(5);
-            } catch (LockTimeoutException $exception) {
-                throw new FormBuilderException(
-                    message: 'This guest link is already being submitted. Please wait and try again.',
-                    errorCode: 'guest_link_consumed',
-                    statusCode: 410,
-                    previous: $exception,
-                );
-            }
-        }
-
-        try {
-            if (ContextSigner::isGuestLinkConsumed($this->id(), $singleUseGuestLink['linkId'], $payload->tenantId)) {
-                throw new FormBuilderException(
-                    message: $this->translatedError($container, 'form-builder::form-builder.errors.guest_link_consumed', [], 'This guest link has already been used.'),
-                    errorCode: 'guest_link_consumed',
-                    statusCode: 410,
-                );
-            }
-
-            return $this->executeSubmitPipelineUnlocked($container, $config, $request, $payload, $actionName, $singleUseGuestLink);
-        } finally {
-            try {
-                $lock?->release();
-            } catch (\Throwable) {
-                // Never mask a submission exception during lock release.
-            }
-        }
-    }
 
     /**
      * @param  array{linkId: string, expiresAt: int}|null  $singleUseGuestLink
@@ -1213,6 +1195,10 @@ abstract class AbstractForm
             'form' => $this,
             'request' => $request,
         ];
+        $handoffStage = $this->extractHandoffStage($payload);
+        if ($handoffStage !== null) {
+            $authContext['stage'] = $handoffStage;
+        }
 
         $serializer = $this->resolveSerializer($container);
         $effective = $serializer->resolveEffectiveSchema(
@@ -1224,6 +1210,17 @@ abstract class AbstractForm
         );
         $config = $effective['config'];
         $nodes = $effective['nodes'];
+
+        if (
+            str_starts_with($payload->ownerKey, ContextSigner::GUEST_LINK_PREFIX)
+            && ! $config->allowsGuestLinks()
+        ) {
+            throw new FormBuilderException(
+                message: $this->translatedError($container, 'form-builder::form-builder.errors.guest_link_disabled', [], 'Guest links are not enabled for this form.'),
+                errorCode: 'guest_link_disabled',
+                statusCode: 403,
+            );
+        }
 
         $matchedAction = $this->findAction($actionName);
         if ($matchedAction !== null) {
@@ -1246,11 +1243,14 @@ abstract class AbstractForm
         $acknowledgedWarnings = $this->extractAcknowledgedWarnings($request);
         $expectsPlainJson = $request->expectsJson() && ! $request->header('X-Inertia');
 
+        $rawKey = $this->record?->getKey();
+        $subjectId = is_int($rawKey) || is_string($rawKey) ? $rawKey : null;
+
         $rawInput = $this->extractRequestPayload($request);
 
         $originalState = $this->record !== null
             ? $serializer->hydrateRecordStateFromNodes($nodes, $this->record, $authContext)
-            : [];
+            : $this->loadHandoffDraftValues($container, $config, $payload, $subjectId, $serializer, $effective, $authContext);
 
         /** @var list<string>|null $onlyKeys */
         $onlyKeys = null;
@@ -1311,9 +1311,6 @@ abstract class AbstractForm
         }
 
         $serializer->stripPrunedValuesWithNodes($effective['rawNodes'], $input, $effective['featureGate'], $effective['featureScope']);
-
-        $rawKey = $this->record?->getKey();
-        $subjectId = is_int($rawKey) || is_string($rawKey) ? $rawKey : null;
 
         $reviewLockState = $this->resolveReviewLockedState(
             container: $container,
@@ -1440,37 +1437,35 @@ abstract class AbstractForm
         $serializer->stripPrunedValuesWithNodes($effective['rawNodes'], $persistable, $effective['featureGate'], $effective['featureScope']);
 
         if ($config->isQueued() || $config->isDeferred()) {
-            $availabilityConfig = $config->getAvailabilityConfig();
-            if ($availabilityConfig !== null && ($availabilityConfig->hasWindow() || $availabilityConfig->hasQuota())) {
-                $availabilityGuard = $container->bound(AvailabilityGuard::class)
-                    ? $container->make(AvailabilityGuard::class)
-                    : new AvailabilityGuard($container->bound('db') ? $container->make('db') : null);
-
-                $availabilityGuard->assertOpen(
-                    formKey: $this->id(),
-                    config: $availabilityConfig,
-                    tenantId: $payload->tenantId,
-                    actorKey: $payload->ownerKey,
-                );
+            if ($singleUseGuestLink !== null) {
+                $this->claimSingleUseGuestLinkOrFail($container, $payload, $singleUseGuestLink);
             }
 
-            $outcome = $this->enqueueDeferredSubmission(
-                container: $container,
-                config: $config,
-                request: $request,
-                payload: $payload,
-                serializer: $serializer,
-                authContext: $authContext,
-                validated: $validated,
-                persistable: $persistable,
-                originalState: $originalState,
-                actionName: $actionName,
-                matchedAction: $matchedAction,
-                warnings: $validation['warnings'],
-                positive: $validation['positive'],
-                info: $validation['info'],
-            );
-            $this->consumeSingleUseGuestLink($container, $payload, $singleUseGuestLink);
+            try {
+                $outcome = $this->enqueueDeferredSubmission(
+                    container: $container,
+                    config: $config,
+                    request: $request,
+                    payload: $payload,
+                    serializer: $serializer,
+                    authContext: $authContext,
+                    validated: $validated,
+                    persistable: $persistable,
+                    originalState: $originalState,
+                    actionName: $actionName,
+                    matchedAction: $matchedAction,
+                    warnings: $validation['warnings'],
+                    positive: $validation['positive'],
+                    info: $validation['info'],
+                );
+            } catch (\Throwable $exception) {
+                if ($singleUseGuestLink !== null) {
+                    ContextSigner::releaseGuestLink($this->id(), $singleUseGuestLink['linkId'], $payload->tenantId);
+                }
+
+                throw $exception;
+            }
+
             $this->consumeHoneypotToken($container, $request, $config, $spamDrivers);
 
             return $outcome;
@@ -1502,9 +1497,10 @@ abstract class AbstractForm
             sessionHash: $sessionHash,
             ipAddress: $request->ip(),
             userAgent: $request->userAgent(),
+            singleUseGuestLink: $singleUseGuestLink,
+            rawNodes: $effective['rawNodes'],
         );
 
-        $this->consumeSingleUseGuestLink($container, $payload, $singleUseGuestLink);
         $this->consumeHoneypotToken($container, $request, $config, $spamDrivers);
 
         return $this->buildPostSubmitOutcome(
@@ -1619,6 +1615,14 @@ abstract class AbstractForm
             'request' => null,
         ];
 
+        $quotaReserved = ($decodedEnvelope['quotaReserved'] ?? false) === true;
+        $preHashedIp = isset($decodedEnvelope['ipHash']) && is_string($decodedEnvelope['ipHash']) && $decodedEnvelope['ipHash'] !== ''
+            ? $decodedEnvelope['ipHash']
+            : null;
+        $deferredUserAgent = isset($decodedEnvelope['userAgent']) && is_string($decodedEnvelope['userAgent']) && $decodedEnvelope['userAgent'] !== ''
+            ? $decodedEnvelope['userAgent']
+            : null;
+
         $result = $this->executeCoreSubmission(
             container: $container,
             config: $config,
@@ -1638,6 +1642,10 @@ abstract class AbstractForm
             failOnDestinationError: true,
             deferredSubmissionId: DeferredSubmissionStore::stringProperty($row, 'id'),
             deferredIdempotencyHash: DeferredSubmissionStore::stringProperty($row, 'idempotency_hash'),
+            userAgent: $deferredUserAgent,
+            preHashedIp: $preHashedIp,
+            quotaReserved: $quotaReserved,
+            rawNodes: $effective['rawNodes'],
         );
 
         if ($result instanceof FormSubmissionResult) {
@@ -1711,32 +1719,84 @@ abstract class AbstractForm
             ? $rawSubjectKey
             : $payload->subjectId;
 
+        $ipHash = null;
+        $truncatedUserAgent = null;
+        if ($config->capturesConsentSnapshot() && $container->bound(ConsentSnapshotRecorder::class)) {
+            $recorder = $container->make(ConsentSnapshotRecorder::class);
+            $ipHash = $recorder->hashIp($request->ip());
+            $truncatedUserAgent = $recorder->truncateUserAgent($request->userAgent());
+        }
+
+        $availabilityConfig = $config->getAvailabilityConfig();
+        $hasAvailability = $availabilityConfig !== null && ($availabilityConfig->hasWindow() || $availabilityConfig->hasQuota());
+
         $store = $container->make(DeferredSubmissionStore::class);
-        $enqueued = $store->createOrFind(
-            tenantId: $payload->tenantId,
-            formKey: $this->id(),
-            formClass: static::class,
-            formVersion: $payload->version,
-            ownerKey: $payload->ownerKey,
-            actorType: $actorType,
-            actorId: $actorId,
-            subjectType: $this->record !== null ? $this->record::class : $payload->subjectType,
-            subjectId: $enqueueSubjectId,
-            actionName: $actionName,
-            idempotencyKey: $payload->idempotencyKey,
-            status: $status,
-            queueConnection: $config->getDeferredConnection(),
-            queueName: $config->getDeferredQueue(),
-            scheduledFor: $scheduledFor,
-            maxAttempts: $config->getDeferredMaxAttempts(),
-            envelope: [
-                'validated' => $validated,
-                'persistable' => $persistable,
-                'originalState' => $originalState,
-                'optimisticLockHash' => $payload->optimisticLockHash,
-                'allowedUploads' => $payload->allowedUploads,
-            ],
-        );
+        $transactions = $container->make(FormTransactionManager::class);
+        $envelope = [
+            'validated' => $validated,
+            'persistable' => $persistable,
+            'originalState' => $originalState,
+            'optimisticLockHash' => $payload->optimisticLockHash,
+            'allowedUploads' => $payload->allowedUploads,
+            'quotaReserved' => $hasAvailability,
+            'ipHash' => $ipHash,
+            'userAgent' => $truncatedUserAgent,
+        ];
+
+        /** @var array{row: object, created: bool} $enqueued */
+        $enqueued = $transactions->run(function () use (
+            $store,
+            $container,
+            $availabilityConfig,
+            $hasAvailability,
+            $payload,
+            $actorType,
+            $actorId,
+            $enqueueSubjectId,
+            $actionName,
+            $status,
+            $config,
+            $scheduledFor,
+            $envelope,
+        ): array {
+            $record = $store->createOrFind(
+                tenantId: $payload->tenantId,
+                formKey: $this->id(),
+                formClass: static::class,
+                formVersion: $payload->version,
+                ownerKey: $payload->ownerKey,
+                actorType: $actorType,
+                actorId: $actorId,
+                subjectType: $this->record !== null ? $this->record::class : $payload->subjectType,
+                subjectId: $enqueueSubjectId,
+                actionName: $actionName,
+                idempotencyKey: $payload->idempotencyKey,
+                status: $status,
+                queueConnection: $config->getDeferredConnection(),
+                queueName: $config->getDeferredQueue(),
+                scheduledFor: $scheduledFor,
+                maxAttempts: $config->getDeferredMaxAttempts(),
+                envelope: $envelope,
+            );
+
+            if ($record['created'] && $hasAvailability) {
+                $availabilityGuard = $container->bound(AvailabilityGuard::class)
+                    ? $container->make(AvailabilityGuard::class)
+                    : new AvailabilityGuard($container->bound('db') ? $container->make('db') : null);
+
+                $availabilityGuard->reserveSlot(
+                    formKey: $this->id(),
+                    config: $availabilityConfig,
+                    tenantId: $payload->tenantId,
+                    actorKey: $payload->ownerKey,
+                    connectionName: $this->record?->getConnectionName(),
+                );
+            }
+
+            return $record;
+        }, $this->record?->getConnectionName());
+
+        $this->markHandoffClaimedIfPresent($container, $payload);
 
         $row = $enqueued['row'];
         $created = $enqueued['created'];
@@ -1851,6 +1911,8 @@ abstract class AbstractForm
      * @param  array<string, list<string>>  $warnings
      * @param  array<string, string>  $positive
      * @param  array<string, string>  $info
+     * @param  array{linkId: string, expiresAt: int}|null  $singleUseGuestLink
+     * @param  list<NodeContract>|null  $rawNodes
      */
     private function executeCoreSubmission(
         Container $container,
@@ -1875,6 +1937,10 @@ abstract class AbstractForm
         ?string $sessionHash = null,
         ?string $ipAddress = null,
         ?string $userAgent = null,
+        ?array $singleUseGuestLink = null,
+        ?string $preHashedIp = null,
+        bool $quotaReserved = false,
+        ?array $rawNodes = null,
     ): mixed {
         $this->currentChanges = StateDiffer::diff($originalState, $persistable, $this->getRedactedPaths());
 
@@ -1940,7 +2006,18 @@ abstract class AbstractForm
                 $actionName,
                 $ipAddress,
                 $userAgent,
+                $singleUseGuestLink,
+                $preHashedIp,
+                $quotaReserved,
+                $rawNodes,
             ): mixed {
+                if ($singleUseGuestLink !== null) {
+                    $this->claimSingleUseGuestLinkOrFail($container, $payload, $singleUseGuestLink);
+                    $transactions->onRollback(function () use ($singleUseGuestLink, $payload): void {
+                        ContextSigner::releaseGuestLink($this->id(), $singleUseGuestLink['linkId'], $payload->tenantId);
+                    });
+                }
+
                 if ($this->record !== null && $this->record->exists && $config->usesOptimisticLock()) {
                     $guard = $container->make(OptimisticLockGuard::class);
 
@@ -1952,7 +2029,7 @@ abstract class AbstractForm
                 }
 
                 $availabilityConfig = $config->getAvailabilityConfig();
-                if ($availabilityConfig !== null && ($availabilityConfig->hasWindow() || $availabilityConfig->hasQuota())) {
+                if (! $quotaReserved && $availabilityConfig !== null && ($availabilityConfig->hasWindow() || $availabilityConfig->hasQuota())) {
                     $availabilityGuard = $container->bound(AvailabilityGuard::class)
                         ? $container->make(AvailabilityGuard::class)
                         : new AvailabilityGuard($container->bound('db') ? $container->make('db') : null);
@@ -1962,6 +2039,7 @@ abstract class AbstractForm
                         config: $availabilityConfig,
                         tenantId: $payload->tenantId,
                         actorKey: $payload->ownerKey,
+                        connectionName: $this->record?->getConnectionName(),
                     );
                 }
 
@@ -2110,10 +2188,19 @@ abstract class AbstractForm
 
                 if ($config->capturesConsentSnapshot() && $container->bound(ConsentSnapshotRecorder::class)) {
                     $recorder = $container->make(ConsentSnapshotRecorder::class);
+                    $redactedPaths = $this->resolveSerializer($container)->collectSecurityPathsFromNodes(
+                        $rawNodes ?? $nodes,
+                        static fn (FieldContract $field): bool => $field instanceof PasswordInput
+                            || $field->isRedacted()
+                            || $field->isEncrypted()
+                            || $field->isSensitive(),
+                    );
                     $consents = $recorder->collectConsents(
                         nodes: $nodes,
                         submittedValues: $validated,
                         interpolationData: $validated,
+                        authContext: $authContext,
+                        redactedPaths: $redactedPaths,
                     );
 
                     if ($consents !== []) {
@@ -2134,6 +2221,8 @@ abstract class AbstractForm
                             ipAddress: $ipAddress,
                             userAgent: $userAgent,
                             consents: $consents,
+                            connectionName: $this->record?->getConnectionName(),
+                            preHashedIp: $preHashedIp,
                         );
                     }
                 }
@@ -2145,6 +2234,8 @@ abstract class AbstractForm
 
             throw $exception;
         }
+
+        $this->markHandoffClaimedIfPresent($container, $payload, $deferredSubmissionId, $deferredIdempotencyHash);
 
         // Post-commit hooks (isolated so failures after DB commit never prevent idempotency caching).
         if ($pipelineRunner !== null && ! $pipelineTransactional) {
@@ -4806,8 +4897,16 @@ abstract class AbstractForm
         $handoffFromOwnerKey = isset($payload->meta['handoffFromOwnerKey']) && is_string($payload->meta['handoffFromOwnerKey']) && $payload->meta['handoffFromOwnerKey'] !== ''
             ? $payload->meta['handoffFromOwnerKey']
             : null;
+        $handoffSubjectId = isset($payload->meta['handoffSubjectId']) && is_string($payload->meta['handoffSubjectId']) && $payload->meta['handoffSubjectId'] !== ''
+            ? $payload->meta['handoffSubjectId']
+            : null;
+        $metaActiveDraftId = isset($payload->meta['activeDraftId']) && is_string($payload->meta['activeDraftId']) && $payload->meta['activeDraftId'] !== ''
+            ? $payload->meta['activeDraftId']
+            : null;
 
-        $activeDraftId = ($this->draftId !== null && $this->draftId !== '') ? $this->draftId : $handoffDraftId;
+        $activeDraftId = ($this->draftId !== null && $this->draftId !== '')
+            ? $this->draftId
+            : ($handoffDraftId ?? $metaActiveDraftId);
 
         if ($activeDraftId !== null) {
             $targetType = 'draft';
@@ -4834,10 +4933,13 @@ abstract class AbstractForm
         $lockOriginal = $originalState;
         if ($targetType === 'draft' && $container->bound(DraftManager::class)) {
             $draftOwner = $handoffFromOwnerKey ?? $payload->ownerKey;
+            $draftSubjectId = $handoffDraftId !== null && $targetId === $handoffDraftId && $handoffSubjectId !== null
+                ? $handoffSubjectId
+                : $subjectId;
             $draftKey = new DraftKey(
                 formKey: $this->id(),
                 ownerKey: $draftOwner,
-                subjectId: $subjectId,
+                subjectId: $draftSubjectId,
                 tenantId: $payload->tenantId,
             );
             $draftRecord = $container->make(DraftManager::class)->driver($config->getDraftDriver())->find($draftKey, $targetId);
@@ -4849,6 +4951,127 @@ abstract class AbstractForm
         }
 
         return ['lockedFields' => $lockedFields, 'original' => $lockOriginal];
+    }
+
+    /**
+     * Hydrate prior-stage handoff draft values into `$originalState` so `canEdit(false)` fields
+     * preserve server-authoritative values across multi-stage submissions.
+     *
+     * @param  array{
+     *     rawNodes: list<NodeContract>,
+     *     nodes: list<NodeContract>,
+     *     config: FormConfig,
+     *     version: int,
+     *     driverFingerprint: string,
+     *     prunedPaths: list<string>,
+     *     featureGate: FeatureFlagGate|null,
+     *     featureScope: mixed,
+     * }  $effective
+     * @param  array<string, mixed>  $authContext
+     * @return array<string, mixed>
+     */
+    private function loadHandoffDraftValues(
+        Container $container,
+        FormConfig $config,
+        ContextTokenPayload $payload,
+        int|string|null $subjectId,
+        SchemaSerializer $serializer,
+        array $effective,
+        array $authContext,
+    ): array {
+        $handoffDraftId = isset($payload->meta['handoffDraftId']) && is_string($payload->meta['handoffDraftId']) && $payload->meta['handoffDraftId'] !== ''
+            ? $payload->meta['handoffDraftId']
+            : null;
+        $handoffFromOwnerKey = isset($payload->meta['handoffFromOwnerKey']) && is_string($payload->meta['handoffFromOwnerKey']) && $payload->meta['handoffFromOwnerKey'] !== ''
+            ? $payload->meta['handoffFromOwnerKey']
+            : null;
+
+        if ($handoffDraftId === null || $handoffFromOwnerKey === null || ! $container->bound(DraftManager::class)) {
+            return [];
+        }
+
+        $handoffSubjectId = isset($payload->meta['handoffSubjectId']) && is_string($payload->meta['handoffSubjectId']) && $payload->meta['handoffSubjectId'] !== ''
+            ? $payload->meta['handoffSubjectId']
+            : null;
+
+        $draftKey = new DraftKey(
+            formKey: $this->id(),
+            ownerKey: $handoffFromOwnerKey,
+            subjectId: $handoffSubjectId ?? $subjectId,
+            tenantId: $payload->tenantId,
+        );
+
+        $draftRecord = $container->make(DraftManager::class)->driver($config->getDraftDriver())->find($draftKey, $handoffDraftId);
+        if ($draftRecord === null) {
+            return [];
+        }
+
+        $encryptionContext = FieldEncryption::scopeContext($draftKey->scopeHash());
+        $draftValues = $this->hydrateDraftPayload($draftRecord->payload, $draftRecord->version, $encryptionContext);
+        $serializer->stripUnauthorizedValuesWithEffective($effective, $authContext, $draftValues);
+
+        return $draftValues;
+    }
+
+    private function extractHandoffStage(ContextTokenPayload $payload): ?string
+    {
+        $stage = $payload->meta['handoffStage'] ?? null;
+
+        return is_string($stage) && trim($stage) !== '' ? trim($stage) : null;
+    }
+
+    private function resolveVerifiedContextToken(Request $request, Container $container): ?ContextTokenPayload
+    {
+        $attr = $request->attributes->get(VerifyFormContextToken::CONTEXT_ATTRIBUTE);
+        if ($attr instanceof ContextTokenPayload) {
+            return $attr;
+        }
+
+        $rawToken = $this->extractContextToken($request);
+        if ($rawToken === '') {
+            return null;
+        }
+
+        try {
+            $expectedTenantId = $this->resolveTenantContext($container)->resolve($request);
+
+            return ContextSigner::verify(
+                token: $rawToken,
+                request: $request,
+                expectedFormKey: $this->id(),
+                allowSchemaLoad: true,
+                expectedTenantId: $expectedTenantId,
+            );
+        } catch (InvalidContextTokenException) {
+            return null;
+        }
+    }
+
+    private function markHandoffClaimedIfPresent(
+        Container $container,
+        ContextTokenPayload $payload,
+        ?string $deferredSubmissionId = null,
+        ?string $deferredIdempotencyHash = null,
+    ): void {
+        $handoffId = isset($payload->meta['handoffId']) && is_string($payload->meta['handoffId']) && trim($payload->meta['handoffId']) !== ''
+            ? trim($payload->meta['handoffId'])
+            : null;
+        if ($handoffId === null || ! $container->bound(DraftHandoffStore::class)) {
+            return;
+        }
+
+        try {
+            $container->make(DraftHandoffStore::class)->markClaimed($handoffId, $payload->tenantId);
+        } catch (\Throwable $exception) {
+            $this->logPostCommitWarning(
+                $container,
+                'Failed to mark draft handoff claimed after submission.',
+                $payload,
+                $exception,
+                deferredSubmissionId: $deferredSubmissionId,
+                deferredIdempotencyHash: $deferredIdempotencyHash,
+            );
+        }
     }
 
     /**
@@ -4872,31 +5095,25 @@ abstract class AbstractForm
     }
 
     /**
-     * @param  array{linkId: string, expiresAt: int}|null  $singleUseGuestLink
+     * @param  array{linkId: string, expiresAt: int}  $singleUseGuestLink
      */
-    private function consumeSingleUseGuestLink(
+    private function claimSingleUseGuestLinkOrFail(
         Container $container,
         ContextTokenPayload $payload,
-        ?array $singleUseGuestLink,
+        array $singleUseGuestLink,
     ): void {
-        if ($singleUseGuestLink === null) {
-            return;
-        }
-
-        $consumed = ContextSigner::consumeGuestLink(
+        $claimed = ContextSigner::consumeGuestLink(
             formKey: $this->id(),
             linkId: $singleUseGuestLink['linkId'],
             expiresAt: $singleUseGuestLink['expiresAt'],
             tenantId: $payload->tenantId,
         );
 
-        if (! $consumed) {
-            $this->logPostCommitWarning(
-                $container,
-                'Single-use guest link was already marked consumed after submission commit.',
-                $payload,
-                new \RuntimeException('Single-use guest link replay race detected after commit.'),
-                reasonCode: 'guest_link_consumed',
+        if (! $claimed) {
+            throw new FormBuilderException(
+                message: $this->translatedError($container, 'form-builder::form-builder.errors.guest_link_consumed', [], 'This guest link has already been used.'),
+                errorCode: 'guest_link_consumed',
+                statusCode: 410,
             );
         }
     }

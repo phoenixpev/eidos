@@ -8,6 +8,7 @@ use Carbon\CarbonImmutable;
 use DateTimeInterface;
 use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\Support\TenantContext;
+use Illuminate\Database\Connection;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\ConnectionResolverInterface;
 use Illuminate\Database\Query\Builder;
@@ -33,6 +34,14 @@ final class DraftHandoffStore
         return $this->table;
     }
 
+    public function hasTable(): bool
+    {
+        $connection = $this->connection();
+
+        return $connection instanceof Connection
+            && $connection->getSchemaBuilder()->hasTable($this->table);
+    }
+
     /**
      * Create a draft handoff token record, persisting only its SHA-256 hash.
      *
@@ -50,6 +59,7 @@ final class DraftHandoffStore
         ?string $toOwnerKey = null,
         ?string $toRole = null,
         int|string|null $tenantId = null,
+        ?string $subjectId = null,
     ): array {
         $normalizedTenantId = TenantContext::normalize($tenantId);
         $normalizedDraftId = self::requireNonEmpty($draftId, 'draftId');
@@ -58,6 +68,7 @@ final class DraftHandoffStore
         $normalizedStage = self::normalizeOptional($stage);
         $normalizedToOwnerKey = self::normalizeOptional($toOwnerKey);
         $normalizedToRole = self::normalizeOptional($toRole);
+        $normalizedSubjectId = self::normalizeOptional($subjectId);
 
         $now = CarbonImmutable::now('UTC');
         $expiresAtUtc = CarbonImmutable::instance($expiresAt)->setTimezone('UTC');
@@ -70,6 +81,7 @@ final class DraftHandoffStore
             'tenant_id' => $normalizedTenantId,
             'draft_id' => $normalizedDraftId,
             'form_key' => $normalizedFormKey,
+            'subject_id' => $normalizedSubjectId,
             'token_hash' => $tokenHash,
             'stage' => $normalizedStage,
             'from_owner_key' => $normalizedFromOwnerKey,
@@ -93,6 +105,7 @@ final class DraftHandoffStore
             expiresAt: $expiresAtUtc->format(DateTimeInterface::ATOM),
             claimedAt: null,
             createdAt: $now->format(DateTimeInterface::ATOM),
+            subjectId: $normalizedSubjectId,
         );
 
         return [
@@ -225,6 +238,7 @@ final class DraftHandoffStore
             ->where('expires_at', '>', $now)
             ->update([
                 'claimed_at' => $now,
+                'updated_at' => $now,
             ]);
 
         return $affected === 1;
@@ -235,19 +249,21 @@ final class DraftHandoffStore
      */
     public function pruneExpired(?int $maxBatches = null): int
     {
-        if ($maxBatches !== null && $maxBatches < 1) {
+        if ($maxBatches !== null && $maxBatches <= 0) {
             return 0;
         }
 
         $now = CarbonImmutable::now('UTC')->toDateTimeString();
+        $connection = $this->connection();
         $totalDeleted = 0;
         $batches = 0;
 
         while ($maxBatches === null || $batches < $maxBatches) {
             /** @var list<string> $ids */
-            $ids = $this->connection()->table($this->table)
+            $ids = $connection->table($this->table)
                 ->whereNotNull('expires_at')
                 ->where('expires_at', '<=', $now)
+                ->orderBy('expires_at')
                 ->limit(self::PRUNE_BATCH_SIZE)
                 ->pluck('id')
                 ->filter(static fn (mixed $id): bool => is_string($id) && $id !== '')
@@ -258,14 +274,16 @@ final class DraftHandoffStore
                 break;
             }
 
-            $deleted = $this->connection()->table($this->table)
+            $deleted = $connection->table($this->table)
                 ->whereIn('id', $ids)
+                ->whereNotNull('expires_at')
+                ->where('expires_at', '<=', $now)
                 ->delete();
 
             $totalDeleted += $deleted;
             $batches++;
 
-            if ($deleted === 0) {
+            if (count($ids) < self::PRUNE_BATCH_SIZE) {
                 break;
             }
         }
@@ -289,6 +307,7 @@ final class DraftHandoffStore
             expiresAt: self::formatIsoUtc(property_exists($row, 'expires_at') ? $row->expires_at : null) ?? $epochUtc,
             claimedAt: self::formatIsoUtc(property_exists($row, 'claimed_at') ? $row->claimed_at : null),
             createdAt: self::formatIsoUtc(property_exists($row, 'created_at') ? $row->created_at : null) ?? $epochUtc,
+            subjectId: self::stringProperty($row, 'subject_id'),
         );
     }
 

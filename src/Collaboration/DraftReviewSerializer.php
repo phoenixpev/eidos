@@ -18,6 +18,8 @@ final class DraftReviewSerializer
         bool $canReview,
         ?string $endpoint,
         bool $lockApprovedOnChangesRequested = true,
+        ?string $targetType = null,
+        ?string $targetId = null,
     ): array {
         if (! $enabled) {
             return [
@@ -29,6 +31,8 @@ final class DraftReviewSerializer
                     'lockApprovedOnChangesRequested' => $lockApprovedOnChangesRequested,
                     'lockedFields' => [],
                     'flaggedFields' => [],
+                    'targetType' => $targetType,
+                    'targetId' => $targetId,
                 ],
             ];
         }
@@ -63,6 +67,8 @@ final class DraftReviewSerializer
                 'lockApprovedOnChangesRequested' => $lockApprovedOnChangesRequested,
                 'lockedFields' => $locks['lockedFields'],
                 'flaggedFields' => $locks['flaggedFields'],
+                'targetType' => $targetType,
+                'targetId' => $targetId,
             ],
         ];
     }

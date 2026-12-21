@@ -14,6 +14,8 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\Log;
+use Throwable;
 
 final class ContextSigner
 {
@@ -42,6 +44,7 @@ final class ContextSigner
         string $expectedFormKey,
         bool $allowSchemaLoad = false,
         int|string|null $expectedTenantId = null,
+        bool $allowConsumedGuestLink = false,
     ): ContextTokenPayload {
         $payload = self::decodeAndValidateBase($token, $expectedFormKey, $expectedTenantId);
 
@@ -54,7 +57,7 @@ final class ContextSigner
         // 6. Owner key binding (guest_link:* tokens bind to the session minted by GuestFormController@show,
         //    or require the original signed guest token header for stateless JSON APIs).
         if (str_starts_with($payload->ownerKey, self::GUEST_LINK_PREFIX)) {
-            self::assertGuestLinkBinding($payload, $request, $expectedFormKey, $expectedTenantId);
+            self::assertGuestLinkBinding($payload, $request, $expectedFormKey, $expectedTenantId, $allowConsumedGuestLink);
         } elseif (! hash_equals($payload->ownerKey, self::resolveOwnerKey($request))) {
             throw new InvalidContextTokenException('The form context token does not match the current user or session.');
         }
@@ -136,6 +139,28 @@ final class ContextSigner
         $ttl = max(60, $expiresAt - Carbon::now()->getTimestamp());
 
         return self::guestLinkCacheStore()->add($key, true, $ttl);
+    }
+
+    public static function releaseGuestLink(
+        string $formKey,
+        string $linkId,
+        int|string|null $tenantId = null,
+    ): void {
+        try {
+            $key = self::guestLinkCacheKey($formKey, $linkId, $tenantId);
+            self::guestLinkCacheStore()->forget($key);
+        } catch (Throwable $exception) {
+            try {
+                if (IlluminateContainer::getInstance()->bound('log')) {
+                    Log::warning('Failed to release single-use guest link marker after rollback.', [
+                        'form_key' => $formKey,
+                        'exception' => $exception::class,
+                    ]);
+                }
+            } catch (Throwable) {
+                // Logging failures must never mask the primary rollback exception.
+            }
+        }
     }
 
     public static function guestLinkLockKey(string $formKey, string $linkId, int|string|null $tenantId = null): string
@@ -251,6 +276,7 @@ final class ContextSigner
         Request $request,
         string $expectedFormKey,
         int|string|null $expectedTenantId,
+        bool $allowConsumedGuestLink = false,
     ): void {
         $linkId = self::extractGuestLinkId($payload->ownerKey);
         if ($linkId === null) {
@@ -264,18 +290,24 @@ final class ContextSigner
             if (! is_string($storedBinding) || ! hash_equals($expectedBinding, $storedBinding)) {
                 throw new InvalidContextTokenException('The guest form context token does not match the current session.');
             }
+        } else {
+            $headerGuestToken = $request->header(self::GUEST_TOKEN_HEADER);
+            if (! is_string($headerGuestToken) || trim($headerGuestToken) === '') {
+                throw new InvalidContextTokenException('A verified guest link session or token header is required.');
+            }
 
-            return;
+            $guestPayload = self::verifyGuestToken(trim($headerGuestToken), $request, $expectedFormKey, $expectedTenantId);
+            if (! hash_equals($guestPayload->ownerKey, $payload->ownerKey)) {
+                throw new InvalidContextTokenException('The guest form context token does not match the provided guest link token.');
+            }
         }
 
-        $headerGuestToken = $request->header(self::GUEST_TOKEN_HEADER);
-        if (! is_string($headerGuestToken) || trim($headerGuestToken) === '') {
-            throw new InvalidContextTokenException('A verified guest link session or token header is required.');
-        }
-
-        $guestPayload = self::verifyGuestToken(trim($headerGuestToken), $request, $expectedFormKey, $expectedTenantId);
-        if (! hash_equals($guestPayload->ownerKey, $payload->ownerKey)) {
-            throw new InvalidContextTokenException('The guest form context token does not match the provided guest link token.');
+        if (
+            ! $allowConsumedGuestLink
+            && ($payload->meta['singleUse'] ?? false) === true
+            && self::isGuestLinkConsumed($expectedFormKey, $linkId, $expectedTenantId)
+        ) {
+            throw new InvalidContextTokenException('This guest link has already been used.');
         }
     }
 

@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace Eidos\Forms\Jobs;
 
 use Closure;
+use Eidos\Forms\Exceptions\FormClosedException;
 use Eidos\Forms\Exceptions\FormValidationException;
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Exceptions\OptimisticLockException;
+use Eidos\Forms\Exceptions\QuotaExceededException;
 use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Persistence\DeferredSubmissionStore;
@@ -184,6 +186,28 @@ final class ProcessDeferredSubmissionJob implements ShouldQueue
 
             try {
                 $result = $form->processDeferredSubmission($container, $claimed, $decoded);
+            } catch (FormClosedException $exception) {
+                $store->markFailed($this->deferredSubmissionId, $this->tenantId, 'form_closed');
+                $this->logEvent($container, 'warning', 'Deferred submission rejected because the form is closed.', [
+                    ...$this->correlationContext($claimed),
+                    'reason_code' => 'form_closed',
+                    'attempt' => $this->intProperty($claimed, 'attempts', 1),
+                    'max_attempts' => $this->intProperty($claimed, 'max_attempts', $this->tries),
+                    'exception' => $exception::class,
+                ]);
+
+                return;
+            } catch (QuotaExceededException $exception) {
+                $store->markFailed($this->deferredSubmissionId, $this->tenantId, 'quota_exceeded');
+                $this->logEvent($container, 'warning', 'Deferred submission rejected because the form quota is exhausted.', [
+                    ...$this->correlationContext($claimed),
+                    'reason_code' => 'quota_exceeded',
+                    'attempt' => $this->intProperty($claimed, 'attempts', 1),
+                    'max_attempts' => $this->intProperty($claimed, 'max_attempts', $this->tries),
+                    'exception' => $exception::class,
+                ]);
+
+                return;
             } catch (OptimisticLockException $exception) {
                 $store->markFailed($this->deferredSubmissionId, $this->tenantId, 'optimistic_lock_conflict');
                 $this->logEvent($container, 'warning', 'Deferred submission hit an optimistic lock conflict.', [

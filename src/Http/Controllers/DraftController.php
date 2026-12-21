@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Eidos\Forms\Http\Controllers;
 
 use Carbon\CarbonImmutable;
+use Eidos\Forms\Collaboration\DraftHandoffStore;
 use Eidos\Forms\Contracts\DraftDriverContract;
 use Eidos\Forms\Drivers\Draft\DraftKey;
 use Eidos\Forms\Drivers\Draft\DraftManager;
@@ -23,8 +24,10 @@ use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Validation\Factory as ValidatorFactory;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Symfony\Component\HttpFoundation\Response;
+use Throwable;
 
 final class DraftController
 {
@@ -130,6 +133,26 @@ final class DraftController
             lastActiveStep: $lastActiveStep,
             expiresAt: CarbonImmutable::now('UTC')->addDays($form->getConfig()->getDraftTtlDays()),
         ));
+
+        $handoffId = isset($context->meta['handoffId']) && is_string($context->meta['handoffId']) && trim($context->meta['handoffId']) !== ''
+            ? trim($context->meta['handoffId'])
+            : null;
+        if ($handoffId !== null && $this->container->bound(DraftHandoffStore::class)) {
+            try {
+                $this->container->make(DraftHandoffStore::class)->markClaimed($handoffId, $context->tenantId);
+            } catch (Throwable $exception) {
+                try {
+                    if ($this->container->bound('log')) {
+                        Log::warning('Failed to mark draft handoff claimed on draft save.', [
+                            'form_key' => $context->formId,
+                            'exception' => $exception::class,
+                        ]);
+                    }
+                } catch (Throwable) {
+                    // Logging failures must never fail draft persistence.
+                }
+            }
+        }
 
         return new JsonResponse(['draft' => $record->toApiArray($cleanValues)], $isNew ? 201 : 200);
     }

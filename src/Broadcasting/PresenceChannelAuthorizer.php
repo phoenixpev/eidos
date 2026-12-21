@@ -7,8 +7,11 @@ namespace Eidos\Forms\Broadcasting;
 use Closure;
 use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\Support\TenantContext;
+use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Support\Facades\Log;
 use InvalidArgumentException;
+use Throwable;
 
 final class PresenceChannelAuthorizer
 {
@@ -76,6 +79,7 @@ final class PresenceChannelAuthorizer
         int|string|null $userTenantId,
         int|string|null $channelTenantId,
         ?Closure $callback = null,
+        int|string|null $subjectId = null,
     ): array|false {
         if ($user === null || $user === false || trim($formKey) === '') {
             return false;
@@ -85,19 +89,25 @@ final class PresenceChannelAuthorizer
             $normalizedUserTenant = TenantContext::normalize($userTenantId);
             $normalizedChannelTenant = TenantContext::normalize($channelTenantId);
         } catch (InvalidTenantContextException) {
+            self::logWarning('invalid_tenant_context', $formKey, $subjectId);
+
             return false;
         }
 
         if ($normalizedUserTenant === null && $normalizedChannelTenant === null) {
             // Single-tenant mode match.
         } elseif ($normalizedUserTenant === null || $normalizedChannelTenant === null) {
+            self::logWarning('tenant_mismatch', $formKey, $subjectId);
+
             return false;
         } elseif (! hash_equals($normalizedUserTenant, $normalizedChannelTenant)) {
+            self::logWarning('tenant_mismatch', $formKey, $subjectId);
+
             return false;
         }
 
         if ($callback !== null) {
-            $result = $callback($user, $formKey, $normalizedChannelTenant);
+            $result = $callback($user, $formKey, $normalizedChannelTenant, $subjectId);
             if (! $result) {
                 return false;
             }
@@ -115,7 +125,32 @@ final class PresenceChannelAuthorizer
             }
         }
 
-        return self::defaultMemberPayload($user) ?? false;
+        $payload = self::defaultMemberPayload($user);
+        if ($payload === null) {
+            self::logWarning('missing_user_identifier', $formKey, $subjectId);
+
+            return false;
+        }
+
+        return $payload;
+    }
+
+    private static function logWarning(string $reasonCode, string $formKey, int|string|null $subjectId): void
+    {
+        try {
+            $container = IlluminateContainer::getInstance();
+            if (! $container->bound('log')) {
+                return;
+            }
+
+            Log::warning('Presence channel authorization denied.', [
+                'reason_code' => $reasonCode,
+                'form_key' => $formKey,
+                'has_subject' => $subjectId !== null && trim((string) $subjectId) !== '',
+            ]);
+        } catch (Throwable) {
+            // Logging failures must never break broadcast channel authorization.
+        }
     }
 
     /**
@@ -179,7 +214,7 @@ final class PresenceChannelAuthorizer
         return 'Member';
     }
 
-    private static function sanitizePrefix(string $prefix): string
+    public static function sanitizePrefix(string $prefix): string
     {
         $trimmed = trim($prefix);
         if ($trimmed === '') {

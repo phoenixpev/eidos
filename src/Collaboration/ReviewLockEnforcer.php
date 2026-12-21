@@ -106,23 +106,48 @@ final class ReviewLockEnforcer
         $hasDecision = false;
         $latestStatus = null;
         $latestTimestamp = null;
+        $latestId = '';
 
         foreach ($comments as $comment) {
             if (! in_array($comment->status, self::DECISION_STATUSES, true)) {
                 continue;
             }
 
-            $timestamp = self::parseUtc($comment->createdAt);
+            $timestamp = self::parseUtc($comment->updatedAt) ?? self::parseUtc($comment->createdAt);
             if (! $hasDecision) {
                 $hasDecision = true;
                 $latestTimestamp = $timestamp;
+                $latestId = $comment->id;
                 $latestStatus = $comment->status;
 
                 continue;
             }
 
-            if ($timestamp === null || $latestTimestamp === null || $timestamp->greaterThanOrEqualTo($latestTimestamp)) {
+            if ($timestamp !== null && $latestTimestamp !== null) {
+                if ($timestamp->greaterThan($latestTimestamp)) {
+                    $latestTimestamp = $timestamp;
+                    $latestId = $comment->id;
+                    $latestStatus = $comment->status;
+                } elseif ($timestamp->equalTo($latestTimestamp) && strcmp($comment->id, $latestId) >= 0) {
+                    $latestId = $comment->id;
+                    $latestStatus = $comment->status;
+                }
+
+                continue;
+            }
+
+            if ($timestamp === null && $latestTimestamp === null) {
+                if (strcmp($comment->id, $latestId) >= 0) {
+                    $latestId = $comment->id;
+                    $latestStatus = $comment->status;
+                }
+
+                continue;
+            }
+
+            if ($latestTimestamp === null) {
                 $latestTimestamp = $timestamp;
+                $latestId = $comment->id;
                 $latestStatus = $comment->status;
             }
         }

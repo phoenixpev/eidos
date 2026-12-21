@@ -6,15 +6,18 @@ use Carbon\CarbonImmutable;
 use Eidos\Forms\Collaboration\DraftHandoffStore;
 use Eidos\Forms\Collaboration\DraftReviewSerializer;
 use Eidos\Forms\Collaboration\ReviewCommentStore;
+use Eidos\Forms\Collaboration\ReviewLockEnforcer;
 use Eidos\Forms\Contracts\TenantResolverContract;
 use Eidos\Forms\Enums\FormMode;
 use Eidos\Forms\Facades\FormBuilder;
+use Eidos\Forms\Fields\PasswordInput;
 use Eidos\Forms\Fields\TextInput;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
 use Eidos\Forms\Support\NullTenantResolver;
 use Eidos\Forms\Tests\Fixtures\Models\Project;
 use Eidos\Forms\Tests\Fixtures\Models\TestUser;
+use Eidos\Forms\Tests\Fixtures\Support\CustomTestMiddleware;
 use Illuminate\Http\Request;
 use Illuminate\Session\ArraySessionHandler;
 use Illuminate\Session\Store;
@@ -391,11 +394,23 @@ it('creates a draft handoff storing only SHA-256 token_hash, validates stage, an
         'endpoint' => null,
     ]);
 
+    // Missing both toOwnerKey and toRole on non-guest form fails closed with 422 and security headers.
+    $missingRecipientResp = $this->actingAs($alice)
+        ->withHeader('X-Form-Context-Token', $aliceToken)
+        ->postJson("/_form-builder/handoff-enabled-test/drafts/{$draftId}/handoff", [
+            'stage' => 'legal',
+        ])
+        ->assertStatus(422)
+        ->assertJsonValidationErrors(['toOwnerKey'])
+        ->assertHeader('Referrer-Policy', 'no-referrer');
+    expect((string) $missingRecipientResp->headers->get('Cache-Control'))->toContain('no-store');
+
     // Invalid stage outside configured stages is rejected with 422.
     $this->actingAs($alice)
         ->withHeader('X-Form-Context-Token', $aliceToken)
         ->postJson("/_form-builder/handoff-enabled-test/drafts/{$draftId}/handoff", [
             'stage' => 'unconfigured_stage',
+            'toRole' => 'legal',
         ])
         ->assertStatus(422)
         ->assertJsonValidationErrors(['stage']);
@@ -405,11 +420,12 @@ it('creates a draft handoff storing only SHA-256 token_hash, validates stage, an
         ->withHeader('X-Form-Context-Token', $aliceToken)
         ->postJson('/_form-builder/handoff-enabled-test/drafts/not-a-uuid/handoff', [
             'stage' => 'legal',
+            'toRole' => 'legal',
         ])
         ->assertNotFound()
         ->assertJsonPath('error', 'draft_not_found');
 
-    // Happy path: owner creates handoff (201 { id, url, stage, expiresAt }).
+    // Happy path: owner creates handoff (201 { id, url, stage, expiresAt }) with security headers.
     $handoffResp = $this->actingAs($alice)
         ->withHeader('X-Form-Context-Token', $aliceToken)
         ->postJson("/_form-builder/handoff-enabled-test/drafts/{$draftId}/handoff", [
@@ -418,8 +434,10 @@ it('creates a draft handoff storing only SHA-256 token_hash, validates stage, an
             'expiresInHours' => 24,
         ])
         ->assertCreated()
+        ->assertHeader('Referrer-Policy', 'no-referrer')
         ->assertJsonStructure(['id', 'url', 'stage', 'expiresAt'])
         ->assertJsonPath('stage', 'legal');
+    expect((string) $handoffResp->headers->get('Cache-Control'))->toContain('no-store');
 
     $handoffId = (string) $handoffResp->json('id');
     $handoffUrl = (string) $handoffResp->json('url');
@@ -615,11 +633,18 @@ it('verifies signature, tenant isolation, recipient restrictions, expiry, securi
     expect($nodes)->not->toHaveKey('hidden_in_legal');
     expect($nodes['intake_only_edit']['readonly'])->toBeTrue();
 
-    $claimedAt = DB::table('form_draft_handoffs')->where('id', $handoffId)->value('claimed_at');
-    expect($claimedAt)->not->toBeNull();
+    // GET remains strictly read-only (does not claim even on normal GET or prefetch).
+    $claimedAtAfterGet = DB::table('form_draft_handoffs')->where('id', $handoffId)->value('claimed_at');
+    expect($claimedAtAfterGet)->toBeNull();
 
-    // Atomic claim: second markClaimed() call returns false, wrong tenant returns false.
+    // Atomic claim sets claimed_at and updated_at: first markClaimed() returns true, second returns false, wrong tenant returns false.
     $handoffStore = app(DraftHandoffStore::class);
+    $beforeClaim = DB::table('form_draft_handoffs')->where('id', $handoffId)->value('updated_at');
+    $this->travelTo(CarbonImmutable::now('UTC')->addSeconds(5));
+    expect($handoffStore->markClaimed($handoffId, 'tenant-a'))->toBeTrue();
+    $claimedRow = DB::table('form_draft_handoffs')->where('id', $handoffId)->first();
+    expect($claimedRow->claimed_at)->not->toBeNull();
+    expect((string) $claimedRow->updated_at)->not->toBe((string) $beforeClaim);
     expect($handoffStore->markClaimed($handoffId, 'tenant-a'))->toBeFalse();
     expect($handoffStore->markClaimed($handoffId, 'tenant-b'))->toBeFalse();
 
@@ -982,6 +1007,16 @@ it('enforces valid review comment status transitions and tracks resolved metadat
         ->assertOk()
         ->assertJsonPath('comment.status', 'changes_requested')
         ->assertJsonPath('comment.resolvedAt', null);
+
+    // resolved -> comment is now allowed and clears resolved metadata.
+    $this->patchJson("/_form-builder/reviews-enabled-test/reviews/{$crId}", ['status' => 'resolved'])
+        ->assertOk()
+        ->assertJsonPath('comment.status', 'resolved');
+    $reopenedComment = $this->patchJson("/_form-builder/reviews-enabled-test/reviews/{$crId}", ['status' => 'comment'])
+        ->assertOk()
+        ->assertJsonPath('comment.status', 'comment')
+        ->assertJsonPath('comment.resolvedAt', null);
+    expect($reopenedComment->json('comment.resolvedAt'))->toBeNull();
 });
 
 it('rejects invalid review comment status transitions with 422', function (string $initialStatus, string $invalidNext): void {
@@ -1005,13 +1040,13 @@ it('rejects invalid review comment status transitions with 422', function (strin
         'status' => $invalidNext,
     ])
         ->assertStatus(422)
-        ->assertJsonValidationErrors(['status']);
+        ->assertJsonValidationErrors(['status'])
+        ->assertJsonPath('message', 'The requested review status transition is not allowed.');
 })->with([
     'comment to approved' => ['comment', 'approved'],
     'comment to changes_requested' => ['comment', 'changes_requested'],
     'approved to comment' => ['approved', 'comment'],
     'changes_requested to comment' => ['changes_requested', 'comment'],
-    'resolved to comment' => ['resolved', 'comment'],
 ]);
 
 it('serializes lockedFields, flaggedFields, and stdClass {} for empty reviewComments via DraftReviewSerializer and SchemaSerializer', function (): void {
@@ -1029,6 +1064,8 @@ it('serializes lockedFields, flaggedFields, and stdClass {} for empty reviewComm
         'lockApprovedOnChangesRequested' => true,
         'lockedFields' => [],
         'flaggedFields' => [],
+        'targetType' => 'record',
+        'targetId' => (string) $project->id,
     ]);
 
     // Disabled DraftReviewSerializer returns safe disabled config.
@@ -1046,6 +1083,8 @@ it('serializes lockedFields, flaggedFields, and stdClass {} for empty reviewComm
         'lockApprovedOnChangesRequested' => true,
         'lockedFields' => [],
         'flaggedFields' => [],
+        'targetType' => null,
+        'targetId' => null,
     ]);
     expect($disabledSerialized['reviewComments'])->toBe([]);
 
@@ -1214,4 +1253,307 @@ it('serializes FormMode::Comparison with originalValues and proposedValues and s
     expect($emptyProps['proposedValues'])->toBeInstanceOf(stdClass::class);
     expect(json_encode($emptyProps['originalValues'], JSON_THROW_ON_ERROR))->toBe('{}');
     expect(json_encode($emptyProps['proposedValues'], JSON_THROW_ON_ERROR))->toBe('{}');
+});
+
+it('closes Gate 3C review contract, IDOR, filtering, updatedAt ordering, comparison redaction, and handoff stage/claim regressions', function (): void {
+    $owner = TestUser::query()->create(['name' => 'Handoff Owner', 'email' => 'ho-3c@test.local', 'role' => 'user']);
+    $reviewer = TestUser::query()->create(['name' => 'Handoff Reviewer', 'email' => 'hr-3c@test.local', 'role' => 'reviewer']);
+
+    // 1. DraftHandoffController::show() executes form middleware and stays read-only on GET/prefetch;
+    //    stage is restored on BOTH /validate (Precognition) and submit(), and prior-stage draft values
+    //    restore into $originalState for canEdit(false) fields.
+    $stageForm = new class extends AbstractForm
+    {
+        public static int $middlewareHits = 0;
+
+        public function id(): string
+        {
+            return 'handoff-stage-regression';
+        }
+
+        public function configure(FormConfig $config): void
+        {
+            $config
+                ->endpoint('/handoff-stage-regression', 'POST')
+                ->drafts(enabled: true, driver: 'database', ttlDays: 30)
+                ->handoff(enabled: true, stages: ['intake', 'legal'])
+                ->reviews(
+                    enabled: true,
+                    canReview: static fn (array $ctx): bool => isset($ctx['user']) && ($ctx['user']->role ?? null) === 'reviewer'
+                        && ($ctx['stage'] ?? null) === 'legal',
+                );
+        }
+
+        public function middleware(): array
+        {
+            return [CustomTestMiddleware::class];
+        }
+
+        public function schema(): array
+        {
+            return [
+                TextInput::make('title')->label('Title')->required(),
+                TextInput::make('legal_note')
+                    ->label('Legal Note')
+                    ->required()
+                    ->canSee(static fn (array $ctx): bool => ($ctx['stage'] ?? null) === 'legal'),
+                TextInput::make('intake_locked')
+                    ->label('Intake Locked')
+                    ->canEdit(static fn (array $ctx): bool => ($ctx['stage'] ?? null) !== 'legal'),
+                TextInput::make('admin_secret')
+                    ->label('Admin Secret')
+                    ->canSee(static fn (array $ctx): bool => ($ctx['user']->role ?? null) === 'admin'),
+            ];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return $data;
+        }
+    };
+    $stageFormClass = $stageForm::class;
+    FormBuilder::register($stageFormClass);
+
+    $ownerToken = $stageForm->toInertiaProps(hrRequestFor($owner))['contextToken'];
+    $draftId = (string) $this->actingAs($owner)
+        ->withHeader('X-Form-Context-Token', $ownerToken)
+        ->postJson('/_form-builder/handoff-stage-regression/drafts', [
+            'values' => [
+                'title' => 'Stage Deal',
+                'intake_locked' => 'Original Intake Value',
+                'admin_secret' => 'Top Secret Value',
+            ],
+        ])
+        ->assertCreated()
+        ->json('draft.id');
+
+    $handoffCreate = $this->actingAs($owner)
+        ->withHeader('X-Form-Context-Token', $ownerToken)
+        ->postJson("/_form-builder/handoff-stage-regression/drafts/{$draftId}/handoff", [
+            'stage' => 'legal',
+            'toRole' => 'reviewer',
+        ])
+        ->assertCreated();
+    $handoffId = (string) $handoffCreate->json('id');
+    $handoffUrl = (string) $handoffCreate->json('url');
+
+    // Prefetch GET keeps claimed_at null and runs form middleware (CustomTestMiddleware sets X-Form-Middleware-Ran).
+    $showResp = $this->withoutHeader('X-Form-Context-Token')
+        ->actingAs($reviewer)
+        ->withHeader('Sec-Purpose', 'prefetch')
+        ->getJson($handoffUrl)
+        ->assertOk()
+        ->assertHeader('X-Form-Middleware-Ran', '1');
+    expect(DB::table('form_draft_handoffs')->where('id', $handoffId)->value('claimed_at'))->toBeNull();
+
+    $recipientToken = (string) $showResp->json('contextToken');
+
+    // Precognition /validate restores handoffStage so required legal_note is enforced!
+    $this->actingAs($reviewer)
+        ->withHeader('X-Form-Context-Token', $recipientToken)
+        ->postJson('/_form-builder/handoff-stage-regression/validate', [
+            'title' => 'Stage Deal',
+        ])
+        ->assertStatus(422)
+        ->assertJsonValidationErrors(['legal_note']);
+
+    // Review comment endpoint derives targetType/targetId from handoffDraftId AND propagates handoffStage into canReview($ctx)!
+    $commentResp = $this->actingAs($reviewer)
+        ->withHeader('X-Form-Context-Token', $recipientToken)
+        ->postJson('/_form-builder/handoff-stage-regression/reviews', [
+            'fieldPath' => 'title',
+            'body' => '',
+            'status' => 'approved',
+        ])
+        ->assertCreated()
+        ->assertJsonPath('comment.body', '')
+        ->assertJsonPath('comment.status', 'approved')
+        ->assertJsonPath('lockedFields', [])
+        ->assertJsonPath('flaggedFields', []);
+    expect($commentResp->json('reviews'))->toBe(['lockedFields' => [], 'flaggedFields' => []]);
+
+    // Hidden field comment is filtered out of ReviewCommentController::index() AND SchemaSerializer!
+    app(ReviewCommentStore::class)->create(
+        'handoff-stage-regression',
+        'draft',
+        $draftId,
+        'admin_secret',
+        'user:999',
+        'Admin',
+        'Secret review note',
+        'changes_requested',
+    );
+    $indexResp = $this->actingAs($reviewer)
+        ->withHeader('X-Form-Context-Token', $recipientToken)
+        ->getJson('/_form-builder/handoff-stage-regression/reviews')
+        ->assertOk();
+    expect($indexResp->json('data'))->toHaveKey('title');
+    expect($indexResp->json('data'))->not->toHaveKey('admin_secret');
+
+    // Empty body on status='comment' is rejected with 422.
+    $this->actingAs($reviewer)
+        ->withHeader('X-Form-Context-Token', $recipientToken)
+        ->postJson('/_form-builder/handoff-stage-regression/reviews', [
+            'fieldPath' => 'title',
+            'body' => '   ',
+            'status' => 'comment',
+        ])
+        ->assertStatus(422)
+        ->assertJsonValidationErrors(['body']);
+
+    // Prototype segment names are rejected in both controller and store.
+    foreach (['__proto__', 'items.constructor.x', 'prototype'] as $badPath) {
+        $this->actingAs($reviewer)
+            ->withHeader('X-Form-Context-Token', $recipientToken)
+            ->postJson('/_form-builder/handoff-stage-regression/reviews', [
+                'fieldPath' => $badPath,
+                'body' => 'Bad path',
+                'status' => 'comment',
+            ])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['fieldPath']);
+
+        expect(static fn () => app(ReviewCommentStore::class)->create(
+            'handoff-stage-regression',
+            'draft',
+            $draftId,
+            $badPath,
+            'user:1',
+            'Tester',
+            'Bad path',
+        ))->toThrow(InvalidArgumentException::class);
+    }
+
+    // Submit with handoff token restores stage AND restores prior-stage draft value for canEdit(false) intake_locked,
+    // AND marks the handoff claimed on submit!
+    $submitReq = Request::create('/handoff-stage-regression', 'POST', [
+        'title' => 'Stage Deal Final',
+        'legal_note' => 'Approved by legal',
+        'intake_locked' => 'TAMPERED BY LEGAL',
+    ]);
+    $submitReq->headers->set('X-Form-Context-Token', $recipientToken);
+    $submitReq->headers->set('Accept', 'application/json');
+    $submitReq->setUserResolver(static fn (): TestUser => $reviewer);
+
+    $submitted = (new $stageFormClass)->submit($submitReq);
+    // 'title' was approved while 'admin_secret' had changes_requested, so server-side lock restores draft 'Stage Deal'.
+    expect($submitted['title'])->toBe('Stage Deal');
+    expect($submitted['legal_note'])->toBe('Approved by legal');
+    expect($submitted['intake_locked'])->toBe('Original Intake Value');
+    expect(DB::table('form_draft_handoffs')->where('id', $handoffId)->value('claimed_at'))->not->toBeNull();
+
+    // 2. Non-handoff active draft stamps activeDraftId in contextToken and enforces locks without ->withDraft().
+    $activeDraftProps = ReviewsEnabledTestForm::make()->withDraft($draftId)->toInertiaProps(hrRequestFor($owner));
+    $activeDraftToken = (string) $activeDraftProps['contextToken'];
+    $store = app(ReviewCommentStore::class);
+    $ownDraftResp = $this->actingAs($owner)
+        ->withHeader('X-Form-Context-Token', $activeDraftToken)
+        ->postJson('/_form-builder/reviews-enabled-test/drafts', [
+            'values' => ['title' => 'Locked Draft', 'status' => 'needs_fix'],
+        ])
+        ->assertCreated();
+    $ownDraftId = (string) $ownDraftResp->json('draft.id');
+    $ownProps = ReviewsEnabledTestForm::make()->withDraft($ownDraftId)->toInertiaProps(hrRequestFor($owner));
+    $ownToken = (string) $ownProps['contextToken'];
+
+    $store->create('reviews-enabled-test', 'draft', $ownDraftId, 'title', 'user:'.$reviewer->id, 'Reviewer', '', 'approved');
+    $store->create('reviews-enabled-test', 'draft', $ownDraftId, 'status', 'user:'.$reviewer->id, 'Reviewer', '', 'changes_requested');
+
+    $submitNoChain = Request::create('/reviews-enabled-test', 'POST', [
+        'title' => 'TAMPERED',
+        'status' => 'fixed',
+    ]);
+    $submitNoChain->headers->set('X-Form-Context-Token', $ownToken);
+    $submitNoChain->headers->set('Accept', 'application/json');
+    $submitNoChain->setUserResolver(static fn (): TestUser => $owner);
+
+    $noChainResult = ReviewsEnabledTestForm::make()->submit($submitNoChain);
+    expect($noChainResult['title'])->toBe('Locked Draft');
+    expect($noChainResult['status'])->toBe('fixed');
+
+    // 3. IDOR fix: targetType=record with null context->subjectId ALWAYS returns 403 even when canReview is true!
+    $nullSubjectReviewerToken = ReviewsEnabledTestForm::make()->toInertiaProps(hrRequestFor($reviewer))['contextToken'];
+    $project = Project::query()->create(['title' => 'Protected Project', 'status' => 'draft']);
+    $this->actingAs($reviewer)
+        ->withHeader('X-Form-Context-Token', $nullSubjectReviewerToken)
+        ->getJson("/_form-builder/reviews-enabled-test/reviews?targetType=record&targetId={$project->id}")
+        ->assertForbidden()
+        ->assertJsonPath('error', 'review_forbidden');
+    $this->actingAs($reviewer)
+        ->withHeader('X-Form-Context-Token', $nullSubjectReviewerToken)
+        ->postJson('/_form-builder/reviews-enabled-test/reviews', [
+            'targetType' => 'record',
+            'targetId' => (string) $project->id,
+            'fieldPath' => 'title',
+            'body' => 'IDOR attempt',
+        ])
+        ->assertForbidden()
+        ->assertJsonPath('error', 'review_forbidden');
+
+    // 4. ReviewLockEnforcer orders decisions by updatedAt so PATCH on an earlier comment wins.
+    $this->travelTo(CarbonImmutable::parse('2026-12-21 10:00:00 UTC'));
+    $first = $store->create('reviews-enabled-test', 'record', (string) $project->id, 'title', 'user:'.$reviewer->id, 'Reviewer', 'Early', 'changes_requested');
+    $this->travelTo(CarbonImmutable::parse('2026-12-21 10:05:00 UTC'));
+    $store->create('reviews-enabled-test', 'record', (string) $project->id, 'title', 'user:'.$reviewer->id, 'Reviewer', 'Later', 'approved');
+    $this->travelTo(CarbonImmutable::parse('2026-12-21 10:10:00 UTC'));
+    $store->updateStatus($first->id, 'reviews-enabled-test', 'resolved', 'user:'.$reviewer->id);
+
+    $locks = ReviewLockEnforcer::resolveLocks(
+        $store->listGrouped('reviews-enabled-test', 'record', (string) $project->id),
+        true,
+    );
+    expect($locks['flaggedFields'])->toBe([]);
+
+    // 5. listGrouped() respects safety cap $limit.
+    expect($store->listGrouped('reviews-enabled-test', 'record', (string) $project->id, limit: 1)['title'])->toHaveCount(1);
+
+    // 6. DraftHandoffStore persists and hydrates nullable subjectId.
+    $withSubject = app(DraftHandoffStore::class)->create(
+        draftId: $ownDraftId,
+        formKey: 'reviews-enabled-test',
+        fromOwnerKey: 'user:'.$owner->id,
+        expiresAt: CarbonImmutable::now('UTC')->addHours(2),
+        stage: 'legal',
+        toRole: 'reviewer',
+        subjectId: (string) $project->id,
+    );
+    expect($withSubject['record']->subjectId)->toBe((string) $project->id);
+    expect(app(DraftHandoffStore::class)->findByToken($withSubject['token'], 'reviews-enabled-test')?->subjectId)
+        ->toBe((string) $project->id);
+
+    // 7. FormMode::Comparison strips PasswordInput, sensitive(), redacted(), and encrypted() paths.
+    $secretCompareForm = new class extends AbstractForm
+    {
+        public function id(): string
+        {
+            return 'comparison-secret-test';
+        }
+
+        public function configure(FormConfig $config): void
+        {
+            $config->endpoint('/comparison-secret-test', 'POST')->mode(FormMode::Comparison);
+        }
+
+        public function schema(): array
+        {
+            return [
+                TextInput::make('title'),
+                PasswordInput::make('password'),
+                TextInput::make('ssn')->sensitive(),
+                TextInput::make('api_key')->redacted(),
+                TextInput::make('tax_id')->encrypted(),
+            ];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return $data;
+        }
+    };
+    $cmpProps = $secretCompareForm->compare(
+        ['title' => 'Old', 'password' => 'p1', 'ssn' => '111', 'api_key' => 'k1', 'tax_id' => 't1'],
+        ['title' => 'New', 'password' => 'p2', 'ssn' => '222', 'api_key' => 'k2', 'tax_id' => 't2'],
+    )->toInertiaProps(hrRequestFor($owner));
+    expect($cmpProps['originalValues'])->toBe(['title' => 'Old']);
+    expect($cmpProps['proposedValues'])->toBe(['title' => 'New']);
 });

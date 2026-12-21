@@ -35,12 +35,21 @@ final class ReviewCommentStore
         'record',
     ];
 
+    public const DEFAULT_LIST_LIMIT = 500;
+
+    /** @var list<string> */
+    public const FORBIDDEN_PATH_SEGMENTS = [
+        '__proto__',
+        'constructor',
+        'prototype',
+    ];
+
     /** @var array<string, list<string>> */
     public const ALLOWED_TRANSITIONS = [
         'comment' => ['resolved'],
         'changes_requested' => ['resolved', 'approved'],
         'approved' => ['changes_requested', 'resolved'],
-        'resolved' => ['changes_requested', 'approved'],
+        'resolved' => ['comment', 'changes_requested', 'approved'],
     ];
 
     private readonly string $table;
@@ -70,19 +79,36 @@ final class ReviewCommentStore
         string $targetType,
         string $targetId,
         int|string|null $tenantId = null,
+        ?int $limit = self::DEFAULT_LIST_LIMIT,
     ): array {
         $normalizedTenantId = TenantContext::normalize($tenantId);
         $normalizedFormKey = self::requireNonEmpty($formKey, 'formKey');
         $normalizedTargetType = self::validateTargetType($targetType);
         $normalizedTargetId = self::requireNonEmpty($targetId, 'targetId');
 
-        $rows = $this->applyTenantScope($this->connection()->table($this->table), $normalizedTenantId)
+        if ($limit !== null && $limit < 1) {
+            return [];
+        }
+
+        $query = $this->applyTenantScope($this->connection()->table($this->table), $normalizedTenantId)
             ->where('form_key', $normalizedFormKey)
             ->where('target_type', $normalizedTargetType)
-            ->where('target_id', $normalizedTargetId)
-            ->orderBy('created_at')
-            ->orderBy('id')
-            ->get();
+            ->where('target_id', $normalizedTargetId);
+
+        if ($limit !== null) {
+            $rows = $query
+                ->orderByDesc('created_at')
+                ->orderByDesc('id')
+                ->limit($limit)
+                ->get()
+                ->reverse()
+                ->values();
+        } else {
+            $rows = $query
+                ->orderBy('created_at')
+                ->orderBy('id')
+                ->get();
+        }
 
         $grouped = [];
         foreach ($rows as $row) {
@@ -142,8 +168,8 @@ final class ReviewCommentStore
         $normalizedFieldPath = self::validateFieldPath($fieldPath);
         $normalizedAuthorKey = self::requireNonEmpty($authorKey, 'authorKey');
         $normalizedAuthorName = self::requireNonEmpty($authorName, 'authorName');
-        $normalizedBody = self::validateBody($body);
         $normalizedStatus = self::validateStatus($status);
+        $normalizedBody = self::validateBody($body, $normalizedStatus);
 
         $now = CarbonImmutable::now('UTC');
         $nowDb = $now->toDateTimeString();
@@ -364,12 +390,21 @@ final class ReviewCommentStore
             throw new InvalidArgumentException('The [fieldPath] value must not exceed '.self::MAX_FIELD_PATH_LENGTH.' characters.');
         }
 
+        foreach (explode('.', $trimmed) as $segment) {
+            if (in_array($segment, self::FORBIDDEN_PATH_SEGMENTS, true)) {
+                throw new InvalidArgumentException('The [fieldPath] value contains a forbidden segment.');
+            }
+        }
+
         return $trimmed;
     }
 
-    private static function validateBody(string $body): string
+    private static function validateBody(string $body, string $status = 'comment'): string
     {
-        $trimmed = self::requireNonEmpty($body, 'body');
+        $trimmed = $status === 'comment'
+            ? self::requireNonEmpty($body, 'body')
+            : trim($body);
+
         if (mb_strlen($trimmed, 'UTF-8') > self::MAX_BODY_LENGTH) {
             throw new InvalidArgumentException('The [body] value must not exceed '.self::MAX_BODY_LENGTH.' characters.');
         }
