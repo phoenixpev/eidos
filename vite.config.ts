@@ -26,6 +26,7 @@ export default defineConfig({
         lib: {
             entry: {
                 index: resolve(__dirname, 'resources/js/index.ts'),
+                dev: resolve(__dirname, 'resources/js/dev.ts'),
                 'icons/lucide': resolve(__dirname, 'resources/js/icons/lucide.ts'),
             },
             formats: ['es', 'cjs'],
@@ -38,6 +39,7 @@ export default defineConfig({
                     '@inertiajs/vue3',
                     'reka-ui',
                     '@lucide/vue',
+                    '@tanstack/vue-virtual',
                     'tailwindcss',
                     'clsx',
                     'tailwind-merge',

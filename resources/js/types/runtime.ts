@@ -16,6 +16,27 @@ import type {
 
 export type FormState = 'idle' | 'submitting' | 'invalid' | 'saving';
 
+export type FormDebugLogKind =
+    | 'precognition'
+    | 'options'
+    | 'lookup'
+    | 'draft'
+    | 'autosave'
+    | 'submit'
+    | 'autofill';
+
+export interface FormDebugLogEntry {
+    id: number;
+    timestamp: string;
+    kind: FormDebugLogKind;
+    url: string;
+    status: number | null;
+    durationMs: number;
+    paths: string[];
+    ok: boolean;
+    errorCount: number;
+}
+
 export type FieldValueSource = 'user' | 'formula' | 'default' | 'lookup' | 'system';
 
 export type FormSubmitMode = 'inertia' | 'json';
@@ -302,4 +323,6 @@ export interface FormBuilderRuntime {
     executeAction: (action: ActionSchema) => Promise<void>;
     bypassDirtyGuard: () => void;
     snapshotValues: () => DeepReadonly<Record<string, unknown>>;
+    debugLog?: Readonly<Ref<readonly FormDebugLogEntry[]>>;
+    clearDebugLog?: () => void;
 }
