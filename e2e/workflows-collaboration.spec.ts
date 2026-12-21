@@ -154,7 +154,7 @@ test.describe('Workflows, comparison diffs, reviews, and extensibility', () => {
         const reviewForm = page.locator(`form[data-form-id="${REVIEW_FORM_ID}"]`);
         await expect(reviewForm).toBeVisible();
 
-        // Consent checkbox renders label + description; serialized schema carries consentText template
+        // Consent checkbox renders label, description, and interpolated consent text; serialized schema carries template
         const consentCheckbox = reviewForm.getByRole('checkbox', { name: 'Review Terms Consent' });
         await expect(consentCheckbox).toBeVisible();
         await expect(
@@ -162,6 +162,11 @@ test.describe('Workflows, comparison diffs, reviews, and extensibility', () => {
                 'Captures an immutable server-side consent snapshot with the interpolated project name.',
             ),
         ).toBeVisible();
+        const renderedConsentText = reviewForm.locator('[data-slot="checkbox-consent-text"]');
+        await expect(renderedConsentText).toBeVisible();
+        await expect(renderedConsentText).toContainText(
+            'I agree to the review terms for Q1 Platform Modernization.',
+        );
         await consentCheckbox.check();
         await expect(consentCheckbox).toBeChecked();
 
