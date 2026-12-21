@@ -35,6 +35,9 @@ export const DATA_SLOT = {
     fieldHint: 'field-hint',
     fieldInput: 'field-input',
     fieldError: 'field-error',
+    fieldWarning: 'field-warning',
+    fieldPositive: 'field-positive',
+    fieldInfo: 'field-info',
     fieldCount: 'field-count',
     section: 'section',
     sectionHeader: 'section-header',
@@ -47,4 +50,5 @@ export const DATA_SLOT = {
     autosaveBanner: 'autosave-banner',
     autosaveStatus: 'autosave-status',
     errorSummary: 'error-summary',
+    warningSummary: 'warning-summary',
 } as const;

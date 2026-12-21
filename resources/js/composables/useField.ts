@@ -2,12 +2,14 @@ import { computed, toValue, type MaybeRefOrGetter } from 'vue';
 import {
     buildFieldCountId,
     buildFieldErrorId,
+    buildFieldFeedbackId,
     buildFieldHintId,
     buildFieldId,
+    buildFieldWarningId,
 } from '../engine/id';
 import { applyMask, unmaskValue } from '../engine/mask';
 import { resolveFieldModelPath } from '../engine/path';
-import type { FieldSchema, RepeaterRowScope } from '../types';
+import type { ActionableErrorPayload, FieldSchema, RepeaterRowScope } from '../types';
 import { useFormRuntime, useRepeaterRow } from './context';
 
 export interface UseFieldOptions {
@@ -35,6 +37,8 @@ export function useField<TValue = unknown>(
     const id = computed(() => buildFieldId(runtime.schema.value.id, path.value));
     const hintId = computed(() => buildFieldHintId(id.value));
     const errorId = computed(() => buildFieldErrorId(id.value));
+    const warningId = computed(() => buildFieldWarningId(id.value));
+    const feedbackId = computed(() => buildFieldFeedbackId(id.value));
     const countId = computed(() => buildFieldCountId(id.value));
 
     const effective = computed(() =>
@@ -62,6 +66,19 @@ export function useField<TValue = unknown>(
     });
 
     const hasError = computed(() => rawErrors.value.length > 0);
+    const warnings = computed<string[]>(() => runtime.getWarnings(path.value));
+    const hasWarning = computed(
+        () => !hasError.value && warnings.value.some((msg) => msg.trim().length > 0),
+    );
+    const positiveFeedback = computed<string | null>(() =>
+        !hasError.value && !hasWarning.value ? runtime.getPositiveFeedback(path.value) : null,
+    );
+    const infoFeedback = computed<string | null>(() =>
+        !hasError.value ? runtime.getInfoFeedback(path.value) : null,
+    );
+    const actionableErrors = computed<ActionableErrorPayload[]>(() =>
+        runtime.getActionableErrors(path.value),
+    );
     const touched = computed(() => runtime.isTouched(path.value));
     const isTouchedByUser = computed(() => runtime.isTouchedByUser(path.value));
     const dirty = computed(() => runtime.isFieldDirty(path.value));
@@ -98,6 +115,12 @@ export function useField<TValue = unknown>(
         if (hasError.value && errorDisplay.value.placement !== 'summary_only') {
             ids.push(errorId.value);
         }
+        if (hasWarning.value) {
+            ids.push(warningId.value);
+        }
+        if (positiveFeedback.value?.trim() || infoFeedback.value?.trim()) {
+            ids.push(feedbackId.value);
+        }
         return ids.length > 0 ? ids.join(' ') : undefined;
     });
 
@@ -128,6 +151,8 @@ export function useField<TValue = unknown>(
         id,
         hintId,
         errorId,
+        warningId,
+        feedbackId,
         countId,
         effective,
         value,
@@ -137,6 +162,11 @@ export function useField<TValue = unknown>(
         errors,
         errorDisplay,
         hasError,
+        warnings,
+        hasWarning,
+        positiveFeedback,
+        infoFeedback,
+        actionableErrors,
         touched,
         isTouchedByUser,
         dirty,
