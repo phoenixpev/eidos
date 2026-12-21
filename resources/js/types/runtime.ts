@@ -14,6 +14,21 @@ import type {
 
 export type FormState = 'idle' | 'submitting' | 'invalid' | 'saving';
 
+export type FieldValueSource = 'user' | 'formula' | 'default' | 'lookup' | 'system';
+
+export type FormSubmitMode = 'inertia' | 'json';
+
+export interface SetValueOptions {
+    source?: FieldValueSource;
+}
+
+export interface LookupResponsePayload {
+    found: boolean;
+    values: Record<string, unknown>;
+    message: string | null;
+    meta: Record<string, unknown>;
+}
+
 export type AutosaveStatusState = 'idle' | 'saving' | 'saved' | 'error';
 
 export type StepStatus = 'active' | 'complete' | 'incomplete' | 'has-errors';
