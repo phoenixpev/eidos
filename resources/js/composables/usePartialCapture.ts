@@ -2,18 +2,13 @@ import { getCurrentScope, onScopeDispose, toValue, type MaybeRefOrGetter } from 
 import { formFetch } from '../engine/http';
 import { getPathSegments, isSafeKey, setByPathMutable } from '../engine/path';
 import { sanitizeSameOriginUrl } from '../engine/urlSafety';
+import type { FormPartialCaptureConfig } from '../types';
+
+export type { FormPartialCaptureConfig };
 
 const PARTIAL_CAPTURE_TIMEOUT_MS = 4000;
 const DEFAULT_BLUR_DEBOUNCE_MS = 250;
 const HTTP_SCHEME_RE = /^https?:\/\//i;
-
-export interface FormPartialCaptureConfig {
-    enabled: boolean;
-    endpoint: string | null;
-    fields: string[];
-    onStepChange: boolean;
-    onBlur: boolean;
-}
 
 export interface UsePartialCaptureOptions {
     config: MaybeRefOrGetter<FormPartialCaptureConfig | null | undefined>;
