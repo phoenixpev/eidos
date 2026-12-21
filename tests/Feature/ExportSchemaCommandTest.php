@@ -317,3 +317,110 @@ it('runs service-provider-registered form-builder:export-schema command across a
         File::deleteDirectory($tempDir);
     }
 });
+
+final class ExportAlphaNoCollisionForm extends AbstractForm
+{
+    public function id(): string
+    {
+        return 'alpha-form';
+    }
+
+    public function schema(): array
+    {
+        return [TextInput::make('title')];
+    }
+
+    public function handle(mixed $data): mixed
+    {
+        return $data;
+    }
+}
+
+final class ExportDotCollisionForm extends AbstractForm
+{
+    public function id(): string
+    {
+        return 'order.form';
+    }
+
+    public function schema(): array
+    {
+        return [TextInput::make('title')];
+    }
+
+    public function handle(mixed $data): mixed
+    {
+        return $data;
+    }
+}
+
+final class ExportDashCollisionForm extends AbstractForm
+{
+    public function id(): string
+    {
+        return 'order-form';
+    }
+
+    public function schema(): array
+    {
+        return [TextInput::make('title')];
+    }
+
+    public function handle(mixed $data): mixed
+    {
+        return $data;
+    }
+}
+
+final class ExportUpperCaseCollisionForm extends AbstractForm
+{
+    public function id(): string
+    {
+        return 'Order-Form';
+    }
+
+    public function schema(): array
+    {
+        return [TextInput::make('title')];
+    }
+
+    public function handle(mixed $data): mixed
+    {
+        return $data;
+    }
+}
+
+it('fails before writing any files on --all json-schema filename collisions and rejects duplicate stdout bundle IDs', function (): void {
+    $registry = $this->app->make(FormBuilderRegistry::class);
+    $registry->register(ExportAlphaNoCollisionForm::class, 'alpha-key');
+    $registry->register(ExportDotCollisionForm::class, 'order-dot-key');
+    $registry->register(ExportDashCollisionForm::class, 'order-dash-key');
+
+    $tempDir = sys_get_temp_dir().DIRECTORY_SEPARATOR.'eidos-export-collision-'.bin2hex(random_bytes(6));
+
+    try {
+        $outDir = $tempDir.DIRECTORY_SEPARATOR.'schemas';
+        $this->artisan('form-builder:export-schema', [
+            '--all' => true,
+            '--format' => 'json-schema',
+            '--output' => $outDir,
+        ])
+            ->expectsOutputToContain('order.form')
+            ->expectsOutputToContain('order-form')
+            ->assertExitCode(1);
+
+        expect(File::exists($outDir))->toBeFalse();
+        expect(File::exists($outDir.DIRECTORY_SEPARATOR.'alpha-form.json'))->toBeFalse();
+
+        $registry->register(ExportUpperCaseCollisionForm::class, 'order-upper-key');
+        $this->artisan('form-builder:export-schema', [
+            '--all' => true,
+            '--format' => 'json-schema',
+        ])
+            ->expectsOutputToContain('order-form')
+            ->expectsOutputToContain('Order-Form')
+            ->assertExitCode(1);
+    } finally {
+        File::deleteDirectory($tempDir);
+    }
+});
