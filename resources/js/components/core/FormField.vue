@@ -222,7 +222,11 @@ function isSoftLockPresenceActive(): boolean {
 }
 
 function handleFocus(): void {
-    if (isSoftLockPresenceActive()) {
+    if (
+        isSoftLockPresenceActive() &&
+        !fieldCtrl.effective.value.disabled &&
+        !fieldCtrl.effective.value.readonly
+    ) {
         runtime.announceEditing?.(fieldCtrl.path.value);
     }
 }

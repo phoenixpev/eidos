@@ -358,6 +358,18 @@ const comparisonLabels = computed<Record<string, string>>(() => {
 const presencePeers = computed(() => runtime.presence?.peers.value ?? []);
 const presenceSoftLockedFields = computed(() => runtime.softLockedFields?.value ?? []);
 const presenceActiveEditors = computed(() => runtime.presence?.activeEditorsByField.value);
+const presenceFieldLabels = computed<Record<string, string>>(() => {
+    if (!props.schema.presence?.enabled) {
+        return {};
+    }
+    const labels: Record<string, string> = {};
+    for (const field of collectFieldNodes(props.schema.schema, { includeRepeaters: false })) {
+        if (field.path && field.label) {
+            labels[field.path] = field.label;
+        }
+    }
+    return labels;
+});
 
 const isModalMode = computed<boolean>(
     () => props.schema.mode === 'modal' || props.schema.mode === 'slide_over',
@@ -549,6 +561,7 @@ defineExpose({
                 :peers="presencePeers"
                 :soft-locked-fields="presenceSoftLockedFields"
                 :active-editors-by-field="presenceActiveEditors"
+                :field-labels="presenceFieldLabels"
             />
 
             <div
@@ -697,6 +710,7 @@ defineExpose({
             :peers="presencePeers"
             :soft-locked-fields="presenceSoftLockedFields"
             :active-editors-by-field="presenceActiveEditors"
+            :field-labels="presenceFieldLabels"
         />
 
         <div
