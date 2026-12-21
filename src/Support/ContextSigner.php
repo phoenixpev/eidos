@@ -73,6 +73,8 @@ final class ContextSigner
     /**
      * Verify a `purpose === 'form'` context token for refresh, permitting tokens expired
      * within `$graceMinutes` past `expiresAt` while preserving all binding and single-use checks.
+     *
+     * @param  class-string<AbstractForm>  $expectedFormClass
      */
     public static function verifyForRefresh(
         string $token,
@@ -86,7 +88,7 @@ final class ContextSigner
         return self::verifyForRefreshWithResolvers(
             token: $token,
             expectedFormId: $expectedFormId,
-            expectedFormClassResolver: static fn (): string => $expectedFormClass,
+            expectedFormClassResolver: static fn (ContextTokenPayload $_): string => $expectedFormClass,
             expectedOwnerKeyResolver: static fn (): string => $expectedOwnerKey,
             expectedTenantId: $expectedTenantId,
             graceMinutes: $graceMinutes,

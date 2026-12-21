@@ -347,6 +347,13 @@ function pluginArchResetRegistry(Application $app): PluginRegistry
     return $registry;
 }
 
+function pluginArchBootRegistry(Application $app, PluginRegistry $pluginRegistry): void
+{
+    $formBuilderRegistry = $app->make(FormBuilderRegistry::class);
+    $pluginRegistry->registerAll($formBuilderRegistry);
+    $pluginRegistry->bootAll($formBuilderRegistry);
+}
+
 function pluginArchCreateUnbootedApp(): Application
 {
     $app = new Application(dirname(__DIR__, 2));
@@ -400,10 +407,11 @@ it('freezes the booted PluginRegistry and rejects late mutations with LogicExcep
 });
 
 it('invokes register() and boot() once in order for a plugin instance registered via FormBuilder::plugin()', function (): void {
-    pluginArchResetRegistry($this->app);
+    $pluginRegistry = pluginArchResetRegistry($this->app);
     $plugin = new PluginArchFullExtensionPlugin;
 
     FormBuilder::plugin($plugin);
+    pluginArchBootRegistry($this->app, $pluginRegistry);
 
     expect(PluginArchFullExtensionPlugin::$events)->toBe(['register', 'boot']);
     expect(FormBuilder::getPlugins())->toHaveKey('plugin-arch-full');
@@ -412,8 +420,9 @@ it('invokes register() and boot() once in order for a plugin instance registered
 });
 
 it('supports registering a plugin by class-string and resolves dependencies from the container', function (): void {
-    pluginArchResetRegistry($this->app);
+    $pluginRegistry = pluginArchResetRegistry($this->app);
     FormBuilder::plugin(PluginArchClassStringPlugin::class);
+    pluginArchBootRegistry($this->app, $pluginRegistry);
 
     expect(PluginArchClassStringPlugin::$registerCount)->toBe(1);
     expect(PluginArchClassStringPlugin::$bootCount)->toBe(1);
@@ -423,16 +432,18 @@ it('supports registering a plugin by class-string and resolves dependencies from
 });
 
 it('is idempotent when the exact same plugin class is registered multiple times via instance or class-string', function (): void {
-    pluginArchResetRegistry($this->app);
+    $pluginRegistry = pluginArchResetRegistry($this->app);
     FormBuilder::plugin(new PluginArchFullExtensionPlugin);
     FormBuilder::plugin(new PluginArchFullExtensionPlugin);
     FormBuilder::plugin(PluginArchFullExtensionPlugin::class);
+    pluginArchBootRegistry($this->app, $pluginRegistry);
 
     expect(PluginArchFullExtensionPlugin::$events)->toBe(['register', 'boot']);
     expect(FormBuilder::getPlugins())->toHaveCount(1);
 
     FormBuilder::plugin(PluginArchClassStringPlugin::class);
     FormBuilder::plugin(PluginArchClassStringPlugin::class);
+    pluginArchBootRegistry($this->app, $pluginRegistry);
 
     expect(PluginArchClassStringPlugin::$registerCount)->toBe(1);
     expect(PluginArchClassStringPlugin::$bootCount)->toBe(1);
@@ -468,8 +479,9 @@ it('rejects plugin IDs that are empty or contain control characters', function (
 ]);
 
 it('registers and resolves custom field, layout, schema driver, spam driver, pdf driver, and telemetry driver', function (): void {
-    pluginArchResetRegistry($this->app);
+    $pluginRegistry = pluginArchResetRegistry($this->app);
     FormBuilder::plugin(new PluginArchFullExtensionPlugin);
+    pluginArchBootRegistry($this->app, $pluginRegistry);
 
     expect(FormBuilder::getFields()['plugin-custom-text'] ?? null)->toBe(PluginArchCustomField::class);
     expect(FormBuilder::getLayouts()['plugin-card'] ?? null)->toBe(PluginArchCustomLayout::class);
@@ -518,13 +530,14 @@ it('registers and resolves custom field, layout, schema driver, spam driver, pdf
 });
 
 it('forwards plugin-registered drivers even when managers were resolved before plugin registration', function (): void {
-    pluginArchResetRegistry($this->app);
+    $pluginRegistry = pluginArchResetRegistry($this->app);
     $schemaManager = app(SchemaManager::class);
     $spamManager = app(SpamManager::class);
     $pdfManager = app(PdfManager::class);
     $telemetryManager = app(TelemetryManager::class);
 
     FormBuilder::plugin(new PluginArchFullExtensionPlugin);
+    pluginArchBootRegistry($this->app, $pluginRegistry);
 
     expect($schemaManager->driver('plugin-schema'))->toBeInstanceOf(PluginArchSchemaDriver::class);
     expect($spamManager->driver('plugin-spam'))->toBeInstanceOf(PluginArchSpamDriver::class);
@@ -623,7 +636,7 @@ it('boots late plugins registered during AppServiceProvider::boot() and supports
 });
 
 it('hydrates custom draft, autosave, and destination drivers registered by a plugin when resolved from the container', function (): void {
-    pluginArchResetRegistry($this->app);
+    $pluginRegistry = pluginArchResetRegistry($this->app);
 
     $customDraftDriver = new class implements DraftDriverContract
     {
@@ -725,6 +738,7 @@ it('hydrates custom draft, autosave, and destination drivers registered by a plu
     };
 
     FormBuilder::plugin($plugin);
+    pluginArchBootRegistry($this->app, $pluginRegistry);
     $this->app->forgetScopedInstances();
 
     expect(app(DraftManager::class)->driver('plugin-draft'))->toBe($customDraftDriver);
