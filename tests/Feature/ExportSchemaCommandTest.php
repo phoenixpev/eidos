@@ -78,6 +78,7 @@ it('exposes public INTERNAL_KEYS and binds JsonSchemaExporter as a singleton', f
         '_action',
         '_method',
         '_token',
+        'acknowledged_warnings',
     ]);
     expect(AbstractForm::INTERNAL_KEYS)->toBe(JsonSchemaExporter::DEFAULT_INTERNAL_KEYS);
 

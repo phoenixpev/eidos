@@ -6,7 +6,6 @@ namespace Eidos\Forms\Support;
 
 use Eidos\Forms\Validation\SoftValidator;
 use Illuminate\Container\Container as IlluminateContainer;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
@@ -50,7 +49,7 @@ final class PrecognitionResponse
         }
 
         $warnings = $result['warnings'] ?? [];
-        $requiredWarnings = array_values($result['requiredWarnings'] ?? []);
+        $requiredWarnings = $result['requiredWarnings'] ?? [];
         $positive = $result['positive'] ?? [];
         $info = $result['info'] ?? [];
         $actionableErrors = $result['actionableErrors'] ?? [];
@@ -110,12 +109,12 @@ final class PrecognitionResponse
         /** @var array<string, list<string>> $warnings */
         $warnings = [];
         foreach ($feedback['warnings'] ?? [] as $path => $messages) {
-            if (! is_string($path) || $path === '' || ! is_array($messages)) {
+            if ($path === '') {
                 continue;
             }
 
             $normalized = array_values(array_filter(
-                array_map(static fn (mixed $msg): string => is_string($msg) ? $msg : (is_scalar($msg) ? (string) $msg : ''), $messages),
+                $messages,
                 static fn (string $msg): bool => $msg !== '',
             ));
             if ($normalized !== []) {
@@ -126,7 +125,7 @@ final class PrecognitionResponse
         /** @var list<string> $requiredWarnings */
         $requiredWarnings = [];
         foreach ($feedback['requiredWarnings'] ?? [] as $token) {
-            if (is_string($token) && $token !== '') {
+            if ($token !== '') {
                 $requiredWarnings[] = $token;
             }
         }
@@ -134,7 +133,7 @@ final class PrecognitionResponse
         /** @var array<string, string> $positive */
         $positive = [];
         foreach ($feedback['positive'] ?? [] as $path => $message) {
-            if (is_string($path) && $path !== '' && is_string($message) && $message !== '') {
+            if ($path !== '' && $message !== '') {
                 $positive[$path] = $message;
             }
         }
@@ -142,7 +141,7 @@ final class PrecognitionResponse
         /** @var array<string, string> $info */
         $info = [];
         foreach ($feedback['info'] ?? [] as $path => $message) {
-            if (is_string($path) && $path !== '' && is_string($message) && $message !== '') {
+            if ($path !== '' && $message !== '') {
                 $info[$path] = $message;
             }
         }
@@ -272,9 +271,6 @@ final class PrecognitionResponse
 
             while (count($warningBucket) > 1) {
                 $lastKey = array_key_last($warningBucket);
-                if ($lastKey === null) {
-                    break;
-                }
 
                 unset($warningBucket[$lastKey]);
                 $tokenBucket = array_values(array_filter(
@@ -300,68 +296,66 @@ final class PrecognitionResponse
 
             if (count($warningBucket) === 1) {
                 $onlyKey = array_key_last($warningBucket);
-                if ($onlyKey !== null) {
-                    $messages = $warningBucket[$onlyKey];
-                    $firstMessage = $messages[0] ?? '';
+                $messages = $warningBucket[$onlyKey];
+                $firstMessage = $messages[0] ?? '';
 
-                    if (count($messages) > 1) {
-                        $keptToken = SoftValidator::tokenFor($onlyKey, $firstMessage);
-                        $tokenBucket = array_values(array_filter(
-                            $tokenBucket,
-                            static fn (string $token): bool => $token === $keptToken,
-                        ));
-                        $warningBucket[$onlyKey] = [$firstMessage];
+                if (count($messages) > 1) {
+                    $keptToken = SoftValidator::tokenFor($onlyKey, $firstMessage);
+                    $tokenBucket = array_values(array_filter(
+                        $tokenBucket,
+                        static fn (string $token): bool => $token === $keptToken,
+                    ));
+                    $warningBucket[$onlyKey] = [$firstMessage];
+                    $candidate['warnings'] = $warningBucket;
+                    self::syncRequiredWarnings($candidate, $tokenBucket);
+                    $markDropped('warnings');
+
+                    $encoded = self::base64JsonEncode($candidate);
+                    if (strlen($encoded) <= $effectiveMax) {
+                        return [
+                            'header' => $encoded,
+                            'truncated' => true,
+                            'omitted' => false,
+                            'originalBytes' => $originalBytes,
+                            'finalBytes' => strlen($encoded),
+                            'droppedBuckets' => $droppedBuckets,
+                        ];
+                    }
+                }
+
+                $charLength = mb_strlen($firstMessage, 'UTF-8');
+                $minChars = 16;
+
+                if ($charLength > $minChars) {
+                    $markDropped('warnings');
+                    $low = $minChars;
+                    $high = $charLength - 1;
+                    $bestEncoded = null;
+
+                    while ($low <= $high) {
+                        $mid = intdiv($low + $high, 2);
+                        $snippet = rtrim(mb_substr($firstMessage, 0, $mid, 'UTF-8')).'…';
+                        $warningBucket[$onlyKey] = [$snippet];
                         $candidate['warnings'] = $warningBucket;
-                        self::syncRequiredWarnings($candidate, $tokenBucket);
-                        $markDropped('warnings');
+                        $attempt = self::base64JsonEncode($candidate);
 
-                        $encoded = self::base64JsonEncode($candidate);
-                        if (strlen($encoded) <= $effectiveMax) {
-                            return [
-                                'header' => $encoded,
-                                'truncated' => true,
-                                'omitted' => false,
-                                'originalBytes' => $originalBytes,
-                                'finalBytes' => strlen($encoded),
-                                'droppedBuckets' => $droppedBuckets,
-                            ];
+                        if (strlen($attempt) <= $effectiveMax) {
+                            $bestEncoded = $attempt;
+                            $low = $mid + 1;
+                        } else {
+                            $high = $mid - 1;
                         }
                     }
 
-                    $charLength = mb_strlen($firstMessage, 'UTF-8');
-                    $minChars = 16;
-
-                    if ($charLength > $minChars) {
-                        $markDropped('warnings');
-                        $low = $minChars;
-                        $high = $charLength - 1;
-                        $bestEncoded = null;
-
-                        while ($low <= $high) {
-                            $mid = intdiv($low + $high, 2);
-                            $snippet = rtrim(mb_substr($firstMessage, 0, $mid, 'UTF-8')).'…';
-                            $warningBucket[$onlyKey] = [$snippet];
-                            $candidate['warnings'] = $warningBucket;
-                            $attempt = self::base64JsonEncode($candidate);
-
-                            if (strlen($attempt) <= $effectiveMax) {
-                                $bestEncoded = $attempt;
-                                $low = $mid + 1;
-                            } else {
-                                $high = $mid - 1;
-                            }
-                        }
-
-                        if ($bestEncoded !== null) {
-                            return [
-                                'header' => $bestEncoded,
-                                'truncated' => true,
-                                'omitted' => false,
-                                'originalBytes' => $originalBytes,
-                                'finalBytes' => strlen($bestEncoded),
-                                'droppedBuckets' => $droppedBuckets,
-                            ];
-                        }
+                    if ($bestEncoded !== null) {
+                        return [
+                            'header' => $bestEncoded,
+                            'truncated' => true,
+                            'omitted' => false,
+                            'originalBytes' => $originalBytes,
+                            'finalBytes' => strlen($bestEncoded),
+                            'droppedBuckets' => $droppedBuckets,
+                        ];
                     }
                 }
             }
@@ -456,9 +450,6 @@ final class PrecognitionResponse
         }
 
         $config = $container->make('config');
-        if (! $config instanceof ConfigRepository) {
-            return self::MAX_FEEDBACK_HEADER_BYTES;
-        }
 
         $raw = $config->get('form-builder.validation.precognition_feedback_max_bytes', self::MAX_FEEDBACK_HEADER_BYTES);
         $configured = is_int($raw) ? $raw : (is_numeric($raw) ? (int) $raw : self::MAX_FEEDBACK_HEADER_BYTES);

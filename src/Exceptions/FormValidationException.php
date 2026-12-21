@@ -7,7 +7,6 @@ namespace Eidos\Forms\Exceptions;
 use Eidos\Forms\Support\PrecognitionResponse;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Http\JsonResponse;
-use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
 
 final class FormValidationException extends ValidationException
@@ -52,7 +51,7 @@ final class FormValidationException extends ValidationException
         $exception = self::withMessages($errors);
         $exception->errorBag($errorBag);
         $exception->warnings = $warnings;
-        $exception->requiredWarnings = array_values($requiredWarnings);
+        $exception->requiredWarnings = $requiredWarnings;
         $exception->warningsRequireAcknowledgement = $warningsRequireAcknowledgement;
         $exception->positive = $positive;
         $exception->info = $info;
@@ -114,7 +113,7 @@ final class FormValidationException extends ValidationException
         }
 
         $request = $container->make('request');
-        if (! $request instanceof Request || ! $request->hasSession()) {
+        if (! $request->hasSession()) {
             return;
         }
 
