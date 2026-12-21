@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Forms;
 
+use Closure;
 use Eidos\Forms\Contracts\NodeContract;
+use Eidos\Forms\Contracts\SubmissionStepContract;
 use Eidos\Forms\Enums\ActionPosition;
 use Eidos\Forms\Enums\ClearWhenHidden;
 use Eidos\Forms\Enums\Density;
@@ -18,6 +20,7 @@ use Eidos\Forms\Enums\ThemePreset;
 use Eidos\Forms\Enums\ValidationMode;
 use Eidos\Forms\Enums\WizardNavigation;
 use Eidos\Forms\Formulas\FormulaAst;
+use Eidos\Forms\Pipelines\SubmissionContext;
 use Eidos\Forms\Support\ShortcutValidator;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
@@ -146,6 +149,51 @@ final class FormConfig
 
     protected bool $purgeAutosaveOnSubmit = true;
 
+    protected bool $autosaveOfflineQueue = false;
+
+    protected bool $autosaveCrossTabSync = false;
+
+    protected bool $revisionsEnabled = false;
+
+    protected int $revisionsMaxPerSubject = 100;
+
+    protected bool $templatesEnabled = false;
+
+    protected bool $templatesAllowShared = false;
+
+    protected int $templatesMaxPerOwner = 50;
+
+    protected bool $historyEnabled = false;
+
+    protected int $historyMaxEntries = 50;
+
+    protected int $historyDebounceMs = 300;
+
+    protected bool $queuedEnabled = false;
+
+    protected bool $deferredEnabled = false;
+
+    protected ?string $deferredScheduledForField = null;
+
+    protected ?string $deferredQueue = null;
+
+    protected ?string $deferredConnection = null;
+
+    protected int $deferredMaxAttempts = 3;
+
+    /** @var list<int> */
+    protected array $deferredBackoff = [10, 60, 300];
+
+    protected int $deferredTimeoutSeconds = 120;
+
+    /** @var list<class-string<SubmissionStepContract>|SubmissionStepContract|Closure(SubmissionContext, Closure): mixed|callable(SubmissionContext, Closure): mixed> */
+    protected array $pipelineSteps = [];
+
+    protected bool $pipelineTransactional = true;
+
+    /** @var list<array{driver: string, config: array<string, mixed>}> */
+    protected array $destinations = [];
+
     protected bool $optimisticLockEnabled = true;
 
     protected string $optimisticLockColumn = 'updated_at';
@@ -233,6 +281,25 @@ final class FormConfig
         $instance->autosaveDebounceMs = max(0, self::readInt($configRepo, 'form-builder.autosave.debounce_ms', 1500));
         $instance->autosaveTtlHours = max(1, self::readInt($configRepo, 'form-builder.autosave.ttl_hours', 72));
         $instance->purgeAutosaveOnSubmit = self::readBool($configRepo, 'form-builder.autosave.purge_on_submit', true);
+        $instance->autosaveOfflineQueue = self::readBool($configRepo, 'form-builder.autosave.offline_queue', false);
+        $instance->autosaveCrossTabSync = self::readBool($configRepo, 'form-builder.autosave.cross_tab_sync', false);
+
+        $instance->revisionsEnabled = self::readBool($configRepo, 'form-builder.revisions.enabled', false);
+        $instance->revisionsMaxPerSubject = max(1, self::readInt($configRepo, 'form-builder.revisions.max_per_subject', 100));
+
+        $instance->templatesEnabled = self::readBool($configRepo, 'form-builder.templates.enabled', false);
+        $instance->templatesAllowShared = self::readBool($configRepo, 'form-builder.templates.allow_shared', false);
+        $instance->templatesMaxPerOwner = max(1, self::readInt($configRepo, 'form-builder.templates.max_per_owner', 50));
+
+        $rawQueueConnection = $configRepo?->get('form-builder.deferred_submissions.queue_connection');
+        $instance->deferredConnection = is_string($rawQueueConnection) && $rawQueueConnection !== '' ? $rawQueueConnection : null;
+
+        $rawQueue = $configRepo?->get('form-builder.deferred_submissions.queue');
+        $instance->deferredQueue = is_string($rawQueue) && $rawQueue !== '' ? $rawQueue : null;
+
+        $instance->deferredMaxAttempts = max(1, self::readInt($configRepo, 'form-builder.deferred_submissions.max_attempts', 3));
+        $instance->deferredBackoff = self::normalizeBackoff($configRepo?->get('form-builder.deferred_submissions.backoff'));
+        $instance->deferredTimeoutSeconds = max(1, self::readInt($configRepo, 'form-builder.deferred_submissions.job_timeout_seconds', 120));
 
         $instance->idempotencyEnabled = self::readBool($configRepo, 'form-builder.security.idempotency', true);
 
@@ -312,6 +379,8 @@ final class FormConfig
         ?int $debounceMs = null,
         ?int $ttlHours = null,
         ?bool $purgeOnSubmit = null,
+        ?bool $offlineQueue = null,
+        ?bool $crossTabSync = null,
     ): static {
         $this->autosaveEnabled = $enabled;
 
@@ -330,6 +399,195 @@ final class FormConfig
         if ($purgeOnSubmit !== null) {
             $this->purgeAutosaveOnSubmit = $purgeOnSubmit;
         }
+
+        if ($offlineQueue !== null) {
+            $this->autosaveOfflineQueue = $offlineQueue;
+        }
+
+        if ($crossTabSync !== null) {
+            $this->autosaveCrossTabSync = $crossTabSync;
+        }
+
+        return $this;
+    }
+
+    public function offlineQueue(bool $enabled = true): static
+    {
+        $this->autosaveOfflineQueue = $enabled;
+
+        return $this;
+    }
+
+    public function crossTabSync(bool $enabled = true): static
+    {
+        $this->autosaveCrossTabSync = $enabled;
+
+        return $this;
+    }
+
+    /**
+     * @param  list<int>|null  $backoff
+     */
+    public function queued(
+        bool $enabled = true,
+        ?string $queue = null,
+        ?string $connection = null,
+        ?int $maxAttempts = null,
+        ?array $backoff = null,
+    ): static {
+        $this->queuedEnabled = $enabled;
+
+        if ($queue !== null && $queue !== '') {
+            $this->deferredQueue = $queue;
+        }
+
+        if ($connection !== null && $connection !== '') {
+            $this->deferredConnection = $connection;
+        }
+
+        if ($maxAttempts !== null) {
+            $this->deferredMaxAttempts = max(1, $maxAttempts);
+        }
+
+        if ($backoff !== null) {
+            $this->deferredBackoff = self::normalizeBackoff($backoff);
+        }
+
+        return $this;
+    }
+
+    /**
+     * @param  list<int>|null  $backoff
+     */
+    public function deferred(
+        bool $enabled = true,
+        ?string $scheduledForField = null,
+        ?string $queue = null,
+        ?string $connection = null,
+        ?int $maxAttempts = null,
+        ?array $backoff = null,
+    ): static {
+        $this->deferredEnabled = $enabled;
+
+        if ($scheduledForField !== null) {
+            $this->deferredScheduledForField = $scheduledForField !== '' ? $scheduledForField : null;
+        }
+
+        if ($queue !== null && $queue !== '') {
+            $this->deferredQueue = $queue;
+        }
+
+        if ($connection !== null && $connection !== '') {
+            $this->deferredConnection = $connection;
+        }
+
+        if ($maxAttempts !== null) {
+            $this->deferredMaxAttempts = max(1, $maxAttempts);
+        }
+
+        if ($backoff !== null) {
+            $this->deferredBackoff = self::normalizeBackoff($backoff);
+        }
+
+        return $this;
+    }
+
+    /**
+     * @param  list<class-string<SubmissionStepContract>|SubmissionStepContract|Closure(SubmissionContext, Closure): mixed|callable(SubmissionContext, Closure): mixed>  $steps
+     */
+    public function pipeline(array $steps, bool $transactional = true): static
+    {
+        $this->pipelineSteps = $steps;
+        $this->pipelineTransactional = $transactional;
+
+        return $this;
+    }
+
+    /**
+     * @param  array<string, mixed>  $config
+     */
+    public function destination(string $driver, array $config = []): static
+    {
+        $normalized = trim($driver);
+        if ($normalized === '') {
+            throw new \InvalidArgumentException('Destination driver name cannot be empty.');
+        }
+
+        $this->destinations[] = [
+            'driver' => $normalized,
+            'config' => $config,
+        ];
+
+        return $this;
+    }
+
+    /**
+     * @param  array<int|string, mixed>  $destinations
+     */
+    public function destinations(array $destinations): static
+    {
+        $this->destinations = [];
+
+        foreach ($destinations as $key => $value) {
+            if (is_string($key) && is_array($value)) {
+                /** @var array<string, mixed> $config */
+                $config = $value;
+                $this->destination($key, $config);
+
+                continue;
+            }
+
+            if (is_array($value) && isset($value['driver']) && is_string($value['driver'])) {
+                /** @var array<string, mixed> $config */
+                $config = isset($value['config']) && is_array($value['config']) ? $value['config'] : [];
+                $this->destination($value['driver'], $config);
+
+                continue;
+            }
+
+            if (is_string($value) && trim($value) !== '') {
+                $this->destination($value);
+
+                continue;
+            }
+
+            throw new \InvalidArgumentException('Invalid destination configuration entry.');
+        }
+
+        return $this;
+    }
+
+    public function revisions(bool $enabled = true, ?int $maxPerSubject = null): static
+    {
+        $this->revisionsEnabled = $enabled;
+
+        if ($maxPerSubject !== null) {
+            $this->revisionsMaxPerSubject = max(1, $maxPerSubject);
+        }
+
+        return $this;
+    }
+
+    public function templates(bool $enabled = true, ?bool $allowShared = null, ?int $maxPerOwner = null): static
+    {
+        $this->templatesEnabled = $enabled;
+
+        if ($allowShared !== null) {
+            $this->templatesAllowShared = $allowShared;
+        }
+
+        if ($maxPerOwner !== null) {
+            $this->templatesMaxPerOwner = max(1, $maxPerOwner);
+        }
+
+        return $this;
+    }
+
+    public function history(bool $enabled = true, int $maxEntries = 50, int $debounceMs = 300): static
+    {
+        $this->historyEnabled = $enabled;
+        $this->historyMaxEntries = max(1, min(200, $maxEntries));
+        $this->historyDebounceMs = max(0, min(5000, $debounceMs));
 
         return $this;
     }
@@ -950,6 +1208,117 @@ final class FormConfig
         return $this->purgeAutosaveOnSubmit;
     }
 
+    public function hasOfflineQueue(): bool
+    {
+        return $this->autosaveOfflineQueue;
+    }
+
+    public function hasCrossTabSync(): bool
+    {
+        return $this->autosaveCrossTabSync;
+    }
+
+    public function isQueued(): bool
+    {
+        return $this->queuedEnabled;
+    }
+
+    public function isDeferred(): bool
+    {
+        return $this->deferredEnabled;
+    }
+
+    public function getDeferredScheduledForField(): ?string
+    {
+        return $this->deferredScheduledForField;
+    }
+
+    public function getDeferredQueue(): ?string
+    {
+        return $this->deferredQueue;
+    }
+
+    public function getDeferredConnection(): ?string
+    {
+        return $this->deferredConnection;
+    }
+
+    public function getDeferredMaxAttempts(): int
+    {
+        return $this->deferredMaxAttempts;
+    }
+
+    /**
+     * @return list<int>
+     */
+    public function getDeferredBackoff(): array
+    {
+        return $this->deferredBackoff;
+    }
+
+    public function getDeferredTimeoutSeconds(): int
+    {
+        return $this->deferredTimeoutSeconds;
+    }
+
+    /**
+     * @return list<class-string<SubmissionStepContract>|SubmissionStepContract|Closure(SubmissionContext, Closure): mixed|callable(SubmissionContext, Closure): mixed>
+     */
+    public function getPipelineSteps(): array
+    {
+        return $this->pipelineSteps;
+    }
+
+    public function isPipelineTransactional(): bool
+    {
+        return $this->pipelineTransactional;
+    }
+
+    /**
+     * @return list<array{driver: string, config: array<string, mixed>}>
+     */
+    public function getDestinations(): array
+    {
+        return $this->destinations;
+    }
+
+    public function revisionsEnabled(): bool
+    {
+        return $this->revisionsEnabled;
+    }
+
+    public function getMaxRevisionsPerSubject(): int
+    {
+        return $this->revisionsMaxPerSubject;
+    }
+
+    public function templatesEnabled(): bool
+    {
+        return $this->templatesEnabled;
+    }
+
+    public function templatesAllowShared(): bool
+    {
+        return $this->templatesAllowShared;
+    }
+
+    public function getMaxTemplatesPerOwner(): int
+    {
+        return $this->templatesMaxPerOwner;
+    }
+
+    /**
+     * @return array{enabled: bool, maxEntries: int, debounceMs: int}
+     */
+    public function getHistoryConfig(): array
+    {
+        return [
+            'enabled' => $this->historyEnabled,
+            'maxEntries' => $this->historyMaxEntries,
+            'debounceMs' => $this->historyDebounceMs,
+        ];
+    }
+
     public function usesOptimisticLock(): bool
     {
         return $this->optimisticLockEnabled;
@@ -1048,6 +1417,27 @@ final class FormConfig
         ) {
             throw new \InvalidArgumentException("Invalid bulkEdit {$label} [{$key}].");
         }
+    }
+
+    /**
+     * @return list<int>
+     */
+    private static function normalizeBackoff(mixed $raw): array
+    {
+        if (! is_array($raw)) {
+            return [10, 60, 300];
+        }
+
+        $normalized = [];
+        foreach ($raw as $entry) {
+            if (is_int($entry)) {
+                $normalized[] = max(0, $entry);
+            } elseif (is_numeric($entry)) {
+                $normalized[] = max(0, (int) $entry);
+            }
+        }
+
+        return $normalized !== [] ? $normalized : [10, 60, 300];
     }
 
     /**

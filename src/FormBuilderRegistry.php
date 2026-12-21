@@ -8,10 +8,12 @@ use Closure;
 use Eidos\Forms\Actions\AbstractAction;
 use Eidos\Forms\Contracts\AutosaveDriverContract;
 use Eidos\Forms\Contracts\ContainerContract;
+use Eidos\Forms\Contracts\DestinationDriverContract;
 use Eidos\Forms\Contracts\DraftDriverContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\OptionProviderContract;
 use Eidos\Forms\Drivers\Autosave\AutosaveManager;
+use Eidos\Forms\Drivers\Destination\DestinationManager;
 use Eidos\Forms\Drivers\Draft\DraftManager;
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Forms\AbstractForm;
@@ -51,7 +53,12 @@ final class FormBuilderRegistry
     /** @var array<string, Closure> */
     private array $autosaveDrivers = [];
 
+    /** @var array<string, Closure> */
+    private array $destinationDrivers = [];
+
     private ?Closure $tenantResolver = null;
+
+    private ?Closure $jobTenantInitializer = null;
 
     public function __construct(?Container $container = null)
     {
@@ -250,6 +257,22 @@ final class FormBuilderRegistry
         return $this;
     }
 
+    public function registerDestinationDriver(string $name, Closure $callback): self
+    {
+        if ($name === '') {
+            throw new \InvalidArgumentException('Destination driver name cannot be empty.');
+        }
+
+        $this->destinationDrivers[$name] = $callback;
+
+        if ($this->container->resolved(DestinationManager::class)) {
+            $manager = $this->container->make(DestinationManager::class);
+            $manager->extend($name, $callback);
+        }
+
+        return $this;
+    }
+
     /**
      * @return array<string, Closure>
      */
@@ -264,6 +287,14 @@ final class FormBuilderRegistry
     public function getAutosaveDrivers(): array
     {
         return $this->autosaveDrivers;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function getDestinationDrivers(): array
+    {
+        return $this->destinationDrivers;
     }
 
     public function draftManager(): DraftManager
@@ -288,6 +319,17 @@ final class FormBuilderRegistry
         return $manager;
     }
 
+    public function destinationManager(): DestinationManager
+    {
+        $manager = $this->container->make(DestinationManager::class);
+
+        foreach ($this->destinationDrivers as $name => $callback) {
+            $manager->extend($name, $callback);
+        }
+
+        return $manager;
+    }
+
     public function draftDriver(?string $name = null): DraftDriverContract
     {
         /** @var DraftDriverContract $driver */
@@ -304,6 +346,14 @@ final class FormBuilderRegistry
         return $driver;
     }
 
+    public function destinationDriver(?string $name = null): DestinationDriverContract
+    {
+        /** @var DestinationDriverContract $driver */
+        $driver = $this->destinationManager()->driver($name);
+
+        return $driver;
+    }
+
     public function resolveTenantUsing(?Closure $callback): self
     {
         $this->tenantResolver = $callback;
@@ -314,6 +364,18 @@ final class FormBuilderRegistry
     public function getTenantResolverCallback(): ?Closure
     {
         return $this->tenantResolver;
+    }
+
+    public function initializeTenantForJobUsing(?Closure $callback): self
+    {
+        $this->jobTenantInitializer = $callback;
+
+        return $this;
+    }
+
+    public function getJobTenantInitializer(): ?Closure
+    {
+        return $this->jobTenantInitializer;
     }
 
     public function resolveTenantId(?Request $request = null): int|string|null
