@@ -8,6 +8,7 @@ use Eidos\Forms\Drivers\Autosave\AutosaveManager;
 use Eidos\Forms\Drivers\Autosave\PassthroughClientAutosaveDriver;
 use Eidos\Forms\Drivers\Destination\DestinationPayload;
 use Eidos\Forms\Drivers\Destination\DestinationResult;
+use Eidos\Forms\Drivers\Destination\MailDestinationDriver;
 use Eidos\Forms\Drivers\Destination\WebhookDestinationDriver;
 use Eidos\Forms\Enums\PostSubmitBehavior;
 use Eidos\Forms\Facades\FormBuilder;
@@ -25,13 +26,21 @@ use Eidos\Forms\Support\WebhookUrlGuard;
 use Eidos\Forms\Tests\Fixtures\Models\LineItem;
 use Eidos\Forms\Tests\Fixtures\Models\Project;
 use Eidos\Forms\Tests\Fixtures\Models\TestUser;
+use GuzzleHttp\Psr7\Response as Psr7Response;
+use Illuminate\Contracts\Mail\Factory as MailFactory;
+use Illuminate\Contracts\Mail\Mailer as MailerContract;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\Factory as HttpFactory;
+use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\Request as HttpClientRequest;
+use Illuminate\Http\Client\Response as HttpClientResponse;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Session\ArraySessionHandler;
 use Illuminate\Session\Store;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 
 afterEach(function (): void {
@@ -701,4 +710,435 @@ it('clones records via fillFromRecord without binding $record, strips excluded/s
     $autosaveManager = app(AutosaveManager::class);
     $indexedDbDriver = $autosaveManager->driver('indexed_db');
     expect($indexedDbDriver)->toBeInstanceOf(PassthroughClientAutosaveDriver::class);
+});
+
+it('hardens WebhookDestinationDriver proxy, CURLOPT_RESOLVE, protected headers, empty JSON objects, encoding errors, retry re-signing, ConnectionException tags, and descendant exclusion', function (): void {
+    $recordedOptions = [];
+    $recordedHeaders = [];
+    $recordedBodies = [];
+    $callCount = 0;
+
+    $spyHttp = new class($recordedOptions, $recordedHeaders, $recordedBodies, $callCount) extends HttpFactory
+    {
+        public function __construct(
+            private array &$optionsLog,
+            private array &$headersLog,
+            private array &$bodiesLog,
+            private int &$calls,
+        ) {
+            parent::__construct();
+        }
+
+        public function withOptions(array $options): PendingRequest
+        {
+            $this->optionsLog[] = $options;
+            $optionsRef = &$this->optionsLog;
+            $headersRef = &$this->headersLog;
+            $bodiesRef = &$this->bodiesLog;
+            $callsRef = &$this->calls;
+
+            return new class($this, $optionsRef, $headersRef, $bodiesRef, $callsRef) extends PendingRequest
+            {
+                private array $capturedHeaders = [];
+
+                private string $capturedBody = '';
+
+                public function __construct(
+                    HttpFactory $factory,
+                    private array &$optionsLog,
+                    private array &$headersLog,
+                    private array &$bodiesLog,
+                    private int &$calls,
+                ) {
+                    parent::__construct($factory);
+                }
+
+                public function withHeaders(array $headers): static
+                {
+                    $this->capturedHeaders = $headers;
+
+                    return $this;
+                }
+
+                public function withBody($content, $contentType = 'application/json'): static
+                {
+                    $this->capturedBody = (string) $content;
+
+                    return $this;
+                }
+
+                public function post(string $url, $data = []): HttpClientResponse
+                {
+                    $this->calls++;
+                    $this->headersLog[] = $this->capturedHeaders;
+                    $this->bodiesLog[] = $this->capturedBody;
+
+                    if (str_contains($url, 'conn-fail')) {
+                        throw new ConnectionException('Simulated network outage');
+                    }
+
+                    if (str_contains($url, 'retry-resign') && $this->calls === 1) {
+                        return new HttpClientResponse(new Psr7Response(503, [], 'retry'));
+                    }
+
+                    return new HttpClientResponse(new Psr7Response(200, [], '{"ok":true}'));
+                }
+            };
+        }
+    };
+
+    $form = new class extends AbstractForm
+    {
+        public function id(): string
+        {
+            return 'webhook-hardening-form';
+        }
+
+        public function schema(): array
+        {
+            return [
+                TextInput::make('title'),
+                TextInput::make('secret_range')->redacted(),
+            ];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return null;
+        }
+    };
+
+    $ipv6Guard = new WebhookUrlGuard(static fn (string $host): array => ['2606:2800:220:1:248:1893:25c8:1946']);
+    $driver = new WebhookDestinationDriver($ipv6Guard, $spyHttp);
+
+    // 1. Reject signature_header colliding with non-signature protected headers.
+    foreach (['Host', 'Accept', 'User-Agent', 'Connection', 'Proxy-Authorization', 'Content-Type', 'Idempotency-Key'] as $badHeader) {
+        $rejected = $driver->deliver($form, new DestinationPayload(
+            formId: $form->id(),
+            formClass: $form::class,
+            formVersion: 1,
+            data: [],
+            changes: [],
+            idempotencyKey: 'idem-hdr',
+            ownerKey: 'user:1',
+        ), ['url' => 'https://hooks.example.com/in', 'signature_header' => $badHeader]);
+
+        expect($rejected->ok)->toBeFalse();
+        expect($rejected->message)->toBe('invalid_header');
+    }
+
+    // 2. Empty data/changes encode as {} and unencodable payloads fail cleanly.
+    $emptyOk = $driver->deliver($form, new DestinationPayload(
+        formId: $form->id(),
+        formClass: $form::class,
+        formVersion: 1,
+        data: [],
+        changes: ['secret_range.start' => ['old' => '2025-01-01', 'new' => '2025-02-01']],
+        idempotencyKey: 'idem-empty',
+        ownerKey: 'user:1',
+    ), [
+        'url' => 'https://hooks.example.com/in',
+        'headers' => [
+            'Accept' => 'text/plain',
+            'User-Agent' => 'Spoofed/1.0',
+            'Connection' => 'keep-alive',
+            'Proxy-Authorization' => 'Basic abc',
+            'X-Custom' => 'allowed',
+        ],
+    ]);
+
+    expect($emptyOk->ok)->toBeTrue();
+    expect($recordedBodies[0])->toContain('"data":{}');
+    expect($recordedBodies[0])->toContain('"changes":{}');
+    expect($recordedHeaders[0]['Accept'])->toBe('application/json');
+    expect($recordedHeaders[0]['User-Agent'])->toBe('Eidos-FormBuilder-Webhook/2.0');
+    expect($recordedHeaders[0])->not->toHaveKey('Connection');
+    expect($recordedHeaders[0])->not->toHaveKey('Proxy-Authorization');
+    expect($recordedHeaders[0]['X-Custom'])->toBe('allowed');
+    expect($recordedOptions[0]['proxy'])->toBe('');
+    if (defined('CURLOPT_RESOLVE') && defined('CURLOPT_PROXY')) {
+        expect($recordedOptions[0]['curl'][CURLOPT_PROXY])->toBe('');
+        expect($recordedOptions[0]['curl'][CURLOPT_RESOLVE])->toBe(['hooks.example.com:443:[2606:2800:220:1:248:1893:25c8:1946]']);
+    }
+
+    // 3. Raw IP literal sets proxy => '' and omits CURLOPT_RESOLVE.
+    $recordedOptions = [];
+    $ipOk = $driver->deliver($form, new DestinationPayload(
+        formId: $form->id(),
+        formClass: $form::class,
+        formVersion: 1,
+        data: ['title' => 'ip'],
+        changes: [],
+        idempotencyKey: 'idem-ip',
+        ownerKey: 'user:1',
+    ), ['url' => 'https://93.184.216.34/in']);
+
+    expect($ipOk->ok)->toBeTrue();
+    expect($recordedOptions[0]['proxy'])->toBe('');
+    if (defined('CURLOPT_RESOLVE') && defined('CURLOPT_PROXY')) {
+        expect($recordedOptions[0]['curl'][CURLOPT_PROXY])->toBe('');
+        expect($recordedOptions[0]['curl'])->not->toHaveKey(CURLOPT_RESOLVE);
+    }
+
+    // 4. Unencodable float returns payload_encoding_failed.
+    $encFail = $driver->deliver($form, new DestinationPayload(
+        formId: $form->id(),
+        formClass: $form::class,
+        formVersion: 1,
+        data: ['title' => INF],
+        changes: [],
+        idempotencyKey: 'idem-inf',
+        ownerKey: 'user:1',
+    ), ['url' => 'https://hooks.example.com/in']);
+
+    expect($encFail->ok)->toBeFalse();
+    expect($encFail->message)->toBe('payload_encoding_failed');
+
+    // 5. Retries recompute timestamp & HMAC signature per attempt.
+    $recordedHeaders = [];
+    $recordedBodies = [];
+    $callCount = 0;
+    $retryOk = $driver->deliver($form, new DestinationPayload(
+        formId: $form->id(),
+        formClass: $form::class,
+        formVersion: 1,
+        data: ['title' => 'retry-test'],
+        changes: [],
+        idempotencyKey: 'idem-retry',
+        ownerKey: 'user:1',
+    ), [
+        'url' => 'https://hooks.example.com/retry-resign',
+        'secret' => 'retry-secret',
+        'retries' => 1,
+        'retry_delay_ms' => 1050,
+    ]);
+
+    expect($retryOk->ok)->toBeTrue();
+    expect($callCount)->toBe(2);
+    $ts1 = (int) $recordedHeaders[0]['X-Form-Builder-Timestamp'];
+    $ts2 = (int) $recordedHeaders[1]['X-Form-Builder-Timestamp'];
+    expect($ts2)->toBeGreaterThan($ts1);
+    expect(WebhookDestinationDriver::verifySignature($recordedBodies[1], $recordedHeaders[1]['X-Form-Builder-Signature'], $ts2, 'retry-secret', 300, $ts2))->toBeTrue();
+
+    // 6. ConnectionException tags error_code and exception class.
+    $connFail = $driver->deliver($form, new DestinationPayload(
+        formId: $form->id(),
+        formClass: $form::class,
+        formVersion: 1,
+        data: ['title' => 'conn-test'],
+        changes: [],
+        idempotencyKey: 'idem-conn',
+        ownerKey: 'user:1',
+    ), [
+        'url' => 'https://hooks.example.com/conn-fail',
+        'retries' => 0,
+    ]);
+
+    expect($connFail->ok)->toBeFalse();
+    expect($connFail->meta['error_code'] ?? null)->toBe('connection_failed');
+    expect($connFail->meta['exception'] ?? null)->toBe(ConnectionException::class);
+});
+
+it('redacts and excludes MailDestinationDriver data before reply_to_field, masks composite change paths, and catches transport errors', function (): void {
+    Mail::fake();
+
+    $form = new class extends AbstractForm
+    {
+        public function id(): string
+        {
+            return 'mail-hardening-form';
+        }
+
+        public function schema(): array
+        {
+            return [
+                TextInput::make('title'),
+                TextInput::make('secret_email')->redacted(),
+                TextInput::make('excluded_email'),
+                TextInput::make('secret_range')->redacted(),
+                TextInput::make('excluded_range'),
+            ];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return null;
+        }
+    };
+
+    $driver = FormBuilder::destinationDriver('mail');
+
+    // reply_to_field referencing a redacted or excluded email MUST NOT leak into Reply-To.
+    $redactedReplyResult = $driver->deliver($form, new DestinationPayload(
+        formId: $form->id(),
+        formClass: $form::class,
+        formVersion: 1,
+        data: [
+            'title' => 'Hello',
+            'secret_email' => 'private@example.com',
+            'excluded_email' => 'hidden@example.com',
+        ],
+        changes: [
+            'secret_range.start' => ['old' => '2025-01-01', 'new' => '2025-02-01'],
+            'excluded_range.end' => ['old' => '2025-03-01', 'new' => '2025-04-01'],
+        ],
+        idempotencyKey: 'idem-mail-sec',
+        ownerKey: 'user:1',
+    ), [
+        'to' => 'ops@example.com',
+        'reply_to_field' => 'secret_email',
+        'exclude' => ['excluded_email', 'excluded_range'],
+    ]);
+
+    expect($redactedReplyResult->ok)->toBeTrue();
+    Mail::assertSent(FormSubmissionSummaryMail::class, static function (FormSubmissionSummaryMail $mail): bool {
+        $html = $mail->render();
+
+        return $mail->replyTo === []
+            && ! str_contains($html, 'private@example.com')
+            && ! str_contains($html, 'hidden@example.com')
+            && ! str_contains($html, '2025-02-01')
+            && ! str_contains($html, '2025-04-01')
+            && str_contains($html, Redactor::MASK);
+    });
+
+    // Transport failure is caught and returned as DestinationResult failure with structured meta.
+    $failingFactory = new class implements MailFactory
+    {
+        public function mailer($name = null): MailerContract
+        {
+            throw new RuntimeException('SMTP auth secret failure');
+        }
+    };
+
+    $failingDriver = new MailDestinationDriver($failingFactory);
+    $transportFail = $failingDriver->deliver($form, new DestinationPayload(
+        formId: $form->id(),
+        formClass: $form::class,
+        formVersion: 1,
+        data: ['title' => 'Hello'],
+        changes: [],
+        idempotencyKey: 'idem-mail-fail',
+        ownerKey: 'user:1',
+    ), ['to' => 'ops@example.com', 'mailer' => 'smtp_custom']);
+
+    expect($transportFail->ok)->toBeFalse();
+    expect($transportFail->message)->toBe('mail_delivery_failed');
+    expect($transportFail->meta)->toBe([
+        'error_code' => 'mail_transport_failed',
+        'mailer' => 'smtp_custom',
+        'exception' => RuntimeException::class,
+    ]);
+});
+
+it('sanitizes receipt statusEndpoint and aligns action URL checks with frontend rules', function (): void {
+    $sanitized = FormSubmissionResult::sanitizeReceipt([
+        'title' => 'Done',
+        'statusEndpoint' => 'https://evil.example.com/poll',
+        'actions' => [
+            ['label' => 'Trimmed', 'url' => '  /orders/42  '],
+            ['label' => 'Userinfo', 'url' => 'https://user:pass@example.com/ok'],
+            ['label' => 'AtHost', 'url' => 'https://evil.com@example.com/ok'],
+            ['label' => 'TooLong', 'url' => 'https://example.com/'.str_repeat('a', 2050)],
+            ['label' => 'Ctrl', 'url' => "/orders/42\n"],
+            ['label' => 'Valid', 'url' => 'https://docs.example.com/orders/42'],
+        ],
+    ]);
+
+    expect($sanitized)->not->toHaveKey('statusEndpoint');
+    expect($sanitized['actions'])->toBe([
+        ['label' => 'Trimmed', 'url' => '/orders/42'],
+        ['label' => 'Valid', 'url' => 'https://docs.example.com/orders/42'],
+    ]);
+
+    $validRelative = FormSubmissionResult::sanitizeReceipt([
+        'statusEndpoint' => '/_form-builder/f/submissions/1/status',
+    ]);
+    expect($validRelative['statusEndpoint'])->toBe('/_form-builder/f/submissions/1/status');
+    expect(FormSubmissionResult::sanitizeReceipt(['statusEndpoint' => '//evil.example/s']))->not->toHaveKey('statusEndpoint');
+});
+
+it('logs structured destination meta and omits raw exception messages in post-commit warnings', function (): void {
+    Log::spy();
+
+    FormBuilder::registerDestinationDriver('failing_meta_dest', static fn (): DestinationDriverContract => new class implements DestinationDriverContract
+    {
+        public function deliver(AbstractForm $form, DestinationPayload $payload, array $config = []): DestinationResult
+        {
+            return DestinationResult::failure('failing_meta_dest', 'payload_too_large', 413, [
+                'error_code' => 'payload_too_large',
+                'attempts' => 2,
+                'payload_bytes' => 2048,
+                'max_payload_bytes' => 1024,
+            ]);
+        }
+
+        public function isTransactional(): bool
+        {
+            return false;
+        }
+    });
+
+    FormBuilder::registerDestinationDriver('throwing_dest', static fn (): DestinationDriverContract => new class implements DestinationDriverContract
+    {
+        public function deliver(AbstractForm $form, DestinationPayload $payload, array $config = []): DestinationResult
+        {
+            throw new RuntimeException('TOP_SECRET_SQL_CREDENTIAL');
+        }
+
+        public function isTransactional(): bool
+        {
+            return false;
+        }
+    });
+
+    $user = TestUser::query()->create(['name' => 'Log User', 'email' => 'log@test.local']);
+    $form = new class extends AbstractForm
+    {
+        public function id(): string
+        {
+            return 'structured-log-form';
+        }
+
+        public function configure(FormConfig $config): void
+        {
+            $config
+                ->destination('failing_meta_dest')
+                ->destination('throwing_dest');
+        }
+
+        public function schema(): array
+        {
+            return [TextInput::make('title')->required()];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return 'ok';
+        }
+    };
+
+    $token = $form->toInertiaProps(pipelineRequestFor($user))['contextToken'];
+    $form->submit(pipelineRequestFor($user, 'POST', '/submit', [
+        'contextToken' => $token,
+        'title' => 'Log Check',
+    ], json: true));
+
+    Log::shouldHaveReceived('warning')->withArgs(static function (string $message, array $context): bool {
+        return $message === 'Outbound form destination delivery failed.'
+            && $context['driver'] === 'failing_meta_dest'
+            && $context['error_code'] === 'payload_too_large'
+            && $context['attempts'] === 2
+            && $context['payload_bytes'] === 2048
+            && $context['max_payload_bytes'] === 1024;
+    });
+
+    Log::shouldHaveReceived('warning')->withArgs(static function (string $message, array $context): bool {
+        return $message === 'Outbound destination threw after transaction commit.'
+            && $context['driver'] === 'throwing_dest'
+            && $context['reason_code'] === 'destination_failed'
+            && $context['exception'] === RuntimeException::class
+            && ! array_key_exists('error', $context)
+            && ! str_contains(json_encode($context, JSON_THROW_ON_ERROR), 'TOP_SECRET_SQL_CREDENTIAL');
+    });
 });

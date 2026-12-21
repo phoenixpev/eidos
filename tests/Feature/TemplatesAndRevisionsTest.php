@@ -7,7 +7,11 @@ use Eidos\Forms\Fields\PasswordInput;
 use Eidos\Forms\Fields\TextInput;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
+use Eidos\Forms\Layouts\Block;
+use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Persistence\RevisionStore;
+use Eidos\Forms\Persistence\TemplateStore;
+use Eidos\Forms\SchemaSerializer;
 use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\ContextTokenPayload;
 use Eidos\Forms\Support\FieldEncryption;
@@ -391,4 +395,102 @@ it('records monotonic deduplicated revisions, prunes max_per_subject, re-redacts
     // Verify ContextSigner still issues valid tokens in single-tenant mode.
     FormBuilder::resolveTenantUsing(null);
     expect(ContextSigner::resolveOwnerKey(trRequestFor($admin)))->toBe('user:'.$admin->id);
+});
+
+it('enforces atomic TemplateStore::createWithinLimit, scopes null subject_type revisions, filters BlockBuilder changes per block type, and masks composite redacted sub-keys', function (): void {
+    $templates = app(TemplateStore::class);
+    $first = $templates->createWithinLimit('t-lim', 'lim-form', 'user:1', 'T1', null, false, 1, ['title' => '1'], 1);
+    $second = $templates->createWithinLimit('t-lim', 'lim-form', 'user:1', 'T2', null, false, 1, ['title' => '2'], 1);
+    expect($first)->not->toBeNull();
+    expect($second)->toBeNull();
+
+    // Null subject_type with non-null subject_id MUST NOT match revisions with non-null subject_type.
+    $store = app(RevisionStore::class);
+    $typedForm = new class extends AbstractForm
+    {
+        public function id(): string
+        {
+            return 'block-rev-form';
+        }
+
+        public function schema(): array
+        {
+            return [
+                TextInput::make('title'),
+                TextInput::make('secret_range')->redacted(),
+                BlockBuilder::make('blocks')->blocks([
+                    Block::make('public')->schema([
+                        TextInput::make('heading'),
+                        TextInput::make('note')->canSee(static fn (array $ctx): bool => ($ctx['user']?->role ?? null) === 'admin'),
+                    ]),
+                    Block::make('sibling')->schema([
+                        TextInput::make('note'),
+                    ]),
+                    Block::make('restricted')
+                        ->canSee(static fn (array $ctx): bool => ($ctx['user']?->role ?? null) === 'admin')
+                        ->schema([
+                            TextInput::make('secret'),
+                        ]),
+                ]),
+            ];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return null;
+        }
+    };
+
+    $typedPayload = new ContextTokenPayload(
+        v: 1,
+        purpose: 'form',
+        formClass: $typedForm::class,
+        formId: $typedForm->id(),
+        version: 1,
+        subjectType: Project::class,
+        subjectId: 42,
+        tenantId: 't-scope',
+        ownerKey: 'user:1',
+        idempotencyKey: 'idem-typed-42',
+        optimisticLockHash: null,
+        allowedProviders: [],
+        allowedUploads: [],
+        issuedAt: time(),
+        expiresAt: time() + 3600,
+    );
+
+    $typedRow = $store->record($typedForm, $typedPayload, ['title' => 'Typed'], [
+        'secret_range.start' => ['old' => '2025-01-01', 'new' => '2025-02-01'],
+    ]);
+    expect($store->findScoped((string) $typedRow->id, 't-scope', $typedForm->id(), null, 42, 'user:1'))->toBeNull();
+    expect($store->findScoped((string) $typedRow->id, 't-scope', $typedForm->id(), Project::class, 42, 'user:1'))->not->toBeNull();
+
+    // Composite redacted sub-key is masked during record() and sanitizeChangesForRead().
+    $rawTyped = DB::table('form_revisions')->where('id', $typedRow->id)->first();
+    expect((string) $rawTyped->changes)->not->toContain('2025-02-01');
+    expect(RevisionStore::decodeChanges($rawTyped)['secret_range.start'])->toBe([
+        'old' => Redactor::MASK,
+        'new' => Redactor::MASK,
+    ]);
+
+    // BlockBuilder filtering on read drops disallowed blocks and strips unauthorized fields per block type.
+    $viewer = TestUser::query()->create(['name' => 'Block Viewer', 'email' => 'bv@test.local', 'role' => 'user']);
+    $serializer = app(SchemaSerializer::class);
+    $sanitized = $store->sanitizeChangesForRead([
+        'secret_range.end' => ['old' => '2025-03-01', 'new' => '2025-04-01'],
+        'blocks' => [
+            'old' => null,
+            'new' => [
+                ['type' => 'restricted', 'data' => ['secret' => 'TOP_SECRET']],
+                ['type' => 'public', 'data' => ['heading' => 'Hi', 'note' => 'ADMIN_NOTE']],
+                ['type' => 'sibling', 'data' => ['note' => 'VISIBLE_NOTE']],
+            ],
+        ],
+    ], $typedForm, $serializer, trRequestFor($viewer));
+
+    expect($sanitized['secret_range.end'])->toBe(['old' => Redactor::MASK, 'new' => Redactor::MASK]);
+    expect($sanitized['blocks']['new'])->toBe([
+        ['type' => 'public', 'data' => ['heading' => 'Hi']],
+        ['type' => 'sibling', 'data' => ['note' => 'VISIBLE_NOTE']],
+    ]);
 });

@@ -21,9 +21,15 @@ final class DeferredSubmissionStatusController
     {
         $context = $request->attributes->get(VerifyFormContextToken::CONTEXT_ATTRIBUTE);
         if (! $context instanceof ContextTokenPayload) {
+            $key = 'form-builder::form-builder.errors.invalid_context_token';
+            $translated = trans($key);
+            $message = is_string($translated) && $translated !== $key
+                ? $translated
+                : 'The form context token is invalid or has expired.';
+
             return new JsonResponse([
                 'error' => InvalidContextTokenException::ERROR_CODE,
-                'message' => 'The form context token is invalid or has expired.',
+                'message' => $message,
             ], InvalidContextTokenException::STATUS_CODE);
         }
 

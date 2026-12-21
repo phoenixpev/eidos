@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Carbon\CarbonImmutable;
 use Eidos\Forms\Exceptions\FormValidationException;
+use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Facades\FormBuilder;
 use Eidos\Forms\Fields\TextInput;
 use Eidos\Forms\Forms\AbstractForm;
@@ -13,11 +14,14 @@ use Eidos\Forms\Jobs\ProcessDeferredSubmissionJob;
 use Eidos\Forms\Persistence\DeferredSubmissionStore;
 use Eidos\Forms\Tests\Fixtures\Models\Project;
 use Eidos\Forms\Tests\Fixtures\Models\TestUser;
+use Illuminate\Contracts\Bus\Dispatcher as BusDispatcher;
+use Illuminate\Contracts\Queue\Job as QueueJob;
 use Illuminate\Http\Request;
 use Illuminate\Session\ArraySessionHandler;
 use Illuminate\Session\Store;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Queue;
 
 afterEach(function (): void {
@@ -414,4 +418,176 @@ it('fails tampered payloads immediately without retry and transitions transient 
     expect($afterSecond->status)->toBe('failed');
     expect($afterSecond->attempts)->toBe(2);
     expect($afterSecond->failed_at)->not->toBeNull();
+    expect($afterSecond->error_message)->toBe('max_attempts_exceeded');
+    expect($tamperedRow->error_message)->toBe('payload_verification_failed');
+    expect($store->toStatusArray($afterFirst)['error'])->toBeNull();
+    expect($store->toStatusArray($afterSecond)['error'])->toBe('The submission failed after the maximum number of attempts.');
+    expect($store->toStatusArray($afterSecond)['error'])->not->toContain('Temporary downstream outage');
+});
+
+it('rejects cross-owner idempotency collisions, marks dispatch failures cleanly, logs safe correlation keys, and dead-letters exhausted jobs', function (): void {
+    Log::spy();
+    DeferredTestQueuedForm::$executions = 0;
+    DeferredTestQueuedForm::$throwTransient = true;
+
+    $store = app(DeferredSubmissionStore::class);
+
+    // 1. Cross-owner idempotency collision throws InvalidContextTokenException.
+    $store->createOrFind(
+        tenantId: 'tenant-x',
+        formKey: 'deferred-queued-form',
+        formClass: DeferredTestQueuedForm::class,
+        formVersion: 1,
+        ownerKey: 'user:alice',
+        actorType: TestUser::class,
+        actorId: '1',
+        subjectType: null,
+        subjectId: null,
+        actionName: null,
+        idempotencyKey: 'shared-idem-key',
+        status: 'queued',
+        queueConnection: null,
+        queueName: null,
+        scheduledFor: null,
+        maxAttempts: 2,
+        envelope: ['validated' => ['title' => 'Alice Only']],
+    );
+
+    expect(static fn () => $store->createOrFind(
+        tenantId: 'tenant-x',
+        formKey: 'deferred-queued-form',
+        formClass: DeferredTestQueuedForm::class,
+        formVersion: 1,
+        ownerKey: 'user:bob',
+        actorType: TestUser::class,
+        actorId: '2',
+        subjectType: null,
+        subjectId: null,
+        actionName: null,
+        idempotencyKey: 'shared-idem-key',
+        status: 'queued',
+        queueConnection: null,
+        queueName: null,
+        scheduledFor: null,
+        maxAttempts: 2,
+        envelope: ['validated' => ['title' => 'Bob Steal']],
+    ))->toThrow(InvalidContextTokenException::class);
+
+    // 2. Dispatch failure marks orphaned row failed with dispatch_failed and logs structured error.
+    $originalDispatcher = app(BusDispatcher::class);
+    $failingDispatcher = new class implements BusDispatcher
+    {
+        public function dispatch($command)
+        {
+            throw new RuntimeException('REDIS_SECRET_URI');
+        }
+
+        public function dispatchSync($command, $handler = null)
+        {
+            throw new RuntimeException('REDIS_SECRET_URI');
+        }
+
+        public function dispatchNow($command, $handler = null)
+        {
+            throw new RuntimeException('REDIS_SECRET_URI');
+        }
+
+        public function hasCommandHandler($command): bool
+        {
+            return false;
+        }
+
+        public function getCommandHandler($command)
+        {
+            return false;
+        }
+
+        public function pipeThrough(array $pipes)
+        {
+            return $this;
+        }
+
+        public function map(array $map)
+        {
+            return $this;
+        }
+    };
+    app()->instance(BusDispatcher::class, $failingDispatcher);
+
+    $user = TestUser::query()->create(['name' => 'Dispatch Fail', 'email' => 'df@test.local']);
+    $form = new DeferredTestQueuedForm;
+    $token = $form->toInertiaProps(deferredRequestFor($user))['contextToken'];
+
+    try {
+        expect(static fn () => $form->submit(deferredRequestFor($user, 'POST', '/submit', [
+            'contextToken' => $token,
+            'title' => 'Will Fail Dispatch',
+        ], json: true)))->toThrow(RuntimeException::class, 'REDIS_SECRET_URI');
+    } finally {
+        app()->instance(BusDispatcher::class, $originalDispatcher);
+    }
+
+    $failedDispatchRow = DB::table('form_deferred_submissions')
+        ->where('owner_key', 'user:'.$user->id)
+        ->first();
+    expect($failedDispatchRow)->not->toBeNull();
+    expect($failedDispatchRow->status)->toBe('failed');
+    expect($failedDispatchRow->error_message)->toBe('dispatch_failed');
+
+    // Retrying with the same token does NOT fake queued status.
+    $retryResp = $form->submit(deferredRequestFor($user, 'POST', '/submit', [
+        'contextToken' => $token,
+        'title' => 'Will Fail Dispatch',
+    ], json: true))->getData(true);
+    expect($retryResp['receipt']['status'])->toBe('failed');
+    expect($retryResp['receipt']['message'])->toBe('The submission could not be queued for processing.');
+
+    Log::shouldHaveReceived('error')->withArgs(static function (string $message, array $context): bool {
+        return $message === 'Failed to dispatch deferred form submission job.'
+            && $context['reason_code'] === 'dispatch_failed'
+            && $context['exception'] === RuntimeException::class
+            && ! str_contains(json_encode($context, JSON_THROW_ON_ERROR), 'REDIS_SECRET_URI');
+    });
+
+    // 3. Exhausted attempts dead-letter via $this->job->fail($exception) and emit structured error log.
+    $exhausted = $store->createOrFind(
+        tenantId: null,
+        formKey: 'deferred-queued-form',
+        formClass: DeferredTestQueuedForm::class,
+        formVersion: 1,
+        ownerKey: 'user:1',
+        actorType: null,
+        actorId: null,
+        subjectType: null,
+        subjectId: null,
+        actionName: null,
+        idempotencyKey: 'idem-deadletter',
+        status: 'queued',
+        queueConnection: null,
+        queueName: null,
+        scheduledFor: null,
+        maxAttempts: 1,
+        envelope: ['validated' => ['title' => 'Dead Letter'], 'persistable' => ['title' => 'Dead Letter']],
+    );
+
+    $failedThrowable = null;
+    $mockQueueJob = Mockery::mock(QueueJob::class);
+    $mockQueueJob->shouldReceive('fail')->once()->withArgs(static function (Throwable $e) use (&$failedThrowable): bool {
+        $failedThrowable = $e;
+
+        return true;
+    });
+
+    $deadLetterJob = new ProcessDeferredSubmissionJob((string) $exhausted['row']->id, null, tries: 1);
+    $deadLetterJob->setJob($mockQueueJob);
+    $deadLetterJob->handle();
+
+    expect($failedThrowable)->toBeInstanceOf(RuntimeException::class);
+    Log::shouldHaveReceived('error')->withArgs(static function (string $message, array $context): bool {
+        return $message === 'Deferred submission exhausted maximum retry attempts.'
+            && $context['reason_code'] === 'max_attempts_exceeded'
+            && $context['attempt'] === 1
+            && $context['max_attempts'] === 1
+            && ! str_contains(json_encode($context, JSON_THROW_ON_ERROR), 'Temporary downstream outage');
+    });
 });

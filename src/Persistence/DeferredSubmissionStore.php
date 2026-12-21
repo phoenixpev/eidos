@@ -6,6 +6,8 @@ namespace Eidos\Forms\Persistence;
 
 use Carbon\CarbonImmutable;
 use DateTimeInterface;
+use Eidos\Forms\Exceptions\InvalidContextTokenException;
+use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\ConnectionResolverInterface;
@@ -18,6 +20,19 @@ use JsonException;
 
 final class DeferredSubmissionStore
 {
+    /** @var list<string> */
+    public const ALLOWED_REASON_CODES = [
+        'processing_failed',
+        'optimistic_lock_conflict',
+        'payload_verification_failed',
+        'record_not_found',
+        'validation_failed',
+        'destination_failed',
+        'invalid_form',
+        'max_attempts_exceeded',
+        'dispatch_failed',
+    ];
+
     private readonly string $table;
 
     public function __construct(
@@ -85,6 +100,8 @@ final class DeferredSubmissionStore
             ->first();
 
         if ($existing !== null) {
+            $this->assertSameOwner($existing, $ownerKey);
+
             return [
                 'row' => $existing,
                 'created' => false,
@@ -145,6 +162,8 @@ final class DeferredSubmissionStore
                 ->first();
 
             if ($colliding !== null) {
+                $this->assertSameOwner($colliding, $ownerKey);
+
                 return [
                     'row' => $colliding,
                     'created' => false,
@@ -231,7 +250,7 @@ final class DeferredSubmissionStore
             ]);
     }
 
-    public function markRequeued(string $submissionId, int|string|null $tenantId, string $errorMessage): void
+    public function markRequeued(string $submissionId, int|string|null $tenantId, string $reasonCode = 'processing_failed'): void
     {
         $now = CarbonImmutable::now('UTC')->toDateTimeString();
 
@@ -240,12 +259,12 @@ final class DeferredSubmissionStore
             ->where('status', 'processing')
             ->update([
                 'status' => 'queued',
-                'error_message' => self::sanitizeErrorMessage($errorMessage),
+                'error_message' => self::sanitizeReasonCode($reasonCode),
                 'updated_at' => $now,
             ]);
     }
 
-    public function markFailed(string $submissionId, int|string|null $tenantId, string $errorMessage): void
+    public function markFailed(string $submissionId, int|string|null $tenantId, string $reasonCode = 'processing_failed'): void
     {
         $now = CarbonImmutable::now('UTC')->toDateTimeString();
 
@@ -254,7 +273,7 @@ final class DeferredSubmissionStore
             ->whereNotIn('status', ['completed', 'cancelled'])
             ->update([
                 'status' => 'failed',
-                'error_message' => self::sanitizeErrorMessage($errorMessage),
+                'error_message' => self::sanitizeReasonCode($reasonCode),
                 'failed_at' => $now,
                 'updated_at' => $now,
             ]);
@@ -324,29 +343,72 @@ final class DeferredSubmissionStore
         }
 
         $rawAttempts = property_exists($row, 'attempts') ? $row->attempts : 0;
+        $status = self::stringProperty($row, 'status') ?? 'queued';
+        $error = $status === 'failed'
+            ? self::clientErrorMessage(self::stringProperty($row, 'error_message'))
+            : null;
 
         return [
             'id' => self::stringProperty($row, 'id') ?? '',
-            'status' => self::stringProperty($row, 'status') ?? 'queued',
+            'status' => $status,
             'scheduledFor' => self::formatIsoUtc(property_exists($row, 'scheduled_for') ? $row->scheduled_for : null),
             'attempts' => is_int($rawAttempts) ? $rawAttempts : (is_numeric($rawAttempts) ? (int) $rawAttempts : 0),
             'completedAt' => self::formatIsoUtc(property_exists($row, 'completed_at') ? $row->completed_at : null),
             'failedAt' => self::formatIsoUtc(property_exists($row, 'failed_at') ? $row->failed_at : null),
             'result' => $result,
-            'error' => self::stringProperty($row, 'error_message'),
+            'error' => $error,
         ];
+    }
+
+    public static function sanitizeReasonCode(string $reasonCode): string
+    {
+        $normalized = strtolower(trim($reasonCode));
+
+        return in_array($normalized, self::ALLOWED_REASON_CODES, true)
+            ? $normalized
+            : 'processing_failed';
     }
 
     public static function sanitizeErrorMessage(string $message): string
     {
-        $cleaned = preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', '', $message);
-        $trimmed = trim(is_string($cleaned) ? $cleaned : $message);
+        return self::sanitizeReasonCode($message);
+    }
 
-        if ($trimmed === '') {
-            return 'Deferred submission processing failed.';
+    public static function clientErrorMessage(?string $storedCode): string
+    {
+        $code = self::sanitizeReasonCode($storedCode ?? 'processing_failed');
+        $key = "form-builder::form-builder.deferred_errors.{$code}";
+        $container = IlluminateContainer::getInstance();
+
+        if ($container->bound('translator')) {
+            $translator = $container->make('translator');
+            if ($translator->has($key)) {
+                $translated = $translator->get($key);
+                if (is_string($translated) && $translated !== '' && $translated !== $key) {
+                    return $translated;
+                }
+            }
         }
 
-        return mb_substr($trimmed, 0, 500);
+        return match ($code) {
+            'optimistic_lock_conflict' => 'This record was updated by someone else. Please reload and try again.',
+            'payload_verification_failed' => 'The submission payload could not be verified.',
+            'record_not_found' => 'The requested record could not be found.',
+            'validation_failed' => 'The submission could not be validated.',
+            'destination_failed' => 'The submission could not be delivered to its destination.',
+            'invalid_form' => 'The form could not be processed.',
+            'max_attempts_exceeded' => 'The submission failed after the maximum number of attempts.',
+            'dispatch_failed' => 'The submission could not be queued for processing.',
+            default => 'The submission could not be processed.',
+        };
+    }
+
+    private function assertSameOwner(object $row, string $ownerKey): void
+    {
+        $existingOwnerKey = self::stringProperty($row, 'owner_key') ?? '';
+        if ($existingOwnerKey === '' || ! hash_equals($existingOwnerKey, $ownerKey)) {
+            throw new InvalidContextTokenException('The form context token does not match the existing submission owner.');
+        }
     }
 
     public static function stringProperty(object $row, string $property): ?string
