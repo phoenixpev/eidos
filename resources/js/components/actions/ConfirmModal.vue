@@ -7,11 +7,14 @@ import {
     DialogRoot,
     DialogTitle,
 } from 'reka-ui';
-import { computed } from 'vue';
+import { computed, getCurrentInstance, inject, type InjectionKey } from 'vue';
 import { useFormBuilderRegistry } from '../../composables/context';
 import { cn } from '../../engine/cn';
 import { ACTION_VARIANT_CLASSES } from '../../engine/theme';
 import { DATA_SLOT } from '../../registry/constants';
+
+// Shared via Symbol.for() to avoid circular module imports with FormModal.vue.
+const FORM_MODAL_DEPTH_KEY: InjectionKey<number> = Symbol.for('eidos:form-builder:modal-depth');
 
 const {
     open,
@@ -39,6 +42,8 @@ const emit = defineEmits<{
 
 const registry = useFormBuilderRegistry();
 const loaderIcon = computed(() => registry.resolveIcon('loader-circle'));
+const parentModalDepth = getCurrentInstance() ? inject(FORM_MODAL_DEPTH_KEY, 0) : 0;
+const modalZIndexStyle = { zIndex: 50 + parentModalDepth * 10 };
 
 const confirmClasses = computed(() =>
     cn(
@@ -92,12 +97,14 @@ function handleConfirm(): void {
     <DialogRoot :open="open" @update:open="handleOpenChange">
         <DialogPortal>
             <DialogOverlay
-                class="fixed inset-0 z-[60] bg-black/50 backdrop-blur-[1px] motion-safe:transition-opacity"
+                :style="modalZIndexStyle"
+                class="fixed inset-0 bg-black/50 backdrop-blur-[1px] motion-safe:transition-opacity"
             />
             <DialogContent
                 :data-slot="DATA_SLOT.modalContent"
                 :data-state="open ? 'open' : 'closed'"
-                class="fixed start-1/2 top-1/2 z-[60] max-h-[calc(100vh-2rem)] w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-y-auto overscroll-contain rounded-[var(--radius-fb-card)] border border-fb-border bg-fb-surface p-6 text-fb-foreground shadow-xl focus:outline-none rtl:translate-x-1/2"
+                :style="modalZIndexStyle"
+                class="fixed start-1/2 top-1/2 max-h-[calc(100vh-2rem)] w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-y-auto overscroll-contain rounded-[var(--radius-fb-card)] border border-fb-border bg-fb-surface p-6 text-fb-foreground shadow-xl focus:outline-none rtl:translate-x-1/2"
                 @escape-key-down="handleEscapeOrOutside"
                 @pointer-down-outside="handleEscapeOrOutside"
             >
