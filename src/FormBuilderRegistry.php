@@ -35,7 +35,6 @@ use Eidos\Forms\Support\TenantContext;
 use Eidos\Forms\Testing\TestableForm;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Container\Container;
-use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
@@ -336,13 +335,7 @@ final class FormBuilderRegistry
      */
     public function plugin(FormPluginContract|string $plugin): self
     {
-        $plugins = $this->pluginRegistry();
-        $plugins->register($plugin);
-
-        if ($this->container instanceof Application && $this->container->isBooted()) {
-            $plugins->registerAll($this);
-            $plugins->bootAll($this);
-        }
+        $this->pluginRegistry()->register($plugin);
 
         return $this;
     }

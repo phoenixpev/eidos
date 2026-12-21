@@ -666,12 +666,16 @@ final class FormBuilderServiceProvider extends ServiceProvider
 
     private function bootPlugins(): void
     {
+        $pluginRegistry = $this->app->make(PluginRegistry::class);
+        if ($pluginRegistry->isFrozen()) {
+            return;
+        }
+
         $config = $this->app->bound('config') ? $this->app->make('config') : null;
         $configuredPlugins = $config instanceof ConfigRepository
             ? $config->get('form-builder.plugins', [])
             : [];
 
-        $pluginRegistry = $this->app->make(PluginRegistry::class);
         $registry = $this->app->make(FormBuilderRegistry::class);
 
         if (is_array($configuredPlugins)) {
