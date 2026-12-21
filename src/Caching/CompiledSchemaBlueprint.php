@@ -57,6 +57,8 @@ final readonly class CompiledSchemaBlueprint
         'unlessFeature',
     ];
 
+    public string $structureHash;
+
     /**
      * @param  list<array<string, mixed>>  $nodes
      * @param  list<CompiledComputedVariable>  $computedVariables
@@ -74,25 +76,33 @@ final readonly class CompiledSchemaBlueprint
         public int $version,
         public string $locale,
         public string $schemaHash,
-    ) {}
+        ?string $structureHash = null,
+    ) {
+        $this->structureHash = $structureHash !== null && $structureHash !== ''
+            ? $structureHash
+            : SchemaHasher::hashStructure($nodes);
+    }
 
     /**
      * @param  list<array<string, mixed>>  $nodes
      * @param  list<CompiledComputedVariable>  $computedVariables
      * @param  array<string, CompiledFormulaAst>  $formulaAsts
      * @param  array<string, array<string, mixed>>  $conditionAsts
+     * @param  array<string, mixed>|null  $configOverrides
      */
     public static function computeSchemaHash(
         array $nodes,
         array $computedVariables = [],
         array $formulaAsts = [],
         array $conditionAsts = [],
+        ?array $configOverrides = null,
     ): string {
         return SchemaHasher::hashCanonical(
             nodes: $nodes,
             computedVariables: $computedVariables,
             formulaAsts: $formulaAsts,
             conditionAsts: $conditionAsts,
+            configOverrides: $configOverrides,
         );
     }
 
@@ -111,6 +121,7 @@ final readonly class CompiledSchemaBlueprint
      *     version: int,
      *     locale: string,
      *     schemaHash: string,
+     *     structureHash: string,
      * }
      */
     public function toArray(): array
@@ -127,6 +138,7 @@ final readonly class CompiledSchemaBlueprint
             'version' => $this->version,
             'locale' => $this->locale,
             'schemaHash' => $this->schemaHash,
+            'structureHash' => $this->structureHash,
         ];
     }
 
@@ -211,6 +223,14 @@ final readonly class CompiledSchemaBlueprint
             $validatedConditions[$path] = $parsedCondition;
         }
 
+        $structureHash = null;
+        if (array_key_exists('structureHash', $data)) {
+            if (! is_string($data['structureHash']) || $data['structureHash'] === '') {
+                return null;
+            }
+            $structureHash = $data['structureHash'];
+        }
+
         return new self(
             nodes: $validatedNodes,
             computedVariables: $validatedComputed,
@@ -222,6 +242,7 @@ final readonly class CompiledSchemaBlueprint
             version: $version,
             locale: $locale,
             schemaHash: $schemaHash,
+            structureHash: $structureHash,
         );
     }
 

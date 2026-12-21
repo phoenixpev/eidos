@@ -181,7 +181,7 @@ final class DatabaseSchemaDriver implements SchemaDriverContract
         $encodedOverrides = $configOverrides !== null ? json_encode($configOverrides, JSON_THROW_ON_ERROR) : null;
         $schemaHash = SchemaHasher::hashCanonical(
             nodes: $definition,
-            conditionAsts: $configOverrides !== null ? ['__config_overrides' => $configOverrides] : [],
+            configOverrides: $configOverrides,
         );
 
         $connection = $this->connection();

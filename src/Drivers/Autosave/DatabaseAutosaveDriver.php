@@ -8,6 +8,7 @@ use Carbon\CarbonImmutable;
 use DateTimeInterface;
 use Eidos\Forms\Contracts\AutosaveDriverContract;
 use Eidos\Forms\Events\AutosaveSaved;
+use Eidos\Forms\Support\TenantContext;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\ConnectionInterface;
@@ -119,15 +120,19 @@ final class DatabaseAutosaveDriver implements AutosaveDriverContract
             ->delete();
     }
 
+    /**
+     * Authoritative E06 DSR erasure for all autosaves owned by `$ownerKey` within the normalized `$tenantId` scope.
+     */
     public function deleteForOwner(string $ownerKey, ?string $tenantId = null): int
     {
+        $normalizedTenant = TenantContext::normalize($tenantId);
         $query = $this->connection->table($this->table)
             ->where('owner_key', $ownerKey);
 
-        if ($tenantId === null) {
+        if ($normalizedTenant === null) {
             $query->whereNull('tenant_id');
         } else {
-            $query->where('tenant_id', $tenantId);
+            $query->where('tenant_id', $normalizedTenant);
         }
 
         return $query->delete();
