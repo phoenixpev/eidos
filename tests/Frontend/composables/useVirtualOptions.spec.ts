@@ -652,17 +652,15 @@ describe('useVirtualOptions', () => {
         );
 
         await wrapper.get('button#sel-virt-focus').trigger('click');
+        await vi.waitFor(
+            () => {
+                expect(document.body.querySelector('[role="listbox"]')).not.toBeNull();
+            },
+            { timeout: 3000 },
+        );
         await flushMicrotasks();
 
-        // Drain initial open RAFs while option 0 is not rendered yet; focusActiveOption should schedule a retry RAF.
-        const initialIds = Array.from(queuedRafs.keys());
-        for (const id of initialIds) {
-            const cb = queuedRafs.get(id);
-            queuedRafs.delete(id);
-            cb?.(performance.now());
-        }
-        await flushMicrotasks();
-
+        // While option 0 is absent, focusActiveOption cancels the initial open RAF and queues a retry RAF.
         expect(queuedRafs.size).toBeGreaterThan(0);
 
         // Option 0 mounts before retry RAF fires; running the retry focuses it.
