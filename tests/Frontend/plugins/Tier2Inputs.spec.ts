@@ -373,10 +373,12 @@ describe('Tier 2 plugin inputs subpath', () => {
 
             const group = wrapper.get('[role="radiogroup"]');
             expect(group.attributes('aria-required')).toBe('true');
+            expect(group.attributes('data-slot')).toBeUndefined();
             expect(wrapper.findAll('svg').length).toBeGreaterThan(0);
 
             const radios = wrapper.findAll('[role="radio"]');
             expect(radios).toHaveLength(10);
+            expect(radios.every((r) => r.attributes('data-slot') === 'field-input')).toBe(true);
             expect(radios.every((r) => r.classes().includes('fb-touch-target'))).toBe(true);
 
             const selectedRadio = wrapper.get('[aria-label="3.5 of 5 stars"]');
@@ -419,6 +421,8 @@ describe('Tier 2 plugin inputs subpath', () => {
             );
 
             const radios = wrapper.findAll('[role="radio"]');
+            expect(wrapper.get('[role="radiogroup"]').attributes('data-slot')).toBeUndefined();
+            expect(radios.every((r) => r.attributes('data-slot') === 'field-input')).toBe(true);
             expect(radios[2]?.attributes('aria-label')).toBe('3 of 5 hearts');
             expect(radios[2]?.attributes('aria-checked')).toBe('true');
 

@@ -1170,8 +1170,11 @@ describe('FieldReviewBadge', () => {
         const controlRow = controlSlotWrapper?.parentElement;
         expect(controlRow).not.toBeNull();
         expect(controlRow?.classList.contains('flex')).toBe(true);
+        expect(controlRow?.classList.contains('flex-wrap')).toBe(true);
+        expect(controlRow?.classList.contains('sm:flex-nowrap')).toBe(true);
         expect(controlRow?.classList.contains('gap-2')).toBe(true);
-        expect(controlSlotWrapper?.classList.contains('flex-1')).toBe(true);
+        expect(controlSlotWrapper?.classList.contains('flex-auto')).toBe(true);
+        expect(controlSlotWrapper?.classList.contains('sm:flex-1')).toBe(true);
         expect(controlSlotWrapper?.nextElementSibling).toBe(badge.element);
         expect(badge.element.parentElement).toBe(controlRow);
         expect(badge.classes()).toContain('shrink-0');
