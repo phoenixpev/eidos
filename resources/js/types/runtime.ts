@@ -207,6 +207,34 @@ export interface AutosaveController {
     cancelPending: () => void;
 }
 
+export interface FormSpamState {
+    honeypotValue: string;
+    captchaToken: string;
+}
+
+export type TelemetryEventType =
+    | 'form_viewed'
+    | 'step_completed'
+    | 'step_dropped'
+    | 'validation_failed'
+    | 'form_submitted';
+
+export interface TelemetryEventPayload {
+    event_type: TelemetryEventType;
+    step_name?: string;
+    field_path?: string;
+    rule_name?: string;
+    duration_ms?: number;
+}
+
+export interface FormTelemetryController {
+    trackFormViewed: () => void;
+    trackStepCompleted: (stepName: string, durationMs?: number) => void;
+    trackStepDropped: (stepName: string) => void;
+    trackValidationFailed: (fieldPath: string, ruleName?: string) => void;
+    trackFormSubmitted: (durationMs?: number) => void;
+}
+
 export interface FormBuilderRuntime {
     schema: Readonly<Ref<FormSchema>>;
     contextToken: Readonly<Ref<string>>;
@@ -325,4 +353,9 @@ export interface FormBuilderRuntime {
     snapshotValues: () => DeepReadonly<Record<string, unknown>>;
     debugLog?: Readonly<Ref<readonly FormDebugLogEntry[]>>;
     clearDebugLog?: () => void;
+    spamState?: Readonly<FormSpamState>;
+    setHoneypotValue?: (value: string) => void;
+    setCaptchaToken?: (token: string) => void;
+    getSpamPayload?: () => Record<string, string>;
+    telemetry?: FormTelemetryController;
 }

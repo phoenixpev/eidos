@@ -614,6 +614,31 @@ export interface FormDraftsConfig {
     availableDrafts: DraftSummary[];
 }
 
+export interface FormSpamConfig {
+    drivers: Array<'honeypot' | 'turnstile' | 'hcaptcha' | 'recaptcha' | string>;
+    honeypot?: {
+        fieldName: string;
+        tokenField: string;
+        token: string;
+    } | null;
+    captcha?: {
+        provider: 'turnstile' | 'hcaptcha' | 'recaptcha';
+        siteKey: string;
+        version?: 'v2' | 'v3';
+        action?: string;
+    } | null;
+}
+
+export interface FormTelemetryConfig {
+    enabled: boolean;
+    endpoint: string | null;
+}
+
+export interface FormPdfConfig {
+    enabled: boolean;
+    endpoint: string | null;
+}
+
 export interface FormDevConfig {
     inspectorEnabled: boolean;
     redactedPaths: string[];
@@ -682,6 +707,9 @@ export interface FormSchema {
     templates?: FormTemplatesConfig;
     revisions?: FormRevisionsConfig;
     dev?: FormDevConfig | null;
+    spam?: FormSpamConfig | null;
+    telemetry?: FormTelemetryConfig | null;
+    pdf?: FormPdfConfig | null;
 }
 
 export type DeferredSubmissionStatus =
