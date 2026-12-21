@@ -13,6 +13,7 @@ import OptionTemplateRenderer, {
     resolveAllowOtherConfig,
     resolveExclusiveOptions,
     sanitizeOptionColor,
+    type OptionOtherValue,
 } from '@/components/fields/shared/OptionTemplateRenderer.vue';
 import { provideFormBuilderPlugin } from '@/composables/context';
 import { EMPTY_SELECT_SENTINEL } from '@/registry/constants';
@@ -263,11 +264,11 @@ describe('option extension pure helpers', () => {
         expect(exclusive.has('none')).toBe(true);
         expect(exclusive.size).toBe(1);
 
-        const toExclusive = applyExclusiveSelection(
-            ['a', { value: DEFAULT_OTHER_SENTINEL, other: 'custom' }],
-            'none',
-            exclusive,
-        );
+        const initialValues: Array<string | number | OptionOtherValue> = [
+            'a',
+            { value: DEFAULT_OTHER_SENTINEL, other: 'custom' },
+        ];
+        const toExclusive = applyExclusiveSelection(initialValues, 'none', exclusive);
         expect(toExclusive).toEqual({
             next: ['none'],
             clearedValues: ['a', DEFAULT_OTHER_SENTINEL],
@@ -478,7 +479,7 @@ describe('allowOther and exclusiveOptions across option fields', () => {
             }),
         );
         expect(plainWrapper.find('[data-slot="other-input"]').exists()).toBe(false);
-        expect(plainWrapper.find('span.sr-only[role="status"]').exists()).toBe(false);
+        expect(plainWrapper.find('[data-slot="exclusive-status"]').exists()).toBe(false);
 
         const wrapper = track(
             mount(CheckboxGroupField, {
@@ -512,7 +513,7 @@ describe('allowOther and exclusiveOptions across option fields', () => {
         );
 
         const liveRegion = wrapper.get(
-            'span.sr-only[role="status"][aria-live="polite"][aria-atomic="true"]',
+            'span.sr-only[data-slot="exclusive-status"][role="status"][aria-live="polite"][aria-atomic="true"]',
         );
         expect(liveRegion.text()).toBe('');
 

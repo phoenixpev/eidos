@@ -261,7 +261,7 @@ export function formatClearedAnnouncement(
 import { computed } from 'vue';
 import { useFormBuilderRegistry } from '../../../composables/context';
 import { cn } from '../../../engine/cn';
-import type { OptionItem, OptionTemplate } from '../../../types';
+import type { OptionTemplate } from '../../../types';
 
 interface BadgeMeta {
     label: string;
