@@ -60,6 +60,8 @@ return [
         'expired' => 'This file expired. Please upload it again.',
         'scan_pending' => 'This file is still being checked. Please wait a moment and try again.',
         'scan_failed' => 'This file could not be checked for viruses. Please retry the check or upload again.',
+        'rejected' => 'This file was rejected and cannot be uploaded. Please choose a different file.',
+        'unscannable' => 'This file cannot be checked for viruses. Please upload a different file.',
         'infected' => 'This file was blocked because a threat was detected.',
     ],
 

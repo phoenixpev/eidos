@@ -398,19 +398,10 @@ final class FormBuilderServiceProvider extends ServiceProvider
             static fn (Application $app): TempUploadRepositoryContract => $app->make(TempUploadLedger::class),
         );
 
-        $this->app->singleton(
+        $this->bindScopedManager(
             FileScannerManager::class,
-            static function (Application $app): FileScannerManager {
-                $manager = new FileScannerManager($app);
-
-                if ($app->bound(FormBuilderRegistry::class)) {
-                    foreach ($app->make(FormBuilderRegistry::class)->getFileScanners() as $name => $callback) {
-                        $manager->extend($name, $callback);
-                    }
-                }
-
-                return $manager;
-            },
+            static fn (Application $app): FileScannerManager => new FileScannerManager($app),
+            static fn (FormBuilderRegistry $registry): array => $registry->getFileScanners(),
         );
 
         $this->app->scoped(
@@ -442,7 +433,31 @@ final class FormBuilderServiceProvider extends ServiceProvider
             },
         );
 
-        $this->app->singleton(ReferenceGeneratorContract::class, RandomReferenceGenerator::class);
+        $this->app->bind(ReferenceGeneratorContract::class, static function (Application $app): ReferenceGeneratorContract {
+            $config = $app->bound('config') ? $app->make('config') : null;
+            $generator = $config instanceof ConfigRepository
+                ? $config->get('form-builder.submissions.reference.generator', 'random')
+                : 'random';
+
+            if ($generator === null || $generator === '' || $generator === 'random') {
+                return new RandomReferenceGenerator;
+            }
+
+            if (! is_string($generator) || ! class_exists($generator) || ! is_a($generator, ReferenceGeneratorContract::class, true)) {
+                throw new \InvalidArgumentException(
+                    "Configured form-builder.submissions.reference.generator must be 'random' or a class-string implementing ".ReferenceGeneratorContract::class.'.',
+                );
+            }
+
+            $resolved = $app->make($generator);
+            if (! $resolved instanceof ReferenceGeneratorContract) {
+                throw new \InvalidArgumentException(
+                    'Configured form-builder.submissions.reference.generator must implement '.ReferenceGeneratorContract::class.'.',
+                );
+            }
+
+            return $resolved;
+        });
 
         $this->app->singleton(
             SchemaArchive::class,

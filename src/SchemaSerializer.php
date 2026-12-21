@@ -2720,7 +2720,13 @@ final class SchemaSerializer
     }
 
     /**
-     * Compute canonical and structural SHA-256 hashes without issuing a context token or running side effects.
+     * Compute runtime wire drift SHA-256 hashes (`schemaHash` and `structureHash`)
+     * without issuing a context token or running side effects.
+     *
+     * Distinct from the immutable archive snapshot hash stored by `SchemaArchiveContract`.
+     *
+     * @see \Eidos\Forms\Contracts\SchemaArchiveContract::hash()
+     * @see \Eidos\Forms\Contracts\SchemaArchiveContract::ensure()
      *
      * @param  array{
      *     rawNodes: list<NodeContract>,
@@ -2763,7 +2769,12 @@ final class SchemaSerializer
     }
 
     /**
-     * Fast path returning only the deterministic canonical schemaHash without computing structureHash.
+     * Fast path returning only the runtime wire drift canonical `schemaHash` without computing `structureHash`.
+     *
+     * Distinct from the immutable archive snapshot hash stored by `SchemaArchiveContract`.
+     *
+     * @see \Eidos\Forms\Contracts\SchemaArchiveContract::hash()
+     * @see \Eidos\Forms\Contracts\SchemaArchiveContract::ensure()
      *
      * @param  array{
      *     rawNodes: list<NodeContract>,
