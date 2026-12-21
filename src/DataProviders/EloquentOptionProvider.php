@@ -13,7 +13,7 @@ use ReflectionClass;
 
 final readonly class EloquentOptionProvider implements OptionProviderContract
 {
-    private const COLUMN_PATTERN = '/^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$/';
+    private const COLUMN_PATTERN = '/\A[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?\z/';
 
     /** @var list<string> */
     private array $searchColumns;
@@ -72,16 +72,20 @@ final readonly class EloquentOptionProvider implements OptionProviderContract
 
         $search = trim($query->search);
         if ($search !== '') {
-            $operator = $model->getConnection()->getDriverName() === 'pgsql' ? 'ILIKE' : 'LIKE';
-            // Use '!' as the LIKE escape character to avoid backslash ambiguity across SQL engines.
-            $pattern = '%'.strtr($search, ['!' => '!!', '%' => '!%', '_' => '!_']).'%';
+            $isPgsql = $model->getConnection()->getDriverName() === 'pgsql';
+            $operator = $isPgsql ? 'ILIKE' : 'LIKE';
+            // Use native backslash escaping on pgsql so pg_trgm GIN indexes stay eligible; use '!' on other engines.
+            $pattern = $isPgsql
+                ? '%'.strtr($search, ['\\' => '\\\\', '%' => '\\%', '_' => '\\_']).'%'
+                : '%'.strtr($search, ['!' => '!!', '%' => '!%', '_' => '!_']).'%';
+            $escapeClause = $isPgsql ? '' : " ESCAPE '!'";
             $grammar = $builder->getQuery()->getGrammar();
             $searchColumns = $this->searchColumns;
 
             // Wrap OR predicates so search filtering can never bypass caller/tenant scopes.
-            $builder->where(static function (Builder $nested) use ($searchColumns, $grammar, $operator, $pattern): void {
+            $builder->where(static function (Builder $nested) use ($searchColumns, $grammar, $operator, $pattern, $escapeClause): void {
                 foreach ($searchColumns as $index => $column) {
-                    $predicate = $grammar->wrap($column)." {$operator} ? ESCAPE '!'";
+                    $predicate = $grammar->wrap($column)." {$operator} ?{$escapeClause}";
                     if ($index === 0) {
                         $nested->whereRaw($predicate, [$pattern]);
                     } else {
@@ -141,10 +145,14 @@ final readonly class EloquentOptionProvider implements OptionProviderContract
 
         $model = new $this->modelClass;
         $valueColumn = $this->resolveValueColumn($model);
-        $builder = $this->newScopedQuery($model, $context);
-        $uniqueValues = $this->uniqueValues($values);
+        $isIntPrimaryKey = $this->isIntPrimaryKey($model, $valueColumn);
+        $queryValues = $this->prepareQueryValues($values, $isIntPrimaryKey, skipInvalid: true);
+        if ($queryValues === null || $queryValues === []) {
+            return [];
+        }
 
-        $builder->whereIn($valueColumn, $uniqueValues);
+        $builder = $this->newScopedQuery($model, $context);
+        $builder->whereIn($valueColumn, $queryValues);
 
         if ($builder->getQuery()->columns === null) {
             $builder->select($this->selectColumns($valueColumn));
@@ -152,30 +160,32 @@ final readonly class EloquentOptionProvider implements OptionProviderContract
 
         $rows = $builder->get();
 
-        /** @var array<int|string, OptionItem> $byValue */
+        /** @var array<string, OptionItem> $byValue */
         $byValue = [];
         foreach ($rows as $row) {
             $item = $this->toOptionItem($row, $valueColumn);
-            if (! array_key_exists($item->value, $byValue)) {
-                $byValue[$item->value] = $item;
+            $key = $this->valueKey($item->value);
+            if (! array_key_exists($key, $byValue)) {
+                $byValue[$key] = $item;
             }
         }
 
         $resolved = [];
-        /** @var array<int|string, true> $seen */
+        /** @var array<string, true> $seen */
         $seen = [];
 
         foreach ($values as $value) {
-            if (! array_key_exists($value, $byValue)) {
+            $item = $this->lookupByTypedValue($byValue, $value);
+            if ($item === null) {
                 continue;
             }
 
-            $item = $byValue[$value];
-            if (array_key_exists($item->value, $seen)) {
+            $itemKey = $this->valueKey($item->value);
+            if (array_key_exists($itemKey, $seen)) {
                 continue;
             }
 
-            $seen[$item->value] = true;
+            $seen[$itemKey] = true;
             $resolved[] = $item;
         }
 
@@ -193,30 +203,35 @@ final readonly class EloquentOptionProvider implements OptionProviderContract
 
         $model = new $this->modelClass;
         $valueColumn = $this->resolveValueColumn($model);
+        $isIntPrimaryKey = $this->isIntPrimaryKey($model, $valueColumn);
+        $queryValues = $this->prepareQueryValues($values, $isIntPrimaryKey, skipInvalid: false);
+        if ($queryValues === null) {
+            return false;
+        }
+
         $valueAttribute = $this->attributeName($valueColumn);
         $builder = $this->newScopedQuery($model, $context);
-        $uniqueValues = $this->uniqueValues($values);
 
         $rows = $builder
-            ->whereIn($valueColumn, $uniqueValues)
+            ->whereIn($valueColumn, $queryValues)
             ->select([$valueColumn])
             ->distinct()
             ->get();
 
-        /** @var array<int|string, true> $matched */
+        /** @var array<string, true> $matched */
         $matched = [];
         foreach ($rows as $row) {
             $rawValue = $row->getAttribute($valueAttribute);
             if (is_int($rawValue) || is_string($rawValue)) {
-                $matched[$rawValue] = true;
+                $matched[$this->valueKey($rawValue)] = true;
             } elseif (is_scalar($rawValue)) {
-                $matched[(string) $rawValue] = true;
+                $matched[$this->valueKey((string) $rawValue)] = true;
             }
         }
 
-        // Compare exact returned values so DB coercion (e.g. '1abc' or '01' matching id 1) is rejected.
+        // Compare type-tagged returned values so DB coercion (e.g. '1abc', '01', or int against string column) is rejected.
         foreach ($values as $value) {
-            if (! array_key_exists($value, $matched)) {
+            if ($this->lookupByTypedValue($matched, $value) === null) {
                 return false;
             }
         }
@@ -247,7 +262,18 @@ final readonly class EloquentOptionProvider implements OptionProviderContract
         $keyName = $model->getKeyName();
         $this->assertSafeColumn($keyName, 'value');
 
-        return $keyName;
+        return $model->qualifyColumn($keyName);
+    }
+
+    private function isIntPrimaryKey(Model $model, string $valueColumn): bool
+    {
+        if ($model->getKeyType() !== 'int') {
+            return false;
+        }
+
+        $keyName = $model->getKeyName();
+
+        return $valueColumn === $keyName || $valueColumn === $model->qualifyColumn($keyName);
     }
 
     /**
@@ -295,17 +321,79 @@ final readonly class EloquentOptionProvider implements OptionProviderContract
     }
 
     /**
+     * Deduplicate and (for integer primary keys) validate/normalize canonical int inputs before whereIn().
+     *
      * @param  array<int, int|string>  $values
-     * @return list<int|string>
+     * @return list<int|string>|null  Null when $skipInvalid is false and any value is not a canonical integer.
      */
-    private function uniqueValues(array $values): array
+    private function prepareQueryValues(array $values, bool $isIntPrimaryKey, bool $skipInvalid): ?array
     {
         $unique = [];
         foreach ($values as $value) {
-            $unique[gettype($value).':'.$value] = $value;
+            if ($isIntPrimaryKey) {
+                $normalized = $this->normalizeCanonicalInt($value);
+                if ($normalized === null) {
+                    if ($skipInvalid) {
+                        continue;
+                    }
+
+                    return null;
+                }
+                $value = $normalized;
+            }
+
+            $unique[$this->valueKey($value)] = $value;
         }
 
         return array_values($unique);
+    }
+
+    private function valueKey(int|string $value): string
+    {
+        return is_int($value) ? "i:{$value}" : "s:{$value}";
+    }
+
+    /**
+     * Match exact type-tagged key, or canonical int-string -> int; never int -> string.
+     *
+     * @template T
+     *
+     * @param  array<string, T>  $map
+     * @return T|null
+     */
+    private function lookupByTypedValue(array $map, int|string $value): mixed
+    {
+        $exactKey = $this->valueKey($value);
+        if (array_key_exists($exactKey, $map)) {
+            return $map[$exactKey];
+        }
+
+        if (is_string($value)) {
+            $intValue = $this->normalizeCanonicalInt($value);
+            if ($intValue !== null) {
+                $intKey = "i:{$intValue}";
+                if (array_key_exists($intKey, $map)) {
+                    return $map[$intKey];
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private function normalizeCanonicalInt(int|string $value): ?int
+    {
+        if (is_int($value)) {
+            return $value;
+        }
+
+        if (preg_match('/^-?\d+\z/', $value) !== 1) {
+            return null;
+        }
+
+        $intValue = (int) $value;
+
+        return (string) $intValue === $value ? $intValue : null;
     }
 
     private function attributeName(string $column): string

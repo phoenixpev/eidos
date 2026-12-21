@@ -7,17 +7,28 @@ namespace Eidos\Forms\Drivers\Autosave;
 use Carbon\CarbonImmutable;
 use DateTimeInterface;
 use Eidos\Forms\Contracts\AutosaveDriverContract;
+use Eidos\Forms\Drivers\Support\CacheOwnerIndex;
 use Eidos\Forms\Events\AutosaveSaved;
+use Eidos\Forms\Support\TenantContext;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Support\Str;
 
+/**
+ * Cache-backed autosave driver.
+ *
+ * Erasure guarantee: `deleteForOwner()` is best-effort with an erasure marker (`database` is authoritative
+ * E06 DSR erasure; `session` is current-session-only). Missed or index-evicted keys become unreadable immediately
+ * on read until the erasure marker expires.
+ */
 final class CacheAutosaveDriver implements AutosaveDriverContract
 {
     private readonly Container $container;
 
     private readonly int $ttlHours;
+
+    private readonly CacheOwnerIndex $ownerIndex;
 
     public function __construct(
         private readonly CacheRepository $cache,
@@ -26,6 +37,7 @@ final class CacheAutosaveDriver implements AutosaveDriverContract
     ) {
         $this->ttlHours = max(1, $ttlHours);
         $this->container = $container ?? IlluminateContainer::getInstance();
+        $this->ownerIndex = new CacheOwnerIndex($this->cache, 'fb:autosave:owner:', $this->ttlHours * 3600);
     }
 
     public function save(AutosaveKey $key, AutosavePayload $payload): AutosaveRecord
@@ -35,8 +47,9 @@ final class CacheAutosaveDriver implements AutosaveDriverContract
             ? CarbonImmutable::instance($payload->expiresAt)->setTimezone('UTC')
             : $now->addHours($this->ttlHours);
         $scopeHash = $key->scopeHash();
+        $activeGeneration = $this->ownerIndex->currentGeneration($key->ownerKey, $key->tenantIdString());
 
-        $existing = $this->find($key);
+        $existing = $this->findWithGeneration($key, $activeGeneration);
         $id = $existing !== null && $existing->id !== ''
             ? $existing->id
             : Str::orderedUuid()->toString();
@@ -56,9 +69,14 @@ final class CacheAutosaveDriver implements AutosaveDriverContract
             savedAt: $now,
         );
 
+        $entry = $record->toArray();
+        if ($activeGeneration !== null) {
+            $entry[CacheOwnerIndex::ERASURE_GEN_KEY] = $activeGeneration;
+        }
+
         $ttlSeconds = max(1, (int) $now->diffInSeconds($expiresAt, false));
-        $this->cache->put($key->cacheKey(), $record->toArray(), $ttlSeconds);
-        $this->trackOwnerKey($key->ownerKey, $key->tenantIdString(), $key->cacheKey(), $ttlSeconds, $now);
+        $this->cache->put($key->cacheKey(), $entry, $ttlSeconds);
+        $this->ownerIndex->track($key->ownerKey, $key->tenantIdString(), $key->cacheKey(), $ttlSeconds, $now);
 
         $this->dispatchEvent(new AutosaveSaved(
             formId: $record->formKey,
@@ -76,67 +94,41 @@ final class CacheAutosaveDriver implements AutosaveDriverContract
 
     public function find(AutosaveKey $key): ?AutosaveRecord
     {
-        $raw = $this->cache->get($key->cacheKey());
-        if (! is_array($raw)) {
-            return null;
-        }
-
-        /** @var array<string, mixed> $raw */
-        $record = AutosaveRecord::fromArray($raw);
-        if (! hash_equals($key->scopeHash(), $record->scopeHash) || $record->isExpired()) {
-            $this->cache->forget($key->cacheKey());
-            $this->untrackOwnerKey($key->ownerKey, $key->tenantIdString(), $key->cacheKey(), CarbonImmutable::now('UTC'));
-
-            return null;
-        }
-
-        return $record;
+        return $this->findWithGeneration($key, generationResolved: false);
     }
 
     public function delete(AutosaveKey $key): void
     {
         $this->cache->forget($key->cacheKey());
-        $this->untrackOwnerKey($key->ownerKey, $key->tenantIdString(), $key->cacheKey(), CarbonImmutable::now('UTC'));
+        $this->ownerIndex->untrack($key->ownerKey, $key->tenantIdString(), $key->cacheKey(), CarbonImmutable::now('UTC'));
     }
 
+    /**
+     * Best-effort owner erasure with a per-owner erasure marker invalidating missed/evicted keys on read.
+     */
     public function deleteForOwner(string $ownerKey, ?string $tenantId = null): int
     {
-        // shortcut: relies on non-atomic per-owner cache index because CacheRepository has no scan/prefix delete; concurrent saves or LRU index eviction may miss keys.
-        $indexKey = $this->ownerIndexKey($ownerKey, $tenantId);
-        $rawIndex = $this->cache->get($indexKey);
-        if (! is_array($rawIndex) || $rawIndex === []) {
-            if ($rawIndex !== null) {
-                $this->cache->forget($indexKey);
-            }
+        $normalizedTenant = TenantContext::normalize($tenantId);
 
-            return 0;
-        }
+        return $this->ownerIndex->deleteForOwner(
+            $ownerKey,
+            $normalizedTenant,
+            function (string $cacheKey, mixed $raw) use ($ownerKey, $normalizedTenant): int {
+                if (! is_array($raw)) {
+                    return 0;
+                }
 
-        $deleted = 0;
+                /** @var array<string, mixed> $raw */
+                $record = AutosaveRecord::fromArray($raw);
+                if ($record->ownerKey !== $ownerKey || $record->tenantId !== $normalizedTenant) {
+                    return 0;
+                }
 
-        foreach (array_keys($rawIndex) as $cacheKey) {
-            if (! is_string($cacheKey) || $cacheKey === '') {
-                continue;
-            }
+                $this->cache->forget($cacheKey);
 
-            $raw = $this->cache->get($cacheKey);
-            if (! is_array($raw)) {
-                continue;
-            }
-
-            /** @var array<string, mixed> $raw */
-            $record = AutosaveRecord::fromArray($raw);
-            if ($record->ownerKey !== $ownerKey || $record->tenantId !== $tenantId) {
-                continue;
-            }
-
-            $this->cache->forget($cacheKey);
-            $deleted++;
-        }
-
-        $this->cache->forget($indexKey);
-
-        return $deleted;
+                return 1;
+            },
+        );
     }
 
     public function pruneExpired(): int
@@ -145,71 +137,37 @@ final class CacheAutosaveDriver implements AutosaveDriverContract
         return 0;
     }
 
-    private function ownerIndexKey(string $ownerKey, ?string $tenantId): string
-    {
-        return 'fb:autosave:owner:'.hash('sha256', json_encode([
-            $tenantId,
-            $ownerKey,
-        ], JSON_THROW_ON_ERROR));
-    }
-
-    private function trackOwnerKey(string $ownerKey, ?string $tenantId, string $cacheKey, int $ttlSeconds, CarbonImmutable $now): void
-    {
-        $indexKey = $this->ownerIndexKey($ownerKey, $tenantId);
-        $index = $this->readOwnerIndex($indexKey, $now);
-        $index[$cacheKey] = $now->getTimestamp() + max(1, $ttlSeconds);
-        $this->writeOwnerIndex($indexKey, $index, $now);
-    }
-
-    private function untrackOwnerKey(string $ownerKey, ?string $tenantId, string $cacheKey, CarbonImmutable $now): void
-    {
-        $indexKey = $this->ownerIndexKey($ownerKey, $tenantId);
-        $index = $this->readOwnerIndex($indexKey, $now);
-        if (! array_key_exists($cacheKey, $index)) {
-            return;
+    private function findWithGeneration(
+        AutosaveKey $key,
+        ?string $activeGeneration = null,
+        bool $generationResolved = true,
+    ): ?AutosaveRecord {
+        $raw = $this->cache->get($key->cacheKey());
+        if (! is_array($raw)) {
+            return null;
         }
 
-        unset($index[$cacheKey]);
-        $this->writeOwnerIndex($indexKey, $index, $now);
-    }
+        $generation = $generationResolved
+            ? $activeGeneration
+            : $this->ownerIndex->currentGeneration($key->ownerKey, $key->tenantIdString());
 
-    /**
-     * @return array<string, int>
-     */
-    private function readOwnerIndex(string $indexKey, CarbonImmutable $now): array
-    {
-        $raw = $this->cache->get($indexKey, []);
-        if (! is_array($raw) || $raw === []) {
-            return [];
+        if ($this->ownerIndex->isErased($raw, $generation)) {
+            $this->cache->forget($key->cacheKey());
+            $this->ownerIndex->untrack($key->ownerKey, $key->tenantIdString(), $key->cacheKey(), CarbonImmutable::now('UTC'));
+
+            return null;
         }
 
-        $nowTimestamp = $now->getTimestamp();
-        $active = [];
+        /** @var array<string, mixed> $raw */
+        $record = AutosaveRecord::fromArray($raw);
+        if (! hash_equals($key->scopeHash(), $record->scopeHash) || $record->isExpired()) {
+            $this->cache->forget($key->cacheKey());
+            $this->ownerIndex->untrack($key->ownerKey, $key->tenantIdString(), $key->cacheKey(), CarbonImmutable::now('UTC'));
 
-        foreach ($raw as $cacheKey => $expiry) {
-            if (! is_string($cacheKey) || $cacheKey === '' || ! is_int($expiry) || $expiry <= $nowTimestamp) {
-                continue;
-            }
-
-            $active[$cacheKey] = $expiry;
+            return null;
         }
 
-        return $active;
-    }
-
-    /**
-     * @param  array<string, int>  $index
-     */
-    private function writeOwnerIndex(string $indexKey, array $index, CarbonImmutable $now): void
-    {
-        if ($index === []) {
-            $this->cache->forget($indexKey);
-
-            return;
-        }
-
-        $ttlSeconds = max(1, max($index) - $now->getTimestamp());
-        $this->cache->put($indexKey, $index, $ttlSeconds);
+        return $record;
     }
 
     private function dispatchEvent(object $event): void
