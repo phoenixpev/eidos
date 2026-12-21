@@ -66,10 +66,9 @@ export interface CsvSanitizeResult {
     blocked: boolean;
 }
 
-const SAFE_SIGNED_NUMBER_RE = /^[+-]\d+(?:\.\d+)?$/;
-const SAFE_SIGNED_CURRENCY_RE = /^[+-][$€£¥₹](?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$/;
-const FORMULA_TRIGGER_RE = /^(?:[=+\-@\t\r]|\s+[=@])/;
-const LEADING_FORMULA_CHARS_RE = /^[=+\-@\t\r]+/;
+const SAFE_SIGNED_NUMBER_RE = /^[+-](?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
+const SAFE_SIGNED_CURRENCY_RE = /^[+-]\s*[$€£¥₹]\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$/;
+const FORMULA_TRIGGER_RE = /^(?:[=+\-@\t\r]|\s+[=+\-@])/;
 const LEADING_WS_AND_FORMULA_CHARS_RE = /^[\s=+\-@\t\r]+/;
 const STRICT_NUMBER_RE = /^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$/;
 const CURRENCY_NUMBER_RE =
@@ -182,7 +181,8 @@ export function sanitizeCsvCell(
         return { value, sanitized: false, blocked: false };
     }
 
-    if (SAFE_SIGNED_NUMBER_RE.test(value) || SAFE_SIGNED_CURRENCY_RE.test(value)) {
+    const trimmed = value.trim();
+    if (SAFE_SIGNED_NUMBER_RE.test(trimmed) || SAFE_SIGNED_CURRENCY_RE.test(trimmed)) {
         return { value, sanitized: false, blocked: false };
     }
 
@@ -198,9 +198,10 @@ export function sanitizeCsvCell(
         return { value: `'${value}`, sanitized: true, blocked: false };
     }
 
-    const stripped = /^[=+\-@\t\r]/.test(value)
-        ? value.replace(LEADING_FORMULA_CHARS_RE, '')
-        : value.replace(LEADING_WS_AND_FORMULA_CHARS_RE, '');
+    let stripped = value;
+    while (FORMULA_TRIGGER_RE.test(stripped)) {
+        stripped = stripped.replace(LEADING_WS_AND_FORMULA_CHARS_RE, '');
+    }
 
     return { value: stripped, sanitized: true, blocked: false };
 }

@@ -104,6 +104,36 @@ describe('csvImport', () => {
             sanitized: false,
             blocked: false,
         });
+        expect(sanitizeCsvCell('-1,234.56', 'strip')).toEqual({
+            value: '-1,234.56',
+            sanitized: false,
+            blocked: false,
+        });
+        expect(sanitizeCsvCell(' -1,234.56 ', 'strip')).toEqual({
+            value: ' -1,234.56 ',
+            sanitized: false,
+            blocked: false,
+        });
+        expect(sanitizeCsvCell('-$ 1,200.50', 'strip')).toEqual({
+            value: '-$ 1,200.50',
+            sanitized: false,
+            blocked: false,
+        });
+        expect(sanitizeCsvCell('-1e5', 'strip')).toEqual({
+            value: '-1e5',
+            sanitized: false,
+            blocked: false,
+        });
+        expect(sanitizeCsvCell(" +cmd|'/C calc'!A0", 'strip')).toEqual({
+            value: "cmd|'/C calc'!A0",
+            sanitized: true,
+            blocked: false,
+        });
+        expect(sanitizeCsvCell("= =CMD('calc')", 'strip')).toEqual({
+            value: "CMD('calc')",
+            sanitized: true,
+            blocked: false,
+        });
         expect(sanitizeCsvCell('-$1+1', 'strip')).toEqual({
             value: '$1+1',
             sanitized: true,
