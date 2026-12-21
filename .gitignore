@@ -7,6 +7,9 @@
 /demo/public/build/
 /demo/.env
 /demo/database/*.sqlite
+/demo/database/*.sqlite-wal
+/demo/database/*.sqlite-shm
+/demo/database/*.sqlite-journal
 /demo/storage/logs/*.log
 /demo/storage/framework/sessions/*
 !demo/storage/framework/sessions/.gitkeep
