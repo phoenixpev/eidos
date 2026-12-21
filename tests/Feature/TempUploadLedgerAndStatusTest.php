@@ -748,13 +748,13 @@ it('enforces expires_at across findByToken(), status, preview, and requestRescan
         ->withHeader('X-Form-Context-Token', $contextToken)
         ->getJson("/_form-builder/upload-form/uploads/temp/{$clean['token']}/status")
         ->assertNotFound()
-        ->assertJsonPath('error', 'invalid_upload_token')
-        ->assertJsonPath('code', 'invalid_upload_token');
+        ->assertJsonPath('error', 'upload_not_found')
+        ->assertJsonPath('code', 'upload_not_found');
 
     $this->get($clean['previewUrl'])
         ->assertNotFound()
-        ->assertJsonPath('error', 'invalid_upload_token')
-        ->assertJsonPath('code', 'invalid_upload_token');
+        ->assertJsonPath('error', 'upload_not_found')
+        ->assertJsonPath('code', 'upload_not_found');
 
     $expiredFailed = $ledger->create(ledgerTestMakeData(
         token: 'tmp_'.strtolower(Str::uuid()->toString()),
@@ -822,8 +822,8 @@ it('fails closed on store(), status(), and preview() when the ledger is unmigrat
 
     $this->get((string) $existing['previewUrl'])
         ->assertNotFound()
-        ->assertJsonPath('error', 'invalid_upload_token')
-        ->assertJsonPath('code', 'invalid_upload_token');
+        ->assertJsonPath('error', 'upload_not_found')
+        ->assertJsonPath('code', 'upload_not_found');
 });
 
 it('returns 403 on rescan() when upload field authorization is revoked', function (): void {
@@ -898,15 +898,15 @@ it('includes matching error and code fields on TempUploadController 404 and 403 
         ->withHeader('X-Form-Context-Token', $contextToken)
         ->getJson("/_form-builder/upload-form/uploads/temp/{$unknown}/status")
         ->assertNotFound()
-        ->assertJsonPath('error', 'invalid_upload_token')
-        ->assertJsonPath('code', 'invalid_upload_token');
+        ->assertJsonPath('error', 'upload_not_found')
+        ->assertJsonPath('code', 'upload_not_found');
 
     $this->actingAs($user)
         ->withHeader('X-Form-Context-Token', $contextToken)
         ->postJson("/_form-builder/upload-form/uploads/temp/{$unknown}/rescan")
         ->assertNotFound()
-        ->assertJsonPath('error', 'invalid_upload_token')
-        ->assertJsonPath('code', 'invalid_upload_token');
+        ->assertJsonPath('error', 'upload_not_found')
+        ->assertJsonPath('code', 'upload_not_found');
 
     $unknownPreviewUrl = URL::temporarySignedRoute(
         'form-builder.uploads.preview',
@@ -915,15 +915,15 @@ it('includes matching error and code fields on TempUploadController 404 and 403 
     );
     $this->get($unknownPreviewUrl)
         ->assertNotFound()
-        ->assertJsonPath('error', 'invalid_upload_token')
-        ->assertJsonPath('code', 'invalid_upload_token');
+        ->assertJsonPath('error', 'upload_not_found')
+        ->assertJsonPath('code', 'upload_not_found');
 
     $this->actingAs($user)
         ->withHeader('X-Form-Context-Token', $contextToken)
         ->deleteJson("/_form-builder/upload-form/uploads/temp/{$unknown}")
         ->assertNotFound()
-        ->assertJsonPath('error', 'invalid_upload_token')
-        ->assertJsonPath('code', 'invalid_upload_token');
+        ->assertJsonPath('error', 'upload_not_found')
+        ->assertJsonPath('code', 'upload_not_found');
 
     $this->actingAs($user)
         ->withHeader('X-Form-Context-Token', $contextToken)
