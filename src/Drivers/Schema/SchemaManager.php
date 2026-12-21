@@ -32,7 +32,7 @@ final class SchemaManager extends Manager
         $allowGlobalFallback = $this->config->get('form-builder.schema.allow_global_fallback', true);
 
         return new DatabaseSchemaDriver(
-            connection: $resolver->connection(),
+            connection: $resolver,
             hydrator: $this->resolveHydrator(),
             table: $tableName,
             allowGlobalFallback: $allowGlobalFallback === true,
@@ -49,6 +49,30 @@ final class SchemaManager extends Manager
             ? $this->container->make(FormBuilderRegistry::class)
             : null;
 
-        return new SchemaDefinitionHydrator($registry);
+        return new SchemaDefinitionHydrator(
+            registry: $registry,
+            allowedRelationships: $this->readStringList('form-builder.schema.allowed_relationships'),
+            allowedDisks: $this->readStringList('form-builder.schema.allowed_disks'),
+        );
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function readStringList(string $key): array
+    {
+        $raw = $this->config->get($key, []);
+        if (! is_array($raw)) {
+            return [];
+        }
+
+        $items = [];
+        foreach ($raw as $entry) {
+            if (is_string($entry) && trim($entry) !== '') {
+                $items[] = trim($entry);
+            }
+        }
+
+        return $items;
     }
 }

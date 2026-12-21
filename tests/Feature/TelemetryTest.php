@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Carbon\CarbonImmutable;
+use Eidos\Forms\Contracts\TelemetryDriverContract;
 use Eidos\Forms\Contracts\TenantResolverContract;
 use Eidos\Forms\Drivers\Telemetry\DatabaseTelemetryDriver;
 use Eidos\Forms\Drivers\Telemetry\NullTelemetryDriver;
@@ -12,13 +13,18 @@ use Eidos\Forms\Facades\FormBuilder;
 use Eidos\Forms\Fields\TextInput;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
+use Eidos\Forms\Http\Controllers\TelemetryController;
+use Eidos\Forms\Http\Middleware\RunFormMiddleware;
+use Eidos\Forms\Http\Middleware\VerifyFormContextToken;
 use Eidos\Forms\SchemaSerializer;
+use Eidos\Forms\Support\ContextTokenPayload;
 use Eidos\Forms\Tests\Fixtures\Models\TestUser;
 use Illuminate\Http\Request;
 use Illuminate\Session\ArraySessionHandler;
 use Illuminate\Session\Store;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 
 afterEach(function (): void {
     Carbon::setTestNow();
@@ -201,7 +207,7 @@ it('accepts allowlisted keys on POST /{formKey}/telemetry, returns 204, and hash
     expect(json_encode($row, JSON_THROW_ON_ERROR))->not->toContain($rawSessionId);
 });
 
-it('accepts every TelemetryEventType enum value on POST /{formKey}/telemetry', function (TelemetryEventType $eventType): void {
+it('accepts every client-allowed TelemetryEventType enum value and rejects client-forged form_submitted with 422', function (TelemetryEventType $eventType): void {
     config()->set('form-builder.telemetry.driver', 'database');
     FormBuilder::register(TelemetryTestTrackedForm::class);
 
@@ -221,8 +227,121 @@ it('accepts every TelemetryEventType enum value on POST /{formKey}/telemetry', f
     'step_completed' => [TelemetryEventType::StepCompleted],
     'step_dropped' => [TelemetryEventType::StepDropped],
     'validation_failed' => [TelemetryEventType::ValidationFailed],
-    'form_submitted' => [TelemetryEventType::FormSubmitted],
 ]);
+
+it('accepts batched events payloads, ignores body transport keys, and rejects oversized or invalid batches', function (): void {
+    config()->set('form-builder.telemetry.driver', 'database');
+    FormBuilder::register(TelemetryTestTrackedForm::class);
+
+    $user = TestUser::query()->create(['name' => 'Tel Batch User', 'email' => 'tel-batch@test.local']);
+    $token = TelemetryTestTrackedForm::make()->toInertiaProps(telemetryTestRequestFor($user))['contextToken'];
+
+    // Valid batch carrying body contextToken and _token transport keys.
+    $this->actingAs($user)
+        ->postJson('/_form-builder/telemetry-test-tracked/telemetry', [
+            'contextToken' => $token,
+            '_token' => 'csrf_transport_ignored',
+            'events' => [
+                ['event_type' => 'form_viewed'],
+                ['event_type' => 'step_completed', 'step_name' => 'billing', 'duration_ms' => 420],
+                ['event_type' => 'validation_failed', 'field_path' => 'items.*.email', 'rule_name' => 'email'],
+            ],
+        ])
+        ->assertNoContent();
+
+    expect(DB::table('form_telemetry')->count())->toBe(3);
+
+    // Reject client-forged form_submitted in both single and batched payloads.
+    $this->actingAs($user)
+        ->withHeader('X-Form-Context-Token', $token)
+        ->postJson('/_form-builder/telemetry-test-tracked/telemetry', [
+            'event_type' => 'form_submitted',
+        ])
+        ->assertStatus(422)
+        ->assertJsonStructure(['message', 'errors' => ['event_type']]);
+
+    $this->actingAs($user)
+        ->withHeader('X-Form-Context-Token', $token)
+        ->postJson('/_form-builder/telemetry-test-tracked/telemetry', [
+            'events' => [
+                ['event_type' => 'form_viewed'],
+                ['event_type' => 'form_submitted'],
+            ],
+        ])
+        ->assertStatus(422)
+        ->assertJsonStructure(['message', 'errors' => ['events.1.event_type']]);
+
+    // Reject batch exceeding MAX_BATCH_SIZE.
+    $oversized = array_fill(0, TelemetryController::MAX_BATCH_SIZE + 1, ['event_type' => 'form_viewed']);
+    $this->actingAs($user)
+        ->withHeader('X-Form-Context-Token', $token)
+        ->postJson('/_form-builder/telemetry-test-tracked/telemetry', [
+            'events' => $oversized,
+        ])
+        ->assertStatus(422)
+        ->assertJsonStructure(['message', 'errors' => ['events']]);
+
+    // Reject unsafe characters in identifier fields.
+    $this->actingAs($user)
+        ->withHeader('X-Form-Context-Token', $token)
+        ->postJson('/_form-builder/telemetry-test-tracked/telemetry', [
+            'event_type' => 'validation_failed',
+            'field_path' => 'email; DROP TABLE users',
+        ])
+        ->assertStatus(422)
+        ->assertJsonStructure(['message', 'errors' => ['field_path']]);
+
+    expect(DB::table('form_telemetry')->count())->toBe(3);
+});
+
+it('omits session_hash when app.key is empty instead of throwing', function (): void {
+    config()->set('form-builder.telemetry.driver', 'database');
+    FormBuilder::register(TelemetryTestTrackedForm::class);
+
+    $user = TestUser::query()->create(['name' => 'Tel NoKey User', 'email' => 'tel-nokey@test.local']);
+    $req = telemetryTestRequestFor($user);
+    $token = TelemetryTestTrackedForm::make()->toInertiaProps($req)['contextToken'];
+
+    // Clear app.key after issuing context token so TelemetryController sees empty key.
+    config()->set('app.key', '');
+
+    $controller = $this->app->make(TelemetryController::class);
+    $request = Request::create('/_form-builder/telemetry-test-tracked/telemetry', 'POST', [
+        'event_type' => 'form_viewed',
+    ]);
+    $session = new Store('test', new ArraySessionHandler(120), 'telemetryNoKey00000000000000000000000001');
+    $session->start();
+    $request->setLaravelSession($session);
+    $request->attributes->set(
+        VerifyFormContextToken::CONTEXT_ATTRIBUTE,
+        new ContextTokenPayload(
+            v: 1,
+            purpose: 'form',
+            formClass: TelemetryTestTrackedForm::class,
+            formId: 'telemetry-test-tracked',
+            version: 3,
+            subjectType: null,
+            subjectId: null,
+            tenantId: null,
+            ownerKey: 'user:'.$user->id,
+            idempotencyKey: 'idem-nokey',
+            optimisticLockHash: null,
+            allowedProviders: [],
+            allowedUploads: [],
+            issuedAt: time(),
+            expiresAt: time() + 3600,
+        ),
+    );
+    $request->attributes->set(RunFormMiddleware::FORM_ATTRIBUTE, TelemetryTestTrackedForm::make());
+
+    $response = $controller($request, 'telemetry-test-tracked');
+    expect($response->getStatusCode())->toBe(204);
+
+    $row = DB::table('form_telemetry')->first();
+    expect($row)->not->toBeNull();
+    expect($row->session_hash)->toBeNull();
+    expect((int) $row->form_version)->toBe(3);
+});
 
 it('rejects invalid event_type, unexpected PII keys, and out-of-bounds payloads with 422 and blocks missing context token', function (array $payload, string $expectedErrorKey): void {
     config()->set('form-builder.telemetry.driver', 'database');
@@ -380,4 +499,123 @@ it('aggregates counts, avgDurationMs, stepDropOffs, and topValidationFailures st
     $deleted = $driver->pruneOlderThan(30);
     expect($deleted)->toBe(2);
     expect(DB::table('form_telemetry')->count())->toBe($totalBeforePrune - 2);
+});
+
+it('normalizes null rule_name to unknown in topValidationFailures', function (): void {
+    $now = CarbonImmutable::parse('2026-12-21 12:00:00 UTC');
+    $driver = new DatabaseTelemetryDriver($this->app->make('db'));
+
+    $driver->record(new TelemetryEvent('signup', TelemetryEventType::ValidationFailed, fieldPath: 'phone', ruleName: null, occurredAt: $now));
+    $driver->record(new TelemetryEvent('signup', TelemetryEventType::ValidationFailed, fieldPath: 'phone', ruleName: null, occurredAt: $now));
+
+    $summary = $driver->summarize('signup', null, $now->subHour());
+    expect($summary['topValidationFailures'])->toBe([
+        ['fieldPath' => 'phone', 'ruleName' => 'unknown', 'count' => 2],
+    ]);
+});
+
+it('records authoritative server-side form_submitted telemetry on committed submit and never fails submit on telemetry outages', function (): void {
+    Log::spy();
+    config()->set('form-builder.telemetry.driver', 'database');
+
+    $user = TestUser::query()->create(['name' => 'Tel Submit User', 'email' => 'tel-submit@test.local']);
+    $form = TelemetryTestTrackedForm::make();
+    $props = $form->toInertiaProps(telemetryTestRequestFor($user));
+
+    $submitReq = Request::create('/telemetry-test-tracked', 'POST', ['title' => 'Hello']);
+    $submitReq->headers->set('X-Form-Context-Token', $props['contextToken']);
+    $submitReq->setUserResolver(static fn (): TestUser => $user);
+
+    $form->submit($submitReq);
+
+    $row = DB::table('form_telemetry')->where('event_type', 'form_submitted')->first();
+    expect($row)->not->toBeNull();
+    expect($row->form_key)->toBe('telemetry-test-tracked');
+    expect((int) $row->form_version)->toBe(1);
+    expect($row->duration_ms)->not->toBeNull();
+
+    // Outage in telemetry driver must not fail the real submission.
+    FormBuilder::registerTelemetryDriver('broken_telemetry', static fn (): TelemetryDriverContract => new class implements TelemetryDriverContract
+    {
+        public function record(TelemetryEvent $event): void
+        {
+            throw new RuntimeException('telemetry db unreachable');
+        }
+
+        public function summarize(string $formKey, ?string $tenantId = null, ?DateTimeInterface $since = null): array
+        {
+            return ['counts' => [], 'avgDurationMs' => null, 'stepDropOffs' => [], 'topValidationFailures' => []];
+        }
+
+        public function pruneOlderThan(int $days): int
+        {
+            return 0;
+        }
+    });
+
+    $outageForm = new class extends AbstractForm
+    {
+        public function id(): string
+        {
+            return 'telemetry-outage-form';
+        }
+
+        public function configure(FormConfig $config): void
+        {
+            $config->endpoint('/telemetry-outage-form', 'POST')
+                ->telemetry(true, 'broken_telemetry');
+        }
+
+        public function schema(): array
+        {
+            return [TextInput::make('title')->label('Title')->required()];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return ['saved' => true];
+        }
+    };
+
+    $outageProps = $outageForm->toInertiaProps(telemetryTestRequestFor($user));
+    $outageReq = Request::create('/telemetry-outage-form', 'POST', ['title' => 'Still Saved']);
+    $outageReq->headers->set('X-Form-Context-Token', $outageProps['contextToken']);
+    $outageReq->setUserResolver(static fn (): TestUser => $user);
+
+    expect($outageForm->submit($outageReq))->toBe(['saved' => true]);
+
+    Log::shouldHaveReceived('warning')->withArgs(static function (string $message, array $context = []): bool {
+        return ($context['reason_code'] ?? null) === 'telemetry_failed'
+            && ($context['driver'] ?? null) === 'broken_telemetry';
+    })->once();
+});
+
+it('prunes expired rows via form-builder:prune-telemetry command with config default, --days, and --max-batches', function (): void {
+    $now = CarbonImmutable::parse('2026-12-21 12:00:00 UTC');
+    Carbon::setTestNow($now);
+    CarbonImmutable::setTestNow($now);
+
+    config()->set('form-builder.telemetry.driver', 'database');
+    config()->set('form-builder.telemetry.retention_days', 30);
+
+    $driver = new DatabaseTelemetryDriver($this->app->make('db'));
+    $driver->record(new TelemetryEvent('prune-cmd', TelemetryEventType::FormViewed, occurredAt: $now->subDays(40)));
+    $driver->record(new TelemetryEvent('prune-cmd', TelemetryEventType::FormViewed, occurredAt: $now->subDays(15)));
+    $driver->record(new TelemetryEvent('prune-cmd', TelemetryEventType::FormViewed, occurredAt: $now->subDays(2)));
+
+    // Uses config retention_days (30) by default.
+    $this->artisan('form-builder:prune-telemetry')
+        ->assertExitCode(0);
+    expect(DB::table('form_telemetry')->count())->toBe(2);
+
+    // Explicit --days and --max-batches options.
+    $this->artisan('form-builder:prune-telemetry', ['--days' => 10, '--max-batches' => 1])
+        ->assertExitCode(0);
+    expect(DB::table('form_telemetry')->count())->toBe(1);
+
+    // Invalid option values fail cleanly.
+    $this->artisan('form-builder:prune-telemetry', ['--days' => -1])
+        ->assertExitCode(1);
+    $this->artisan('form-builder:prune-telemetry', ['--max-batches' => 0])
+        ->assertExitCode(1);
 });

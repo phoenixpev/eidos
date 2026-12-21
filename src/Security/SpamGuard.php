@@ -271,7 +271,7 @@ final class SpamGuard
         foreach ($overrides as $key => $value) {
             if (array_key_exists($key, self::OVERRIDE_ALIASES)) {
                 $canonical = self::OVERRIDE_ALIASES[$key];
-                if (! array_key_exists($canonical, $overrides) && isset(self::ALLOWED_OVERRIDES[$canonical])) {
+                if (! array_key_exists($canonical, $overrides)) {
                     $normalized[$canonical] = $value;
                 }
 

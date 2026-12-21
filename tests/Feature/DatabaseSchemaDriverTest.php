@@ -12,7 +12,9 @@ use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
 use Eidos\Forms\SchemaSerializer;
+use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\ScopeHash;
+use Eidos\Forms\Tests\Fixtures\Models\Project;
 use Eidos\Forms\Tests\Fixtures\Models\TestUser;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
@@ -411,4 +413,111 @@ it('resolves published database schema end-to-end in SchemaSerializer and falls 
 
     expect(array_column($alphaProps['schema'], 'name'))->toBe(['tenant_alpha_field']);
     expect(array_column($betaProps['schema'], 'name'))->toBe(['draft_only_field']);
+});
+
+it('emits driver version > 1, applies allowlisted config_overrides without mutating base form config, and stores SQL published_at format', function (): void {
+    $driver = dbSchemaDriver();
+    $user = TestUser::query()->create(['name' => 'DB Ver User', 'email' => 'db-ver@test.local']);
+
+    $driver->save(
+        formKey: 'db-schema-fallback',
+        definition: [
+            ['component' => 'text', 'name' => 'title', 'label' => 'DB Title', 'required' => true],
+        ],
+        version: 4,
+        configOverrides: [
+            'columns' => 2,
+            'gap' => 6,
+            'density' => 'compact',
+            'showProgress' => false,
+            'dirtyGuard' => false,
+            'evilOverride' => 'ignored',
+        ],
+        status: DatabaseSchemaDriver::STATUS_PUBLISHED,
+    );
+
+    $rawPublishedAt = (string) DB::table('form_schema_definitions')
+        ->where('form_key', 'db-schema-fallback')
+        ->where('version', 4)
+        ->value('published_at');
+    expect($rawPublishedAt)->toMatch('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/');
+
+    $form = new DbSchemaFallbackForm;
+    $originalColumns = $form->getConfig()->getColumns();
+    $request = dbSchemaRequest($user);
+    $props = app(SchemaSerializer::class)->serialize($form, $request);
+
+    expect($props['version'])->toBe(4);
+    expect($props['ui']['columns'])->toBe(2);
+    expect($props['ui']['gap'])->toBe(6);
+    expect($props['ui']['density'])->toBe('compact');
+    expect($props['ui']['showProgress'])->toBeFalse();
+    expect($props['ui']['dirtyGuard'])->toBeFalse();
+    // Base FormConfig instance on the form was NOT mutated.
+    expect($form->getConfig()->getColumns())->toBe($originalColumns);
+
+    $verified = ContextSigner::verify($props['contextToken'], $request, 'db-schema-fallback');
+    expect($verified->version)->toBe(4);
+});
+
+it('hydrates bound model and validates/persists through published DB schema on submit()', function (): void {
+    $driver = dbSchemaDriver();
+    $driver->save(
+        formKey: 'db-schema-fallback',
+        definition: [
+            ['component' => 'text', 'name' => 'title', 'label' => 'Project Title', 'required' => true],
+        ],
+        version: 2,
+        status: DatabaseSchemaDriver::STATUS_PUBLISHED,
+    );
+
+    $user = TestUser::query()->create(['name' => 'DB Submit User', 'email' => 'db-submit@test.local']);
+    $project = Project::query()->create(['title' => 'Initial DB Title', 'status' => 'draft', 'version' => 1]);
+
+    $form = DbSchemaFallbackForm::make()->forRecord($project);
+    $props = $form->toInertiaProps(dbSchemaRequest($user));
+
+    expect($props['version'])->toBe(2);
+    expect($props['initialValues']['title'])->toBe('Initial DB Title');
+
+    $submitReq = Request::create('/db-schema-fallback', 'POST', ['title' => 'Updated Via DB Schema']);
+    $submitReq->headers->set('X-Form-Context-Token', $props['contextToken']);
+    $submitReq->setUserResolver(static fn (): TestUser => $user);
+
+    $handled = $form->submit($submitReq);
+    expect($handled)->toBe(['title' => 'Updated Via DB Schema']);
+    expect($project->fresh()?->title)->toBe('Updated Via DB Schema');
+});
+
+it('rejects non-allowlisted relationships/disks, blocked validation rules, and empty-block MAX_NODES overflow', function (): void {
+    $hydrator = app(SchemaDefinitionHydrator::class);
+
+    // Default empty allowlists reject any relationship or disk.
+    expect(static fn () => $hydrator->hydrate([
+        ['component' => 'group', 'name' => 'g', 'relationship' => 'secretRelation'],
+    ]))->toThrow(InvalidSchemaDefinitionException::class, 'allowlisted');
+
+    expect(static fn () => $hydrator->hydrate([
+        ['component' => 'file', 'name' => 'attachment', 'disk' => 's3_private'],
+    ]))->toThrow(InvalidSchemaDefinitionException::class, 'allowlisted');
+
+    // Blocked validation rules.
+    foreach (['exists:users,email', 'unique:users,email', 'active_url'] as $blockedRule) {
+        expect(static fn () => $hydrator->hydrate([
+            ['component' => 'text', 'name' => 'email', 'rules' => [$blockedRule]],
+        ]))->toThrow(InvalidSchemaDefinitionException::class, 'blocked');
+    }
+
+    // Empty-block MAX_NODES cap prevents unbounded empty blocks.
+    $tooManyEmptyBlocks = array_fill(0, SchemaDefinitionHydrator::MAX_NODES, [
+        'type' => 'empty_block',
+        'schema' => [],
+    ]);
+    expect(static fn () => $hydrator->hydrate([
+        [
+            'component' => 'block_builder',
+            'name' => 'blocks',
+            'blocks' => $tooManyEmptyBlocks,
+        ],
+    ]))->toThrow(InvalidSchemaDefinitionException::class, 'maximum node count');
 });

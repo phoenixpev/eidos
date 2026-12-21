@@ -457,79 +457,37 @@ final class FormBuilderRegistry
 
     public function schemaManager(): SchemaManager
     {
-        $manager = $this->container->make(SchemaManager::class);
-
-        foreach ($this->schemaDrivers as $name => $callback) {
-            $manager->extend($name, $callback);
-        }
-
-        return $manager;
+        return $this->container->make(SchemaManager::class);
     }
 
     public function spamManager(): SpamManager
     {
-        $manager = $this->container->make(SpamManager::class);
-
-        foreach ($this->spamDrivers as $name => $callback) {
-            $manager->extend($name, $callback);
-        }
-
-        return $manager;
+        return $this->container->make(SpamManager::class);
     }
 
     public function pdfManager(): PdfManager
     {
-        $manager = $this->container->make(PdfManager::class);
-
-        foreach ($this->pdfDrivers as $name => $callback) {
-            $manager->extend($name, $callback);
-        }
-
-        return $manager;
+        return $this->container->make(PdfManager::class);
     }
 
     public function telemetryManager(): TelemetryManager
     {
-        $manager = $this->container->make(TelemetryManager::class);
-
-        foreach ($this->telemetryDrivers as $name => $callback) {
-            $manager->extend($name, $callback);
-        }
-
-        return $manager;
+        return $this->container->make(TelemetryManager::class);
     }
 
     public function draftManager(): DraftManager
     {
-        $manager = $this->container->make(DraftManager::class);
-
-        foreach ($this->draftDrivers as $name => $callback) {
-            $manager->extend($name, $callback);
-        }
-
-        return $manager;
+        return $this->container->make(DraftManager::class);
     }
 
     public function autosaveManager(): AutosaveManager
     {
-        $manager = $this->container->make(AutosaveManager::class);
-
-        foreach ($this->autosaveDrivers as $name => $callback) {
-            $manager->extend($name, $callback);
-        }
-
-        return $manager;
+        return $this->container->make(AutosaveManager::class);
     }
 
     public function destinationManager(): DestinationManager
     {
-        $manager = $this->container->make(DestinationManager::class);
-
-        foreach ($this->destinationDrivers as $name => $callback) {
-            $manager->extend($name, $callback);
-        }
-
-        return $manager;
+        return $this->container->make(DestinationManager::class);
     }
 
     public function draftDriver(?string $name = null): DraftDriverContract

@@ -143,14 +143,22 @@ it('passes honeypot verification on clean submission at and after min_fill_secon
     ]);
     expect($driver->verify($atMin, ['form_key' => 'contact-form'])->passed)->toBeTrue();
 
-    // Well after min_fill_seconds and at exact upper boundary (300s) passes.
+    // Well after min_fill_seconds and at exact upper boundary (300s) passes with a fresh token.
     Carbon::setTestNow($start->addSeconds(300));
     CarbonImmutable::setTestNow($start->addSeconds(300));
+    $freshAtMax = $driver->clientPayload('contact-form');
+    Carbon::setTestNow($start->addSeconds(600));
+    CarbonImmutable::setTestNow($start->addSeconds(600));
     $atMax = Request::create('/contact', 'POST', [
         '_fb_hp_website' => '',
-        '_fb_hp_token' => $client['token'],
+        '_fb_hp_token' => $freshAtMax['token'],
     ]);
     expect($driver->verify($atMax, ['form_key' => 'contact-form'])->passed)->toBeTrue();
+
+    // Replaying the exact same honeypot token nonce is rejected.
+    $replayed = $driver->verify($atMax, ['form_key' => 'contact-form']);
+    expect($replayed->passed)->toBeFalse();
+    expect($replayed->reasonCode)->toBe('honeypot_token_replayed');
 });
 
 it('rejects honeypot on filled decoy, missing token, tampered token, too-fast submit, expired token, and mismatched formKey', function (): void {
@@ -486,7 +494,7 @@ it('skips spam verification on Precognition validation requests', function (): v
         isPrecognition: true,
     );
 
-    // AbstractForm::submit() with Precognition header also bypasses spam verification.
+    // AbstractForm::submit() with Precognition header MUST still enforce spam verification.
     Route::post('/__test-spam-prec-submit', static fn (Request $request) => SpamTestTurnstileForm::make()->submit($request));
     $this->actingAs($user)
         ->withHeaders([
@@ -496,8 +504,10 @@ it('skips spam verification on Precognition validation requests', function (): v
         ->postJson('/__test-spam-prec-submit', [
             'name' => 'Valid Name',
         ])
-        ->assertOk();
+        ->assertStatus(422)
+        ->assertJsonStructure(['message', 'errors' => ['_spam']]);
 
+    expect(SpamTestTurnstileForm::$handleCalls)->toBe(0);
     Http::assertNothingSent();
 });
 
@@ -587,4 +597,105 @@ it('treats NullSpamDriver as a pass-through and validates SpamConfig failure mod
 
     expect(static fn () => SpamConfig::make('honeypot', 'unknown_mode'))
         ->toThrow(InvalidArgumentException::class);
+});
+
+it('rejects reCAPTCHA v3 missing score and action mismatch', function (): void {
+    Http::fake([
+        'https://www.google.com/recaptcha/api/siteverify' => Http::sequence()
+            ->push(['success' => true, 'action' => 'contact_submit'], 200)
+            ->push(['success' => true, 'score' => 0.9, 'action' => 'other_action'], 200)
+            ->push(['success' => true, 'score' => 0.9], 200),
+    ]);
+
+    $driver = new RecaptchaSpamDriver([
+        'site_key' => 'rc_site',
+        'secret_key' => 'rc_secret',
+        'version' => 'v3',
+        'min_score' => 0.5,
+        'action' => 'contact_submit',
+    ]);
+
+    $missingScore = $driver->verify(Request::create('/s', 'POST', ['g-recaptcha-response' => 't1']));
+    expect($missingScore->passed)->toBeFalse();
+    expect($missingScore->reasonCode)->toBe('spam_score_missing');
+
+    $wrongAction = $driver->verify(Request::create('/s', 'POST', ['g-recaptcha-response' => 't2']));
+    expect($wrongAction->passed)->toBeFalse();
+    expect($wrongAction->reasonCode)->toBe('spam_action_mismatch');
+
+    $missingAction = $driver->verify(Request::create('/s', 'POST', ['g-recaptcha-response' => 't3']));
+    expect($missingAction->passed)->toBeFalse();
+    expect($missingAction->reasonCode)->toBe('spam_action_mismatch');
+});
+
+it('throws InvalidArgumentException when multiple CAPTCHA drivers are configured on a single form', function (): void {
+    $guard = new SpamGuard($this->app->make(SpamManager::class));
+
+    expect(static fn () => $guard->verify(
+        Request::create('/submit', 'POST'),
+        'multi-captcha-form',
+        ['turnstile', 'recaptcha'],
+    ))->toThrow(InvalidArgumentException::class);
+
+    expect(static fn () => $guard->serializeClientConfig(
+        'multi-captcha-form',
+        ['honeypot', 'hcaptcha', 'turnstile'],
+    ))->toThrow(InvalidArgumentException::class);
+});
+
+it('strips endpoint and secret_key overrides in SpamGuard before invoking drivers', function (): void {
+    config()->set('form-builder.spam.turnstile.site_key', 'cf_configured_site');
+    config()->set('form-builder.spam.turnstile.secret_key', 'cf_configured_secret');
+
+    Http::fake([
+        'https://challenges.cloudflare.com/turnstile/v0/siteverify' => Http::response(['success' => true], 200),
+        'https://evil.example/siteverify' => static function (): never {
+            throw new RuntimeException('Override endpoint must never be called');
+        },
+    ]);
+
+    $guard = new SpamGuard($this->app->make(SpamManager::class));
+    $guard->verify(
+        request: Request::create('/submit', 'POST', ['cf-turnstile-response' => 'tok_ok']),
+        formKey: 'override-strip-form',
+        drivers: ['turnstile'],
+        overrides: [
+            'endpoint' => 'https://evil.example/siteverify',
+            'secret_key' => 'attacker_secret',
+            'secretKey' => 'attacker_secret_camel',
+        ],
+    );
+
+    Http::assertSent(static function (HttpClientRequest $req): bool {
+        return $req->url() === 'https://challenges.cloudflare.com/turnstile/v0/siteverify'
+            && $req['secret'] === 'cf_configured_secret';
+    });
+    Http::assertSentCount(1);
+});
+
+it('opens the site-verify circuit breaker after 3 consecutive 5xx failures and short-circuits the 4th call', function (): void {
+    Log::spy();
+
+    config()->set('form-builder.spam.turnstile.site_key', 'cf_cb_site');
+    config()->set('form-builder.spam.turnstile.secret_key', 'cf_cb_secret');
+
+    Http::fake([
+        'https://challenges.cloudflare.com/turnstile/v0/siteverify' => Http::response('upstream down', 500),
+    ]);
+
+    $guard = new SpamGuard($this->app->make(SpamManager::class));
+    $request = Request::create('/submit', 'POST', ['cf-turnstile-response' => 'tok_cb']);
+
+    for ($attempt = 1; $attempt <= 4; $attempt++) {
+        $caught = null;
+        try {
+            $guard->verify($request, 'cb-form', ['turnstile'], ['failure_mode' => 'fail_closed']);
+        } catch (FormValidationException $exception) {
+            $caught = $exception;
+        }
+
+        expect($caught)->toBeInstanceOf(FormValidationException::class);
+    }
+
+    Http::assertSentCount(3);
 });

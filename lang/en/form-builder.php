@@ -87,6 +87,8 @@ return [
         'submission_not_found' => 'The requested submission could not be found.',
         'pdf_export_disabled' => 'PDF export is not enabled for this form.',
         'pdf_driver_not_configured' => 'PDF export driver is not configured.',
+        'pdf_render_failed' => 'The PDF could not be generated. Please try again.',
+        'pdf_too_large' => 'The generated PDF exceeds the maximum allowed size.',
         'spam_verification_failed' => 'The spam verification check could not be completed. Please try again.',
         'invalid_schema_definition' => 'The stored form schema definition is invalid.',
     ],

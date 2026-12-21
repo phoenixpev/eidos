@@ -73,40 +73,53 @@ final class PluginRegistry
 
     public function registerAll(FormBuilderRegistry $registry): void
     {
-        foreach ($this->plugins as $id => $plugin) {
-            if (isset($this->registeredIds[$id])) {
-                continue;
+        do {
+            $progress = false;
+
+            foreach (array_keys($this->plugins) as $id) {
+                if (isset($this->registeredIds[$id])) {
+                    continue;
+                }
+
+                $plugin = $this->plugins[$id];
+                $this->registeredIds[$id] = true;
+                $progress = true;
+
+                try {
+                    $plugin->register($registry);
+                } catch (Throwable $exception) {
+                    unset($this->registeredIds[$id]);
+
+                    throw $exception;
+                }
             }
-
-            $this->registeredIds[$id] = true;
-
-            try {
-                $plugin->register($registry);
-            } catch (Throwable $exception) {
-                unset($this->registeredIds[$id]);
-
-                throw $exception;
-            }
-        }
+        } while ($progress);
     }
 
     public function bootAll(FormBuilderRegistry $registry): void
     {
-        foreach ($this->plugins as $id => $plugin) {
-            if (isset($this->bootedIds[$id])) {
-                continue;
+        do {
+            $this->registerAll($registry);
+            $progress = false;
+
+            foreach (array_keys($this->plugins) as $id) {
+                if (isset($this->bootedIds[$id])) {
+                    continue;
+                }
+
+                $plugin = $this->plugins[$id];
+                $this->bootedIds[$id] = true;
+                $progress = true;
+
+                try {
+                    $plugin->boot($registry);
+                } catch (Throwable $exception) {
+                    unset($this->bootedIds[$id]);
+
+                    throw $exception;
+                }
             }
-
-            $this->bootedIds[$id] = true;
-
-            try {
-                $plugin->boot($registry);
-            } catch (Throwable $exception) {
-                unset($this->bootedIds[$id]);
-
-                throw $exception;
-            }
-        }
+        } while ($progress);
     }
 
     private function resolvePlugin(FormPluginContract|string $plugin): FormPluginContract

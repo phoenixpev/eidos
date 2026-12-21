@@ -2,12 +2,26 @@
 
 declare(strict_types=1);
 
+use Eidos\Forms\Contracts\AutosaveDriverContract;
+use Eidos\Forms\Contracts\DestinationDriverContract;
+use Eidos\Forms\Contracts\DraftDriverContract;
 use Eidos\Forms\Contracts\FormPluginContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\PdfDriverContract;
 use Eidos\Forms\Contracts\SchemaDriverContract;
 use Eidos\Forms\Contracts\SpamDriverContract;
 use Eidos\Forms\Contracts\TelemetryDriverContract;
+use Eidos\Forms\Drivers\Autosave\AutosaveKey;
+use Eidos\Forms\Drivers\Autosave\AutosaveManager;
+use Eidos\Forms\Drivers\Autosave\AutosavePayload;
+use Eidos\Forms\Drivers\Autosave\AutosaveRecord;
+use Eidos\Forms\Drivers\Destination\DestinationManager;
+use Eidos\Forms\Drivers\Destination\DestinationPayload;
+use Eidos\Forms\Drivers\Destination\DestinationResult;
+use Eidos\Forms\Drivers\Draft\DraftKey;
+use Eidos\Forms\Drivers\Draft\DraftManager;
+use Eidos\Forms\Drivers\Draft\DraftPayload;
+use Eidos\Forms\Drivers\Draft\DraftRecord;
 use Eidos\Forms\Drivers\Pdf\PdfManager;
 use Eidos\Forms\Drivers\Pdf\PdfOptions;
 use Eidos\Forms\Drivers\Schema\SchemaDefinitionHydrator;
@@ -24,7 +38,16 @@ use Eidos\Forms\FormBuilderServiceProvider;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Layouts\AbstractContainer;
 use Eidos\Forms\Plugins\PluginRegistry;
+use Illuminate\Cache\CacheServiceProvider;
+use Illuminate\Config\Repository;
+use Illuminate\Events\EventServiceProvider;
+use Illuminate\Filesystem\FilesystemServiceProvider;
+use Illuminate\Foundation\Application;
 use Illuminate\Http\Request;
+use Illuminate\Routing\RoutingServiceProvider;
+use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Facade;
+use Illuminate\Translation\TranslationServiceProvider;
 
 final class PluginArchCustomField extends TextInput
 {
@@ -442,4 +465,183 @@ it('registers and boots plugins listed in config(form-builder.plugins) via Plugi
     expect(PluginArchConfiguredPlugin::$events)->toBe(['register', 'boot']);
     expect(app(PluginRegistry::class)->has('plugin-arch-configured'))->toBeTrue();
     expect(FormBuilder::schemaManager()->driver('configured-schema'))->toBeInstanceOf(PluginArchSchemaDriver::class);
+});
+
+it('boots late plugins registered during AppServiceProvider::boot() and supports transitive plugin registration', function (): void {
+    $events = [];
+    $childPlugin = new class($events) implements FormPluginContract
+    {
+        /** @param list<string> $events */
+        public function __construct(private array &$events) {}
+
+        public function id(): string
+        {
+            return 'plugin-arch-child';
+        }
+
+        public function register(FormBuilderRegistry $registry): void
+        {
+            $this->events[] = 'child:register';
+        }
+
+        public function boot(FormBuilderRegistry $registry): void
+        {
+            $this->events[] = 'child:boot';
+        }
+    };
+
+    $parentPlugin = new class($events, $childPlugin) implements FormPluginContract
+    {
+        /** @param list<string> $events */
+        public function __construct(
+            private array &$events,
+            private readonly FormPluginContract $child,
+        ) {}
+
+        public function id(): string
+        {
+            return 'plugin-arch-parent';
+        }
+
+        public function register(FormBuilderRegistry $registry): void
+        {
+            $this->events[] = 'parent:register';
+            $registry->pluginRegistry()->register($this->child);
+        }
+
+        public function boot(FormBuilderRegistry $registry): void
+        {
+            $this->events[] = 'parent:boot';
+        }
+    };
+
+    // Simulate unbooted app registering a plugin before $app->booted() fires.
+    $previousFacadeApp = Facade::getFacadeApplication();
+    $freshApp = new Application(dirname(__DIR__, 2));
+    $freshApp->instance('env', 'testing');
+    $freshApp->instance('config', new Repository([
+        'cache' => [
+            'default' => 'array',
+            'stores' => [
+                'array' => ['driver' => 'array'],
+            ],
+        ],
+    ]));
+    $freshApp->register(EventServiceProvider::class);
+    $freshApp->register(FilesystemServiceProvider::class);
+    $freshApp->register(RoutingServiceProvider::class);
+    $freshApp->register(TranslationServiceProvider::class);
+    $freshApp->register(CacheServiceProvider::class);
+    $freshApp->register(FormBuilderServiceProvider::class);
+    $freshApp->make(FormBuilderRegistry::class)->plugin($parentPlugin);
+    expect($events)->toBe([]);
+
+    try {
+        Facade::clearResolvedInstances();
+        Facade::setFacadeApplication($freshApp);
+        $freshApp->boot();
+    } finally {
+        Facade::clearResolvedInstances();
+        Facade::setFacadeApplication($previousFacadeApp);
+    }
+
+    expect($events)->toBe(['parent:register', 'child:register', 'parent:boot', 'child:boot']);
+});
+
+it('hydrates custom draft, autosave, and destination drivers registered by a plugin when resolved from the container', function (): void {
+    $customDraftDriver = new class implements DraftDriverContract
+    {
+        public function save(DraftKey $key, DraftPayload $payload): DraftRecord
+        {
+            throw new LogicException('Not used in test');
+        }
+
+        public function find(DraftKey $key, ?string $draftId = null): ?DraftRecord
+        {
+            return null;
+        }
+
+        /**
+         * @return Collection<int, DraftRecord>
+         */
+        public function list(DraftKey $key): Collection
+        {
+            return collect();
+        }
+
+        public function delete(DraftKey $key, ?string $draftId = null): void {}
+
+        public function pruneExpired(): int
+        {
+            return 0;
+        }
+    };
+
+    $customAutosaveDriver = new class implements AutosaveDriverContract
+    {
+        public function save(AutosaveKey $key, AutosavePayload $payload): ?AutosaveRecord
+        {
+            return null;
+        }
+
+        public function find(AutosaveKey $key): ?AutosaveRecord
+        {
+            return null;
+        }
+
+        public function delete(AutosaveKey $key): void {}
+
+        public function pruneExpired(): int
+        {
+            return 0;
+        }
+    };
+
+    $customDestinationDriver = new class implements DestinationDriverContract
+    {
+        public function name(): string
+        {
+            return 'plugin-dest';
+        }
+
+        public function isTransactional(): bool
+        {
+            return false;
+        }
+
+        public function deliver(AbstractForm $form, DestinationPayload $payload, array $config = []): DestinationResult
+        {
+            return DestinationResult::success($this->name());
+        }
+    };
+
+    $plugin = new class($customDraftDriver, $customAutosaveDriver, $customDestinationDriver) implements FormPluginContract
+    {
+        public function __construct(
+            private readonly DraftDriverContract $draft,
+            private readonly AutosaveDriverContract $autosave,
+            private readonly DestinationDriverContract $destination,
+        ) {}
+
+        public function id(): string
+        {
+            return 'plugin-arch-persistence-drivers';
+        }
+
+        public function register(FormBuilderRegistry $registry): void
+        {
+            $registry->registerDraftDriver('plugin-draft', fn (): DraftDriverContract => $this->draft);
+            $registry->registerAutosaveDriver('plugin-autosave', fn (): AutosaveDriverContract => $this->autosave);
+            $registry->registerDestinationDriver('plugin-dest', fn (): DestinationDriverContract => $this->destination);
+        }
+
+        public function boot(FormBuilderRegistry $registry): void {}
+    };
+
+    FormBuilder::plugin($plugin);
+    $this->app->forgetScopedInstances();
+
+    expect(app(DraftManager::class)->driver('plugin-draft'))->toBe($customDraftDriver);
+    expect(app(AutosaveManager::class)->driver('plugin-autosave'))->toBe($customAutosaveDriver);
+    expect(app(DestinationManager::class)->driver('plugin-dest'))->toBe($customDestinationDriver);
 });

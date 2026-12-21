@@ -7,7 +7,6 @@ namespace Eidos\Forms\Drivers\Spam;
 use Eidos\Forms\Contracts\SpamDriverContract;
 use Eidos\Forms\Support\WebhookUrlGuard;
 use Illuminate\Container\Container as IlluminateContainer;
-use Illuminate\Contracts\Cache\Factory as CacheFactory;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Http\Client\Factory as HttpFactory;
 use Illuminate\Http\Request;
@@ -462,18 +461,11 @@ abstract class AbstractSiteVerifySpamDriver implements SpamDriverContract
             }
 
             $factory = $container->make('cache');
-            if ($factory instanceof CacheFactory) {
-                return $factory->store();
-            }
 
-            if ($factory instanceof CacheRepository) {
-                return $factory;
-            }
+            return $factory->store();
         } catch (Throwable) {
             return null;
         }
-
-        return null;
     }
 
     private function resolveHttpFactory(): HttpFactory
@@ -484,10 +476,7 @@ abstract class AbstractSiteVerifySpamDriver implements SpamDriverContract
 
         $container = IlluminateContainer::getInstance();
         if ($container->bound(HttpFactory::class)) {
-            $factory = $container->make(HttpFactory::class);
-            if ($factory instanceof HttpFactory) {
-                return $factory;
-            }
+            return $container->make(HttpFactory::class);
         }
 
         return new HttpFactory;

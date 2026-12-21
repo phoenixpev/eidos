@@ -11,13 +11,18 @@ use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
 use Eidos\Forms\Layouts\Block;
 use Eidos\Forms\Layouts\BlockBuilder;
+use Eidos\Forms\Layouts\Group;
+use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Layouts\Section;
 use Eidos\Forms\Persistence\EloquentPersister;
+use Eidos\Forms\SchemaSerializer;
 use Eidos\Forms\Security\FormLogRedactionTap;
 use Eidos\Forms\Security\InertiaHistoryEncryptor;
 use Eidos\Forms\Security\RedactingLogProcessor;
 use Eidos\Forms\Support\FieldEncryption;
+use Eidos\Forms\Tests\Fixtures\Models\Project;
 use Eidos\Forms\Tests\Fixtures\Models\TestUser;
+use Illuminate\Contracts\Support\Arrayable;
 use Illuminate\Database\Eloquent\Casts\AsEncryptedArrayObject;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
@@ -182,6 +187,7 @@ it('triggers Inertia::encryptHistory() on Inertia web requests when a visible se
         'redacted' => TextInput::make('r')->redacted(),
         'password' => PasswordInput::make('p'),
         'nested' => Section::make('Wrap')->schema([TextInput::make('nested_s')->sensitive()]),
+        'pivot' => Repeater::make('members')->pivotSchema([TextInput::make('pivot_secret')->sensitive()]),
         default => throw new InvalidArgumentException("Unknown kind [{$kind}]."),
     };
 
@@ -195,6 +201,7 @@ it('triggers Inertia::encryptHistory() on Inertia web requests when a visible se
     'redacted field' => ['redacted'],
     'password field' => ['password'],
     'nested sensitive field' => ['nested'],
+    'repeater pivot sensitive field' => ['pivot'],
 ]);
 
 it('does not trigger Inertia::encryptHistory() for canSee(false) nodes, non-sensitive forms, JSON API requests, toPdf(), or package JSON endpoints', function (): void {
@@ -516,4 +523,219 @@ it('applies explicit EloquentPersister encryption policy and prevents double-enc
     );
     $rawPrewrapped = (string) DB::table('projects')->where('id', $prewrappedRecord->id)->value('internal_code');
     expect(json_decode($rawPrewrapped, true, 512, JSON_THROW_ON_ERROR))->toBe($wrapped);
+});
+
+it('encrypts prefixed Group, JSON Repeater, BlockBuilder, and BelongsToMany pivot fields, decrypts on edit-mode hydration, handles legacy plaintext, and does not double-encrypt on re-save', function (): void {
+    config()->set('form-builder.security.encrypt_eloquent_attributes', false);
+    $persister = new EloquentPersister;
+    $serializer = app(SchemaSerializer::class);
+
+    // 1. Prefixed Group JSON column round-trip.
+    $groupRecord = new HistoryTestJsonColumnProject;
+    $groupForm = new class extends AbstractForm
+    {
+        public function id(): string
+        {
+            return 'enc-group-form';
+        }
+
+        public function schema(): array
+        {
+            return [
+                TextInput::make('title'),
+                Group::make('internal_group')->prefix('internal_code')->schema([
+                    TextInput::make('api_key')->encrypted(encryptOnModel: true),
+                    TextInput::make('label'),
+                ]),
+            ];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return $data;
+        }
+    };
+    $persister->persist($groupRecord, ['title' => 'Group', 'internal_code' => ['api_key' => 'GRP-SECRET', 'label' => 'Primary']], $groupForm->schema());
+    $rawGroup = json_decode((string) DB::table('projects')->where('id', $groupRecord->id)->value('internal_code'), true, 512, JSON_THROW_ON_ERROR);
+    expect($rawGroup['api_key'])->not->toBe('GRP-SECRET');
+    expect(Crypt::decryptString($rawGroup['api_key']))->toBe('GRP-SECRET');
+    expect($rawGroup['label'])->toBe('Primary');
+
+    $hydratedGroup = $serializer->hydrateRecordState($groupForm, $groupRecord->fresh());
+    expect($hydratedGroup['internal_code'])->toBe(['api_key' => 'GRP-SECRET', 'label' => 'Primary']);
+
+    // Re-save decrypted plaintext and verify single encryption (not double-encrypted).
+    $persister->persist($groupRecord->fresh(), ['title' => 'Group', 'internal_code' => $hydratedGroup['internal_code']], $groupForm->schema());
+    $resavedGroup = json_decode((string) DB::table('projects')->where('id', $groupRecord->id)->value('internal_code'), true, 512, JSON_THROW_ON_ERROR);
+    expect(Crypt::decryptString($resavedGroup['api_key']))->toBe('GRP-SECRET');
+
+    // 2. JSON Repeater round-trip.
+    $repRecord = new HistoryTestJsonColumnProject;
+    $repForm = new class extends AbstractForm
+    {
+        public function id(): string
+        {
+            return 'enc-repeater-form';
+        }
+
+        public function schema(): array
+        {
+            return [
+                TextInput::make('title'),
+                Repeater::make('internal_code')->schema([
+                    TextInput::make('name'),
+                    TextInput::make('secret')->encrypted(encryptOnModel: true),
+                ]),
+            ];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return $data;
+        }
+    };
+    $persister->persist($repRecord, ['title' => 'Rep', 'internal_code' => [['name' => 'R1', 'secret' => 'REP-SECRET']]], $repForm->schema());
+    $rawRep = json_decode((string) DB::table('projects')->where('id', $repRecord->id)->value('internal_code'), true, 512, JSON_THROW_ON_ERROR);
+    expect(Crypt::decryptString($rawRep[0]['secret']))->toBe('REP-SECRET');
+    expect($serializer->hydrateRecordState($repForm, $repRecord->fresh())['internal_code'])->toBe([
+        ['name' => 'R1', 'secret' => 'REP-SECRET'],
+    ]);
+
+    // 3. BlockBuilder round-trip.
+    $blockRecord = new HistoryTestJsonColumnProject;
+    $blockForm = new class extends AbstractForm
+    {
+        public function id(): string
+        {
+            return 'enc-block-form';
+        }
+
+        public function schema(): array
+        {
+            return [
+                TextInput::make('title'),
+                BlockBuilder::make('internal_code')->blocks([
+                    Block::make('cred')->schema([
+                        TextInput::make('token')->encrypted(encryptOnModel: true),
+                    ]),
+                ]),
+            ];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return $data;
+        }
+    };
+    $persister->persist($blockRecord, ['title' => 'Blk', 'internal_code' => [['type' => 'cred', 'data' => ['token' => 'BLK-SECRET']]]], $blockForm->schema());
+    $rawBlk = json_decode((string) DB::table('projects')->where('id', $blockRecord->id)->value('internal_code'), true, 512, JSON_THROW_ON_ERROR);
+    expect(Crypt::decryptString($rawBlk[0]['data']['token']))->toBe('BLK-SECRET');
+    expect($serializer->hydrateRecordState($blockForm, $blockRecord->fresh())['internal_code'])->toBe([
+        ['type' => 'cred', 'data' => ['token' => 'BLK-SECRET']],
+    ]);
+
+    // 4. BelongsToMany pivot round-trip.
+    $member = TestUser::query()->create(['name' => 'Pivot Member', 'email' => 'pivot-enc@test.local']);
+    $project = Project::query()->create(['title' => 'Pivot Project', 'status' => 'active']);
+    $pivotForm = new class extends AbstractForm
+    {
+        public function id(): string
+        {
+            return 'enc-pivot-form';
+        }
+
+        public function schema(): array
+        {
+            return [
+                TextInput::make('title'),
+                Repeater::make('members')->relationship('members')->pivotSchema([
+                    TextInput::make('role')->encrypted(encryptOnModel: true),
+                ]),
+            ];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return $data;
+        }
+    };
+    $persister->persist($project, ['title' => 'Pivot Project', 'members' => [['id' => $member->id, 'role' => 'PIVOT-SECRET']]], $pivotForm->schema());
+    $rawPivotRole = (string) DB::table('project_members')->where('project_id', $project->id)->where('test_user_id', $member->id)->value('role');
+    expect($rawPivotRole)->not->toBe('PIVOT-SECRET');
+    expect(Crypt::decryptString($rawPivotRole))->toBe('PIVOT-SECRET');
+    $hydratedPivot = $serializer->hydrateRecordState($pivotForm, $project->fresh());
+    expect($hydratedPivot['members'][0]['role'])->toBe('PIVOT-SECRET');
+
+    // Re-save decrypted pivot role -> single encryption only.
+    $persister->persist($project->fresh(), ['title' => 'Pivot Project', 'members' => [['id' => $member->id, 'role' => 'PIVOT-SECRET']]], $pivotForm->schema());
+    $resavedPivotRole = (string) DB::table('project_members')->where('project_id', $project->id)->where('test_user_id', $member->id)->value('role');
+    expect(Crypt::decryptString($resavedPivotRole))->toBe('PIVOT-SECRET');
+
+    // 5. Legacy plaintext value on encryptOnModel column survives hydration gracefully.
+    $legacyRecord = HistoryTestUncastProject::query()->create(['title' => 'Legacy', 'internal_code' => 'LEGACY-PLAIN-TEXT']);
+    $topForm = new class extends AbstractForm
+    {
+        public function id(): string
+        {
+            return 'enc-top-form';
+        }
+
+        public function schema(): array
+        {
+            return [TextInput::make('internal_code')->encrypted(encryptOnModel: true)];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return $data;
+        }
+    };
+    expect($serializer->hydrateRecordState($topForm, $legacyRecord)['internal_code'])->toBe('LEGACY-PLAIN-TEXT');
+
+    // 6. Native Laravel encrypted cast is NOT double-decrypted.
+    $nativeRecord = HistoryTestNativeEncryptedProject::query()->create([
+        'title' => ['a' => 1],
+        'internal_code' => Crypt::encryptString('inner-payload-as-plaintext'),
+    ]);
+    $hydratedNative = $serializer->hydrateRecordState($topForm, $nativeRecord->fresh());
+    expect($hydratedNative['internal_code'])->toBe(Crypt::decryptString((string) DB::table('projects')->where('id', $nativeRecord->id)->value('internal_code')));
+});
+
+it('keeps FormLogRedactionTap working across forgetScopedInstances() and redacts Arrayable, ArrayObject, and dotted keys', function (): void {
+    $tap = $this->app->make(FormLogRedactionTap::class);
+    $logger = new Logger('octane-redaction-test');
+    $tap($logger);
+
+    $this->app->make(RedactingLogProcessor::class)->registerPaths(['profile.ssn']);
+    $processor = $logger->getProcessors()[0];
+    $arrayable = new class implements Arrayable
+    {
+        /** @return array<string, mixed> */
+        public function toArray(): array
+        {
+            return ['ssn' => '111-11-1111', 'display' => 'Safe'];
+        }
+    };
+
+    $beforeForget = $processor([
+        'context' => [
+            'profile' => $arrayable,
+            'bag' => new ArrayObject(['password' => 'secret-obj', 'keep' => 'yes']),
+            'profile.ssn' => 'dotted-secret',
+        ],
+    ]);
+    expect($beforeForget['context']['profile'])->toBe(['ssn' => '[REDACTED]', 'display' => 'Safe']);
+    expect($beforeForget['context']['bag'])->toBe(['password' => '[REDACTED]', 'keep' => 'yes']);
+    expect($beforeForget['context']['profile.ssn'])->toBe('[REDACTED]');
+
+    // Simulate Octane request boundary: stale registered path must disappear on the fresh scoped processor.
+    $this->app->forgetScopedInstances();
+    $afterForget = $processor([
+        'context' => [
+            'profile' => ['ssn' => 'fresh-request-visible'],
+            'password' => 'still-default-redacted',
+        ],
+    ]);
+    expect($afterForget['context']['profile']['ssn'])->toBe('fresh-request-visible');
+    expect($afterForget['context']['password'])->toBe('[REDACTED]');
 });
