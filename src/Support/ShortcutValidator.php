@@ -201,7 +201,11 @@ final class ShortcutValidator
             }
         }
 
-        if ($hasAlt && ! $hasPrimaryModifier && ($key === 'Tab' || (! $hasShift && $key === 'F4'))) {
+        if ($hasPrimaryModifier && $hasAlt && $key === 'W') {
+            throw new InvalidArgumentException("Keyboard shortcut [{$normalized}] is reserved by the browser or operating system.");
+        }
+
+        if ($hasAlt && ! $hasPrimaryModifier && ($key === 'Tab' || $key === 'F4')) {
             throw new InvalidArgumentException("Keyboard shortcut [{$normalized}] is reserved by the browser or operating system.");
         }
     }
