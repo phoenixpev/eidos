@@ -27,7 +27,7 @@ Phase 1 delivers the core foundation MVP:
 
 | Dependency | Constraint | Verified Version | Notes |
 | --- | --- | --- | --- |
-| PHP | `^8.2` | `8.4.28` | Requires `ext-fileinfo` and `ext-json` |
+| PHP | `^8.4` | `8.4.28` | Requires `ext-fileinfo` and `ext-json` |
 | Laravel (`illuminate/*`) | `^11.0 \|\| ^12.0` | `12.77.0` | Verified against `laravel/framework` |
 | `inertiajs/inertia-laravel` | `^2.0` | `2.0.28` | Server-side Inertia v2 adapter |
 | `@inertiajs/vue3` | `>=2.3.0 <3.0.0` | `2.3.29` | Pinned below v3 |
