@@ -1,5 +1,6 @@
 import { mount } from '@vue/test-utils';
-import { defineComponent, h } from 'vue';
+import { createSSRApp, defineComponent, h, nextTick } from 'vue';
+import { renderToString } from 'vue/server-renderer';
 import { describe, expect, it } from 'vitest';
 import FormClosedView, {
     type FormAvailabilityState,
@@ -148,7 +149,18 @@ describe('FormClosedView', () => {
         clampedLow.unmount();
     });
 
-    it('formats valid ISO timestamps in <time> and handles invalid date strings safely', () => {
+    it('formats valid ISO timestamps in <time> with timezone once mounted, stays deterministic in SSR, and handles invalid date strings safely', async () => {
+        const ssrHtml = await renderToString(
+            createSSRApp(FormClosedView, {
+                availability: makeAvailability({
+                    status: 'not_yet_open',
+                    opensAt: '2026-12-25T09:00:00Z',
+                }),
+            }),
+        );
+        expect(ssrHtml).toContain('datetime="2026-12-25T09:00:00Z"');
+        expect(ssrHtml).toContain('>2026-12-25T09:00:00Z</time>');
+
         const validOpen = mount(FormClosedView, {
             props: {
                 availability: makeAvailability({
@@ -158,10 +170,24 @@ describe('FormClosedView', () => {
                 }),
             },
         });
+        await nextTick();
 
         const opensTime = validOpen.find('[data-closed-meta="opens-at"] time');
         expect(opensTime.attributes('datetime')).toBe('2026-12-25T09:00:00Z');
         expect(opensTime.text()).toContain('2026');
+        const expectedTzPart = new Intl.DateTimeFormat(undefined, {
+            year: 'numeric',
+            month: 'short',
+            day: 'numeric',
+            hour: 'numeric',
+            minute: '2-digit',
+            timeZoneName: 'short',
+        })
+            .formatToParts(new Date('2026-12-25T09:00:00Z'))
+            .find((part) => part.type === 'timeZoneName')?.value;
+        if (expectedTzPart) {
+            expect(opensTime.text()).toContain(expectedTzPart);
+        }
 
         const closesTime = validOpen.find('[data-closed-meta="closes-at"] time');
         expect(closesTime.attributes('datetime')).toBe('2026-12-31T23:59:00Z');
