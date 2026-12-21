@@ -467,7 +467,7 @@ it('defaults MCP config to disabled with zero closures and exposes HasEnterprise
         'middleware' => ['auth'],
         'max_body_bytes' => 262_144,
         'server_name' => 'eidos-laravel-forms',
-        'server_version' => '3.0.0',
+        'server_version' => '0.3.0',
     ]);
     expect(config('form-builder.security.rate_limits.mcp'))->toBe('60,1');
 
@@ -678,7 +678,7 @@ it('handles initialize, notifications/initialized, tools/list, forms_list, and f
         $init->assertOk()
             ->assertJsonPath('result.protocolVersion', '2025-06-18')
             ->assertJsonPath('result.serverInfo.name', 'eidos-laravel-forms')
-            ->assertJsonPath('result.serverInfo.version', '3.0.0')
+            ->assertJsonPath('result.serverInfo.version', '0.3.0')
             ->assertHeader('X-Content-Type-Options', 'nosniff');
         expect((string) $init->headers->get('Cache-Control'))->toContain('no-store');
         expect((string) $init->getContent())->toContain('"capabilities":{"tools":{}}');
