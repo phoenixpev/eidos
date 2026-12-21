@@ -6,14 +6,20 @@ import {
     TooltipRoot,
     TooltipTrigger,
 } from 'reka-ui';
-import { computed, onBeforeUnmount, shallowRef, useSlots } from 'vue';
-import { useFormBuilderRegistry, useOptionalFormRuntime } from '../../../composables/context';
+import { computed, onBeforeUnmount, shallowRef, useSlots, watch } from 'vue';
+import {
+    useFormBuilderRegistry,
+    useOptionalFormRuntime,
+    useRepeaterRow,
+} from '../../../composables/context';
+import { useLookup } from '../../../composables/useLookup';
 import { cn } from '../../../engine/cn';
 import {
     buildFieldCountId,
     buildFieldErrorId,
     buildFieldHintId,
 } from '../../../engine/id';
+import { resolveFieldModelPath } from '../../../engine/path';
 import {
     DENSITY_CLASSES,
     LABEL_POSITION_CLASSES,
@@ -95,6 +101,97 @@ defineSlots<{
 }>();
 const runtime = useOptionalFormRuntime();
 const registry = useFormBuilderRegistry();
+const rowScope = useRepeaterRow();
+
+const concretePath = computed(() => resolveFieldModelPath(props.field.path, rowScope.value));
+
+const lookupConfig = computed(() => props.field.lookup ?? null);
+const hasLookup = computed(() => Boolean(runtime && lookupConfig.value));
+
+const lookupCtrl = runtime
+    ? useLookup({
+          path: () => concretePath.value,
+          lookup: () => props.field.lookup,
+          rowScope: () => rowScope.value,
+          visible: () => true,
+          disabled: () => props.disabled,
+          readonly: () => props.readonly,
+          runtime,
+      })
+    : null;
+
+const lookupFieldValue = computed(() => {
+    if (!runtime || !lookupConfig.value) {
+        return null;
+    }
+    return runtime.getValue(concretePath.value);
+});
+
+watch(lookupFieldValue, (nextValue, prevValue) => {
+    if (!lookupCtrl || lookupConfig.value?.trigger !== 'debounced_change') {
+        return;
+    }
+    if (nextValue === prevValue) {
+        return;
+    }
+    lookupCtrl.onValueChangeLookup(nextValue);
+});
+
+const lookupFeedbackText = computed<string | null>(() => {
+    if (!lookupCtrl) {
+        return null;
+    }
+    if (lookupCtrl.error.value) {
+        return lookupCtrl.error.value;
+    }
+    if (lookupCtrl.statusMessage.value) {
+        return lookupCtrl.statusMessage.value;
+    }
+    if (lookupCtrl.notFound.value) {
+        return 'No matching record found.';
+    }
+    return null;
+});
+
+function handleLookupClick(): void {
+    if (!lookupCtrl || props.disabled || props.readonly) {
+        return;
+    }
+    void lookupCtrl.triggerLookup();
+}
+
+function handleControlFocusOut(event: FocusEvent): void {
+    if (!lookupCtrl || lookupConfig.value?.trigger !== 'on_blur') {
+        return;
+    }
+    const nextFocused = event.relatedTarget as Node | null;
+    const currentTarget = event.currentTarget as HTMLElement | null;
+    if (nextFocused && currentTarget?.contains(nextFocused)) {
+        return;
+    }
+    lookupCtrl.onBlurLookup();
+}
+
+const showResetToDefault = computed<boolean>(() => {
+    if (!runtime || props.disabled || props.readonly) {
+        return false;
+    }
+    if (props.field.defaultFrom?.showResetAction !== true) {
+        return false;
+    }
+    return runtime.isTouchedByUser(concretePath.value);
+});
+
+function handleResetToDefault(): void {
+    if (!runtime) {
+        return;
+    }
+    runtime.resetFieldToDefault(concretePath.value, props.field, rowScope.value);
+}
+
+function interpolateText(text: string): string {
+    return runtime ? runtime.interpolate(text, rowScope.value) : text;
+}
 
 const copied = shallowRef(false);
 const errorTooltipOpen = shallowRef(false);
@@ -113,17 +210,23 @@ const density = computed(() => runtime?.schema.value.ui.density ?? registry.them
 const presetStyles = computed(() => THEME_PRESET_CLASSES[themePreset.value]);
 const densityStyles = computed(() => DENSITY_CLASSES[density.value]);
 
-const resolvedLabel = computed(() => props.label ?? props.field.label);
-const resolvedHint = computed(() => (props.hint !== undefined ? props.hint : props.field.hint));
-const resolvedTooltip = computed(() =>
-    props.tooltip !== undefined ? props.tooltip : props.field.tooltip,
-);
-const resolvedPrefix = computed(() =>
-    props.prefix !== undefined ? props.prefix : props.field.prefix,
-);
-const resolvedSuffix = computed(() =>
-    props.suffix !== undefined ? props.suffix : props.field.suffix,
-);
+const resolvedLabel = computed(() => interpolateText(props.label ?? props.field.label));
+const resolvedHint = computed(() => {
+    const raw = props.hint !== undefined ? props.hint : props.field.hint;
+    return raw === null ? null : interpolateText(raw);
+});
+const resolvedTooltip = computed(() => {
+    const raw = props.tooltip !== undefined ? props.tooltip : props.field.tooltip;
+    return raw === null ? null : interpolateText(raw);
+});
+const resolvedPrefix = computed(() => {
+    const raw = props.prefix !== undefined ? props.prefix : props.field.prefix;
+    return raw === null ? null : interpolateText(raw);
+});
+const resolvedSuffix = computed(() => {
+    const raw = props.suffix !== undefined ? props.suffix : props.field.suffix;
+    return raw === null ? null : interpolateText(raw);
+});
 const resolvedIconName = computed(() => (props.icon !== undefined ? props.icon : props.field.icon));
 const resolvedIcon = computed(() => registry.resolveIcon(resolvedIconName.value));
 
@@ -582,86 +685,145 @@ async function handleCopy(): Promise<void> {
         </div>
 
         <div :class="cn('flex min-w-0 flex-col gap-1', resolvedLabelPosition === 'left' && !inlineLabel && positionStyles.control)">
-            <div v-if="hasAddonChrome" :class="chromeClasses">
-                <span
-                    v-if="resolvedIcon"
-                    aria-hidden="true"
-                    class="text-fb-muted flex shrink-0 items-center ps-3"
-                >
-                    <component :is="resolvedIcon" class="size-4" />
-                </span>
+            <div class="min-w-0" @focusout="handleControlFocusOut">
+                <div v-if="hasAddonChrome" :class="chromeClasses">
+                    <span
+                        v-if="resolvedIcon"
+                        aria-hidden="true"
+                        class="text-fb-muted flex shrink-0 items-center ps-3"
+                    >
+                        <component :is="resolvedIcon" class="size-4" />
+                    </span>
 
-                <span
-                    v-if="resolvedPrefix"
-                    class="border-fb-border bg-fb-surface-muted/60 text-fb-muted flex shrink-0 items-center border-e px-2.5 text-xs font-medium whitespace-nowrap"
-                >
-                    {{ resolvedPrefix }}
-                </span>
+                    <span
+                        v-if="resolvedPrefix"
+                        class="border-fb-border bg-fb-surface-muted/60 text-fb-muted flex shrink-0 items-center border-e px-2.5 text-xs font-medium whitespace-nowrap"
+                    >
+                        {{ resolvedPrefix }}
+                    </span>
 
-                <div class="min-w-0 flex-1">
-                    <slot
-                        :id="id"
-                        :described-by="describedBy"
-                        :invalid="hasError ? 'true' : undefined"
-                        :required="required ? 'true' : undefined"
-                        :input-classes="inputClasses"
-                        :in-chrome="true"
-                    />
+                    <div class="min-w-0 flex-1">
+                        <slot
+                            :id="id"
+                            :described-by="describedBy"
+                            :invalid="hasError ? 'true' : undefined"
+                            :required="required ? 'true' : undefined"
+                            :input-classes="inputClasses"
+                            :in-chrome="true"
+                        />
+                    </div>
+
+                    <span
+                        v-if="resolvedSuffix"
+                        class="border-fb-border bg-fb-surface-muted/60 text-fb-muted flex shrink-0 items-center border-s px-2.5 text-xs font-medium whitespace-nowrap"
+                    >
+                        {{ resolvedSuffix }}
+                    </span>
+
+                    <button
+                        v-if="field.copyable"
+                        type="button"
+                        class="fb-touch-target border-fb-border text-fb-muted hover:bg-fb-surface-muted hover:text-fb-foreground focus-visible:ring-fb-ring inline-flex shrink-0 items-center justify-center border-s px-2.5 focus-visible:outline-none focus-visible:ring-2"
+                        :aria-label="copied ? `Copied ${resolvedLabel}` : `Copy ${resolvedLabel}`"
+                        @click="handleCopy"
+                    >
+                        <svg
+                            v-if="copied"
+                            aria-hidden="true"
+                            class="text-fb-success size-4"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                        >
+                            <path d="M20 6 9 17l-5-5" />
+                        </svg>
+                        <svg
+                            v-else
+                            aria-hidden="true"
+                            class="size-4"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                        >
+                            <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+                            <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+                        </svg>
+                    </button>
                 </div>
 
-                <span
-                    v-if="resolvedSuffix"
-                    class="border-fb-border bg-fb-surface-muted/60 text-fb-muted flex shrink-0 items-center border-s px-2.5 text-xs font-medium whitespace-nowrap"
-                >
-                    {{ resolvedSuffix }}
-                </span>
-
-                <button
-                    v-if="field.copyable"
-                    type="button"
-                    class="fb-touch-target border-fb-border text-fb-muted hover:bg-fb-surface-muted hover:text-fb-foreground focus-visible:ring-fb-ring inline-flex shrink-0 items-center justify-center border-s px-2.5 focus-visible:outline-none focus-visible:ring-2"
-                    :aria-label="copied ? `Copied ${resolvedLabel}` : `Copy ${resolvedLabel}`"
-                    @click="handleCopy"
-                >
-                    <svg
-                        v-if="copied"
-                        aria-hidden="true"
-                        class="text-fb-success size-4"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        stroke-width="2"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                    >
-                        <path d="M20 6 9 17l-5-5" />
-                    </svg>
-                    <svg
-                        v-else
-                        aria-hidden="true"
-                        class="size-4"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        stroke-width="2"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                    >
-                        <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
-                        <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
-                    </svg>
-                </button>
+                <slot
+                    v-else
+                    :id="id"
+                    :described-by="describedBy"
+                    :invalid="hasError ? 'true' : undefined"
+                    :required="required ? 'true' : undefined"
+                    :input-classes="inputClasses"
+                    :in-chrome="false"
+                />
             </div>
 
-            <slot
-                v-else
-                :id="id"
-                :described-by="describedBy"
-                :invalid="hasError ? 'true' : undefined"
-                :required="required ? 'true' : undefined"
-                :input-classes="inputClasses"
-                :in-chrome="false"
-            />
+            <div
+                v-if="hasLookup || showResetToDefault"
+                class="flex flex-wrap items-center justify-between gap-2"
+            >
+                <div v-if="hasLookup" class="flex flex-wrap items-center gap-2">
+                    <button
+                        v-if="lookupConfig && lookupConfig.trigger === 'action_button'"
+                        type="button"
+                        :disabled="disabled || readonly || lookupCtrl?.loading.value"
+                        :aria-busy="lookupCtrl?.loading.value ? 'true' : undefined"
+                        class="fb-touch-target border-fb-border bg-fb-surface text-fb-foreground hover:bg-fb-surface-muted focus-visible:ring-fb-ring inline-flex items-center gap-1.5 rounded-[var(--radius-fb-input)] border px-2.5 py-1 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2"
+                        @click="handleLookupClick"
+                    >
+                        <svg
+                            v-if="lookupCtrl?.loading.value"
+                            aria-hidden="true"
+                            class="size-3.5 shrink-0 motion-safe:animate-spin"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2"
+                            stroke-linecap="round"
+                        >
+                            <path d="M21 12a9 9 0 1 1-6.219-8.56" />
+                        </svg>
+                        <span>{{ lookupConfig.buttonLabel || 'Look up' }}</span>
+                    </button>
+
+                    <p
+                        v-if="lookupFeedbackText"
+                        role="status"
+                        aria-live="polite"
+                        :class="
+                            cn(
+                                'text-start text-xs leading-relaxed',
+                                lookupCtrl?.error.value
+                                    ? 'text-fb-danger'
+                                    : lookupCtrl?.notFound.value
+                                      ? 'text-fb-warning'
+                                      : 'text-fb-muted',
+                            )
+                        "
+                    >
+                        {{ lookupFeedbackText }}
+                    </p>
+                </div>
+
+                <button
+                    v-if="showResetToDefault"
+                    type="button"
+                    class="fb-touch-target text-fb-muted hover:text-fb-foreground focus-visible:ring-fb-ring ms-auto inline-flex items-center gap-1 rounded-[var(--radius-fb-input)] px-1.5 py-0.5 text-xs underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2"
+                    @click="handleResetToDefault"
+                >
+                    Reset to default
+                </button>
+            </div>
 
             <span v-if="field.copyable" class="sr-only" aria-live="polite">
                 {{ copied ? 'Copied to clipboard' : '' }}
