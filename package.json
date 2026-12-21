@@ -25,7 +25,42 @@
             "import": "./dist/icons/lucide.js",
             "require": "./dist/icons/lucide.cjs"
         },
-        "./theme.css": "./resources/css/theme.css"
+        "./theme.css": "./resources/css/theme.css",
+        "./plugins": {
+            "types": "./dist/plugins/index.d.ts",
+            "import": "./dist/plugins/index.js",
+            "require": "./dist/plugins/index.cjs"
+        },
+        "./plugins/inputs": {
+            "types": "./dist/plugins/inputs.d.ts",
+            "import": "./dist/plugins/inputs.js",
+            "require": "./dist/plugins/inputs.cjs"
+        },
+        "./plugins/rich-text": {
+            "types": "./dist/plugins/rich-text.d.ts",
+            "import": "./dist/plugins/rich-text.js",
+            "require": "./dist/plugins/rich-text.cjs"
+        },
+        "./plugins/markdown": {
+            "types": "./dist/plugins/markdown.d.ts",
+            "import": "./dist/plugins/markdown.js",
+            "require": "./dist/plugins/markdown.cjs"
+        },
+        "./plugins/matrix": {
+            "types": "./dist/plugins/matrix.d.ts",
+            "import": "./dist/plugins/matrix.js",
+            "require": "./dist/plugins/matrix.cjs"
+        },
+        "./plugins/signature": {
+            "types": "./dist/plugins/signature.d.ts",
+            "import": "./dist/plugins/signature.js",
+            "require": "./dist/plugins/signature.cjs"
+        },
+        "./plugins/cropper": {
+            "types": "./dist/plugins/cropper.d.ts",
+            "import": "./dist/plugins/cropper.js",
+            "require": "./dist/plugins/cropper.cjs"
+        }
     },
     "scripts": {
         "build": "vite build",
