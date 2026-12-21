@@ -11,11 +11,20 @@ use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\TenantContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Routing\Route;
 use Symfony\Component\HttpFoundation\Response;
 
 final class VerifyFormContextToken
 {
     public const CONTEXT_ATTRIBUTE = 'form_builder_context';
+
+    /** @var list<string> */
+    private const array PREVIEW_ALLOWED_ROUTES = [
+        'form-builder.schema',
+        'form-builder.validate',
+        'form-builder.options',
+        'form-builder.dev.preview-as',
+    ];
 
     public function __construct(
         private readonly ?TenantContext $tenantContext = null,
@@ -47,9 +56,18 @@ final class VerifyFormContextToken
                 expectedFormKey: $formKey,
                 allowSchemaLoad: $allowSchemaLoad,
                 expectedTenantId: $expectedTenantId,
+                allowPreview: true,
             );
         } catch (InvalidContextTokenException) {
             return $this->invalidContextResponse();
+        }
+
+        if ($payload->purpose === 'preview') {
+            $route = $request->route();
+            $routeName = $route instanceof Route ? $route->getName() : null;
+            if (! is_string($routeName) || ! in_array($routeName, self::PREVIEW_ALLOWED_ROUTES, true)) {
+                return $this->previewReadOnlyResponse();
+            }
         }
 
         $request->attributes->set(self::CONTEXT_ATTRIBUTE, $payload);
@@ -86,6 +104,7 @@ final class VerifyFormContextToken
 
         return new JsonResponse([
             'error' => InvalidContextTokenException::ERROR_CODE,
+            'code' => InvalidContextTokenException::ERROR_CODE,
             'message' => $message,
         ], InvalidContextTokenException::STATUS_CODE);
     }
@@ -100,7 +119,23 @@ final class VerifyFormContextToken
 
         return new JsonResponse([
             'error' => InvalidTenantContextException::ERROR_CODE,
+            'code' => InvalidTenantContextException::ERROR_CODE,
             'message' => $message,
         ], InvalidTenantContextException::STATUS_CODE);
+    }
+
+    private function previewReadOnlyResponse(): JsonResponse
+    {
+        $key = 'form-builder::form-builder.errors.preview_token_read_only';
+        $translated = trans($key);
+        $message = is_string($translated) && $translated !== $key
+            ? $translated
+            : 'Preview tokens are read-only and cannot access this endpoint.';
+
+        return new JsonResponse([
+            'error' => 'preview_token_read_only',
+            'code' => 'preview_token_read_only',
+            'message' => $message,
+        ], Response::HTTP_FORBIDDEN);
     }
 }
