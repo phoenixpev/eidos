@@ -81,7 +81,7 @@ final class ContextSigner
             throw new InvalidContextTokenException('The form context token purpose is not valid for this endpoint.');
         }
 
-        // 8. Tenant binding (always null in Phase 1).
+        // 8. Tenant binding (constant-time match against active tenant context).
         if ($expectedTenantId !== null || $payload->tenantId !== null) {
             if (
                 $expectedTenantId === null

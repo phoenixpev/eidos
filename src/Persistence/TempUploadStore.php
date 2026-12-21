@@ -7,6 +7,7 @@ namespace Eidos\Forms\Persistence;
 use Carbon\CarbonImmutable;
 use Eidos\Forms\Events\TempFileUploaded;
 use Eidos\Forms\Exceptions\InvalidUploadTokenException;
+use Eidos\Forms\Support\TenantContext;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Filesystem\Filesystem;
@@ -66,6 +67,8 @@ final class TempUploadStore
 
     private const TOKEN_PATTERN = '/^tmp_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i';
 
+    private const TENANT_SEGMENT_PATTERN = '/^t_[0-9a-f]{24}$/';
+
     private readonly Container $container;
 
     public function __construct(?Container $container = null)
@@ -105,6 +108,7 @@ final class TempUploadStore
         ?array $minDimensions = null,
         ?string $disk = null,
         ?string $directory = null,
+        int|string|null $tenantId = null,
     ): array {
         if (! $file->isValid()) {
             throw ValidationException::withMessages([
@@ -145,8 +149,12 @@ final class TempUploadStore
             }
         }
 
+        $normalizedTenantId = TenantContext::normalize($tenantId);
+        $tenantSegment = TenantContext::pathSegment($normalizedTenantId);
+
         $tempDisk = $disk !== null && $disk !== '' ? $disk : $this->defaultTempDisk();
-        $tempDir = $this->normalizeDirectory($directory !== null && $directory !== '' ? $directory : $this->defaultTempDirectory());
+        $baseTempDir = $this->normalizeDirectory($directory !== null && $directory !== '' ? $directory : $this->defaultTempDirectory());
+        $tempDir = $tenantSegment !== null ? $this->normalizePath($baseTempDir.'/'.$tenantSegment) : $baseTempDir;
 
         $uuid = Str::uuid()->toString();
         $token = 'tmp_'.$uuid;
@@ -187,6 +195,7 @@ final class TempUploadStore
             'token' => $token,
             'disk' => $tempDisk,
             'ownerKey' => $ownerKey,
+            'tenantId' => $normalizedTenantId,
             'formId' => $formId,
             'fieldPath' => $fieldPath,
             'originalName' => $originalName,
@@ -212,6 +221,10 @@ final class TempUploadStore
             throw new \RuntimeException('Failed to persist temporary upload metadata.');
         }
 
+        $eventTenantId = $normalizedTenantId !== null
+            ? (is_int($tenantId) ? $tenantId : $normalizedTenantId)
+            : null;
+
         $this->dispatchEvent(new TempFileUploaded(
             formId: $formId,
             fieldPath: $fieldPath,
@@ -221,6 +234,7 @@ final class TempUploadStore
             size: $size,
             disk: $tempDisk,
             path: $storedPath,
+            tenantId: $eventTenantId,
         ));
 
         return [
@@ -237,24 +251,26 @@ final class TempUploadStore
             'formId' => $formId,
             'ownerKey' => $ownerKey,
             'createdAt' => $createdAt,
-            'previewUrl' => $this->buildPreviewUrl($formId, $token),
+            'previewUrl' => $this->buildPreviewUrl($formId, $token, $tenantSegment),
         ];
     }
 
     /**
-     * Load temporary upload metadata scoped to `ownerKey` and `formId`.
+     * Load temporary upload metadata scoped to `ownerKey`, `formId`, and `tenantId`.
      *
      * @return array<string, mixed>
      */
-    public function find(string $token, string $ownerKey, string $formId): array
+    public function find(string $token, string $ownerKey, string $formId, int|string|null $tenantId = null): array
     {
-        $metadata = $this->readVerifiedMetadata($token);
+        $normalizedTenantId = TenantContext::normalize($tenantId);
+        $metadata = $this->readVerifiedMetadata($token, $normalizedTenantId);
 
         if (
             ! is_string($metadata['formId'] ?? null)
             || ! hash_equals($metadata['formId'], $formId)
             || ! is_string($metadata['ownerKey'] ?? null)
             || ! hash_equals($metadata['ownerKey'], $ownerKey)
+            || ! $this->tenantMatches($metadata['tenantId'] ?? null, $normalizedTenantId)
         ) {
             throw new InvalidUploadTokenException('The requested upload could not be found.');
         }
@@ -267,22 +283,59 @@ final class TempUploadStore
      *
      * @return array<string, mixed>
      */
-    public function findForPreview(string $token, string $formId): array
-    {
-        $metadata = $this->readVerifiedMetadata($token);
+    public function findForPreview(
+        string $token,
+        string $formId,
+        int|string|null $tenantId = null,
+        ?string $tenantSegment = null,
+        bool $allowStatelessSegment = false,
+    ): array {
+        $normalizedTenantId = TenantContext::normalize($tenantId);
 
-        if (! is_string($metadata['formId'] ?? null) || ! hash_equals($metadata['formId'], $formId)) {
+        if ($normalizedTenantId === null && $tenantSegment !== null && $tenantSegment !== '' && $allowStatelessSegment) {
+            $metadata = $this->readVerifiedMetadata($token, null, $tenantSegment);
+            $metaTenantId = $metadata['tenantId'] ?? null;
+            $expectedMetaSegment = is_int($metaTenantId) || is_string($metaTenantId)
+                ? TenantContext::pathSegment($metaTenantId)
+                : null;
+
+            if (
+                ! is_string($metadata['formId'] ?? null)
+                || ! hash_equals($metadata['formId'], $formId)
+                || $expectedMetaSegment === null
+                || ! hash_equals($expectedMetaSegment, $tenantSegment)
+            ) {
+                throw new InvalidUploadTokenException('The requested upload could not be found.');
+            }
+
+            return $metadata;
+        }
+
+        if ($tenantSegment !== null && $tenantSegment !== '') {
+            $expectedSegment = TenantContext::pathSegment($normalizedTenantId);
+            if ($expectedSegment === null || ! hash_equals($expectedSegment, $tenantSegment)) {
+                throw new InvalidUploadTokenException('The requested upload could not be found.');
+            }
+        }
+
+        $metadata = $this->readVerifiedMetadata($token, $normalizedTenantId, $tenantSegment);
+
+        if (
+            ! is_string($metadata['formId'] ?? null)
+            || ! hash_equals($metadata['formId'], $formId)
+            || ! $this->tenantMatches($metadata['tenantId'] ?? null, $normalizedTenantId)
+        ) {
             throw new InvalidUploadTokenException('The requested upload could not be found.');
         }
 
         return $metadata;
     }
 
-    public function delete(string $token, string $ownerKey, string $formId): bool
+    public function delete(string $token, string $ownerKey, string $formId, int|string|null $tenantId = null): bool
     {
         try {
             $uuid = $this->extractUuid($token);
-            $metadata = $this->find($token, $ownerKey, $formId);
+            $metadata = $this->find($token, $ownerKey, $formId, $tenantId);
         } catch (InvalidUploadTokenException) {
             return false;
         }
@@ -307,9 +360,10 @@ final class TempUploadStore
         ?string $disk,
         ?string $directory,
         FormTransactionManager $transactions,
+        int|string|null $tenantId = null,
     ): string {
         $uuid = $this->extractUuid($token);
-        $metadata = $this->find($token, $ownerKey, $formId);
+        $metadata = $this->find($token, $ownerKey, $formId, $tenantId);
 
         if (! is_string($metadata['fieldPath'] ?? null) || ! hash_equals($metadata['fieldPath'], $fieldPath)) {
             throw new InvalidUploadTokenException('The upload token does not match the target field.');
@@ -490,11 +544,31 @@ final class TempUploadStore
     /**
      * @return array<string, mixed>
      */
-    private function readVerifiedMetadata(string $token): array
+    private function readVerifiedMetadata(string $token, ?string $normalizedTenantId = null, ?string $tenantSegment = null): array
     {
         $uuid = $this->extractUuid($token);
+
+        if ($tenantSegment !== null && $tenantSegment !== '') {
+            if (preg_match(self::TENANT_SEGMENT_PATTERN, $tenantSegment) !== 1) {
+                throw new InvalidUploadTokenException('The requested upload could not be found.');
+            }
+
+            if ($normalizedTenantId !== null) {
+                $expectedSegment = TenantContext::pathSegment($normalizedTenantId);
+                if ($expectedSegment === null || ! hash_equals($expectedSegment, $tenantSegment)) {
+                    throw new InvalidUploadTokenException('The requested upload could not be found.');
+                }
+            }
+
+            $segment = $tenantSegment;
+        } else {
+            $segment = TenantContext::pathSegment($normalizedTenantId);
+        }
+
         $tempDisk = $this->defaultTempDisk();
-        $metaPath = $this->normalizePath($this->defaultTempDirectory().'/'.$uuid.'.meta.json');
+        $baseDir = $this->defaultTempDirectory();
+        $metaDir = $segment !== null ? $this->normalizePath($baseDir.'/'.$segment) : $baseDir;
+        $metaPath = $this->normalizePath($metaDir.'/'.$uuid.'.meta.json');
         $storage = Storage::disk($tempDisk);
 
         if (! $storage->exists($metaPath)) {
@@ -513,10 +587,18 @@ final class TempUploadStore
 
         /** @var array<string, mixed> $decoded */
         $storedPath = is_string($decoded['storedPath'] ?? null) ? $this->normalizePath($decoded['storedPath']) : '';
+        if (
+            $storedPath === ''
+            || str_contains('/'.$storedPath.'/', '/../')
+            || $this->normalizePath(dirname($storedPath)) !== $metaDir
+        ) {
+            throw new InvalidUploadTokenException('The requested upload could not be found.');
+        }
+
         $resolvedDisk = $this->resolveDiskFromMeta($decoded);
         $fileStorage = Storage::disk($resolvedDisk);
 
-        if ($storedPath === '' || ! $fileStorage->exists($storedPath)) {
+        if (! $fileStorage->exists($storedPath)) {
             throw new InvalidUploadTokenException('The requested upload could not be found.');
         }
 
@@ -525,6 +607,33 @@ final class TempUploadStore
         $decoded['name'] = is_string($decoded['originalName'] ?? null) ? $decoded['originalName'] : '';
 
         return $decoded;
+    }
+
+    private function tenantMatches(mixed $metaTenantId, ?string $expectedTenantId): bool
+    {
+        if ($metaTenantId === null) {
+            return $expectedTenantId === null;
+        }
+
+        if (! is_int($metaTenantId) && ! is_string($metaTenantId)) {
+            return false;
+        }
+
+        if (is_string($metaTenantId) && trim($metaTenantId) === '') {
+            return false;
+        }
+
+        try {
+            $normalizedMeta = TenantContext::normalize($metaTenantId);
+        } catch (\Throwable) {
+            return false;
+        }
+
+        if ($normalizedMeta === null) {
+            return false;
+        }
+
+        return $expectedTenantId !== null && hash_equals($normalizedMeta, $expectedTenantId);
     }
 
     private function extractUuid(string $token): string
@@ -717,7 +826,7 @@ final class TempUploadStore
             && ! in_array($extension, self::BLOCKED_EXTENSIONS, true);
     }
 
-    private function buildPreviewUrl(string $formId, string $token): ?string
+    private function buildPreviewUrl(string $formId, string $token, ?string $tenantSegment = null): ?string
     {
         try {
             if (! Route::has('form-builder.uploads.preview')) {
@@ -725,11 +834,15 @@ final class TempUploadStore
             }
 
             $ttlMinutes = $this->defaultPreviewTtlMinutes();
+            $parameters = ['formKey' => $formId, 'token' => $token];
+            if ($tenantSegment !== null && $tenantSegment !== '') {
+                $parameters['ts'] = $tenantSegment;
+            }
 
             return URL::temporarySignedRoute(
                 'form-builder.uploads.preview',
                 CarbonImmutable::now('UTC')->addMinutes($ttlMinutes),
-                ['formKey' => $formId, 'token' => $token],
+                $parameters,
             );
         } catch (\Throwable) {
             return null;

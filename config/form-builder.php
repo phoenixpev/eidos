@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+use Eidos\Forms\Support\NullTenantResolver;
+
 return [
     'route_prefix' => '_form-builder',
 
@@ -70,5 +72,18 @@ return [
             'drafts' => '60,1',
             'uploads' => '30,1',
         ],
+    ],
+
+    'tenancy' => [
+        // Class-string implementing Eidos\Forms\Contracts\TenantResolverContract (or null for single-tenant mode).
+        // Alternatively register a Closure at boot via FormBuilder::resolveTenantUsing(...).
+        'resolver' => NullTenantResolver::class,
+
+        // When true and tenancy is configured, reject requests whose resolved tenant ID is null with 403.
+        'strict' => false,
+
+        // When true, allow signed temp upload preview URLs to resolve the tenant segment when no request tenant
+        // is present (for header-only multi-tenant apps where <img src> cannot send custom headers).
+        'allow_stateless_signed_previews' => false,
     ],
 ];

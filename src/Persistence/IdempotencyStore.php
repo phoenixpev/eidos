@@ -6,6 +6,7 @@ namespace Eidos\Forms\Persistence;
 
 use Closure;
 use Eidos\Forms\Exceptions\FormBuilderException;
+use Eidos\Forms\Support\TenantContext;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Contracts\Cache\LockTimeoutException;
@@ -47,15 +48,19 @@ final class IdempotencyStore
         );
     }
 
-    public function remember(string $key, Closure $callback, ?int $ttlSeconds = null): mixed
+    public function remember(string $key, Closure $callback, ?int $ttlSeconds = null, int|string|null $tenantId = null): mixed
     {
         if (trim($key) === '') {
             throw new InvalidArgumentException('Idempotency key cannot be empty.');
         }
 
         $ttl = max(1, $ttlSeconds ?? $this->defaultTtlSeconds);
-        $lockKey = "fb:idem:{$key}:lock";
-        $resultKey = "fb:idem:{$key}:result";
+        $normalizedTenantId = TenantContext::normalize($tenantId);
+        $scopedPrefix = $normalizedTenantId !== null
+            ? 'fb:idem:'.substr(hash('sha256', $normalizedTenantId), 0, 24).":{$key}"
+            : "fb:idem:{$key}";
+        $lockKey = "{$scopedPrefix}:lock";
+        $resultKey = "{$scopedPrefix}:result";
 
         $store = $this->cache->getStore();
         if (! $store instanceof LockProvider) {

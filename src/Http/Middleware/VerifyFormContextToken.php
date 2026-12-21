@@ -6,7 +6,9 @@ namespace Eidos\Forms\Http\Middleware;
 
 use Closure;
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
+use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\Support\ContextSigner;
+use Eidos\Forms\Support\TenantContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -14,6 +16,10 @@ use Symfony\Component\HttpFoundation\Response;
 final class VerifyFormContextToken
 {
     public const CONTEXT_ATTRIBUTE = 'form_builder_context';
+
+    public function __construct(
+        private readonly ?TenantContext $tenantContext = null,
+    ) {}
 
     /**
      * @param  Closure(Request): Response  $next
@@ -25,6 +31,12 @@ final class VerifyFormContextToken
             return $this->invalidContextResponse();
         }
 
+        try {
+            $expectedTenantId = ($this->tenantContext ?? new TenantContext)->resolve($request);
+        } catch (InvalidTenantContextException) {
+            return $this->invalidTenantContextResponse();
+        }
+
         $token = $this->extractToken($request);
         $allowSchemaLoad = $purpose === 'schema_load';
 
@@ -34,6 +46,7 @@ final class VerifyFormContextToken
                 request: $request,
                 expectedFormKey: $formKey,
                 allowSchemaLoad: $allowSchemaLoad,
+                expectedTenantId: $expectedTenantId,
             );
         } catch (InvalidContextTokenException) {
             return $this->invalidContextResponse();
@@ -75,5 +88,19 @@ final class VerifyFormContextToken
             'error' => InvalidContextTokenException::ERROR_CODE,
             'message' => $message,
         ], InvalidContextTokenException::STATUS_CODE);
+    }
+
+    private function invalidTenantContextResponse(): JsonResponse
+    {
+        $key = 'form-builder::form-builder.errors.invalid_tenant_context';
+        $translated = trans($key);
+        $message = is_string($translated) && $translated !== $key
+            ? $translated
+            : 'A valid tenant context is required for this form.';
+
+        return new JsonResponse([
+            'error' => InvalidTenantContextException::ERROR_CODE,
+            'message' => $message,
+        ], InvalidTenantContextException::STATUS_CODE);
     }
 }

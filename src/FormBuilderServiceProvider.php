@@ -9,8 +9,10 @@ use Eidos\Forms\Commands\MakeFormFieldCommand;
 use Eidos\Forms\Commands\MakeOptionProviderCommand;
 use Eidos\Forms\Commands\PruneDraftsCommand;
 use Eidos\Forms\Commands\PruneUploadsCommand;
+use Eidos\Forms\Contracts\TenantResolverContract;
 use Eidos\Forms\Drivers\Autosave\AutosaveManager;
 use Eidos\Forms\Drivers\Draft\DraftManager;
+use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\Persistence\DtoHydrator;
 use Eidos\Forms\Persistence\EloquentPersister;
 use Eidos\Forms\Persistence\FormTransactionManager;
@@ -18,6 +20,8 @@ use Eidos\Forms\Persistence\IdempotencyStore;
 use Eidos\Forms\Persistence\OptimisticLockGuard;
 use Eidos\Forms\Persistence\TempUploadStore;
 use Eidos\Forms\Support\ContextSigner;
+use Eidos\Forms\Support\NullTenantResolver;
+use Eidos\Forms\Support\TenantContext;
 use Eidos\Forms\Validation\FormValidator;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
@@ -42,6 +46,33 @@ final class FormBuilderServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->mergeConfigFrom(__DIR__.'/../config/form-builder.php', 'form-builder');
+
+        $this->app->bind(TenantResolverContract::class, static function (Application $app): TenantResolverContract {
+            $config = $app->bound('config') ? $app->make('config') : null;
+            $resolverClass = $config instanceof ConfigRepository
+                ? $config->get('form-builder.tenancy.resolver', NullTenantResolver::class)
+                : NullTenantResolver::class;
+
+            if ($resolverClass === null || $resolverClass === '') {
+                return new NullTenantResolver;
+            }
+
+            if (! is_string($resolverClass) || ! class_exists($resolverClass) || ! is_a($resolverClass, TenantResolverContract::class, true)) {
+                throw new \InvalidArgumentException('Configured form-builder.tenancy.resolver must be a class-string implementing '.TenantResolverContract::class.'.');
+            }
+
+            $resolver = $app->make($resolverClass);
+            if (! $resolver instanceof TenantResolverContract) {
+                throw new \InvalidArgumentException('Configured form-builder.tenancy.resolver must implement '.TenantResolverContract::class.'.');
+            }
+
+            return $resolver;
+        });
+
+        $this->app->singleton(
+            TenantContext::class,
+            static fn (Application $app): TenantContext => new TenantContext($app),
+        );
 
         $this->app->singleton(
             FormBuilderRegistry::class,
@@ -170,7 +201,8 @@ final class FormBuilderServiceProvider extends ServiceProvider
 
     private function registerRateLimiters(): void
     {
-        $config = $this->app->bound('config') ? $this->app->make('config') : null;
+        $app = $this->app;
+        $config = $app->bound('config') ? $app->make('config') : null;
         $configured = $config instanceof ConfigRepository
             ? $config->get('form-builder.security.rate_limits', [])
             : [];
@@ -182,14 +214,27 @@ final class FormBuilderServiceProvider extends ServiceProvider
 
             [$maxAttempts, $decayMinutes] = $this->parseRateLimit($rawSpec, $defaultSpec);
 
-            RateLimiter::for("form-builder.{$bucket}", static function (Request $request) use ($maxAttempts, $decayMinutes): Limit {
+            RateLimiter::for("form-builder.{$bucket}", static function (Request $request) use ($app, $maxAttempts, $decayMinutes): Limit {
                 $routeFormKey = $request->route('formKey');
                 $formKey = is_string($routeFormKey) && $routeFormKey !== '' ? $routeFormKey : 'global';
 
                 $actor = $request->user()?->getAuthIdentifier() ?? $request->ip() ?? 'anonymous';
                 $actorKey = is_scalar($actor) ? (string) $actor : 'anonymous';
 
-                return Limit::perMinutes($decayMinutes, $maxAttempts)->by($actorKey.'|'.$formKey);
+                $tenantKey = null;
+                if ($app->bound(TenantContext::class)) {
+                    try {
+                        $tenantKey = $app->make(TenantContext::class)->resolveNormalized($request, enforceStrict: false);
+                    } catch (InvalidTenantContextException) {
+                        $tenantKey = null;
+                    }
+                }
+
+                $limitKey = $tenantKey !== null
+                    ? $tenantKey.'|'.$actorKey.'|'.$formKey
+                    : $actorKey.'|'.$formKey;
+
+                return Limit::perMinutes($decayMinutes, $maxAttempts)->by($limitKey);
             });
         }
     }
