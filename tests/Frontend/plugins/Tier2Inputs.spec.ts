@@ -1,5 +1,5 @@
 import { mount, type VueWrapper } from '@vue/test-utils';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { nextTick } from 'vue';
 import {
     ColorPickerField,
@@ -151,11 +151,12 @@ describe('Tier 2 plugin inputs subpath', () => {
 
             const thumb = wrapper.get('[role="slider"]');
             expect(thumb.attributes('id')).toBe('fb-volume');
+            expect(thumb.attributes('aria-label')).toBe('Volume');
             expect(thumb.attributes('aria-valuemin')).toBe('0');
             expect(thumb.attributes('aria-valuemax')).toBe('100');
             expect(thumb.attributes('aria-valuenow')).toBe('50');
             expect(thumb.attributes('aria-valuetext')).toBe('50 (Balanced)');
-            expect(thumb.attributes('aria-required')).toBe('true');
+            expect(thumb.attributes('aria-required')).toBeUndefined();
             expect(thumb.attributes('aria-describedby')).toBe('fb-volume-hint');
             expect(thumb.classes()).toContain('fb-touch-target');
             expect(wrapper.get('[data-slot="slider-tooltip"]').text()).toBe('50');
@@ -295,6 +296,57 @@ describe('Tier 2 plugin inputs subpath', () => {
             await flush();
             expect(disabledWrapper.emitted('update:modelValue')).toBeUndefined();
         });
+
+        it('falls back to "Value" aria-label for unnamed single slider and omits aria-required on range thumbs', async () => {
+            const unnamedWrapper = track(
+                mount(SliderField, {
+                    attachTo: document.body,
+                    props: {
+                        field: makeField({
+                            component: 'slider',
+                            label: '   ',
+                        }),
+                        modelValue: 25,
+                        id: 'fb-slider-unnamed',
+                        errors: [],
+                        disabled: false,
+                        readonly: false,
+                        required: true,
+                        loading: false,
+                    },
+                }),
+            );
+            await flush();
+
+            const unnamedThumb = unnamedWrapper.get('[role="slider"]');
+            expect(unnamedThumb.attributes('aria-label')).toBe('Value');
+            expect(unnamedThumb.attributes('aria-required')).toBeUndefined();
+
+            const rangeWrapper = track(
+                mount(SliderField, {
+                    attachTo: document.body,
+                    props: {
+                        field: makeField({
+                            component: 'slider',
+                            label: 'Budget',
+                            props: { range: true, min: 0, max: 100 },
+                        }),
+                        modelValue: [10, 80],
+                        id: 'fb-slider-range-req',
+                        errors: [],
+                        disabled: false,
+                        readonly: false,
+                        required: true,
+                        loading: false,
+                    },
+                }),
+            );
+            await flush();
+
+            const thumbs = rangeWrapper.findAll('[role="slider"]');
+            expect(thumbs).toHaveLength(2);
+            expect(thumbs.every((t) => t.attributes('aria-required') === undefined)).toBe(true);
+        });
     });
 
     describe('RatingField', () => {
@@ -414,7 +466,9 @@ describe('Tier 2 plugin inputs subpath', () => {
             );
 
             expect(wrapper.find('button[aria-label="Clear rating"]').exists()).toBe(false);
+            expect(wrapper.get('[role="radiogroup"]').attributes('aria-readonly')).toBe('true');
             const radios = wrapper.findAll('[role="radio"]');
+            expect(radios.every((r) => r.attributes('aria-readonly') === undefined)).toBe(true);
             expect(radios[0]?.attributes('aria-label')).toBe('1 of 3 circles');
             await radios[0]!.trigger('click');
             await radios[1]!.trigger('keydown', { key: 'ArrowRight' });
@@ -424,6 +478,54 @@ describe('Tier 2 plugin inputs subpath', () => {
             await wrapper.setProps({ readonly: false, disabled: true });
             await flush();
             expect(radios.every((r) => r.attributes('disabled') !== undefined)).toBe(true);
+        });
+
+        it('reverses ArrowLeft and ArrowRight when computed direction is rtl', async () => {
+            const wrapper = track(
+                mount(RatingField, {
+                    attachTo: document.body,
+                    props: {
+                        field: makeField({
+                            component: 'rating',
+                            label: 'التقييم',
+                            props: { max: 5, allowHalf: false, icon: 'star', clearable: true },
+                        }),
+                        modelValue: 3,
+                        id: 'fb-rating-rtl',
+                        errors: [],
+                        disabled: false,
+                        readonly: false,
+                        required: false,
+                        loading: false,
+                    },
+                }),
+            );
+
+            const radios = wrapper.findAll('[role="radio"]');
+            const styleSpy = vi.spyOn(window, 'getComputedStyle').mockReturnValue({
+                direction: 'rtl',
+            } as CSSStyleDeclaration);
+            try {
+                await radios[2]!.trigger('keydown', { key: 'ArrowLeft' });
+                await flush();
+                expect(wrapper.emitted('update:modelValue')?.[0]).toEqual([4]);
+                expect(document.activeElement).toBe(radios[3]?.element);
+
+                await radios[3]!.trigger('keydown', { key: 'ArrowRight' });
+                await flush();
+                expect(wrapper.emitted('update:modelValue')?.[1]).toEqual([3]);
+                expect(document.activeElement).toBe(radios[2]?.element);
+
+                await radios[2]!.trigger('keydown', { key: 'ArrowUp' });
+                await flush();
+                expect(wrapper.emitted('update:modelValue')?.[2]).toEqual([4]);
+
+                await radios[3]!.trigger('keydown', { key: 'ArrowDown' });
+                await flush();
+                expect(wrapper.emitted('update:modelValue')?.[3]).toEqual([3]);
+            } finally {
+                styleSpy.mockRestore();
+            }
         });
     });
 
@@ -472,14 +574,60 @@ describe('Tier 2 plugin inputs subpath', () => {
             expect(wrapper.emitted('update:modelValue')?.[0]).toEqual(['#ef4444']);
 
             const opacitySlider = wrapper.get('input[data-slot="color-opacity-slider"]');
-            expect(opacitySlider.attributes('aria-label')).toBe('Color opacity');
+            expect(opacitySlider.attributes('aria-label')).toBeUndefined();
+            expect(wrapper.get('label[for="fb-color-opacity"]').text()).toBe('Opacity');
+            expect(opacitySlider.attributes('aria-valuetext')).toBe('100%');
             await opacitySlider.setValue('50');
             await flush();
             expect(wrapper.emitted('update:modelValue')?.[1]).toEqual(['#3b82f680']);
 
+            await wrapper.setProps({ modelValue: '#3b82f680' });
+            await flush();
+            expect(opacitySlider.attributes('aria-valuetext')).toBe('50%');
+
             await wrapper.get('button[aria-label="Clear color"]').trigger('click');
             await flush();
             expect(wrapper.emitted('update:modelValue')?.[2]).toEqual([null]);
+            expect(document.activeElement).toBe(textInput.element);
+        });
+
+        it('uses adaptive checkmark contrast on light and dark swatches and guards Clear focus on unmount', async () => {
+            const wrapper = mount(ColorPickerField, {
+                attachTo: document.body,
+                props: {
+                    field: makeField({
+                        component: 'color',
+                        label: 'Contrast Color',
+                        props: {
+                            format: 'hex',
+                            swatches: ['#ffffff', '#000000'],
+                        },
+                    }),
+                    modelValue: '#ffffff',
+                    id: 'fb-color-contrast',
+                    errors: [],
+                    disabled: false,
+                    readonly: false,
+                    required: false,
+                    loading: false,
+                },
+            });
+
+            const lightCheck = wrapper.get('button[aria-label="Select color #ffffff"] svg');
+            expect(lightCheck.classes()).toContain('text-neutral-900');
+            expect(lightCheck.classes()).not.toContain('text-white');
+
+            await wrapper.setProps({ modelValue: '#000000' });
+            await flush();
+            const darkCheck = wrapper.get('button[aria-label="Select color #000000"] svg');
+            expect(darkCheck.classes()).toContain('text-white');
+            expect(darkCheck.classes()).not.toContain('text-neutral-900');
+
+            const clearBtn = wrapper.get('button[aria-label="Clear color"]').element as HTMLButtonElement;
+            clearBtn.click();
+            wrapper.unmount();
+            await flush();
+            expect(document.activeElement).toBe(document.body);
         });
 
         it('hides native color input for non-hex oklch when empty and formats native picks into rgb/hsl/oklch', async () => {
@@ -684,6 +832,53 @@ describe('Tier 2 plugin inputs subpath', () => {
             await flush();
             expect(alphaWrapper.emitted('update:modelValue')?.[0]).toEqual(['AB12cd']);
         });
+
+        it('replaces only the current filled slot when typing at caret index 0 or end', async () => {
+            const wrapper = track(
+                mount(OtpInputField, {
+                    attachTo: document.body,
+                    props: {
+                        field: makeField({
+                            component: 'otp',
+                            label: 'One-Time Code',
+                            props: { length: 6 },
+                        }),
+                        modelValue: '123456',
+                        id: 'fb-otp-replace',
+                        errors: [],
+                        disabled: false,
+                        readonly: false,
+                        required: false,
+                        loading: false,
+                    },
+                }),
+            );
+
+            const inputs = wrapper.findAll('input');
+
+            // Caret at index 0 of filled slot 0: existing '1' is at clean[1]
+            await inputs[0]!.setValue('91');
+            await flush();
+            expect(wrapper.emitted('update:modelValue')?.[0]).toEqual(['923456']);
+            expect((inputs[0]!.element as HTMLInputElement).value).toBe('9');
+            expect((inputs[1]!.element as HTMLInputElement).value).toBe('2');
+            expect(document.activeElement).toBe(inputs[1]?.element);
+
+            // Caret at end of filled slot 1: existing '2' is at clean[0]
+            await wrapper.setProps({ modelValue: '923456' });
+            await inputs[1]!.setValue('28');
+            await flush();
+            expect(wrapper.emitted('update:modelValue')?.[1]).toEqual(['983456']);
+            expect((inputs[1]!.element as HTMLInputElement).value).toBe('8');
+            expect((inputs[2]!.element as HTMLInputElement).value).toBe('3');
+            expect(document.activeElement).toBe(inputs[2]?.element);
+
+            // Two unrelated digits still distribute across adjacent slots (autofill/paste)
+            await wrapper.setProps({ modelValue: '983456' });
+            await inputs[0]!.setValue('76');
+            await flush();
+            expect(wrapper.emitted('update:modelValue')?.[2]).toEqual(['763456']);
+        });
     });
 
     describe('KeyValueField', () => {
@@ -774,6 +969,8 @@ describe('Tier 2 plugin inputs subpath', () => {
 
             const warnings = wrapper.findAll('[data-slot="key-value-duplicate-warning"]');
             expect(warnings).toHaveLength(2);
+            expect(warnings[0]?.attributes('role')).toBeUndefined();
+            expect(warnings[1]?.attributes('role')).toBeUndefined();
             expect(warnings[0]?.text()).toContain('Duplicate key "env"');
             expect(wrapper.get('input#fb-meta').attributes('aria-invalid')).toBe('true');
 
@@ -796,6 +993,64 @@ describe('Tier 2 plugin inputs subpath', () => {
             expect(wrapper.get('[aria-live="polite"]').text()).toBe(
                 'Moved row 2 to position 1 of 2.',
             );
+        });
+
+        it('announces duplicate keys via persistent polite status region and guards focus on unmount', async () => {
+            const wrapper = mount(KeyValueField, {
+                attachTo: document.body,
+                props: {
+                    field: makeField({
+                        component: 'key-value',
+                        label: 'Headers',
+                        props: {
+                            reorderable: true,
+                            uniqueKeys: true,
+                        },
+                    }),
+                    modelValue: [
+                        { key: 'host', value: 'a' },
+                        { key: 'port', value: '80' },
+                    ],
+                    id: 'fb-kv-live',
+                    errors: [],
+                    disabled: false,
+                    readonly: false,
+                    required: false,
+                    loading: false,
+                },
+            });
+
+            const liveRegion = wrapper.get('p.sr-only[role="status"][aria-live="polite"]');
+            expect(liveRegion.text()).toBe('');
+
+            await wrapper.setProps({
+                modelValue: [
+                    { key: 'host', value: 'a' },
+                    { key: 'host', value: '80' },
+                ],
+            });
+            await flush();
+            expect(liveRegion.text()).toBe('Duplicate key "host". Keys must be unique.');
+            expect(
+                wrapper
+                    .findAll('[data-slot="key-value-duplicate-warning"]')
+                    .every((el) => el.attributes('role') === undefined),
+            ).toBe(true);
+
+            await wrapper.setProps({
+                modelValue: [
+                    { key: 'host', value: 'a' },
+                    { key: 'port', value: '80' },
+                ],
+            });
+            await flush();
+            expect(liveRegion.text()).toBe('');
+
+            const removeBtn = wrapper.get('button[aria-label="Remove row 1"]').element as HTMLButtonElement;
+            removeBtn.click();
+            wrapper.unmount();
+            await flush();
+            expect(document.activeElement).toBe(document.body);
         });
     });
 
@@ -906,6 +1161,38 @@ describe('Tier 2 plugin inputs subpath', () => {
             );
             expect(emptyWrapper.get('[data-slot="ranking-empty"]').text()).toContain(
                 'No items to rank.',
+            );
+        });
+
+        it('omits prohibited aria-invalid and aria-required from role="list" and renders only li children', () => {
+            const wrapper = track(
+                mount(RankingField, {
+                    props: {
+                        field: makeField({
+                            component: 'ranking',
+                            label: 'Priorities',
+                            options: [
+                                { value: 'a', label: 'Item A' },
+                                { value: 'b', label: 'Item B' },
+                            ],
+                        }),
+                        modelValue: ['a', 'b'],
+                        id: 'fb-rank-aria',
+                        errors: ['Please order all items.'],
+                        disabled: false,
+                        readonly: false,
+                        required: true,
+                        loading: false,
+                    },
+                }),
+            );
+
+            const list = wrapper.get('ol[role="list"]');
+            expect(list.attributes('aria-invalid')).toBeUndefined();
+            expect(list.attributes('aria-required')).toBeUndefined();
+            expect(list.element.children.length).toBe(2);
+            expect(Array.from(list.element.children).every((child) => child.tagName === 'LI')).toBe(
+                true,
             );
         });
     });

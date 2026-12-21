@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, shallowRef, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue';
 import FieldWrapper from '../../components/fields/shared/FieldWrapper.vue';
 import { cn } from '../../engine/cn';
 import type { FieldComponentProps } from '../../types';
@@ -53,6 +53,12 @@ const defaultPlaceholder = computed<string>(() => {
 });
 
 const draftText = shallowRef<string>(props.modelValue ?? '');
+const textInputRef = useTemplateRef<HTMLInputElement>('textInput');
+let isUnmounted = false;
+
+onBeforeUnmount(() => {
+    isUnmounted = true;
+});
 
 watch(
     () => props.modelValue,
@@ -388,6 +394,22 @@ function isSwatchSelected(swatch: string): boolean {
     );
 }
 
+function getSwatchCheckmarkClass(swatch: string): string {
+    const parsed = parseColor(swatch);
+    if (!parsed) {
+        return 'text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.85)]';
+    }
+    const alpha = clampAlpha(parsed.a);
+    const r = parsed.r * alpha + 255 * (1 - alpha);
+    const g = parsed.g * alpha + 255 * (1 - alpha);
+    const b = parsed.b * alpha + 255 * (1 - alpha);
+    const luminance =
+        0.2126 * srgbToLinear(r) +
+        0.7152 * srgbToLinear(g) +
+        0.0722 * srgbToLinear(b);
+    return luminance > 0.179 ? 'text-neutral-900' : 'text-white';
+}
+
 function handleTextInput(event: Event): void {
     if (props.disabled || props.readonly) {
         return;
@@ -449,6 +471,12 @@ function handleClear(): void {
     }
     draftText.value = '';
     emit('update:modelValue', null);
+    void nextTick(() => {
+        if (isUnmounted) {
+            return;
+        }
+        textInputRef.value?.focus();
+    });
 }
 </script>
 
@@ -499,6 +527,7 @@ function handleClear(): void {
                     />
 
                     <input
+                        ref="textInput"
                         :id="id"
                         :name="field.path"
                         type="text"
@@ -548,7 +577,7 @@ function handleClear(): void {
                         step="1"
                         :value="opacityPercent"
                         :disabled="disabled || readonly"
-                        aria-label="Color opacity"
+                        :aria-valuetext="`${opacityPercent}%`"
                         data-slot="color-opacity-slider"
                         class="fb-touch-target accent-fb-primary flex-1 cursor-pointer disabled:cursor-not-allowed disabled:opacity-60"
                         @input="handleOpacityInput"
@@ -585,7 +614,7 @@ function handleClear(): void {
                         <svg
                             v-if="isSwatchSelected(swatch)"
                             aria-hidden="true"
-                            class="size-3.5 text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.85)]"
+                            :class="cn('size-3.5', getSwatchCheckmarkClass(swatch))"
                             viewBox="0 0 24 24"
                             fill="none"
                             stroke="currentColor"
