@@ -36,9 +36,9 @@ final class HtmlSanitizer
 
     private const int MAX_PER_FRAGMENT_FALLBACK = 32;
 
-    private const string SAFE_AUTOLINK_PATTERN = '/(*NO_START_OPT)\G<(https?:\/\/[^\s<>"\'\\\\]+|mailto:[^\s<>"\'\\\\@]+@[^\s<>"\'\\\\]+)>/iA';
+    private const string SAFE_AUTOLINK_PATTERN = '/(*NO_START_OPT)\G<(https?:\/\/[^\s<>"\'`\\\\]+|mailto:[^\s<>"\'`@\\\\]+@[^\s<>"\'`\\\\]+)>/iA';
 
-    private const string EMAIL_AUTOLINK_PATTERN = '/(*NO_START_OPT)\G<([A-Za-z0-9.!#$%&\'*+\/=?^_`{|}~-]++@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)>/A';
+    private const string EMAIL_AUTOLINK_PATTERN = '/(*NO_START_OPT)\G<([A-Za-z0-9.!#$%&\'*+\/=?^_{|}~-]++@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)>/A';
 
     private const string HTML_TAG_PATTERN = '/(*NO_START_OPT)\G<(\/?)([A-Za-z][^\s\/><]*+)([\s\/>])/A';
 
@@ -153,6 +153,18 @@ final class HtmlSanitizer
         'source',
         'track',
         'wbr',
+    ];
+
+    /** @var array<string, true> */
+    private const array HTML5_SCOPE_BARRIERS = [
+        'table' => true,
+        'td' => true,
+        'th' => true,
+        'caption' => true,
+        'object' => true,
+        'template' => true,
+        'applet' => true,
+        'marquee' => true,
     ];
 
     /** @var list<string> */
@@ -1145,14 +1157,21 @@ final class HtmlSanitizer
     }
 
     /**
-     * Check in O(n) time whether raw HTML element nesting depth exceeds `$maxDepth`
-     * without invoking the DOM parser.
+     * Check in linear time whether raw HTML element nesting depth exceeds `$maxDepth`
+     * using an HTML5 tag-name stack and tokenizer rules without invoking the DOM parser.
      */
     public static function exceedsMaxNestingDepth(string $html, int $maxDepth = self::MAX_RAW_NESTING_DEPTH): bool
     {
+        if (str_contains($html, "\0")) {
+            $html = str_replace("\0", '', $html);
+        }
+
         $length = strlen($html);
         $pos = 0;
-        $depth = 0;
+        /** @var list<string> $stack */
+        $stack = [];
+        /** @var array<string, int> $openCounts */
+        $openCounts = [];
 
         while ($pos < $length) {
             $nextLt = strpos($html, '<', $pos);
@@ -1162,19 +1181,35 @@ final class HtmlSanitizer
 
             $next = $html[$nextLt + 1];
             if ($next === '!' && $nextLt + 3 < $length && $html[$nextLt + 2] === '-' && $html[$nextLt + 3] === '-') {
-                $commentEnd = strpos($html, '-->', $nextLt + 4);
-                if ($commentEnd === false) {
+                $afterOpen = $nextLt + 4;
+                if ($afterOpen < $length && $html[$afterOpen] === '>') {
+                    $pos = $afterOpen + 1;
+
+                    continue;
+                }
+
+                if ($afterOpen + 1 < $length && $html[$afterOpen] === '-' && $html[$afterOpen + 1] === '>') {
+                    $pos = $afterOpen + 2;
+
+                    continue;
+                }
+
+                if (preg_match('/--!?>/', $html, $commentMatch, PREG_OFFSET_CAPTURE, $afterOpen) !== 1) {
                     return false;
                 }
 
-                $pos = $commentEnd + 3;
+                $pos = $commentMatch[0][1] + strlen($commentMatch[0][0]);
 
                 continue;
             }
 
             if ($next === '!' || $next === '?') {
-                $close = self::findTagClose($html, $nextLt + 2);
-                if ($close === null) {
+                if ($nextLt + 2 >= $length) {
+                    return false;
+                }
+
+                $close = strpos($html, '>', $nextLt + 2);
+                if ($close === false) {
                     return false;
                 }
 
@@ -1195,7 +1230,7 @@ final class HtmlSanitizer
                 continue;
             }
 
-            $tagClose = self::findTagClose($html, $nextLt + strlen($matches[0]) - 1);
+            $tagClose = self::findHtml5TagClose($html, $nextLt + strlen($matches[0]) - 1);
             if ($tagClose === null) {
                 return false;
             }
@@ -1208,21 +1243,41 @@ final class HtmlSanitizer
                 continue;
             }
 
-            $beforeClose = rtrim(substr($html, $nextLt, $tagClose - $nextLt));
-            if (! $isClosing && str_ends_with($beforeClose, '/')) {
-                continue;
-            }
-
             if ($isClosing) {
-                if ($depth > 0) {
-                    $depth--;
+                if (! isset($openCounts[$tagName])) {
+                    continue;
+                }
+
+                for ($k = count($stack) - 1; $k >= 0; $k--) {
+                    if ($stack[$k] === $tagName) {
+                        for ($m = count($stack) - 1; $m >= $k; $m--) {
+                            $removed = $stack[$m];
+                            $openCounts[$removed]--;
+                            if ($openCounts[$removed] <= 0) {
+                                unset($openCounts[$removed]);
+                            }
+                        }
+
+                        array_splice($stack, $k);
+
+                        break;
+                    }
+
+                    if (isset(self::HTML5_SCOPE_BARRIERS[$stack[$k]])) {
+                        break;
+                    }
                 }
 
                 continue;
             }
 
-            $depth++;
-            if ($depth > $maxDepth) {
+            if (($tagName === 'p' || $tagName === 'li') && $stack !== [] && $stack[count($stack) - 1] === $tagName) {
+                continue;
+            }
+
+            $stack[] = $tagName;
+            $openCounts[$tagName] = ($openCounts[$tagName] ?? 0) + 1;
+            if (count($stack) > $maxDepth) {
                 return true;
             }
         }
@@ -2200,7 +2255,7 @@ final class HtmlSanitizer
     {
         return self::isAsciiAlpha($char)
             || ($char >= '0' && $char <= '9')
-            || str_contains(".!#$%&'*+/=?^_`{|}~-", $char);
+            || str_contains(".!#$%&'*+/=?^_{|}~-", $char);
     }
 
     private function isDropWithContentTag(string $lowerTagName): bool
@@ -2304,6 +2359,53 @@ final class HtmlSanitizer
             $close = self::findTagClose($text, $start + strlen($colonMatch[0]));
 
             return $close === null ? $length : $close + 1;
+        }
+
+        return null;
+    }
+
+    /**
+     * Find the closing `>` of an HTML5 tag following section 13.2.5.35 quoting rules:
+     * quotes only delimit an attribute value immediately after `=` (with optional ASCII whitespace).
+     */
+    private static function findHtml5TagClose(string $html, int $start): ?int
+    {
+        $length = strlen($html);
+        $i = $start;
+
+        while ($i < $length) {
+            $i += strcspn($html, '>=', $i);
+            if ($i >= $length) {
+                return null;
+            }
+
+            if ($html[$i] === '>') {
+                return $i;
+            }
+
+            $i++;
+            $i += strspn($html, " \t\n\f\r", $i);
+            if ($i >= $length) {
+                return null;
+            }
+
+            $char = $html[$i];
+            if ($char === '>') {
+                return $i;
+            }
+
+            if ($char === '"' || $char === "'") {
+                $quoteEnd = strpos($html, $char, $i + 1);
+                if ($quoteEnd === false) {
+                    return null;
+                }
+
+                $i = $quoteEnd + 1;
+
+                continue;
+            }
+
+            $i += strcspn($html, " \t\n\f\r>", $i);
         }
 
         return null;
