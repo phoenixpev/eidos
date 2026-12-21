@@ -8,6 +8,7 @@ use Carbon\CarbonImmutable;
 use DateTimeInterface;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\FieldContract;
+use Eidos\Forms\Contracts\LookupProviderContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\OptionProviderContract;
 use Eidos\Forms\DataProviders\OptionContext;
@@ -16,6 +17,7 @@ use Eidos\Forms\Drivers\Autosave\AutosaveManager;
 use Eidos\Forms\Drivers\Draft\DraftKey;
 use Eidos\Forms\Drivers\Draft\DraftManager;
 use Eidos\Forms\Drivers\Draft\DraftRecord;
+use Eidos\Forms\Exceptions\FormulaException;
 use Eidos\Forms\Fields\AbstractDisplayElement;
 use Eidos\Forms\Fields\AbstractField;
 use Eidos\Forms\Fields\AbstractOptionField;
@@ -26,6 +28,7 @@ use Eidos\Forms\Fields\FileUpload;
 use Eidos\Forms\Fields\PasswordInput;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
+use Eidos\Forms\Formulas\FormulaParser;
 use Eidos\Forms\Layouts\AbstractContainer;
 use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
@@ -52,9 +55,12 @@ final class SchemaSerializer
 
     private readonly Container $container;
 
-    public function __construct(?Container $container = null)
+    private readonly ?FormulaParser $formulaParser;
+
+    public function __construct(?Container $container = null, ?FormulaParser $formulaParser = null)
     {
         $this->container = $container ?? IlluminateContainer::getInstance();
+        $this->formulaParser = $formulaParser;
     }
 
     /**
@@ -89,6 +95,7 @@ final class SchemaSerializer
         ];
 
         $nodes = $form->schema();
+        $computedVariables = $this->serializeComputedVariables($config);
 
         // Draft list + optional active draft hydration.
         $availableDrafts = [];
@@ -131,12 +138,30 @@ final class SchemaSerializer
         $allowedProviders = [];
         /** @var list<string> $allowedUploads */
         $allowedUploads = [];
+        /** @var array<string, array{provider: class-string<LookupProviderContract>, mapsTo: list<string>}> $allowedLookups */
+        $allowedLookups = [];
+        /** @var array<string, class-string<AbstractForm>> $allowedCreateForms */
+        $allowedCreateForms = [];
         /** @var array<string, mixed> $readOnlyValues */
         $readOnlyValues = [];
         /** @var array<string, string> $deprecatedFields */
         $deprecatedFields = [];
         /** @var list<string> $unauthorizedPaths */
         $unauthorizedPaths = [];
+
+        /** @var array<string, bool> $fieldEditability */
+        $fieldEditability = [];
+        $this->collectFieldEditability(
+            nodes: $nodes,
+            authContext: $authContext,
+            trackingPrefix: null,
+            ancestorCannotSee: false,
+            ancestorCannotEdit: false,
+            editability: $fieldEditability,
+        );
+
+        $now = Carbon::now()->getTimestamp();
+        $ttlMinutes = $this->contextTtlMinutes();
 
         $serializedSchema = $this->serializeNodes(
             nodes: $nodes,
@@ -153,13 +178,19 @@ final class SchemaSerializer
             trackingPrefix: null,
             unauthorizedPrefix: null,
             repeaterPath: null,
+            repeaterFramePrefixes: [],
             ancestorCannotSee: false,
             ancestorCannotEdit: false,
             allowedProviders: $allowedProviders,
             allowedUploads: $allowedUploads,
+            allowedLookups: $allowedLookups,
+            allowedCreateForms: $allowedCreateForms,
+            fieldEditability: $fieldEditability,
             readOnlyValues: $readOnlyValues,
             deprecatedFields: $deprecatedFields,
             unauthorizedPaths: $unauthorizedPaths,
+            issuedAt: $now,
+            ttlMinutes: $ttlMinutes,
         );
 
         if ($unauthorizedPaths !== []) {
@@ -193,8 +224,6 @@ final class SchemaSerializer
             $actions['position'] = $config->getActionPosition()->value;
         }
 
-        $now = Carbon::now()->getTimestamp();
-        $ttlMinutes = $this->contextTtlMinutes();
         $optimisticLockHash = ($subject !== null && $subject->exists && $config->usesOptimisticLock())
             ? OptimisticLockGuard::computeHash($subject, $config->getOptimisticLockColumn())
             : null;
@@ -216,6 +245,8 @@ final class SchemaSerializer
             issuedAt: $now,
             expiresAt: $now + ($ttlMinutes * 60),
             meta: [],
+            allowedLookups: $allowedLookups,
+            allowedCreateForms: $allowedCreateForms,
         ));
 
         return [
@@ -267,6 +298,7 @@ final class SchemaSerializer
             'initialValues' => $initialValues === [] ? new stdClass : $initialValues,
             'readOnlyValues' => $readOnlyValues === [] ? new stdClass : $readOnlyValues,
             'deprecatedFields' => $deprecatedFields === [] ? new stdClass : $deprecatedFields,
+            'computedVariables' => $computedVariables,
             'schema' => $serializedSchema,
             'actions' => $actions,
         ];
@@ -322,8 +354,12 @@ final class SchemaSerializer
      * @param  array<string, mixed>  $authContext
      * @param  array<string, mixed>  $initialValues
      * @param  array<string, mixed>  $modelData
+     * @param  list<string>  $repeaterFramePrefixes
      * @param  array<string, class-string<OptionProviderContract>>  $allowedProviders
      * @param  list<string>  $allowedUploads
+     * @param  array<string, array{provider: class-string<LookupProviderContract>, mapsTo: list<string>}>  $allowedLookups
+     * @param  array<string, class-string<AbstractForm>>  $allowedCreateForms
+     * @param  array<string, bool>  $fieldEditability
      * @param  array<string, mixed>  $readOnlyValues
      * @param  array<string, string>  $deprecatedFields
      * @param  list<string>  $unauthorizedPaths
@@ -344,13 +380,19 @@ final class SchemaSerializer
         ?string $trackingPrefix,
         ?string $unauthorizedPrefix,
         ?string $repeaterPath,
+        array $repeaterFramePrefixes,
         bool $ancestorCannotSee,
         bool $ancestorCannotEdit,
         array &$allowedProviders,
         array &$allowedUploads,
+        array &$allowedLookups,
+        array &$allowedCreateForms,
+        array $fieldEditability,
         array &$readOnlyValues,
         array &$deprecatedFields,
         array &$unauthorizedPaths,
+        int $issuedAt,
+        int $ttlMinutes,
     ): array {
         $serialized = [];
 
@@ -387,13 +429,19 @@ final class SchemaSerializer
                         trackingPrefix: $containerTrackingPath,
                         unauthorizedPrefix: $containerUnauthorizedPrefix,
                         repeaterPath: $containerTrackingPath,
+                        repeaterFramePrefixes: [...$repeaterFramePrefixes, $containerTrackingPath],
                         ancestorCannotSee: false,
                         ancestorCannotEdit: ! $containerCanEdit,
                         allowedProviders: $allowedProviders,
                         allowedUploads: $allowedUploads,
+                        allowedLookups: $allowedLookups,
+                        allowedCreateForms: $allowedCreateForms,
+                        fieldEditability: $fieldEditability,
                         readOnlyValues: $readOnlyValues,
                         deprecatedFields: $deprecatedFields,
                         unauthorizedPaths: $unauthorizedPaths,
+                        issuedAt: $issuedAt,
+                        ttlMinutes: $ttlMinutes,
                     );
 
                     $containerContext = [
@@ -441,13 +489,19 @@ final class SchemaSerializer
                     trackingPrefix: $nextTrackingPrefix,
                     unauthorizedPrefix: $nextUnauthorizedPrefix,
                     repeaterPath: $repeaterPath,
+                    repeaterFramePrefixes: $repeaterFramePrefixes,
                     ancestorCannotSee: false,
                     ancestorCannotEdit: ! $containerCanEdit,
                     allowedProviders: $allowedProviders,
                     allowedUploads: $allowedUploads,
+                    allowedLookups: $allowedLookups,
+                    allowedCreateForms: $allowedCreateForms,
+                    fieldEditability: $fieldEditability,
                     readOnlyValues: $readOnlyValues,
                     deprecatedFields: $deprecatedFields,
                     unauthorizedPaths: $unauthorizedPaths,
+                    issuedAt: $issuedAt,
+                    ttlMinutes: $ttlMinutes,
                 );
 
                 $containerContext = [
@@ -541,6 +595,37 @@ final class SchemaSerializer
 
                 $serializedField = $node->toArray($fieldContext);
                 $serializedField['path'] = $displayPath;
+
+                $serializedField['formula'] = $this->serializeFieldFormula($node);
+                if ($serializedField['formula'] !== null) {
+                    $serializedField['readonly'] = true;
+                }
+
+                $serializedField['defaultFrom'] = $this->serializeFieldDefaultFrom($node);
+
+                $serializedField['lookup'] = $this->serializeFieldLookup(
+                    node: $node,
+                    fieldCanEdit: $fieldCanEdit,
+                    trackingPath: $trackingPath,
+                    formId: $formId,
+                    routePrefix: $routePrefix,
+                    repeaterFramePrefixes: $repeaterFramePrefixes,
+                    fieldEditability: $fieldEditability,
+                    allowedLookups: $allowedLookups,
+                );
+
+                $serializedField['createOptionForm'] = $this->serializeCreateOptionForm(
+                    node: $node,
+                    fieldCanEdit: $fieldCanEdit,
+                    trackingPath: $trackingPath,
+                    formId: $formId,
+                    routePrefix: $routePrefix,
+                    ownerKey: $ownerKey,
+                    tenantId: $tenantId,
+                    issuedAt: $issuedAt,
+                    ttlMinutes: $ttlMinutes,
+                    allowedCreateForms: $allowedCreateForms,
+                );
 
                 if (! $fieldCanEdit) {
                     $serializedField['readonly'] = true;
@@ -1381,6 +1466,397 @@ final class SchemaSerializer
         }
 
         return "{$prefix}.{$segment}";
+    }
+
+    /**
+     * Parse and topologically sort FormConfig::getComputedVariables().
+     *
+     * @return list<array{name: string, expression: string, ast: array<string, mixed>, dependencies: array{fields: list<string>, variables: list<string>}}>
+     */
+    private function serializeComputedVariables(FormConfig $config): array
+    {
+        $rawVariables = $config->getComputedVariables();
+        if ($rawVariables === []) {
+            return [];
+        }
+
+        $parser = $this->resolveFormulaParser();
+        /** @var array<string, array{name: string, expression: string, ast: array<string, mixed>, dependencies: array{fields: list<string>, variables: list<string>}}> $parsed */
+        $parsed = [];
+        foreach ($rawVariables as $name => $expression) {
+            $ast = $parser->parse($expression);
+            $parsed[$name] = [
+                'name' => $name,
+                'expression' => $expression,
+                'ast' => $ast->toArray(),
+                'dependencies' => $ast->getDependencies(),
+            ];
+        }
+
+        /** @var array<string, 0|1|2> $visitState */
+        $visitState = [];
+        /** @var list<string> $stack */
+        $stack = [];
+        /** @var list<array{name: string, expression: string, ast: array<string, mixed>, dependencies: array{fields: list<string>, variables: list<string>}}> $sorted */
+        $sorted = [];
+
+        foreach (array_keys($parsed) as $name) {
+            $this->visitComputedVariable($name, $parsed, $visitState, $stack, $sorted);
+        }
+
+        return $sorted;
+    }
+
+    /**
+     * @param  array<string, array{name: string, expression: string, ast: array<string, mixed>, dependencies: array{fields: list<string>, variables: list<string>}}>  $parsed
+     * @param  array<string, 0|1|2>  $visitState
+     * @param  list<string>  $stack
+     * @param  list<array{name: string, expression: string, ast: array<string, mixed>, dependencies: array{fields: list<string>, variables: list<string>}}>  $sorted
+     */
+    private function visitComputedVariable(
+        string $name,
+        array $parsed,
+        array &$visitState,
+        array &$stack,
+        array &$sorted,
+    ): void {
+        $state = $visitState[$name] ?? 0;
+        if ($state === 2) {
+            return;
+        }
+
+        if ($state === 1) {
+            $cycleStart = array_search($name, $stack, true);
+            $cycle = $cycleStart !== false
+                ? [...array_slice($stack, $cycleStart), $name]
+                : [$name, $name];
+
+            throw FormulaException::circularVariable($name, $cycle);
+        }
+
+        $visitState[$name] = 1;
+        $stack[] = $name;
+
+        foreach ($parsed[$name]['dependencies']['variables'] as $dependency) {
+            if ($dependency === $name) {
+                throw FormulaException::circularVariable($name, [$name, $name]);
+            }
+
+            if (! array_key_exists($dependency, $parsed)) {
+                continue;
+            }
+
+            $this->visitComputedVariable($dependency, $parsed, $visitState, $stack, $sorted);
+        }
+
+        array_pop($stack);
+        $visitState[$name] = 2;
+        $sorted[] = $parsed[$name];
+    }
+
+    /**
+     * @return array{expression: string, ast: array<string, mixed>, dependencies: array{fields: list<string>, variables: list<string>}}|null
+     */
+    private function serializeFieldFormula(FieldContract $node): ?array
+    {
+        if (! $node instanceof AbstractField) {
+            return null;
+        }
+
+        $expression = $node->getFormula();
+        if ($expression === null) {
+            return null;
+        }
+
+        $ast = $this->resolveFormulaParser()->parse($expression);
+
+        return [
+            'expression' => $expression,
+            'ast' => $ast->toArray(),
+            'dependencies' => $ast->getDependencies(),
+        ];
+    }
+
+    /**
+     * @return array{kind: 'field', source: string, map: array<int|string, mixed>|stdClass|null, fallback: mixed, showResetAction: bool}|array{kind: 'formula', expression: string, ast: array<string, mixed>, dependencies: array{fields: list<string>, variables: list<string>}, showResetAction: bool}|null
+     */
+    private function serializeFieldDefaultFrom(FieldContract $node): ?array
+    {
+        if (! $node instanceof AbstractField) {
+            return null;
+        }
+
+        $defaultFrom = $node->getDefaultFrom();
+        if ($defaultFrom === null) {
+            return null;
+        }
+
+        if ($defaultFrom['kind'] === 'formula') {
+            $ast = $this->resolveFormulaParser()->parse($defaultFrom['expression']);
+
+            return [
+                'kind' => 'formula',
+                'expression' => $defaultFrom['expression'],
+                'ast' => $ast->toArray(),
+                'dependencies' => $ast->getDependencies(),
+                'showResetAction' => $defaultFrom['showResetAction'],
+            ];
+        }
+
+        return [
+            'kind' => 'field',
+            'source' => $defaultFrom['source'],
+            'map' => $defaultFrom['map'] === [] ? new stdClass : $defaultFrom['map'],
+            'fallback' => $defaultFrom['fallback'],
+            'showResetAction' => $defaultFrom['showResetAction'],
+        ];
+    }
+
+    /**
+     * @param  list<string>  $repeaterFramePrefixes
+     * @param  array<string, bool>  $fieldEditability
+     * @param  array<string, array{provider: class-string<LookupProviderContract>, mapsTo: list<string>}>  $allowedLookups
+     * @return array{endpoint: string, trigger: string, buttonLabel: string, mapsTo: list<string>, dependsOn: list<string>, overwriteDirty: bool, debounceMs: int, minChars: int}|null
+     */
+    private function serializeFieldLookup(
+        FieldContract $node,
+        bool $fieldCanEdit,
+        string $trackingPath,
+        string $formId,
+        string $routePrefix,
+        array $repeaterFramePrefixes,
+        array $fieldEditability,
+        array &$allowedLookups,
+    ): ?array {
+        if (! $node instanceof AbstractField || ! $fieldCanEdit) {
+            return null;
+        }
+
+        $lookup = $node->getLookup();
+        if ($lookup === null) {
+            return null;
+        }
+
+        $prunedMapsTo = [];
+        foreach ($lookup['mapsTo'] as $target) {
+            $resolvedTarget = PathResolver::resolveAbsolutePath($target, $repeaterFramePrefixes);
+            if ($resolvedTarget === null) {
+                continue;
+            }
+
+            $normalizedTarget = preg_replace('/\.\d+\./', '.', $resolvedTarget) ?? $resolvedTarget;
+            if (array_key_exists($resolvedTarget, $fieldEditability) && $fieldEditability[$resolvedTarget] === false) {
+                continue;
+            }
+
+            if (array_key_exists($normalizedTarget, $fieldEditability) && $fieldEditability[$normalizedTarget] === false) {
+                continue;
+            }
+
+            $prunedMapsTo[] = $target;
+        }
+
+        if ($prunedMapsTo === []) {
+            return null;
+        }
+
+        $provider = $lookup['provider'];
+        $providerClass = $provider instanceof LookupProviderContract ? $provider::class : $provider;
+
+        $allowedLookups[$trackingPath] = [
+            'provider' => $providerClass,
+            'mapsTo' => $prunedMapsTo,
+        ];
+
+        $rawButtonLabel = $lookup['buttonLabel'];
+        $buttonLabel = $rawButtonLabel !== null && $rawButtonLabel !== ''
+            ? $this->resolveFieldLocalizedString($node, $rawButtonLabel)
+            : 'Lookup';
+
+        return [
+            'endpoint' => "/{$routePrefix}/{$formId}/fields/{$trackingPath}/lookup",
+            'trigger' => $lookup['trigger']->value,
+            'buttonLabel' => $buttonLabel,
+            'mapsTo' => $prunedMapsTo,
+            'dependsOn' => $lookup['dependsOn'],
+            'overwriteDirty' => $lookup['overwriteDirty'],
+            'debounceMs' => $lookup['debounceMs'],
+            'minChars' => $lookup['minChars'],
+        ];
+    }
+
+    /**
+     * @param  array<string, class-string<AbstractForm>>  $allowedCreateForms
+     * @return array{formId: string, endpoint: string, schemaToken: string, buttonLabel: string, modalTitle: string, prefillField: string|null, modalSize: string, modalMode: string}|null
+     */
+    private function serializeCreateOptionForm(
+        FieldContract $node,
+        bool $fieldCanEdit,
+        string $trackingPath,
+        string $formId,
+        string $routePrefix,
+        string $ownerKey,
+        int|string|null $tenantId,
+        int $issuedAt,
+        int $ttlMinutes,
+        array &$allowedCreateForms,
+    ): ?array {
+        if (! $node instanceof AbstractOptionField || ! $fieldCanEdit) {
+            return null;
+        }
+
+        $createConfig = $node->getCreateOptionForm();
+        if ($createConfig === null) {
+            return null;
+        }
+
+        $childFormClass = $createConfig['formClass'];
+        $childForm = $this->container->make($childFormClass);
+        if (! $childForm instanceof AbstractForm) {
+            throw new \InvalidArgumentException("Create option form [{$childFormClass}] must extend ".AbstractForm::class.'.');
+        }
+
+        $childFormId = $childForm->id();
+        $allowedCreateForms[$trackingPath] = $childFormClass;
+
+        $schemaToken = ContextSigner::issue(new ContextTokenPayload(
+            v: 1,
+            purpose: 'schema_load',
+            formClass: $childFormClass,
+            formId: $childFormId,
+            version: $childForm->version(),
+            subjectType: null,
+            subjectId: null,
+            tenantId: $tenantId,
+            ownerKey: $ownerKey,
+            idempotencyKey: (string) Str::uuid(),
+            optimisticLockHash: null,
+            allowedProviders: [],
+            allowedUploads: [],
+            issuedAt: $issuedAt,
+            expiresAt: $issuedAt + ($ttlMinutes * 60),
+            meta: [
+                'createOptionForm' => true,
+                'parentFormId' => $formId,
+                'parentFieldPath' => $trackingPath,
+            ],
+        ));
+
+        $rawButtonLabel = $createConfig['buttonLabel'];
+        $buttonLabel = $rawButtonLabel !== null && $rawButtonLabel !== ''
+            ? $this->resolveFieldLocalizedString($node, $rawButtonLabel)
+            : '+ Create new';
+
+        $rawModalTitle = $createConfig['modalTitle'];
+        $modalTitle = $rawModalTitle !== null && $rawModalTitle !== ''
+            ? $this->resolveFieldLocalizedString($node, $rawModalTitle)
+            : 'Create new';
+
+        $modalSize = $createConfig['modalSize'] ?? $childForm->getConfig()->getModal()['size'];
+        $modalMode = $createConfig['modalMode'] ?? 'modal';
+
+        return [
+            'formId' => $childFormId,
+            'endpoint' => "/{$routePrefix}/{$childFormId}/schema",
+            'schemaToken' => $schemaToken,
+            'buttonLabel' => $buttonLabel,
+            'modalTitle' => $modalTitle,
+            'prefillField' => $createConfig['prefillField'],
+            'modalSize' => $modalSize,
+            'modalMode' => $modalMode,
+        ];
+    }
+
+    /**
+     * Build a fail-closed authorization map of trackingPath => (canSee && canEdit)
+     * across the full schema tree (including unauthorized subtrees) for lookup mapsTo pruning.
+     *
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $authContext
+     * @param  array<string, bool>  $editability
+     */
+    private function collectFieldEditability(
+        array $nodes,
+        array $authContext,
+        ?string $trackingPrefix,
+        bool $ancestorCannotSee,
+        bool $ancestorCannotEdit,
+        array &$editability,
+    ): void {
+        foreach ($nodes as $node) {
+            $cannotSee = $ancestorCannotSee || ! $this->nodeCanBeSeen($node, $authContext);
+
+            if ($node instanceof ContainerContract) {
+                $cannotEdit = $ancestorCannotEdit || ! $this->nodeCanBeEdited($node, $authContext);
+
+                if ($node instanceof Repeater) {
+                    $containerPath = $this->joinPath($trackingPrefix, $node->getName());
+                    $this->collectFieldEditability(
+                        nodes: [...$node->getChildren(), ...$node->getPivotSchema()],
+                        authContext: $authContext,
+                        trackingPrefix: $containerPath,
+                        ancestorCannotSee: $cannotSee,
+                        ancestorCannotEdit: $cannotEdit,
+                        editability: $editability,
+                    );
+
+                    continue;
+                }
+
+                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
+                    ? $this->joinPath($trackingPrefix, $groupPrefix)
+                    : $trackingPrefix;
+
+                $this->collectFieldEditability(
+                    nodes: $node->getChildren(),
+                    authContext: $authContext,
+                    trackingPrefix: $nextPrefix,
+                    ancestorCannotSee: $cannotSee,
+                    ancestorCannotEdit: $cannotEdit,
+                    editability: $editability,
+                );
+
+                continue;
+            }
+
+            if ($node instanceof FieldContract) {
+                $cannotEdit = $ancestorCannotEdit || ! $this->nodeCanBeEdited($node, $authContext);
+                $path = $this->joinPath($trackingPrefix, $node->getName());
+                if ($path !== '') {
+                    $allowed = ! $cannotSee && ! $cannotEdit;
+                    $editability[$path] = ($editability[$path] ?? true) && $allowed;
+                }
+            }
+        }
+    }
+
+    private function resolveFieldLocalizedString(AbstractField $field, string $value): string
+    {
+        if (! $field->shouldTranslateLabel() || $value === '' || ! $this->container->bound('translator')) {
+            return $value;
+        }
+
+        $translator = $this->container->make('translator');
+        $translated = $translator->get($value, [], $field->getLocale());
+
+        return is_string($translated) ? $translated : $value;
+    }
+
+    private function resolveFormulaParser(): FormulaParser
+    {
+        if ($this->formulaParser !== null) {
+            return $this->formulaParser;
+        }
+
+        if ($this->container->bound(FormulaParser::class)) {
+            $parser = $this->container->make(FormulaParser::class);
+            if ($parser instanceof FormulaParser) {
+                return $parser;
+            }
+        }
+
+        return new FormulaParser;
     }
 
     private function resolveTenantContext(): TenantContext

@@ -15,6 +15,8 @@ use Eidos\Forms\Drivers\Autosave\AutosaveManager;
 use Eidos\Forms\Drivers\Draft\DraftManager;
 use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\Export\JsonSchemaExporter;
+use Eidos\Forms\Formulas\FormulaEvaluator;
+use Eidos\Forms\Formulas\FormulaParser;
 use Eidos\Forms\Persistence\DtoHydrator;
 use Eidos\Forms\Persistence\EloquentPersister;
 use Eidos\Forms\Persistence\FormTransactionManager;
@@ -93,9 +95,22 @@ final class FormBuilderServiceProvider extends ServiceProvider
             static fn (): ContextSigner => new ContextSigner,
         );
 
+        $this->app->singleton(FormulaParser::class);
+
+        $this->app->singleton(
+            FormulaEvaluator::class,
+            static fn (Application $app): FormulaEvaluator => new FormulaEvaluator(
+                $app->make(FormulaParser::class),
+            ),
+        );
+
         $this->app->singleton(
             FormValidator::class,
-            static fn (Application $app): FormValidator => new FormValidator(container: $app),
+            static fn (Application $app): FormValidator => new FormValidator(
+                container: $app,
+                formulaParser: $app->make(FormulaParser::class),
+                formulaEvaluator: $app->make(FormulaEvaluator::class),
+            ),
         );
 
         $this->app->scoped(
