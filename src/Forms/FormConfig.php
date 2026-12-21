@@ -471,20 +471,32 @@ final class FormConfig
         return $this;
     }
 
+    /**
+     * Configure keyboard shortcuts for this form.
+     *
+     * Pass `null` to leave an existing setting unchanged, or `false`/`''` on
+     * `$submit`/`$saveDraft` to clear the binding.
+     */
     public function shortcuts(
-        bool $enabled = true,
-        ?string $submit = null,
-        ?string $saveDraft = null,
+        ?bool $enabled = null,
+        string|false|null $submit = null,
+        string|false|null $saveDraft = null,
         string|false|null $escape = null,
     ): static {
-        $this->shortcutsEnabled = $enabled;
+        if ($enabled !== null) {
+            $this->shortcutsEnabled = $enabled;
+        }
 
         if ($submit !== null) {
-            $this->shortcutsSubmit = $submit === '' ? null : ShortcutValidator::normalize($submit);
+            $this->shortcutsSubmit = ($submit === false || $submit === '')
+                ? null
+                : ShortcutValidator::normalize($submit);
         }
 
         if ($saveDraft !== null) {
-            $this->shortcutsSaveDraft = $saveDraft === '' ? null : ShortcutValidator::normalize($saveDraft);
+            $this->shortcutsSaveDraft = ($saveDraft === false || $saveDraft === '')
+                ? null
+                : ShortcutValidator::normalize($saveDraft);
         }
 
         if ($escape !== null) {

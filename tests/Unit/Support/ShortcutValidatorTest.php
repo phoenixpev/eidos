@@ -90,6 +90,12 @@ it('rejects browser-reserved and OS-reserved shortcut combinations', function (s
     'Alt+Tab' => ['Alt+Tab'],
     'Alt+Shift+Tab' => ['Alt+Shift+Tab'],
     'Alt+F4' => ['Alt+F4'],
+    'Alt+Shift+F4' => ['Alt+Shift+F4'],
+    'Mod+Alt+W' => ['Mod+Alt+W'],
+    'Ctrl+Alt+W' => ['Ctrl+Alt+W'],
+    'Meta+Alt+W' => ['Meta+Alt+W'],
+    'Alt+Mod+W reordered' => ['alt+mod+w'],
+    'Mod+Alt+Shift+W' => ['Mod+Alt+Shift+W'],
 ]);
 
 it('rejects malformed shortcut strings', function (string $shortcut): void {
