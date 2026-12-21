@@ -1,5 +1,5 @@
 import { getCurrentScope, onScopeDispose, toValue, type MaybeRefOrGetter } from 'vue';
-import { formFetch } from '../engine/http';
+import { formFetch, isAbortError } from '../engine/http';
 import { getPathSegments, isSafeKey, setByPathMutable } from '../engine/path';
 import { sanitizeSameOriginUrl } from '../engine/urlSafety';
 import type { FormPartialCaptureConfig } from '../types';
@@ -8,12 +8,14 @@ export type { FormPartialCaptureConfig };
 
 const PARTIAL_CAPTURE_TIMEOUT_MS = 4000;
 const DEFAULT_BLUR_DEBOUNCE_MS = 250;
+const MAX_KEEPALIVE_BYTES = 60_000;
 const HTTP_SCHEME_RE = /^https?:\/\//i;
 
 export interface UsePartialCaptureOptions {
     config: MaybeRefOrGetter<FormPartialCaptureConfig | null | undefined>;
     getContextToken?: () => string | null | undefined;
     debounceMs?: number;
+    onError?: (error: unknown) => void;
 }
 
 export interface UsePartialCaptureReturn {
@@ -24,6 +26,7 @@ export interface UsePartialCaptureReturn {
         fieldPath: string,
         lastStep?: string | null,
     ) => void;
+    cancelPending: () => void;
     stop: () => void;
 }
 
@@ -214,7 +217,16 @@ export function usePartialCapture(options: UsePartialCaptureOptions): UsePartial
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
     let activeAbort: AbortController | null = null;
     let lastSignature: string | null = null;
+    let inFlightSignature: string | null = null;
     let disposed = false;
+
+    function reportError(err: unknown): void {
+        try {
+            options.onError?.(err);
+        } catch {
+            // Consumer error callbacks must never break partial capture or form UX.
+        }
+    }
 
     function clearDebounceTimer(): void {
         if (debounceTimer !== null) {
@@ -227,6 +239,7 @@ export function usePartialCapture(options: UsePartialCaptureOptions): UsePartial
         if (activeAbort !== null) {
             const controller = activeAbort;
             activeAbort = null;
+            inFlightSignature = null;
             controller.abort();
         }
     }
@@ -287,14 +300,20 @@ export function usePartialCapture(options: UsePartialCaptureOptions): UsePartial
             return;
         }
 
-        if (signature === lastSignature) {
+        if (signature === lastSignature || signature === inFlightSignature) {
             return;
         }
-        lastSignature = signature;
+
+        const byteLength =
+            typeof TextEncoder !== 'undefined'
+                ? new TextEncoder().encode(signature).byteLength
+                : signature.length;
+        const keepalive = byteLength <= MAX_KEEPALIVE_BYTES;
 
         abortInFlight();
         const controller = new AbortController();
         activeAbort = controller;
+        inFlightSignature = signature;
         const contextToken = resolveContextToken();
 
         try {
@@ -303,14 +322,22 @@ export function usePartialCapture(options: UsePartialCaptureOptions): UsePartial
                 contextToken,
                 body: payload,
                 timeoutMs: PARTIAL_CAPTURE_TIMEOUT_MS,
-                keepalive: true,
+                keepalive,
                 signal: controller.signal,
             });
-        } catch {
+            if (!disposed && !controller.signal.aborted) {
+                lastSignature = signature;
+            }
+        } catch (err) {
             // Partial capture is strictly non-blocking; swallow network, HTTP, and abort errors.
+            if (!disposed && !controller.signal.aborted && !isAbortError(err)) {
+                lastSignature = null;
+                reportError(err);
+            }
         } finally {
             if (activeAbort === controller) {
                 activeAbort = null;
+                inFlightSignature = null;
             }
         }
     }
@@ -348,30 +375,42 @@ export function usePartialCapture(options: UsePartialCaptureOptions): UsePartial
         if (!isFieldAllowlisted(fieldPath, active.allowedPaths)) {
             return;
         }
-        const filtered = extractAllowlistedValues(values, active.allowedPaths);
-        if (Object.keys(filtered).length === 0) {
-            return;
-        }
         const normalizedStep = normalizeLastStep(lastStep);
 
         clearDebounceTimer();
-        if (debounceMs <= 0) {
+        const flush = (): void => {
+            const currentActive = resolveActiveConfig();
+            if (!currentActive || !currentActive.config.onBlur) {
+                return;
+            }
+            const filtered = extractAllowlistedValues(values, currentActive.allowedPaths);
+            if (Object.keys(filtered).length === 0) {
+                return;
+            }
             void sendExtracted(filtered, normalizedStep);
+        };
+
+        if (debounceMs <= 0) {
+            flush();
             return;
         }
 
         debounceTimer = setTimeout(() => {
             debounceTimer = null;
             if (!disposed) {
-                void sendExtracted(filtered, normalizedStep);
+                flush();
             }
         }, debounceMs);
     }
 
-    function stop(): void {
-        disposed = true;
+    function cancelPending(): void {
         clearDebounceTimer();
         abortInFlight();
+    }
+
+    function stop(): void {
+        disposed = true;
+        cancelPending();
     }
 
     if (getCurrentScope()) {
@@ -382,6 +421,7 @@ export function usePartialCapture(options: UsePartialCaptureOptions): UsePartial
         captureNow,
         onStepChange,
         onFieldBlur,
+        cancelPending,
         stop,
     };
 }
