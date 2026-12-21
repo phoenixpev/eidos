@@ -57,7 +57,25 @@ const STATUS_PRESENTATION: Record<FormAvailabilityState['status'], StatusPresent
     },
 };
 
-function formatIsoTimestamp(raw: string | null): FormattedTimestamp | null {
+const CLOSED_TIMESTAMP_FORMATTER = (() => {
+    try {
+        return new Intl.DateTimeFormat(undefined, {
+            year: 'numeric',
+            month: 'short',
+            day: 'numeric',
+            hour: 'numeric',
+            minute: '2-digit',
+            timeZoneName: 'short',
+        });
+    } catch {
+        return null;
+    }
+})();
+
+function formatIsoTimestamp(
+    raw: string | null,
+    useLocaleFormat: boolean,
+): FormattedTimestamp | null {
     if (typeof raw !== 'string') {
         return null;
     }
@@ -71,12 +89,12 @@ function formatIsoTimestamp(raw: string | null): FormattedTimestamp | null {
         return { text: trimmed, datetime: undefined };
     }
 
+    if (!useLocaleFormat || !CLOSED_TIMESTAMP_FORMATTER) {
+        return { text: trimmed, datetime: trimmed };
+    }
+
     try {
-        const formatted = new Intl.DateTimeFormat(undefined, {
-            dateStyle: 'medium',
-            timeStyle: 'short',
-        }).format(parsed);
-        return { text: formatted, datetime: trimmed };
+        return { text: CLOSED_TIMESTAMP_FORMATTER.format(parsed), datetime: trimmed };
     } catch {
         return { text: trimmed, datetime: trimmed };
     }
@@ -84,11 +102,16 @@ function formatIsoTimestamp(raw: string | null): FormattedTimestamp | null {
 </script>
 
 <script setup lang="ts">
-import { computed, useId } from 'vue';
+import { computed, onMounted, shallowRef, useId } from 'vue';
 import { clampHeadingLevel, useHeadingLevel } from '../../composables/context';
 import { cn } from '../../engine/cn';
 
 const props = defineProps<FormClosedViewProps>();
+
+const isMounted = shallowRef(false);
+onMounted(() => {
+    isMounted.value = true;
+});
 
 const inheritedHeadingLevel = useHeadingLevel();
 const headingId = useId();
@@ -120,11 +143,11 @@ const resolvedMessage = computed<string>(() => {
 });
 
 const formattedOpensAt = computed<FormattedTimestamp | null>(() =>
-    formatIsoTimestamp(props.availability.opensAt),
+    formatIsoTimestamp(props.availability.opensAt, isMounted.value),
 );
 
 const formattedClosesAt = computed<FormattedTimestamp | null>(() =>
-    formatIsoTimestamp(props.availability.closesAt),
+    formatIsoTimestamp(props.availability.closesAt, isMounted.value),
 );
 
 const hasScheduleMeta = computed<boolean>(
