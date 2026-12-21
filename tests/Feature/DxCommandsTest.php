@@ -295,6 +295,86 @@ final class DxTestViewModeEmptyEndpointForm extends AbstractForm
     }
 }
 
+final class DxTestBlockBuilderRefsValidForm extends AbstractForm
+{
+    public function id(): string
+    {
+        return 'dx-block-refs-valid';
+    }
+
+    public function configure(FormConfig $config): void
+    {
+        $config->endpoint('/api/dx-block-refs-valid', 'POST');
+    }
+
+    public function schema(): array
+    {
+        return [
+            BlockBuilder::make('blocks')->blocks([
+                Block::make('hero')->schema([TextInput::make('heading')]),
+            ]),
+            BlockBuilder::make('custom_blocks')
+                ->typeKey('kind')
+                ->dataKey('payload')
+                ->blocks([
+                    Block::make('callout')->schema([TextInput::make('title')]),
+                ]),
+            TextInput::make('after_default_type')
+                ->visibleWhen(Condition::equals('blocks.*.type', 'hero')),
+            TextInput::make('after_default_data_field')
+                ->visibleWhen(Condition::equals('blocks.*.data.heading', 'Welcome')),
+            TextInput::make('after_custom_type')
+                ->visibleWhen(Condition::equals('custom_blocks.*.kind', 'callout')),
+            TextInput::make('after_custom_data_field')
+                ->visibleWhen(Condition::equals('custom_blocks.*.payload.title', 'Notice')),
+        ];
+    }
+
+    public function handle(mixed $data): mixed
+    {
+        return $data;
+    }
+}
+
+final class DxTestBlockBuilderRefsInvalidForm extends AbstractForm
+{
+    public function id(): string
+    {
+        return 'dx-block-refs-invalid';
+    }
+
+    public function configure(FormConfig $config): void
+    {
+        $config->endpoint('/api/dx-block-refs-invalid', 'POST');
+    }
+
+    public function schema(): array
+    {
+        return [
+            BlockBuilder::make('blocks')->blocks([
+                Block::make('hero')->schema([TextInput::make('heading')]),
+            ]),
+            BlockBuilder::make('custom_blocks')
+                ->typeKey('kind')
+                ->dataKey('payload')
+                ->blocks([
+                    Block::make('callout')->schema([TextInput::make('title')]),
+                ]),
+            TextInput::make('missing_data_segment')
+                ->visibleWhen(Condition::equals('blocks.*.heading', 'Welcome')),
+            TextInput::make('invalid_type_child')
+                ->visibleWhen(Condition::equals('blocks.*.type.nested', 'hero')),
+            TextInput::make('wrong_custom_data_key')
+                ->visibleWhen(Condition::equals('custom_blocks.*.data.title', 'Notice')),
+        ];
+    }
+
+    public function handle(mixed $data): mixed
+    {
+        return $data;
+    }
+}
+
 afterEach(function (): void {
     DxTestCountingOptionProvider::$searchCalls = 0;
 
@@ -332,10 +412,61 @@ it('exits 2 when mutually exclusive --form and --all are passed to form-builder:
         '--all' => true,
         '--json' => true,
     ]);
+    $raw = Artisan::output();
 
     expect($exit)->toBe(2);
-    $decoded = json_decode(Artisan::output(), true, 512, JSON_THROW_ON_ERROR);
+    expect($raw)->toContain('"meta": {}')->not->toContain('"meta": []');
+    $decoded = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
     expect($decoded['ok'])->toBeFalse();
+
+    $missingExit = Artisan::call('form-builder:check', [
+        '--form' => ['does-not-exist'],
+        '--json' => true,
+    ]);
+    $missingRaw = Artisan::output();
+
+    expect($missingExit)->toBe(1);
+    expect($missingRaw)->toContain('"meta": {}')->not->toContain('"meta": []');
+});
+
+it('validates BlockBuilder typeKey and dataKey segments in condition references', function (): void {
+    $registry = $this->app->make(FormBuilderRegistry::class);
+    $registry->register(DxTestBlockBuilderRefsValidForm::class);
+    $registry->register(DxTestBlockBuilderRefsInvalidForm::class);
+
+    $validExit = Artisan::call('form-builder:check', [
+        '--form' => ['dx-block-refs-valid'],
+        '--strict' => true,
+        '--json' => true,
+    ]);
+    $validJson = json_decode(Artisan::output(), true, 512, JSON_THROW_ON_ERROR);
+
+    expect($validExit)->toBe(0);
+    expect($validJson['ok'])->toBeTrue();
+    expect($validJson['summary']['errors'])->toBe(0);
+    expect($validJson['summary']['warnings'])->toBe(0);
+
+    $invalidExit = Artisan::call('form-builder:check', [
+        '--form' => ['dx-block-refs-invalid'],
+        '--json' => true,
+    ]);
+    $invalidJson = json_decode(Artisan::output(), true, 512, JSON_THROW_ON_ERROR);
+
+    expect($invalidExit)->toBe(1);
+    expect($invalidJson['ok'])->toBeFalse();
+
+    $brokenPaths = [];
+    foreach ($invalidJson['forms'][0]['diagnostics'] as $diag) {
+        if ($diag['rule'] === 'broken_condition_ref') {
+            $brokenPaths[] = $diag['meta']['referencedPath'];
+        }
+    }
+
+    expect($brokenPaths)->toContain(
+        'blocks.*.heading',
+        'blocks.*.type.nested',
+        'custom_blocks.*.data.title',
+    );
 });
 
 it('lints cleanly without invoking OptionProvider::search() and treats warnings strictly only with --strict', function (): void {
@@ -510,6 +641,74 @@ it('rejects traversal, absolute outside base_path(), and non-TypeScript extensio
     'resources/js/types/forms.js',
     '/tmp/outside-eidos-types.ts',
 ]);
+
+it('rejects live and dangling intermediate symlinks in form-builder:types', function (): void {
+    $registry = $this->app->make(FormBuilderRegistry::class);
+    $registry->register(DxTestCleanForm::class);
+
+    $sandbox = resource_path('js/types/symlink-probe');
+    $targetDir = resource_path('js/types/symlink-target');
+    File::ensureDirectoryExists($sandbox);
+    File::ensureDirectoryExists($targetDir);
+
+    $liveLink = $sandbox.DIRECTORY_SEPARATOR.'live-link';
+    $danglingLink = $sandbox.DIRECTORY_SEPARATOR.'dangling-link';
+
+    try {
+        if (! @symlink($targetDir, $liveLink)) {
+            $this->markTestSkipped('Symlink creation requires elevated privileges on this platform.');
+        }
+
+        expect(Artisan::call('form-builder:types', [
+            '--form' => ['dx-clean-form'],
+            '--output' => 'resources/js/types/symlink-probe/live-link/nested/forms.d.ts',
+        ]))->toBe(1);
+
+        if (@symlink($sandbox.DIRECTORY_SEPARATOR.'missing-target', $danglingLink)) {
+            expect(Artisan::call('form-builder:types', [
+                '--form' => ['dx-clean-form'],
+                '--output' => 'resources/js/types/symlink-probe/dangling-link/nested/forms.d.ts',
+            ]))->toBe(1);
+        }
+    } finally {
+        foreach ([$liveLink, $danglingLink] as $link) {
+            if (is_link($link)) {
+                if (! @unlink($link)) {
+                    @rmdir($link);
+                }
+            }
+        }
+    }
+});
+
+it('rewrites namespace and side-effect relative imports without altering bare specifiers or strings', function (): void {
+    $command = new PublishComponentCommand;
+    $method = new ReflectionMethod($command, 'rewriteScriptImports');
+
+    $script = <<<'TS'
+import FieldWrapper from './shared/FieldWrapper.vue';
+import * as Utils from './utils';
+import type * as Types from '../types';
+import './styles.css';
+import "../setup";
+import 'reka-ui';
+const literal = "import './not-an-import';";
+TS;
+
+    $rewritten = $method->invoke($command, $script);
+
+    expect($rewritten)
+        ->toContain("import { FieldWrapper } from '@eidos/laravel-forms';")
+        ->toContain("import * as Utils from '@eidos/laravel-forms';")
+        ->toContain("import type * as Types from '@eidos/laravel-forms';")
+        ->toContain("import '@eidos/laravel-forms';")
+        ->toContain("import 'reka-ui';")
+        ->toContain("const literal = \"import './not-an-import';\";")
+        ->not->toContain("from './utils'")
+        ->not->toContain("from '../types'")
+        ->not->toContain("import './styles.css';")
+        ->not->toContain('import "../setup";');
+});
 
 it('lists and ejects allowlisted components with rewritten imports and enforces --force and path safety', function (): void {
     expect(count(PublishComponentCommand::ALLOWLIST))->toBeGreaterThanOrEqual(46);
