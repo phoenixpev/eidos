@@ -460,12 +460,8 @@ final class WebhookDestinationDriver implements DestinationDriverContract
         }
 
         $container = IlluminateContainer::getInstance();
-        $resolved = $container->make(HttpFactory::class);
-        if (! $resolved instanceof HttpFactory) {
-            throw new \RuntimeException('Unable to resolve HTTP client factory.');
-        }
 
-        return $resolved;
+        return $container->make(HttpFactory::class);
     }
 
     private function clampInt(mixed $value, int $min, int $max, int $default): int

@@ -142,7 +142,7 @@ it('executes SubmissionPipeline steps in declared order and rolls back transacti
         {
             OrderedPipelineAuditStep::$log[] = 'handle';
             if (self::$shouldThrow) {
-                throw new \RuntimeException('Forced transactional rollback');
+                throw new RuntimeException('Forced transactional rollback');
             }
 
             return ['ok' => true];
@@ -157,7 +157,8 @@ it('executes SubmissionPipeline steps in declared order and rolls back transacti
         'status' => 'active',
     ], json: true);
 
-    expect(static fn () => $form->submit($submitReq))->toThrow(\RuntimeException::class, 'Forced transactional rollback');
+    expect(static fn () => $form->submit($submitReq))->toThrow(RuntimeException::class, 'Forced transactional rollback');
+    expect($form->getRecord())->toBeNull();
     expect(Project::query()->count())->toBe(0);
     Http::assertNothingSent();
     Mail::assertNothingSent();
@@ -214,7 +215,7 @@ it('registers custom destination drivers via FormBuilder::registerDestinationDri
         $saveCount++;
     });
 
-    $project = Project::query()->create(['title' => 'Initial Title', 'status' => 'draft']);
+    $project = Project::query()->create(['title' => 'Initial Title', 'status' => 'draft'])->refresh();
     $saveCount = 0; // Reset after initial fixture insert.
 
     $user = TestUser::query()->create(['name' => 'Eloquent Dest User', 'email' => 'edest@test.local']);
@@ -556,7 +557,7 @@ it('clones records via fillFromRecord without binding $record, strips excluded/s
         'title' => 'Template Project',
         'status' => 'active',
         'internal_code' => 'SECRET-INTERNAL-CODE',
-    ]);
+    ])->refresh();
     $sourceItem = LineItem::query()->create([
         'project_id' => $source->id,
         'description' => 'Widget',
