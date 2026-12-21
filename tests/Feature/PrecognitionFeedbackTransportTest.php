@@ -575,11 +575,12 @@ it('executes deterministic step 4 complete omission with secret-free warning log
     $secretInfo = 'SECRET_INFO_LEAK_GUARD_111';
     $secretPositive = 'SECRET_POSITIVE_LEAK_GUARD_222';
     $secretWarning = 'SECRET_WARNING_LEAK_GUARD_333';
+    $warningKey = 'w_huge_'.str_repeat('k', 40);
     $hugeWarning = $secretWarning.' '.str_repeat('🚀日本語é', 400);
 
     $direct = PrecognitionResponse::encodeFeedbackHeader([
-        'warnings' => ['w_huge' => [$hugeWarning]],
-        'requiredWarnings' => [SoftValidator::tokenFor('w_huge', $hugeWarning)],
+        'warnings' => [$warningKey => [$hugeWarning]],
+        'requiredWarnings' => [SoftValidator::tokenFor($warningKey, $hugeWarning)],
         'positive' => ['p_huge' => $secretPositive.' '.str_repeat('p', 200)],
         'info' => ['i_huge' => $secretInfo.' '.str_repeat('i', 200)],
     ], 128);
@@ -597,8 +598,8 @@ it('executes deterministic step 4 complete omission with secret-free warning log
             'data' => [],
             'errors' => [],
             'valid' => true,
-            'warnings' => ['w_huge' => [$hugeWarning]],
-            'requiredWarnings' => [SoftValidator::tokenFor('w_huge', $hugeWarning)],
+            'warnings' => [$warningKey => [$hugeWarning]],
+            'requiredWarnings' => [SoftValidator::tokenFor($warningKey, $hugeWarning)],
             'positive' => ['p_huge' => $secretPositive],
             'info' => ['i_huge' => $secretInfo],
         ],
@@ -1300,7 +1301,7 @@ it('omits header instead of emitting empty {"truncated":true} when steps 1 or 2 
     expect($infoOnly['droppedBuckets'])->toBe(['info']);
 
     $infoAndPositive = PrecognitionResponse::encodeFeedbackHeader([
-        'positive' => ['p_only' => str_repeat('p', 2000)],
+        'positive' => ['p_only' => str_repeat('p', 3200)],
         'info' => ['i_only' => str_repeat('i', 2000)],
     ]);
     expect($infoAndPositive['header'])->toBeNull();

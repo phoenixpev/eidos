@@ -15,6 +15,7 @@ use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
 use Eidos\Forms\Forms\FormProfile;
 use Eidos\Forms\Forms\FormSubmissionResult;
+use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Layouts\Section;
 use Eidos\Forms\Support\PrecognitionResponse;
@@ -1004,17 +1005,22 @@ it('suppresses hidden containers, descendants of suppressed schema paths, and un
     $nodes = [
         DateRangePicker::make('visible_dates')->label('Visible Dates'),
         DateRangePicker::make('secret_dates')->label('Secret Dates')->canSee(false),
-        Section::make('hidden_section')
+        Group::make('hidden_group')
             ->prefix('hidden_group')
-            ->visible(false)
+            ->visibleWhen(false)
             ->schema([
                 TextInput::make('child')->label('Hidden Child'),
             ]),
-        Section::make('unauth_section')
+        Group::make('unauth_group')
             ->prefix('unauth_group')
             ->canSee(false)
             ->schema([
                 TextInput::make('secret')->label('Unauth Child'),
+            ]),
+        Section::make('hidden_section')
+            ->visibleWhen(false)
+            ->schema([
+                TextInput::make('hidden_section_child')->label('Hidden Section Child'),
             ]),
     ];
 
@@ -1032,12 +1038,14 @@ it('suppresses hidden containers, descendants of suppressed schema paths, and un
             'unauth_group' => ['nullable'],
             'unauth_group.secret' => ['required'],
             'unauth_group.extra' => ['required'],
+            'hidden_section_child' => ['required'],
             'undeclared_field' => ['required'],
             'undeclared.sub' => ['required'],
         ],
         formActionableMessages: [
             'secret_dates.start.required' => ActionableError::make('Leak')->action('Fix', '/fix'),
             'hidden_group.child.required' => ActionableError::make('Leak')->action('Fix', '/fix'),
+            'hidden_section_child.required' => ActionableError::make('Leak')->action('Fix', '/fix'),
             'undeclared_field.required' => ActionableError::make('Unknown')->action('Fix', '/fix'),
             'visible_dates.start.date' => ActionableError::make('Bad date')->action('Fix', '/fix'),
             '_form.required' => ActionableError::make('Form error')->action('Fix', '/fix'),
@@ -1055,6 +1063,7 @@ it('suppresses hidden containers, descendants of suppressed schema paths, and un
         'unauth_group',
         'unauth_group.secret',
         'unauth_group.extra',
+        'hidden_section_child',
         'undeclared_field',
         'undeclared.sub',
     ]);
@@ -1062,6 +1071,7 @@ it('suppresses hidden containers, descendants of suppressed schema paths, and un
     expect($compiled['actionableMessages'])->not->toHaveKeys([
         'secret_dates.start',
         'hidden_group.child',
+        'hidden_section_child',
         'undeclared_field',
     ]);
 
@@ -1078,9 +1088,9 @@ it('suppresses hidden containers, descendants of suppressed schema paths, and un
             return [
                 DateRangePicker::make('visible_dates')->label('Visible Dates'),
                 DateRangePicker::make('secret_dates')->label('Secret Dates')->canSee(false),
-                Section::make('hidden_section')
+                Group::make('hidden_group')
                     ->prefix('hidden_group')
-                    ->visible(false)
+                    ->visibleWhen(false)
                     ->schema([
                         TextInput::make('child')->label('Hidden Child'),
                     ]),
@@ -1129,7 +1139,7 @@ it('suppresses hidden containers, descendants of suppressed schema paths, and un
 
 it('merges FormSubmissionResult feedback without stdClass in redirect flash or idempotency replay and omits empty FormValidationException flash keys', function (): void {
     $user = TestUser::query()->create(['name' => 'Replay FB User', 'email' => 'replay-fb@test.local']);
-    $session = new Store('test', new ArraySessionHandler(120), 'sess_replay_fb_'.$user->id);
+    $session = app('session')->driver();
     $session->start();
 
     $form = new class extends AbstractForm
@@ -1170,14 +1180,16 @@ it('merges FormSubmissionResult feedback without stdClass in redirect flash or i
         }
     };
 
-    $token = $form->toInertiaProps(softWarningRequestFor($user))['contextToken'];
+    $mintRequest = softWarningRequestFor($user);
+    $mintRequest->setLaravelSession($session);
+    $token = $form->toInertiaProps($mintRequest)['contextToken'];
 
     $req = Request::create('/redirect-partial-fb', 'POST', ['discount' => 45]);
     $req->headers->set('X-Inertia', 'true');
     $req->headers->set('X-Form-Context-Token', $token);
     $req->setLaravelSession($session);
-    $req->setUserResolver(static fn (): TestUser => $user);
     app()->instance('request', $req);
+    $req->setUserResolver(static fn (): TestUser => $user);
 
     $first = $form->submit($req);
     expect($first)->toBeInstanceOf(RedirectResponse::class);

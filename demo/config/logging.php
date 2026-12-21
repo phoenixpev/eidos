@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+use Monolog\Handler\NullHandler;
+
 return [
     'default' => env('LOG_CHANNEL', 'stack'),
     'deprecations' => [
@@ -22,7 +24,7 @@ return [
         ],
         'null' => [
             'driver' => 'monolog',
-            'handler' => Monolog\Handler\NullHandler::class,
+            'handler' => NullHandler::class,
         ],
     ],
 ];
