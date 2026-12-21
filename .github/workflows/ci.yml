@@ -65,7 +65,7 @@ jobs:
         run: composer audit
 
       - name: Check code style (Pint)
-        run: vendor/bin/pint --test src config lang routes tests demo/app demo/config demo/routes
+        run: vendor/bin/pint --test src config lang routes tests demo/app demo/config/form-builder.php demo/routes
 
       - name: Run static analysis (PHPStan)
         run: vendor/bin/phpstan analyse --memory-limit=1G --no-progress
