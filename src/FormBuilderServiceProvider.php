@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Eidos\Forms;
 
+use Eidos\Forms\Commands\ExportSchemaCommand;
 use Eidos\Forms\Commands\MakeFormCommand;
 use Eidos\Forms\Commands\MakeFormFieldCommand;
 use Eidos\Forms\Commands\MakeOptionProviderCommand;
@@ -13,6 +14,7 @@ use Eidos\Forms\Contracts\TenantResolverContract;
 use Eidos\Forms\Drivers\Autosave\AutosaveManager;
 use Eidos\Forms\Drivers\Draft\DraftManager;
 use Eidos\Forms\Exceptions\InvalidTenantContextException;
+use Eidos\Forms\Export\JsonSchemaExporter;
 use Eidos\Forms\Persistence\DtoHydrator;
 use Eidos\Forms\Persistence\EloquentPersister;
 use Eidos\Forms\Persistence\FormTransactionManager;
@@ -83,6 +85,8 @@ final class FormBuilderServiceProvider extends ServiceProvider
             SchemaSerializer::class,
             static fn (Application $app): SchemaSerializer => new SchemaSerializer($app),
         );
+
+        $this->app->singleton(JsonSchemaExporter::class);
 
         $this->app->singleton(
             ContextSigner::class,
@@ -190,6 +194,7 @@ final class FormBuilderServiceProvider extends ServiceProvider
             ], 'form-builder-stubs');
 
             $this->commands([
+                ExportSchemaCommand::class,
                 MakeFormCommand::class,
                 MakeFormFieldCommand::class,
                 MakeOptionProviderCommand::class,
