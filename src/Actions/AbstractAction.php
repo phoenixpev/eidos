@@ -232,13 +232,19 @@ abstract class AbstractAction
         }
 
         $frames = $this->extractFrames($context);
+        $variables = [];
+        $rawVariables = $context[HiddenStateCleaner::CONTEXT_VARIABLES_KEY] ?? null;
+        if (is_array($rawVariables)) {
+            /** @var array<string, mixed> $rawVariables */
+            $variables = $rawVariables;
+        }
         $evaluator = new ConditionEvaluator;
 
         if ($this->visibleCondition === false) {
             return false;
         }
 
-        if ($this->visibleCondition instanceof Condition && ! $evaluator->evaluate($this->visibleCondition, $state, $frames)) {
+        if ($this->visibleCondition instanceof Condition && ! $evaluator->evaluate($this->visibleCondition, $state, $frames, $variables)) {
             return false;
         }
 
@@ -250,7 +256,7 @@ abstract class AbstractAction
             return false;
         }
 
-        if ($this->hiddenCondition instanceof Condition && $evaluator->evaluate($this->hiddenCondition, $state, $frames)) {
+        if ($this->hiddenCondition instanceof Condition && $evaluator->evaluate($this->hiddenCondition, $state, $frames, $variables)) {
             return false;
         }
 

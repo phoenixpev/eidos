@@ -170,6 +170,51 @@ final class LookupTestForm extends AbstractForm
     }
 }
 
+final class FailClosedLookupTestForm extends AbstractForm
+{
+    public function id(): string
+    {
+        return 'fail-closed-lookup-form';
+    }
+
+    public function configure(FormConfig $config): void
+    {
+        $config->endpoint('/_test-lookup-fc/submit', 'POST');
+    }
+
+    public function schema(): array
+    {
+        return [
+            TextInput::make('city')->label('City'),
+            TextInput::make('lookup_mixed')
+                ->label('Mixed')
+                ->lookup(
+                    provider: FakeAddressLookupProvider::class,
+                    mapsTo: ['city', 'unknown_target', 'items', 'billing'],
+                ),
+            TextInput::make('lookup_all_invalid')
+                ->label('All Invalid')
+                ->lookup(
+                    provider: FakeAddressLookupProvider::class,
+                    mapsTo: ['unknown_target', 'items', 'billing'],
+                ),
+            Group::make('billing')
+                ->prefix('billing')
+                ->schema([
+                    TextInput::make('zip')->label('ZIP'),
+                ]),
+            Repeater::make('items')->schema([
+                TextInput::make('sku')->label('SKU'),
+            ]),
+        ];
+    }
+
+    public function handle(mixed $data): mixed
+    {
+        return $data;
+    }
+}
+
 function lookupRequestFor(TestUser $user, ?string $tenantId = null): Request
 {
     $request = Request::create('/lookup-test', 'GET');
@@ -511,4 +556,36 @@ it('normalizes repeater field paths like items.0.sku to items.sku and strips una
     expect(FakeSkuLookupProvider::$lastContext?->fieldPath)->toBe('items.sku');
     expect(FakeSkuLookupProvider::$lastContext?->tenantId)->toBe('tenant-rep');
     expect(FakeSkuLookupProvider::$lastContext?->mapsTo)->toBe(['$.unit_price', '../city']);
+});
+
+it('prunes unknown and container mapsTo targets fail-closed in SchemaSerializer', function (): void {
+    $user = TestUser::query()->create(['name' => 'FailClosed User', 'email' => 'lookup-fc@test.local']);
+    $schema = FailClosedLookupTestForm::make()->toInertiaProps(lookupRequestFor($user));
+    $byName = indexLookupNodesByName($schema['schema']);
+
+    expect($byName['lookup_mixed']['lookup']['mapsTo'])->toBe(['city']);
+    expect($byName['lookup_all_invalid']['lookup'])->toBeNull();
+
+    $payload = ContextTokenPayload::fromArray(json_decode(Crypt::decryptString($schema['contextToken']), true, 512, JSON_THROW_ON_ERROR));
+    expect(array_keys($payload->allowedLookups))->toBe(['lookup_mixed']);
+    expect($payload->allowedLookups['lookup_mixed']['mapsTo'])->toBe(['city']);
+});
+
+it('normalizes consecutive numeric segments like items.0.1.sku to items.sku in LookupController', function (): void {
+    $user = TestUser::query()->create(['name' => 'Nested Rep User', 'email' => 'lookup-nested-rep@test.local']);
+    $token = LookupTestForm::make()->toInertiaProps(lookupRequestFor($user))['contextToken'];
+
+    $this->actingAs($user)
+        ->withHeader('X-Form-Context-Token', $token)
+        ->postJson('/_form-builder/lookup-test-form/fields/items.0.1.sku/lookup', [
+            'value' => 'NESTED-01',
+        ])
+        ->assertOk()
+        ->assertJsonPath('found', true)
+        ->assertJsonPath('values', [
+            '$.unit_price' => 42.5,
+            '../city' => 'Manchester',
+        ]);
+
+    expect(FakeSkuLookupProvider::$lastContext?->fieldPath)->toBe('items.sku');
 });
