@@ -324,7 +324,7 @@ final readonly class EloquentOptionProvider implements OptionProviderContract
      * Deduplicate and (for integer primary keys) validate/normalize canonical int inputs before whereIn().
      *
      * @param  array<int, int|string>  $values
-     * @return list<int|string>|null  Null when $skipInvalid is false and any value is not a canonical integer.
+     * @return list<int|string>|null Null when $skipInvalid is false and any value is not a canonical integer.
      */
     private function prepareQueryValues(array $values, bool $isIntPrimaryKey, bool $skipInvalid): ?array
     {
