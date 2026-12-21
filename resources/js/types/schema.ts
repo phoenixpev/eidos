@@ -39,6 +39,7 @@ export interface ActionableErrorAction {
 
 export interface ActionableErrorPayload {
     message: string;
+    code?: string;
     action?: ActionableErrorAction | null;
 }
 
@@ -219,8 +220,21 @@ export interface OptionItem {
     label: string;
     description?: string;
     group?: string;
+    icon?: string | null;
+    color?: string | null;
     disabled?: boolean;
     meta?: Record<string, unknown>;
+}
+
+export interface AllowOtherConfig {
+    sentinel?: string;
+    label?: string;
+    placeholder?: string;
+}
+
+export interface OtherOptionValue {
+    value: string;
+    other: string;
 }
 
 export interface RemoteOptionsMeta {
@@ -751,7 +765,11 @@ export interface FormEndpointConfig {
 export interface FormSchema {
     id: string;
     version: number;
+    schemaFormat?: number;
+    schemaHash?: string;
+    structureHash?: string;
     contextToken: string;
+    contextRefreshEndpoint?: string | null;
     errorBag: string;
     mode: FormMode;
     endpoint: FormEndpointConfig;
@@ -850,6 +868,7 @@ export interface FieldComponentProps<TValue = unknown> {
 
 export interface ApiErrorPayload {
     error: string;
+    code?: string;
     message: string;
     currentUpdatedAt?: string;
 }

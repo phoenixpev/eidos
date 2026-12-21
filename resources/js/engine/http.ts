@@ -7,6 +7,9 @@ import type {
 } from '../types';
 import { isPlainObject, isSafeKey } from './path';
 
+export const CONTEXT_TOKEN_HEADER = 'X-Form-Context-Token' as const;
+export const LOCALE_HEADER = 'X-Form-Locale' as const;
+export const SERVER_TIME_HEADER = 'X-Form-Server-Time' as const;
 export const PRECOGNITION_FEEDBACK_HEADER = 'x-form-precognition-feedback' as const;
 export const MAX_PRECOGNITION_FEEDBACK_HEADER_BYTES = 4096 as const;
 
@@ -62,6 +65,7 @@ export interface FormFetchOptions {
     method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
     body?: unknown;
     contextToken?: string | null;
+    locale?: string | null;
     headers?: Record<string, string>;
     signal?: AbortSignal;
     timeoutMs?: number;
@@ -104,17 +108,24 @@ export function getCsrfHeaders(): Record<string, string> {
 export function getFormHeaders(
     contextToken?: string | null,
     extra?: Record<string, string>,
+    locale?: string | null,
 ): Record<string, string> {
+    const trimmedLocale = typeof locale === 'string' ? locale.trim() : '';
+    const hasValidLocale = trimmedLocale.length > 0 && !CONTROL_CHAR_RE.test(trimmedLocale);
     return {
         Accept: 'application/json',
         'X-Requested-With': 'XMLHttpRequest',
         ...getCsrfHeaders(),
-        ...(contextToken ? { 'X-Form-Context-Token': contextToken } : {}),
+        ...(contextToken ? { [CONTEXT_TOKEN_HEADER]: contextToken } : {}),
+        ...(hasValidLocale ? { [LOCALE_HEADER]: trimmedLocale } : {}),
         ...(extra ?? {}),
     };
 }
 
-function parseErrorPayload(payload: unknown, fallbackStatus: number): { error: string | null; message: string } {
+export function parseErrorPayload(
+    payload: unknown,
+    fallbackStatus: number,
+): { code: string | null; error: string | null; message: string } {
     if (typeof payload === 'object' && payload !== null) {
         const record = payload as Partial<ApiErrorPayload>;
         const message =
@@ -122,9 +133,13 @@ function parseErrorPayload(payload: unknown, fallbackStatus: number): { error: s
                 ? record.message
                 : `Request failed with status ${fallbackStatus}.`;
         const error = typeof record.error === 'string' ? record.error : null;
-        return { error, message };
+        const rawCode =
+            typeof record.code === 'string' && record.code.length > 0 ? record.code : null;
+        const nonEmptyError = error !== null && error.length > 0 ? error : null;
+        return { code: rawCode ?? nonEmptyError, error, message };
     }
     return {
+        code: null,
         error: null,
         message: `Request failed with status ${fallbackStatus}.`,
     };
@@ -136,7 +151,7 @@ export async function formFetch<T = unknown>(
 ): Promise<T> {
     const method = options.method ?? 'GET';
     const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
-    const headers = getFormHeaders(options.contextToken, options.headers);
+    const headers = getFormHeaders(options.contextToken, options.headers, options.locale);
 
     let body: BodyInit | undefined;
     if (options.body !== undefined && method !== 'GET') {
@@ -218,8 +233,8 @@ export async function formFetch<T = unknown>(
     }
 
     if (!response.ok) {
-        const { error, message } = parseErrorPayload(parsed, response.status);
-        throw new FormHttpError(message, response.status, error, parsed);
+        const { code, error, message } = parseErrorPayload(parsed, response.status);
+        throw new FormHttpError(message, response.status, code ?? error, parsed);
     }
 
     return parsed as T;
