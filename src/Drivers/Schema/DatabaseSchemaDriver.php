@@ -10,6 +10,7 @@ use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\SchemaDriverContract;
 use Eidos\Forms\Exceptions\InvalidSchemaDefinitionException;
 use Eidos\Forms\Forms\AbstractForm;
+use Eidos\Forms\Support\SchemaHasher;
 use Eidos\Forms\Support\ScopeHash;
 use Eidos\Forms\Support\TenantContext;
 use Illuminate\Database\ConnectionInterface;
@@ -45,6 +46,8 @@ final class DatabaseSchemaDriver implements SchemaDriverContract
     public const STATUS_PUBLISHED = 'published';
 
     public const STATUS_ARCHIVED = 'archived';
+
+    private const FIELD_NAME_PATTERN = '/\A[A-Za-z][A-Za-z0-9_-]*\z/';
 
     /** @var list<string> */
     private const ALLOWED_STATUSES = [
@@ -165,6 +168,7 @@ final class DatabaseSchemaDriver implements SchemaDriverContract
         $validatedCreatedBy = $this->validateCreatedBy($createdBy);
 
         $this->hydrator->hydrate($definition);
+        $this->validateFieldNames($definition);
 
         if ($configOverrides !== null) {
             $this->hydrator->assertSafeKeysRecursive($configOverrides, 'config_overrides');
@@ -175,10 +179,10 @@ final class DatabaseSchemaDriver implements SchemaDriverContract
         $scopeHash = ScopeHash::make($normalizedTenant, $validatedFormKey, 'v'.$validatedVersion, null);
         $encodedDefinition = json_encode($definition, JSON_THROW_ON_ERROR);
         $encodedOverrides = $configOverrides !== null ? json_encode($configOverrides, JSON_THROW_ON_ERROR) : null;
-        $schemaHash = hash('sha256', json_encode([
-            'definition' => $definition,
-            'config_overrides' => $configOverrides,
-        ], JSON_THROW_ON_ERROR));
+        $schemaHash = SchemaHasher::hashCanonical(
+            nodes: $definition,
+            conditionAsts: $configOverrides !== null ? ['__config_overrides' => $configOverrides] : [],
+        );
 
         $connection = $this->connection();
 
@@ -606,6 +610,45 @@ final class DatabaseSchemaDriver implements SchemaDriverContract
             $formKey,
             'v'.$version,
         ]));
+    }
+
+    /**
+     * Enforce the field-name contract on newly saved schema definitions without breaking legacy stored rows.
+     *
+     * @param  array<mixed, mixed>  $nodes
+     */
+    private function validateFieldNames(array $nodes, string $path = 'schema'): void
+    {
+        foreach ($nodes as $index => $node) {
+            if (! is_array($node)) {
+                continue;
+            }
+
+            $nodePath = "{$path}[{$index}]";
+            $name = $node['name'] ?? null;
+            if (is_string($name) && $name !== '' && preg_match(self::FIELD_NAME_PATTERN, $name) !== 1) {
+                throw new InvalidSchemaDefinitionException(
+                    "Schema node name [{$name}] at [{$nodePath}] must match /^[A-Za-z][A-Za-z0-9_-]*$/.",
+                    ['path' => $nodePath, 'name' => $name],
+                );
+            }
+
+            foreach (['children', 'pivotSchema'] as $nestedKey) {
+                $nested = $node[$nestedKey] ?? null;
+                if (is_array($nested)) {
+                    $this->validateFieldNames($nested, "{$nodePath}.{$nestedKey}");
+                }
+            }
+
+            $blocks = $node['blocks'] ?? null;
+            if (is_array($blocks)) {
+                foreach ($blocks as $blockIndex => $block) {
+                    if (is_array($block) && is_array($block['schema'] ?? null)) {
+                        $this->validateFieldNames($block['schema'], "{$nodePath}.blocks[{$blockIndex}].schema");
+                    }
+                }
+            }
+        }
     }
 
     private function validateFormKey(string $formKey): string
