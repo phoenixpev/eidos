@@ -98,7 +98,7 @@ final class McpManifestCommand extends Command
         }
 
         $candidate = dirname($normalized);
-        while ($candidate !== '' && $candidate !== '.') {
+        while ($candidate !== '.') {
             if (is_link($candidate)) {
                 return true;
             }
