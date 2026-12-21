@@ -147,6 +147,56 @@ final class SessionDraftDriver implements DraftDriverContract
         }
     }
 
+    public function deleteForOwner(string $ownerKey, ?string $tenantId = null): int
+    {
+        $root = $this->session->get(self::SESSION_ROOT, []);
+        if (! is_array($root) || $root === []) {
+            return 0;
+        }
+
+        $deleted = 0;
+
+        foreach ($root as $scopeHash => $bucket) {
+            if (! is_array($bucket)) {
+                continue;
+            }
+
+            $bucketChanged = false;
+
+            foreach ($bucket as $draftId => $entry) {
+                if (! is_array($entry)) {
+                    continue;
+                }
+
+                /** @var array<string, mixed> $entry */
+                $record = DraftRecord::fromArray($entry);
+                if ($record->ownerKey === $ownerKey && $record->tenantId === $tenantId) {
+                    unset($bucket[$draftId]);
+                    $bucketChanged = true;
+                    $deleted++;
+                }
+            }
+
+            if ($bucketChanged) {
+                if ($bucket === []) {
+                    unset($root[$scopeHash]);
+                } else {
+                    $root[$scopeHash] = $bucket;
+                }
+            }
+        }
+
+        if ($deleted > 0) {
+            if ($root === []) {
+                $this->session->forget(self::SESSION_ROOT);
+            } else {
+                $this->session->put(self::SESSION_ROOT, $root);
+            }
+        }
+
+        return $deleted;
+    }
+
     public function pruneExpired(): int
     {
         $root = $this->session->get(self::SESSION_ROOT, []);
