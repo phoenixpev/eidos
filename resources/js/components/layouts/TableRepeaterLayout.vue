@@ -1,5 +1,15 @@
 <script setup lang="ts">
-import { computed, defineComponent, inject, nextTick, toRaw, useTemplateRef, type PropType } from 'vue';
+import {
+    computed,
+    defineComponent,
+    inject,
+    nextTick,
+    shallowRef,
+    toRaw,
+    useTemplateRef,
+    watch,
+    type PropType,
+} from 'vue';
 import {
     provideRepeaterRow,
     useFormBuilderRegistry,
@@ -18,9 +28,19 @@ import {
     resolveFieldModelPath,
     setByPathMutable,
 } from '../../engine/path';
-import { ACTION_VARIANT_CLASSES, THEME_PRESET_CLASSES } from '../../engine/theme';
+import {
+    ACTION_VARIANT_CLASSES,
+    BREAKPOINT_MAX_WIDTH_PX,
+    THEME_PRESET_CLASSES,
+} from '../../engine/theme';
 import { DATA_SLOT, REPEATER_COMPONENTS } from '../../registry/constants';
-import type { ContainerSchema, FieldSchema, RepeaterRowScope, SchemaNode } from '../../types';
+import type {
+    CollapseBreakpoint,
+    ContainerSchema,
+    FieldSchema,
+    RepeaterRowScope,
+    SchemaNode,
+} from '../../types';
 import FormField from '../core/FormField.vue';
 import { FORM_VIEW_MODE_KEY } from '../core/FormProvider.vue';
 
@@ -84,11 +104,59 @@ const containerState = computed(() =>
 
 const compositeErrors = computed<string[]>(() => runtime.getCompositeErrors(repeaterPath.value));
 
+const baseColumns = computed<FieldSchema[]>(() =>
+    collectFieldNodes(props.node.children, { includeRepeaters: false }),
+);
+
 const columns = computed<FieldSchema[]>(() =>
-    collectFieldNodes(props.node.children, { includeRepeaters: false }).map((field) => ({
+    baseColumns.value.map((field) => ({
         ...field,
         labelPosition: 'hidden',
     })),
+);
+
+const stackedColumns = computed<FieldSchema[]>(() =>
+    baseColumns.value.map((field) => ({
+        ...field,
+        labelPosition: 'top',
+    })),
+);
+
+const stackBreakpoint = computed<CollapseBreakpoint | null>(() => {
+    const raw = props.node.props.stackOnMobile;
+    if (raw === true) {
+        return 'md';
+    }
+    if (raw === 'sm' || raw === 'md' || raw === 'lg' || raw === 'xl') {
+        return raw;
+    }
+    return null;
+});
+
+const matchesStackBreakpoint = shallowRef(false);
+
+watch(
+    stackBreakpoint,
+    (bp, _prev, onCleanup) => {
+        if (!bp || typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+            matchesStackBreakpoint.value = false;
+            return;
+        }
+        const mql = window.matchMedia(`(max-width: ${BREAKPOINT_MAX_WIDTH_PX[bp]}px)`);
+        matchesStackBreakpoint.value = mql.matches;
+        const handleChange = (event: MediaQueryListEvent): void => {
+            matchesStackBreakpoint.value = event.matches;
+        };
+        mql.addEventListener('change', handleChange);
+        onCleanup(() => {
+            mql.removeEventListener('change', handleChange);
+        });
+    },
+    { immediate: true },
+);
+
+const isStackedMobile = computed<boolean>(
+    () => !isViewMode.value && matchesStackBreakpoint.value,
 );
 
 const rows = computed<Record<string, unknown>[]>(() => {
@@ -488,7 +556,126 @@ const iconButtonClasses =
         </div>
 
         <div
+            v-else-if="isStackedMobile"
+            data-layout-mode="stacked"
+            class="space-y-3"
+        >
+            <div
+                v-for="item in rowItems"
+                :key="item.key"
+                :data-slot="DATA_SLOT.repeaterItem"
+                :data-repeater-index="item.index"
+                :data-invalid="item.errorCount > 0 ? 'true' : undefined"
+                :data-dirty="item.isDirty ? 'true' : undefined"
+                :class="
+                    cn(
+                        THEME_PRESET_CLASSES[preset].card,
+                        'break-inside-avoid',
+                        item.errorCount > 0 ? 'border-fb-danger/50 bg-fb-danger/5' : '',
+                    )
+                "
+            >
+                <div class="flex items-center justify-between gap-2 border-b border-fb-border px-3 py-2">
+                    <div class="flex min-w-0 items-center gap-2 text-start">
+                        <span class="truncate text-sm font-medium text-fb-foreground">
+                            Row {{ item.index + 1 }}
+                        </span>
+                        <span
+                            v-if="item.isDirty"
+                            class="inline-block size-1.5 shrink-0 rounded-full bg-fb-warning"
+                            title="Unsaved changes"
+                        >
+                            <span class="sr-only">Unsaved changes</span>
+                        </span>
+                        <span
+                            v-if="item.errorCount > 0"
+                            class="inline-flex items-center rounded-full bg-fb-danger px-1.5 py-0.5 text-[11px] font-semibold leading-none text-fb-danger-foreground"
+                        >
+                            {{ item.errorCount }}
+                            <span class="sr-only">
+                                {{ item.errorCount === 1 ? 'error' : 'errors' }}
+                            </span>
+                        </span>
+                    </div>
+
+                    <div v-if="isInteractive" class="flex shrink-0 items-center gap-0.5 print:hidden">
+                        <template v-if="isReorderable">
+                            <button
+                                type="button"
+                                data-repeater-action="move-up"
+                                :disabled="item.index === 0"
+                                :aria-label="`Move row ${item.index + 1} up`"
+                                :class="iconButtonClasses"
+                                @click="moveItem(item.index, item.index - 1)"
+                            >
+                                <component :is="arrowUpIcon" v-if="arrowUpIcon" class="size-4" aria-hidden="true" />
+                                <svg v-else class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                                    <path d="m18 15-6-6-6 6" stroke-linecap="round" stroke-linejoin="round" />
+                                </svg>
+                            </button>
+                            <button
+                                type="button"
+                                data-repeater-action="move-down"
+                                :disabled="item.index === rowItems.length - 1"
+                                :aria-label="`Move row ${item.index + 1} down`"
+                                :class="iconButtonClasses"
+                                @click="moveItem(item.index, item.index + 1)"
+                            >
+                                <component :is="arrowDownIcon" v-if="arrowDownIcon" class="size-4" aria-hidden="true" />
+                                <svg v-else class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                                    <path d="m6 9 6 6 6-6" stroke-linecap="round" stroke-linejoin="round" />
+                                </svg>
+                            </button>
+                        </template>
+                        <button
+                            v-if="isCloneable"
+                            type="button"
+                            :disabled="!canAdd"
+                            :aria-label="`Duplicate row ${item.index + 1}`"
+                            :class="iconButtonClasses"
+                            @click="cloneItem(item.index)"
+                        >
+                            <component :is="copyIcon" v-if="copyIcon" class="size-4" aria-hidden="true" />
+                            <svg v-else class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                                <rect x="9" y="9" width="11" height="11" rx="2" />
+                                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                            </svg>
+                        </button>
+                        <button
+                            type="button"
+                            data-repeater-action="remove"
+                            :disabled="!canRemove"
+                            :aria-label="`Remove row ${item.index + 1}`"
+                            :class="cn(iconButtonClasses, 'hover:text-fb-danger')"
+                            @click="removeItem(item.index)"
+                        >
+                            <component :is="trashIcon" v-if="trashIcon" class="size-4" aria-hidden="true" />
+                            <svg v-else class="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                                <path d="M3 6h18M8 6V4h8v2m-9 0 1 14h8l1-14" stroke-linecap="round" stroke-linejoin="round" />
+                            </svg>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="space-y-3 p-3">
+                    <RepeaterRowProvider :scope="item.scope">
+                        <FormField
+                            v-for="col in stackedColumns"
+                            :key="col.path || col.name"
+                            :field="col"
+                            :row-scope="item.scope"
+                            :parent-visible="containerState.visible"
+                            :parent-disabled="containerState.disabled"
+                            :parent-readonly="containerState.readonly"
+                        />
+                    </RepeaterRowProvider>
+                </div>
+            </div>
+        </div>
+
+        <div
             v-else
+            data-layout-mode="table"
             :class="cn('overflow-x-auto', THEME_PRESET_CLASSES[preset].card)"
         >
             <table class="w-full min-w-full border-collapse text-start text-sm">

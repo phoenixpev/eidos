@@ -51,4 +51,13 @@ export const DATA_SLOT = {
     autosaveStatus: 'autosave-status',
     errorSummary: 'error-summary',
     warningSummary: 'warning-summary',
+    filterBar: 'filter-bar',
+    activeFilterChips: 'active-filter-chips',
+    bulkEdit: 'bulk-edit',
+    conversationalCard: 'conversational-card',
+    splitPreview: 'split-preview',
+    outlineSidebar: 'outline-sidebar',
+    fieldInline: 'field-inline',
+    blockBuilder: 'block-builder',
+    blockBuilderItem: 'block-builder-item',
 } as const;

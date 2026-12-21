@@ -32,7 +32,33 @@ export interface LookupResponsePayload {
 
 export type AutosaveStatusState = 'idle' | 'saving' | 'saved' | 'error';
 
-export type StepStatus = 'active' | 'complete' | 'incomplete' | 'has-errors';
+export type StepStatus = 'active' | 'complete' | 'incomplete' | 'has-errors' | 'skipped';
+
+export interface StepEarlyEndState {
+    fromStep: string;
+    outcome: string | null;
+    message: string | null;
+    submitAction: string | null;
+}
+
+export type BulkFieldMode = 'unchanged' | 'set' | 'clear';
+
+export interface ActiveFilterChip {
+    id: string;
+    path: string;
+    label: string;
+    displayValue: string;
+    itemValue?: unknown;
+}
+
+export interface RevealPathRequest {
+    path: string;
+    seq: number;
+}
+
+export type FormPayloadTransformer = (
+    snapshot: Record<string, unknown>,
+) => Record<string, unknown>;
 
 export interface StepRuntimeState {
     name: string;
@@ -160,6 +186,12 @@ export interface FormBuilderRuntime {
     savingDraft: Readonly<Ref<boolean>>;
     formState: ComputedRef<FormState>;
     activeStep: Readonly<Ref<string | null>>;
+    stepHistory: Readonly<Ref<readonly string[]>>;
+    earlyEnd: Readonly<Ref<StepEarlyEndState | null>>;
+    clearEarlyEnd: () => void;
+    revealRequest: Readonly<Ref<RevealPathRequest | null>>;
+    requestRevealPath: (path: string) => void;
+    setPayloadTransform: (transformer: FormPayloadTransformer | null) => void;
     visibleSteps: ComputedRef<StepRuntimeState[]>;
     stepStates: ComputedRef<StepRuntimeState[]>;
     currentStepIndex: ComputedRef<number>;

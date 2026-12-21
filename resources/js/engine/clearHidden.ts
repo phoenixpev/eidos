@@ -1,6 +1,7 @@
 import { MULTI_VALUE_COMPONENTS, REPEATER_COMPONENTS } from '../registry/constants';
 import type {
     ClearWhenHidden,
+    ContainerSchema,
     FieldSchema,
     RepeaterRowScope,
     SchemaNode,
@@ -9,11 +10,15 @@ import { evaluateCondition } from './evaluateCondition';
 import {
     cloneValue,
     deepEqual,
+    getBlockBuilderKeys,
+    getBlockDefinitions,
     getByPath,
+    isBlockBuilderNode,
     isPlainObject,
     resolveFieldModelPath,
     setByPathMutable,
 } from './path';
+import { MAX_STEP_TRANSITIONS, resolveNextStepTransition } from './stepNavigation';
 
 export const MAX_CASCADE_PASSES = 10;
 
@@ -70,9 +75,82 @@ function shouldClearField(
     }
 }
 
+function collectStepContainersForReplay(nodes: SchemaNode[]): ContainerSchema[] {
+    const steps: ContainerSchema[] = [];
+
+    const walk = (list: SchemaNode[]): void => {
+        for (const node of list) {
+            if (node.nodeType !== 'container') {
+                continue;
+            }
+            if (node.component === 'step') {
+                steps.push(node);
+                continue;
+            }
+            if (REPEATER_COMPONENTS.has(node.component) || isBlockBuilderNode(node)) {
+                continue;
+            }
+            walk(node.children);
+        }
+    };
+
+    walk(nodes);
+    return steps;
+}
+
+function computeSkippedStepNames(
+    nodes: SchemaNode[],
+    state: Record<string, unknown>,
+    variables: Record<string, unknown>,
+): ReadonlySet<string> {
+    const allSteps = collectStepContainersForReplay(nodes);
+    if (allSteps.length === 0) {
+        return new Set();
+    }
+
+    const visibleSteps = allSteps.filter((step) =>
+        evaluateCondition(step.conditions.visible, state, null, true, variables),
+    );
+    if (visibleSteps.length === 0) {
+        return new Set(allSteps.map((step) => step.name));
+    }
+
+    const first = visibleSteps[0];
+    if (!first) {
+        return new Set();
+    }
+
+    const reachable = new Set<string>([first.name]);
+    const history: string[] = [first.name];
+    let current: ContainerSchema = first;
+    const maxHops = Math.min(visibleSteps.length, MAX_STEP_TRANSITIONS);
+
+    for (let hop = 0; hop < maxHops; hop += 1) {
+        const transition = resolveNextStepTransition(current, visibleSteps, history, state, variables);
+        if (transition.kind === 'end_early' || transition.kind === 'complete') {
+            break;
+        }
+        const nextStep = visibleSteps.find((step) => step.name === transition.target);
+        if (!nextStep || reachable.has(nextStep.name)) {
+            break;
+        }
+        reachable.add(nextStep.name);
+        history.push(nextStep.name);
+        current = nextStep;
+    }
+
+    const skipped = new Set<string>();
+    for (const step of visibleSteps) {
+        if (!reachable.has(step.name)) {
+            skipped.add(step.name);
+        }
+    }
+    return skipped;
+}
+
 /**
  * Computes concrete field paths that should be cleared under the active `clearWhenHidden` policy.
- * Walks containers recursively (including repeater row frames for `$.` and `../` conditions).
+ * Walks containers recursively (including repeater row frames, block_builder items, and skipped steps on submit).
  */
 export function collectHiddenFieldsToClear(
     nodes: SchemaNode[],
@@ -81,6 +159,8 @@ export function collectHiddenFieldsToClear(
 ): ClearHiddenEntry[] {
     const entries: ClearHiddenEntry[] = [];
     const variables = options.variables ?? {};
+    const skippedSteps =
+        options.phase === 'submit' ? computeSkippedStepNames(nodes, state, variables) : null;
 
     const walk = (
         list: SchemaNode[],
@@ -100,7 +180,11 @@ export function collectHiddenFieldsToClear(
                     true,
                     variables,
                 );
-                const effectiveVisible = containerVisible && ownVisible;
+                const skippedByBranch =
+                    node.component === 'step' &&
+                    skippedSteps !== null &&
+                    skippedSteps.has(node.name);
+                const effectiveVisible = containerVisible && ownVisible && !skippedByBranch;
                 const containerPath = rowScope
                     ? resolveFieldModelPath(node.path, rowScope)
                     : node.path;
@@ -130,6 +214,56 @@ export function collectHiddenFieldsToClear(
                                 parent: rowScope,
                             };
                             walk(node.children, effectiveVisible, nextScope);
+                        });
+                    }
+                    continue;
+                }
+
+                if (isBlockBuilderNode(node)) {
+                    const rows = getByPath(state, containerPath, null);
+                    if (!effectiveVisible) {
+                        if (
+                            options.phase === 'submit' ||
+                            options.formDefault === 'on_hidden' ||
+                            options.formDefault === 'on_hidden_container'
+                        ) {
+                            entries.push({ path: containerPath, clearedValue: [] });
+                        }
+                        continue;
+                    }
+                    if (Array.isArray(rows)) {
+                        const { typeKey, dataKey } = getBlockBuilderKeys(node);
+                        const blockMap = new Map(
+                            getBlockDefinitions(node).map((def) => [def.type, def]),
+                        );
+                        rows.forEach((rawItem, idx) => {
+                            if (!isPlainObject(rawItem)) {
+                                return;
+                            }
+                            const blockType = rawItem[typeKey];
+                            if (typeof blockType !== 'string') {
+                                return;
+                            }
+                            const blockDef = blockMap.get(blockType);
+                            if (!blockDef) {
+                                return;
+                            }
+                            const blockVisible = evaluateCondition(
+                                blockDef.conditions.visible,
+                                state,
+                                rowScope,
+                                true,
+                                variables,
+                            );
+                            const rawData = rawItem[dataKey];
+                            const itemData = isPlainObject(rawData) ? rawData : {};
+                            const nextScope: RepeaterRowScope = {
+                                path: `${containerPath}.${idx}.${dataKey}`,
+                                index: idx,
+                                row: itemData,
+                                parent: rowScope,
+                            };
+                            walk(blockDef.children, effectiveVisible && blockVisible, nextScope);
                         });
                     }
                     continue;
