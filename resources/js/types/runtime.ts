@@ -7,11 +7,15 @@ import type {
     DraftRecord,
     DraftSummary,
     FieldSchema,
+    FormAvailabilityState,
     FormReceiptPayload,
+    FormReviewsConfig,
     FormSchema,
     OptionItem,
     PendingAutosaveRestore,
     RemoteOptionsMeta,
+    ReviewCommentItem,
+    ReviewCommentStatus,
 } from './schema';
 
 export type FormState = 'idle' | 'submitting' | 'invalid' | 'saving';
@@ -236,6 +240,28 @@ export interface FormTelemetryController {
     flush?: (options?: { keepalive?: boolean }) => void;
 }
 
+export interface PresencePeer {
+    id: string | number;
+    name: string;
+    avatar?: string | null;
+}
+
+export interface PresenceEditor {
+    userId: string;
+    userName: string;
+    fieldPath: string;
+    expiresAt: number;
+}
+
+export interface FormPresenceController {
+    peers: Readonly<Ref<readonly PresencePeer[]>>;
+    connected: Readonly<Ref<boolean>>;
+    activeEditorsByField: ComputedRef<Record<string, PresenceEditor>>;
+    isFieldSoftLocked: (fieldPath: string) => boolean;
+    announceEditing: (fieldPath: string | null) => void;
+    leave: () => void;
+}
+
 export interface FormBuilderRuntime {
     schema: Readonly<Ref<FormSchema>>;
     contextToken: Readonly<Ref<string>>;
@@ -359,4 +385,24 @@ export interface FormBuilderRuntime {
     setCaptchaToken?: (token: string) => void;
     getSpamPayload?: () => Record<string, string>;
     telemetry?: FormTelemetryController;
+    availability?: ComputedRef<FormAvailabilityState | null>;
+    reviews?: ComputedRef<FormReviewsConfig | null>;
+    reviewComments?: Readonly<Ref<Record<string, ReviewCommentItem[]>>>;
+    lockedFields?: ComputedRef<readonly string[]>;
+    flaggedFields?: ComputedRef<readonly string[]>;
+    softLockedFields?: ComputedRef<readonly string[]>;
+    presence?: FormPresenceController;
+    getFieldReviews?: (fieldPath: string) => ReviewCommentItem[];
+    isFieldLocked?: (fieldPath: string) => boolean;
+    isFieldFlagged?: (fieldPath: string) => boolean;
+    submitReviewComment?: (
+        fieldPath: string,
+        body: string,
+        status?: ReviewCommentStatus,
+    ) => Promise<ReviewCommentItem | null>;
+    updateReviewStatus?: (
+        commentId: string,
+        status: ReviewCommentStatus,
+    ) => Promise<ReviewCommentItem | null>;
+    announceEditing?: (fieldPath: string | null) => void;
 }

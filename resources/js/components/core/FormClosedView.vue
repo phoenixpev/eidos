@@ -1,12 +1,7 @@
 <script lang="ts">
-export interface FormAvailabilityState {
-    open: boolean;
-    status: 'open' | 'not_yet_open' | 'closed' | 'quota_reached';
-    opensAt: string | null;
-    closesAt: string | null;
-    remaining: number | null;
-    closedView: { title: string; message: string } | null;
-}
+import type { FormAvailabilityState } from '../../types';
+
+export type { FormAvailabilityState };
 
 export interface FormClosedViewProps {
     availability: FormAvailabilityState;
