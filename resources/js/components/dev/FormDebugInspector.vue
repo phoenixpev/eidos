@@ -1,4 +1,5 @@
 <script lang="ts">
+import { reactive } from 'vue';
 import type { FormSchemaWithDev } from '../../engine/redact';
 import type {
     FormBuilderRuntime,
@@ -18,6 +19,12 @@ export type InspectorTabId =
     | 'formulas'
     | 'network'
     | 'deprecations';
+
+const TOGGLE_BASE_BOTTOM_REM = 1;
+const TOGGLE_STACK_STEP_REM = 3.25;
+
+let nextInspectorInstanceId = 0;
+const activeInspectorIds = reactive<string[]>([]);
 </script>
 
 <script setup lang="ts">
@@ -25,6 +32,8 @@ import {
     computed,
     nextTick,
     onBeforeUnmount,
+    onMounted,
+    onScopeDispose,
     shallowRef,
     useId,
     useTemplateRef,
@@ -152,7 +161,26 @@ const logsClearedAt = shallowRef<number>(0);
 
 let nextLocalLogId = 1_000_000;
 let autofillController: AbortController | null = null;
+let isMounted = false;
 let isUnmounted = false;
+const instanceId = `inspector-${++nextInspectorInstanceId}`;
+
+function unregisterInspector(): void {
+    const idx = activeInspectorIds.indexOf(instanceId);
+    if (idx !== -1) {
+        activeInspectorIds.splice(idx, 1);
+    }
+}
+
+function syncInspectorRegistration(enabled: boolean): void {
+    if (enabled) {
+        if (!activeInspectorIds.includes(instanceId)) {
+            activeInspectorIds.push(instanceId);
+        }
+        return;
+    }
+    unregisterInspector();
+}
 
 watch(
     () => props.defaultOpen,
@@ -163,9 +191,12 @@ watch(
 
 onBeforeUnmount(() => {
     isUnmounted = true;
+    unregisterInspector();
     autofillController?.abort();
     autofillController = null;
 });
+
+onScopeDispose(unregisterInspector);
 
 const activeRuntime = computed<FormBuilderRuntime | null>(
     () => props.runtime ?? injectedRuntime,
@@ -180,6 +211,40 @@ const isEnabled = computed<boolean>(
         Boolean(activeRuntime.value && schemaWithDev.value) &&
         (props.forceEnable === true || schemaWithDev.value?.dev?.inspectorEnabled === true),
 );
+
+watch(isEnabled, (enabled) => {
+    if (isMounted && !isUnmounted) {
+        syncInspectorRegistration(enabled);
+    }
+});
+
+onMounted(() => {
+    isMounted = true;
+    syncInspectorRegistration(isEnabled.value);
+});
+
+const stackIndex = computed<number>(() => {
+    const idx = activeInspectorIds.indexOf(instanceId);
+    return idx >= 0 ? idx : 0;
+});
+
+const isMultiInspector = computed<boolean>(() => activeInspectorIds.length > 1);
+
+const toggleStyle = computed<{ bottom: string }>(() => ({
+    bottom: `${TOGGLE_BASE_BOTTOM_REM + stackIndex.value * TOGGLE_STACK_STEP_REM}rem`,
+}));
+
+const toggleLabel = computed<string>(() => {
+    const formId = schemaWithDev.value?.id;
+    return isMultiInspector.value && formId ? `Inspect (${formId})` : 'Inspector';
+});
+
+const toggleAriaLabel = computed<string | undefined>(() => {
+    const formId = schemaWithDev.value?.id;
+    return isMultiInspector.value && formId
+        ? `Inspect (${formId}) — Form Debug Inspector`
+        : undefined;
+});
 
 const redactedPaths = computed<string[]>(() =>
     schemaWithDev.value ? collectRedactedPaths(schemaWithDev.value) : [],
@@ -889,7 +954,9 @@ async function handleAutofill(): Promise<void> {
             :data-slot="DATA_SLOT.debugInspectorToggle"
             :aria-expanded="isOpen"
             :aria-controls="panelId"
-            class="fb-touch-target fixed bottom-4 end-4 z-30 inline-flex items-center gap-2 rounded-full border border-fb-border bg-fb-foreground px-3.5 py-2 text-xs font-semibold text-fb-surface shadow-lg motion-safe:transition-colors hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring focus-visible:ring-offset-2"
+            :aria-label="toggleAriaLabel"
+            :style="toggleStyle"
+            class="fb-touch-target fixed end-4 z-30 inline-flex max-w-[calc(100vw-2rem)] items-center gap-2 rounded-full border border-fb-border bg-fb-foreground px-3.5 py-2 text-xs font-semibold text-fb-surface shadow-lg motion-safe:transition-colors hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring focus-visible:ring-offset-2"
             @click="togglePanel"
         >
             <svg
@@ -906,7 +973,7 @@ async function handleAutofill(): Promise<void> {
                 <path d="M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6Z" />
                 <path d="M12 20v-9M6.53 9C4.6 8.8 3 7.1 3 5M6 13H2M3 21c0-2.1 1.7-3.9 3.8-4M20.97 5c0 2.1-1.6 3.8-3.5 4M22 13h-4M17.2 17c2.1.1 3.8 1.9 3.8 4" />
             </svg>
-            <span>Inspector</span>
+            <span class="truncate">{{ toggleLabel }}</span>
         </button>
 
         <section
