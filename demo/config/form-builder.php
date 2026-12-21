@@ -3,16 +3,21 @@
 declare(strict_types=1);
 
 use App\Forms\ConditionsAndRemoteForm;
+use App\Forms\CustomExtensibilityForm;
 use App\Forms\DraftsAndAutosaveForm;
 use App\Forms\FreeformProjectForm;
+use App\Forms\GuestIntakeForm;
 use App\Forms\KitchenSinkForm;
 use App\Forms\LocalStorageDraftsForm;
 use App\Forms\ModalProjectForm;
 use App\Forms\OnboardingWizardForm;
+use App\Forms\PluginShowcaseForm;
 use App\Forms\RepeatersForm;
 use App\Forms\SecondaryValidationForm;
 use App\Forms\ValidationModesForm;
 use App\Forms\ViewAndFreeformForm;
+use App\Forms\WorkflowReviewForm;
+use App\Plugins\DemoShowcasePlugin;
 use Eidos\Forms\Support\NullTenantResolver;
 use Eidos\Forms\Support\PennantFeatureFlagResolver;
 
@@ -33,6 +38,10 @@ return [
         RepeatersForm::class,
         ViewAndFreeformForm::class,
         FreeformProjectForm::class,
+        WorkflowReviewForm::class,
+        PluginShowcaseForm::class,
+        CustomExtensibilityForm::class,
+        GuestIntakeForm::class,
     ],
 
     'defaults' => [
@@ -177,7 +186,9 @@ return [
         'playground_inertia_component' => 'Playground',
     ],
 
-    'plugins' => [],
+    'plugins' => [
+        DemoShowcasePlugin::class,
+    ],
 
     'schema' => [
         'driver' => env('FORM_BUILDER_SCHEMA_DRIVER', 'php'),
@@ -194,7 +205,9 @@ return [
 
     'features' => [
         'resolver' => PennantFeatureFlagResolver::class,
-        'flags' => [],
+        'flags' => [
+            'beta_notes' => (bool) env('DEMO_FEATURE_BETA_NOTES', true),
+        ],
     ],
 
     'spam' => [
@@ -253,7 +266,7 @@ return [
     ],
 
     'telemetry' => [
-        'driver' => env('FORM_BUILDER_TELEMETRY_DRIVER', 'null'),
+        'driver' => env('FORM_BUILDER_TELEMETRY_DRIVER', 'database'),
         'table' => 'form_telemetry',
         'retention_days' => 90,
     ],
@@ -286,5 +299,9 @@ return [
         'enabled' => false,
         'table' => 'form_partial_submissions',
         'ttl_days' => 14,
+    ],
+
+    'mcp' => [
+        'enabled' => (bool) env('FORM_BUILDER_MCP_ENABLED', false),
     ],
 ];
