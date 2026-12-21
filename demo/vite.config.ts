@@ -23,6 +23,34 @@ export default defineConfig({
     resolve: {
         alias: [
             {
+                find: '@eidos/laravel-forms/plugins/inputs',
+                replacement: path.resolve(__dirname, '../resources/js/plugins/inputs.ts'),
+            },
+            {
+                find: '@eidos/laravel-forms/plugins/rich-text',
+                replacement: path.resolve(__dirname, '../resources/js/plugins/rich-text.ts'),
+            },
+            {
+                find: '@eidos/laravel-forms/plugins/markdown',
+                replacement: path.resolve(__dirname, '../resources/js/plugins/markdown.ts'),
+            },
+            {
+                find: '@eidos/laravel-forms/plugins/matrix',
+                replacement: path.resolve(__dirname, '../resources/js/plugins/matrix.ts'),
+            },
+            {
+                find: '@eidos/laravel-forms/plugins/signature',
+                replacement: path.resolve(__dirname, '../resources/js/plugins/signature.ts'),
+            },
+            {
+                find: '@eidos/laravel-forms/plugins/cropper',
+                replacement: path.resolve(__dirname, '../resources/js/plugins/cropper.ts'),
+            },
+            {
+                find: '@eidos/laravel-forms/plugins',
+                replacement: path.resolve(__dirname, '../resources/js/plugins/index.ts'),
+            },
+            {
                 find: '@eidos/laravel-forms/dev',
                 replacement: path.resolve(__dirname, '../resources/js/dev.ts'),
             },
