@@ -365,10 +365,6 @@ final class WebhookUrlGuard
             $normalized[] = $pattern;
         }
 
-        if ($normalized === []) {
-            throw new WebhookSecurityException('Webhook allowed_hosts configuration contains no valid patterns.');
-        }
-
         return $normalized;
     }
 
