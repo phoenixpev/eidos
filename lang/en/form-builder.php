@@ -86,4 +86,16 @@ return [
         'revision_not_found' => 'The requested revision could not be found.',
         'submission_not_found' => 'The requested submission could not be found.',
     ],
+
+    'deferred_errors' => [
+        'processing_failed' => 'The submission could not be processed.',
+        'optimistic_lock_conflict' => 'This record was updated by someone else. Please reload and try again.',
+        'payload_verification_failed' => 'The submission payload could not be verified.',
+        'record_not_found' => 'The requested record could not be found.',
+        'validation_failed' => 'The submission could not be validated.',
+        'destination_failed' => 'The submission could not be delivered to its destination.',
+        'invalid_form' => 'The form could not be processed.',
+        'max_attempts_exceeded' => 'The submission failed after the maximum number of attempts.',
+        'dispatch_failed' => 'The submission could not be queued for processing.',
+    ],
 ];

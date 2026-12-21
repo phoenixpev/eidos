@@ -12,6 +12,7 @@ use Eidos\Forms\Support\Redactor;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Mail\Factory as MailFactory;
 use Illuminate\Mail\Mailable;
+use Throwable;
 
 final class MailDestinationDriver implements DestinationDriverContract
 {
@@ -48,21 +49,6 @@ final class MailDestinationDriver implements DestinationDriverContract
             return DestinationResult::failure('mail', 'Invalid bcc email address.');
         }
 
-        $replyTo = null;
-        if (array_key_exists('reply_to', $effective) && $effective['reply_to'] !== null && $effective['reply_to'] !== '') {
-            $replyToList = $this->normalizeEmails($effective['reply_to']);
-            if ($replyToList === null || count($replyToList) !== 1) {
-                return DestinationResult::failure('mail', 'Invalid reply_to email address.');
-            }
-
-            $replyTo = $replyToList[0];
-        } elseif (isset($effective['reply_to_field']) && is_string($effective['reply_to_field']) && $effective['reply_to_field'] !== '') {
-            $candidate = PathResolver::get($payload->data, $effective['reply_to_field']);
-            if (is_string($candidate) && $this->isValidEmail($candidate)) {
-                $replyTo = trim($candidate);
-            }
-        }
-
         $rawSubject = $effective['subject'] ?? null;
         $cleanedSubject = is_string($rawSubject) ? trim($this->stripHeaderBreaks($rawSubject)) : '';
         $hasExplicitSubject = $cleanedSubject !== '';
@@ -92,6 +78,21 @@ final class MailDestinationDriver implements DestinationDriverContract
                 if (! in_array($path, $excludedFields, true)) {
                     $excludedFields[] = $path;
                 }
+            }
+        }
+
+        $replyTo = null;
+        if (array_key_exists('reply_to', $effective) && $effective['reply_to'] !== null && $effective['reply_to'] !== '') {
+            $replyToList = $this->normalizeEmails($effective['reply_to']);
+            if ($replyToList === null || count($replyToList) !== 1) {
+                return DestinationResult::failure('mail', 'Invalid reply_to email address.');
+            }
+
+            $replyTo = $replyToList[0];
+        } elseif (isset($effective['reply_to_field']) && is_string($effective['reply_to_field']) && $effective['reply_to_field'] !== '') {
+            $candidate = PathResolver::get($data, $effective['reply_to_field']);
+            if (is_string($candidate) && $this->isValidEmail($candidate)) {
+                $replyTo = trim($candidate);
             }
         }
 
@@ -125,21 +126,35 @@ final class MailDestinationDriver implements DestinationDriverContract
         }
 
         $mailerName = $effective['mailer'] ?? null;
-        $factory = $this->resolveMailFactory();
-        $mailer = is_string($mailerName) && $mailerName !== ''
-            ? $factory->mailer($mailerName)
-            : $factory->mailer();
+        $resolvedMailerName = is_string($mailerName) && $mailerName !== '' ? $mailerName : null;
 
-        $pending = $mailer->to($to);
-        if ($cc !== []) {
-            $pending->cc($cc);
+        try {
+            $factory = $this->resolveMailFactory();
+            $mailer = $resolvedMailerName !== null
+                ? $factory->mailer($resolvedMailerName)
+                : $factory->mailer();
+
+            $pending = $mailer->to($to);
+            if ($cc !== []) {
+                $pending->cc($cc);
+            }
+
+            if ($bcc !== []) {
+                $pending->bcc($bcc);
+            }
+
+            $pending->send($mailable);
+        } catch (Throwable $exception) {
+            return DestinationResult::failure(
+                driver: 'mail',
+                message: 'mail_delivery_failed',
+                meta: [
+                    'error_code' => 'mail_transport_failed',
+                    'mailer' => $resolvedMailerName,
+                    'exception' => $exception::class,
+                ],
+            );
         }
-
-        if ($bcc !== []) {
-            $pending->bcc($bcc);
-        }
-
-        $pending->send($mailable);
 
         return DestinationResult::success(
             driver: 'mail',
@@ -380,7 +395,7 @@ final class MailDestinationDriver implements DestinationDriverContract
         $count = count($segments);
 
         foreach ($patterns as $pattern) {
-            if (count($pattern) !== $count) {
+            if (count($pattern) > $count) {
                 continue;
             }
 

@@ -161,6 +161,33 @@ it('rejects all blocked IPv4, IPv6, and IPv4-mapped IPv6 CIDR ranges', function 
     'ipv4-mapped rfc1918 10/8' => ['::ffff:10.0.0.1'],
     'ipv4-mapped rfc1918 192.168/16' => ['::ffff:192.168.1.1'],
     'ipv4-mapped hex loopback' => ['::ffff:7f00:1'],
+    'ipv6 ipv4-compatible loopback' => ['::127.0.0.1'],
+    'ipv6 ipv4-compatible public' => ['::93.184.216.34'],
+    'ipv6 ipv4-translated' => ['::ffff:0:93.184.216.34'],
+    'ipv6 6to4' => ['2002:7f00:1::1'],
+    'ipv6 teredo' => ['2001::1'],
+    'ipv6 site-local deprecated' => ['fec0::1'],
+    'ipv6 benchmarking' => ['2001:2::1'],
+    'ipv6 orchid' => ['2001:10::1'],
+    'ipv6 orchidv2' => ['2001:20::1'],
+]);
+
+it('fails closed when non-empty allowed_hosts contains invalid entries or normalizes to empty', function (mixed $allowedHosts): void {
+    $guard = new WebhookUrlGuard(static fn (): array => ['93.184.216.34']);
+
+    expect(static fn () => $guard->assertSafe('https://hooks.example.com/in', ['allowed_hosts' => $allowedHosts]))
+        ->toThrow(WebhookSecurityException::class);
+})->with([
+    'non-array string' => ['hooks.example.com'],
+    'non-string entry' => [[123]],
+    'empty string entry' => [['']],
+    'whitespace only' => [['   ']],
+    'bare wildcard' => [['*']],
+    'wildcard dot empty' => [['*.']],
+    'mid-label wildcard' => [['hooks.*.example.com']],
+    'partial wildcard' => [['*example.com']],
+    'double wildcard' => [['*.*.example.com']],
+    'mixed valid and invalid' => [['hooks.example.com', 'bad*pattern.com']],
 ]);
 
 it('fails closed when DNS resolution returns zero IPs or invalid IPs', function (array $resolvedIps): void {

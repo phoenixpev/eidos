@@ -93,6 +93,7 @@ final class RevisionStore
                 $existing = $this->applyTenantScope($connection->table($this->table), $tenantIdString)
                     ->where('form_key', $formKey)
                     ->where('idempotency_key', $payload->idempotencyKey)
+                    ->lockForUpdate()
                     ->first();
 
                 if ($existing !== null) {
@@ -109,7 +110,12 @@ final class RevisionStore
                 ownerKey: $payload->ownerKey,
             );
 
-            $rawMax = $scopeQuery->max('revision_number');
+            $rawMax = $scopeQuery
+                ->select('revision_number')
+                ->orderByDesc('revision_number')
+                ->limit(1)
+                ->lockForUpdate()
+                ->value('revision_number');
             $nextRevisionNumber = (is_int($rawMax) ? $rawMax : (is_numeric($rawMax) ? (int) $rawMax : 0)) + 1;
 
             $id = Str::orderedUuid()->toString();
@@ -264,6 +270,7 @@ final class RevisionStore
         ?Request $request,
     ): array {
         $unauthorizedPatterns = self::compilePatterns($serializer->getUnauthorizedPaths($form, $request));
+        $blockBuilderPatterns = self::compilePatterns($serializer->getBlockBuilderPaths($form, $request));
         $redactedPatterns = self::compilePatterns($form->getRedactedPaths());
 
         /** @var array<string, array{old: mixed, new: mixed}> $sanitized */
@@ -278,7 +285,10 @@ final class RevisionStore
             $old = $entry['old'];
             $new = $entry['new'];
 
-            if ($unauthorizedPatterns !== []) {
+            if ($blockBuilderPatterns !== [] && self::matchesExactPattern($segments, $blockBuilderPatterns)) {
+                $old = is_array($old) ? $serializer->stripUnauthorizedValueAtPath($form, $path, $old, $request) : $old;
+                $new = is_array($new) ? $serializer->stripUnauthorizedValueAtPath($form, $path, $new, $request) : $new;
+            } elseif ($unauthorizedPatterns !== []) {
                 $old = self::stripNestedMatching($old, $segments, $unauthorizedPatterns);
                 $new = self::stripNestedMatching($new, $segments, $unauthorizedPatterns);
             }
@@ -471,6 +481,8 @@ final class RevisionStore
             $query->where('subject_id', $subjectId);
             if ($subjectType !== null) {
                 $query->where('subject_type', $subjectType);
+            } else {
+                $query->whereNull('subject_type');
             }
         } else {
             $query->whereNull('subject_id')
@@ -600,7 +612,7 @@ final class RevisionStore
             return null;
         }
 
-        if (self::matchesExactPattern($currentSegments, $patterns)) {
+        if (self::matchesOrUnderAnyPattern($currentSegments, $patterns)) {
             return Redactor::MASK;
         }
 
