@@ -44,6 +44,18 @@ use RuntimeException;
 use Throwable;
 use WeakMap;
 
+/**
+ * Archive repository for immutable compiled static form schemas.
+ *
+ * Schema hash domains (NOT interchangeable):
+ * - {@see SchemaArchiveContract::ensure()} / {@see SchemaArchiveContract::hash()} compute the
+ *   **archive snapshot hash** (presentation-inclusive). This is the canonical value stored in
+ *   every DB `schema_hash` column referencing `form_schema_versions`:
+ *   `form_submissions`, `form_drafts`, `form_autosaves`, `form_revisions`, and
+ *   `form_consent_snapshots`.
+ * - {@see SchemaSerializer::computeSchemaHash()} computes the **runtime wire/blueprint drift hash**
+ *   (minimal nodes) and MUST NOT be substituted for `form_schema_versions.schema_hash`.
+ */
 final class SchemaArchive implements SchemaArchiveContract
 {
     public const FORMAT_VERSION = 1;
@@ -201,6 +213,28 @@ final class SchemaArchive implements SchemaArchiveContract
     }
 
     /**
+     * Count archived schemas older than `$olderThanDays` that are not referenced by any registered table.
+     */
+    public function countUnreferenced(int $olderThanDays = 365): int
+    {
+        $cutoff = CarbonImmutable::now('UTC')->subDays(max(0, $olderThanDays))->toDateTimeString();
+        $connection = $this->connection();
+        if (! $connection instanceof Connection) {
+            throw new RuntimeException('Schema archive connection must be an instance of '.Connection::class.'.');
+        }
+
+        $schemaTable = $this->tableName();
+        $activeReferences = $this->resolveActiveReferenceTables($connection);
+
+        $query = $connection->table($schemaTable)
+            ->where('first_seen_at', '<', $cutoff);
+
+        $this->applyActiveReferenceGuards($query, $schemaTable, $activeReferences);
+
+        return $query->count();
+    }
+
+    /**
      * Delete archived schemas older than `$olderThanDays` that are not referenced by any registered table.
      */
     public function pruneUnreferenced(int $olderThanDays = 365): int
@@ -211,8 +245,85 @@ final class SchemaArchive implements SchemaArchiveContract
             throw new RuntimeException('Schema archive connection must be an instance of '.Connection::class.'.');
         }
 
-        $schemaBuilder = $connection->getSchemaBuilder();
         $schemaTable = $this->tableName();
+        $activeReferences = $this->resolveActiveReferenceTables($connection);
+        $cache = $this->resolveCache();
+        $totalDeleted = 0;
+        /** @var int|string|null $lastId */
+        $lastId = null;
+
+        while (true) {
+            $query = $connection->table($schemaTable)
+                ->select(['id', 'schema_hash'])
+                ->where('first_seen_at', '<', $cutoff)
+                ->orderBy('id')
+                ->limit(self::PRUNE_CHUNK_SIZE);
+
+            if ($lastId !== null) {
+                $query->where('id', '>', $lastId);
+            }
+
+            $this->applyActiveReferenceGuards($query, $schemaTable, $activeReferences);
+
+            $rows = $query->get();
+            if ($rows->isEmpty()) {
+                break;
+            }
+
+            $ids = [];
+            $hashes = [];
+            /** @var int|string|null $batchLastId */
+            $batchLastId = null;
+
+            foreach ($rows as $row) {
+                if (property_exists($row, 'id') && (is_int($row->id) || is_string($row->id))) {
+                    $ids[] = $row->id;
+                    $batchLastId = $row->id;
+                }
+                if (property_exists($row, 'schema_hash') && is_string($row->schema_hash)) {
+                    $hashes[] = $row->schema_hash;
+                }
+            }
+
+            if ($batchLastId === null) {
+                break;
+            }
+
+            $lastId = $batchLastId;
+
+            // Forget candidate cache entries before deleting so concurrent ensure() calls fall through
+            // to insertOrIgnore() rather than skipping archival on a stale warm cache hit.
+            if ($cache !== null && $hashes !== []) {
+                $cacheKeys = array_map(
+                    static fn (string $hash): string => self::knownHashCacheKey($hash),
+                    $hashes,
+                );
+                $cache->deleteMultiple($cacheKeys);
+            }
+
+            $deleted = $connection->transaction(function () use ($connection, $schemaTable, $ids, $activeReferences): int {
+                $deleteQuery = $connection->table($schemaTable)->whereIn('id', $ids);
+                $this->applyActiveReferenceGuards($deleteQuery, $schemaTable, $activeReferences);
+
+                return $deleteQuery->delete();
+            });
+
+            $totalDeleted += $deleted;
+
+            if ($rows->count() < self::PRUNE_CHUNK_SIZE) {
+                break;
+            }
+        }
+
+        return $totalDeleted;
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    private function resolveActiveReferenceTables(Connection $connection): array
+    {
+        $schemaBuilder = $connection->getSchemaBuilder();
 
         /** @var array<string, string> $activeReferences */
         $activeReferences = [];
@@ -222,59 +333,21 @@ final class SchemaArchive implements SchemaArchiveContract
             }
         }
 
-        $cache = $this->resolveCache();
-        $totalDeleted = 0;
+        return $activeReferences;
+    }
 
-        while (true) {
-            $query = $connection->table($schemaTable)
-                ->select(['id', 'schema_hash'])
-                ->where('first_seen_at', '<', $cutoff)
-                ->orderBy('id')
-                ->limit(self::PRUNE_CHUNK_SIZE);
-
-            foreach ($activeReferences as $refTable => $refColumn) {
-                $query->whereNotExists(static function (QueryBuilder $sub) use ($schemaTable, $refTable, $refColumn): void {
-                    $sub->selectRaw('1')
-                        ->from($refTable)
-                        ->whereColumn("{$refTable}.{$refColumn}", "{$schemaTable}.schema_hash");
-                });
-            }
-
-            $rows = $query->get();
-            if ($rows->isEmpty()) {
-                break;
-            }
-
-            $ids = [];
-            $hashes = [];
-            foreach ($rows as $row) {
-                if (property_exists($row, 'id') && (is_int($row->id) || is_string($row->id))) {
-                    $ids[] = $row->id;
-                }
-                if (property_exists($row, 'schema_hash') && is_string($row->schema_hash)) {
-                    $hashes[] = $row->schema_hash;
-                }
-            }
-
-            if ($ids === []) {
-                break;
-            }
-
-            $deleted = $connection->table($schemaTable)->whereIn('id', $ids)->delete();
-            $totalDeleted += $deleted;
-
-            if ($cache !== null) {
-                foreach ($hashes as $hash) {
-                    $cache->forget(self::knownHashCacheKey($hash));
-                }
-            }
-
-            if ($deleted === 0) {
-                break;
-            }
+    /**
+     * @param  array<string, string>  $activeReferences
+     */
+    private function applyActiveReferenceGuards(QueryBuilder $query, string $schemaTable, array $activeReferences): void
+    {
+        foreach ($activeReferences as $refTable => $refColumn) {
+            $query->whereNotExists(static function (QueryBuilder $sub) use ($schemaTable, $refTable, $refColumn): void {
+                $sub->selectRaw('1')
+                    ->from($refTable)
+                    ->whereColumn("{$refTable}.{$refColumn}", "{$schemaTable}.schema_hash");
+            });
         }
-
-        return $totalDeleted;
     }
 
     /**

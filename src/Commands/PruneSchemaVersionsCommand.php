@@ -4,11 +4,9 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Commands;
 
-use Carbon\CarbonImmutable;
 use Eidos\Forms\Models\FormSchemaVersion;
 use Eidos\Forms\Schema\History\SchemaArchive;
 use Illuminate\Console\Command;
-use Illuminate\Database\Query\Builder as QueryBuilder;
 
 final class PruneSchemaVersionsCommand extends Command
 {
@@ -36,8 +34,16 @@ final class PruneSchemaVersionsCommand extends Command
             return self::FAILURE;
         }
 
+        $model = new FormSchemaVersion;
+        $table = $model->getTable();
+        if (! $model->getConnection()->getSchemaBuilder()->hasTable($table)) {
+            $this->warn("Table [{$table}] does not exist; skipping schema version pruning.");
+
+            return self::SUCCESS;
+        }
+
         if ((bool) $this->option('dry-run')) {
-            $wouldDelete = $this->countUnreferenced($archive, $olderThanDays);
+            $wouldDelete = $archive->countUnreferenced($olderThanDays);
             $this->info("[dry-run] Would prune {$wouldDelete} unreferenced schema version(s) older than {$olderThanDays} day(s).");
 
             return self::SUCCESS;
@@ -47,31 +53,5 @@ final class PruneSchemaVersionsCommand extends Command
         $this->info("Pruned {$deleted} unreferenced schema version(s) older than {$olderThanDays} day(s).");
 
         return self::SUCCESS;
-    }
-
-    private function countUnreferenced(SchemaArchive $archive, int $olderThanDays): int
-    {
-        $model = new FormSchemaVersion;
-        $connection = $model->getConnection();
-        $schemaTable = $model->getTable();
-        $schemaBuilder = $connection->getSchemaBuilder();
-        $cutoff = CarbonImmutable::now('UTC')->subDays($olderThanDays)->toDateTimeString();
-
-        $query = $connection->table($schemaTable)
-            ->where('first_seen_at', '<', $cutoff);
-
-        foreach ($archive->getReferenceTables() as $refTable => $refColumn) {
-            if (! $schemaBuilder->hasTable($refTable) || ! $schemaBuilder->hasColumn($refTable, $refColumn)) {
-                continue;
-            }
-
-            $query->whereNotExists(static function (QueryBuilder $sub) use ($schemaTable, $refTable, $refColumn): void {
-                $sub->selectRaw('1')
-                    ->from($refTable)
-                    ->whereColumn("{$refTable}.{$refColumn}", "{$schemaTable}.schema_hash");
-            });
-        }
-
-        return $query->count();
     }
 }
