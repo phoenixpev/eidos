@@ -171,7 +171,6 @@ import { useFormBuilderRegistry, useOptionalFormRuntime } from '../../composable
 import { getClearedValue } from '../../engine/clearHidden';
 import { valuesEqual } from '../../engine/evaluateCondition';
 import { DATA_SLOT } from '../../registry/constants';
-import type { ActiveFilterChip, FieldSchema } from '../../types';
 
 const props = withDefaults(
     defineProps<{
