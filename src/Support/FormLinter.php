@@ -13,6 +13,7 @@ use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\OptionProviderContract;
 use Eidos\Forms\Contracts\ProvidesLintChecks;
 use Eidos\Forms\Enums\FormMode;
+use Eidos\Forms\Enums\OversizePolicy;
 use Eidos\Forms\Exceptions\FormulaException;
 use Eidos\Forms\Exceptions\InvalidInboxProjectionException;
 use Eidos\Forms\Fields\AbstractDisplayElement;
@@ -1658,6 +1659,13 @@ final class FormLinter
 
         $maxFileSizeKb = $field->getMaxFileSizeKb();
         if ($maxFileSizeKb === null) {
+            $rawGlobalMax = $this->readLinterConfig('form-builder.uploads.max_size_kb', 10240);
+            $maxFileSizeKb = is_int($rawGlobalMax) && $rawGlobalMax > 0
+                ? $rawGlobalMax
+                : (is_numeric($rawGlobalMax) && (int) $rawGlobalMax > 0 ? (int) $rawGlobalMax : null);
+        }
+
+        if ($maxFileSizeKb === null) {
             return;
         }
 
@@ -1697,6 +1705,24 @@ final class FormLinter
             ? $scanConfig->onError
             : (is_string($globalOnError) ? trim($globalOnError) : 'reject');
 
+        $globalDriver = $this->readLinterConfig('form-builder.file_scanning.driver', 'clamav');
+        $effectiveDriver = $scanConfig !== null && $scanConfig->driver !== null
+            ? $scanConfig->driver
+            : (is_string($globalDriver) && trim($globalDriver) !== '' ? trim($globalDriver) : 'clamav');
+
+        $globalRequireClean = $this->readLinterConfig('form-builder.file_scanning.require_clean', true);
+        $effectiveRequireClean = $scanConfig !== null && $scanConfig->requireClean !== null
+            ? $scanConfig->requireClean
+            : (bool) $globalRequireClean;
+
+        $globalOnOversize = $this->readLinterConfig('form-builder.file_scanning.on_oversize', OversizePolicy::Reject->value);
+        $effectiveOnOversize = match (true) {
+            $scanConfig?->onOversize !== null => $scanConfig->onOversize->value,
+            $globalOnOversize instanceof OversizePolicy => $globalOnOversize->value,
+            is_string($globalOnOversize) => trim($globalOnOversize),
+            default => OversizePolicy::Reject->value,
+        };
+
         $env = $this->readLinterEnvironment();
         $isProduction = in_array(strtolower($env), ['production', 'prod'], true);
 
@@ -1709,6 +1735,33 @@ final class FormLinter
                 meta: [
                     'environment' => $env,
                     'onError' => $effectiveOnError,
+                ],
+            );
+        }
+
+        if ($isProduction && $effectiveDriver === 'null' && ! $effectiveRequireClean && ($effectiveEnabled || $scanConfig?->driver === 'null' || $scanConfig?->requireClean === false)) {
+            $diagnostics[] = $this->diagnostic(
+                rule: 'scan_null_driver_in_production',
+                severity: 'warning',
+                path: null,
+                message: "Form [{$formKey}] uses the null file scanner driver with require_clean = false in production.",
+                meta: [
+                    'environment' => $env,
+                    'driver' => $effectiveDriver,
+                    'requireClean' => false,
+                ],
+            );
+        }
+
+        if ($isProduction && $effectiveOnOversize === OversizePolicy::Allow->value && ($effectiveEnabled || $scanConfig?->onOversize === OversizePolicy::Allow)) {
+            $diagnostics[] = $this->diagnostic(
+                rule: 'scan_oversize_fail_open_in_production',
+                severity: 'warning',
+                path: null,
+                message: "Form [{$formKey}] allows unscanned oversized uploads (on_oversize = 'allow') in production.",
+                meta: [
+                    'environment' => $env,
+                    'onOversize' => $effectiveOnOversize,
                 ],
             );
         }
