@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Eidos\Forms\Drivers\Pdf;
 
 use Illuminate\Container\Container as IlluminateContainer;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use InvalidArgumentException;
 
 final readonly class PdfOptions
@@ -154,9 +153,6 @@ final readonly class PdfOptions
         }
 
         $config = $container->make('config');
-        if (! $config instanceof ConfigRepository) {
-            return [];
-        }
 
         $pdf = $config->get('form-builder.pdf', []);
         if (! is_array($pdf)) {

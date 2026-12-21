@@ -7,9 +7,11 @@ use Eidos\Forms\Http\Controllers\DeferredSubmissionStatusController;
 use Eidos\Forms\Http\Controllers\DraftController;
 use Eidos\Forms\Http\Controllers\LookupController;
 use Eidos\Forms\Http\Controllers\OptionsController;
+use Eidos\Forms\Http\Controllers\PdfExportController;
 use Eidos\Forms\Http\Controllers\PlaygroundController;
 use Eidos\Forms\Http\Controllers\RevisionController;
 use Eidos\Forms\Http\Controllers\SchemaController;
+use Eidos\Forms\Http\Controllers\TelemetryController;
 use Eidos\Forms\Http\Controllers\TemplateController;
 use Eidos\Forms\Http\Controllers\TempUploadController;
 use Eidos\Forms\Http\Controllers\ValidateFormController;
@@ -184,6 +186,22 @@ Route::prefix(is_string($prefix) ? $prefix : '_form-builder')
                 FormRateLimiter::class.':options',
             ])
             ->name('submissions.status');
+
+        Route::post('/{formKey}/pdf', PdfExportController::class)
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':pdf',
+            ])
+            ->name('pdf');
+
+        Route::post('/{formKey}/telemetry', TelemetryController::class)
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':telemetry',
+            ])
+            ->name('telemetry');
 
         if (DevToolsGate::isPlaygroundEnabled(app())) {
             Route::get('/playground', PlaygroundController::class)

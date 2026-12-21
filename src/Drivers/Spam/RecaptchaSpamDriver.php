@@ -6,7 +6,6 @@ namespace Eidos\Forms\Drivers\Spam;
 
 use Eidos\Forms\Contracts\SpamDriverContract;
 use Illuminate\Container\Container as IlluminateContainer;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -221,9 +220,6 @@ final class RecaptchaSpamDriver implements SpamDriverContract
         }
 
         $config = $container->make('config');
-        if (! $config instanceof ConfigRepository) {
-            return [];
-        }
 
         $base = [];
         foreach (['failure_mode', 'timeout_seconds', 'connect_timeout_seconds'] as $key) {

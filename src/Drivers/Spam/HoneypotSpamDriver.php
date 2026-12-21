@@ -6,7 +6,6 @@ namespace Eidos\Forms\Drivers\Spam;
 
 use Eidos\Forms\Contracts\SpamDriverContract;
 use Illuminate\Container\Container as IlluminateContainer;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use JsonException;
@@ -232,9 +231,6 @@ final class HoneypotSpamDriver implements SpamDriverContract
         }
 
         $config = $container->make('config');
-        if (! $config instanceof ConfigRepository) {
-            return [];
-        }
 
         $raw = $config->get('form-builder.spam.honeypot', []);
 
@@ -280,9 +276,6 @@ final class HoneypotSpamDriver implements SpamDriverContract
         }
 
         $config = $container->make('config');
-        if (! $config instanceof ConfigRepository) {
-            return '';
-        }
 
         $appKey = $config->get('app.key');
 

@@ -109,9 +109,6 @@ final class PluginRegistry
         }
     }
 
-    /**
-     * @param  FormPluginContract|string  $plugin
-     */
     private function resolvePlugin(FormPluginContract|string $plugin): FormPluginContract
     {
         if ($plugin instanceof FormPluginContract) {

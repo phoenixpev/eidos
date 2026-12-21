@@ -12,6 +12,11 @@ trait HasAuthorization
 
     protected Closure|bool $canEditRule = true;
 
+    /** @var string|list<string>|null */
+    protected string|array|null $featureFlag = null;
+
+    protected bool $featureFlagNegated = false;
+
     public function canSee(Closure|bool $condition): static
     {
         $this->canSeeRule = $condition;
@@ -24,6 +29,41 @@ trait HasAuthorization
         $this->canEditRule = $condition;
 
         return $this;
+    }
+
+    /**
+     * @param  string|array<array-key, string>  $feature
+     */
+    public function whenFeature(string|array $feature): static
+    {
+        $this->featureFlag = is_array($feature) ? array_values($feature) : $feature;
+        $this->featureFlagNegated = false;
+
+        return $this;
+    }
+
+    /**
+     * @param  string|array<array-key, string>  $feature
+     */
+    public function unlessFeature(string|array $feature): static
+    {
+        $this->featureFlag = is_array($feature) ? array_values($feature) : $feature;
+        $this->featureFlagNegated = true;
+
+        return $this;
+    }
+
+    /**
+     * @return string|list<string>|null
+     */
+    public function getFeatureFlag(): string|array|null
+    {
+        return $this->featureFlag;
+    }
+
+    public function isFeatureFlagNegated(): bool
+    {
+        return $this->featureFlagNegated;
     }
 
     /**

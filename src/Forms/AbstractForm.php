@@ -12,6 +12,7 @@ use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\DestinationDriverContract;
 use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
+use Eidos\Forms\Contracts\PdfDriverContract;
 use Eidos\Forms\DataProviders\OptionContext;
 use Eidos\Forms\DataProviders\OptionItem;
 use Eidos\Forms\Drivers\Autosave\AutosaveKey;
@@ -22,6 +23,8 @@ use Eidos\Forms\Drivers\Destination\DestinationResult;
 use Eidos\Forms\Drivers\Destination\EloquentDestinationDriver;
 use Eidos\Forms\Drivers\Draft\DraftKey;
 use Eidos\Forms\Drivers\Draft\DraftManager;
+use Eidos\Forms\Drivers\Pdf\PdfManager;
+use Eidos\Forms\Drivers\Pdf\PdfOptions;
 use Eidos\Forms\Enums\FormMode;
 use Eidos\Forms\Enums\PostSubmitBehavior;
 use Eidos\Forms\Events\FormSubmitted;
@@ -29,6 +32,7 @@ use Eidos\Forms\Exceptions\FormBuilderException;
 use Eidos\Forms\Exceptions\FormValidationException;
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Exceptions\OptimisticLockException;
+use Eidos\Forms\Export\FormHtmlRenderer;
 use Eidos\Forms\Export\JsonSchemaExporter;
 use Eidos\Forms\Fields\AbstractField;
 use Eidos\Forms\Fields\CheckboxGroup;
@@ -56,6 +60,7 @@ use Eidos\Forms\Persistence\TempUploadStore;
 use Eidos\Forms\Pipelines\SubmissionContext;
 use Eidos\Forms\Pipelines\SubmissionPipeline;
 use Eidos\Forms\SchemaSerializer;
+use Eidos\Forms\Security\SpamGuard;
 use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\ContextTokenPayload;
 use Eidos\Forms\Support\FieldEncryption;
@@ -86,6 +91,7 @@ use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use ReflectionClass;
 use stdClass;
+use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 
 abstract class AbstractForm
@@ -577,7 +583,7 @@ abstract class AbstractForm
             form: $this,
             request: $request,
             includeSensitive: $includeSensitive,
-            internalKeys: self::INTERNAL_KEYS,
+            internalKeys: $this->effectiveInternalKeys(),
         );
     }
 
@@ -594,7 +600,7 @@ abstract class AbstractForm
             form: $this,
             request: $request,
             includeSensitive: $includeSensitive,
-            internalKeys: self::INTERNAL_KEYS,
+            internalKeys: $this->effectiveInternalKeys(),
         );
     }
 
@@ -617,8 +623,87 @@ abstract class AbstractForm
             includeSensitive: $includeSensitive,
             title: $title ?? 'Eidos Forms API',
             apiVersion: $apiVersion,
-            internalKeys: self::INTERNAL_KEYS,
+            internalKeys: $this->effectiveInternalKeys(),
         );
+    }
+
+    /**
+     * Render the form schema and values into raw PDF bytes via the configured PDF driver.
+     *
+     * @param  array<string, mixed>  $values
+     * @param  array<string, mixed>  $options
+     */
+    public function toPdf(array $values = [], array $options = [], ?Request $request = null): string
+    {
+        $container = $this->resolveContainer();
+        $config = $this->getConfig();
+        $serializer = $this->resolveSerializer($container);
+
+        $serialized = $serializer->serialize($this, $request, encryptHistory: false);
+        /** @var array<array-key, array<string, mixed>> $schemaNodes */
+        $schemaNodes = is_array($serialized['schema'] ?? null) ? $serialized['schema'] : [];
+
+        if ($values === []) {
+            $initial = $serialized['initialValues'] ?? [];
+            $resolvedValues = is_array($initial) ? $initial : [];
+        } else {
+            $resolvedValues = $values;
+            $serializer->stripUnauthorizedValues($this, $resolvedValues, $request);
+        }
+
+        /** @var array<string, mixed> $resolvedValues */
+        $redactedPaths = array_values(array_unique([
+            ...$this->getRedactedPaths(),
+            ...$this->getEncryptedPaths(),
+            ...$this->getSensitivePaths(),
+        ]));
+
+        $mergedOptions = [...$config->getPdfOptions(), ...$options];
+        $pdfOptions = PdfOptions::fromConfig($mergedOptions);
+        $title = $pdfOptions->title !== null && trim($pdfOptions->title) !== ''
+            ? $pdfOptions->title
+            : Str::headline($this->id());
+
+        $html = $container->make(FormHtmlRenderer::class)->render(
+            nodes: $schemaNodes,
+            values: $resolvedValues,
+            title: $title,
+            redactedPaths: $redactedPaths,
+            options: $pdfOptions,
+        );
+
+        $driver = $container->make(PdfManager::class)->driver($config->getPdfDriver());
+        if (! $driver instanceof PdfDriverContract) {
+            throw new \UnexpectedValueException('Configured PDF driver must implement '.PdfDriverContract::class.'.');
+        }
+
+        return $driver->render($html, $pdfOptions);
+    }
+
+    /**
+     * Render and return a downloadable PDF HTTP response.
+     *
+     * @param  array<string, mixed>  $values
+     * @param  array<string, mixed>  $options
+     */
+    public function downloadPdf(array $values = [], array $options = [], ?Request $request = null): SymfonyResponse
+    {
+        $bytes = $this->toPdf($values, $options, $request);
+        $pdfOptions = PdfOptions::fromConfig([...$this->getConfig()->getPdfOptions(), ...$options]);
+
+        return new SymfonyResponse($bytes, 200, [
+            'Content-Type' => 'application/pdf',
+            'Content-Disposition' => 'attachment; filename="'.$pdfOptions->sanitizedFilename().'"',
+            'X-Content-Type-Options' => 'nosniff',
+        ]);
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getSensitivePaths(): array
+    {
+        return $this->collectSecurityPaths(static fn (FieldContract $field): bool => $field->isSensitive());
     }
 
     /**
@@ -1049,6 +1134,21 @@ abstract class AbstractForm
             user: $request->user(),
             meta: [],
         );
+
+        $isPrecognition = strtolower((string) $request->header('Precognition', '')) === 'true'
+            || $request->hasHeader('Precognition-Validate-Only');
+        $spamDrivers = $this->resolveEffectiveSpamDrivers($container, $config);
+        if (! $isPrecognition && $spamDrivers !== [] && $container->bound(SpamGuard::class)) {
+            $container->make(SpamGuard::class)->verify(
+                request: $request,
+                formKey: $this->id(),
+                drivers: $spamDrivers,
+                overrides: $config->getSpamOverrides(),
+                isPrecognition: false,
+                errorBag: $this->errorBag(),
+                asJsonResponse: $expectsPlainJson,
+            );
+        }
 
         $validator = $container->make(FormValidator::class);
 
@@ -3531,12 +3631,52 @@ abstract class AbstractForm
     private function extractRequestPayload(Request $request): array
     {
         $payload = $request->all();
-        foreach (self::INTERNAL_KEYS as $key) {
+        foreach ($this->effectiveInternalKeys() as $key) {
             unset($payload[$key]);
         }
 
         /** @var array<string, mixed> $payload */
         return $payload;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function effectiveInternalKeys(): array
+    {
+        $internalKeys = self::INTERNAL_KEYS;
+
+        $container = $this->resolveContainer();
+        if ($container->bound(SpamGuard::class)) {
+            $internalKeys = [
+                ...$internalKeys,
+                ...$container->make(SpamGuard::class)->internalKeys($this->getConfig()->getSpamOverrides()),
+            ];
+        }
+
+        return array_values(array_unique($internalKeys));
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function resolveEffectiveSpamDrivers(Container $container, FormConfig $config): array
+    {
+        $spamConfig = $config->getSpamConfig();
+        if ($spamConfig !== null) {
+            return $spamConfig->hasActiveDrivers() ? $spamConfig->drivers : [];
+        }
+
+        if (! $container->bound('config')) {
+            return [];
+        }
+
+        $defaultDriver = $container->make('config')->get('form-builder.spam.default', 'null');
+        if (is_string($defaultDriver) && trim($defaultDriver) !== '' && trim($defaultDriver) !== 'null') {
+            return [trim($defaultDriver)];
+        }
+
+        return [];
     }
 
     /**
