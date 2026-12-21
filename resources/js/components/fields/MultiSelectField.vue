@@ -32,10 +32,22 @@ import FormModal, {
     MAX_MODAL_NESTING_DEPTH,
 } from '../core/FormModal.vue';
 import FieldWrapper from './shared/FieldWrapper.vue';
-import OptionTemplateRenderer from './shared/OptionTemplateRenderer.vue';
+import OptionTemplateRenderer, {
+    appendAllowOtherOption,
+    applyExclusiveSelection,
+    findOtherEntry,
+    formatClearedAnnouncement,
+    getMultiEntryValue,
+    isOtherValueObject,
+    readMultiOtherText,
+    resolveAllowOtherConfig,
+    resolveExclusiveOptions,
+    type OptionOtherValue,
+} from './shared/OptionTemplateRenderer.vue';
 import RemoteOptionsFooter from './shared/RemoteOptionsFooter.vue';
 
-type MultiValue = Array<string | number>;
+type MultiValueItem = string | number | OptionOtherValue;
+type MultiValue = MultiValueItem[];
 
 const props = defineProps<FieldComponentProps<MultiValue | null>>();
 
@@ -56,6 +68,7 @@ const localCreatedOptions = ref<OptionItem[]>([]);
 const createModalOpen = shallowRef(false);
 const createPrefillValue = shallowRef('');
 const createStatusMessage = shallowRef<string | null>(null);
+const exclusiveAnnouncement = shallowRef('');
 const searchInputRef = useTemplateRef<HTMLInputElement>('searchInput');
 const triggerRef = useTemplateRef<HTMLButtonElement>('triggerEl');
 const listboxRef = useTemplateRef<HTMLElement>('listboxEl');
@@ -117,9 +130,26 @@ const effectiveFieldState = computed(() =>
     runtime ? runtime.getFieldState(props.field, rowScope.value) : null,
 );
 
+const allowOtherConfig = computed(() => resolveAllowOtherConfig(props.field.props));
+const exclusiveOptions = computed(() => resolveExclusiveOptions(props.field.props));
+
 const selectedValues = computed<MultiValue>(() =>
     Array.isArray(props.modelValue) ? props.modelValue : [],
 );
+const selectedScalarValues = computed<Array<string | number>>(() =>
+    selectedValues.value.map(getMultiEntryValue),
+);
+const isOtherSelected = computed<boolean>(
+    () =>
+        allowOtherConfig.value !== null &&
+        selectedScalarValues.value.includes(allowOtherConfig.value.sentinel),
+);
+const otherText = computed<string>(() =>
+    allowOtherConfig.value
+        ? readMultiOtherText(selectedValues.value, allowOtherConfig.value.sentinel)
+        : '',
+);
+const otherInputId = computed(() => `${props.id}-other`);
 
 const remote = useRemoteOptions({
     path: () => props.field.path,
@@ -129,26 +159,37 @@ const remote = useRemoteOptions({
     rowScope: () => rowScope.value,
     visible: () => effectiveFieldState.value?.visible ?? true,
     fetchAllowed: () => effectiveFieldState.value?.fetchAllowed ?? true,
-    currentValue: () => selectedValues.value,
+    currentValue: () => selectedScalarValues.value,
     onClearValue: () => {
+        exclusiveAnnouncement.value = '';
         emit('update:modelValue', []);
     },
     onFilterValues: (validValues) => {
-        emit('update:modelValue', validValues);
+        const sentinel = allowOtherConfig.value?.sentinel;
+        const existingOther = sentinel
+            ? findOtherEntry(selectedValues.value, sentinel)
+            : null;
+        if (existingOther === null) {
+            emit('update:modelValue', validValues);
+            return;
+        }
+        const withoutSentinel = validValues.filter((val) => val !== sentinel);
+        emit('update:modelValue', [...withoutSentinel, existingOther]);
     },
     onLoaded: (payload) => {
         runtime?.emitEvent('remote-loaded', payload);
     },
 });
 
-const sourceOptions = computed<OptionItem[]>(() =>
-    isRemote.value
+const sourceOptions = computed<OptionItem[]>(() => {
+    const base = isRemote.value
         ? remote.optionsWithPinned.value
         : mergeUniqueOptions(
               localCreatedOptions.value,
               effectiveFieldState.value?.options ?? props.field.options,
-          ),
-);
+          );
+    return appendAllowOtherOption(base, allowOtherConfig.value);
+});
 
 const visibleOptions = computed<OptionItem[]>(() => {
     if (isRemote.value) {
@@ -347,14 +388,25 @@ const optionMap = computed(() => {
 });
 
 const pinnedSelectedItems = computed<OptionItem[]>(() =>
-    selectedValues.value.map((val) => {
-        const key = `${typeof val}:${String(val)}`;
-        return (
-            optionMap.value.get(key) ?? {
-                value: val,
-                label: String(val),
-            }
-        );
+    selectedValues.value.map((entry) => {
+        const scalar = getMultiEntryValue(entry);
+        const key = `${typeof scalar}:${String(scalar)}`;
+        const found = optionMap.value.get(key) ?? {
+            value: scalar,
+            label: String(scalar),
+        };
+        if (
+            allowOtherConfig.value &&
+            scalar === allowOtherConfig.value.sentinel &&
+            isOtherValueObject(entry) &&
+            entry.other.trim().length > 0
+        ) {
+            return {
+                ...found,
+                label: `${found.label}: ${entry.other.trim()}`,
+            };
+        }
+        return found;
     }),
 );
 
@@ -414,6 +466,17 @@ function handleCreateModalOpenChange(nextOpen: boolean): void {
     }
 }
 
+function announceCleared(
+    selectedLabel: string | null,
+    clearedValues: Array<string | number>,
+): void {
+    const labels = clearedValues.map((val) => {
+        const found = optionMap.value.get(`${typeof val}:${String(val)}`);
+        return found ? found.label : String(val);
+    });
+    exclusiveAnnouncement.value = formatClearedAnnouncement(selectedLabel, labels);
+}
+
 function applyCreatedOption(option: OptionItem): void {
     if (isRemote.value) {
         remote.injectOption(option);
@@ -421,16 +484,29 @@ function applyCreatedOption(option: OptionItem): void {
         localCreatedOptions.value = mergeUniqueOptions([option], localCreatedOptions.value);
     }
 
-    if (selectedValues.value.includes(option.value)) {
+    if (isSelected(option.value)) {
         createStatusMessage.value = null;
     } else if (
         maxSelected.value !== null &&
-        selectedValues.value.length >= maxSelected.value
+        !exclusiveOptions.value.has(String(option.value)) &&
+        selectedValues.value.filter(
+            (entry) => !exclusiveOptions.value.has(String(getMultiEntryValue(entry))),
+        ).length >= maxSelected.value
     ) {
         createStatusMessage.value = `Created "${option.label}", but the maximum of ${maxSelected.value} selected options has been reached.`;
     } else {
         createStatusMessage.value = null;
-        commitSelection([...selectedValues.value, option.value]);
+        const addedEntry: MultiValueItem =
+            allowOtherConfig.value && option.value === allowOtherConfig.value.sentinel
+                ? { value: allowOtherConfig.value.sentinel, other: '' }
+                : option.value;
+        const result = applyExclusiveSelection(
+            selectedValues.value,
+            addedEntry,
+            exclusiveOptions.value,
+        );
+        announceCleared(option.label, result.clearedValues);
+        commitSelection(result.next);
     }
 
     runtime?.emitEvent('option-created', {
@@ -463,7 +539,7 @@ const effectivePlaceholder = computed(() => {
 });
 
 function isSelected(value: string | number): boolean {
-    return selectedValues.value.includes(value);
+    return selectedScalarValues.value.includes(value);
 }
 
 function isOptionBlocked(opt: OptionItem): boolean {
@@ -471,7 +547,13 @@ function isOptionBlocked(opt: OptionItem): boolean {
         return true;
     }
     if (maxSelected.value !== null && !isSelected(opt.value)) {
-        return selectedValues.value.length >= maxSelected.value;
+        if (exclusiveOptions.value.has(String(opt.value))) {
+            return false;
+        }
+        const effectiveCount = selectedValues.value.filter(
+            (entry) => !exclusiveOptions.value.has(String(getMultiEntryValue(entry))),
+        ).length;
+        return effectiveCount >= maxSelected.value;
     }
     return false;
 }
@@ -480,8 +562,9 @@ function commitSelection(nextValues: MultiValue): void {
     emit('update:modelValue', nextValues);
     if (isRemote.value) {
         const pinned: OptionItem[] = [];
-        for (const val of nextValues) {
-            const found = optionMap.value.get(`${typeof val}:${String(val)}`);
+        for (const entry of nextValues) {
+            const scalar = getMultiEntryValue(entry);
+            const found = optionMap.value.get(`${typeof scalar}:${String(scalar)}`);
             if (found) {
                 pinned.push(found);
             }
@@ -495,10 +578,44 @@ function toggleOption(opt: OptionItem): void {
         return;
     }
     const exists = isSelected(opt.value);
-    const next = exists
-        ? selectedValues.value.filter((v) => v !== opt.value)
-        : [...selectedValues.value, opt.value];
-    commitSelection(next);
+    if (exists) {
+        exclusiveAnnouncement.value = '';
+        commitSelection(
+            selectedValues.value.filter((entry) => getMultiEntryValue(entry) !== opt.value),
+        );
+        return;
+    }
+    const addedEntry: MultiValueItem =
+        allowOtherConfig.value && opt.value === allowOtherConfig.value.sentinel
+            ? { value: allowOtherConfig.value.sentinel, other: '' }
+            : opt.value;
+    const result = applyExclusiveSelection(
+        selectedValues.value,
+        addedEntry,
+        exclusiveOptions.value,
+    );
+    announceCleared(opt.label, result.clearedValues);
+    commitSelection(result.next);
+}
+
+function handleOtherTextInput(event: Event): void {
+    const cfg = allowOtherConfig.value;
+    if (!cfg || isControlDisabled.value) {
+        return;
+    }
+    const target = event.target as HTMLInputElement;
+    const nextEntry: OptionOtherValue = {
+        value: cfg.sentinel,
+        other: target.value,
+    };
+    const idx = selectedValues.value.findIndex(
+        (entry) => getMultiEntryValue(entry) === cfg.sentinel,
+    );
+    const next: MultiValue =
+        idx >= 0
+            ? selectedValues.value.map((entry, i) => (i === idx ? nextEntry : entry))
+            : [...selectedValues.value, nextEntry];
+    emit('update:modelValue', next);
 }
 
 function removeValue(value: string | number): void {
@@ -506,7 +623,10 @@ function removeValue(value: string | number): void {
         return;
     }
     createStatusMessage.value = null;
-    commitSelection(selectedValues.value.filter((v) => v !== value));
+    exclusiveAnnouncement.value = '';
+    commitSelection(
+        selectedValues.value.filter((entry) => getMultiEntryValue(entry) !== value),
+    );
 }
 
 function clearAll(): void {
@@ -514,6 +634,7 @@ function clearAll(): void {
         return;
     }
     createStatusMessage.value = null;
+    exclusiveAnnouncement.value = '';
     commitSelection([]);
 }
 
@@ -709,14 +830,11 @@ watch(open, (isOpen) => {
     }
 });
 
-watch(
-    () => props.modelValue,
-    (next) => {
-        if (isRemote.value) {
-            remote.syncSelectedFromValues(next);
-        }
-    },
-);
+watch(selectedScalarValues, (next) => {
+    if (isRemote.value) {
+        remote.syncSelectedFromValues(next);
+    }
+});
 
 const listboxId = computed(() => `${props.id}-listbox`);
 
@@ -1104,6 +1222,49 @@ const activeOptionId = computed<string | undefined>(() => {
                         </PopoverContent>
                     </PopoverPortal>
                 </PopoverRoot>
+
+                <div
+                    v-if="allowOtherConfig && isOtherSelected"
+                    class="space-y-1"
+                >
+                    <label
+                        :for="otherInputId"
+                        class="text-fb-foreground block text-start text-xs font-medium"
+                    >
+                        Specify {{ allowOtherConfig.label }}
+                    </label>
+                    <input
+                        :id="otherInputId"
+                        type="text"
+                        data-slot="other-input"
+                        :value="otherText"
+                        :placeholder="allowOtherConfig.placeholder"
+                        :disabled="isControlDisabled"
+                        :readonly="readonly"
+                        :aria-describedby="describedBy"
+                        :aria-invalid="invalid"
+                        :class="
+                            cn(
+                                'border-fb-border bg-fb-surface text-fb-foreground placeholder:text-fb-muted focus-visible:ring-fb-ring w-full rounded-[var(--radius-fb-input)] border px-3 py-1.5 text-sm transition-colors motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 disabled:cursor-not-allowed disabled:opacity-60',
+                                invalid && 'border-fb-danger focus-visible:ring-fb-danger',
+                                readonly && 'bg-fb-surface-muted/60',
+                            )
+                        "
+                        @input="handleOtherTextInput"
+                        @blur="emit('blur', $event)"
+                        @focus="emit('focus', $event)"
+                    />
+                </div>
+
+                <span
+                    v-if="exclusiveOptions.size > 0"
+                    class="sr-only"
+                    role="status"
+                    aria-live="polite"
+                    aria-atomic="true"
+                >
+                    {{ exclusiveAnnouncement }}
+                </span>
 
                 <p
                     v-if="maxSelected !== null"
