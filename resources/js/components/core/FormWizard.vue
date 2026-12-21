@@ -178,7 +178,7 @@ function handleStepClick(stepName: string, index: number): void {
                         type="button"
                         :data-form-step="step.name"
                         :data-state="step.status"
-                        :aria-current="step.status === 'active' ? 'step' : undefined"
+                        :aria-current="idx === currentIndex ? 'step' : undefined"
                         :disabled="isStepButtonDisabled(idx)"
                         :class="getStepButtonClasses(step, idx)"
                         @click="handleStepClick(step.name, idx)"

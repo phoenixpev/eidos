@@ -32,10 +32,15 @@ function handleSharedBefore(event?: DirtyGuardBeforeEvent): boolean | void {
     const method = event?.detail?.visit?.method?.toLowerCase();
     const isNonGet = Boolean(method && method !== 'get');
 
-    for (const guard of activeGuards) {
-        if (isNonGet && guard.shouldBypassNonGet()) {
-            continue;
+    if (isNonGet) {
+        for (const guard of activeGuards) {
+            if (guard.shouldBypassNonGet()) {
+                return;
+            }
         }
+    }
+
+    for (const guard of activeGuards) {
         if (!guard.shouldBlock()) {
             continue;
         }
