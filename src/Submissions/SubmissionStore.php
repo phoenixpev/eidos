@@ -197,10 +197,28 @@ final class SubmissionStore
         return $submission;
     }
 
-    public function markCompleted(FormSubmission $submission, bool $dispatchEvent = true): FormSubmission
-    {
+    /**
+     * @param  array<string, mixed>|null  $payload
+     */
+    public function markCompleted(
+        FormSubmission $submission,
+        bool $dispatchEvent = true,
+        ?Model $subject = null,
+        ?array $payload = null,
+    ): FormSubmission {
         $submission->processing_status = 'completed';
         $submission->processed_at = CarbonImmutable::now('UTC');
+
+        if ($subject !== null) {
+            $submission->subject_type = $subject->getMorphClass();
+            $rawSubjectKey = $subject->getKey();
+            $submission->subject_id = is_int($rawSubjectKey) || is_string($rawSubjectKey) ? (string) $rawSubjectKey : null;
+        }
+
+        if ($payload !== null) {
+            $submission->payload = $payload;
+        }
+
         $submission->save();
 
         $this->refreshRemembered($submission);
@@ -213,10 +231,16 @@ final class SubmissionStore
         return $submission;
     }
 
-    public function markFailed(FormSubmission $submission, ?Throwable $exception = null, bool $dispatchEvent = true): FormSubmission
-    {
+    public function markFailed(
+        FormSubmission $submission,
+        ?Throwable $exception = null,
+        bool $dispatchEvent = true,
+        bool $persist = true,
+    ): FormSubmission {
         $submission->processing_status = 'failed';
-        $submission->save();
+        if ($persist) {
+            $submission->save();
+        }
 
         $this->refreshRemembered($submission);
 
@@ -416,12 +440,29 @@ final class SubmissionStore
 
             if ($node instanceof Repeater) {
                 $containerPath = CapabilityAllowlistCollector::joinPath($prefix, $node->getName());
-                $this->pruneExcludedValues(
-                    nodes: [...$node->getChildren(), ...$node->getPivotSchema()],
-                    rootValues: $rootValues,
-                    targetValues: $targetValues,
-                    prefix: "{$containerPath}.*",
-                );
+                $rows = PathResolver::get($targetValues, $containerPath);
+                if (! is_array($rows)) {
+                    continue;
+                }
+
+                $repeaterChildren = [...$node->getChildren(), ...$node->getPivotSchema()];
+
+                foreach ($rows as $rowIndex => $row) {
+                    if (! is_array($row)) {
+                        continue;
+                    }
+
+                    /** @var array<string, mixed> $row */
+                    $this->pruneExcludedValues(
+                        nodes: $repeaterChildren,
+                        rootValues: $rootValues,
+                        targetValues: $row,
+                        prefix: null,
+                    );
+                    $rows[$rowIndex] = $row;
+                }
+
+                PathResolver::set($targetValues, $containerPath, $rows);
 
                 continue;
             }

@@ -344,21 +344,35 @@ final class SubmissionQuery
 
     public function findByReference(string $reference): ?FormSubmission
     {
-        $normalized = strtoupper(trim($reference));
+        $normalized = trim($reference);
         if ($normalized === '') {
             return null;
         }
 
         $model = new FormSubmission;
-        $builder = $this->baseScopedBuilder($model);
+        $column = $model->qualifyColumn('reference');
+        $upper = strtoupper($normalized);
+        $candidates = $upper === $normalized ? [$normalized] : [$normalized, $upper];
 
-        if ($this->processingStatusExplicit) {
-            $this->applyProcessingStatuses($builder, $model);
+        // Exact match first (supports lowercase/mixed-case custom references and hits the unique index),
+        // falling back to uppercase for default RandomReferenceGenerator references queried in lowercase.
+        foreach ($candidates as $candidate) {
+            $builder = $this->baseScopedBuilder($model);
+
+            if ($this->processingStatusExplicit) {
+                $this->applyProcessingStatuses($builder, $model);
+            }
+
+            $submission = $builder
+                ->where($column, $candidate)
+                ->first();
+
+            if ($submission !== null) {
+                return $submission;
+            }
         }
 
-        return $builder
-            ->where($model->qualifyColumn('reference'), $normalized)
-            ->first();
+        return null;
     }
 
     public function find(string $id): ?FormSubmission
@@ -666,7 +680,7 @@ final class SubmissionQuery
         if ($driver === 'pgsql') {
             $pgConfig = $this->resolvePostgresSearchConfig();
             $builder->whereRaw(
-                "to_tsvector('{$pgConfig}', coalesce({$wrappedColumn}, '')) @@ plainto_tsquery('{$pgConfig}', ?)",
+                "to_tsvector('{$pgConfig}', {$wrappedColumn}) @@ plainto_tsquery('{$pgConfig}', ?)",
                 [$term],
             );
 
