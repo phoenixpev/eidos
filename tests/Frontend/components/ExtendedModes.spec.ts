@@ -176,6 +176,50 @@ function makeSchema(
     };
 }
 
+type InertiaPostOptions = NonNullable<Parameters<typeof router.post>[2]>;
+type InertiaActiveVisit = Parameters<NonNullable<InertiaPostOptions['onFinish']>>[0];
+
+function makeCompletedVisit(): InertiaActiveVisit {
+    const noop = (): void => {};
+    return {
+        method: 'post',
+        data: {},
+        replace: false,
+        preserveScroll: true,
+        preserveState: true,
+        only: [],
+        except: [],
+        headers: {},
+        errorBag: null,
+        forceFormData: false,
+        queryStringArrayFormat: 'brackets',
+        async: false,
+        showProgress: true,
+        prefetch: false,
+        fresh: false,
+        reset: [],
+        preserveUrl: false,
+        invalidateCacheTags: [],
+        viewTransition: false,
+        url: new URL('http://localhost/submit'),
+        completed: true,
+        cancelled: false,
+        interrupted: false,
+        onCancelToken: noop,
+        onBefore: noop,
+        onBeforeUpdate: noop,
+        onStart: noop,
+        onProgress: noop,
+        onFinish: noop,
+        onCancel: noop,
+        onSuccess: noop,
+        onError: noop,
+        onFlash: noop,
+        onPrefetched: noop,
+        onPrefetching: noop,
+    };
+}
+
 async function flush(): Promise<void> {
     await flushPromises();
     await nextTick();
@@ -549,7 +593,7 @@ describe('Extended Modes & Core Components (2D.3)', () => {
     describe('FormBulkEdit', () => {
         it('supports unchanged/set/clear modes, disables clear on required fields, transforms payload, and cleans up on unmount', async () => {
             const postSpy = vi.spyOn(router, 'post').mockImplementation((_url, _data, opts) => {
-                opts?.onFinish?.({} as never);
+                opts?.onFinish?.(makeCompletedVisit());
             });
             const schema = makeSchema(
                 'bulk_edit',
