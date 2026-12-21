@@ -92,7 +92,7 @@ interface InertiaSubmitCallbacks {
     preserveScroll?: boolean;
     preserveState?: boolean;
     headers?: Record<string, string>;
-    onBefore?: () => boolean | void;
+    onBefore?: (visit?: unknown) => boolean | void;
     onStart?: () => void;
     onCancel?: () => void;
     onFinish?: () => void;
@@ -989,6 +989,7 @@ export function useFormBuilder(
     }
 
     function submit(action: ActionSchema | null = null): Promise<void> {
+        clearLiveValidationTimers();
         const targetUrl = action?.url ?? schema.value.endpoint.url;
         const method = normalizeHttpMethod(schema.value.endpoint.method);
         const defaultPostSubmit: PostSubmitBehavior = action?.postSubmit ?? 'redirect';
@@ -1007,6 +1008,20 @@ export function useFormBuilder(
                 resolve();
             };
 
+            let currentVisit: unknown = null;
+            let beforeCalled = false;
+            let started = false;
+            let visitCanceled = false;
+            const onInertiaBefore = (event: Event): void => {
+                if (!event.defaultPrevented) {
+                    return;
+                }
+                const detailVisit = (event as CustomEvent<{ visit?: unknown }>).detail?.visit;
+                if (currentVisit === null || detailVisit === currentVisit) {
+                    visitCanceled = true;
+                }
+            };
+
             pendingSubmitSettles.add(finishSubmit);
             submitting.value = true;
 
@@ -1017,11 +1032,16 @@ export function useFormBuilder(
                 headers: {
                     'X-Form-Context-Token': contextToken.value,
                 },
-                onBefore: () => {
+                onBefore: (visit) => {
+                    beforeCalled = true;
+                    currentVisit = visit;
                     if (disposed) {
                         finishSubmit();
                         return false;
                     }
+                },
+                onStart: () => {
+                    started = true;
                 },
                 onSuccess: (page) => {
                     const flash = readFlashPayload(page, schema.value.id);
@@ -1057,9 +1077,20 @@ export function useFormBuilder(
                 onFinish: finishSubmit,
             };
 
+            if (typeof document !== 'undefined') {
+                document.addEventListener('inertia:before', onInertiaBefore);
+            }
             try {
                 activeForm.submit(method, targetUrl, callbacks);
             } catch {
+                finishSubmit();
+            } finally {
+                if (typeof document !== 'undefined') {
+                    document.removeEventListener('inertia:before', onInertiaBefore);
+                }
+            }
+
+            if (visitCanceled || (beforeCalled && !started && method !== 'get')) {
                 finishSubmit();
             }
         });
