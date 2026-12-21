@@ -197,13 +197,18 @@ final class SubmissionIndexer
 
     public static function hasRestrictedCanSee(object $node): bool
     {
-        if (! property_exists($node, 'canSeeRule')) {
-            return false;
+        foreach (['canSeeRule', 'canSee'] as $propertyName) {
+            if (! property_exists($node, $propertyName)) {
+                continue;
+            }
+
+            $property = new ReflectionProperty($node, $propertyName);
+            if (! $property->isInitialized($node) || $property->getValue($node) !== true) {
+                return true;
+            }
         }
 
-        $property = new ReflectionProperty($node, 'canSeeRule');
-
-        return $property->getValue($node) !== true;
+        return false;
     }
 
     /**
