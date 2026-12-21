@@ -5,22 +5,29 @@ declare(strict_types=1);
 namespace App\Http\Controllers;
 
 use App\Forms\ConditionsAndRemoteForm;
+use App\Forms\CustomExtensibilityForm;
 use App\Forms\DraftsAndAutosaveForm;
 use App\Forms\FreeformProjectForm;
+use App\Forms\GuestIntakeForm;
 use App\Forms\KitchenSinkForm;
 use App\Forms\LocalStorageDraftsForm;
 use App\Forms\ModalProjectForm;
 use App\Forms\OnboardingWizardForm;
+use App\Forms\PluginShowcaseForm;
 use App\Forms\RepeatersForm;
 use App\Forms\SecondaryValidationForm;
 use App\Forms\ValidationModesForm;
 use App\Forms\ViewAndFreeformForm;
+use App\Forms\WorkflowReviewForm;
 use App\Models\DemoProject;
+use Eidos\Forms\Drivers\Telemetry\DatabaseTelemetryDriver;
+use Eidos\Forms\Enums\FormMode;
 use Eidos\Forms\Enums\ValidationMode;
 use Eidos\Forms\Facades\FormBuilder;
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\Schema;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -76,6 +83,21 @@ final class DemoController
                     'title' => 'View & Freeform Modes',
                     'href' => '/demo/view-and-freeform',
                     'description' => 'Read-only hydrated project view paired with a slot-based Freeform editor backed by SQLite.',
+                ],
+                [
+                    'title' => 'Workflows, Reviews & Guest Intake',
+                    'href' => '/demo/workflows',
+                    'description' => 'Comparison diffs, review comments with approval locks, draft handoff, consent snapshots, and signed guest links.',
+                ],
+                [
+                    'title' => 'Extensibility & Telemetry',
+                    'href' => '/demo/extensibility',
+                    'description' => 'Custom plugin StarRatingField, feature flags, database telemetry summary, honeypot protection, and PDF export.',
+                ],
+                [
+                    'title' => 'Tier 2 Plugin Fields',
+                    'href' => '/demo/plugins',
+                    'description' => 'All 10 Tier 2 plugin fields plus ImageUpload with 16:9 interactive cropping.',
                 ],
             ],
         ]);
@@ -262,6 +284,187 @@ final class DemoController
         }
 
         return $form->submit($request);
+    }
+
+    public function workflows(Request $request): Response
+    {
+        $project = $this->findSampleProject();
+
+        $reviewForm = WorkflowReviewForm::make();
+        if ($project !== null) {
+            $reviewForm->forRecord($project);
+        }
+
+        $originalValues = [
+            'project_name' => 'Q1 Platform Modernization',
+            'department' => 'Platform Engineering',
+            'budget_amount' => 95000,
+            'priority' => 'medium',
+            'scope_summary' => 'Roll out workflow collaboration and consent snapshots to internal pilot forms.',
+            'consent_terms' => true,
+        ];
+
+        $proposedValues = [
+            'project_name' => 'Q1 Platform Modernization',
+            'department' => 'Platform Engineering',
+            'budget_amount' => 120000,
+            'priority' => 'high',
+            'scope_summary' => 'Roll out Phase 3 workflow collaboration, review locks, and consent snapshots across all internal intake forms.',
+            'consent_terms' => true,
+        ];
+
+        $comparisonForm = WorkflowReviewForm::make()
+            ->withMode(FormMode::Comparison)
+            ->compare($originalValues, $proposedValues);
+
+        $guestExpiresAt = now()->toImmutable()->addHours(2);
+        $guestUrl = FormBuilder::signedGuestUrl(
+            formClass: GuestIntakeForm::class,
+            expires: $guestExpiresAt,
+            context: ['source' => 'demo-workflows'],
+            singleUse: true,
+        );
+
+        $sampleReviewComments = [
+            'budget_amount' => [
+                [
+                    'id' => 'sample-comment-budget-1',
+                    'fieldPath' => 'budget_amount',
+                    'authorName' => 'Finance Reviewer',
+                    'status' => 'changes_requested',
+                    'body' => 'Please break down the $25,000 delta before final approval.',
+                    'createdAt' => '2026-12-20T09:15:00+00:00',
+                    'resolvedAt' => null,
+                ],
+            ],
+            'department' => [
+                [
+                    'id' => 'sample-comment-dept-1',
+                    'fieldPath' => 'department',
+                    'authorName' => 'Operations Lead',
+                    'status' => 'approved',
+                    'body' => 'Owning department confirmed and locked while budget revisions are pending.',
+                    'createdAt' => '2026-12-20T09:30:00+00:00',
+                    'resolvedAt' => null,
+                ],
+            ],
+        ];
+
+        $sampleReviewLocks = [
+            'lockedFields' => ['department'],
+            'flaggedFields' => ['budget_amount'],
+        ];
+
+        return Inertia::render('Demo/Workflows', [
+            'reviewForm' => $reviewForm->toInertiaProps($request),
+            'comparisonForm' => $comparisonForm->toInertiaProps($request),
+            'guestForm' => GuestIntakeForm::make()->toInertiaProps($request),
+            'guestUrl' => $guestUrl,
+            'guestExpiresAt' => $guestExpiresAt->toIso8601String(),
+            'guestSingleUse' => true,
+            'sampleReviewComments' => $sampleReviewComments,
+            'sampleReviewLocks' => $sampleReviewLocks,
+        ]);
+    }
+
+    public function submitWorkflows(Request $request): mixed
+    {
+        $project = $this->findSampleProject();
+        $form = WorkflowReviewForm::make();
+
+        if ($project !== null) {
+            $form->forRecord($project);
+        }
+
+        return $form->submit($request);
+    }
+
+    public function submitGuestIntake(Request $request): mixed
+    {
+        return GuestIntakeForm::make()->submit($request);
+    }
+
+    public function extensibility(Request $request): Response
+    {
+        $configuredFlags = config('form-builder.features.flags', []);
+        $betaNotesEnabled = is_array($configuredFlags) && ($configuredFlags['beta_notes'] ?? false) === true;
+        if ($request->query->has('beta_notes')) {
+            $betaNotesEnabled = $request->boolean('beta_notes');
+        }
+
+        $featureFlags = [
+            'beta_notes' => $betaNotesEnabled,
+        ];
+
+        $previousBetaNotes = config('form-builder.features.flags.beta_notes');
+        config(['form-builder.features.flags.beta_notes' => $betaNotesEnabled]);
+
+        try {
+            $form = CustomExtensibilityForm::make();
+            $formProps = $form->toInertiaProps($request);
+        } finally {
+            config(['form-builder.features.flags.beta_notes' => $previousBetaNotes]);
+        }
+
+        $tenantId = FormBuilder::resolveTenantId($request);
+
+        return Inertia::render('Demo/Extensibility', [
+            'form' => $formProps,
+            'featureFlags' => $featureFlags,
+            'telemetrySummary' => $this->queryTelemetrySummary(
+                $form->id(),
+                $tenantId !== null ? (string) $tenantId : null,
+            ),
+        ]);
+    }
+
+    public function submitExtensibility(Request $request): mixed
+    {
+        return CustomExtensibilityForm::make()->submit($request);
+    }
+
+    public function plugins(Request $request): Response
+    {
+        return Inertia::render('Demo/Plugins', [
+            'form' => PluginShowcaseForm::make()->toInertiaProps($request),
+        ]);
+    }
+
+    public function submitPlugins(Request $request): mixed
+    {
+        return PluginShowcaseForm::make()->submit($request);
+    }
+
+    /**
+     * @return array{
+     *     counts: array<string, int>,
+     *     avgDurationMs: float|null,
+     *     stepDropOffs: array<string, int>,
+     *     topValidationFailures: list<array{fieldPath: string, ruleName: string, count: int}>,
+     * }
+     */
+    private function queryTelemetrySummary(string $formKey, ?string $tenantId): array
+    {
+        $empty = [
+            'counts' => [],
+            'avgDurationMs' => null,
+            'stepDropOffs' => [],
+            'topValidationFailures' => [],
+        ];
+
+        $table = config('form-builder.telemetry.table', 'form_telemetry');
+        $tableName = is_string($table) && $table !== '' ? $table : 'form_telemetry';
+
+        if (! Schema::hasTable($tableName)) {
+            return $empty;
+        }
+
+        $driver = FormBuilder::telemetryManager()->driver('database');
+        if (! $driver instanceof DatabaseTelemetryDriver) {
+            return $empty;
+        }
+
+        return $driver->summarize($formKey, $tenantId);
     }
 
     private function findSampleProject(): ?DemoProject
