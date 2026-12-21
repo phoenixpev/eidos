@@ -115,6 +115,9 @@ final class FormConfig
     /** @var class-string|null */
     protected ?string $dtoClass = null;
 
+    /** @var array<string, string> */
+    protected array $computedVariables = [];
+
     private function __construct(
         protected readonly string $formId,
         protected readonly string $routePrefix,
@@ -727,6 +730,26 @@ final class FormConfig
             'saveDraft' => $this->shortcutsSaveDraft,
             'escape' => $this->shortcutsEscape,
         ];
+    }
+
+    public function computedVariable(string $name, string $formula): static
+    {
+        $normalized = str_starts_with($name, '$') ? substr($name, 1) : $name;
+        if (preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $normalized) !== 1) {
+            throw new \InvalidArgumentException("Invalid computed variable name [{$name}].");
+        }
+
+        $this->computedVariables[$normalized] = $formula;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    public function getComputedVariables(): array
+    {
+        return $this->computedVariables;
     }
 
     /**
