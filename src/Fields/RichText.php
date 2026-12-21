@@ -155,6 +155,10 @@ class RichText extends AbstractField implements ProvidesFakeData, ProvidesJsonSc
                 return $value;
             }
 
+            if (strlen($value) > HtmlSanitizer::MAX_INPUT_BYTES) {
+                return $value;
+            }
+
             return $this->sanitizeHtml($value);
         };
 
@@ -189,6 +193,12 @@ class RichText extends AbstractField implements ProvidesFakeData, ProvidesJsonSc
         if (! in_array('string', $rules, true)) {
             $rules[] = 'string';
         }
+
+        $rules[] = static function (string $attribute, mixed $value, Closure $fail): void {
+            if (is_string($value) && strlen($value) > HtmlSanitizer::MAX_INPUT_BYTES) {
+                $fail("The {$attribute} field must not exceed ".HtmlSanitizer::MAX_INPUT_BYTES.' bytes.');
+            }
+        };
 
         return $rules;
     }

@@ -18,7 +18,7 @@ final class FormTransactionManager
     /**
      * Stack of active transaction ledger frames supporting nested `run()` calls.
      *
-     * @var list<array{files: list<array{disk: string, path: string, form_id: string|null}>, cleanups: list<Closure>, rollbacks: list<Closure>}>
+     * @var list<array{connectionName: string|null, files: list<array{disk: string, path: string, form_id: string|null}>, cleanups: list<Closure>, rollbacks: list<Closure>}>
      */
     private array $frames = [];
 
@@ -33,16 +33,22 @@ final class FormTransactionManager
 
     public function run(Closure $callback, ?string $connectionName = null): mixed
     {
+        $effectiveConnectionName = $connectionName;
+        if ($effectiveConnectionName === null && $this->frames !== []) {
+            $effectiveConnectionName = $this->frames[count($this->frames) - 1]['connectionName'];
+        }
+
         $frameIndex = count($this->frames);
         $this->frames[] = [
+            'connectionName' => $effectiveConnectionName,
             'files' => [],
             'cleanups' => [],
             'rollbacks' => [],
         ];
 
         $connection = $this->db !== null
-            ? $this->db->connection($connectionName)
-            : DB::connection($connectionName);
+            ? $this->db->connection($effectiveConnectionName)
+            : DB::connection($effectiveConnectionName);
 
         $hadOuterTransaction = $this->hasActiveTransaction($connection);
         $frame = null;

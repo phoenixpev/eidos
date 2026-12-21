@@ -1819,7 +1819,7 @@ abstract class AbstractForm
                     $hasEloquentDestination,
                     $actionName,
                 ): mixed {
-                    if ($dtoClass === null && is_array($ctx->data)) {
+                    if (($dtoClass === null || $deferredUploads !== []) && is_array($ctx->data)) {
                         /** @var array<string, mixed> $updatedData */
                         $updatedData = $ctx->data;
                         $persistable = $updatedData;
@@ -1832,7 +1832,8 @@ abstract class AbstractForm
                         $ctx->record = $this->record;
 
                         if ($deferredUploads !== []) {
-                            $this->promoteDeferredUploads($container, $persistable, $payload, $transactions, $deferredUploads);
+                            $promotedEntries = $this->promoteDeferredUploads($container, $persistable, $payload, $transactions, $deferredUploads);
+                            $this->persistDeferredUploadChanges($container, $promotedEntries, $validated, $authContext, $nodes);
                             $deferredUploads = [];
                             $didPromoteDeferred = true;
                             if ($dtoClass === null) {
@@ -1862,7 +1863,8 @@ abstract class AbstractForm
                             }
 
                             if ($deferredUploads !== [] && $this->record !== null && $this->record->exists) {
-                                $this->promoteDeferredUploads($container, $persistable, $payload, $transactions, $deferredUploads);
+                                $promotedEntries = $this->promoteDeferredUploads($container, $persistable, $payload, $transactions, $deferredUploads);
+                                $this->persistDeferredUploadChanges($container, $promotedEntries, $validated, $authContext, $nodes);
                                 $deferredUploads = [];
                                 $didPromoteDeferred = true;
                                 if ($dtoClass === null) {
@@ -1872,7 +1874,8 @@ abstract class AbstractForm
                         }
 
                         if ($deferredUploads !== []) {
-                            $this->promoteDeferredUploads($container, $persistable, $payload, $transactions, $deferredUploads);
+                            $promotedEntries = $this->promoteDeferredUploads($container, $persistable, $payload, $transactions, $deferredUploads);
+                            $this->persistDeferredUploadChanges($container, $promotedEntries, $validated, $authContext, $nodes);
                             $deferredUploads = [];
                             $didPromoteDeferred = true;
                             if ($dtoClass === null) {
@@ -1897,7 +1900,7 @@ abstract class AbstractForm
                     return $handled;
                 };
 
-                $initialContextData = $dtoClass !== null
+                $initialContextData = ($dtoClass !== null && $deferredUploads === [])
                     ? $container->make(DtoHydrator::class)->hydrate($dtoClass, $persistable)
                     : $persistable;
 
@@ -2348,6 +2351,7 @@ abstract class AbstractForm
     /**
      * @param  array<string, mixed>  $persistable
      * @param  list<array{absolutePath: string, trackingPath: string, field: FileUpload, value: mixed}>  $deferredUploads
+     * @return list<array{absolutePath: string, field: FileUpload, promoted: mixed}>
      */
     private function promoteDeferredUploads(
         Container $container,
@@ -2355,8 +2359,17 @@ abstract class AbstractForm
         ContextTokenPayload $payload,
         FormTransactionManager $transactions,
         array $deferredUploads,
-    ): void {
+    ): array {
+        if ($this->record === null || ! $this->record->exists) {
+            throw new FormBuilderException(
+                'The target model must be persisted before promoting model-bound media uploads.',
+                'media_model_invalid',
+                422,
+            );
+        }
+
         $coordinator = $container->make(MediaPromotionCoordinator::class);
+        $promotedEntries = [];
 
         foreach ($deferredUploads as $entry) {
             $promoted = $this->promoteUploadValue(
@@ -2368,7 +2381,200 @@ abstract class AbstractForm
                 transactions: $transactions,
             );
             PathResolver::set($persistable, $entry['absolutePath'], $promoted);
+            $promotedEntries[] = [
+                'absolutePath' => $entry['absolutePath'],
+                'field' => $entry['field'],
+                'promoted' => $promoted,
+            ];
         }
+
+        return $promotedEntries;
+    }
+
+    /**
+     * @param  list<array{absolutePath: string, field: FileUpload, promoted: mixed}>  $promotedEntries
+     * @param  array<string, mixed>  $validated
+     * @param  array<string, mixed>  $authContext
+     * @param  list<NodeContract>  $nodes
+     */
+    private function persistDeferredUploadChanges(
+        Container $container,
+        array $promotedEntries,
+        array $validated,
+        array $authContext,
+        array $nodes,
+    ): void {
+        if ($this->record === null || ! $this->record->exists || $promotedEntries === []) {
+            return;
+        }
+
+        $topLevelData = [];
+        /** @var list<NodeContract> $topLevelFields */
+        $topLevelFields = [];
+        /** @var array<string, mixed> $nestedAttributes */
+        $nestedAttributes = [];
+
+        foreach ($promotedEntries as $entry) {
+            $field = $entry['field'];
+            if (! $field->shouldSave($validated)) {
+                continue;
+            }
+
+            $absolutePath = $entry['absolutePath'];
+            if (! str_contains($absolutePath, '.')) {
+                if (! $this->isPersistableRootField($nodes, $absolutePath, $authContext)) {
+                    continue;
+                }
+
+                $topLevelData[$absolutePath] = $entry['promoted'];
+                $topLevelFields[] = $field;
+
+                continue;
+            }
+
+            $segments = explode('.', $absolutePath, 2);
+            $rootKey = $segments[0];
+            $relativePath = $segments[1];
+            if ($rootKey === '' || $relativePath === '' || ! $this->isPersistableRootContainer($nodes, $rootKey, $authContext)) {
+                continue;
+            }
+
+            if (! array_key_exists($rootKey, $nestedAttributes)) {
+                $existing = $this->record->getAttribute($rootKey);
+                if (! is_array($existing)) {
+                    continue;
+                }
+
+                $nestedAttributes[$rootKey] = $existing;
+            }
+
+            /** @var array<string, mixed> $rootArray */
+            $rootArray = $nestedAttributes[$rootKey];
+            PathResolver::set($rootArray, $relativePath, $entry['promoted']);
+            $nestedAttributes[$rootKey] = $rootArray;
+        }
+
+        if ($topLevelFields !== []) {
+            $this->record = $container->make(EloquentPersister::class)->persist(
+                record: $this->record,
+                data: $topLevelData,
+                schema: $topLevelFields,
+                state: $validated,
+                context: $authContext,
+            );
+        }
+
+        if ($nestedAttributes !== []) {
+            $this->record->fill($nestedAttributes);
+            if ($this->record->isDirty()) {
+                $this->record->save();
+            }
+        }
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $authContext
+     */
+    private function isPersistableRootField(array $nodes, string $fieldName, array $authContext): bool
+    {
+        foreach ($nodes as $node) {
+            if (
+                (method_exists($node, 'canBeSeen') && $node->canBeSeen($authContext) === false)
+                || (method_exists($node, 'canBeEdited') && $node->canBeEdited($authContext) === false)
+            ) {
+                continue;
+            }
+
+            if ($node instanceof Repeater || $node instanceof BlockBuilder) {
+                continue;
+            }
+
+            if ($node instanceof Group) {
+                if ($node->getRelationship() !== null || ($node->getPrefix() !== null && $node->getPrefix() !== '')) {
+                    continue;
+                }
+
+                if ($this->isPersistableRootField($node->getChildren(), $fieldName, $authContext)) {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if ($node instanceof ContainerContract) {
+                if ($this->isPersistableRootField($node->getChildren(), $fieldName, $authContext)) {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if ($node instanceof FileUpload && $node->getName() === $fieldName) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $authContext
+     */
+    private function isPersistableRootContainer(array $nodes, string $rootKey, array $authContext): bool
+    {
+        foreach ($nodes as $node) {
+            if (
+                (method_exists($node, 'canBeSeen') && $node->canBeSeen($authContext) === false)
+                || (method_exists($node, 'canBeEdited') && $node->canBeEdited($authContext) === false)
+            ) {
+                continue;
+            }
+
+            if ($node instanceof Repeater) {
+                if ($node->getRelationship() === null && $node->getName() === $rootKey) {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if ($node instanceof BlockBuilder) {
+                if ($node->getName() === $rootKey) {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if ($node instanceof Group) {
+                if ($node->getRelationship() !== null) {
+                    continue;
+                }
+
+                $prefix = $node->getPrefix();
+                if ($prefix !== null && $prefix !== '') {
+                    if ($prefix === $rootKey) {
+                        return true;
+                    }
+
+                    continue;
+                }
+
+                if ($this->isPersistableRootContainer($node->getChildren(), $rootKey, $authContext)) {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if ($node instanceof ContainerContract && $this->isPersistableRootContainer($node->getChildren(), $rootKey, $authContext)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

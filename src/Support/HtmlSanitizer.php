@@ -16,11 +16,11 @@ use InvalidArgumentException;
 
 final class HtmlSanitizer
 {
-    private const int MAX_INPUT_BYTES = 2_000_000;
+    public const int MAX_INPUT_BYTES = 2_000_000;
 
     private const int MAX_URL_LENGTH = 2048;
 
-    private const int MAX_DATA_IMAGE_LENGTH = 2_000_000;
+    private const int MAX_DATA_IMAGE_LENGTH = 1_500_000;
 
     private const int MAX_DOM_DEPTH = 64;
 
@@ -29,6 +29,14 @@ final class HtmlSanitizer
     private const int MAX_SVG_BYTES = 524_288;
 
     private const int MAX_MARKDOWN_STRIP_PASSES = 16;
+
+    private const int MAX_HTML_FRAGMENTS = 2_048;
+
+    private const string SAFE_AUTOLINK_PATTERN = '/\G<(https?:\/\/[^\s<>"\'\\\\]+|mailto:[^\s<>"\'\\\\@]+@[^\s<>"\'\\\\]+)>/i';
+
+    private const string HTML_TAG_PATTERN = '/\G<(\/?)([A-Za-z][A-Za-z0-9:\-]*)([\s\/>])/';
+
+    private const string COLON_SCHEME_PATTERN = '/\G<[A-Za-z][A-Za-z0-9+.\-]*:/';
 
     private const string SVG_NAMESPACE = 'http://www.w3.org/2000/svg';
 
@@ -475,7 +483,7 @@ final class HtmlSanitizer
             $namespace = $child->namespaceURI;
 
             if (
-                in_array($tag, self::DROP_WITH_CONTENT_TAGS, true)
+                $this->isDropWithContentTag($tag)
                 || ($namespace !== null && $namespace !== '' && $namespace !== self::XHTML_NAMESPACE)
             ) {
                 $parent->removeChild($child);
@@ -609,7 +617,7 @@ final class HtmlSanitizer
             $namespace = $child->namespaceURI;
 
             if (
-                in_array($tag, self::DROP_WITH_CONTENT_TAGS, true)
+                $this->isDropWithContentTag($tag)
                 || ($namespace !== null && $namespace !== '' && $namespace !== self::XHTML_NAMESPACE)
             ) {
                 $parent->removeChild($child);
@@ -1164,51 +1172,264 @@ final class HtmlSanitizer
         $current = $text;
 
         for ($iteration = 0; $iteration < self::MAX_MARKDOWN_STRIP_PASSES; $iteration++) {
-            $next = $this->sanitizeHtmlOutsideCodeSpansPass($current);
-            if ($next === $current) {
-                return $current;
+            $pass = $this->sanitizeHtmlOutsideCodeSpansPass($current);
+            if ($pass['output'] === $current || ! $pass['mayReconstruct']) {
+                return $pass['output'];
             }
 
-            $current = $next;
+            $current = $pass['output'];
         }
 
         return $this->escapeAngleBracketsOutsideCodeSpans($current);
     }
 
-    private function sanitizeHtmlOutsideCodeSpansPass(string $text): string
+    /**
+     * @return array{output: string, mayReconstruct: bool}
+     */
+    private function sanitizeHtmlOutsideCodeSpansPass(string $text): array
     {
         $length = strlen($text);
         $index = 0;
-        $result = '';
         /** @var array<int, true> $unmatchedLengths */
         $unmatchedLengths = [];
+        $closeTagEnds = $this->indexMatchingCloseTags($text);
+
+        /** @var list<string|array{fragmentIndex: int}> $parts */
+        $parts = [];
+        /** @var list<string> $fragments */
+        $fragments = [];
+        $plainStart = 0;
+        $mayReconstruct = false;
 
         while ($index < $length) {
             $char = $text[$index];
 
             if ($char === '`') {
                 $end = $this->consumeBacktickRun($text, $index, $unmatchedLengths);
-                $result .= substr($text, $index, $end - $index);
                 $index = $end;
 
                 continue;
             }
 
             if ($char === '<') {
-                $sanitized = $this->trySanitizeRawHtml($text, $index);
-                if ($sanitized !== null) {
-                    $result .= $sanitized['html'];
-                    $index = $sanitized['next'];
+                $token = $this->trySanitizeRawHtml($text, $index, $closeTagEnds);
+                if ($token !== null) {
+                    if ($index > $plainStart) {
+                        $parts[] = substr($text, $plainStart, $index - $plainStart);
+                    }
+
+                    if ($token['kind'] === 'literal') {
+                        $parts[] = $token['html'];
+                    } elseif ($token['kind'] === 'drop') {
+                        $mayReconstruct = true;
+                    } else {
+                        if (count($fragments) >= self::MAX_HTML_FRAGMENTS) {
+                            return [
+                                'output' => $this->escapeAngleBracketsOutsideCodeSpans($text),
+                                'mayReconstruct' => false,
+                            ];
+                        }
+
+                        $parts[] = ['fragmentIndex' => count($fragments)];
+                        $fragments[] = $token['html'];
+                    }
+
+                    $index = $token['next'];
+                    $plainStart = $index;
 
                     continue;
                 }
             }
 
-            $result .= $char;
             $index++;
         }
 
-        return $result;
+        if ($plainStart < $length) {
+            $parts[] = substr($text, $plainStart);
+        }
+
+        $sanitizedFragments = [];
+        if ($fragments !== []) {
+            $batch = $this->sanitizeBatch($fragments);
+            if ($batch === null) {
+                return [
+                    'output' => $this->escapeAngleBracketsOutsideCodeSpans($text),
+                    'mayReconstruct' => false,
+                ];
+            }
+
+            $sanitizedFragments = $batch;
+            foreach ($fragments as $idx => $rawFragment) {
+                if ($this->fragmentMayReconstruct($rawFragment, $sanitizedFragments[$idx])) {
+                    $mayReconstruct = true;
+                }
+            }
+        }
+
+        $result = '';
+        foreach ($parts as $part) {
+            $result .= is_string($part) ? $part : $sanitizedFragments[$part['fragmentIndex']];
+        }
+
+        return [
+            'output' => $result,
+            'mayReconstruct' => $mayReconstruct,
+        ];
+    }
+
+    /**
+     * Sanitize multiple raw HTML fragments in a single DOM parse while isolating each fragment.
+     * Returns null when isolation cannot be guaranteed so callers can fail safe by escaping `<`.
+     *
+     * @param  list<string>  $fragments
+     * @param  list<string>|null  $allowedTags
+     * @return list<string>|null
+     */
+    private function sanitizeBatch(array $fragments, ?array $allowedTags = null): ?array
+    {
+        if ($fragments === []) {
+            return [];
+        }
+
+        if (count($fragments) === 1) {
+            return [$this->sanitize($fragments[0], $allowedTags)];
+        }
+
+        $joined = implode('', $fragments);
+        if (strlen($joined) > self::MAX_INPUT_BYTES || stripos($joined, '</object') !== false) {
+            return null;
+        }
+
+        $effectiveTags = $this->resolveEffectiveTags($allowedTags);
+        // Use <object> because HTML5 treats it as an active-formatting scope barrier so
+        // unclosed formatting elements (e.g. <b>, <i>, <a>) never leak into sibling fragments.
+        $markerTag = 'object';
+
+        $wrappedBody = '';
+        foreach ($fragments as $idx => $fragment) {
+            $cleanFragment = str_replace("\0", '', $fragment);
+            $wrappedBody .= "<{$markerTag} data-i=\"{$idx}\">{$cleanFragment}</{$markerTag}>";
+        }
+
+        return class_exists(HTMLDocument::class)
+            ? $this->sanitizeBatchWithHtml5Dom($wrappedBody, $markerTag, count($fragments), $effectiveTags)
+            : $this->sanitizeBatchWithLegacyDom($wrappedBody, $markerTag, count($fragments), $effectiveTags);
+    }
+
+    /**
+     * @param  array<string, true>  $effectiveTags
+     * @return list<string>|null
+     */
+    private function sanitizeBatchWithHtml5Dom(string $wrappedBody, string $markerTag, int $expectedCount, array $effectiveTags): ?array
+    {
+        $wrapped = '<!DOCTYPE html><html><head><meta charset="utf-8"></head><body>'.$wrappedBody.'</body></html>';
+        $document = HTMLDocument::createFromString($wrapped, LIBXML_NOERROR);
+        $body = $document->body;
+        if ($body === null) {
+            return null;
+        }
+
+        $wrappers = [];
+        foreach ($body->childNodes as $node) {
+            if (! $node instanceof Html5Element || strtolower($node->tagName) !== $markerTag) {
+                return null;
+            }
+
+            $wrappers[] = $node;
+        }
+
+        if (count($wrappers) !== $expectedCount) {
+            return null;
+        }
+
+        $outputs = [];
+        foreach ($wrappers as $idx => $wrapper) {
+            if ($wrapper->getAttribute('data-i') !== (string) $idx) {
+                return null;
+            }
+
+            $this->sanitizeHtml5Children($wrapper, $effectiveTags, 0);
+
+            $output = '';
+            foreach ($wrapper->childNodes as $child) {
+                $output .= $document->saveHtml($child);
+            }
+
+            $outputs[] = $output;
+        }
+
+        return $outputs;
+    }
+
+    /**
+     * @param  array<string, true>  $effectiveTags
+     * @return list<string>|null
+     */
+    private function sanitizeBatchWithLegacyDom(string $wrappedBody, string $markerTag, int $expectedCount, array $effectiveTags): ?array
+    {
+        $wrapped = '<!DOCTYPE html><html><head><meta http-equiv="Content-Type" content="text/html; charset=utf-8"></head><body>'.$wrappedBody.'</body></html>';
+        $previousErrors = libxml_use_internal_errors(true);
+        libxml_clear_errors();
+
+        try {
+            $document = new DOMDocument('1.0', 'UTF-8');
+            $document->loadHTML($wrapped, LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING);
+            libxml_clear_errors();
+        } finally {
+            libxml_use_internal_errors($previousErrors);
+        }
+
+        $body = $document->getElementsByTagName('body')->item(0);
+        if (! $body instanceof DOMElement) {
+            return null;
+        }
+
+        $wrappers = [];
+        foreach ($body->childNodes as $node) {
+            if (! $node instanceof DOMElement || strtolower($node->tagName) !== $markerTag) {
+                return null;
+            }
+
+            $wrappers[] = $node;
+        }
+
+        if (count($wrappers) !== $expectedCount) {
+            return null;
+        }
+
+        $outputs = [];
+        foreach ($wrappers as $idx => $wrapper) {
+            if ($wrapper->getAttribute('data-i') !== (string) $idx) {
+                return null;
+            }
+
+            $this->sanitizeLegacyChildren($wrapper, $effectiveTags, 0);
+
+            $output = '';
+            foreach ($wrapper->childNodes as $child) {
+                $chunk = $document->saveHTML($child);
+                if (is_string($chunk)) {
+                    $output .= $chunk;
+                }
+            }
+
+            $outputs[] = $output;
+        }
+
+        return $outputs;
+    }
+
+    private function fragmentMayReconstruct(string $raw, string $sanitized): bool
+    {
+        if ($sanitized === $raw) {
+            return false;
+        }
+
+        if ($sanitized === '' || $sanitized[0] !== '<' || ! str_ends_with($sanitized, '>')) {
+            return true;
+        }
+
+        return substr_count($sanitized, '<') < substr_count($raw, '<');
     }
 
     private function escapeAngleBracketsOutsideCodeSpans(string $text): string
@@ -1262,9 +1483,10 @@ final class HtmlSanitizer
     }
 
     /**
-     * @return array{next: int, html: string}|null
+     * @param  array<int, int>  $closeTagEnds
+     * @return array{next: int, kind: 'literal'|'drop'|'fragment', html: string}|null
      */
-    private function trySanitizeRawHtml(string $text, int $start): ?array
+    private function trySanitizeRawHtml(string $text, int $start, array $closeTagEnds): ?array
     {
         $length = strlen($text);
         if ($start + 1 >= $length) {
@@ -1276,6 +1498,7 @@ final class HtmlSanitizer
 
             return [
                 'next' => $commentEnd === false ? $length : $commentEnd + 3,
+                'kind' => 'drop',
                 'html' => '',
             ];
         }
@@ -1286,87 +1509,105 @@ final class HtmlSanitizer
 
             return [
                 'next' => $close === null ? $length : $close + 1,
+                'kind' => 'drop',
                 'html' => '',
             ];
         }
 
-        if (preg_match('/\G<(\/?)([A-Za-z][A-Za-z0-9\-]*)([\s\/>:])/', $text, $matches, 0, $start) !== 1) {
-            return null;
+        $autolink = $this->matchAutolink($text, $start);
+        if ($autolink !== null) {
+            return $autolink['safe']
+                ? ['next' => $autolink['end'], 'kind' => 'literal', 'html' => $autolink['raw']]
+                : ['next' => $autolink['end'], 'kind' => 'drop', 'html' => ''];
         }
 
-        $isClosing = $matches[1] === '/';
-        $tagName = strtolower($matches[2]);
-        $delimiter = $matches[3];
+        if (preg_match(self::HTML_TAG_PATTERN, $text, $matches, 0, $start) === 1) {
+            $tagClose = $this->findTagClose($text, $start + strlen($matches[0]) - 1);
+            if ($tagClose === null) {
+                return ['next' => $length, 'kind' => 'drop', 'html' => ''];
+            }
 
-        if ($delimiter === ':') {
-            if (! $isClosing && in_array($tagName, ['javascript', 'vbscript', 'data'], true)) {
-                $close = $this->findTagClose($text, $start + 1);
+            $isClosing = $matches[1] === '/';
+            $tagName = strtolower($matches[2]);
+            $afterOpen = $tagClose + 1;
+
+            if ($isClosing) {
+                return ['next' => $afterOpen, 'kind' => 'drop', 'html' => ''];
+            }
+
+            $beforeClose = rtrim(substr($text, $start, $tagClose - $start));
+            $isSelfClosing = str_ends_with($beforeClose, '/');
+
+            if ($this->isDropWithContentTag($tagName)) {
+                if ($this->isMarkdownVoidTag($tagName) || $isSelfClosing) {
+                    return ['next' => $afterOpen, 'kind' => 'drop', 'html' => ''];
+                }
 
                 return [
-                    'next' => $close === null ? $length : $close + 1,
+                    'next' => $this->skipDroppedTagContent($text, $afterOpen, $tagName),
+                    'kind' => 'drop',
                     'html' => '',
                 ];
             }
 
-            return null;
-        }
-
-        $tagClose = $this->findTagClose($text, $start + strlen($matches[0]) - 1);
-        if ($tagClose === null) {
-            return ['next' => $length, 'html' => ''];
-        }
-
-        $afterOpen = $tagClose + 1;
-        if ($isClosing) {
-            return ['next' => $afterOpen, 'html' => ''];
-        }
-
-        $beforeClose = rtrim(substr($text, $start, $tagClose - $start));
-        $isSelfClosing = str_ends_with($beforeClose, '/');
-
-        if (in_array($tagName, self::DROP_WITH_CONTENT_TAGS, true)) {
-            if (in_array($tagName, self::MARKDOWN_VOID_TAGS, true) || $isSelfClosing) {
-                return ['next' => $afterOpen, 'html' => ''];
+            if (str_contains($tagName, ':')) {
+                return ['next' => $afterOpen, 'kind' => 'drop', 'html' => ''];
             }
 
+            if ($this->isMarkdownVoidTag($tagName) || $isSelfClosing) {
+                return [
+                    'next' => $afterOpen,
+                    'kind' => 'fragment',
+                    'html' => substr($text, $start, $afterOpen - $start),
+                ];
+            }
+
+            $end = $closeTagEnds[$start] ?? $afterOpen;
+
             return [
-                'next' => $this->skipDroppedTagContent($text, $afterOpen, $tagName),
+                'next' => $end,
+                'kind' => 'fragment',
+                'html' => substr($text, $start, $end - $start),
+            ];
+        }
+
+        if (preg_match(self::COLON_SCHEME_PATTERN, $text, $colonMatch, 0, $start) === 1) {
+            $close = $this->findTagClose($text, $start + strlen($colonMatch[0]));
+
+            return [
+                'next' => $close === null ? $length : $close + 1,
+                'kind' => 'drop',
                 'html' => '',
             ];
         }
 
-        if (in_array($tagName, self::MARKDOWN_VOID_TAGS, true) || $isSelfClosing) {
-            return [
-                'next' => $afterOpen,
-                'html' => $this->sanitize(substr($text, $start, $afterOpen - $start)),
-            ];
-        }
-
-        $closeEnd = $this->findMatchingCloseTagEnd($text, $afterOpen, $tagName);
-        $end = $closeEnd ?? $afterOpen;
-
-        return [
-            'next' => $end,
-            'html' => $this->sanitize(substr($text, $start, $end - $start)),
-        ];
+        return null;
     }
 
-    private function findMatchingCloseTagEnd(string $text, int $start, string $tagName): ?int
+    /**
+     * Precompute matching close-tag end offsets for non-colon, non-void, non-dropped HTML tags in O(n) time.
+     *
+     * @return array<int, int>
+     */
+    private function indexMatchingCloseTags(string $text): array
     {
         $length = strlen($text);
-        $pos = $start;
-        $depth = 1;
+        $pos = 0;
+        /** @var array<string, list<int>> $stacks */
+        $stacks = [];
+        /** @var array<int, int> $matchesMap */
+        $matchesMap = [];
 
         while ($pos < $length) {
             $nextLt = strpos($text, '<', $pos);
             if ($nextLt === false) {
-                return null;
+                break;
             }
 
             if (str_starts_with(substr($text, $nextLt, 4), '<!--')) {
                 $commentEnd = strpos($text, '-->', $nextLt + 4);
                 if ($commentEnd === false) {
-                    return $length;
+                    break;
                 }
 
                 $pos = $commentEnd + 3;
@@ -1374,46 +1615,131 @@ final class HtmlSanitizer
                 continue;
             }
 
-            if (preg_match('/\G<(\/?)([A-Za-z][A-Za-z0-9\-]*)([\s\/>])/', $text, $matches, 0, $nextLt) !== 1) {
-                $pos = $nextLt + 1;
-
-                continue;
-            }
-
-            $tagClose = $this->findTagClose($text, $nextLt + strlen($matches[0]) - 1);
-            if ($tagClose === null) {
-                return null;
-            }
-
-            $isClosing = $matches[1] === '/';
-            $currentTag = strtolower($matches[2]);
-            $afterTag = $tagClose + 1;
-            $isSelfClosing = str_ends_with(rtrim(substr($text, $nextLt, $tagClose - $nextLt)), '/');
-
-            if (! $isClosing && ! $isSelfClosing && in_array($currentTag, self::DROP_WITH_CONTENT_TAGS, true) && ! in_array($currentTag, self::MARKDOWN_VOID_TAGS, true)) {
-                $pos = $this->skipDroppedTagContent($text, $afterTag, $currentTag);
-                if ($pos >= $length) {
-                    return $length;
+            if ($nextLt + 1 < $length && ($text[$nextLt + 1] === '!' || $text[$nextLt + 1] === '?')) {
+                $close = $this->findTagClose($text, $nextLt + 2);
+                if ($close === null) {
+                    break;
                 }
 
+                $pos = $close + 1;
+
                 continue;
             }
 
-            if ($currentTag === $tagName) {
+            $autolink = $this->matchAutolink($text, $nextLt);
+            if ($autolink !== null) {
+                $pos = $autolink['end'];
+
+                continue;
+            }
+
+            if (preg_match(self::HTML_TAG_PATTERN, $text, $matches, 0, $nextLt) === 1) {
+                $tagClose = $this->findTagClose($text, $nextLt + strlen($matches[0]) - 1);
+                if ($tagClose === null) {
+                    break;
+                }
+
+                $isClosing = $matches[1] === '/';
+                $tagName = strtolower($matches[2]);
+                $afterTag = $tagClose + 1;
+                $isSelfClosing = str_ends_with(rtrim(substr($text, $nextLt, $tagClose - $nextLt)), '/');
+
+                if (
+                    ! $isClosing
+                    && ! $isSelfClosing
+                    && $this->isDropWithContentTag($tagName)
+                    && ! $this->isMarkdownVoidTag($tagName)
+                ) {
+                    $pos = $this->skipDroppedTagContent($text, $afterTag, $tagName);
+
+                    continue;
+                }
+
+                if (str_contains($tagName, ':') || $this->isMarkdownVoidTag($tagName)) {
+                    $pos = $afterTag;
+
+                    continue;
+                }
+
                 if ($isClosing) {
-                    $depth--;
-                    if ($depth === 0) {
-                        return $afterTag;
+                    if (isset($stacks[$tagName]) && $stacks[$tagName] !== []) {
+                        $openStart = array_pop($stacks[$tagName]);
+                        $matchesMap[$openStart] = $afterTag;
                     }
                 } elseif (! $isSelfClosing) {
-                    $depth++;
+                    $stacks[$tagName][] = $nextLt;
                 }
+
+                $pos = $afterTag;
+
+                continue;
             }
 
-            $pos = $afterTag;
+            if (preg_match(self::COLON_SCHEME_PATTERN, $text, $colonMatch, 0, $nextLt) === 1) {
+                $close = $this->findTagClose($text, $nextLt + strlen($colonMatch[0]));
+                if ($close === null) {
+                    break;
+                }
+
+                $pos = $close + 1;
+
+                continue;
+            }
+
+            $pos = $nextLt + 1;
         }
 
-        return null;
+        return $matchesMap;
+    }
+
+    /**
+     * Match a strict CommonMark URI autolink starting at `$start` and validate its href.
+     *
+     * @return array{end: int, safe: bool, raw: string}|null
+     */
+    private function matchAutolink(string $text, int $start): ?array
+    {
+        if (preg_match(self::SAFE_AUTOLINK_PATTERN, $text, $matches, 0, $start) !== 1) {
+            return null;
+        }
+
+        return [
+            'end' => $start + strlen($matches[0]),
+            'safe' => $this->sanitizeLinkHref($matches[1]) !== null,
+            'raw' => $matches[0],
+        ];
+    }
+
+    private function isDropWithContentTag(string $lowerTagName): bool
+    {
+        if (in_array($lowerTagName, self::DROP_WITH_CONTENT_TAGS, true)) {
+            return true;
+        }
+
+        $colonPos = strrpos($lowerTagName, ':');
+        if ($colonPos === false) {
+            return false;
+        }
+
+        $localName = substr($lowerTagName, $colonPos + 1);
+
+        return $localName !== '' && in_array($localName, self::DROP_WITH_CONTENT_TAGS, true);
+    }
+
+    private function isMarkdownVoidTag(string $lowerTagName): bool
+    {
+        if (in_array($lowerTagName, self::MARKDOWN_VOID_TAGS, true)) {
+            return true;
+        }
+
+        $colonPos = strrpos($lowerTagName, ':');
+        if ($colonPos === false) {
+            return false;
+        }
+
+        $localName = substr($lowerTagName, $colonPos + 1);
+
+        return $localName !== '' && in_array($localName, self::MARKDOWN_VOID_TAGS, true);
     }
 
     private function skipDroppedTagContent(string $text, int $afterOpen, string $tagName): int
@@ -1473,49 +1799,44 @@ final class HtmlSanitizer
             return $close === null ? $length : $close + 1;
         }
 
-        if (preg_match('/\G<(\/?)([A-Za-z][A-Za-z0-9\-]*)([\s\/>:])/', $text, $matches, 0, $start) !== 1) {
-            return null;
+        $autolink = $this->matchAutolink($text, $start);
+        if ($autolink !== null) {
+            return $autolink['safe'] ? null : $autolink['end'];
         }
 
-        $isClosing = $matches[1] === '/';
-        $tagName = strtolower($matches[2]);
-        $delimiter = $matches[3];
-
-        if ($delimiter === ':') {
-            if (! $isClosing && in_array($tagName, ['javascript', 'vbscript', 'data'], true)) {
-                $close = $this->findTagClose($text, $start + 1);
-
-                return $close === null ? $length : $close + 1;
+        if (preg_match(self::HTML_TAG_PATTERN, $text, $matches, 0, $start) === 1) {
+            $tagClose = $this->findTagClose($text, $start + strlen($matches[0]) - 1);
+            if ($tagClose === null) {
+                return $length;
             }
 
-            return null;
+            $isClosing = $matches[1] === '/';
+            $tagName = strtolower($matches[2]);
+            $afterOpen = $tagClose + 1;
+
+            if ($isClosing || ! $this->isDropWithContentTag($tagName)) {
+                return $afterOpen;
+            }
+
+            if ($this->isMarkdownVoidTag($tagName)) {
+                return $afterOpen;
+            }
+
+            $beforeClose = rtrim(substr($text, $start, $tagClose - $start));
+            if (str_ends_with($beforeClose, '/')) {
+                return $afterOpen;
+            }
+
+            return $this->skipDroppedTagContent($text, $afterOpen, $tagName);
         }
 
-        $tagClose = $this->findTagClose($text, $start + strlen($matches[0]) - 1);
-        if ($tagClose === null) {
-            return $length;
+        if (preg_match(self::COLON_SCHEME_PATTERN, $text, $colonMatch, 0, $start) === 1) {
+            $close = $this->findTagClose($text, $start + strlen($colonMatch[0]));
+
+            return $close === null ? $length : $close + 1;
         }
 
-        $afterOpen = $tagClose + 1;
-        if ($isClosing || ! in_array($tagName, self::DROP_WITH_CONTENT_TAGS, true)) {
-            return $afterOpen;
-        }
-
-        if (in_array($tagName, self::MARKDOWN_VOID_TAGS, true)) {
-            return $afterOpen;
-        }
-
-        $beforeClose = rtrim(substr($text, $start, $tagClose - $start));
-        if (str_ends_with($beforeClose, '/')) {
-            return $afterOpen;
-        }
-
-        $escapedTag = preg_quote($tagName, '/');
-        if (preg_match('/<\/'.$escapedTag.'(?:\s[^>]*)?>/i', $text, $closeMatch, PREG_OFFSET_CAPTURE, $afterOpen) === 1) {
-            return $closeMatch[0][1] + strlen($closeMatch[0][0]);
-        }
-
-        return $length;
+        return null;
     }
 
     private function findTagClose(string $text, int $start): ?int

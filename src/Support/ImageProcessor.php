@@ -496,6 +496,10 @@ final class ImageProcessor
 
                 $overlap = substr($buffer, $scanLimit);
             }
+
+            if ($bytesRead >= $maxScanBytes) {
+                return ! feof($handle);
+            }
         } finally {
             fclose($handle);
         }

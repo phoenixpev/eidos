@@ -22,6 +22,7 @@ use Eidos\Forms\Drivers\Spam\SpamManager;
 use Eidos\Forms\Drivers\Telemetry\TelemetryManager;
 use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
+use Eidos\Forms\Persistence\Media\MediaAdapterManager;
 use Eidos\Forms\Plugins\PluginRegistry;
 use Eidos\Forms\Testing\TestableForm;
 use Illuminate\Database\Eloquent\Model;
@@ -55,14 +56,17 @@ use Illuminate\Support\Facades\Facade;
  * @method static FormBuilderRegistry registerSpamDriver(string $name, Closure $callback)
  * @method static FormBuilderRegistry registerPdfDriver(string $name, Closure $callback)
  * @method static FormBuilderRegistry registerTelemetryDriver(string $name, Closure $callback)
+ * @method static FormBuilderRegistry registerMediaAdapter(string $name, Closure $callback)
  * @method static array<string, Closure> getSchemaDrivers()
  * @method static array<string, Closure> getSpamDrivers()
  * @method static array<string, Closure> getPdfDrivers()
  * @method static array<string, Closure> getTelemetryDrivers()
+ * @method static array<string, Closure> getMediaAdapters()
  * @method static SchemaManager schemaManager()
  * @method static SpamManager spamManager()
  * @method static PdfManager pdfManager()
  * @method static TelemetryManager telemetryManager()
+ * @method static MediaAdapterManager mediaAdapterManager()
  * @method static DraftManager draftManager()
  * @method static AutosaveManager autosaveManager()
  * @method static DestinationManager destinationManager()

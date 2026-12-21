@@ -41,6 +41,11 @@ class MarkdownEditor extends AbstractField implements ProvidesFakeData, Provides
 
     protected bool $allowHtml = false;
 
+    private ?HtmlSanitizer $htmlSanitizer = null;
+
+    /** @var array<string, true> */
+    private array $sanitizedMarkdownHashes = [];
+
     public function getComponent(): string
     {
         return 'markdown';
@@ -100,6 +105,10 @@ class MarkdownEditor extends AbstractField implements ProvidesFakeData, Provides
                 return $value;
             }
 
+            if (strlen($value) > HtmlSanitizer::MAX_INPUT_BYTES) {
+                return $value;
+            }
+
             return $this->sanitizeMarkdown($value);
         };
 
@@ -121,11 +130,26 @@ class MarkdownEditor extends AbstractField implements ProvidesFakeData, Provides
 
     private function sanitizeMarkdown(string $value): string
     {
-        $sanitizer = new HtmlSanitizer;
+        $scope = $this->allowHtml ? '1' : '0';
+        $inputKey = hash('sha256', $scope."\x1E".$value);
 
-        return $this->allowHtml
+        if (isset($this->sanitizedMarkdownHashes[$inputKey])) {
+            return $value;
+        }
+
+        $sanitizer = $this->htmlSanitizer ??= new HtmlSanitizer;
+        $clean = $this->allowHtml
             ? $sanitizer->sanitizeMarkdownHtml($value)
             : $sanitizer->stripHtmlForMarkdown($value);
+
+        if (count($this->sanitizedMarkdownHashes) >= 64) {
+            $this->sanitizedMarkdownHashes = [];
+        }
+
+        $cleanKey = hash('sha256', $scope."\x1E".$clean);
+        $this->sanitizedMarkdownHashes[$cleanKey] = true;
+
+        return $clean;
     }
 
     /**
@@ -147,6 +171,12 @@ class MarkdownEditor extends AbstractField implements ProvidesFakeData, Provides
         if ($this->maxLength !== null) {
             $rules[] = "max:{$this->maxLength}";
         }
+
+        $rules[] = static function (string $attribute, mixed $value, Closure $fail): void {
+            if (is_string($value) && strlen($value) > HtmlSanitizer::MAX_INPUT_BYTES) {
+                $fail("The {$attribute} field must not exceed ".HtmlSanitizer::MAX_INPUT_BYTES.' bytes.');
+            }
+        };
 
         return $rules;
     }
