@@ -56,6 +56,7 @@ export interface AutosaveDriverContext {
     contextToken: string;
     ttlHours: number;
     clientTabId: string;
+    storageScope?: string | null;
     signal?: AbortSignal;
 }
 
