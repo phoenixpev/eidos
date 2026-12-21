@@ -15,6 +15,7 @@
 /demo/storage/framework/cache/data/*
 !demo/storage/framework/cache/data/.gitkeep
 /demo/bootstrap/cache/*.php
+/.phpunit.cache/
 /.phpunit.result.cache
 /coverage/
 .DS_Store
