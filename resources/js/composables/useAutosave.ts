@@ -7,12 +7,15 @@ import {
     toValue,
     type MaybeRefOrGetter,
 } from 'vue';
-import { isAbortError } from '../engine/http';
+import { indexedDbAutosaveDriver } from '../drivers/indexedDbAutosaveDriver';
+import { FormHttpError, isAbortError } from '../engine/http';
 import type {
     AutosaveController,
     AutosaveDriver,
     AutosaveDriverContext,
+    AutosaveDriverType,
     AutosaveStatusState,
+    AutosaveStoredEntry,
     FormAutosaveConfig,
     PendingAutosaveRestore,
 } from '../types';
@@ -29,8 +32,25 @@ export interface UseAutosaveOptions {
     excludePaths?: MaybeRefOrGetter<string[]>;
     driver?: AutosaveDriver | null;
     onRestore?: (entry: PendingAutosaveRestore) => void;
+    onSaved?: (entry: AutosaveStoredEntry) => void;
     onStatusChange?: (payload: { status: AutosaveStatusState; savedAt: string | null; error?: string }) => void;
     referenceUpdatedAt?: MaybeRefOrGetter<string | null>;
+}
+
+function isServerDriver(driverType: AutosaveDriverType): boolean {
+    return driverType === 'database' || driverType === 'cache';
+}
+
+function isOfflineQueueEnabled(cfg: FormAutosaveConfig): boolean {
+    return cfg.enabled && cfg.offlineQueue === true && isServerDriver(cfg.driver);
+}
+
+function isBrowserOffline(): boolean {
+    return typeof navigator !== 'undefined' && navigator.onLine === false;
+}
+
+function isNetworkTypeError(err: unknown): boolean {
+    return !(err instanceof FormHttpError) && !isAbortError(err) && err instanceof TypeError;
 }
 
 function createClientTabId(): string {
@@ -67,6 +87,8 @@ export function useAutosave(options: UseAutosaveOptions): AutosaveController {
     let maxWaitTimer: ReturnType<typeof setTimeout> | null = null;
     let activeAbort: AbortController | null = null;
     let saveSeq = 0;
+    let hasQueuedOfflineEntry = false;
+    let flushingOfflineQueue = false;
     let disposed = false;
 
     function resolveDriver(): AutosaveDriver | null {
@@ -80,6 +102,10 @@ export function useAutosave(options: UseAutosaveOptions): AutosaveController {
         return registry.resolveAutosaveDriver(cfg.driver);
     }
 
+    function resolveOfflineQueueDriver(): AutosaveDriver {
+        return registry.resolveAutosaveDriver('indexed_db') ?? indexedDbAutosaveDriver;
+    }
+
     function buildContext(signal?: AbortSignal): AutosaveDriverContext {
         const cfg = toValue(options.config);
         return {
@@ -90,6 +116,7 @@ export function useAutosave(options: UseAutosaveOptions): AutosaveController {
             ttlHours: cfg.ttlHours,
             clientTabId,
             storageScope: cfg.storageScope ?? null,
+            subjectKey: cfg.subjectKey ?? null,
             signal,
         };
     }
@@ -158,6 +185,29 @@ export function useAutosave(options: UseAutosaveOptions): AutosaveController {
             }
         }
 
+        if (isOfflineQueueEnabled(cfg)) {
+            try {
+                const queuedEntry = await resolveOfflineQueueDriver().load(buildContext());
+                if (queuedEntry) {
+                    hasQueuedOfflineEntry = true;
+                    if (!candidate || isNewerThan(queuedEntry.savedAt, candidate.savedAt)) {
+                        candidate = {
+                            savedAt: queuedEntry.savedAt,
+                            lastActiveStep: queuedEntry.lastActiveStep,
+                            version: queuedEntry.version,
+                            values: queuedEntry.values,
+                        };
+                    }
+                }
+            } catch (err) {
+                if (!disposed) {
+                    const message =
+                        err instanceof Error ? err.message : 'Unable to read offline autosave.';
+                    setStatus('error', savedAt.value, message);
+                }
+            }
+        }
+
         if (disposed) {
             return;
         }
@@ -166,6 +216,127 @@ export function useAutosave(options: UseAutosaveOptions): AutosaveController {
             pendingRestore.value = candidate;
         } else {
             pendingRestore.value = null;
+        }
+    }
+
+    async function safeClearOfflineQueue(): Promise<void> {
+        try {
+            await resolveOfflineQueueDriver().clear(buildContext());
+            hasQueuedOfflineEntry = false;
+        } catch {
+            // Ignore cleanup failure after server save succeeds
+        }
+    }
+
+    async function persistOfflineQueue(
+        entry: AutosaveStoredEntry,
+        ctx: AutosaveDriverContext,
+        seq: number,
+    ): Promise<boolean> {
+        const queueDriver = resolveOfflineQueueDriver();
+        try {
+            const queued = await queueDriver.save(entry, ctx);
+            if (disposed || seq !== saveSeq) {
+                return false;
+            }
+            if (queued) {
+                pendingRestore.value = null;
+                hasQueuedOfflineEntry = true;
+                setStatus('offline', queued.savedAt);
+                options.onSaved?.(entry);
+                return true;
+            }
+            setStatus('error', savedAt.value, 'Offline — local storage is unavailable.');
+            return false;
+        } catch (queueErr) {
+            if (disposed || seq !== saveSeq || isAbortError(queueErr)) {
+                return false;
+            }
+            const message =
+                queueErr instanceof Error
+                    ? queueErr.message
+                    : 'Offline — unable to save draft locally.';
+            setStatus('error', savedAt.value, message);
+            return false;
+        }
+    }
+
+    async function flushOfflineQueue(): Promise<void> {
+        if (disposed || flushingOfflineQueue) {
+            return;
+        }
+        const cfg = toValue(options.config);
+        if (!isOfflineQueueEnabled(cfg) || isBrowserOffline()) {
+            return;
+        }
+        const serverDriver = resolveDriver();
+        if (!serverDriver) {
+            return;
+        }
+
+        flushingOfflineQueue = true;
+        if (activeAbort) {
+            activeAbort.abort();
+        }
+        const controller = new AbortController();
+        activeAbort = controller;
+        const seq = ++saveSeq;
+
+        try {
+            const queueDriver = resolveOfflineQueueDriver();
+            const queued = await queueDriver.load(buildContext(controller.signal));
+            if (disposed || seq !== saveSeq || controller.signal.aborted) {
+                return;
+            }
+            if (!queued) {
+                hasQueuedOfflineEntry = false;
+                return;
+            }
+
+            const referenceAt = toValue(options.referenceUpdatedAt) ?? null;
+            if (!isNewerThan(queued.savedAt, referenceAt)) {
+                // Server copy is newer than queued offline edits — surface conflict instead of overwriting.
+                pendingRestore.value = {
+                    savedAt: queued.savedAt,
+                    lastActiveStep: queued.lastActiveStep,
+                    version: queued.version,
+                    values: queued.values,
+                };
+                setStatus('idle', savedAt.value);
+                return;
+            }
+
+            setStatus('saving', savedAt.value);
+            const result = await serverDriver.save(queued, buildContext(controller.signal));
+            if (disposed || seq !== saveSeq || controller.signal.aborted) {
+                return;
+            }
+            if (result) {
+                await safeClearOfflineQueue();
+                if (disposed || seq !== saveSeq) {
+                    return;
+                }
+                pendingRestore.value = null;
+                setStatus('saved', result.savedAt);
+                options.onSaved?.(queued);
+            } else {
+                setStatus('idle', savedAt.value);
+            }
+        } catch (err) {
+            if (disposed || seq !== saveSeq || isAbortError(err)) {
+                return;
+            }
+            if (isNetworkTypeError(err)) {
+                setStatus('offline', savedAt.value);
+                return;
+            }
+            const message = err instanceof Error ? err.message : 'Autosave sync failed.';
+            setStatus('error', savedAt.value, message);
+        } finally {
+            flushingOfflineQueue = false;
+            if (activeAbort === controller) {
+                activeAbort = null;
+            }
         }
     }
 
@@ -188,22 +359,35 @@ export function useAutosave(options: UseAutosaveOptions): AutosaveController {
         setStatus('saving', savedAt.value);
 
         const excluded = toValue(options.excludePaths) ?? [];
-        const entry = {
+        const entry: AutosaveStoredEntry = {
             savedAt: new Date().toISOString(),
             version: toValue(options.version),
             lastActiveStep: options.getActiveStep?.() ?? null,
             clientTabId,
             values: stripExcludedPaths(options.getValues(), excluded),
         };
+        const offlineEnabled = isOfflineQueueEnabled(cfg);
 
         try {
+            if (offlineEnabled && isBrowserOffline()) {
+                await persistOfflineQueue(entry, buildContext(controller.signal), seq);
+                return;
+            }
+
             const result = await driver.save(entry, buildContext(controller.signal));
             if (disposed || seq !== saveSeq) {
                 return;
             }
             if (result) {
+                if (offlineEnabled && hasQueuedOfflineEntry) {
+                    await safeClearOfflineQueue();
+                    if (disposed || seq !== saveSeq) {
+                        return;
+                    }
+                }
                 pendingRestore.value = null;
                 setStatus('saved', result.savedAt);
+                options.onSaved?.(entry);
             } else {
                 setStatus('idle', savedAt.value);
             }
@@ -212,6 +396,10 @@ export function useAutosave(options: UseAutosaveOptions): AutosaveController {
                 return;
             }
             if (isAbortError(err)) {
+                return;
+            }
+            if (offlineEnabled && isNetworkTypeError(err)) {
+                await persistOfflineQueue(entry, buildContext(controller.signal), seq);
                 return;
             }
             const message = err instanceof Error ? err.message : 'Autosave failed.';
@@ -256,11 +444,15 @@ export function useAutosave(options: UseAutosaveOptions): AutosaveController {
 
     async function clear(): Promise<void> {
         cancelPending();
+        const cfg = toValue(options.config);
         const driver = resolveDriver();
         if (!driver) {
             pendingRestore.value = null;
             setStatus('idle', null);
             return;
+        }
+        if (isOfflineQueueEnabled(cfg)) {
+            await safeClearOfflineQueue();
         }
         try {
             await driver.clear(buildContext());
@@ -282,6 +474,21 @@ export function useAutosave(options: UseAutosaveOptions): AutosaveController {
         await clear();
     }
 
+    function handleOnline(): void {
+        if (!disposed) {
+            void flushOfflineQueue();
+        }
+    }
+
+    function handleOffline(): void {
+        if (disposed) {
+            return;
+        }
+        if (hasQueuedOfflineEntry && isOfflineQueueEnabled(toValue(options.config))) {
+            setStatus('offline', savedAt.value);
+        }
+    }
+
     // Initialize pending restore immediately on client mount (and seed server pendingRestore for SSR)
     const initialCfg = toValue(options.config);
     if (initialCfg.enabled && initialCfg.pendingRestore) {
@@ -292,6 +499,8 @@ export function useAutosave(options: UseAutosaveOptions): AutosaveController {
     }
 
     if (typeof window !== 'undefined') {
+        window.addEventListener('online', handleOnline);
+        window.addEventListener('offline', handleOffline);
         onMounted(() => {
             void checkPendingRestore();
         });
@@ -300,6 +509,10 @@ export function useAutosave(options: UseAutosaveOptions): AutosaveController {
     if (getCurrentScope()) {
         onScopeDispose(() => {
             disposed = true;
+            if (typeof window !== 'undefined') {
+                window.removeEventListener('online', handleOnline);
+                window.removeEventListener('offline', handleOffline);
+            }
             cancelPending();
         });
     }
