@@ -123,9 +123,11 @@ function makeField(component: 'select' | 'multi-select', options: OptionItem[], 
     };
 }
 
-function mockScrollableContainer(el: HTMLElement, height = 240): void {
+function mockScrollableContainer(el: HTMLElement, height = 240, scrollHeight = height): void {
+    Object.defineProperty(el, 'clientWidth', { value: 320, configurable: true });
     Object.defineProperty(el, 'clientHeight', { value: height, configurable: true });
     Object.defineProperty(el, 'offsetHeight', { value: height, configurable: true });
+    Object.defineProperty(el, 'scrollHeight', { value: scrollHeight, configurable: true });
     Object.defineProperty(el, 'getBoundingClientRect', {
         configurable: true,
         value: () => ({
@@ -154,6 +156,39 @@ describe('useVirtualOptions', () => {
     const wrappers: VueWrapper[] = [];
     let originalGetBoundingClientRect: typeof HTMLElement.prototype.getBoundingClientRect | null =
         null;
+    let originalClientWidth: PropertyDescriptor | undefined;
+    let originalClientHeight: PropertyDescriptor | undefined;
+    let patchedLayoutGetters = false;
+
+    function mockElementLayout(width = 320, height = 240): void {
+        originalGetBoundingClientRect = HTMLElement.prototype.getBoundingClientRect;
+        originalClientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+        originalClientHeight = Object.getOwnPropertyDescriptor(
+            HTMLElement.prototype,
+            'clientHeight',
+        );
+        patchedLayoutGetters = true;
+
+        HTMLElement.prototype.getBoundingClientRect = () => ({
+            width,
+            height,
+            top: 0,
+            left: 0,
+            right: width,
+            bottom: height,
+            x: 0,
+            y: 0,
+            toJSON: () => ({}),
+        });
+        Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
+            configurable: true,
+            get: () => width,
+        });
+        Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+            configurable: true,
+            get: () => height,
+        });
+    }
 
     function track<T extends VueWrapper>(wrapper: T): T {
         wrappers.push(wrapper);
@@ -170,6 +205,21 @@ describe('useVirtualOptions', () => {
         if (originalGetBoundingClientRect) {
             HTMLElement.prototype.getBoundingClientRect = originalGetBoundingClientRect;
             originalGetBoundingClientRect = null;
+        }
+        if (patchedLayoutGetters) {
+            if (originalClientWidth) {
+                Object.defineProperty(HTMLElement.prototype, 'clientWidth', originalClientWidth);
+            } else {
+                Reflect.deleteProperty(HTMLElement.prototype, 'clientWidth');
+            }
+            if (originalClientHeight) {
+                Object.defineProperty(HTMLElement.prototype, 'clientHeight', originalClientHeight);
+            } else {
+                Reflect.deleteProperty(HTMLElement.prototype, 'clientHeight');
+            }
+            originalClientWidth = undefined;
+            originalClientHeight = undefined;
+            patchedLayoutGetters = false;
         }
         vi.unstubAllGlobals();
         resetVirtualizerCacheForTests();
@@ -332,7 +382,7 @@ describe('useVirtualOptions', () => {
 
     it('integrates with real @tanstack/vue-virtual for 50 vs 51+ items and scrollToIndex', async () => {
         const scrollEl = document.createElement('div');
-        mockScrollableContainer(scrollEl, 240);
+        mockScrollableContainer(scrollEl, 240, 200 * 36);
         document.body.appendChild(scrollEl);
 
         const count = shallowRef<number>(50);
@@ -404,18 +454,7 @@ describe('useVirtualOptions', () => {
         expect(static50.findComponent({ name: 'SelectRoot' }).exists()).toBe(true);
         expect(static50.findComponent({ name: 'PopoverRoot' }).exists()).toBe(false);
 
-        originalGetBoundingClientRect = HTMLElement.prototype.getBoundingClientRect;
-        HTMLElement.prototype.getBoundingClientRect = () => ({
-            width: 320,
-            height: 240,
-            top: 0,
-            left: 0,
-            right: 320,
-            bottom: 240,
-            x: 0,
-            y: 0,
-            toJSON: () => ({}),
-        });
+        mockElementLayout(320, 240);
 
         const grouped200 = track(
             mount(SelectField, {
@@ -461,18 +500,7 @@ describe('useVirtualOptions', () => {
     it('virtualizes MultiSelectField > 50 remote options with ARIA setsize/posinset and keeps RemoteOptionsFooter outside listbox', async () => {
         registerVirtualizer(realVirtualizerAdapter);
 
-        originalGetBoundingClientRect = HTMLElement.prototype.getBoundingClientRect;
-        HTMLElement.prototype.getBoundingClientRect = () => ({
-            width: 320,
-            height: 240,
-            top: 0,
-            left: 0,
-            right: 320,
-            bottom: 240,
-            x: 0,
-            y: 0,
-            toJSON: () => ({}),
-        });
+        mockElementLayout(320, 240);
 
         const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
             new Response(
