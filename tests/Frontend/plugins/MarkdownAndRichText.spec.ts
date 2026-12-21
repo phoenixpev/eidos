@@ -613,4 +613,83 @@ describe('RichTextField', () => {
         expect(blockedWrapper.find('[role="alert"]').text()).toContain('same-origin');
         blockedWrapper.unmount();
     });
+
+    it('preserves selection inside a div after Enter when opening the Link panel and blurring into the URL input', async () => {
+        const wrapper = mount(RichTextField, {
+            attachTo: document.body,
+            props: {
+                field: makeField({ props: {} }),
+                modelValue: null,
+                id: 'rt-link-sel',
+                errors: [],
+                disabled: false,
+                readonly: false,
+                required: false,
+                loading: false,
+            },
+        });
+        await flush();
+
+        const editor = wrapper.find('[role="textbox"]');
+        const div1 = document.createElement('div');
+        const text1 = document.createTextNode('First target line');
+        div1.appendChild(text1);
+        const div2 = document.createElement('div');
+        div2.textContent = 'Second trailing line';
+        editor.element.appendChild(div1);
+        editor.element.appendChild(div2);
+
+        const selection = window.getSelection();
+        const range = document.createRange();
+        range.setStart(text1, 6);
+        range.setEnd(text1, 12);
+        selection?.removeAllRanges();
+        selection?.addRange(range);
+
+        const linkBtn = wrapper.find('[data-toolbar-action="link"]');
+        const mousedownEvent = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+        linkBtn.element.dispatchEvent(mousedownEvent);
+        expect(mousedownEvent.defaultPrevented).toBe(true);
+
+        await linkBtn.trigger('click');
+        await flush();
+
+        // Simulate blur moving focus into the Link URL input while the panel is open
+        await editor.trigger('blur');
+        await flush();
+
+        // Live div node must remain attached so savedSelectionRange is not detached
+        expect(editor.element.contains(div1)).toBe(true);
+
+        const urlInput = wrapper.find('#rt-link-sel-link-url');
+        expect(urlInput.exists()).toBe(true);
+        await urlInput.setValue('https://example.com/docs');
+        await wrapper.findAll('button').find((b) => b.text() === 'Apply')?.trigger('click');
+        await flush();
+
+        const emitted = wrapper.emitted('update:modelValue');
+        const latest = emitted?.[emitted.length - 1]?.[0] as string;
+        expect(latest).toBe(
+            'First <a href="https://example.com/docs" target="_blank" rel="noopener noreferrer">target</a> lineSecond trailing line',
+        );
+        expect(editor.element.querySelector('div')).toBeNull();
+
+        // Escape on an open link panel clears deferred div wrappers and scrubs DOM
+        const div3 = document.createElement('div');
+        div3.textContent = 'Deferred line';
+        editor.element.appendChild(div3);
+        await linkBtn.trigger('click');
+        await flush();
+        await editor.trigger('blur');
+        await flush();
+        expect(editor.element.contains(div3)).toBe(true);
+
+        await wrapper.find('#rt-link-sel-link-url').trigger('keydown', { key: 'Escape' });
+        await flush();
+        expect(wrapper.find('#rt-link-sel-link-url').exists()).toBe(false);
+        expect(editor.element.querySelector('div')).toBeNull();
+        expect(editor.element.innerHTML).toContain('Deferred line');
+
+        wrapper.unmount();
+    });
 });

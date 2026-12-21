@@ -238,6 +238,19 @@ describe('sanitizeSignatureSvg', () => {
         expect(sanitizeSignatureSvg('<svg><path d="M0 0 L1 1"')).toBe('');
         expect(sanitizeSignatureSvg('')).toBe('');
     });
+
+    it('enforces positive geometry for circle/rect, all 4 coords for line, and allows ASCII named colors', () => {
+        expect(sanitizeSignatureSvg('<svg><circle cx="10" cy="10" r="0" stroke="black" /></svg>')).toBe('');
+        expect(sanitizeSignatureSvg('<svg><rect x="0" y="0" width="0" height="10" stroke="black" /></svg>')).toBe('');
+        expect(sanitizeSignatureSvg('<svg><rect x="0" y="0" width="10" height="0" stroke="black" /></svg>')).toBe('');
+        expect(sanitizeSignatureSvg('<svg><line x1="0" y1="0" stroke="black" /></svg>')).toBe('');
+
+        const namedColorSvg = sanitizeSignatureSvg(
+            '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0 L20 20" stroke="black" fill="none" /></svg>',
+        );
+        expect(namedColorSvg).toContain('stroke="black"');
+        expect(namedColorSvg).toContain('fill="none"');
+    });
 });
 
 describe('renderSafeMarkdown', () => {
