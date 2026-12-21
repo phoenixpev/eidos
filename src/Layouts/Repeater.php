@@ -27,6 +27,10 @@ class Repeater extends AbstractContainer
 
     protected ?string $orderColumn = null;
 
+    protected bool $csvImportable = false;
+
+    protected ?int $csvMaxRows = null;
+
     /** @var list<NodeContract> */
     protected array $pivotSchema = [];
 
@@ -119,6 +123,18 @@ class Repeater extends AbstractContainer
         return $this;
     }
 
+    public function csvImportable(bool $enabled = true, ?int $maxRows = null): static
+    {
+        if ($maxRows !== null && $maxRows < 1) {
+            throw new InvalidArgumentException('Repeater csvMaxRows must be greater than or equal to 1.');
+        }
+
+        $this->csvImportable = $enabled;
+        $this->csvMaxRows = $maxRows;
+
+        return $this;
+    }
+
     /**
      * @param  list<NodeContract>  $nodes
      */
@@ -172,6 +188,16 @@ class Repeater extends AbstractContainer
     public function getOrderColumn(): ?string
     {
         return $this->orderColumn;
+    }
+
+    public function isCsvImportable(): bool
+    {
+        return $this->csvImportable;
+    }
+
+    public function getCsvMaxRows(): ?int
+    {
+        return $this->csvMaxRows;
     }
 
     /**
@@ -234,6 +260,8 @@ class Repeater extends AbstractContainer
             'emptyState' => $this->emptyState,
             'emptyMessage' => $this->emptyState,
             'orderColumn' => $this->orderColumn,
+            'csvImportable' => $this->csvImportable,
+            'csvMaxRows' => $this->csvMaxRows,
         ];
     }
 

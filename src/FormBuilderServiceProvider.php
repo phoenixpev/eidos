@@ -12,20 +12,26 @@ use Eidos\Forms\Commands\PruneDraftsCommand;
 use Eidos\Forms\Commands\PruneUploadsCommand;
 use Eidos\Forms\Contracts\TenantResolverContract;
 use Eidos\Forms\Drivers\Autosave\AutosaveManager;
+use Eidos\Forms\Drivers\Destination\DestinationManager;
 use Eidos\Forms\Drivers\Draft\DraftManager;
 use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\Export\JsonSchemaExporter;
 use Eidos\Forms\Formulas\FormulaEvaluator;
 use Eidos\Forms\Formulas\FormulaParser;
+use Eidos\Forms\Persistence\DeferredSubmissionStore;
 use Eidos\Forms\Persistence\DtoHydrator;
 use Eidos\Forms\Persistence\EloquentPersister;
 use Eidos\Forms\Persistence\FormTransactionManager;
 use Eidos\Forms\Persistence\IdempotencyStore;
 use Eidos\Forms\Persistence\OptimisticLockGuard;
+use Eidos\Forms\Persistence\RevisionStore;
+use Eidos\Forms\Persistence\TemplateStore;
 use Eidos\Forms\Persistence\TempUploadStore;
+use Eidos\Forms\Pipelines\SubmissionPipeline;
 use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\NullTenantResolver;
 use Eidos\Forms\Support\TenantContext;
+use Eidos\Forms\Support\WebhookUrlGuard;
 use Eidos\Forms\Validation\FormValidator;
 use Eidos\Forms\Validation\SoftValidator;
 use Illuminate\Cache\RateLimiting\Limit;
@@ -46,6 +52,8 @@ final class FormBuilderServiceProvider extends ServiceProvider
         'autosave' => '60,1',
         'drafts' => '60,1',
         'uploads' => '30,1',
+        'templates' => '60,1',
+        'revisions' => '60,1',
     ];
 
     public function register(): void
@@ -188,6 +196,88 @@ final class FormBuilderServiceProvider extends ServiceProvider
 
         $this->app->singleton(EloquentPersister::class);
         $this->app->singleton(DtoHydrator::class);
+        $this->app->singleton(WebhookUrlGuard::class);
+
+        $this->app->scoped(
+            DestinationManager::class,
+            static fn (Application $app): DestinationManager => new DestinationManager($app),
+        );
+
+        $this->app->scoped(
+            SubmissionPipeline::class,
+            static fn (Application $app): SubmissionPipeline => new SubmissionPipeline($app),
+        );
+
+        $this->app->scoped(
+            DeferredSubmissionStore::class,
+            static function (Application $app): DeferredSubmissionStore {
+                $db = $app->make('db');
+                if (! $db instanceof ConnectionResolverInterface) {
+                    throw new \RuntimeException('Database connection resolver is required for DeferredSubmissionStore.');
+                }
+
+                $config = $app->bound('config') ? $app->make('config') : null;
+                $rawTable = $config instanceof ConfigRepository
+                    ? $config->get('form-builder.deferred_submissions.table', 'form_deferred_submissions')
+                    : 'form_deferred_submissions';
+                $table = is_string($rawTable) && $rawTable !== '' ? $rawTable : 'form_deferred_submissions';
+
+                return new DeferredSubmissionStore(
+                    db: $db,
+                    table: $table,
+                );
+            },
+        );
+
+        $this->app->scoped(
+            RevisionStore::class,
+            static function (Application $app): RevisionStore {
+                $db = $app->make('db');
+                if (! $db instanceof ConnectionResolverInterface) {
+                    throw new \RuntimeException('Database connection resolver is required for RevisionStore.');
+                }
+
+                $config = $app->bound('config') ? $app->make('config') : null;
+                $rawTable = $config instanceof ConfigRepository
+                    ? $config->get('form-builder.revisions.table', 'form_revisions')
+                    : 'form_revisions';
+                $table = is_string($rawTable) && $rawTable !== '' ? $rawTable : 'form_revisions';
+
+                $rawMax = $config instanceof ConfigRepository
+                    ? $config->get('form-builder.revisions.max_per_subject', 100)
+                    : 100;
+                $maxPerSubject = is_int($rawMax) && $rawMax > 0
+                    ? $rawMax
+                    : (is_numeric($rawMax) && (int) $rawMax > 0 ? (int) $rawMax : 100);
+
+                return new RevisionStore(
+                    db: $db,
+                    table: $table,
+                    defaultMaxPerSubject: $maxPerSubject,
+                );
+            },
+        );
+
+        $this->app->scoped(
+            TemplateStore::class,
+            static function (Application $app): TemplateStore {
+                $db = $app->make('db');
+                if (! $db instanceof ConnectionResolverInterface) {
+                    throw new \RuntimeException('Database connection resolver is required for TemplateStore.');
+                }
+
+                $config = $app->bound('config') ? $app->make('config') : null;
+                $rawTable = $config instanceof ConfigRepository
+                    ? $config->get('form-builder.templates.table', 'form_templates')
+                    : 'form_templates';
+                $table = is_string($rawTable) && $rawTable !== '' ? $rawTable : 'form_templates';
+
+                return new TemplateStore(
+                    db: $db,
+                    table: $table,
+                );
+            },
+        );
     }
 
     public function boot(): void
@@ -207,6 +297,9 @@ final class FormBuilderServiceProvider extends ServiceProvider
             $this->publishesMigrations([
                 __DIR__.'/../database/migrations/create_form_drafts_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp).'_create_form_drafts_table.php'),
                 __DIR__.'/../database/migrations/create_form_autosaves_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 1).'_create_form_autosaves_table.php'),
+                __DIR__.'/../database/migrations/create_form_revisions_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 2).'_create_form_revisions_table.php'),
+                __DIR__.'/../database/migrations/create_form_templates_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 3).'_create_form_templates_table.php'),
+                __DIR__.'/../database/migrations/create_form_deferred_submissions_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 4).'_create_form_deferred_submissions_table.php'),
             ], 'form-builder-migrations');
 
             $this->publishes([

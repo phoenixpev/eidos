@@ -15,6 +15,7 @@ final readonly class FormSubmissionResult
      * @param  array<string, list<string>>  $warnings
      * @param  array<string, string>  $positive
      * @param  array<string, string>  $info
+     * @param  array<string, mixed>|null  $receipt
      */
     public function __construct(
         public PostSubmitBehavior $postSubmit,
@@ -27,6 +28,7 @@ final readonly class FormSubmissionResult
         public array $warnings = [],
         public array $positive = [],
         public array $info = [],
+        public ?array $receipt = null,
     ) {}
 
     public static function redirect(mixed $response, ?string $message = null): self
@@ -114,6 +116,55 @@ final readonly class FormSubmissionResult
     }
 
     /**
+     * @param  array<string, mixed>  $receipt
+     */
+    public static function showReceipt(
+        array $receipt = [],
+        ?string $message = null,
+        ?string $contextToken = null,
+        mixed $response = null,
+    ): self {
+        return new self(
+            postSubmit: PostSubmitBehavior::ShowReceipt,
+            response: $response,
+            contextToken: $contextToken,
+            message: $message,
+            receipt: self::sanitizeReceipt($receipt),
+        );
+    }
+
+    /**
+     * Sanitize receipt action URLs to allow only safe relative (`/…`, non-`//`), `http://`, or `https://` targets.
+     *
+     * @param  array<string, mixed>  $receipt
+     * @return array<string, mixed>
+     */
+    public static function sanitizeReceipt(array $receipt): array
+    {
+        if (! isset($receipt['actions']) || ! is_array($receipt['actions'])) {
+            return $receipt;
+        }
+
+        $sanitizedActions = [];
+        foreach ($receipt['actions'] as $action) {
+            if (! is_array($action)) {
+                continue;
+            }
+
+            $url = $action['url'] ?? null;
+            if (! is_string($url) || ! self::isSafeActionUrl($url)) {
+                continue;
+            }
+
+            $sanitizedActions[] = $action;
+        }
+
+        $receipt['actions'] = $sanitizedActions;
+
+        return $receipt;
+    }
+
+    /**
      * @return array{
      *     formId: string,
      *     postSubmit: string,
@@ -129,6 +180,7 @@ final readonly class FormSubmissionResult
      *         disabled?: bool,
      *         meta?: array<string, mixed>,
      *     }|null,
+     *     receipt: array<string, mixed>|null,
      *     warnings?: array<string, list<string>>,
      *     positive?: array<string, string>,
      *     info?: array<string, string>,
@@ -144,6 +196,7 @@ final readonly class FormSubmissionResult
             'message' => $this->message,
             'reloadOnly' => $this->reloadOnly,
             'createdOption' => $this->createdOption?->toArray(),
+            'receipt' => $this->receipt !== null ? self::sanitizeReceipt($this->receipt) : null,
         ];
 
         if ($this->warnings !== []) {
@@ -159,5 +212,33 @@ final readonly class FormSubmissionResult
         }
 
         return $payload;
+    }
+
+    private static function isSafeActionUrl(string $url): bool
+    {
+        $trimmed = trim($url);
+        if (
+            $trimmed === ''
+            || preg_match('/[\x00-\x1F\x7F]/', $trimmed) === 1
+            || str_contains($trimmed, '\\')
+        ) {
+            return false;
+        }
+
+        if (str_starts_with($trimmed, '/')) {
+            return ! str_starts_with($trimmed, '//');
+        }
+
+        $scheme = parse_url($trimmed, PHP_URL_SCHEME);
+        if (! is_string($scheme)) {
+            return false;
+        }
+
+        $lowerScheme = strtolower($scheme);
+        if ($lowerScheme !== 'http' && $lowerScheme !== 'https') {
+            return false;
+        }
+
+        return filter_var($trimmed, FILTER_VALIDATE_URL) !== false;
     }
 }

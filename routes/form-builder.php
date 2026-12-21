@@ -3,10 +3,13 @@
 declare(strict_types=1);
 
 use Eidos\Forms\Http\Controllers\AutosaveController;
+use Eidos\Forms\Http\Controllers\DeferredSubmissionStatusController;
 use Eidos\Forms\Http\Controllers\DraftController;
 use Eidos\Forms\Http\Controllers\LookupController;
 use Eidos\Forms\Http\Controllers\OptionsController;
+use Eidos\Forms\Http\Controllers\RevisionController;
 use Eidos\Forms\Http\Controllers\SchemaController;
+use Eidos\Forms\Http\Controllers\TemplateController;
 use Eidos\Forms\Http\Controllers\TempUploadController;
 use Eidos\Forms\Http\Controllers\ValidateFormController;
 use Eidos\Forms\Http\Middleware\FormRateLimiter;
@@ -123,4 +126,60 @@ Route::prefix(is_string($prefix) ? $prefix : '_form-builder')
                 FormRateLimiter::class.':uploads',
             ])
             ->name('uploads.destroy');
+
+        Route::get('/{formKey}/templates', [TemplateController::class, 'index'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':templates',
+            ])
+            ->name('templates.index');
+
+        Route::post('/{formKey}/templates', [TemplateController::class, 'store'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':templates',
+            ])
+            ->name('templates.store');
+
+        Route::get('/{formKey}/templates/{templateId}', [TemplateController::class, 'show'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':templates',
+            ])
+            ->name('templates.show');
+
+        Route::delete('/{formKey}/templates/{templateId}', [TemplateController::class, 'destroy'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':templates',
+            ])
+            ->name('templates.destroy');
+
+        Route::get('/{formKey}/revisions', [RevisionController::class, 'index'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':revisions',
+            ])
+            ->name('revisions.index');
+
+        Route::get('/{formKey}/revisions/{revisionId}', [RevisionController::class, 'show'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':revisions',
+            ])
+            ->name('revisions.show');
+
+        Route::get('/{formKey}/submissions/{submissionId}/status', DeferredSubmissionStatusController::class)
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':options',
+            ])
+            ->name('submissions.status');
     });
