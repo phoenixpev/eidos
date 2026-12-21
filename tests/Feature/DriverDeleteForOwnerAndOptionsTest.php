@@ -1224,3 +1224,111 @@ it('invalidates cache entries after index eviction via CacheOwnerIndex erasure m
     expect($removed)->toBe(105);
     expect($chunkStore->chunkSizes)->toBe([100, 5]);
 });
+
+it('debounces CacheOwnerIndex writes with bounded TTL slack and caps tracked keys while preserving erasure invalidation', function (): void {
+    $this->travelTo(now()->startOfSecond());
+    $baseNow = CarbonImmutable::now('UTC');
+
+    $slackStore = new class extends ArrayStore
+    {
+        public int $indexWrites = 0;
+
+        public ?int $lastIndexTtl = null;
+
+        public function put($key, $value, $seconds): bool
+        {
+            if (
+                is_string($key)
+                && str_starts_with($key, 'fb:slack:owner:')
+                && ! str_contains($key, ':erased:')
+                && ! str_contains($key, ':lock:')
+            ) {
+                $this->indexWrites++;
+                $this->lastIndexTtl = (int) $seconds;
+            }
+
+            return parent::put($key, $value, $seconds);
+        }
+    };
+    $slackRepo = new CacheRepository($slackStore);
+    $slackIndex = new CacheOwnerIndex($slackRepo, 'fb:slack:owner:', 3600);
+    $longIndexKey = 'fb:slack:owner:'.hash('sha256', json_encode([null, 'owner:slack'], JSON_THROW_ON_ERROR));
+
+    // Long TTL (3600s) uses capped 300s slack; burst calls within the window skip rewriting the index.
+    $slackIndex->track('owner:slack', null, 'fb:slack:item:1', 3600, $baseNow);
+    $slackIndex->track('owner:slack', null, 'fb:slack:item:1', 3600, $baseNow->addSeconds(1));
+    $slackIndex->track('owner:slack', null, 'fb:slack:item:1', 3600, $baseNow->addSeconds(60));
+    $slackIndex->track('owner:slack', null, 'fb:slack:item:1', 3600, $baseNow->addSeconds(300));
+    expect($slackStore->indexWrites)->toBe(1);
+    expect($slackStore->lastIndexTtl)->toBe(3900);
+    expect($slackRepo->get($longIndexKey))->toBe(['fb:slack:item:1' => $baseNow->getTimestamp() + 3900]);
+
+    // Advancing past the 300s slack window rewrites the index with a freshly buffered expiry.
+    $slackIndex->track('owner:slack', null, 'fb:slack:item:1', 3600, $baseNow->addSeconds(301));
+    expect($slackStore->indexWrites)->toBe(2);
+    expect($slackStore->lastIndexTtl)->toBe(3900);
+    expect($slackRepo->get($longIndexKey))->toBe(['fb:slack:item:1' => $baseNow->getTimestamp() + 4201]);
+
+    // Short TTL (5s) clamps slack down to 1s.
+    $shortIndexKey = 'fb:slack:owner:'.hash('sha256', json_encode([null, 'owner:short'], JSON_THROW_ON_ERROR));
+    $slackIndex->track('owner:short', null, 'fb:slack:item:short', 5, $baseNow);
+    $slackIndex->track('owner:short', null, 'fb:slack:item:short', 5, $baseNow->addSeconds(1));
+    expect($slackStore->indexWrites)->toBe(3);
+    expect($slackRepo->get($shortIndexKey))->toBe(['fb:slack:item:short' => $baseNow->getTimestamp() + 6]);
+
+    $slackIndex->track('owner:short', null, 'fb:slack:item:short', 5, $baseNow->addSeconds(2));
+    expect($slackStore->indexWrites)->toBe(4);
+    expect($slackRepo->get($shortIndexKey))->toBe(['fb:slack:item:short' => $baseNow->getTimestamp() + 8]);
+
+    // maxTrackedKeys evicts oldest-expiring entries while retaining the newly tracked key.
+    $capRepo = new CacheRepository(new ArrayStore);
+    $capIndex = new CacheOwnerIndex($capRepo, 'fb:cap:owner:', 3600, maxTrackedKeys: 3);
+    $capIndexKey = 'fb:cap:owner:'.hash('sha256', json_encode(['tenant-a', 'owner:cap'], JSON_THROW_ON_ERROR));
+
+    $capEntries = [
+        'fb:cap:item:oldest' => 100,
+        'fb:cap:item:mid' => 200,
+        'fb:cap:item:long' => 300,
+    ];
+    foreach ($capEntries as $key => $ttl) {
+        $capRepo->put($key, ['v' => $key], $ttl);
+        $capIndex->track('owner:cap', 'tenant-a', $key, $ttl, $baseNow);
+    }
+
+    // Adding a fourth key with a shorter TTL still keeps the new key and evicts the oldest-expiring existing key.
+    $capRepo->put('fb:cap:item:newest', ['v' => 'fb:cap:item:newest'], 50);
+    $capIndex->track('owner:cap', 'tenant-a', 'fb:cap:item:newest', 50, $baseNow);
+
+    $rawCapIndex = $capRepo->get($capIndexKey);
+    expect($rawCapIndex)->toBeArray()->toHaveCount(3);
+    /** @var array<string, int> $rawCapIndex */
+    expect(array_key_exists('fb:cap:item:oldest', $rawCapIndex))->toBeFalse();
+    expect($rawCapIndex)->toHaveKeys(['fb:cap:item:mid', 'fb:cap:item:long', 'fb:cap:item:newest']);
+
+    // deleteForOwner() deletes tracked keys and rotates _erasureGen so evicted entries stay invalidated on read.
+    $deleted = $capIndex->deleteForOwner('owner:cap', 'tenant-a', static function (string $key) use ($capRepo): int {
+        $capRepo->forget($key);
+
+        return 1;
+    });
+    expect($deleted)->toBe(3);
+    expect($capRepo->has('fb:cap:item:mid'))->toBeFalse();
+    expect($capRepo->has('fb:cap:item:long'))->toBeFalse();
+    expect($capRepo->has('fb:cap:item:newest'))->toBeFalse();
+
+    $activeGeneration = $capIndex->currentGeneration('owner:cap', 'tenant-a');
+    expect($activeGeneration)->toBeString()->not->toBe('');
+    $evictedEntry = $capRepo->get('fb:cap:item:oldest');
+    expect($evictedEntry)->toBeArray();
+    /** @var array<string, mixed> $evictedEntry */
+    expect($capIndex->isErased($evictedEntry, $activeGeneration))->toBeTrue();
+    expect($capIndex->isErased([CacheOwnerIndex::ERASURE_GEN_KEY => $activeGeneration], $activeGeneration))->toBeFalse();
+
+    // Non-positive maxTrackedKeys clamps to 1 and keeps the newly tracked key.
+    $minRepo = new CacheRepository(new ArrayStore);
+    $minIndex = new CacheOwnerIndex($minRepo, 'fb:min:owner:', 3600, maxTrackedKeys: 0);
+    $minIndexKey = 'fb:min:owner:'.hash('sha256', json_encode([null, 'owner:min'], JSON_THROW_ON_ERROR));
+    $minIndex->track('owner:min', null, 'fb:min:item:1', 600, $baseNow);
+    $minIndex->track('owner:min', null, 'fb:min:item:2', 60, $baseNow);
+    expect($minRepo->get($minIndexKey))->toBe(['fb:min:item:2' => $baseNow->getTimestamp() + 66]);
+});
