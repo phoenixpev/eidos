@@ -1,10 +1,20 @@
 <script setup lang="ts">
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui';
-import { computed, nextTick, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue';
+import { computed, inject, nextTick, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from 'vue';
 import { useOptionalFormRuntime, useRepeaterRow } from '../../composables/context';
 import { useRemoteOptions } from '../../composables/useRemoteOptions';
 import { cn } from '../../engine/cn';
-import type { FieldComponentProps, OptionItem } from '../../types';
+import { isSafeKey, resolveFieldModelPath } from '../../engine/path';
+import type {
+    CreateOptionFormConfig,
+    FieldComponentProps,
+    OptionItem,
+    PostSubmitBehavior,
+} from '../../types';
+import FormModal, {
+    FORM_MODAL_DEPTH_KEY,
+    MAX_MODAL_NESTING_DEPTH,
+} from '../core/FormModal.vue';
 import FieldWrapper from './shared/FieldWrapper.vue';
 import OptionTemplateRenderer from './shared/OptionTemplateRenderer.vue';
 import RemoteOptionsFooter from './shared/RemoteOptionsFooter.vue';
@@ -21,12 +31,39 @@ const emit = defineEmits<{
 
 const runtime = useOptionalFormRuntime();
 const rowScope = useRepeaterRow();
+const modalDepth = inject(FORM_MODAL_DEPTH_KEY, 0);
 
 const open = shallowRef(false);
 const localSearch = shallowRef('');
 const activeIndex = shallowRef(0);
+const localCreatedOptions = ref<OptionItem[]>([]);
+const createModalOpen = shallowRef(false);
+const createPrefillValue = shallowRef('');
+const createStatusMessage = shallowRef<string | null>(null);
 const searchInputRef = useTemplateRef<HTMLInputElement>('searchInput');
+const triggerRef = useTemplateRef<HTMLButtonElement>('triggerEl');
 let focusRafId: number | null = null;
+let isUnmounted = false;
+
+function mergeUniqueOptions(primary: OptionItem[], secondary: OptionItem[]): OptionItem[] {
+    const seen = new Set<string>();
+    const merged: OptionItem[] = [];
+    for (const opt of primary) {
+        const key = `${typeof opt.value}:${String(opt.value)}`;
+        if (!seen.has(key)) {
+            seen.add(key);
+            merged.push(opt);
+        }
+    }
+    for (const opt of secondary) {
+        const key = `${typeof opt.value}:${String(opt.value)}`;
+        if (!seen.has(key)) {
+            seen.add(key);
+            merged.push(opt);
+        }
+    }
+    return merged;
+}
 
 function cancelFocusRaf(): void {
     if (focusRafId !== null && typeof cancelAnimationFrame === 'function') {
@@ -35,7 +72,10 @@ function cancelFocusRaf(): void {
     }
 }
 
-onBeforeUnmount(cancelFocusRaf);
+onBeforeUnmount(() => {
+    isUnmounted = true;
+    cancelFocusRaf();
+});
 
 const isRemote = computed(() => props.field.remote !== null);
 const isSearchable = computed(() =>
@@ -45,6 +85,11 @@ const isSearchable = computed(() =>
 );
 const isClearable = computed(() => props.field.props.clearable !== false);
 const optionTemplate = computed(() => props.field.remote?.optionTemplate ?? 'simple');
+const createConfig = computed<CreateOptionFormConfig | null>(
+    () => props.field.createOptionForm ?? null,
+);
+const createButtonLabel = computed(() => createConfig.value?.buttonLabel || '+ Create new');
+const showCreatePlusIcon = computed(() => !createButtonLabel.value.trimStart().startsWith('+'));
 
 const maxSelected = computed<number | null>(() => {
     const raw = props.field.props.maxItems ?? props.field.props.maxSelected ?? props.field.props.max;
@@ -82,7 +127,10 @@ const remote = useRemoteOptions({
 const sourceOptions = computed<OptionItem[]>(() =>
     isRemote.value
         ? remote.optionsWithPinned.value
-        : (effectiveFieldState.value?.options ?? props.field.options),
+        : mergeUniqueOptions(
+              localCreatedOptions.value,
+              effectiveFieldState.value?.options ?? props.field.options,
+          ),
 );
 
 const visibleOptions = computed<OptionItem[]>(() => {
@@ -126,6 +174,99 @@ const pinnedSelectedItems = computed<OptionItem[]>(() =>
 const isControlDisabled = computed(
     () => props.disabled || props.readonly || remote.isWaiting.value,
 );
+const canCreateOption = computed<boolean>(
+    () =>
+        createConfig.value !== null &&
+        !isControlDisabled.value &&
+        modalDepth < MAX_MODAL_NESTING_DEPTH,
+);
+
+const createModalInitialValues = computed<Record<string, unknown> | undefined>(() => {
+    const cfg = createConfig.value;
+    const query = createPrefillValue.value;
+    if (
+        !cfg?.prefillField ||
+        query === '' ||
+        cfg.prefillField.split('.').some((segment) => !isSafeKey(segment))
+    ) {
+        return undefined;
+    }
+    return { [cfg.prefillField]: query };
+});
+
+function restoreTriggerFocus(): void {
+    void nextTick(() => {
+        if (isUnmounted) {
+            return;
+        }
+        triggerRef.value?.focus();
+    });
+}
+
+function openCreateModal(): void {
+    if (!canCreateOption.value) {
+        return;
+    }
+    createPrefillValue.value = localSearch.value.trim();
+    createModalOpen.value = true;
+    open.value = false;
+}
+
+function closeCreateModal(): void {
+    if (!createModalOpen.value) {
+        return;
+    }
+    createModalOpen.value = false;
+    createPrefillValue.value = '';
+    restoreTriggerFocus();
+}
+
+function handleCreateModalOpenChange(nextOpen: boolean): void {
+    if (!nextOpen) {
+        closeCreateModal();
+    }
+}
+
+function applyCreatedOption(option: OptionItem): void {
+    if (isRemote.value) {
+        remote.injectOption(option);
+    } else {
+        localCreatedOptions.value = mergeUniqueOptions([option], localCreatedOptions.value);
+    }
+
+    if (selectedValues.value.includes(option.value)) {
+        createStatusMessage.value = null;
+    } else if (
+        maxSelected.value !== null &&
+        selectedValues.value.length >= maxSelected.value
+    ) {
+        createStatusMessage.value = `Created "${option.label}", but the maximum of ${maxSelected.value} selected options has been reached.`;
+    } else {
+        createStatusMessage.value = null;
+        commitSelection([...selectedValues.value, option.value]);
+    }
+
+    runtime?.emitEvent('option-created', {
+        path: resolveFieldModelPath(props.field.path, rowScope.value),
+        option,
+    });
+}
+
+function handleCreateSubmitSuccess(payload: {
+    formId: string;
+    postSubmit: PostSubmitBehavior;
+    createdOption?: OptionItem | null;
+}): void {
+    const option = payload.createdOption;
+    if (
+        option &&
+        (typeof option.value === 'string' || typeof option.value === 'number') &&
+        typeof option.label === 'string'
+    ) {
+        applyCreatedOption(option);
+    }
+    closeCreateModal();
+}
 
 const effectivePlaceholder = computed(() => {
     if (remote.isWaiting.value) {
@@ -177,6 +318,7 @@ function removeValue(value: string | number): void {
     if (isControlDisabled.value) {
         return;
     }
+    createStatusMessage.value = null;
     commitSelection(selectedValues.value.filter((v) => v !== value));
 }
 
@@ -184,6 +326,7 @@ function clearAll(): void {
     if (isControlDisabled.value) {
         return;
     }
+    createStatusMessage.value = null;
     commitSelection([]);
 }
 
@@ -423,6 +566,7 @@ const activeOptionId = computed<string | undefined>(() => {
                     <PopoverTrigger as-child>
                         <button
                             :id="id"
+                            ref="triggerEl"
                             type="button"
                             :role="isSearchable ? undefined : 'combobox'"
                             :disabled="isControlDisabled"
@@ -619,6 +763,34 @@ const activeOptionId = computed<string | undefined>(() => {
                             >
                                 No options found.
                             </p>
+
+                            <div
+                                v-if="canCreateOption && createConfig"
+                                class="border-fb-border border-t p-1.5"
+                            >
+                                <button
+                                    type="button"
+                                    data-slot="create-option-button"
+                                    class="fb-touch-target text-fb-primary hover:bg-fb-surface-muted focus-visible:ring-fb-ring flex w-full items-center gap-1.5 rounded-[var(--radius-fb-input)] px-2.5 py-1.5 text-start text-xs font-medium focus-visible:outline-none focus-visible:ring-2"
+                                    @click="openCreateModal"
+                                >
+                                    <svg
+                                        v-if="showCreatePlusIcon"
+                                        aria-hidden="true"
+                                        class="size-3.5 shrink-0"
+                                        viewBox="0 0 24 24"
+                                        fill="none"
+                                        stroke="currentColor"
+                                        stroke-width="2"
+                                        stroke-linecap="round"
+                                        stroke-linejoin="round"
+                                    >
+                                        <path d="M12 5v14" />
+                                        <path d="M5 12h14" />
+                                    </svg>
+                                    <span>{{ createButtonLabel }}</span>
+                                </button>
+                            </div>
                         </PopoverContent>
                     </PopoverPortal>
                 </PopoverRoot>
@@ -629,7 +801,29 @@ const activeOptionId = computed<string | undefined>(() => {
                 >
                     {{ selectedValues.length }} / {{ maxSelected }} selected
                 </p>
+
+                <p
+                    v-if="createStatusMessage"
+                    role="status"
+                    aria-live="polite"
+                    class="text-fb-muted text-start text-xs"
+                >
+                    {{ createStatusMessage }}
+                </p>
             </div>
+
+            <FormModal
+                v-if="canCreateOption && createConfig && createModalOpen"
+                :open="createModalOpen"
+                :lazy="{ url: createConfig.endpoint, token: createConfig.schemaToken }"
+                :title="createConfig.modalTitle"
+                :size="createConfig.modalSize"
+                :mode="createConfig.modalMode"
+                submit-mode="json"
+                :initial-value-overrides="createModalInitialValues"
+                @update:open="handleCreateModalOpenChange"
+                @submit-success="handleCreateSubmitSuccess"
+            />
         </template>
     </FieldWrapper>
 </template>

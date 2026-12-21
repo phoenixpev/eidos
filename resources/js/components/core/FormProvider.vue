@@ -100,6 +100,7 @@ export function handleFormSubmit(runtime: FormBuilderRuntime): void {
         return;
     }
 
+    const vars = runtime.computedVariables.value;
     const visibleSteps = runtime.visibleSteps.value;
     const isWizard = visibleSteps.length > 0;
     const isFinalStep = !isWizard || runtime.currentStepIndex.value >= visibleSteps.length - 1;
@@ -110,7 +111,7 @@ export function handleFormSubmit(runtime: FormBuilderRuntime): void {
         if (isWizard && !isFinalStep) {
             return false;
         }
-        return evaluateCondition(item.conditions.visible, runtime.values, null, true);
+        return evaluateCondition(item.conditions.visible, runtime.values, null, true, vars);
     });
     const primarySubmit =
         visibleSubmits.find((item) => item.variant === 'primary') ?? visibleSubmits[0] ?? null;
@@ -119,7 +120,7 @@ export function handleFormSubmit(runtime: FormBuilderRuntime): void {
         if (
             primarySubmit.disabled ||
             runtime.submitting.value ||
-            evaluateCondition(primarySubmit.conditions.disabled, runtime.values, null, false)
+            evaluateCondition(primarySubmit.conditions.disabled, runtime.values, null, false, vars)
         ) {
             return;
         }
@@ -142,7 +143,7 @@ import {
 import { useFormBuilder } from '../../composables/useFormBuilder';
 import { useFormShortcuts } from '../../composables/useFormShortcuts';
 import { DATA_SLOT, DEFAULT_BASE_HEADING_LEVEL } from '../../registry/constants';
-import type { FormBuilderEvents, FormSchema } from '../../types';
+import type { FormBuilderEvents, FormSchema, FormSubmitMode } from '../../types';
 import ConfirmModal from '../actions/ConfirmModal.vue';
 
 const props = defineProps<{
@@ -155,6 +156,7 @@ const props = defineProps<{
     theme?: Partial<ThemeConfig>;
     baseHeadingLevel?: number;
     referenceUpdatedAt?: string | null;
+    submitMode?: FormSubmitMode;
 }>();
 
 const emit = defineEmits<FormBuilderEvents>();
@@ -183,6 +185,7 @@ provideHeadingLevel(
 
 const runtime = useFormBuilder(() => props.schema, {
     referenceUpdatedAt: () => props.referenceUpdatedAt ?? null,
+    submitMode: () => props.submitMode ?? 'inertia',
     onEvent: (event, ...args) => {
         switch (event) {
             case 'field-change':
@@ -205,6 +208,12 @@ const runtime = useFormBuilder(() => props.schema, {
                 break;
             case 'submit-success':
                 emit('submit-success', args[0] as FormBuilderEvents['submit-success'][0]);
+                break;
+            case 'lookup-completed':
+                emit('lookup-completed', args[0] as FormBuilderEvents['lookup-completed'][0]);
+                break;
+            case 'option-created':
+                emit('option-created', args[0] as FormBuilderEvents['option-created'][0]);
                 break;
             case 'submit-error':
                 emit('submit-error', args[0] as FormBuilderEvents['submit-error'][0]);

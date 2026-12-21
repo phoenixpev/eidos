@@ -25,6 +25,7 @@ export interface ClearHiddenEntry {
 export interface ClearHiddenOptions {
     formDefault: ClearWhenHidden;
     phase: 'live' | 'submit';
+    variables?: Record<string, unknown>;
 }
 
 export function getClearedValue(field: FieldSchema): unknown {
@@ -79,6 +80,7 @@ export function collectHiddenFieldsToClear(
     options: ClearHiddenOptions,
 ): ClearHiddenEntry[] {
     const entries: ClearHiddenEntry[] = [];
+    const variables = options.variables ?? {};
 
     const walk = (
         list: SchemaNode[],
@@ -91,7 +93,13 @@ export function collectHiddenFieldsToClear(
             }
 
             if (node.nodeType === 'container') {
-                const ownVisible = evaluateCondition(node.conditions.visible, state, rowScope, true);
+                const ownVisible = evaluateCondition(
+                    node.conditions.visible,
+                    state,
+                    rowScope,
+                    true,
+                    variables,
+                );
                 const effectiveVisible = containerVisible && ownVisible;
                 const containerPath = rowScope
                     ? resolveFieldModelPath(node.path, rowScope)
@@ -134,7 +142,13 @@ export function collectHiddenFieldsToClear(
             // Field node
             const concretePath = resolveFieldModelPath(node.path, rowScope);
 
-            const ownVisible = evaluateCondition(node.conditions.visible, state, rowScope, true);
+            const ownVisible = evaluateCondition(
+                node.conditions.visible,
+                state,
+                rowScope,
+                true,
+                variables,
+            );
             const effectiveVisible = containerVisible && ownVisible;
             const policy = resolveEffectiveClearWhenHidden(node, options.formDefault);
 
@@ -159,6 +173,7 @@ export function applyClearHiddenToSnapshot(
     nodes: SchemaNode[],
     state: Record<string, unknown>,
     formDefault: ClearWhenHidden,
+    variables?: Record<string, unknown>,
 ): Record<string, unknown> {
     const snapshot = cloneValue(state);
 
@@ -166,6 +181,7 @@ export function applyClearHiddenToSnapshot(
         const toClear = collectHiddenFieldsToClear(nodes, snapshot, {
             formDefault,
             phase: 'submit',
+            variables,
         });
 
         let changed = false;

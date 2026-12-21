@@ -17,13 +17,23 @@ import {
     SelectValue,
     SelectViewport,
 } from 'reka-ui';
-import { computed, nextTick, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue';
+import { computed, inject, nextTick, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from 'vue';
 import { useOptionalFormRuntime, useRepeaterRow } from '../../composables/context';
 import { useRemoteOptions } from '../../composables/useRemoteOptions';
 import { cn } from '../../engine/cn';
+import { isSafeKey, resolveFieldModelPath } from '../../engine/path';
 import { DENSITY_CLASSES, THEME_PRESET_CLASSES } from '../../engine/theme';
 import { EMPTY_SELECT_SENTINEL } from '../../registry/constants';
-import type { FieldComponentProps, OptionItem } from '../../types';
+import type {
+    CreateOptionFormConfig,
+    FieldComponentProps,
+    OptionItem,
+    PostSubmitBehavior,
+} from '../../types';
+import FormModal, {
+    FORM_MODAL_DEPTH_KEY,
+    MAX_MODAL_NESTING_DEPTH,
+} from '../core/FormModal.vue';
 import FieldWrapper from './shared/FieldWrapper.vue';
 import OptionTemplateRenderer from './shared/OptionTemplateRenderer.vue';
 import RemoteOptionsFooter from './shared/RemoteOptionsFooter.vue';
@@ -38,16 +48,40 @@ const emit = defineEmits<{
 
 const runtime = useOptionalFormRuntime();
 const rowScope = useRepeaterRow();
+const modalDepth = inject(FORM_MODAL_DEPTH_KEY, 0);
 
 const open = shallowRef(false);
 const localSearch = shallowRef('');
 const activeIndex = shallowRef(0);
+const localCreatedOptions = ref<OptionItem[]>([]);
+const createModalOpen = shallowRef(false);
+const createPrefillValue = shallowRef('');
 const searchInputRef = useTemplateRef<HTMLInputElement>('searchInput');
 const triggerRef = useTemplateRef<HTMLButtonElement>('triggerEl');
 const listboxRef = useTemplateRef<HTMLElement>('listboxEl');
 const footerContainerRef = useTemplateRef<HTMLElement>('footerContainerEl');
 let focusRafId: number | null = null;
 let isUnmounted = false;
+
+function mergeUniqueOptions(primary: OptionItem[], secondary: OptionItem[]): OptionItem[] {
+    const seen = new Set<string>();
+    const merged: OptionItem[] = [];
+    for (const opt of primary) {
+        const key = `${typeof opt.value}:${String(opt.value)}`;
+        if (!seen.has(key)) {
+            seen.add(key);
+            merged.push(opt);
+        }
+    }
+    for (const opt of secondary) {
+        const key = `${typeof opt.value}:${String(opt.value)}`;
+        if (!seen.has(key)) {
+            seen.add(key);
+            merged.push(opt);
+        }
+    }
+    return merged;
+}
 
 function cancelFocusRaf(): void {
     if (focusRafId !== null && typeof cancelAnimationFrame === 'function') {
@@ -68,9 +102,13 @@ const isSearchable = computed(() =>
         ? props.field.remote?.searchable !== false
         : props.field.props.searchable === true,
 );
-const usePopover = computed(() => isSearchable.value || isRemote.value);
 const isClearable = computed(() => props.field.props.clearable === true);
 const optionTemplate = computed(() => props.field.remote?.optionTemplate ?? 'simple');
+const createConfig = computed<CreateOptionFormConfig | null>(
+    () => props.field.createOptionForm ?? null,
+);
+const createButtonLabel = computed(() => createConfig.value?.buttonLabel || '+ Create new');
+const showCreatePlusIcon = computed(() => !createButtonLabel.value.trimStart().startsWith('+'));
 
 const effectiveFieldState = computed(() =>
     runtime ? runtime.getFieldState(props.field, rowScope.value) : null,
@@ -93,11 +131,20 @@ const remote = useRemoteOptions({
     },
 });
 
+const sourceOptions = computed<OptionItem[]>(() =>
+    isRemote.value
+        ? remote.optionsWithPinned.value
+        : mergeUniqueOptions(
+              localCreatedOptions.value,
+              effectiveFieldState.value?.options ?? props.field.options,
+          ),
+);
+
 const allOptions = computed<OptionItem[]>(() => {
     if (isRemote.value) {
         return remote.optionsWithPinned.value;
     }
-    const base = effectiveFieldState.value?.options ?? props.field.options;
+    const base = sourceOptions.value;
     const term = localSearch.value.trim().toLowerCase();
     if (!term || !isSearchable.value) {
         return base;
@@ -108,12 +155,6 @@ const allOptions = computed<OptionItem[]>(() => {
             (opt.description?.toLowerCase().includes(term) ?? false),
     );
 });
-
-const sourceOptions = computed<OptionItem[]>(() =>
-    isRemote.value
-        ? remote.optionsWithPinned.value
-        : (effectiveFieldState.value?.options ?? props.field.options),
-);
 
 const hasExplicitEmptyOption = computed(() =>
     sourceOptions.value.some((opt) => opt.value === ''),
@@ -175,6 +216,97 @@ const selectModelValue = computed<string | undefined>(() => {
 const isControlDisabled = computed(
     () => props.disabled || props.readonly || remote.isWaiting.value,
 );
+const canCreateOption = computed<boolean>(
+    () =>
+        createConfig.value !== null &&
+        !isControlDisabled.value &&
+        modalDepth < MAX_MODAL_NESTING_DEPTH,
+);
+const usePopover = computed(
+    () => isSearchable.value || isRemote.value || canCreateOption.value,
+);
+
+const createModalInitialValues = computed<Record<string, unknown> | undefined>(() => {
+    const cfg = createConfig.value;
+    const query = createPrefillValue.value;
+    if (
+        !cfg?.prefillField ||
+        query === '' ||
+        cfg.prefillField.split('.').some((segment) => !isSafeKey(segment))
+    ) {
+        return undefined;
+    }
+    return { [cfg.prefillField]: query };
+});
+
+function restoreTriggerFocus(): void {
+    void nextTick(() => {
+        if (isUnmounted) {
+            return;
+        }
+        if (triggerRef.value) {
+            triggerRef.value.focus();
+            return;
+        }
+        if (typeof document !== 'undefined') {
+            document.getElementById(props.id)?.focus();
+        }
+    });
+}
+
+function openCreateModal(): void {
+    if (!canCreateOption.value) {
+        return;
+    }
+    createPrefillValue.value = localSearch.value.trim();
+    createModalOpen.value = true;
+    open.value = false;
+}
+
+function closeCreateModal(): void {
+    if (!createModalOpen.value) {
+        return;
+    }
+    createModalOpen.value = false;
+    createPrefillValue.value = '';
+    restoreTriggerFocus();
+}
+
+function handleCreateModalOpenChange(nextOpen: boolean): void {
+    if (!nextOpen) {
+        closeCreateModal();
+    }
+}
+
+function applyCreatedOption(option: OptionItem): void {
+    if (isRemote.value) {
+        remote.injectOption(option);
+        remote.pinSelected([option]);
+    } else {
+        localCreatedOptions.value = mergeUniqueOptions([option], localCreatedOptions.value);
+    }
+    emit('update:modelValue', option.value);
+    runtime?.emitEvent('option-created', {
+        path: resolveFieldModelPath(props.field.path, rowScope.value),
+        option,
+    });
+}
+
+function handleCreateSubmitSuccess(payload: {
+    formId: string;
+    postSubmit: PostSubmitBehavior;
+    createdOption?: OptionItem | null;
+}): void {
+    const option = payload.createdOption;
+    if (
+        option &&
+        (typeof option.value === 'string' || typeof option.value === 'number') &&
+        typeof option.label === 'string'
+    ) {
+        applyCreatedOption(option);
+    }
+    closeCreateModal();
+}
 
 const themePreset = computed(() => runtime?.schema.value.ui.theme ?? 'default');
 const density = computed(() => runtime?.schema.value.ui.density ?? 'comfortable');
@@ -636,32 +768,56 @@ watch(
         :hide-chrome="!isNative"
     >
         <template #default="{ describedBy, invalid, required: ariaRequired, inputClasses }">
-            <select
-                v-if="isNative"
-                :id="id"
-                :name="field.path"
-                :value="props.modelValue === null || props.modelValue === undefined ? '' : String(props.modelValue)"
-                :disabled="isControlDisabled"
-                :required="required"
-                :aria-describedby="describedBy"
-                :aria-invalid="invalid"
-                :aria-required="ariaRequired"
-                data-slot="field-input"
-                :class="inputClasses"
-                @change="handleNativeChange"
-                @blur="emit('blur', $event)"
-                @focus="emit('focus', $event)"
-            >
-                <option value="" disabled>{{ effectivePlaceholder }}</option>
-                <option
-                    v-for="opt in sourceOptions"
-                    :key="toItemValue(opt.value)"
-                    :value="String(opt.value)"
-                    :disabled="opt.disabled"
+            <div v-if="isNative" class="space-y-1.5">
+                <select
+                    :id="id"
+                    :name="field.path"
+                    :value="props.modelValue === null || props.modelValue === undefined ? '' : String(props.modelValue)"
+                    :disabled="isControlDisabled"
+                    :required="required"
+                    :aria-describedby="describedBy"
+                    :aria-invalid="invalid"
+                    :aria-required="ariaRequired"
+                    data-slot="field-input"
+                    :class="inputClasses"
+                    @change="handleNativeChange"
+                    @blur="emit('blur', $event)"
+                    @focus="emit('focus', $event)"
                 >
-                    {{ opt.label }}
-                </option>
-            </select>
+                    <option value="" disabled>{{ effectivePlaceholder }}</option>
+                    <option
+                        v-for="opt in sourceOptions"
+                        :key="toItemValue(opt.value)"
+                        :value="String(opt.value)"
+                        :disabled="opt.disabled"
+                    >
+                        {{ opt.label }}
+                    </option>
+                </select>
+                <button
+                    v-if="canCreateOption && createConfig"
+                    type="button"
+                    data-slot="create-option-button"
+                    class="fb-touch-target text-fb-primary hover:bg-fb-surface-muted focus-visible:ring-fb-ring inline-flex items-center gap-1.5 rounded-[var(--radius-fb-input)] px-2.5 py-1.5 text-start text-xs font-medium focus-visible:outline-none focus-visible:ring-2"
+                    @click="openCreateModal"
+                >
+                    <svg
+                        v-if="showCreatePlusIcon"
+                        aria-hidden="true"
+                        class="size-3.5 shrink-0"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                    >
+                        <path d="M12 5v14" />
+                        <path d="M5 12h14" />
+                    </svg>
+                    <span>{{ createButtonLabel }}</span>
+                </button>
+            </div>
 
             <div v-else-if="usePopover" :class="selectShellClasses">
                 <PopoverRoot v-model:open="open">
@@ -917,6 +1073,34 @@ watch(
                             >
                                 No options found.
                             </p>
+
+                            <div
+                                v-if="canCreateOption && createConfig"
+                                class="border-fb-border border-t p-1.5"
+                            >
+                                <button
+                                    type="button"
+                                    data-slot="create-option-button"
+                                    class="fb-touch-target text-fb-primary hover:bg-fb-surface-muted focus-visible:ring-fb-ring flex w-full items-center gap-1.5 rounded-[var(--radius-fb-input)] px-2.5 py-1.5 text-start text-xs font-medium focus-visible:outline-none focus-visible:ring-2"
+                                    @click="openCreateModal"
+                                >
+                                    <svg
+                                        v-if="showCreatePlusIcon"
+                                        aria-hidden="true"
+                                        class="size-3.5 shrink-0"
+                                        viewBox="0 0 24 24"
+                                        fill="none"
+                                        stroke="currentColor"
+                                        stroke-width="2"
+                                        stroke-linecap="round"
+                                        stroke-linejoin="round"
+                                    >
+                                        <path d="M12 5v14" />
+                                        <path d="M5 12h14" />
+                                    </svg>
+                                    <span>{{ createButtonLabel }}</span>
+                                </button>
+                            </div>
                         </PopoverContent>
                     </PopoverPortal>
                 </PopoverRoot>
@@ -1107,6 +1291,19 @@ watch(
                     </svg>
                 </button>
             </div>
+
+            <FormModal
+                v-if="canCreateOption && createConfig && createModalOpen"
+                :open="createModalOpen"
+                :lazy="{ url: createConfig.endpoint, token: createConfig.schemaToken }"
+                :title="createConfig.modalTitle"
+                :size="createConfig.modalSize"
+                :mode="createConfig.modalMode"
+                submit-mode="json"
+                :initial-value-overrides="createModalInitialValues"
+                @update:open="handleCreateModalOpenChange"
+                @submit-success="handleCreateSubmitSuccess"
+            />
         </template>
     </FieldWrapper>
 </template>
