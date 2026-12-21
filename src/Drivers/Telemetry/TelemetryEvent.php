@@ -11,6 +11,7 @@ use Eidos\Forms\Enums\TelemetryEventType;
 use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\Support\TenantContext;
 use Illuminate\Support\Str;
+use InvalidArgumentException;
 
 final readonly class TelemetryEvent
 {
@@ -79,6 +80,10 @@ final readonly class TelemetryEvent
 
     public static function hashSession(string $sessionId, string $salt): string
     {
+        if ($salt === '') {
+            throw new InvalidArgumentException('Telemetry session hash salt must not be empty.');
+        }
+
         return hash_hmac('sha256', $sessionId, $salt);
     }
 

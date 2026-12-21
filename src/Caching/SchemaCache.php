@@ -40,13 +40,13 @@ final class SchemaCache
 
     public function key(string $formClass, int $version, string $locale, string $driverFingerprint): string
     {
-        $prefix = $this->resolvePrefix();
-        $formClassHash = hash('sha256', $formClass);
-        $generation = $this->readGeneration($formClass);
-
-        $digest = hash('sha256', "{$formClassHash}:{$generation}:{$version}:{$locale}:{$driverFingerprint}");
-
-        return "{$prefix}{$digest}";
+        return $this->keyWithGeneration(
+            $formClass,
+            $this->readGeneration($formClass),
+            $version,
+            $locale,
+            $driverFingerprint,
+        );
     }
 
     public function get(string $formClass, int $version, string $locale, string $driverFingerprint): ?CompiledSchemaBlueprint
@@ -55,33 +55,19 @@ final class SchemaCache
             return null;
         }
 
-        $cacheKey = $this->key($formClass, $version, $locale, $driverFingerprint);
         $store = $this->resolveStore();
-        $raw = $store->get($cacheKey);
+        $cacheKey = $this->key($formClass, $version, $locale, $driverFingerprint);
 
-        if ($raw === null) {
-            return null;
-        }
-
-        $blueprint = $this->hydrateBlueprint($raw);
-        if (
-            $blueprint === null
-            || $blueprint->formClass !== $formClass
-            || $blueprint->version !== $version
-            || $blueprint->locale !== $locale
-            || $blueprint->driverFingerprint !== $driverFingerprint
-        ) {
-            $store->forget($cacheKey);
-
-            return null;
-        }
-
-        return $blueprint;
+        return $this->readEntry($store, $cacheKey, $formClass, $version, $locale, $driverFingerprint);
     }
 
-    public function put(CompiledSchemaBlueprint $blueprint, ?int $ttlSeconds = null): bool
-    {
-        if (! $this->isEnabled()) {
+    public function put(
+        CompiledSchemaBlueprint $blueprint,
+        ?int $ttlSeconds = null,
+        ?string $generation = null,
+        bool $forceEnabled = false,
+    ): bool {
+        if (! $forceEnabled && ! $this->isEnabled()) {
             return false;
         }
 
@@ -90,8 +76,10 @@ final class SchemaCache
             throw new InvalidArgumentException('CompiledSchemaBlueprint cannot contain user-specific or runtime authorization data.');
         }
 
-        $cacheKey = $this->key(
+        $resolvedGeneration = $generation ?? $this->readGeneration($blueprint->formClass);
+        $cacheKey = $this->keyWithGeneration(
             $blueprint->formClass,
+            $resolvedGeneration,
             $blueprint->version,
             $blueprint->locale,
             $blueprint->driverFingerprint,
@@ -112,12 +100,18 @@ final class SchemaCache
         string $driverFingerprint,
         Closure $compiler,
         ?int $ttlSeconds = null,
+        bool $forceEnabled = false,
     ): CompiledSchemaBlueprint {
-        if (! $this->isEnabled()) {
+        if (! $forceEnabled && ! $this->isEnabled()) {
             return $compiler();
         }
 
-        $cached = $this->get($formClass, $version, $locale, $driverFingerprint);
+        // Capture generation once before compiling to avoid a 3rd cache GET and prevent writing stale output under a newer generation.
+        $generation = $this->readGeneration($formClass);
+        $store = $this->resolveStore();
+        $cacheKey = $this->keyWithGeneration($formClass, $generation, $version, $locale, $driverFingerprint);
+
+        $cached = $this->readEntry($store, $cacheKey, $formClass, $version, $locale, $driverFingerprint);
         if ($cached !== null) {
             return $cached;
         }
@@ -133,7 +127,7 @@ final class SchemaCache
             throw new InvalidArgumentException('Compiled schema blueprint metadata does not match requested cache coordinates.');
         }
 
-        $this->put($compiled, $ttlSeconds);
+        $this->put($compiled, $ttlSeconds, $generation, $forceEnabled);
 
         return $compiled;
     }
@@ -154,6 +148,49 @@ final class SchemaCache
             $this->generationKey($formClass),
             Str::uuid()->toString(),
         );
+    }
+
+    private function keyWithGeneration(
+        string $formClass,
+        string $generation,
+        int $version,
+        string $locale,
+        string $driverFingerprint,
+    ): string {
+        $prefix = $this->resolvePrefix();
+        $formClassHash = hash('sha256', $formClass);
+        $digest = hash('sha256', "{$formClassHash}:{$generation}:{$version}:{$locale}:{$driverFingerprint}");
+
+        return "{$prefix}{$digest}";
+    }
+
+    private function readEntry(
+        CacheRepository $store,
+        string $cacheKey,
+        string $formClass,
+        int $version,
+        string $locale,
+        string $driverFingerprint,
+    ): ?CompiledSchemaBlueprint {
+        $raw = $store->get($cacheKey);
+        if ($raw === null) {
+            return null;
+        }
+
+        $blueprint = $this->hydrateBlueprint($raw);
+        if (
+            $blueprint === null
+            || $blueprint->formClass !== $formClass
+            || $blueprint->version !== $version
+            || $blueprint->locale !== $locale
+            || $blueprint->driverFingerprint !== $driverFingerprint
+        ) {
+            $store->forget($cacheKey);
+
+            return null;
+        }
+
+        return $blueprint;
     }
 
     private function hydrateBlueprint(mixed $raw): ?CompiledSchemaBlueprint

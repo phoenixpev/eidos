@@ -13,7 +13,7 @@ return new class extends Migration
         Schema::create($this->tableName(), static function (Blueprint $table): void {
             $table->uuid('id')->primary();
             $table->string('scope_hash', 64)->unique();
-            $table->string('tenant_id', 64)->nullable()->index();
+            $table->string('tenant_id', 64)->nullable();
             $table->string('form_key', 120);
             $table->unsignedInteger('version');
             $table->string('status', 32)->default('draft');

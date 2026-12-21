@@ -13,6 +13,7 @@ use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Support\ScopeHash;
 use Eidos\Forms\Support\TenantContext;
 use Illuminate\Database\ConnectionInterface;
+use Illuminate\Database\ConnectionResolverInterface;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -53,7 +54,7 @@ final class DatabaseSchemaDriver implements SchemaDriverContract
     ];
 
     public function __construct(
-        private readonly ConnectionInterface $connection,
+        private readonly ConnectionResolverInterface|ConnectionInterface $connection,
         private readonly SchemaDefinitionHydrator $hydrator = new SchemaDefinitionHydrator,
         private readonly string $table = 'form_schema_definitions',
         private readonly bool $allowGlobalFallback = true,
@@ -179,60 +180,31 @@ final class DatabaseSchemaDriver implements SchemaDriverContract
             'config_overrides' => $configOverrides,
         ], JSON_THROW_ON_ERROR));
 
-        $existing = $this->connection->table($this->table)
-            ->where('scope_hash', $scopeHash)
-            ->first();
+        $connection = $this->connection();
 
-        if ($existing !== null) {
-            $publishedAt = $this->resolveUpdatedPublishedAt($existing, $validatedStatus, $nowString);
-
-            $this->connection->table($this->table)
+        /** @var object $saved */
+        $saved = $connection->transaction(function () use (
+            $connection,
+            $scopeHash,
+            $normalizedTenant,
+            $validatedFormKey,
+            $validatedVersion,
+            $validatedStatus,
+            $schemaHash,
+            $encodedDefinition,
+            $encodedOverrides,
+            $validatedCreatedBy,
+            $nowString,
+        ): object {
+            $existing = $connection->table($this->table)
                 ->where('scope_hash', $scopeHash)
-                ->update([
-                    'status' => $validatedStatus,
-                    'schema_hash' => $schemaHash,
-                    'definition' => $encodedDefinition,
-                    'config_overrides' => $encodedOverrides,
-                    'created_by' => $validatedCreatedBy,
-                    'published_at' => $publishedAt,
-                    'updated_at' => $nowString,
-                ]);
-        } else {
-            $publishedAt = $validatedStatus === self::STATUS_PUBLISHED ? $nowString : null;
-            $insertRow = [
-                'id' => Str::uuid()->toString(),
-                'scope_hash' => $scopeHash,
-                'tenant_id' => $normalizedTenant,
-                'form_key' => $validatedFormKey,
-                'version' => $validatedVersion,
-                'status' => $validatedStatus,
-                'schema_hash' => $schemaHash,
-                'definition' => $encodedDefinition,
-                'config_overrides' => $encodedOverrides,
-                'created_by' => $validatedCreatedBy,
-                'published_at' => $publishedAt,
-                'created_at' => $nowString,
-                'updated_at' => $nowString,
-            ];
+                ->lockForUpdate()
+                ->first();
 
-            try {
-                $this->connection->table($this->table)->insert($insertRow);
-            } catch (QueryException $exception) {
-                if (! $this->isUniqueConstraintViolation($exception)) {
-                    throw $exception;
-                }
+            if ($existing !== null) {
+                $publishedAt = $this->resolveUpdatedPublishedAt($existing, $validatedStatus, $nowString);
 
-                $colliding = $this->connection->table($this->table)
-                    ->where('scope_hash', $scopeHash)
-                    ->first();
-
-                if ($colliding === null) {
-                    throw $exception;
-                }
-
-                $publishedAt = $this->resolveUpdatedPublishedAt($colliding, $validatedStatus, $nowString);
-
-                $this->connection->table($this->table)
+                $connection->table($this->table)
                     ->where('scope_hash', $scopeHash)
                     ->update([
                         'status' => $validatedStatus,
@@ -243,16 +215,69 @@ final class DatabaseSchemaDriver implements SchemaDriverContract
                         'published_at' => $publishedAt,
                         'updated_at' => $nowString,
                     ]);
+            } else {
+                $publishedAt = $validatedStatus === self::STATUS_PUBLISHED ? $nowString : null;
+                $insertRow = [
+                    'id' => Str::uuid()->toString(),
+                    'scope_hash' => $scopeHash,
+                    'tenant_id' => $normalizedTenant,
+                    'form_key' => $validatedFormKey,
+                    'version' => $validatedVersion,
+                    'status' => $validatedStatus,
+                    'schema_hash' => $schemaHash,
+                    'definition' => $encodedDefinition,
+                    'config_overrides' => $encodedOverrides,
+                    'created_by' => $validatedCreatedBy,
+                    'published_at' => $publishedAt,
+                    'created_at' => $nowString,
+                    'updated_at' => $nowString,
+                ];
+
+                try {
+                    // Nested transaction emits a SAVEPOINT on PostgreSQL so a unique violation does not abort the outer transaction (SQLSTATE 25P02).
+                    $connection->transaction(function () use ($connection, $insertRow): void {
+                        $connection->table($this->table)->insert($insertRow);
+                    });
+                } catch (QueryException $exception) {
+                    if (! $this->isUniqueConstraintViolation($exception)) {
+                        throw $exception;
+                    }
+
+                    $colliding = $connection->table($this->table)
+                        ->where('scope_hash', $scopeHash)
+                        ->lockForUpdate()
+                        ->first();
+
+                    if ($colliding === null) {
+                        throw $exception;
+                    }
+
+                    $publishedAt = $this->resolveUpdatedPublishedAt($colliding, $validatedStatus, $nowString);
+
+                    $connection->table($this->table)
+                        ->where('scope_hash', $scopeHash)
+                        ->update([
+                            'status' => $validatedStatus,
+                            'schema_hash' => $schemaHash,
+                            'definition' => $encodedDefinition,
+                            'config_overrides' => $encodedOverrides,
+                            'created_by' => $validatedCreatedBy,
+                            'published_at' => $publishedAt,
+                            'updated_at' => $nowString,
+                        ]);
+                }
             }
-        }
 
-        $saved = $this->connection->table($this->table)
-            ->where('scope_hash', $scopeHash)
-            ->first();
+            $reloaded = $connection->table($this->table)
+                ->where('scope_hash', $scopeHash)
+                ->first();
 
-        if ($saved === null) {
-            throw new InvalidSchemaDefinitionException("Unable to reload saved schema definition [{$validatedFormKey}] v{$validatedVersion}.");
-        }
+            if ($reloaded === null) {
+                throw new InvalidSchemaDefinitionException("Unable to reload saved schema definition [{$validatedFormKey}] v{$validatedVersion}.");
+            }
+
+            return $reloaded;
+        });
 
         return $this->hydrateRow($saved);
     }
@@ -268,31 +293,36 @@ final class DatabaseSchemaDriver implements SchemaDriverContract
         $normalizedTenant = TenantContext::normalize($tenantId);
         $validatedVersion = $this->validateVersion($version);
         $scopeHash = ScopeHash::make($normalizedTenant, $validatedFormKey, 'v'.$validatedVersion, null);
+        $connection = $this->connection();
 
-        $existing = $this->connection->table($this->table)
-            ->where('scope_hash', $scopeHash)
-            ->first();
+        /** @var object|null $updated */
+        $updated = $connection->transaction(function () use ($connection, $scopeHash): ?object {
+            $existing = $connection->table($this->table)
+                ->where('scope_hash', $scopeHash)
+                ->lockForUpdate()
+                ->first();
 
-        if ($existing === null) {
-            return null;
-        }
+            if ($existing === null) {
+                return null;
+            }
 
-        $record = $this->hydrateRow($existing);
-        $this->hydrator->hydrate($record['definition']);
+            $record = $this->hydrateRow($existing);
+            $this->hydrator->hydrate($record['definition']);
 
-        $nowString = CarbonImmutable::now('UTC')->toDateTimeString();
+            $nowString = CarbonImmutable::now('UTC')->toDateTimeString();
 
-        $this->connection->table($this->table)
-            ->where('scope_hash', $scopeHash)
-            ->update([
-                'status' => self::STATUS_PUBLISHED,
-                'published_at' => $nowString,
-                'updated_at' => $nowString,
-            ]);
+            $connection->table($this->table)
+                ->where('scope_hash', $scopeHash)
+                ->update([
+                    'status' => self::STATUS_PUBLISHED,
+                    'published_at' => $nowString,
+                    'updated_at' => $nowString,
+                ]);
 
-        $updated = $this->connection->table($this->table)
-            ->where('scope_hash', $scopeHash)
-            ->first();
+            return $connection->table($this->table)
+                ->where('scope_hash', $scopeHash)
+                ->first();
+        });
 
         return $updated !== null ? $this->hydrateRow($updated) : null;
     }
@@ -308,27 +338,32 @@ final class DatabaseSchemaDriver implements SchemaDriverContract
         $normalizedTenant = TenantContext::normalize($tenantId);
         $validatedVersion = $this->validateVersion($version);
         $scopeHash = ScopeHash::make($normalizedTenant, $validatedFormKey, 'v'.$validatedVersion, null);
+        $connection = $this->connection();
 
-        $existing = $this->connection->table($this->table)
-            ->where('scope_hash', $scopeHash)
-            ->first();
+        /** @var object|null $updated */
+        $updated = $connection->transaction(function () use ($connection, $scopeHash): ?object {
+            $existing = $connection->table($this->table)
+                ->where('scope_hash', $scopeHash)
+                ->lockForUpdate()
+                ->first();
 
-        if ($existing === null) {
-            return null;
-        }
+            if ($existing === null) {
+                return null;
+            }
 
-        $nowString = CarbonImmutable::now('UTC')->toDateTimeString();
+            $nowString = CarbonImmutable::now('UTC')->toDateTimeString();
 
-        $this->connection->table($this->table)
-            ->where('scope_hash', $scopeHash)
-            ->update([
-                'status' => self::STATUS_ARCHIVED,
-                'updated_at' => $nowString,
-            ]);
+            $connection->table($this->table)
+                ->where('scope_hash', $scopeHash)
+                ->update([
+                    'status' => self::STATUS_ARCHIVED,
+                    'updated_at' => $nowString,
+                ]);
 
-        $updated = $this->connection->table($this->table)
-            ->where('scope_hash', $scopeHash)
-            ->first();
+            return $connection->table($this->table)
+                ->where('scope_hash', $scopeHash)
+                ->first();
+        });
 
         return $updated !== null ? $this->hydrateRow($updated) : null;
     }
@@ -371,12 +406,13 @@ final class DatabaseSchemaDriver implements SchemaDriverContract
         int|string|null $tenantId = null,
         ?string $status = null,
         bool $includeGlobal = false,
+        ?int $limit = 50,
     ): array {
         $validatedFormKey = $this->validateFormKey($formKey);
         $normalizedTenant = TenantContext::normalize($tenantId);
         $validatedStatus = $status !== null ? $this->validateStatus($status) : null;
 
-        $query = $this->connection->table($this->table)
+        $query = $this->connection()->table($this->table)
             ->where('form_key', $validatedFormKey);
 
         if ($normalizedTenant === null) {
@@ -394,7 +430,14 @@ final class DatabaseSchemaDriver implements SchemaDriverContract
             $query->where('status', $validatedStatus);
         }
 
-        $rows = $query->orderByDesc('version')->get();
+        $query->orderByDesc('version')
+            ->orderByRaw('CASE WHEN tenant_id IS NULL THEN 1 ELSE 0 END ASC');
+
+        if ($limit !== null) {
+            $query->limit(max(1, min(500, $limit)));
+        }
+
+        $rows = $query->get();
 
         /** @var list<SchemaDefinitionRecord> $records */
         $records = [];
@@ -438,7 +481,7 @@ final class DatabaseSchemaDriver implements SchemaDriverContract
         ?string $status,
         ?array $columns = null,
     ): ?object {
-        $query = $this->connection->table($this->table);
+        $query = $this->connection()->table($this->table);
 
         if ($columns !== null) {
             $query->select($columns);
@@ -527,13 +570,20 @@ final class DatabaseSchemaDriver implements SchemaDriverContract
         ];
     }
 
+    private function connection(): ConnectionInterface
+    {
+        return $this->connection instanceof ConnectionResolverInterface
+            ? $this->connection->connection()
+            : $this->connection;
+    }
+
     private function resolveUpdatedPublishedAt(object $existing, string $status, string $nowString): ?string
     {
         if ($status !== self::STATUS_PUBLISHED) {
-            return $this->timestampProperty($existing, 'published_at');
+            return $this->sqlTimestampProperty($existing, 'published_at');
         }
 
-        return $this->timestampProperty($existing, 'published_at') ?? $nowString;
+        return $this->sqlTimestampProperty($existing, 'published_at') ?? $nowString;
     }
 
     private function buildRecordFingerprint(string $formKey, ?string $tenantId, int $version, string $schemaHash): string
@@ -646,6 +696,24 @@ final class DatabaseSchemaDriver implements SchemaDriverContract
         $value = $row->{$property};
 
         return is_int($value) ? $value : (is_numeric($value) ? (int) $value : $default);
+    }
+
+    private function sqlTimestampProperty(object $row, string $property): ?string
+    {
+        if (! property_exists($row, $property)) {
+            return null;
+        }
+
+        $value = $row->{$property};
+        if ($value instanceof DateTimeInterface) {
+            return CarbonImmutable::instance($value)->setTimezone('UTC')->toDateTimeString();
+        }
+
+        if (is_string($value) && $value !== '') {
+            return CarbonImmutable::parse($value, 'UTC')->setTimezone('UTC')->toDateTimeString();
+        }
+
+        return null;
     }
 
     private function timestampProperty(object $row, string $property): ?string

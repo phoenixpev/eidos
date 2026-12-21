@@ -7,7 +7,9 @@ namespace Eidos\Forms\Security;
 use Eidos\Forms\Contracts\SpamDriverContract;
 use Eidos\Forms\Drivers\Spam\SpamManager;
 use Eidos\Forms\Exceptions\FormValidationException;
+use Eidos\Forms\Forms\FormConfig;
 use Illuminate\Http\Request;
+use InvalidArgumentException;
 use UnexpectedValueException;
 
 final class SpamGuard
@@ -29,6 +31,21 @@ final class SpamGuard
         'connectTimeoutSeconds' => 'connect_timeout_seconds',
         'minScore' => 'min_score',
         'siteKey' => 'site_key',
+    ];
+
+    /** @var array<string, true> */
+    private const ALLOWED_OVERRIDES = [
+        'failure_mode' => true,
+        'min_fill_seconds' => true,
+        'max_age_seconds' => true,
+        'field_name' => true,
+        'token_field' => true,
+        'timeout_seconds' => true,
+        'connect_timeout_seconds' => true,
+        'min_score' => true,
+        'site_key' => true,
+        'version' => true,
+        'action' => true,
     ];
 
     public function __construct(
@@ -158,6 +175,34 @@ final class SpamGuard
     }
 
     /**
+     * Resolve active spam drivers for a form, falling back to global config when unconfigured on the form.
+     *
+     * @return list<string>
+     */
+    public function resolveEffectiveDrivers(FormConfig $config): array
+    {
+        $spamConfig = $config->getSpamConfig();
+        if ($spamConfig !== null) {
+            return $spamConfig->hasActiveDrivers() ? $this->normalizeDrivers($spamConfig->drivers) : [];
+        }
+
+        $container = $this->manager->getContainer();
+        if (! $container->bound('config')) {
+            return [];
+        }
+
+        $defaultDriver = $container->make('config')->get('form-builder.spam.default', 'null');
+        if (is_string($defaultDriver)) {
+            $trimmed = trim($defaultDriver);
+            if ($trimmed !== '' && $trimmed !== 'null') {
+                return [$trimmed];
+            }
+        }
+
+        return [];
+    }
+
+    /**
      * @param  array<string, mixed>  $overrides
      * @return list<string>
      */
@@ -202,6 +247,16 @@ final class SpamGuard
             }
         }
 
+        $captchaDrivers = array_values(array_filter(
+            $normalized,
+            static fn (string $driver): bool => $driver !== 'null' && $driver !== 'honeypot',
+        ));
+        if (count($captchaDrivers) > 1) {
+            throw new InvalidArgumentException(
+                'At most one non-honeypot spam/CAPTCHA driver may be configured per form. Got: ['.implode(', ', $captchaDrivers).'].',
+            );
+        }
+
         return $normalized;
     }
 
@@ -216,14 +271,16 @@ final class SpamGuard
         foreach ($overrides as $key => $value) {
             if (array_key_exists($key, self::OVERRIDE_ALIASES)) {
                 $canonical = self::OVERRIDE_ALIASES[$key];
-                if (! array_key_exists($canonical, $overrides)) {
+                if (! array_key_exists($canonical, $overrides) && isset(self::ALLOWED_OVERRIDES[$canonical])) {
                     $normalized[$canonical] = $value;
                 }
 
                 continue;
             }
 
-            $normalized[$key] = $value;
+            if (isset(self::ALLOWED_OVERRIDES[$key])) {
+                $normalized[$key] = $value;
+            }
         }
 
         return $normalized;
