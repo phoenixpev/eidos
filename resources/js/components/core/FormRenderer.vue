@@ -48,6 +48,7 @@ import FormModal from './FormModal.vue';
 import FormNode from './FormNode.vue';
 import FormOutlineSidebar from './FormOutlineSidebar.vue';
 import FormReceiptView from './FormReceiptView.vue';
+import FormSpamField from './FormSpamField.vue';
 import {
     FORM_SLOTS_KEY,
     FORM_VIEW_MODE_KEY,
@@ -376,6 +377,15 @@ const showOutlineSidebar = computed<boolean>(
 const filterConfig = computed(() => props.schema.ui.filter);
 const conversationalConfig = computed(() => props.schema.ui.conversational);
 const hasPreviewSlot = computed<boolean>(() => Boolean(slots.preview));
+const hasCaptchaSlot = computed<boolean>(() => Boolean(slots.captcha));
+
+function handleHoneypotUpdate(value: string): void {
+    runtime.setHoneypotValue?.(value);
+}
+
+function handleCaptchaTokenUpdate(token: string): void {
+    runtime.setCaptchaToken?.(token);
+}
 
 function hasStepContainer(nodes: FormSchema['schema']): boolean {
     for (const node of nodes) {
@@ -531,6 +541,19 @@ defineExpose({
             </div>
 
             <slot v-if="isCustomActions" name="actions" v-bind="slotScope" />
+
+            <FormSpamField
+                v-if="props.schema.spam"
+                :spam="props.schema.spam"
+                :honeypot-value="runtime.spamState?.honeypotValue ?? ''"
+                :captcha-token="runtime.spamState?.captchaToken ?? ''"
+                @update:honeypot-value="handleHoneypotUpdate"
+                @update:captcha-token="handleCaptchaTokenUpdate"
+            >
+                <template v-if="hasCaptchaSlot" #captcha="captchaScope">
+                    <slot name="captcha" v-bind="captchaScope" />
+                </template>
+            </FormSpamField>
 
             <ActionArea
                 v-if="showFooterActions"
@@ -860,6 +883,19 @@ defineExpose({
                 <AutosaveStatus />
             </template>
         </template>
+
+        <FormSpamField
+            v-if="props.schema.spam"
+            :spam="props.schema.spam"
+            :honeypot-value="runtime.spamState?.honeypotValue ?? ''"
+            :captcha-token="runtime.spamState?.captchaToken ?? ''"
+            @update:honeypot-value="handleHoneypotUpdate"
+            @update:captcha-token="handleCaptchaTokenUpdate"
+        >
+            <template v-if="hasCaptchaSlot" #captcha="captchaScope">
+                <slot name="captcha" v-bind="captchaScope" />
+            </template>
+        </FormSpamField>
     </form>
 
     <ConfirmModal
