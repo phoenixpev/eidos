@@ -455,7 +455,7 @@ function hasStepContainer(nodes: FormSchema['schema']): boolean {
 const hasSteps = computed<boolean>(() => hasStepContainer(props.schema.schema));
 
 const isInspectorActive = computed<boolean>(
-    () => props.schema.dev?.inspectorEnabled === true,
+    () => props.schema.dev?.inspectorEnabled === true && !isComparisonMode.value,
 );
 
 const slotScope = computed(() => ({

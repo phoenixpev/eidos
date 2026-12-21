@@ -254,7 +254,7 @@ function handleGroupFocusOut(event: FocusEvent): void {
         <template #default="{ describedBy, invalid, required: ariaRequired }">
             <div
                 dir="ltr"
-                class="flex flex-wrap items-center gap-2"
+                class="flex flex-wrap items-center gap-1.5 sm:gap-2"
                 @focusout="handleGroupFocusOut"
             >
                 <input
@@ -277,7 +277,7 @@ function handleGroupFocusOut(event: FocusEvent): void {
                     data-slot="field-input"
                     :class="
                         cn(
-                            'fb-touch-target border-fb-border bg-fb-surface text-fb-foreground focus-visible:border-fb-primary focus-visible:ring-fb-ring h-11 w-10 rounded-[var(--radius-fb-input)] border text-center font-mono text-lg font-semibold tabular-nums transition-colors motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2',
+                            'fb-touch-target border-fb-border bg-fb-surface text-fb-foreground focus-visible:border-fb-primary focus-visible:ring-fb-ring h-11 w-9 rounded-[var(--radius-fb-input)] border text-center font-mono text-lg font-semibold tabular-nums transition-colors motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 sm:w-10',
                             invalid && 'border-fb-danger focus-visible:ring-fb-danger',
                             disabled && 'cursor-not-allowed opacity-60',
                             readonly && !disabled && 'bg-fb-surface-muted/60',
