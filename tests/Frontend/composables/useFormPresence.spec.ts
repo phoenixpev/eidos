@@ -1,6 +1,6 @@
 import { mount } from '@vue/test-utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { defineComponent, effectScope, h, nextTick } from 'vue';
+import { defineComponent, effectScope, h, nextTick, ref } from 'vue';
 import FormPresenceBanner from '@/components/core/FormPresenceBanner.vue';
 import {
     useFormPresence,
@@ -11,49 +11,79 @@ import {
     type UseFormPresenceReturn,
 } from '@/composables/useFormPresence';
 
+interface MockChannelRecord {
+    channel: EchoPresenceChannelLike;
+    emitHere: (users: unknown[]) => void;
+    emitJoining: (user: unknown) => void;
+    emitLeaving: (user: unknown) => void;
+    emitWhisper: (event: string, payload: unknown) => void;
+    emitError: (err: unknown) => void;
+}
+
 interface MockEchoHarness {
     echo: EchoLike;
     join: ReturnType<typeof vi.fn<(channel: string) => EchoPresenceChannelLike>>;
     leave: ReturnType<typeof vi.fn<(channel: string) => void>>;
     whisper: ReturnType<typeof vi.fn<(event: string, data: PresenceWhisperPayload) => void>>;
+    channels: Map<string, MockChannelRecord>;
     emitHere: (users: unknown[]) => void;
     emitJoining: (user: unknown) => void;
     emitLeaving: (user: unknown) => void;
     emitWhisper: (event: string, payload: unknown) => void;
+    emitError: (err: unknown) => void;
 }
 
 function createMockEcho(): MockEchoHarness {
-    let hereHandler: ((users: unknown[]) => void) | null = null;
-    let joiningHandler: ((user: unknown) => void) | null = null;
-    let leavingHandler: ((user: unknown) => void) | null = null;
-    const whisperHandlers = new Map<string, (payload: unknown) => void>();
-
+    const channels = new Map<string, MockChannelRecord>();
+    let latestRecord: MockChannelRecord | null = null;
     const whisper = vi.fn<(event: string, data: PresenceWhisperPayload) => void>();
 
-    const channel: EchoPresenceChannelLike = {
-        here(cb) {
-            hereHandler = cb;
-            return channel;
-        },
-        joining(cb) {
-            joiningHandler = cb;
-            return channel;
-        },
-        leaving(cb) {
-            leavingHandler = cb;
-            return channel;
-        },
-        listenForWhisper(event, cb) {
-            whisperHandlers.set(event, cb);
-            return channel;
-        },
-        whisper(event, data) {
-            whisper(event, data);
-            return channel;
-        },
-    };
+    const join = vi.fn<(channelName: string) => EchoPresenceChannelLike>((channelName) => {
+        let hereHandler: ((users: unknown[]) => void) | null = null;
+        let joiningHandler: ((user: unknown) => void) | null = null;
+        let leavingHandler: ((user: unknown) => void) | null = null;
+        let errorHandler: ((err: unknown) => void) | null = null;
+        const whisperHandlers = new Map<string, (payload: unknown) => void>();
 
-    const join = vi.fn<(channelName: string) => EchoPresenceChannelLike>(() => channel);
+        const channel: EchoPresenceChannelLike = {
+            here(cb) {
+                hereHandler = cb;
+                return channel;
+            },
+            joining(cb) {
+                joiningHandler = cb;
+                return channel;
+            },
+            leaving(cb) {
+                leavingHandler = cb;
+                return channel;
+            },
+            listenForWhisper(event, cb) {
+                whisperHandlers.set(event, cb);
+                return channel;
+            },
+            whisper(event, data) {
+                whisper(event, data);
+                return channel;
+            },
+            error(cb) {
+                errorHandler = cb;
+                return channel;
+            },
+        };
+
+        const record: MockChannelRecord = {
+            channel,
+            emitHere: (users) => hereHandler?.(users),
+            emitJoining: (user) => joiningHandler?.(user),
+            emitLeaving: (user) => leavingHandler?.(user),
+            emitWhisper: (event, payload) => whisperHandlers.get(event)?.(payload),
+            emitError: (err) => errorHandler?.(err),
+        };
+        channels.set(channelName, record);
+        latestRecord = record;
+        return channel;
+    });
     const leave = vi.fn<(channelName: string) => void>();
 
     return {
@@ -61,10 +91,12 @@ function createMockEcho(): MockEchoHarness {
         join,
         leave,
         whisper,
-        emitHere: (users) => hereHandler?.(users),
-        emitJoining: (user) => joiningHandler?.(user),
-        emitLeaving: (user) => leavingHandler?.(user),
-        emitWhisper: (event, payload) => whisperHandlers.get(event)?.(payload),
+        channels,
+        emitHere: (users) => latestRecord?.emitHere(users),
+        emitJoining: (user) => latestRecord?.emitJoining(user),
+        emitLeaving: (user) => latestRecord?.emitLeaving(user),
+        emitWhisper: (event, payload) => latestRecord?.emitWhisper(event, payload),
+        emitError: (err) => latestRecord?.emitError(err),
     };
 }
 
@@ -299,6 +331,172 @@ describe('useFormPresence', () => {
         expect(harness.join).toHaveBeenCalledTimes(1);
         wrapper.unmount();
         expect(harness.leave).toHaveBeenCalledTimes(1);
+    });
+
+    it('reacts to channel, enabled, softLock, and currentUserId changes and ignores stale channel events', async () => {
+        const harness = createMockEcho();
+        installEcho(harness.echo);
+
+        const cfg = ref<FormPresenceConfig | null>({ ...BASE_CONFIG, channel: 'room.a' });
+        const scope = effectScope();
+        let presence!: UseFormPresenceReturn;
+        scope.run(() => {
+            presence = useFormPresence(cfg);
+        });
+
+        expect(harness.join).toHaveBeenCalledWith('room.a');
+        harness.channels.get('room.a')?.emitHere([{ id: 2, name: 'Alice' }]);
+        harness.channels
+            .get('room.a')
+            ?.emitWhisper('editing', { userId: 2, userName: 'Alice', fieldPath: 'email' });
+        expect(presence.peers.value).toHaveLength(1);
+        expect(presence.isFieldSoftLocked('email')).toBe(true);
+
+        // Switch channel: leaves room.a, joins room.b, clears old peers/locks
+        cfg.value = { ...BASE_CONFIG, channel: 'room.b' };
+        await nextTick();
+
+        expect(harness.leave).toHaveBeenCalledWith('room.a');
+        expect(harness.join).toHaveBeenCalledWith('room.b');
+        expect(presence.peers.value).toEqual([]);
+        expect(presence.isFieldSoftLocked('email')).toBe(false);
+
+        // Stale events from room.a are ignored
+        harness.channels.get('room.a')?.emitJoining({ id: 9, name: 'Ghost' });
+        expect(presence.peers.value).toEqual([]);
+
+        // Toggle softLock off clears active locks without rejoining
+        harness.channels.get('room.b')?.emitHere([{ id: 3, name: 'Bob' }]);
+        harness.channels
+            .get('room.b')
+            ?.emitWhisper('editing', { userId: 3, userName: 'Bob', fieldPath: 'notes' });
+        expect(presence.isFieldSoftLocked('notes')).toBe(true);
+
+        cfg.value = { ...BASE_CONFIG, channel: 'room.b', softLock: false };
+        await nextTick();
+        expect(presence.isFieldSoftLocked('notes')).toBe(false);
+        expect(presence.activeEditorsByField.value).toEqual({});
+
+        // Changing currentUserId leaves and rejoins
+        const joinCountBeforeUserChange = harness.join.mock.calls.length;
+        cfg.value = { ...BASE_CONFIG, channel: 'room.b', softLock: true, currentUserId: 99 };
+        await nextTick();
+        expect(harness.join.mock.calls.length).toBe(joinCountBeforeUserChange + 1);
+        expect(harness.leave).toHaveBeenCalledWith('room.b');
+
+        // Closing availability (config -> null) leaves cleanly
+        cfg.value = null;
+        await nextTick();
+        expect(presence.connected.value).toBe(false);
+        expect(presence.peers.value).toEqual([]);
+
+        scope.stop();
+    });
+
+    it('uses clock-skew-safe entry identity for lock expiry', () => {
+        vi.useFakeTimers();
+        const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
+        const harness = createMockEcho();
+        installEcho(harness.echo);
+
+        const scope = effectScope();
+        let presence!: UseFormPresenceReturn;
+        scope.run(() => {
+            presence = useFormPresence(BASE_CONFIG, { lockTtlMs: 30_000 });
+        });
+
+        harness.emitWhisper('editing', { userId: 2, userName: 'Alice', fieldPath: 'email' });
+        expect(presence.isFieldSoftLocked('email')).toBe(true);
+
+        // Clock skew jump forward does not drop active lock before timer fires
+        nowSpy.mockReturnValue(9_000_000);
+        expect(presence.isFieldSoftLocked('email')).toBe(true);
+        expect(presence.activeEditorsByField.value.email?.userName).toBe('Alice');
+
+        // Refresh lock on same field replaces entry and resets timer
+        vi.advanceTimersByTime(20_000);
+        harness.emitWhisper('editing', { userId: 3, userName: 'Bob', fieldPath: 'email' });
+        nowSpy.mockReturnValue(500_000); // Clock skew jump backward
+
+        vi.advanceTimersByTime(15_000);
+        expect(presence.isFieldSoftLocked('email')).toBe(true);
+        expect(presence.activeEditorsByField.value.email?.userName).toBe('Bob');
+
+        // Even with clock jumped backward, timer expiry deletes the matching entry
+        vi.advanceTimersByTime(15_000);
+        expect(presence.isFieldSoftLocked('email')).toBe(false);
+        expect(presence.activeEditorsByField.value).toEqual({});
+
+        scope.stop();
+    });
+
+    it('caps soft-locks at MAX_SOFT_LOCKS (100)', () => {
+        vi.useFakeTimers();
+        const harness = createMockEcho();
+        installEcho(harness.echo);
+
+        const scope = effectScope();
+        let presence!: UseFormPresenceReturn;
+        scope.run(() => {
+            presence = useFormPresence(BASE_CONFIG, { lockTtlMs: 30_000 });
+        });
+
+        for (let i = 1; i <= 105; i += 1) {
+            harness.emitWhisper('editing', {
+                userId: 1000 + i,
+                userName: `Peer ${i}`,
+                fieldPath: `field_${i}`,
+            });
+        }
+
+        expect(Object.keys(presence.activeEditorsByField.value)).toHaveLength(100);
+        expect(presence.isFieldSoftLocked('field_1')).toBe(true);
+        expect(presence.isFieldSoftLocked('field_100')).toBe(true);
+        expect(presence.isFieldSoftLocked('field_101')).toBe(false);
+
+        // Updating an already-locked field still succeeds
+        harness.emitWhisper('editing', {
+            userId: 2001,
+            userName: 'Refresher',
+            fieldPath: 'field_1',
+        });
+        expect(presence.activeEditorsByField.value.field_1?.userName).toBe('Refresher');
+        expect(Object.keys(presence.activeEditorsByField.value)).toHaveLength(100);
+
+        scope.stop();
+    });
+
+    it('forwards channel.error and synchronous join errors to onError', () => {
+        const harness = createMockEcho();
+        installEcho(harness.echo);
+        const onError = vi.fn();
+
+        const scope = effectScope();
+        let presence!: UseFormPresenceReturn;
+        scope.run(() => {
+            presence = useFormPresence(BASE_CONFIG, { onError });
+        });
+
+        harness.emitHere([{ id: 2, name: 'Alice' }]);
+        expect(presence.connected.value).toBe(true);
+
+        const socketErr = new Error('Channel auth failed');
+        harness.emitError(socketErr);
+        expect(presence.connected.value).toBe(false);
+        expect(onError).toHaveBeenCalledWith(socketErr);
+        scope.stop();
+
+        // Synchronous echo.join throw
+        const joinErr = new Error('Join failed');
+        installEcho({
+            join: () => {
+                throw joinErr;
+            },
+            leave: vi.fn(),
+        });
+        const onJoinError = vi.fn();
+        useFormPresence(BASE_CONFIG, { onError: onJoinError });
+        expect(onJoinError).toHaveBeenCalledWith(joinErr);
     });
 });
 

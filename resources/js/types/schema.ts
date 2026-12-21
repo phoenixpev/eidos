@@ -675,6 +675,8 @@ export interface FormReviewsConfig {
     lockApprovedOnChangesRequested: boolean;
     lockedFields: string[];
     flaggedFields: string[];
+    targetType?: 'draft' | 'record' | null;
+    targetId?: string | null;
 }
 
 export interface FormPresenceConfig {

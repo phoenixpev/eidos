@@ -1,6 +1,7 @@
 import { router, useForm, usePage } from '@inertiajs/vue3';
 import {
     computed,
+    effectScope,
     getCurrentInstance,
     getCurrentScope,
     onBeforeUnmount,
@@ -210,19 +211,99 @@ function normalizeErrorsMap(raw: Record<string, unknown>): Record<string, string
 const VARIABLE_REF_RE = /^\$([A-Za-z_][A-Za-z0-9_]*)$/;
 const WARNING_TOKEN_HASH_RE = /^[0-9a-f]{12}$/;
 const HTTP_SCHEME_RE = /^https?:\/\//i;
+const MAX_REVIEW_FIELD_PATH_LENGTH = 180;
 const REVIEW_COMMENT_STATUSES = new Set<ReviewCommentStatus>([
     'comment',
     'changes_requested',
     'approved',
     'resolved',
 ]);
+const REVIEW_DECISION_STATUSES = new Set<ReviewCommentStatus>([
+    'approved',
+    'changes_requested',
+    'resolved',
+]);
 
 function isSafeReviewFieldPath(path: string): boolean {
-    if (typeof path !== 'string' || path.trim().length === 0 || path.trim() !== path) {
+    if (
+        typeof path !== 'string' ||
+        path.length === 0 ||
+        path.length > MAX_REVIEW_FIELD_PATH_LENGTH ||
+        path.trim() !== path
+    ) {
         return false;
     }
     const segments = getPathSegments(path);
     return segments.length > 0 && segments.every(isSafeKey);
+}
+
+function parseReviewTimestampMs(value: string): number | null {
+    if (typeof value !== 'string' || value.length === 0) {
+        return null;
+    }
+    const parsed = Date.parse(value);
+    return Number.isNaN(parsed) ? null : parsed;
+}
+
+function resolveLatestReviewDecisionStatus(
+    comments: readonly ReviewCommentItem[],
+): ReviewCommentStatus | null {
+    let hasDecision = false;
+    let latestStatus: ReviewCommentStatus | null = null;
+    let latestTimestamp: number | null = null;
+
+    for (const comment of comments) {
+        if (!REVIEW_DECISION_STATUSES.has(comment.status)) {
+            continue;
+        }
+        const timestamp = parseReviewTimestampMs(comment.createdAt);
+        if (!hasDecision) {
+            hasDecision = true;
+            latestTimestamp = timestamp;
+            latestStatus = comment.status;
+            continue;
+        }
+        if (timestamp === null || latestTimestamp === null || timestamp >= latestTimestamp) {
+            latestTimestamp = timestamp;
+            latestStatus = comment.status;
+        }
+    }
+
+    return latestStatus;
+}
+
+function resolveReviewLocks(
+    groupedComments: Record<string, readonly ReviewCommentItem[]>,
+    lockApprovedOnChangesRequested = true,
+): { lockedFields: string[]; flaggedFields: string[] } {
+    const flaggedSeen = new Set<string>();
+    const flaggedFields: string[] = [];
+    const approvedSeen = new Set<string>();
+    const approvedFields: string[] = [];
+
+    for (const [fieldPath, comments] of Object.entries(groupedComments)) {
+        const normalizedPath = fieldPath.trim();
+        if (normalizedPath.length === 0 || !isSafeReviewFieldPath(normalizedPath)) {
+            continue;
+        }
+        const latestStatus = resolveLatestReviewDecisionStatus(comments);
+        if (latestStatus === 'changes_requested' && !flaggedSeen.has(normalizedPath)) {
+            flaggedSeen.add(normalizedPath);
+            flaggedFields.push(normalizedPath);
+        } else if (latestStatus === 'approved' && !approvedSeen.has(normalizedPath)) {
+            approvedSeen.add(normalizedPath);
+            approvedFields.push(normalizedPath);
+        }
+    }
+
+    const compareAscii = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+    flaggedFields.sort(compareAscii);
+
+    if (lockApprovedOnChangesRequested && flaggedFields.length > 0) {
+        approvedFields.sort(compareAscii);
+        return { lockedFields: approvedFields, flaggedFields };
+    }
+    return { lockedFields: [], flaggedFields };
 }
 
 function resolveSafeSameOriginEndpoint(rawEndpoint: string | null | undefined): string | null {
@@ -1244,10 +1325,26 @@ export function useFormBuilder(
         Object.keys(presence.activeEditorsByField.value),
     );
 
-    const partialCapture = usePartialCapture({
-        config: () => (isReadOnlyOrClosedMode.value ? null : schema.value.partialCapture),
-        getContextToken: () => contextToken.value,
-    });
+    let partialCaptureScope = effectScope(true);
+    function createPartialCapture(): ReturnType<typeof usePartialCapture> {
+        return (
+            partialCaptureScope.run(() =>
+                usePartialCapture({
+                    config: () =>
+                        isReadOnlyOrClosedMode.value ? null : schema.value.partialCapture,
+                    getContextToken: () => contextToken.value,
+                }),
+            ) ?? usePartialCapture({ config: () => null })
+        );
+    }
+    let partialCapture = createPartialCapture();
+
+    function resetPartialCapture(): void {
+        partialCapture.stop();
+        partialCaptureScope.stop();
+        partialCaptureScope = effectScope(true);
+        partialCapture = createPartialCapture();
+    }
 
     const telemetry = useFormTelemetry({
         config: () => schema.value.telemetry,
@@ -2142,20 +2239,31 @@ export function useFormBuilder(
     }
 
     function applyReviewLocksFromResponse(raw: unknown): void {
-        if (!isPlainObject(raw)) {
-            return;
-        }
-        const locksSource = isPlainObject(raw.reviews) ? raw.reviews : raw;
-        if (Array.isArray(locksSource.lockedFields)) {
-            serverLockedFieldsOverride.value = locksSource.lockedFields.filter(
-                (item): item is string => typeof item === 'string' && isSafeReviewFieldPath(item),
-            );
-        }
-        if (Array.isArray(locksSource.flaggedFields)) {
-            serverFlaggedFieldsOverride.value = locksSource.flaggedFields.filter(
-                (item): item is string => typeof item === 'string' && isSafeReviewFieldPath(item),
-            );
-        }
+        const locksSource = isPlainObject(raw)
+            ? isPlainObject(raw.reviews)
+                ? raw.reviews
+                : raw
+            : null;
+        const hasServerLocked = Boolean(locksSource && Array.isArray(locksSource.lockedFields));
+        const hasServerFlagged = Boolean(locksSource && Array.isArray(locksSource.flaggedFields));
+        const recomputed =
+            !hasServerLocked || !hasServerFlagged
+                ? resolveReviewLocks(
+                      reviewCommentsState.value,
+                      reviewsConfig.value?.lockApprovedOnChangesRequested ?? true,
+                  )
+                : null;
+
+        serverLockedFieldsOverride.value = hasServerLocked
+            ? (locksSource!.lockedFields as unknown[]).filter(
+                  (item): item is string => typeof item === 'string' && isSafeReviewFieldPath(item),
+              )
+            : recomputed!.lockedFields;
+        serverFlaggedFieldsOverride.value = hasServerFlagged
+            ? (locksSource!.flaggedFields as unknown[]).filter(
+                  (item): item is string => typeof item === 'string' && isSafeReviewFieldPath(item),
+              )
+            : recomputed!.flaggedFields;
     }
 
     function upsertReviewCommentItem(item: ReviewCommentItem): void {
@@ -2214,6 +2322,18 @@ export function useFormBuilder(
         if (!safeEndpoint) {
             return null;
         }
+        const fallbackDraftId = schema.value.drafts.activeDraftId ?? activeDraftId.value ?? null;
+        const rawTargetType = cfg.targetType ?? 'draft';
+        const rawTargetId = cfg.targetId ?? (rawTargetType === 'draft' ? fallbackDraftId : null);
+        const targetType =
+            rawTargetType === 'draft' || rawTargetType === 'record' ? rawTargetType : null;
+        const targetId =
+            typeof rawTargetId === 'string' && rawTargetId.trim().length > 0
+                ? rawTargetId.trim()
+                : null;
+        if (!targetType || !targetId) {
+            return null;
+        }
         try {
             const response = await withReviewAbort((signal) =>
                 formFetch<unknown>(safeEndpoint, {
@@ -2221,6 +2341,8 @@ export function useFormBuilder(
                     contextToken: contextToken.value,
                     signal,
                     body: {
+                        targetType,
+                        targetId,
                         fieldPath,
                         body: trimmedBody,
                         status,
@@ -3352,6 +3474,7 @@ export function useFormBuilder(
         }
 
         hasSubmittedForm = true;
+        partialCapture.stop();
         crossTabSync.broadcast('form_submitted');
         formMountedAtMs = getNowMs();
         stepEnteredAtMs = formMountedAtMs;
@@ -3483,6 +3606,7 @@ export function useFormBuilder(
             }
 
             hasSubmittedForm = true;
+            partialCapture.stop();
             crossTabSync.broadcast('form_submitted');
             formMountedAtMs = getNowMs();
             stepEnteredAtMs = formMountedAtMs;
@@ -3587,6 +3711,7 @@ export function useFormBuilder(
         if (submitGuard && !submitGuard()) {
             return Promise.resolve();
         }
+        partialCapture.cancelPending();
         clearLiveValidationTimers();
         if (hasUnacknowledgedRequiredWarnings.value) {
             warningsRequireAcknowledgementState.value = true;
@@ -4393,6 +4518,7 @@ export function useFormBuilder(
             serverFlaggedFieldsOverride.value = null;
             hasSubmittedForm = false;
             stepDropTracked = false;
+            resetPartialCapture();
             formMountedAtMs = getNowMs();
             stepEnteredAtMs = formMountedAtMs;
             dismissRemoteTabUpdate();
@@ -4485,6 +4611,8 @@ export function useFormBuilder(
             }
             reportStepAbandonment();
             disposed = true;
+            partialCapture.stop();
+            partialCaptureScope.stop();
             clearLiveValidationTimers();
             for (const settlePrior of pendingValidateResolvers) {
                 settlePrior(false);

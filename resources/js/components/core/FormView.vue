@@ -4,8 +4,9 @@ import { useOptionalFormRuntime } from '../../composables/context';
 import { cn } from '../../engine/cn';
 import { collectFieldNodes } from '../../engine/path';
 import { resolveGapClass, resolveGridColsClass } from '../../engine/theme';
-import type { FormSchema } from '../../types';
+import type { FormAvailabilityState, FormSchema } from '../../types';
 import FormComparisonView from '../modes/FormComparisonView.vue';
+import FormClosedView from './FormClosedView.vue';
 import FormNode from './FormNode.vue';
 import FormProvider, { FORM_VIEW_MODE_KEY } from './FormProvider.vue';
 
@@ -22,6 +23,12 @@ provide(
 
 const activeSchema = computed<FormSchema | null>(
     () => props.schema ?? existingRuntime?.schema.value ?? null,
+);
+
+const closedAvailability = computed<FormAvailabilityState | null>(() =>
+    activeSchema.value?.availability && activeSchema.value.availability.open === false
+        ? activeSchema.value.availability
+        : null,
 );
 
 const isComparisonMode = computed<boolean>(() => activeSchema.value?.mode === 'comparison');
@@ -51,17 +58,32 @@ const gridClasses = computed(() =>
 
 <template>
     <div
-        v-if="existingRuntime"
+        v-if="closedAvailability"
         :data-mode="isComparisonMode ? 'comparison' : 'view'"
+        data-status="closed"
+        class="space-y-4 print:space-y-3 print:bg-white print:text-black"
+    >
+        <FormClosedView :availability="closedAvailability" />
+    </div>
+
+    <div
+        v-else-if="isComparisonMode && activeSchema"
+        data-mode="comparison"
         class="space-y-4 print:space-y-3 print:bg-white print:text-black"
     >
         <FormComparisonView
-            v-if="isComparisonMode"
-            :original-values="existingRuntime.schema.value.originalValues ?? {}"
-            :proposed-values="existingRuntime.schema.value.proposedValues ?? {}"
+            :original-values="activeSchema.originalValues ?? {}"
+            :proposed-values="activeSchema.proposedValues ?? {}"
             :labels="comparisonLabels"
         />
-        <div v-else :class="gridClasses">
+    </div>
+
+    <div
+        v-else-if="existingRuntime"
+        data-mode="view"
+        class="space-y-4 print:space-y-3 print:bg-white print:text-black"
+    >
+        <div :class="gridClasses">
             <FormNode
                 v-for="node in existingRuntime.schema.value.schema"
                 :key="node.path || node.name"
@@ -73,16 +95,10 @@ const gridClasses = computed(() =>
 
     <FormProvider v-else-if="props.schema" :schema="props.schema">
         <div
-            :data-mode="isComparisonMode ? 'comparison' : 'view'"
+            data-mode="view"
             class="space-y-4 print:space-y-3 print:bg-white print:text-black"
         >
-            <FormComparisonView
-                v-if="isComparisonMode"
-                :original-values="props.schema.originalValues ?? {}"
-                :proposed-values="props.schema.proposedValues ?? {}"
-                :labels="comparisonLabels"
-            />
-            <div v-else :class="gridClasses">
+            <div :class="gridClasses">
                 <FormNode
                     v-for="node in props.schema.schema"
                     :key="node.path || node.name"
