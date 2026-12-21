@@ -19,8 +19,9 @@ final class ConditionEvaluator
      * @param  Condition|array<string, mixed>|null  $condition
      * @param  array<string, mixed>  $state
      * @param  list<array<string, mixed>>  $frames  Outermost-to-innermost row frames (excluding root).
+     * @param  array<string, mixed>  $variables  Computed variable values keyed without leading `$`.
      */
-    public function evaluate(Condition|array|null $condition, array $state, array $frames = []): bool
+    public function evaluate(Condition|array|null $condition, array $state, array $frames = [], array $variables = []): bool
     {
         if ($condition === null) {
             return true;
@@ -32,7 +33,7 @@ final class ConditionEvaluator
 
         if ($condition->combinator === 'and') {
             foreach ($condition->children as $child) {
-                if (! $this->evaluate($child, $state, $frames)) {
+                if (! $this->evaluate($child, $state, $frames, $variables)) {
                     return false;
                 }
             }
@@ -42,7 +43,7 @@ final class ConditionEvaluator
 
         if ($condition->combinator === 'or') {
             foreach ($condition->children as $child) {
-                if ($this->evaluate($child, $state, $frames)) {
+                if ($this->evaluate($child, $state, $frames, $variables)) {
                     return true;
                 }
             }
@@ -53,7 +54,7 @@ final class ConditionEvaluator
         if ($condition->combinator === 'not') {
             $child = $condition->children[0] ?? null;
 
-            return ! $this->evaluate($child, $state, $frames);
+            return ! $this->evaluate($child, $state, $frames, $variables);
         }
 
         $operator = $condition->operator;
@@ -63,7 +64,11 @@ final class ConditionEvaluator
             return false;
         }
 
-        $actual = PathResolver::resolve($state, $field, $frames);
+        if (preg_match('/^\$([A-Za-z_][A-Za-z0-9_]*)\z/', $field, $matches) === 1) {
+            $actual = $variables[$matches[1]] ?? null;
+        } else {
+            $actual = PathResolver::resolve($state, $field, $frames);
+        }
         $target = $condition->value;
 
         return match ($operator) {
