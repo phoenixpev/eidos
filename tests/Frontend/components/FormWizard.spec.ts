@@ -1,8 +1,10 @@
 import { mount, type VueWrapper } from '@vue/test-utils';
-import { nextTick } from 'vue';
+import { defineComponent, h, nextTick } from 'vue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import FormProvider from '@/components/core/FormProvider.vue';
 import FormRenderer from '@/components/core/FormRenderer.vue';
-import type { FormSchema } from '@/types';
+import FormWizard from '@/components/core/FormWizard.vue';
+import type { FormBuilderRuntime, FormSchema } from '@/types';
 
 interface MockXhrResponse {
     status: number;
@@ -484,5 +486,98 @@ describe('FormWizard', () => {
         expect(accountStepBtn.attributes('data-state')).toBe('has-errors');
         expect(accountStepBtn.attributes('aria-current')).toBe('step');
         expect(wrapper.get('[data-form-step="billing"]').attributes('aria-current')).toBeUndefined();
+    });
+
+    it('passes skipValidation when navigation="free" overrides a linear schema for step clicks and Next', async () => {
+        mockedState.precogHandler = () => ({
+            status: 422,
+            statusText: 'Unprocessable Content',
+            headers: { precognition: 'true', 'content-type': 'application/json' },
+            body: JSON.stringify({
+                message: 'Validation failed.',
+                errors: { email: ['Email is required.'] },
+            }),
+        });
+
+        const schema = makeWizardSchema({
+            initialValues: {
+                account_type: 'business',
+                email: '',
+                company_name: '',
+                plan: 'pro',
+            },
+        });
+
+        const freeOverrideWrapper = track(
+            mount(
+                defineComponent({
+                    setup() {
+                        return () =>
+                            h(
+                                FormProvider,
+                                { schema },
+                                {
+                                    default: () => h(FormWizard, { navigation: 'free' }),
+                                },
+                            );
+                    },
+                }),
+            ),
+        );
+        await flush();
+
+        const freeProvider = freeOverrideWrapper.findComponent(FormProvider);
+        const freeRuntime = (freeProvider.vm as { runtime: FormBuilderRuntime }).runtime;
+        const freeGoToStepSpy = vi.spyOn(freeRuntime, 'goToStep');
+        const freeNextStepSpy = vi.spyOn(freeRuntime, 'nextStep');
+
+        // Step click skips validation even though schema.ui.wizardNavigation is 'linear'
+        await freeOverrideWrapper.get('[data-form-step="billing"]').trigger('click');
+        await flush();
+        expect(freeGoToStepSpy).toHaveBeenCalledWith('billing', { skipValidation: true });
+        expect(freeOverrideWrapper.get('[data-form-step="billing"]').attributes('data-state')).toBe(
+            'active',
+        );
+
+        await freeOverrideWrapper.get('[data-form-step="account"]').trigger('click');
+        await flush();
+        expect(freeGoToStepSpy).toHaveBeenLastCalledWith('account', { skipValidation: true });
+
+        // Next button also skips validation when navigation="free" overrides a linear schema
+        await freeOverrideWrapper.get('button[data-form-action="next_step"]').trigger('click');
+        await flush();
+        expect(freeNextStepSpy).not.toHaveBeenCalled();
+        expect(freeGoToStepSpy).toHaveBeenLastCalledWith('company', { skipValidation: true });
+        expect(freeOverrideWrapper.get('[data-form-step="company"]').attributes('data-state')).toBe(
+            'active',
+        );
+
+        // Linear navigation omits skipValidation on step click
+        const linearWrapper = track(
+            mount(
+                defineComponent({
+                    setup() {
+                        return () =>
+                            h(
+                                FormProvider,
+                                { schema },
+                                {
+                                    default: () => h(FormWizard, { navigation: 'linear' }),
+                                },
+                            );
+                    },
+                }),
+            ),
+        );
+        await flush();
+
+        const linearProvider = linearWrapper.findComponent(FormProvider);
+        const linearRuntime = (linearProvider.vm as { runtime: FormBuilderRuntime }).runtime;
+        const linearGoToStepSpy = vi.spyOn(linearRuntime, 'goToStep');
+
+        await linearWrapper.get('[data-form-step="company"]').trigger('click');
+        await flush();
+        expect(linearGoToStepSpy).toHaveBeenCalledWith('company');
+        expect(linearGoToStepSpy.mock.calls[0]).toHaveLength(1);
     });
 });

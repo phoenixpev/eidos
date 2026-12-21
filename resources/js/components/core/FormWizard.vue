@@ -231,7 +231,25 @@ function handleStepClick(stepName: string, index: number): void {
     if (isStepButtonDisabled(index)) {
         return;
     }
+    if (effectiveNavigation.value === 'free') {
+        void runtime.goToStep(stepName, { skipValidation: true });
+        return;
+    }
     void runtime.goToStep(stepName);
+}
+
+function handleNextClick(): void {
+    const transition = activeTransition.value;
+    // shortcut: end_early falls back to runtime.nextStep() (still validates linear schemas), update when nextStep() accepts { skipValidation }.
+    if (
+        effectiveNavigation.value === 'free' &&
+        runtime.schema.value.ui.wizardNavigation === 'linear' &&
+        (transition.kind === 'next' || transition.kind === 'jump')
+    ) {
+        void runtime.goToStep(transition.target, { skipValidation: true });
+        return;
+    }
+    void runtime.nextStep();
 }
 </script>
 
@@ -451,7 +469,7 @@ function handleStepClick(stepName: string, index: number): void {
                         ACTION_VARIANT_CLASSES.primary,
                     )
                 "
-                @click="runtime.nextStep()"
+                @click="handleNextClick()"
             >
                 <component
                     :is="loaderIcon"
