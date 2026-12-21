@@ -1,0 +1,272 @@
+<?php
+
+declare(strict_types=1);
+
+use Eidos\Forms\Support\HtmlSanitizer;
+
+it('returns empty string for empty input', function (): void {
+    $sanitizer = new HtmlSanitizer;
+
+    expect($sanitizer->sanitize(''))->toBe('');
+    expect($sanitizer->stripHtmlForMarkdown(''))->toBe('');
+});
+
+it('preserves default safe rich-text formatting tags', function (): void {
+    $sanitizer = new HtmlSanitizer;
+    $html = '<h1>Title</h1><p><strong>Bold</strong> <b>B</b> <em>Em</em> <i>I</i> <u>U</u> <s>S</s></p>'
+        .'<blockquote><p>Quote</p></blockquote>'
+        .'<ul><li>One</li><li>Two</li></ul><ol><li>First</li></ol>'
+        .'<pre><code>echo 1;</code></pre><p>Line<br>Break</p>'
+        .'<h2>H2</h2><h3>H3</h3><h4>H4</h4><h5>H5</h5><h6>H6</h6>';
+
+    $clean = $sanitizer->sanitize($html);
+
+    expect($clean)
+        ->toContain('<h1>Title</h1>')
+        ->toContain('<strong>Bold</strong>')
+        ->toContain('<b>B</b>')
+        ->toContain('<em>Em</em>')
+        ->toContain('<i>I</i>')
+        ->toContain('<u>U</u>')
+        ->toContain('<s>S</s>')
+        ->toContain('<blockquote><p>Quote</p></blockquote>')
+        ->toContain('<ul><li>One</li><li>Two</li></ul>')
+        ->toContain('<ol><li>First</li></ol>')
+        ->toContain('<pre><code>echo 1;</code></pre>')
+        ->toContain('<br>')
+        ->toContain('<h2>H2</h2>')
+        ->toContain('<h6>H6</h6>');
+});
+
+it('strips dangerous elements along with their contents and HTML comments', function (string $payload): void {
+    $sanitizer = new HtmlSanitizer;
+
+    expect($sanitizer->sanitize($payload.'<p>Safe</p>'))->toBe('<p>Safe</p>');
+})->with([
+    'script tag' => ['<script>alert("xss")</script>'],
+    'uppercase script' => ['<SCRIPT SRC="https://evil.test/x.js">evil()</SCRIPT>'],
+    'style tag' => ['<style>body{background:url(javascript:alert(1))}</style>'],
+    'iframe tag' => ['<iframe src="https://evil.test" srcdoc="<script>alert(1)</script>">fallback</iframe>'],
+    'object tag' => ['<object data="evil.swf"><param name="x" value="y"></object>'],
+    'embed tag' => ['<embed src="evil.swf">'],
+    'inline svg' => ['<svg onload="alert(1)"><script>alert(2)</script></svg>'],
+    'inline math' => ['<math><mi>x</mi></math>'],
+    'form and input' => ['<form action="https://evil.test"><input name="pw" value="123"></form>'],
+    'meta tag' => ['<meta http-equiv="refresh" content="0;url=javascript:alert(1)">'],
+    'link tag' => ['<link rel="stylesheet" href="https://evil.test/x.css">'],
+    'template tag' => ['<template><script>alert(1)</script></template>'],
+    'noscript tag' => ['<noscript><img src="x" onerror="alert(1)"></noscript>'],
+    'html comment' => ['<!-- <script>alert(1)</script> -->'],
+]);
+
+it('unwraps disallowed benign wrapper elements while keeping safe children', function (): void {
+    $sanitizer = new HtmlSanitizer;
+
+    expect($sanitizer->sanitize('<div><font color="red"><strong>Hello</strong></font></div>'))
+        ->toBe('<strong>Hello</strong>');
+});
+
+it('strips event handlers, style, srcdoc, formaction, and unknown attributes', function (): void {
+    $sanitizer = new HtmlSanitizer;
+    $html = '<p onclick="alert(1)" OnMouseOver="evil()" style="color:red" id="x" srcdoc="bad" formaction="bad" data-foo="bar">Text</p>';
+
+    expect($sanitizer->sanitize($html))->toBe('<p>Text</p>');
+});
+
+it('enforces safe link schemes, target=_blank rel hardening, and title hygiene', function (): void {
+    $sanitizer = new HtmlSanitizer;
+
+    expect($sanitizer->sanitize('<a href="https://example.com" title="Site" target="_blank">Go</a>'))
+        ->toBe('<a href="https://example.com" title="Site" target="_blank" rel="noopener noreferrer">Go</a>');
+
+    expect($sanitizer->sanitize('<a href="http://example.com" rel="nofollow evil">HTTP</a>'))
+        ->toBe('<a href="http://example.com" rel="nofollow">HTTP</a>');
+
+    expect($sanitizer->sanitize('<a href="mailto:hello@example.com">Mail</a>'))
+        ->toBe('<a href="mailto:hello@example.com">Mail</a>');
+
+    expect($sanitizer->sanitize('<a href="/docs/guide#intro">Docs</a>'))
+        ->toBe('<a href="/docs/guide#intro">Docs</a>');
+
+    expect($sanitizer->sanitize('<a href="https://example.com" target="evil">Bad target</a>'))
+        ->toBe('<a href="https://example.com">Bad target</a>');
+});
+
+it('strips unsafe link href schemes and orphaned target=_blank', function (string $href): void {
+    $sanitizer = new HtmlSanitizer;
+
+    expect($sanitizer->sanitize('<a href="'.$href.'" target="_blank">Click</a>'))
+        ->toBe('<a>Click</a>');
+})->with([
+    'javascript' => ['javascript:alert(1)'],
+    'mixed case javascript' => ['JaVaScRiPt:alert(1)'],
+    'entity encoded javascript' => ['&#106;avascript:alert(1)'],
+    'tabbed javascript' => ["java\tscript:alert(1)"],
+    'vbscript' => ['vbscript:msgbox(1)'],
+    'data html' => ['data:text/html,<script>alert(1)</script>'],
+    'data svg' => ['data:image/svg+xml;base64,PHN2Zz4='],
+    'file scheme' => ['file:///etc/passwd'],
+    'protocol relative' => ['//evil.test/steal'],
+    'backslash relative' => ['/\\evil.test/steal'],
+    'bare mailto' => ['mailto:'],
+]);
+
+it('validates image sources, removes invalid img tags, and clamps width and height', function (): void {
+    $sanitizer = new HtmlSanitizer;
+    $validPngData = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+    // Exact spec §6 vector
+    expect($sanitizer->sanitize('<img src="javascript:alert(1)" onerror="evil()"><p onclick="x()">Safe</p>'))
+        ->toBe('<p>Safe</p>');
+
+    expect($sanitizer->sanitize('<img src="data:image/svg+xml;base64,PHN2Zz4=" alt="bad">'))
+        ->toBe('');
+
+    expect($sanitizer->sanitize('<img src="data:text/html;base64,PHNjcmlwdD4=" alt="bad">'))
+        ->toBe('');
+
+    expect($sanitizer->sanitize('<img src="//evil.test/tracker.png" alt="bad">'))
+        ->toBe('');
+
+    expect($sanitizer->sanitize('<img alt="missing src">'))
+        ->toBe('');
+
+    expect($sanitizer->sanitize('<img src="https://example.com/photo.png" alt="Photo" width="9999" height="320" onerror="x()">'))
+        ->toBe('<img src="https://example.com/photo.png" alt="Photo" width="4096" height="320">');
+
+    expect($sanitizer->sanitize('<img src="/uploads/avatar.webp" width="0" height="-5">'))
+        ->toBe('<img src="/uploads/avatar.webp">');
+
+    expect($sanitizer->sanitize('<img src="/uploads/pic.png" width="50%" height="abc">'))
+        ->toBe('<img src="/uploads/pic.png">');
+
+    expect($sanitizer->sanitize('<img src="'.$validPngData.'" alt="dot">'))
+        ->toBe('<img src="'.$validPngData.'" alt="dot">');
+});
+
+it('preserves mention span attributes and restricts class strictly to fb-mention', function (): void {
+    $sanitizer = new HtmlSanitizer;
+
+    expect($sanitizer->sanitize('<span class="evil fb-mention text-red-500" data-mention-id="user-42" data-mention-label="Alice" data-extra="no" onclick="x()">@Alice</span>'))
+        ->toBe('<span class="fb-mention" data-mention-id="user-42" data-mention-label="Alice">@Alice</span>');
+
+    expect($sanitizer->sanitize('<span class="evil other">Plain</span>'))
+        ->toBe('<span>Plain</span>');
+});
+
+it('intersects caller allowedTags with master allowlist and never widens it', function (): void {
+    $sanitizer = new HtmlSanitizer;
+
+    expect($sanitizer->sanitize('<p><strong>Hi</strong> <em>there</em><script>alert(1)</script><iframe>x</iframe><svg><path d="M0 0"/></svg></p>', ['p', 'strong', 'script', 'iframe', 'svg']))
+        ->toBe('<p><strong>Hi</strong> there</p>');
+
+    expect($sanitizer->sanitize('<p><strong>Plain</strong><script>alert(1)</script></p>', []))
+        ->toBe('Plain');
+});
+
+it('sanitizes valid signature SVGs and strips disallowed elements and attributes', function (): void {
+    $sanitizer = new HtmlSanitizer;
+    $svg = '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 300 100" width="300" height="100" onload="alert(1)">'
+        .'<!-- comment -->'
+        .'<script>alert(1)</script>'
+        .'<foreignObject><div>bad</div></foreignObject>'
+        .'<use xlink:href="#evil"/>'
+        .'<image href="https://evil.test/x.png"/>'
+        .'<a href="https://evil.test"><path d="M0 0"/></a>'
+        .'<style>path{fill:red}</style>'
+        .'<animate attributeName="d" to="M1 1"/>'
+        .'<set attributeName="fill" to="red"/>'
+        .'<svg><path d="M1 1"/></svg>'
+        .'<g>'
+        .'<path d="M10 10 L50 50" fill="none" stroke="#111111" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="0.9" onclick="alert(1)" style="filter:url(#x)"/>'
+        .'<polyline points="0,0 10,10 20,5" stroke="url(#grad)"/>'
+        .'<line x1="0" y1="0" x2="10" y2="10" stroke="black"/>'
+        .'<circle cx="5" cy="5" r="3" fill="none" stroke="#000"/>'
+        .'<rect x="1" y="1" width="10" height="10" rx="2" ry="2" fill="none" stroke="#000"/>'
+        .'</g>'
+        .'</svg>';
+
+    $clean = $sanitizer->sanitizeSignatureSvg($svg);
+
+    expect($clean)
+        ->toContain('xmlns="http://www.w3.org/2000/svg"')
+        ->toContain('viewBox="0 0 300 100"')
+        ->toContain('<path d="M10 10 L50 50" fill="none" stroke="#111111" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity="0.9"')
+        ->toContain('<polyline points="0,0 10,10 20,5"')
+        ->toContain('<line x1="0" y1="0" x2="10" y2="10" stroke="black"')
+        ->toContain('<circle cx="5" cy="5" r="3" fill="none" stroke="#000"')
+        ->toContain('<rect x="1" y="1" width="10" height="10" rx="2" ry="2" fill="none" stroke="#000"')
+        ->not->toContain('script')
+        ->not->toContain('foreignObject')
+        ->not->toContain('<use')
+        ->not->toContain('<image')
+        ->not->toContain('<a ')
+        ->not->toContain('<style')
+        ->not->toContain('<animate')
+        ->not->toContain('<set')
+        ->not->toContain('onload')
+        ->not->toContain('onclick')
+        ->not->toContain('xlink')
+        ->not->toContain('url(')
+        ->not->toContain('comment')
+        ->and(substr_count($clean, '<svg'))->toBe(1);
+});
+
+it('rejects invalid signature SVG payloads including DOCTYPE, ENTITY, wrong root, and oversized input', function (string $svg): void {
+    $sanitizer = new HtmlSanitizer;
+
+    expect(static fn () => $sanitizer->sanitizeSignatureSvg($svg))
+        ->toThrow(InvalidArgumentException::class);
+})->with([
+    'empty' => ['   '],
+    'malformed xml' => ['<svg><path d="M0 0"></svg>'],
+    'non-svg root' => ['<div><path d="M0 0"/></div>'],
+    'uppercase SVG root' => ['<SVG><path d="M0 0"/></SVG>'],
+    'doctype' => ['<!DOCTYPE svg SYSTEM "http://evil.test/dtd"><svg/>'],
+    'xxe entity' => ['<!DOCTYPE svg [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><svg><path d="&xxe;"/></svg>'],
+    'xml-stylesheet' => ['<?xml-stylesheet type="text/xsl" href="evil.xsl"?><svg/>'],
+    'invalid namespace' => ['<svg xmlns="http://evil.test/ns"><path d="M0 0"/></svg>'],
+    'null byte' => ["<svg>\0</svg>"],
+    'oversized over 512kb' => ['<svg><path d="'.str_repeat('M0 0 ', 110_000).'"/></svg>'],
+]);
+
+it('strips raw HTML in markdown while preserving code blocks, inline code, blockquotes, and comparisons', function (): void {
+    $sanitizer = new HtmlSanitizer;
+    $markdown = implode("\n", [
+        '> Quoted line',
+        '',
+        'Check a < b and 1 < 2 and <https://example.com> plus <javascript:alert(1)>.',
+        '',
+        'Inline `<script>keep()</script>` and ``<div>keep</div>`` stay.',
+        '',
+        '```html',
+        '<script>alert("fenced")</script>',
+        '```',
+        '',
+        '~~~html',
+        '<iframe src="https://evil.test"></iframe>',
+        '~~~',
+        '',
+        '<script>alert(1)</script><style>body{}</style><iframe src="x">inner</iframe><embed src="x.swf">After embed',
+        '<img src="x" alt="a > b" onerror="alert(1)"><div class="x">Clean</div><!-- hidden -->',
+    ]);
+
+    $clean = $sanitizer->stripHtmlForMarkdown($markdown);
+
+    expect($clean)
+        ->toContain('> Quoted line')
+        ->toContain('Check a < b and 1 < 2 and <https://example.com> plus .')
+        ->toContain('Inline `<script>keep()</script>` and ``<div>keep</div>`` stay.')
+        ->toContain("```html\n<script>alert(\"fenced\")</script>\n```")
+        ->toContain("~~~html\n<iframe src=\"https://evil.test\"></iframe>\n~~~")
+        ->toContain('After embed')
+        ->toContain('Clean')
+        ->not->toContain('alert(1)')
+        ->not->toContain('<style>')
+        ->not->toContain('inner')
+        ->not->toContain('<embed')
+        ->not->toContain('<img')
+        ->not->toContain('<div')
+        ->not->toContain('hidden')
+        ->not->toContain('<javascript:');
+});
