@@ -160,6 +160,9 @@ const ariaKeyShortcuts = computed<string | undefined>(() => {
     if (!action.shortcut) {
         return undefined;
     }
+    if (runtime?.schema.value.mode === 'view') {
+        return undefined;
+    }
     if (runtime && !(runtime.schema.value.ui.shortcuts?.enabled ?? true)) {
         return undefined;
     }
@@ -180,10 +183,9 @@ async function runStandaloneAction(): Promise<void> {
 
 function triggerAction(): void {
     if (runtime) {
-        if (!action.confirm) {
-            emit('trigger', action);
-        }
-        void runtime.requestAction(action);
+        void runtime.requestAction(action, {
+            onConfirmed: () => emit('trigger', action),
+        });
         return;
     }
     if (action.confirm) {

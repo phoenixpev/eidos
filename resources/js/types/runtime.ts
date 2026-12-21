@@ -178,7 +178,7 @@ export interface FormBuilderRuntime {
     deleteDraft: (draftId: string) => Promise<boolean>;
     discardDraft: () => Promise<void>;
     refreshDrafts: () => Promise<readonly DraftSummary[]>;
-    requestAction: (action: ActionSchema) => Promise<void>;
+    requestAction: (action: ActionSchema, options?: { onConfirmed?: () => void }) => Promise<void>;
     confirmPendingAction: () => Promise<void>;
     cancelPendingAction: () => void;
     executeAction: (action: ActionSchema) => Promise<void>;

@@ -1,3 +1,4 @@
+import { router } from '@inertiajs/vue3';
 import { mount, type VueWrapper } from '@vue/test-utils';
 import { nextTick } from 'vue';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -358,5 +359,72 @@ describe('FormModal', () => {
         expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(1);
         expect(document.body.textContent).not.toContain('Save Project?');
         expect(wrapper.emitted('close')).toBeUndefined();
+    });
+
+    it('routes implicit bare-Enter form submit inside FormModal through primary submit confirm guard', async () => {
+        const postSpy = vi.spyOn(router, 'post').mockImplementation(() => {});
+        try {
+            const base = makeModalSchema();
+            track(
+                mount(FormModal, {
+                    attachTo: document.body,
+                    props: {
+                        open: true,
+                        title: 'Bare Enter Confirm Modal',
+                        schema: makeModalSchema({
+                            actions: {
+                                position: 'footer',
+                                align: 'end',
+                                items: [
+                                    {
+                                        type: 'submit',
+                                        name: 'submit',
+                                        label: 'Save Project',
+                                        loadingLabel: 'Saving...',
+                                        variant: 'primary',
+                                        icon: null,
+                                        disabled: false,
+                                        conditions: { visible: null, disabled: null },
+                                        confirm: {
+                                            title: 'Confirm Modal Save',
+                                            description: 'Save changes to this project?',
+                                            confirmLabel: 'Confirm Save',
+                                            cancelLabel: 'Back',
+                                            destructive: false,
+                                        },
+                                        url: null,
+                                        postSubmit: 'close_and_refresh_parent',
+                                        preserveFields: [],
+                                        reloadOnly: [],
+                                    },
+                                ],
+                            },
+                            ui: { ...base.ui },
+                        }),
+                    },
+                }),
+            );
+            await flush();
+
+            const form = document.body.querySelector('form[data-form-id="edit-project-modal"]');
+            expect(form).not.toBeNull();
+            form?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+            await flush();
+
+            expect(postSpy).not.toHaveBeenCalled();
+            expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(2);
+            expect(document.body.textContent).toContain('Confirm Modal Save');
+
+            const backBtn = Array.from(document.body.querySelectorAll('button')).find(
+                (btn) => btn.textContent?.trim() === 'Back',
+            );
+            backBtn?.click();
+            await flush();
+
+            expect(postSpy).not.toHaveBeenCalled();
+            expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+        } finally {
+            postSpy.mockRestore();
+        }
     });
 });
