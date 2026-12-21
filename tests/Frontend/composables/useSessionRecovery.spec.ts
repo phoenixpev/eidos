@@ -6,7 +6,12 @@ import {
     SERVER_TIME_HEADER,
     useSessionRecovery,
 } from '@/composables/useSessionRecovery';
-import { FormHttpError } from '@/engine/http';
+import {
+    CONTEXT_TOKEN_HEADER as HTTP_CONTEXT_TOKEN_HEADER,
+    DEFAULT_FETCH_TIMEOUT_MS,
+    FormHttpError,
+    SERVER_TIME_HEADER as HTTP_SERVER_TIME_HEADER,
+} from '@/engine/http';
 
 function createDeferred<T>() {
     let resolve!: (value: T) => void;
@@ -361,5 +366,198 @@ describe('useSessionRecovery', () => {
         expect(tokenRef.value).toBe('tok_initial');
         expect(await recovery.recover()).toBe(false);
         expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('re-exports header constants from engine/http', () => {
+        expect(CONTEXT_TOKEN_HEADER).toBe(HTTP_CONTEXT_TOKEN_HEADER);
+        expect(SERVER_TIME_HEADER).toBe(HTTP_SERVER_TIME_HEADER);
+    });
+
+    it('times out a hung refresh, invokes onRecoveryFailed, and releases inFlightRecovery', async () => {
+        const signals: AbortSignal[] = [];
+        fetchMock
+            .mockImplementationOnce(async (_url, init) => {
+                if (init?.signal) {
+                    signals.push(init.signal);
+                }
+                return new Promise<Response>(() => {});
+            })
+            .mockResolvedValueOnce(makeJsonResponse({ contextToken: 'tok_after_timeout' }, 200));
+
+        const onRecoveryFailed = vi.fn();
+        const tokenRef = ref('tok_initial');
+        const scope = effectScope();
+        const recovery = scope.run(() =>
+            useSessionRecovery({
+                contextRefreshEndpoint: '/_form-builder/demo/context',
+                contextToken: tokenRef,
+                timeoutMs: 250,
+                onRecoveryFailed,
+            }),
+        )!;
+
+        const timedOutAttempt = recovery.recover();
+        expect(recovery.recovering.value).toBe(true);
+
+        await vi.advanceTimersByTimeAsync(249);
+        expect(onRecoveryFailed).not.toHaveBeenCalled();
+        expect(signals[0]?.aborted).toBe(false);
+
+        await vi.advanceTimersByTimeAsync(1);
+        expect(await timedOutAttempt).toBe(false);
+        expect(signals[0]?.aborted).toBe(true);
+        expect(recovery.recovering.value).toBe(false);
+        expect(recovery.lastError.value).toBe('Session refresh timed out after 250 ms.');
+        expect(onRecoveryFailed).toHaveBeenCalledTimes(1);
+        expect((onRecoveryFailed.mock.calls[0]?.[0] as Error | undefined)?.name).toBe(
+            'TimeoutError',
+        );
+
+        // Single-flight slot is released so a subsequent refresh succeeds cleanly.
+        expect(await recovery.recover()).toBe(true);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(tokenRef.value).toBe('tok_after_timeout');
+        expect(recovery.lastError.value).toBeNull();
+        scope.stop();
+    });
+
+    it('uses DEFAULT_FETCH_TIMEOUT_MS when timeoutMs is omitted', async () => {
+        let capturedSignal: AbortSignal | undefined;
+        fetchMock.mockImplementationOnce(async (_url, init) => {
+            capturedSignal = init?.signal ?? undefined;
+            return new Promise<Response>(() => {});
+        });
+
+        const onRecoveryFailed = vi.fn();
+        const scope = effectScope();
+        const recovery = scope.run(() =>
+            useSessionRecovery({
+                contextRefreshEndpoint: '/_form-builder/demo/context',
+                contextToken: 'tok_initial',
+                onRecoveryFailed,
+            }),
+        )!;
+
+        const pending = recovery.recover();
+        await vi.advanceTimersByTimeAsync(DEFAULT_FETCH_TIMEOUT_MS - 1);
+        expect(capturedSignal?.aborted).toBe(false);
+
+        await vi.advanceTimersByTimeAsync(1);
+        expect(await pending).toBe(false);
+        expect(capturedSignal?.aborted).toBe(true);
+        expect(onRecoveryFailed).toHaveBeenCalledTimes(1);
+        scope.stop();
+    });
+
+    it('cancels an in-flight refresh via cancel() without disposing the composable', async () => {
+        const staleDeferred = createDeferred<Response>();
+        let firstSignal: AbortSignal | undefined;
+        fetchMock
+            .mockImplementationOnce(async (_url, init) => {
+                firstSignal = init?.signal ?? undefined;
+                return staleDeferred.promise;
+            })
+            .mockResolvedValueOnce(makeJsonResponse({ contextToken: 'tok_after_cancel' }, 200));
+
+        const onRecoveryFailed = vi.fn();
+        const tokenRef = ref('tok_initial');
+        const scope = effectScope();
+        const recovery = scope.run(() =>
+            useSessionRecovery({
+                contextRefreshEndpoint: '/_form-builder/demo/context',
+                contextToken: tokenRef,
+                onRecoveryFailed,
+            }),
+        )!;
+
+        const first = recovery.recover();
+        expect(firstSignal?.aborted).toBe(false);
+        expect(recovery.recovering.value).toBe(true);
+
+        recovery.cancel();
+        expect(firstSignal?.aborted).toBe(true);
+        expect(recovery.recovering.value).toBe(false);
+        expect(await first).toBe(false);
+
+        staleDeferred.resolve(makeJsonResponse({ contextToken: 'tok_stale' }, 200));
+        await Promise.resolve();
+        expect(tokenRef.value).toBe('tok_initial');
+        expect(recovery.lastError.value).toBeNull();
+        expect(onRecoveryFailed).not.toHaveBeenCalled();
+
+        // Composable remains usable after cancel().
+        expect(await recovery.recover()).toBe(true);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(tokenRef.value).toBe('tok_after_cancel');
+        scope.stop();
+    });
+
+    it('reuses a concurrently rotated token on staggered withRecovery() failures (1 refresh POST)', async () => {
+        fetchMock.mockResolvedValueOnce(makeJsonResponse({ contextToken: 'tok_rotated' }, 200));
+
+        const tokenRef = ref('tok_initial');
+        const scope = effectScope();
+        const recovery = scope.run(() =>
+            useSessionRecovery({
+                contextRefreshEndpoint: '/_form-builder/demo/context',
+                contextToken: tokenRef,
+            }),
+        )!;
+
+        const reqAFirst = createDeferred<string>();
+        const reqBFirst = createDeferred<string>();
+
+        const fnA = vi.fn<(token: string) => Promise<string>>((token) =>
+            token === 'tok_initial' ? reqAFirst.promise : Promise.resolve(`A:${token}`),
+        );
+        const fnB = vi.fn<(token: string) => Promise<string>>((token) =>
+            token === 'tok_initial' ? reqBFirst.promise : Promise.resolve(`B:${token}`),
+        );
+
+        const pA = recovery.withRecovery(fnA);
+        const pB = recovery.withRecovery(fnB);
+
+        // Request A fails first and refreshes tok_initial -> tok_rotated.
+        reqAFirst.reject(new FormHttpError('Expired A', 419));
+        expect(await pA).toBe('A:tok_rotated');
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+
+        // Request B fails after A already rotated the token; must retry directly without refreshing again.
+        reqBFirst.reject(new FormHttpError('Expired B', 419));
+        expect(await pB).toBe('B:tok_rotated');
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(fnA).toHaveBeenNthCalledWith(1, 'tok_initial');
+        expect(fnA).toHaveBeenNthCalledWith(2, 'tok_rotated');
+        expect(fnB).toHaveBeenNthCalledWith(1, 'tok_initial');
+        expect(fnB).toHaveBeenNthCalledWith(2, 'tok_rotated');
+
+        // Same reuse applies to raw Response returns.
+        const respAFirst = createDeferred<Response>();
+        const respBFirst = createDeferred<Response>();
+        fetchMock.mockResolvedValueOnce(makeJsonResponse({ contextToken: 'tok_rotated_2' }, 200));
+
+        const rFnA = vi.fn<(token: string) => Promise<Response>>((token) =>
+            token === 'tok_rotated'
+                ? respAFirst.promise
+                : Promise.resolve(makeJsonResponse({ ok: true, token }, 200)),
+        );
+        const rFnB = vi.fn<(token: string) => Promise<Response>>((token) =>
+            token === 'tok_rotated'
+                ? respBFirst.promise
+                : Promise.resolve(makeJsonResponse({ ok: true, token }, 200)),
+        );
+
+        const prA = recovery.withRecovery(rFnA);
+        const prB = recovery.withRecovery(rFnB);
+
+        respAFirst.resolve(makeJsonResponse({ message: 'Expired' }, 419));
+        expect(await (await prA).json()).toEqual({ ok: true, token: 'tok_rotated_2' });
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+
+        respBFirst.resolve(makeJsonResponse({ message: 'Expired' }, 419));
+        expect(await (await prB).json()).toEqual({ ok: true, token: 'tok_rotated_2' });
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+
+        scope.stop();
     });
 });
