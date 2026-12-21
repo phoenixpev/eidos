@@ -46,6 +46,11 @@ class RichText extends AbstractField implements ProvidesFakeData, ProvidesJsonSc
 
     protected int $mentionsDebounceMs = 200;
 
+    private ?HtmlSanitizer $htmlSanitizer = null;
+
+    /** @var array<string, true> */
+    private array $sanitizedHtmlHashes = [];
+
     public function getComponent(): string
     {
         return 'rich-text';
@@ -150,7 +155,7 @@ class RichText extends AbstractField implements ProvidesFakeData, ProvidesJsonSc
                 return $value;
             }
 
-            return (new HtmlSanitizer)->sanitize($value, $this->allowedTags);
+            return $this->sanitizeHtml($value);
         };
 
         return $sanitizers;
@@ -162,7 +167,7 @@ class RichText extends AbstractField implements ProvidesFakeData, ProvidesJsonSc
 
         return function (mixed $value, array $state = []) use ($custom): mixed {
             if (is_string($value)) {
-                $value = (new HtmlSanitizer)->sanitize($value, $this->allowedTags);
+                $value = $this->sanitizeHtml($value);
             }
 
             return $custom !== null ? $custom($value, $state) : $value;
@@ -206,11 +211,52 @@ class RichText extends AbstractField implements ProvidesFakeData, ProvidesJsonSc
     {
         $sample = '<p>Sample rich text content.</p>';
 
-        if ($this->allowedTags !== null) {
-            return (new HtmlSanitizer)->sanitize($sample, $this->allowedTags);
+        if ($this->effectiveAllowedTags() !== null) {
+            return $this->sanitizeHtml($sample);
         }
 
         return $sample;
+    }
+
+    /**
+     * Resolve effective allowlisted tags, removing `img` whenever `allowImages` is false.
+     *
+     * @return list<string>|null
+     */
+    protected function effectiveAllowedTags(): ?array
+    {
+        if ($this->allowImages) {
+            return $this->allowedTags;
+        }
+
+        $base = $this->allowedTags ?? HtmlSanitizer::defaultAllowedTagNames();
+
+        return array_values(array_filter(
+            $base,
+            static fn (string $tag): bool => strtolower(trim($tag)) !== 'img',
+        ));
+    }
+
+    private function sanitizeHtml(string $html): string
+    {
+        $effectiveTags = $this->effectiveAllowedTags();
+        $scope = $effectiveTags === null ? '*' : implode("\0", $effectiveTags);
+        $inputKey = hash('sha256', $scope."\x1E".$html);
+
+        if (isset($this->sanitizedHtmlHashes[$inputKey])) {
+            return $html;
+        }
+
+        $clean = ($this->htmlSanitizer ??= new HtmlSanitizer)->sanitize($html, $effectiveTags);
+
+        if (count($this->sanitizedHtmlHashes) >= 64) {
+            $this->sanitizedHtmlHashes = [];
+        }
+
+        $cleanKey = hash('sha256', $scope."\x1E".$clean);
+        $this->sanitizedHtmlHashes[$cleanKey] = true;
+
+        return $clean;
     }
 
     /**

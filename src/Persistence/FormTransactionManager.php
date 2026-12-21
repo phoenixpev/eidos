@@ -26,6 +26,11 @@ final class FormTransactionManager
         private readonly ?ConnectionResolverInterface $db = null,
     ) {}
 
+    public function isActive(): bool
+    {
+        return $this->frames !== [];
+    }
+
     public function run(Closure $callback, ?string $connectionName = null): mixed
     {
         $frameIndex = count($this->frames);
@@ -154,7 +159,7 @@ final class FormTransactionManager
      */
     private function rollbackTrackedFiles(array $files): void
     {
-        foreach ($files as $entry) {
+        foreach (array_reverse($files) as $entry) {
             try {
                 $storage = Storage::disk($entry['disk']);
                 if (! $storage->delete($entry['path'])) {
@@ -170,7 +175,7 @@ final class FormTransactionManager
                     'path' => $entry['path'],
                     'form_id' => $entry['form_id'],
                     'exception' => $cleanupException::class,
-                    'error' => $cleanupException->getMessage(),
+                    'code' => $cleanupException->getCode(),
                 ]);
             }
         }
@@ -187,7 +192,7 @@ final class FormTransactionManager
             } catch (\Throwable $cleanupException) {
                 $this->logWarning('Failed to run form transaction rollback callback.', [
                     'exception' => $cleanupException::class,
-                    'error' => $cleanupException->getMessage(),
+                    'code' => $cleanupException->getCode(),
                 ]);
             }
         }
@@ -204,7 +209,7 @@ final class FormTransactionManager
             } catch (\Throwable $cleanupException) {
                 $this->logWarning('Failed to run post-commit form upload cleanup.', [
                     'exception' => $cleanupException::class,
-                    'error' => $cleanupException->getMessage(),
+                    'code' => $cleanupException->getCode(),
                 ]);
             }
         }
