@@ -56,6 +56,7 @@ import {
     resolveNextStepTransition,
     resolveStepStatus as resolveStepStatusEngine,
 } from '../engine/stepNavigation';
+import { sanitizeSameOriginUrl } from '../engine/urlSafety';
 import type {
     ActionableErrorPayload,
     ActionSchema,
@@ -298,9 +299,13 @@ function normalizeReceiptPayload(raw: unknown): FormReceiptPayload | null {
             ? (raw.status as DeferredSubmissionStatus)
             : undefined;
 
+    const sanitizedStatusEndpoint =
+        typeof raw.statusEndpoint === 'string'
+            ? sanitizeSameOriginUrl(raw.statusEndpoint)
+            : null;
     const statusEndpoint =
-        typeof raw.statusEndpoint === 'string' && isSafeActionUrl(raw.statusEndpoint)
-            ? raw.statusEndpoint
+        sanitizedStatusEndpoint !== null
+            ? sanitizedStatusEndpoint
             : raw.statusEndpoint === null
               ? null
               : undefined;
@@ -883,6 +888,25 @@ function seedInitialValues(schema: FormSchema): Record<string, unknown> {
     return seeded;
 }
 
+function deepMergePlainObjects(
+    base: Record<string, unknown>,
+    overlay: Record<string, unknown>,
+): Record<string, unknown> {
+    const result = cloneValue(base);
+    for (const [key, value] of Object.entries(overlay)) {
+        if (!isSafeKey(key)) {
+            continue;
+        }
+        const existing = result[key];
+        if (isPlainObject(existing) && isPlainObject(value)) {
+            result[key] = deepMergePlainObjects(existing, value);
+        } else {
+            result[key] = cloneValue(value);
+        }
+    }
+    return result;
+}
+
 function replaceReactiveObject(
     target: Record<string, unknown>,
     source: Record<string, unknown>,
@@ -1126,11 +1150,11 @@ export function useFormBuilder(
     });
 
     const crossTabExcludedPaths = computed<string[]>(() => {
-        const passwordPaths = collectExcludedPaths(
+        const sensitivePaths = collectExcludedPaths(
             schema.value.schema,
-            (field) => field.component === 'password',
+            (field) => field.component === 'password' || field.props?.sensitive === true,
         );
-        return Array.from(new Set([...excludeFromAutosavePaths.value, ...passwordPaths]));
+        return Array.from(new Set([...excludeFromAutosavePaths.value, ...sensitivePaths]));
     });
 
     const excludeFromDraftPaths = computed<string[]>(() => {
@@ -1164,10 +1188,12 @@ export function useFormBuilder(
         excludePaths: excludeFromAutosavePaths,
         referenceUpdatedAt: options.referenceUpdatedAt,
         onRestore: (entry: PendingAutosaveRestore) => {
-            replaceReactiveObject(values, {
-                ...cloneValue(initialSnapshot.value),
-                ...cloneValue(entry.values),
-            });
+            replaceReactiveObject(
+                values,
+                isPlainObject(entry.values)
+                    ? deepMergePlainObjects(initialSnapshot.value, entry.values)
+                    : cloneValue(initialSnapshot.value),
+            );
             lastDefaultDeps.clear();
             if (hasReactiveDerivations.value) {
                 runStabilization({ isMount: true, skipClearHidden: true });
@@ -2357,10 +2383,7 @@ export function useFormBuilder(
             isPlainObject(message.values)
         ) {
             history.recordImmediate();
-            replaceReactiveObject(values, {
-                ...cloneValue(values),
-                ...cloneValue(message.values),
-            });
+            replaceReactiveObject(values, deepMergePlainObjects(values, message.values));
             lastDefaultDeps.clear();
             if (hasReactiveDerivations.value) {
                 runStabilization({ isMount: true, skipClearHidden: true });

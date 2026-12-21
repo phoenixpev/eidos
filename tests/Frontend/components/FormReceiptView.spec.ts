@@ -246,4 +246,39 @@ describe('FormReceiptView', () => {
         wrapper.unmount();
         expect(capturedSignal?.aborted).toBe(true);
     });
+
+    it('rejects cross-origin statusEndpoint without calling fetch', async () => {
+        const fetchMock = vi.fn<typeof fetch>();
+        vi.stubGlobal('fetch', fetchMock);
+
+        const wrapper = mount(FormReceiptView, {
+            props: {
+                contextToken: 'tok_secret',
+                receipt: {
+                    title: 'Queued',
+                    status: 'queued',
+                    submissionId: 'sub-cross',
+                    statusEndpoint: 'https://evil.example/status',
+                },
+            },
+        });
+
+        await vi.advanceTimersByTimeAsync(60_000);
+        await flushPromises();
+        expect(fetchMock).not.toHaveBeenCalled();
+
+        await wrapper.setProps({
+            receipt: {
+                title: 'Queued',
+                status: 'queued',
+                submissionId: 'sub-proto-rel',
+                statusEndpoint: '//evil.example/status',
+            },
+        });
+        await vi.advanceTimersByTimeAsync(60_000);
+        await flushPromises();
+        expect(fetchMock).not.toHaveBeenCalled();
+
+        wrapper.unmount();
+    });
 });
