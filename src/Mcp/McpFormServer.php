@@ -18,7 +18,7 @@ final class McpFormServer
 
     public const DEFAULT_SERVER_NAME = 'eidos-laravel-forms';
 
-    public const DEFAULT_SERVER_VERSION = '3.0.0';
+    public const DEFAULT_SERVER_VERSION = '0.3.0';
 
     public const ERROR_PARSE = -32700;
 

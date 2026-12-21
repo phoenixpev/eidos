@@ -1,6 +1,6 @@
 {
     "name": "@eidos/laravel-forms",
-    "version": "0.1.0",
+    "version": "0.3.0",
     "description": "Vue 3 + Inertia.js v2 + Reka UI v2 + Tailwind CSS v4 frontend engine for eidos/laravel-forms.",
     "type": "module",
     "sideEffects": false,
