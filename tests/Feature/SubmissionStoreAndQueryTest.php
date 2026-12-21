@@ -313,6 +313,7 @@ it('strips password, saveWhen(false), excludeFromSubmissionStore(), and raw IP m
         ->and($submission->meta)->toBe([
             'source' => 'api',
             'ip_hash' => $expectedIpHash,
+            'user_agent' => 'Symfony',
         ]);
 
     $rawMeta = (string) DB::table('form_submissions')->where('id', $submission->id)->value('meta');

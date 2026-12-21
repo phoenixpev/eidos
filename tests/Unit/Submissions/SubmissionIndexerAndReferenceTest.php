@@ -291,8 +291,8 @@ it('builds ordered metadata, excludes unprojected values and raw IPs, and trunca
         'search_text' => 'one two th',
     ]);
 
-    // Missing or null projected values yield null index_data and null search_text.
-    $empty = $indexer->buildIndex(
+    // Explicit null projected values stay in index_data with null while yielding null search_text.
+    $nullProjected = $indexer->buildIndex(
         [
             TextInput::make('title')->filterableInInbox()->searchableInInbox(),
             TextInput::make('ip_address'),
@@ -303,7 +303,23 @@ it('builds ordered metadata, excludes unprojected values and raw IPs, and trunca
         ],
     );
 
-    expect($empty)->toBe([
+    expect($nullProjected)->toBe([
+        'index_data' => ['title' => null],
+        'search_text' => null,
+    ]);
+
+    // Missing projected keys are omitted, yielding null index_data and null search_text.
+    $missingProjected = $indexer->buildIndex(
+        [
+            TextInput::make('title')->filterableInInbox()->searchableInInbox(),
+            TextInput::make('ip_address'),
+        ],
+        [
+            'ip_address' => '198.51.100.7',
+        ],
+    );
+
+    expect($missingProjected)->toBe([
         'index_data' => null,
         'search_text' => null,
     ]);
