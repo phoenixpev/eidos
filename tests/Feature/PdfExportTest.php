@@ -596,6 +596,7 @@ it('enforces opt-in 403 pdf_export_disabled and serves 200 application/pdf with 
 
     // Rejects missing context token with 403.
     $this->actingAs($user)
+        ->withoutHeader('X-Form-Context-Token')
         ->postJson('/_form-builder/pdf-export-enabled/pdf')
         ->assertForbidden();
 

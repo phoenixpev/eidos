@@ -339,8 +339,8 @@ it('aggregates counts, avgDurationMs, stepDropOffs, and topValidationFailures st
     // Recent-window summary for single-tenant null excludes expired row (>30d) via $since.
     $nullSummary = $driver->summarize('signup', null, $now->subDays(10));
     expect($nullSummary['counts'])->toBe([
-        'form_viewed' => 1,
         'form_submitted' => 2,
+        'form_viewed' => 1,
         'step_dropped' => 3,
         'validation_failed' => 3,
     ]);
@@ -357,8 +357,8 @@ it('aggregates counts, avgDurationMs, stepDropOffs, and topValidationFailures st
     // Tenant A summary strictly excludes null, tenant-b, and other-form.
     $tenantASummary = $driver->summarize('signup', 'tenant-a', $now->subDays(10));
     expect($tenantASummary['counts'])->toBe([
-        'form_viewed' => 1,
         'form_submitted' => 1,
+        'form_viewed' => 1,
         'step_dropped' => 1,
         'validation_failed' => 1,
     ]);

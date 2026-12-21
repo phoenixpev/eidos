@@ -382,12 +382,28 @@ it('rotates generation key in invalidateForm() to force recompile on tagless arr
     $invalidFp = (new PhpSchemaDriver)->fingerprint($invalidForm, null);
     $otherFp = (new PhpSchemaDriver)->fingerprint($otherForm, null);
 
-    schemaCacheSeedBlueprint($cache, $invalidForm, [[
-        'name' => 'bad_var',
-        'expression' => '1 +',
-        'ast' => ['type' => 'literal', 'value' => 1],
-        'dependencies' => ['fields' => [], 'variables' => []],
-    ]]);
+    schemaCacheSeedBlueprint(
+        cache: $cache,
+        form: $invalidForm,
+        computedVariables: [[
+            'name' => 'bad_var',
+            'expression' => '1 +',
+            'ast' => ['type' => 'literal', 'value' => 1],
+            'dependencies' => ['fields' => [], 'variables' => []],
+        ]],
+        formulaAsts: [
+            'total' => [
+                'expression' => 'invalid +',
+                'ast' => ['type' => 'literal', 'value' => 42],
+                'dependencies' => ['fields' => [], 'variables' => []],
+            ],
+            'suggested.__defaultFrom' => [
+                'expression' => '2 *',
+                'ast' => ['type' => 'literal', 'value' => 7],
+                'dependencies' => ['fields' => [], 'variables' => []],
+            ],
+        ],
+    );
     schemaCacheSeedBlueprint($cache, $otherForm);
 
     $oldInvalidKey = $cache->key($invalidForm::class, $invalidForm->version(), app()->getLocale(), $invalidFp);
