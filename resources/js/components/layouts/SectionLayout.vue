@@ -73,7 +73,7 @@ const defaultCollapsed = computed(
 );
 const itemValue = computed(() => props.node.path || props.node.name || 'section');
 const sectionAnchorId = computed<string>(() =>
-    buildSectionId(runtime.schema.value.id, props.node.name || props.node.path || 'section'),
+    buildSectionId(runtime.schema.value.id, props.node.path || props.node.name || 'section'),
 );
 
 const accordionValue = shallowRef<string | undefined>(

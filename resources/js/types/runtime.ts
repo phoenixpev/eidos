@@ -192,6 +192,7 @@ export interface FormBuilderRuntime {
     revealRequest: Readonly<Ref<RevealPathRequest | null>>;
     requestRevealPath: (path: string) => void;
     setPayloadTransform: (transformer: FormPayloadTransformer | null) => void;
+    setSubmitGuard: (guard: (() => boolean) | null) => void;
     visibleSteps: ComputedRef<StepRuntimeState[]>;
     stepStates: ComputedRef<StepRuntimeState[]>;
     currentStepIndex: ComputedRef<number>;
@@ -254,7 +255,7 @@ export interface FormBuilderRuntime {
     validateFields: (paths?: string[]) => Promise<boolean>;
     submit: (action?: ActionSchema | null) => Promise<void>;
     reset: (preserveFields?: string[]) => void;
-    goToStep: (stepName: string) => Promise<boolean>;
+    goToStep: (stepName: string, options?: { skipValidation?: boolean }) => Promise<boolean>;
     nextStep: () => Promise<boolean>;
     previousStep: () => void;
     saveDraft: (label?: string) => Promise<DraftRecord | null>;

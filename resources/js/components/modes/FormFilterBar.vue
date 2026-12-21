@@ -2,9 +2,12 @@
 import { router } from '@inertiajs/vue3';
 import {
     computed,
+    nextTick,
     onMounted,
     onScopeDispose,
     shallowRef,
+    useSlots,
+    useTemplateRef,
     watch,
 } from 'vue';
 import { provideFormRuntime, useOptionalFormRuntime } from '../../composables/context';
@@ -60,6 +63,7 @@ const props = withDefaults(
         showClearAll?: boolean;
         queryPrefix?: string;
         baseUrl?: string;
+        ariaLabel?: string;
     }>(),
     {
         schema: undefined,
@@ -72,6 +76,7 @@ const props = withDefaults(
         showClearAll: true,
         queryPrefix: '',
         baseUrl: undefined,
+        ariaLabel: undefined,
     },
 );
 
@@ -93,6 +98,12 @@ if (ownedRuntime) {
 }
 
 const runtime = existingRuntime ?? ownedRuntime;
+const slots = useSlots();
+const searchEl = useTemplateRef<HTMLElement>('searchEl');
+const statusAnnouncement = shallowRef<string>('');
+const rendersClearButtonInActions = computed<boolean>(
+    () => props.showClearAll && !slots.actions,
+);
 
 const activeSchema = computed<FormSchema | null>(() => runtime?.schema.value ?? props.schema ?? null);
 
@@ -347,6 +358,7 @@ function resolveTargetUrl(): string | null {
 
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 let lastDispatchedSerialized = '';
+let isDisposed = false;
 const isHydrating = shallowRef<boolean>(false);
 const hasMounted = shallowRef<boolean>(false);
 
@@ -358,8 +370,24 @@ function clearPendingTimer(): void {
 }
 
 onScopeDispose(() => {
+    isDisposed = true;
     clearPendingTimer();
 });
+
+async function restoreFocusToFilters(): Promise<void> {
+    await nextTick();
+    if (isDisposed || !searchEl.value) {
+        return;
+    }
+    const firstInput = searchEl.value.querySelector<HTMLElement>(
+        '[data-slot="field-input"]:not([disabled]):not([tabindex="-1"]):not(.sr-only), input:not([type="hidden"]):not([disabled]):not([tabindex="-1"]):not(.sr-only), select:not([disabled]):not([tabindex="-1"]):not(.sr-only), textarea:not([disabled]):not([tabindex="-1"]):not(.sr-only)',
+    );
+    if (firstInput) {
+        firstInput.focus();
+        return;
+    }
+    searchEl.value.focus();
+}
 
 function dispatchQuery(filters: Record<string, unknown>): void {
     emit('apply', filters);
@@ -516,6 +544,15 @@ watch(serializedCleanFilters, () => {
     applyFilters(false);
 });
 
+watch(
+    () => activeChips.value.length,
+    (len) => {
+        if (len > 0 && statusAnnouncement.value === 'All filters cleared.') {
+            statusAnnouncement.value = '';
+        }
+    },
+);
+
 function removeChip(chip: ActiveFilterChip): void {
     if (!runtime) {
         return;
@@ -541,6 +578,13 @@ function removeChip(chip: ActiveFilterChip): void {
     if (effectiveAutoSubmit.value) {
         applyFilters(true);
     }
+
+    if (activeChips.value.length === 0) {
+        statusAnnouncement.value = 'All filters cleared.';
+        void restoreFocusToFilters();
+    } else {
+        statusAnnouncement.value = `Removed filter ${chip.label}: ${chip.displayValue}.`;
+    }
 }
 
 function clearAll(): void {
@@ -561,6 +605,7 @@ function clearAll(): void {
     }
 
     lastDispatchedSerialized = JSON.stringify({});
+    statusAnnouncement.value = 'All filters cleared.';
     emit('clear');
 
     if (effectiveSyncQuery.value) {
@@ -574,6 +619,8 @@ function clearAll(): void {
             });
         }
     }
+
+    void restoreFocusToFilters();
 }
 
 function handleEnterKey(event: KeyboardEvent): void {
@@ -607,12 +654,23 @@ defineExpose({
 <template>
     <div
         v-if="runtime && activeSchema"
+        ref="searchEl"
         role="search"
+        tabindex="-1"
+        :aria-label="props.ariaLabel ?? 'Filter results'"
         data-mode="filter"
         :data-slot="DATA_SLOT.filterBar"
-        class="space-y-3"
+        class="space-y-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
         @keydown.enter="handleEnterKey"
     >
+        <span
+            class="sr-only"
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+        >
+            {{ statusAnnouncement }}
+        </span>
         <div :class="gridClasses">
             <FormNode
                 v-for="node in activeSchema.schema"
@@ -670,7 +728,7 @@ defineExpose({
             <ActiveFilterChips
                 v-if="props.showChips && activeChips.length > 0"
                 :chips="activeChips"
-                :show-clear-all="props.showClearAll"
+                :show-clear-all="rendersClearButtonInActions ? false : props.showClearAll"
                 @remove="removeChip"
                 @clear-all="clearAll"
             />

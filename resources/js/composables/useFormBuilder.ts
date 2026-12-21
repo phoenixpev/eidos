@@ -833,6 +833,7 @@ export function useFormBuilder(
     const revealRequest = shallowRef<RevealPathRequest | null>(null);
     let revealSeq = 0;
     let payloadTransformer: FormPayloadTransformer | null = null;
+    let submitGuard: (() => boolean) | null = null;
     const pendingConfirmAction = shallowRef<ActionSchema | null>(null);
     let pendingConfirmCallback: (() => void) | null = null;
     let confirmingPending = false;
@@ -1094,6 +1095,10 @@ export function useFormBuilder(
 
     function setPayloadTransform(transformer: FormPayloadTransformer | null): void {
         payloadTransformer = transformer;
+    }
+
+    function setSubmitGuard(guard: (() => boolean) | null): void {
+        submitGuard = guard;
     }
 
     function getErrorCountForContainer(container: ContainerSchema): number {
@@ -2659,6 +2664,9 @@ export function useFormBuilder(
     }
 
     function submit(action: ActionSchema | null = null): Promise<void> {
+        if (submitGuard && !submitGuard()) {
+            return Promise.resolve();
+        }
         clearLiveValidationTimers();
         if (hasUnacknowledgedRequiredWarnings.value) {
             warningsRequireAcknowledgementState.value = true;
@@ -2825,7 +2833,10 @@ export function useFormBuilder(
         return [...history, stepName];
     }
 
-    async function goToStep(stepName: string): Promise<boolean> {
+    async function goToStep(
+        stepName: string,
+        goToOptions?: { skipValidation?: boolean },
+    ): Promise<boolean> {
         const targetIdx = visibleSteps.value.findIndex((step) => step.name === stepName);
         if (targetIdx === -1) {
             return false;
@@ -2835,6 +2846,7 @@ export function useFormBuilder(
         const movingForward = currentIdx !== -1 && targetIdx > currentIdx;
 
         if (
+            !goToOptions?.skipValidation &&
             movingForward &&
             schema.value.ui.wizardNavigation === 'linear' &&
             schema.value.validation.mode === 'per_step'
@@ -3162,6 +3174,13 @@ export function useFormBuilder(
         if (schema.value.mode === 'view') {
             return;
         }
+        if (
+            (action.type === 'submit' || (action.type === 'custom' && Boolean(action.url))) &&
+            submitGuard &&
+            !submitGuard()
+        ) {
+            return;
+        }
         if (action.confirm) {
             if (pendingConfirmAction.value !== null) {
                 return;
@@ -3371,6 +3390,7 @@ export function useFormBuilder(
         revealRequest: readonly(revealRequest),
         requestRevealPath,
         setPayloadTransform,
+        setSubmitGuard,
         visibleSteps,
         stepStates,
         currentStepIndex,

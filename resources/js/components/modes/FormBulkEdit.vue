@@ -283,8 +283,11 @@ if (runtime) {
         return output;
     });
 
+    runtime.setSubmitGuard(() => canSubmit.value);
+
     onScopeDispose(() => {
         runtime.setPayloadTransform(null);
+        runtime.setSubmitGuard(null);
     });
 }
 
@@ -364,57 +367,55 @@ defineExpose({
                 :data-bulk-state="getFieldMode(entry.field.path)"
                 class="space-y-3 rounded-[var(--radius-fb-card)] border border-fb-border bg-fb-surface p-4"
             >
-                <div class="flex flex-wrap items-center justify-between gap-3">
-                    <legend class="text-sm font-semibold text-fb-foreground">
-                        {{ entry.state.label || entry.field.name }}
-                        <span
-                            v-if="entry.state.required"
-                            aria-hidden="true"
-                            class="ms-0.5 text-fb-danger"
-                        >*</span>
-                    </legend>
+                <legend class="px-0 text-sm font-semibold text-fb-foreground">
+                    {{ entry.state.label || entry.field.name }}
+                    <span
+                        v-if="entry.state.required"
+                        aria-hidden="true"
+                        class="ms-0.5 text-fb-danger"
+                    >*</span>
+                </legend>
 
-                    <div
-                        role="group"
-                        :aria-label="`Edit mode for ${entry.state.label || entry.field.name}`"
-                        class="flex flex-wrap items-center gap-1.5"
+                <div
+                    role="group"
+                    :aria-label="`Edit mode for ${entry.state.label || entry.field.name}`"
+                    class="flex flex-wrap items-center gap-1.5"
+                >
+                    <button
+                        type="button"
+                        data-bulk-mode="unchanged"
+                        :aria-pressed="getFieldMode(entry.field.path) === 'unchanged'"
+                        :disabled="isFieldLocked(entry)"
+                        :class="modeButtonClasses(getFieldMode(entry.field.path) === 'unchanged')"
+                        @click="setFieldMode(entry.field.path, 'unchanged')"
                     >
-                        <button
-                            type="button"
-                            data-bulk-mode="unchanged"
-                            :aria-pressed="getFieldMode(entry.field.path) === 'unchanged'"
-                            :disabled="isFieldLocked(entry)"
-                            :class="modeButtonClasses(getFieldMode(entry.field.path) === 'unchanged')"
-                            @click="setFieldMode(entry.field.path, 'unchanged')"
-                        >
-                            Keep unchanged
-                        </button>
-                        <button
-                            type="button"
-                            data-bulk-mode="set"
-                            :aria-pressed="getFieldMode(entry.field.path) === 'set'"
-                            :disabled="isFieldLocked(entry)"
-                            :class="modeButtonClasses(getFieldMode(entry.field.path) === 'set')"
-                            @click="setFieldMode(entry.field.path, 'set')"
-                        >
-                            Set value
-                        </button>
-                        <button
-                            type="button"
-                            data-bulk-mode="clear"
-                            :aria-pressed="getFieldMode(entry.field.path) === 'clear'"
-                            :disabled="isClearDisabled(entry)"
-                            :title="
-                                entry.state.required
-                                    ? 'Required fields cannot be cleared'
-                                    : undefined
-                            "
-                            :class="modeButtonClasses(getFieldMode(entry.field.path) === 'clear')"
-                            @click="setFieldMode(entry.field.path, 'clear')"
-                        >
-                            Clear value
-                        </button>
-                    </div>
+                        Keep unchanged
+                    </button>
+                    <button
+                        type="button"
+                        data-bulk-mode="set"
+                        :aria-pressed="getFieldMode(entry.field.path) === 'set'"
+                        :disabled="isFieldLocked(entry)"
+                        :class="modeButtonClasses(getFieldMode(entry.field.path) === 'set')"
+                        @click="setFieldMode(entry.field.path, 'set')"
+                    >
+                        Set value
+                    </button>
+                    <button
+                        type="button"
+                        data-bulk-mode="clear"
+                        :aria-pressed="getFieldMode(entry.field.path) === 'clear'"
+                        :disabled="isClearDisabled(entry)"
+                        :title="
+                            entry.state.required
+                                ? 'Required fields cannot be cleared'
+                                : undefined
+                        "
+                        :class="modeButtonClasses(getFieldMode(entry.field.path) === 'clear')"
+                        @click="setFieldMode(entry.field.path, 'clear')"
+                    >
+                        Clear value
+                    </button>
                 </div>
 
                 <div v-if="getFieldMode(entry.field.path) === 'set'">

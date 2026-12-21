@@ -1,6 +1,7 @@
 import { mount, type VueWrapper } from '@vue/test-utils';
 import { defineComponent, h, nextTick } from 'vue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import FormModal from '@/components/core/FormModal.vue';
 import {
     useFormModal,
     type UseFormModalOptions,
@@ -231,5 +232,46 @@ describe('useFormModal routable URL sync', () => {
         expect(backSpy).not.toHaveBeenCalled();
         expect(`${window.location.pathname}${window.location.search}`).toBe('/users?page=2');
         expect(window.history.state.keep).toBe(1);
+    });
+
+    it('auto-opens controlled FormModal on direct deep-link mount via immediate watcher', async () => {
+        window.history.replaceState({ deep: true }, '', '/users/42/edit');
+
+        const wrapper = mount(FormModal, {
+            props: {
+                open: false,
+                schema: makeSchema(),
+                routable: {
+                    url: '/users/42/edit',
+                    baseUrl: '/users',
+                    openOnMatch: true,
+                },
+            },
+            attachTo: document.body,
+        });
+        wrappers.push(wrapper);
+        await nextTick();
+
+        expect(wrapper.emitted('update:open')?.[0]).toEqual([true]);
+    });
+
+    it('rejects cross-origin lazy schema URLs inside loadSchema without calling fetch', async () => {
+        const fetchSpy = vi.fn<typeof fetch>();
+        vi.stubGlobal('fetch', fetchSpy);
+
+        const { modal, wrapper } = mountModal({
+            lazy: {
+                url: 'https://evil.example/schema.json',
+                token: 'tok_lazy',
+            },
+        });
+        wrappers.push(wrapper);
+
+        await modal.open();
+        expect(fetchSpy).not.toHaveBeenCalled();
+        expect(modal.error.value).toBe('Unsafe form schema URL.');
+        expect(modal.loading.value).toBe(false);
+        expect(modal.schema.value).toBeNull();
+        vi.unstubAllGlobals();
     });
 });
