@@ -906,9 +906,7 @@ final class FormChain
             return null;
         }
 
-        $request = $container->make('request');
-
-        return $request instanceof Request ? $request : null;
+        return $container->make('request');
     }
 
     private function resolveContainer(): Container
