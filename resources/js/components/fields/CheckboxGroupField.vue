@@ -4,7 +4,7 @@ import { computed, onMounted, shallowRef, watch } from 'vue';
 import { useOptionalFormRuntime, useRepeaterRow } from '../../composables/context';
 import { useRemoteOptions } from '../../composables/useRemoteOptions';
 import { cn } from '../../engine/cn';
-import type { FieldComponentProps, OptionItem } from '../../types';
+import type { FieldComponentProps, OptionItem, OtherOptionValue } from '../../types';
 import FieldWrapper from './shared/FieldWrapper.vue';
 import OptionTemplateRenderer, {
     appendAllowOtherOption,
@@ -15,11 +15,10 @@ import OptionTemplateRenderer, {
     readMultiOtherText,
     resolveAllowOtherConfig,
     resolveExclusiveOptions,
-    type OptionOtherValue,
 } from './shared/OptionTemplateRenderer.vue';
 import RemoteOptionsFooter from './shared/RemoteOptionsFooter.vue';
 
-type MultiValueItem = string | number | OptionOtherValue;
+type MultiValueItem = string | number | OtherOptionValue;
 type MultiValue = MultiValueItem[];
 
 const props = defineProps<FieldComponentProps<MultiValue | null>>();
@@ -218,9 +217,13 @@ function pinRemoteSelection(next: MultiValue): void {
     if (!isRemote.value) {
         return;
     }
+    const otherSentinel = allowOtherConfig.value?.sentinel;
     const pinned: OptionItem[] = [];
     for (const entry of next) {
         const scalar = getMultiEntryValue(entry);
+        if (otherSentinel !== undefined && scalar === otherSentinel) {
+            continue;
+        }
         const found = optionMap.value.get(`${typeof scalar}:${String(scalar)}`);
         if (found) {
             pinned.push(found);
@@ -325,7 +328,7 @@ function handleOtherTextInput(event: Event): void {
         return;
     }
     const target = event.target as HTMLInputElement;
-    const nextEntry: OptionOtherValue = {
+    const nextEntry: OtherOptionValue = {
         value: cfg.sentinel,
         other: target.value,
     };
@@ -349,7 +352,12 @@ function handleSearchInput(event: Event): void {
 
 watch(selectedScalarValues, (next) => {
     if (isRemote.value) {
-        remote.syncSelectedFromValues(next);
+        const otherSentinel = allowOtherConfig.value?.sentinel;
+        remote.syncSelectedFromValues(
+            otherSentinel !== undefined
+                ? next.filter((val) => val !== otherSentinel)
+                : next,
+        );
     }
 });
 </script>
@@ -481,7 +489,7 @@ watch(selectedScalarValues, (next) => {
                         data-slot="other-input"
                         :value="otherText"
                         :placeholder="allowOtherConfig.placeholder"
-                        :disabled="isControlDisabled"
+                        :disabled="disabled || remote.isWaiting.value"
                         :readonly="readonly"
                         :aria-describedby="describedBy"
                         :aria-invalid="invalid"

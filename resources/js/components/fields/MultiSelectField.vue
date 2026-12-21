@@ -25,6 +25,7 @@ import type {
     CreateOptionFormConfig,
     FieldComponentProps,
     OptionItem,
+    OtherOptionValue,
     PostSubmitBehavior,
 } from '../../types';
 import FormModal, {
@@ -42,11 +43,10 @@ import OptionTemplateRenderer, {
     readMultiOtherText,
     resolveAllowOtherConfig,
     resolveExclusiveOptions,
-    type OptionOtherValue,
 } from './shared/OptionTemplateRenderer.vue';
 import RemoteOptionsFooter from './shared/RemoteOptionsFooter.vue';
 
-type MultiValueItem = string | number | OptionOtherValue;
+type MultiValueItem = string | number | OtherOptionValue;
 type MultiValue = MultiValueItem[];
 
 const props = defineProps<FieldComponentProps<MultiValue | null>>();
@@ -69,9 +69,13 @@ const createModalOpen = shallowRef(false);
 const createPrefillValue = shallowRef('');
 const createStatusMessage = shallowRef<string | null>(null);
 const exclusiveAnnouncement = shallowRef('');
+const otherRevealAnnouncement = shallowRef('');
 const searchInputRef = useTemplateRef<HTMLInputElement>('searchInput');
 const triggerRef = useTemplateRef<HTMLButtonElement>('triggerEl');
 const listboxRef = useTemplateRef<HTMLElement>('listboxEl');
+const chipsContainerRef = useTemplateRef<HTMLElement>('chipsContainerEl');
+const otherInputRef = useTemplateRef<HTMLInputElement>('otherInputEl');
+let focusOtherOnClose = false;
 let focusRafId: number | null = null;
 let isUnmounted = false;
 
@@ -193,7 +197,7 @@ const sourceOptions = computed<OptionItem[]>(() => {
 
 const visibleOptions = computed<OptionItem[]>(() => {
     if (isRemote.value) {
-        return remote.optionsWithPinned.value;
+        return sourceOptions.value;
     }
     const term = localSearch.value.trim().toLowerCase();
     if (!term || !isSearchable.value) {
@@ -561,9 +565,13 @@ function isOptionBlocked(opt: OptionItem): boolean {
 function commitSelection(nextValues: MultiValue): void {
     emit('update:modelValue', nextValues);
     if (isRemote.value) {
+        const otherSentinel = allowOtherConfig.value?.sentinel;
         const pinned: OptionItem[] = [];
         for (const entry of nextValues) {
             const scalar = getMultiEntryValue(entry);
+            if (otherSentinel !== undefined && scalar === otherSentinel) {
+                continue;
+            }
             const found = optionMap.value.get(`${typeof scalar}:${String(scalar)}`);
             if (found) {
                 pinned.push(found);
@@ -577,16 +585,22 @@ function toggleOption(opt: OptionItem): void {
     if (isControlDisabled.value || isOptionBlocked(opt)) {
         return;
     }
+    const isOther =
+        allowOtherConfig.value !== null && opt.value === allowOtherConfig.value.sentinel;
     const exists = isSelected(opt.value);
     if (exists) {
+        if (isOther) {
+            focusOtherOnClose = false;
+        }
         exclusiveAnnouncement.value = '';
         commitSelection(
             selectedValues.value.filter((entry) => getMultiEntryValue(entry) !== opt.value),
         );
         return;
     }
+    focusOtherOnClose = isOther;
     const addedEntry: MultiValueItem =
-        allowOtherConfig.value && opt.value === allowOtherConfig.value.sentinel
+        isOther && allowOtherConfig.value
             ? { value: allowOtherConfig.value.sentinel, other: '' }
             : opt.value;
     const result = applyExclusiveSelection(
@@ -604,7 +618,7 @@ function handleOtherTextInput(event: Event): void {
         return;
     }
     const target = event.target as HTMLInputElement;
-    const nextEntry: OptionOtherValue = {
+    const nextEntry: OtherOptionValue = {
         value: cfg.sentinel,
         other: target.value,
     };
@@ -622,20 +636,57 @@ function removeValue(value: string | number): void {
     if (isControlDisabled.value) {
         return;
     }
+    if (allowOtherConfig.value && value === allowOtherConfig.value.sentinel) {
+        focusOtherOnClose = false;
+    }
+    const removedIndex = selectedValues.value.findIndex(
+        (entry) => getMultiEntryValue(entry) === value,
+    );
+    const nextValues = selectedValues.value.filter(
+        (entry) => getMultiEntryValue(entry) !== value,
+    );
+    const nextLength = nextValues.length;
     createStatusMessage.value = null;
     exclusiveAnnouncement.value = '';
-    commitSelection(
-        selectedValues.value.filter((entry) => getMultiEntryValue(entry) !== value),
-    );
+    commitSelection(nextValues);
+    void nextTick(() => {
+        if (isUnmounted) {
+            return;
+        }
+        if (nextLength === 0) {
+            triggerRef.value?.focus();
+            return;
+        }
+        const buttons =
+            chipsContainerRef.value?.querySelectorAll<HTMLButtonElement>('button') ?? [];
+        const target =
+            buttons[Math.min(removedIndex >= 0 ? removedIndex : 0, buttons.length - 1)];
+        if (target) {
+            target.focus();
+        } else {
+            triggerRef.value?.focus();
+        }
+    });
 }
 
 function clearAll(): void {
     if (isControlDisabled.value) {
         return;
     }
+    focusOtherOnClose = false;
     createStatusMessage.value = null;
     exclusiveAnnouncement.value = '';
     commitSelection([]);
+    void nextTick(() => {
+        if (isUnmounted) {
+            return;
+        }
+        if (isSearchable.value) {
+            searchInputRef.value?.focus();
+        } else {
+            focusActiveOption();
+        }
+    });
 }
 
 function handleSearchInput(event: Event): void {
@@ -801,9 +852,28 @@ watch(
     },
 );
 
+function handlePopoverCloseAutoFocus(event: Event): void {
+    const shouldFocusOther =
+        focusOtherOnClose &&
+        isOtherSelected.value &&
+        otherText.value.trim().length === 0;
+    focusOtherOnClose = false;
+    if (!shouldFocusOther) {
+        return;
+    }
+    event.preventDefault();
+    void nextTick(() => {
+        if (isUnmounted || !isOtherSelected.value) {
+            return;
+        }
+        otherInputRef.value?.focus();
+    });
+}
+
 watch(open, (isOpen) => {
     cancelFocusRaf();
     if (isOpen) {
+        focusOtherOnClose = false;
         activeIndex.value = findFirstEnabledIndex();
         if (isRemote.value && !remote.isWaiting.value && !remote.hasLoaded.value) {
             void remote.fetchOptions({ targetPage: 1 });
@@ -830,9 +900,26 @@ watch(open, (isOpen) => {
     }
 });
 
+watch(isOtherSelected, (selected, wasSelected) => {
+    if (!allowOtherConfig.value) {
+        otherRevealAnnouncement.value = '';
+        return;
+    }
+    if (selected && !wasSelected) {
+        otherRevealAnnouncement.value = `Specify ${allowOtherConfig.value.label} input is now available below.`;
+    } else if (!selected) {
+        otherRevealAnnouncement.value = '';
+    }
+});
+
 watch(selectedScalarValues, (next) => {
     if (isRemote.value) {
-        remote.syncSelectedFromValues(next);
+        const otherSentinel = allowOtherConfig.value?.sentinel;
+        remote.syncSelectedFromValues(
+            otherSentinel !== undefined
+                ? next.filter((val) => val !== otherSentinel)
+                : next,
+        );
     }
 });
 
@@ -866,6 +953,7 @@ const activeOptionId = computed<string | undefined>(() => {
             <div class="space-y-2">
                 <div
                     v-if="pinnedSelectedItems.length > 0"
+                    ref="chipsContainerEl"
                     class="flex flex-wrap gap-1.5"
                     aria-label="Selected options"
                 >
@@ -979,6 +1067,7 @@ const activeOptionId = computed<string | undefined>(() => {
                             :side-offset="4"
                             class="border-fb-border bg-fb-surface text-fb-foreground w-[var(--reka-popover-trigger-width)] min-w-56 overflow-hidden rounded-[var(--radius-fb-card)] border shadow-md"
                             :style="{ zIndex: 48 + Math.max(0, modalDepth - 1) * 10 }"
+                            @close-auto-focus="handlePopoverCloseAutoFocus"
                         >
                             <div
                                 v-if="isSearchable || (isClearable && selectedValues.length > 0)"
@@ -1235,11 +1324,12 @@ const activeOptionId = computed<string | undefined>(() => {
                     </label>
                     <input
                         :id="otherInputId"
+                        ref="otherInputEl"
                         type="text"
                         data-slot="other-input"
                         :value="otherText"
                         :placeholder="allowOtherConfig.placeholder"
-                        :disabled="isControlDisabled"
+                        :disabled="disabled || remote.isWaiting.value"
                         :readonly="readonly"
                         :aria-describedby="describedBy"
                         :aria-invalid="invalid"
@@ -1258,12 +1348,24 @@ const activeOptionId = computed<string | undefined>(() => {
 
                 <span
                     v-if="exclusiveOptions.size > 0"
+                    data-slot="exclusive-status"
                     class="sr-only"
                     role="status"
                     aria-live="polite"
                     aria-atomic="true"
                 >
                     {{ exclusiveAnnouncement }}
+                </span>
+
+                <span
+                    v-if="allowOtherConfig"
+                    data-slot="other-status"
+                    class="sr-only"
+                    role="status"
+                    aria-live="polite"
+                    aria-atomic="true"
+                >
+                    {{ otherRevealAnnouncement }}
                 </span>
 
                 <p
