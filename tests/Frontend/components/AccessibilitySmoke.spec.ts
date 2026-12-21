@@ -1,6 +1,7 @@
 import { mount, type VueWrapper } from '@vue/test-utils';
 import { nextTick } from 'vue';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import ComboboxField from '@/components/fields/ComboboxField.vue';
 import FileUploadField from '@/components/fields/FileUploadField.vue';
 import ImageUploadField from '@/components/fields/ImageUploadField.vue';
 import MultiSelectField from '@/components/fields/MultiSelectField.vue';
@@ -478,5 +479,163 @@ describe('Cycle 2 accessibility smoke checks', () => {
         await flush();
         expect(wrapper.find('[role="listbox"]').exists()).toBe(false);
         expect(input.attributes('aria-expanded')).toBe('false');
+    });
+
+    it('applies fb-touch-target on clear and chip-remove buttons across SelectField, TagInputField, MultiSelectField, and ComboboxField and coarse end padding on ComboboxInput', () => {
+        const staticSelect = track(
+            mount(SelectField, {
+                props: {
+                    field: makeField({
+                        component: 'select',
+                        name: 'static_country',
+                        path: 'static_country',
+                        label: 'Country',
+                        props: { clearable: true },
+                        options: [{ value: 'us', label: 'United States' }],
+                    }),
+                    modelValue: 'us',
+                    id: 'fb-touch-select-static',
+                    errors: [],
+                    disabled: false,
+                    readonly: false,
+                    required: false,
+                    loading: false,
+                },
+            }),
+        );
+        const staticClear = staticSelect.get('button[aria-label="Clear selection"]');
+        expect(staticClear.classes()).toContain('fb-touch-target');
+        expect(staticClear.classes()).not.toContain('size-6');
+
+        const searchableSelect = track(
+            mount(SelectField, {
+                props: {
+                    field: makeField({
+                        component: 'select',
+                        name: 'searchable_country',
+                        path: 'searchable_country',
+                        label: 'Country',
+                        props: { clearable: true, searchable: true },
+                        options: [{ value: 'us', label: 'United States' }],
+                    }),
+                    modelValue: 'us',
+                    id: 'fb-touch-select-searchable',
+                    errors: [],
+                    disabled: false,
+                    readonly: false,
+                    required: false,
+                    loading: false,
+                },
+            }),
+        );
+        const searchableClear = searchableSelect.get('button[aria-label="Clear selection"]');
+        expect(searchableClear.classes()).toContain('fb-touch-target');
+        expect(searchableClear.classes()).not.toContain('size-6');
+
+        const tagInput = track(
+            mount(TagInputField, {
+                props: {
+                    field: makeField({
+                        component: 'tag-input',
+                        name: 'tags',
+                        path: 'tags',
+                        label: 'Tags',
+                    }),
+                    modelValue: ['alpha'],
+                    id: 'fb-touch-tags',
+                    errors: [],
+                    disabled: false,
+                    readonly: false,
+                    required: false,
+                    loading: false,
+                },
+            }),
+        );
+        const tagRemove = tagInput.get('button[aria-label="Remove alpha"]');
+        expect(tagRemove.classes()).toContain('fb-touch-target');
+        expect(tagRemove.classes()).not.toContain('size-4');
+
+        const multiSelect = track(
+            mount(MultiSelectField, {
+                props: {
+                    field: makeField({
+                        component: 'multi-select',
+                        name: 'roles',
+                        path: 'roles',
+                        label: 'Roles',
+                        options: [{ value: 'admin', label: 'Admin' }],
+                    }),
+                    modelValue: ['admin'],
+                    id: 'fb-touch-multi',
+                    errors: [],
+                    disabled: false,
+                    readonly: false,
+                    required: false,
+                    loading: false,
+                },
+            }),
+        );
+        const multiRemove = multiSelect.get('button[aria-label="Remove Admin"]');
+        expect(multiRemove.classes()).toContain('fb-touch-target');
+        expect(multiRemove.classes()).not.toContain('size-4');
+
+        const multiCombobox = track(
+            mount(ComboboxField, {
+                props: {
+                    field: makeField({
+                        component: 'combobox',
+                        name: 'skills',
+                        path: 'skills',
+                        label: 'Skills',
+                        props: { multiple: true, clearable: true },
+                        options: [{ value: 'ts', label: 'TypeScript' }],
+                    }),
+                    modelValue: ['ts'],
+                    id: 'fb-touch-combo-multi',
+                    errors: [],
+                    disabled: false,
+                    readonly: false,
+                    required: false,
+                    loading: false,
+                },
+            }),
+        );
+        const comboRemove = multiCombobox.get('button[aria-label="Remove TypeScript"]');
+        expect(comboRemove.classes()).toContain('fb-touch-target');
+        expect(comboRemove.classes()).not.toContain('size-4');
+        expect(multiCombobox.get('button[aria-label="Clear selection"]').classes()).toContain(
+            'fb-touch-target',
+        );
+        const multiComboInput = multiCombobox.get('input[data-slot="field-input"]');
+        expect(multiComboInput.classes()).toContain('pe-16');
+        expect(multiComboInput.classes()).toContain('[@media(pointer:coarse)]:pe-24');
+
+        const singleCombobox = track(
+            mount(ComboboxField, {
+                props: {
+                    field: makeField({
+                        component: 'combobox',
+                        name: 'owner',
+                        path: 'owner',
+                        label: 'Owner',
+                        props: { clearable: true },
+                        options: [{ value: 'alex', label: 'Alex' }],
+                    }),
+                    modelValue: 'alex',
+                    id: 'fb-touch-combo-single',
+                    errors: [],
+                    disabled: false,
+                    readonly: false,
+                    required: false,
+                    loading: false,
+                },
+            }),
+        );
+        expect(singleCombobox.get('button[aria-label="Clear selection"]').classes()).toContain(
+            'fb-touch-target',
+        );
+        const singleComboInput = singleCombobox.get('input[data-slot="field-input"]');
+        expect(singleComboInput.classes()).toContain('pe-16');
+        expect(singleComboInput.classes()).toContain('[@media(pointer:coarse)]:pe-24');
     });
 });
