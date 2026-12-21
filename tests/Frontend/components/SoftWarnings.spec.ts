@@ -3,8 +3,14 @@ import { mount, type VueWrapper } from '@vue/test-utils';
 import { defineComponent, h, nextTick, provide, type InjectionKey } from 'vue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import FormErrorSummary from '@/components/core/FormErrorSummary.vue';
+import FormModal from '@/components/core/FormModal.vue';
 import FormProvider from '@/components/core/FormProvider.vue';
+import FormRenderer from '@/components/core/FormRenderer.vue';
+import ComboboxField from '@/components/fields/ComboboxField.vue';
+import MultiSelectField from '@/components/fields/MultiSelectField.vue';
+import SelectField from '@/components/fields/SelectField.vue';
 import FieldWrapper from '@/components/fields/shared/FieldWrapper.vue';
+import { useField } from '@/composables/useField';
 import {
     PRECOGNITION_FEEDBACK_HEADER,
     decodePrecognitionFeedbackHeader,
@@ -13,6 +19,8 @@ import {
     readResponseHeader,
     resolveSafeErrorAction,
 } from '@/engine/http';
+import { buildFieldFeedbackId, buildFieldWarningId } from '@/engine/id';
+import { DATA_SLOT } from '@/registry/constants';
 import type { ActionableErrorPayload, FieldSchema, FormSchema } from '@/types';
 
 const mockedState = vi.hoisted(() => ({
@@ -150,6 +158,52 @@ function makeJsonResponse(body: unknown, status = 200): Response {
         status,
         headers: { 'Content-Type': 'application/json' },
     });
+}
+
+function makeCompletedVisit() {
+    return {
+        method: 'post' as const,
+        data: {},
+        replace: false,
+        preserveScroll: true,
+        preserveState: true,
+        only: [],
+        except: [],
+        headers: {},
+        errorBag: null,
+        forceFormData: false,
+        queryStringArrayFormat: 'brackets' as const,
+        async: false,
+        showProgress: true,
+        prefetch: false,
+        fresh: false,
+        reset: [],
+        preserveUrl: false,
+        invalidateCacheTags: [],
+        viewTransition: false,
+        url: new URL('http://localhost/orders'),
+        completed: true,
+        cancelled: false,
+        interrupted: false,
+        onCancelToken: () => {},
+        onBefore: () => {},
+        onBeforeUpdate: () => {},
+        onStart: () => {},
+        onProgress: () => {},
+        onFinish: () => {},
+        onCancel: () => {},
+        onSuccess: () => {},
+        onError: () => {},
+        onFlash: () => {},
+        onPrefetched: () => {},
+        onPrefetching: () => {},
+    };
+}
+
+function findElementByZIndex(zIndex: string): HTMLElement | undefined {
+    return Array.from(document.body.querySelectorAll<HTMLElement>('*')).find(
+        (el) => el.style.zIndex === zIndex,
+    );
 }
 
 async function flush(): Promise<void> {
@@ -396,17 +450,167 @@ describe('SoftWarnings (Sub-Epic 2D.2)', () => {
         });
     });
 
-    describe('FieldWrapper.vue soft warnings, positive/info badges, actionable errors & modalDepth tooltip z-index', () => {
-        it('renders amber warning with role="status", aria-describedby, and NEVER sets aria-invalid="true"', () => {
+    describe('frozen id helpers, DATA_SLOT constants & useField() 2D.2 contract', () => {
+        it('exports buildFieldWarningId, buildFieldFeedbackId, and DATA_SLOT 2D.2 keys', () => {
+            expect(buildFieldWarningId('fb-order-discount')).toBe('fb-order-discount-warning');
+            expect(buildFieldFeedbackId('fb-order-discount')).toBe('fb-order-discount-feedback');
+            expect(DATA_SLOT.fieldWarning).toBe('field-warning');
+            expect(DATA_SLOT.fieldPositive).toBe('field-positive');
+            expect(DATA_SLOT.fieldInfo).toBe('field-info');
+            expect(DATA_SLOT.warningSummary).toBe('warning-summary');
+        });
+
+        it('exposes reactive 2D.2 properties and dangling-free ariaDescribedBy from useField()', async () => {
+            const discountField = makeField({
+                name: 'discount',
+                path: 'discount',
+                label: 'Discount',
+                hint: 'Recommended max 30%.',
+            });
+
+            let fieldApi: ReturnType<typeof useField> | null = null;
+            const Consumer = defineComponent({
+                setup() {
+                    fieldApi = useField(() => discountField);
+                    return () =>
+                        h('input', {
+                            id: fieldApi!.id.value,
+                            'aria-describedby': fieldApi!.ariaDescribedBy.value,
+                        });
+                },
+            });
+
+            const fetchMock = vi.fn<typeof fetch>();
+            vi.stubGlobal('fetch', fetchMock);
+
+            const wrapper = track(
+                mount(FormProvider, {
+                    props: {
+                        schema: makeSchema({ schema: [discountField] }),
+                        submitMode: 'json',
+                    },
+                    slots: {
+                        default: () => h(Consumer),
+                    },
+                }),
+            );
+            await flush();
+
+            expect(fieldApi).not.toBeNull();
+            expect(fieldApi!.warningId.value).toBe('fb-soft-warnings-form-discount-warning');
+            expect(fieldApi!.feedbackId.value).toBe('fb-soft-warnings-form-discount-feedback');
+            expect(fieldApi!.hasWarning.value).toBe(false);
+            expect(fieldApi!.positiveFeedback.value).toBeNull();
+            expect(fieldApi!.infoFeedback.value).toBeNull();
+            expect(fieldApi!.actionableErrors.value).toEqual([]);
+            expect(fieldApi!.ariaDescribedBy.value).toBe('fb-soft-warnings-form-discount-hint');
+
+            // Hydrate positive + info via JSON 200 submit
+            fetchMock.mockResolvedValueOnce(
+                makeJsonResponse({
+                    formId: 'soft-warnings-form',
+                    postSubmit: 'stay_and_rehydrate',
+                    warnings: {},
+                    positive: { discount: 'Looks great' },
+                    info: { discount: 'Standard discount tier' },
+                }),
+            );
+            await wrapper.vm.runtime.submit();
+            await flush();
+
+            expect(fieldApi!.positiveFeedback.value).toBe('Looks great');
+            expect(fieldApi!.infoFeedback.value).toBe('Standard discount tier');
+            expect(fieldApi!.ariaDescribedBy.value).toBe(
+                'fb-soft-warnings-form-discount-hint fb-soft-warnings-form-discount-feedback',
+            );
+
+            // Hydrate warning + info via JSON 422 submit (warning suppresses positive)
+            fetchMock.mockResolvedValueOnce(
+                makeJsonResponse(
+                    {
+                        message: 'Please acknowledge warnings.',
+                        errors: { _warnings: ['Please acknowledge warnings.'] },
+                        warnings: { discount: ['Discount exceeds 30%.'] },
+                        requiredWarnings: ['discount:a1b2c3d4e5f6'],
+                        warningsRequireAcknowledgement: true,
+                        positive: { discount: 'Should be suppressed' },
+                        info: { discount: 'Approval info stays visible' },
+                        actionableErrors: {},
+                    },
+                    422,
+                ),
+            );
+            await wrapper.vm.runtime.submit();
+            await flush();
+
+            expect(fieldApi!.warnings.value).toEqual(['Discount exceeds 30%.']);
+            expect(fieldApi!.hasWarning.value).toBe(true);
+            expect(fieldApi!.positiveFeedback.value).toBeNull();
+            expect(fieldApi!.infoFeedback.value).toBe('Approval info stays visible');
+            expect(fieldApi!.ariaDescribedBy.value).toBe(
+                'fb-soft-warnings-form-discount-hint fb-soft-warnings-form-discount-warning fb-soft-warnings-form-discount-feedback',
+            );
+
+            // Hard error suppresses warning, positive, and info and exposes actionableErrors
+            fetchMock.mockResolvedValueOnce(
+                makeJsonResponse(
+                    {
+                        message: 'Invalid discount.',
+                        errors: { discount: ['Invalid discount.'] },
+                        warnings: { discount: ['Suppressed warning.'] },
+                        requiredWarnings: [],
+                        warningsRequireAcknowledgement: false,
+                        positive: { discount: 'Suppressed positive.' },
+                        info: { discount: 'Suppressed info.' },
+                        actionableErrors: {
+                            discount: [
+                                {
+                                    message: 'Invalid discount.',
+                                    action: { label: 'View policy', url: '/policy', method: 'get' },
+                                },
+                            ],
+                        },
+                    },
+                    422,
+                ),
+            );
+            wrapper.vm.runtime.acknowledgeWarnings();
+            await wrapper.vm.runtime.submit();
+            await flush();
+
+            expect(fieldApi!.hasError.value).toBe(true);
+            expect(fieldApi!.hasWarning.value).toBe(false);
+            expect(fieldApi!.positiveFeedback.value).toBeNull();
+            expect(fieldApi!.infoFeedback.value).toBeNull();
+            expect(fieldApi!.actionableErrors.value).toEqual([
+                {
+                    message: 'Invalid discount.',
+                    action: {
+                        label: 'View policy',
+                        url: '/policy',
+                        method: 'get',
+                        event: null,
+                        external: false,
+                    },
+                },
+            ]);
+            expect(fieldApi!.ariaDescribedBy.value).toBe(
+                'fb-soft-warnings-form-discount-hint fb-soft-warnings-form-discount-error',
+            );
+        });
+    });
+
+    describe('FieldWrapper.vue soft warnings, positive/info badges, actionable errors, popover a11y & portal z-index', () => {
+        it('uses persistent sr-only polite live regions, keeps visible warning/info free of aria-live, and avoids dangling IDs', async () => {
             const wrapper = track(
                 mount(FieldWrapper, {
                     props: {
                         field: makeField({ hint: 'Max recommended 30%.' }),
                         id: 'fb-order-discount',
                         errors: [],
-                        warnings: ['Discount exceeds 30%.'],
-                        positive: 'Should be suppressed by warning',
-                        info: 'Info remains visible alongside warning.',
+                        warnings: [],
+                        positive: null,
+                        info: null,
                     },
                     slots: {
                         default: ({ id, describedBy, invalid }) =>
@@ -419,6 +623,19 @@ describe('SoftWarnings (Sub-Epic 2D.2)', () => {
                 }),
             );
 
+            // Persistent live regions exist before any warning/feedback arrives
+            const liveRegions = wrapper.findAll('span.sr-only[role="status"][aria-live="polite"][aria-atomic="true"]');
+            expect(liveRegions.length).toBeGreaterThanOrEqual(2);
+            expect(liveRegions.every((el) => el.text() === '')).toBe(true);
+            expect(wrapper.get('input').attributes('aria-describedby')).toBe('fb-order-discount-hint');
+
+            await wrapper.setProps({
+                warnings: ['Discount exceeds 30%.'],
+                positive: 'Should be suppressed by warning',
+                info: 'Info remains visible alongside warning.',
+            });
+            await flush();
+
             expect(wrapper.attributes('data-state')).toBe('warning');
             const input = wrapper.get('input');
             expect(input.attributes('aria-invalid')).toBeUndefined();
@@ -426,16 +643,35 @@ describe('SoftWarnings (Sub-Epic 2D.2)', () => {
                 'fb-order-discount-hint fb-order-discount-warning fb-order-discount-feedback',
             );
 
-            const warningEl = wrapper.get('[data-slot="field-warning"]');
-            expect(warningEl.attributes('role')).toBe('status');
-            expect(warningEl.attributes('aria-live')).toBe('polite');
+            const warningEl = wrapper.get(`[data-slot="${DATA_SLOT.fieldWarning}"]`);
+            expect(warningEl.attributes('id')).toBe('fb-order-discount-warning');
+            expect(warningEl.attributes('role')).toBeUndefined();
+            expect(warningEl.attributes('aria-live')).toBeUndefined();
             expect(warningEl.text()).toContain('Warning:');
             expect(warningEl.text()).toContain('Discount exceeds 30%.');
 
-            expect(wrapper.find('[data-slot="field-positive"]').exists()).toBe(false);
-            expect(wrapper.get('[data-slot="field-info"]').text()).toContain(
-                'Info remains visible alongside warning.',
-            );
+            expect(wrapper.find(`[data-slot="${DATA_SLOT.fieldPositive}"]`).exists()).toBe(false);
+            const infoEl = wrapper.get(`[data-slot="${DATA_SLOT.fieldInfo}"]`);
+            expect(infoEl.attributes('role')).toBeUndefined();
+            expect(infoEl.attributes('aria-live')).toBeUndefined();
+            expect(infoEl.text()).toContain('Info remains visible alongside warning.');
+
+            const liveTexts = wrapper
+                .findAll('span.sr-only[role="status"][aria-live="polite"][aria-atomic="true"]')
+                .map((el) => el.text());
+            expect(liveTexts).toContain('Warning: Discount exceeds 30%.');
+            expect(liveTexts).toContain('Info remains visible alongside warning.');
+
+            // Clearing removes conditional IDs while keeping live regions mounted
+            await wrapper.setProps({ warnings: [], positive: null, info: null });
+            await flush();
+            expect(wrapper.find(`[data-slot="${DATA_SLOT.fieldWarning}"]`).exists()).toBe(false);
+            expect(wrapper.find(`[data-slot="${DATA_SLOT.fieldInfo}"]`).exists()).toBe(false);
+            expect(wrapper.get('input').attributes('aria-describedby')).toBe('fb-order-discount-hint');
+            expect(
+                wrapper.findAll('span.sr-only[role="status"][aria-live="polite"][aria-atomic="true"]')
+                    .length,
+            ).toBeGreaterThanOrEqual(2);
         });
 
         it('renders positive badge (data-state="valid") and suppresses positive/warning/info when hard error exists', () => {
@@ -462,7 +698,7 @@ describe('SoftWarnings (Sub-Epic 2D.2)', () => {
             expect(validWrapper.get('input').attributes('aria-describedby')).toBe(
                 'fb-user-name-feedback',
             );
-            expect(validWrapper.get('[data-slot="field-positive"]').text()).toBe(
+            expect(validWrapper.get(`[data-slot="${DATA_SLOT.fieldPositive}"]`).text()).toBe(
                 'Username is available',
             );
 
@@ -485,16 +721,20 @@ describe('SoftWarnings (Sub-Epic 2D.2)', () => {
 
             expect(errorWrapper.attributes('data-state')).toBe('invalid');
             expect(errorWrapper.get('input').attributes('aria-invalid')).toBe('true');
-            expect(errorWrapper.find('[data-slot="field-warning"]').exists()).toBe(false);
-            expect(errorWrapper.find('[data-slot="field-positive"]').exists()).toBe(false);
-            expect(errorWrapper.find('[data-slot="field-info"]').exists()).toBe(false);
+            expect(errorWrapper.find(`[data-slot="${DATA_SLOT.fieldWarning}"]`).exists()).toBe(false);
+            expect(errorWrapper.find(`[data-slot="${DATA_SLOT.fieldPositive}"]`).exists()).toBe(false);
+            expect(errorWrapper.find(`[data-slot="${DATA_SLOT.fieldInfo}"]`).exists()).toBe(false);
         });
 
-        it('renders safe Link / external anchor / event button for ActionableError and drops unsafe URLs', async () => {
+        it('renders safe Link / POST target size / external new-tab cue / event button and emits error-action on FormProvider', async () => {
             const actionableErrors: ActionableErrorPayload[] = [
                 {
                     message: 'Email already registered.',
                     action: { label: 'Sign in', url: '/login', method: 'get' },
+                },
+                {
+                    message: 'Verification needed.',
+                    action: { label: 'Resend', url: '/resend', method: 'post' },
                 },
                 {
                     message: 'Need help?',
@@ -542,26 +782,38 @@ describe('SoftWarnings (Sub-Epic 2D.2)', () => {
             );
 
             await flush();
-            const emitSpy = vi.spyOn(wrapper.vm.runtime, 'emitEvent');
 
             const inertiaLink = wrapper.find('a[href="/login"]');
             expect(inertiaLink.exists()).toBe(true);
             expect(inertiaLink.text()).toBe('Sign in');
 
+            const postBtn = wrapper.findAll('button').find((btn) => btn.text() === 'Resend');
+            expect(postBtn).toBeDefined();
+            expect(postBtn?.classes()).toContain('inline-flex');
+            expect(postBtn?.classes()).toContain('min-h-6');
+            expect(postBtn?.classes()).toContain('min-w-6');
+            expect(postBtn?.classes()).toContain('items-center');
+
             const externalLink = wrapper.find('a[href="https://docs.example.com/email"]');
             expect(externalLink.exists()).toBe(true);
             expect(externalLink.attributes('target')).toBe('_blank');
             expect(externalLink.attributes('rel')).toBe('noopener noreferrer');
+            expect(externalLink.find('span.sr-only').text()).toBe(' (opens in a new tab)');
 
-            const buttons = wrapper.findAll('button');
-            const retryBtn = buttons.find((btn) => btn.text() === 'Retry now');
+            const retryBtn = wrapper.findAll('button').find((btn) => btn.text() === 'Retry now');
             expect(retryBtn).toBeDefined();
+            expect(retryBtn?.classes()).toContain('min-h-6');
+            expect(retryBtn?.classes()).toContain('min-w-6');
             await retryBtn!.trigger('click');
-            expect(emitSpy).toHaveBeenCalledWith('error-action', {
-                path: 'email',
-                event: 'retry-email',
-                label: 'Retry now',
-            });
+            expect(wrapper.emitted('error-action')).toEqual([
+                [
+                    {
+                        path: 'email',
+                        event: 'retry-email',
+                        label: 'Retry now',
+                    },
+                ],
+            ]);
 
             expect(wrapper.find('a[href^="javascript:"]').exists()).toBe(false);
             expect(wrapper.find('a[href*="other.example.com"]').exists()).toBe(false);
@@ -571,35 +823,433 @@ describe('SoftWarnings (Sub-Epic 2D.2)', () => {
             expect(wrapper.text()).not.toContain('Submit elsewhere');
         });
 
-        it('computes tooltip z-index dynamically from injected modal depth symbol', async () => {
+        it('switches tooltip-mode ActionableError to keyboard-accessible Popover with Escape close and focus restoration', async () => {
+            const actionableErrors: ActionableErrorPayload[] = [
+                {
+                    message: 'Email conflict.',
+                    action: { label: 'Resend', url: '/resend', method: 'post' },
+                },
+                {
+                    message: 'External docs.',
+                    action: {
+                        label: 'Help guide',
+                        url: 'https://docs.example.com/guide',
+                        method: 'get',
+                    },
+                },
+                {
+                    message: 'Retry lookup.',
+                    action: { label: 'Retry lookup', event: 'retry-lookup' },
+                },
+            ];
+
             const Host = defineComponent({
                 setup() {
                     provide(FORM_MODAL_DEPTH_KEY, 2);
                     return () =>
-                        h(FieldWrapper, {
-                            field: makeField({
-                                errorDisplay: { strategy: 'all', placement: 'tooltip' },
-                            }),
-                            id: 'fb-modal-discount',
-                            errors: ['Too high.'],
-                        });
+                        h(
+                            FormProvider,
+                            {
+                                schema: makeSchema({
+                                    schema: [
+                                        makeField({
+                                            name: 'email',
+                                            path: 'email',
+                                            label: 'Email',
+                                            errorDisplay: { strategy: 'all', placement: 'tooltip' },
+                                        }),
+                                    ],
+                                }),
+                            },
+                            {
+                                default: () =>
+                                    h(FieldWrapper, {
+                                        field: makeField({
+                                            name: 'email',
+                                            path: 'email',
+                                            label: 'Email',
+                                            errorDisplay: { strategy: 'all', placement: 'tooltip' },
+                                        }),
+                                        id: 'fb-tooltip-email',
+                                        errors: actionableErrors.map((item) => item.message),
+                                        actionableErrors,
+                                    }),
+                            },
+                        );
                 },
             });
 
             const wrapper = track(mount(Host, { attachTo: document.body }));
-            await wrapper.get('button[aria-label="Validation error for Discount"]').trigger('click');
             await flush();
 
-            const matching = Array.from(document.body.querySelectorAll<HTMLElement>('*')).find(
-                (el) => el.style.zIndex === '68',
+            const trigger = wrapper.get('button[aria-label="Validation error for Email"]');
+            expect(trigger.attributes('aria-expanded')).toBe('false');
+            expect(trigger.attributes('aria-haspopup')).toBe('dialog');
+
+            await trigger.trigger('click');
+            await flush();
+
+            expect(trigger.attributes('aria-expanded')).toBe('true');
+            expect(findElementByZIndex('58')).toBeDefined();
+
+            const dialog = document.body.querySelector<HTMLElement>('[role="dialog"]');
+            expect(dialog).not.toBeNull();
+
+            const postBtn = Array.from(dialog!.querySelectorAll('button')).find(
+                (btn) => btn.textContent?.trim() === 'Resend',
             );
-            expect(matching).toBeDefined();
-            expect(matching?.classList.contains('z-50')).toBe(false);
+            expect(postBtn).toBeDefined();
+            expect(postBtn?.classList.contains('min-h-6')).toBe(true);
+            expect(postBtn?.classList.contains('min-w-6')).toBe(true);
+
+            const extLink = dialog!.querySelector('a[href="https://docs.example.com/guide"]');
+            expect(extLink).not.toBeNull();
+            expect(extLink?.querySelector('span.sr-only')?.textContent).toBe(
+                ' (opens in a new tab)',
+            );
+
+            const eventBtn = Array.from(dialog!.querySelectorAll('button')).find(
+                (btn) => btn.textContent?.trim() === 'Retry lookup',
+            );
+            expect(eventBtn).toBeDefined();
+            expect(eventBtn?.classList.contains('min-h-6')).toBe(true);
+            expect(eventBtn?.classList.contains('min-w-6')).toBe(true);
+            eventBtn!.click();
+            await flush();
+
+            expect(wrapper.findComponent(FormProvider).emitted('error-action')).toEqual([
+                [{ path: 'email', event: 'retry-lookup', label: 'Retry lookup' }],
+            ]);
+
+            eventBtn!.focus();
+            eventBtn!.dispatchEvent(
+                new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+            );
+            await flush();
+
+            expect(trigger.attributes('aria-expanded')).toBe('false');
+            expect(document.activeElement).toBe(trigger.element);
+        });
+
+        it.each([
+            { depth: 0, expected: '48' },
+            { depth: 1, expected: '48' },
+            { depth: 2, expected: '58' },
+        ])(
+            'computes portal z-index $expected at modalDepth=$depth for FieldWrapper, SelectField, MultiSelectField, and ComboboxField',
+            async ({ depth, expected }) => {
+                // 1. FieldWrapper plain tooltip (no actionable error)
+                const tooltipHost = defineComponent({
+                    setup() {
+                        provide(FORM_MODAL_DEPTH_KEY, depth);
+                        return () =>
+                            h(FieldWrapper, {
+                                field: makeField({
+                                    errorDisplay: { strategy: 'all', placement: 'tooltip' },
+                                }),
+                                id: `fb-modal-tooltip-${depth}`,
+                                errors: ['Too high.'],
+                            });
+                    },
+                });
+                const tooltipWrapper = track(mount(tooltipHost, { attachTo: document.body }));
+                await tooltipWrapper
+                    .get('button[aria-label="Validation error for Discount"]')
+                    .trigger('click');
+                await flush();
+                expect(findElementByZIndex(expected)).toBeDefined();
+                tooltipWrapper.unmount();
+                document.body.innerHTML = '';
+
+                // 2. SelectField (searchable popover)
+                const selectWrapper = track(
+                    mount(SelectField, {
+                        attachTo: document.body,
+                        global: { provide: { [FORM_MODAL_DEPTH_KEY as symbol]: depth } },
+                        props: {
+                            field: makeField({
+                                component: 'select',
+                                name: 'country',
+                                path: 'country',
+                                label: 'Country',
+                                options: [{ value: 'nl', label: 'Netherlands' }],
+                                props: { searchable: true },
+                            }),
+                            modelValue: null,
+                            id: `fb-select-z-${depth}`,
+                            errors: [],
+                            disabled: false,
+                            readonly: false,
+                            required: false,
+                            loading: false,
+                        },
+                    }),
+                );
+                await selectWrapper.get(`#fb-select-z-${depth}`).trigger('click');
+                await flush();
+                expect(
+                    document.body.querySelector<HTMLElement>('[data-reka-popper-content-wrapper]')
+                        ?.style.zIndex,
+                ).toBe(expected);
+                selectWrapper.unmount();
+                document.body.innerHTML = '';
+
+                // 3. MultiSelectField
+                const multiWrapper = track(
+                    mount(MultiSelectField, {
+                        attachTo: document.body,
+                        global: { provide: { [FORM_MODAL_DEPTH_KEY as symbol]: depth } },
+                        props: {
+                            field: makeField({
+                                component: 'multi-select',
+                                name: 'tags',
+                                path: 'tags',
+                                label: 'Tags',
+                                options: [{ value: 'a', label: 'Alpha' }],
+                            }),
+                            modelValue: [],
+                            id: `fb-multi-z-${depth}`,
+                            errors: [],
+                            disabled: false,
+                            readonly: false,
+                            required: false,
+                            loading: false,
+                        },
+                    }),
+                );
+                await multiWrapper.get(`#fb-multi-z-${depth}`).trigger('click');
+                await flush();
+                expect(
+                    document.body.querySelector<HTMLElement>('[data-reka-popper-content-wrapper]')
+                        ?.style.zIndex,
+                ).toBe(expected);
+                multiWrapper.unmount();
+                document.body.innerHTML = '';
+
+                // 4. ComboboxField
+                const comboWrapper = track(
+                    mount(ComboboxField, {
+                        attachTo: document.body,
+                        global: { provide: { [FORM_MODAL_DEPTH_KEY as symbol]: depth } },
+                        props: {
+                            field: makeField({
+                                component: 'combobox',
+                                name: 'city',
+                                path: 'city',
+                                label: 'City',
+                                options: [{ value: 'ams', label: 'Amsterdam' }],
+                            }),
+                            modelValue: null,
+                            id: `fb-combo-z-${depth}`,
+                            errors: [],
+                            disabled: false,
+                            readonly: false,
+                            required: false,
+                            loading: false,
+                        },
+                    }),
+                );
+                await comboWrapper.get('button[aria-label="Toggle options"]').trigger('click');
+                await flush();
+                expect(
+                    document.body.querySelector<HTMLElement>('[data-reka-popper-content-wrapper]')
+                        ?.style.zIndex,
+                ).toBe(expected);
+            },
+        );
+    });
+
+    describe('Event forwarding across FormProvider, FormRenderer & FormModal', () => {
+        it('emits real warnings-received and error-action events from FormProvider', async () => {
+            const fetchMock = vi.fn<typeof fetch>();
+            vi.stubGlobal('fetch', fetchMock);
+            fetchMock.mockResolvedValueOnce(
+                makeJsonResponse(
+                    {
+                        message: 'Review warnings.',
+                        errors: {
+                            _warnings: ['Please acknowledge.'],
+                            _form: ['Gateway timeout.'],
+                        },
+                        warnings: { discount: ['Discount exceeds 30%.'] },
+                        requiredWarnings: ['discount:a1b2c3d4e5f6'],
+                        warningsRequireAcknowledgement: true,
+                        positive: {},
+                        info: {},
+                        actionableErrors: {
+                            _form: [
+                                {
+                                    message: 'Gateway timeout.',
+                                    action: { label: 'Retry', event: 'retry-gateway' },
+                                },
+                            ],
+                        },
+                    },
+                    422,
+                ),
+            );
+
+            const wrapper = track(
+                mount(FormProvider, {
+                    props: { schema: makeSchema(), submitMode: 'json' },
+                    slots: { default: () => h(FormErrorSummary) },
+                }),
+            );
+            await flush();
+
+            await wrapper.vm.runtime.submit();
+            await flush();
+
+            expect(wrapper.emitted('warnings-received')).toEqual([
+                [
+                    {
+                        warnings: { discount: ['Discount exceeds 30%.'] },
+                        requiredWarnings: ['discount:a1b2c3d4e5f6'],
+                        requiresAcknowledgement: true,
+                        source: 'submit',
+                    },
+                ],
+            ]);
+
+            await wrapper.get(`[data-slot="${DATA_SLOT.errorSummary}"] button`).trigger('click');
+            await flush();
+
+            expect(wrapper.emitted('error-action')).toEqual([
+                [{ path: '_form', event: 'retry-gateway', label: 'Retry' }],
+            ]);
+        });
+
+        it('emits real warnings-received and error-action events from FormRenderer', async () => {
+            mockedState.currentPage = {
+                props: {
+                    flash: {
+                        formBuilder: {
+                            formId: 'soft-warnings-form',
+                            warnings: { discount: ['High discount warning.'] },
+                            requiredWarnings: ['discount:a1b2c3d4e5f6'],
+                            warningsRequireAcknowledgement: true,
+                            actionableErrors: {
+                                _form: [
+                                    {
+                                        message: 'Payment failed.',
+                                        action: { label: 'Retry payment', event: 'retry-payment' },
+                                    },
+                                ],
+                            },
+                        },
+                    },
+                },
+            };
+
+            vi.spyOn(router, 'post').mockImplementationOnce((_url, _data, opts) => {
+                opts?.onError?.({
+                    _warnings: 'Please acknowledge.',
+                    _form: 'Payment failed.',
+                });
+                opts?.onFinish?.(makeCompletedVisit());
+            });
+
+            const wrapper = track(
+                mount(FormRenderer, {
+                    props: { schema: makeSchema() },
+                }),
+            );
+            await flush();
+
+            await wrapper.get('form').trigger('submit');
+            await flush();
+
+            expect(wrapper.emitted('warnings-received')).toEqual([
+                [
+                    {
+                        warnings: { discount: ['High discount warning.'] },
+                        requiredWarnings: ['discount:a1b2c3d4e5f6'],
+                        requiresAcknowledgement: true,
+                        source: 'submit',
+                    },
+                ],
+            ]);
+
+            await wrapper.get(`[data-slot="${DATA_SLOT.errorSummary}"] button`).trigger('click');
+            await flush();
+
+            expect(wrapper.emitted('error-action')).toEqual([
+                [{ path: '_form', event: 'retry-payment', label: 'Retry payment' }],
+            ]);
+        });
+
+        it('emits real warnings-received and error-action events from FormModal', async () => {
+            const fetchMock = vi.fn<typeof fetch>();
+            vi.stubGlobal('fetch', fetchMock);
+            fetchMock.mockResolvedValueOnce(
+                makeJsonResponse(
+                    {
+                        message: 'Review warnings.',
+                        errors: {
+                            _warnings: ['Please acknowledge.'],
+                            _form: ['Modal gateway error.'],
+                        },
+                        warnings: { discount: ['Discount exceeds 30%.'] },
+                        requiredWarnings: ['discount:a1b2c3d4e5f6'],
+                        warningsRequireAcknowledgement: true,
+                        positive: {},
+                        info: {},
+                        actionableErrors: {
+                            _form: [
+                                {
+                                    message: 'Modal gateway error.',
+                                    action: { label: 'Retry modal', event: 'retry-modal' },
+                                },
+                            ],
+                        },
+                    },
+                    422,
+                ),
+            );
+
+            const wrapper = track(
+                mount(FormModal, {
+                    attachTo: document.body,
+                    props: {
+                        open: true,
+                        schema: makeSchema({ mode: 'modal' }),
+                        submitMode: 'json',
+                    },
+                }),
+            );
+            await flush();
+
+            const formEl = document.body.querySelector('form');
+            expect(formEl).not.toBeNull();
+            formEl!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+            await flush();
+
+            expect(wrapper.emitted('warnings-received')).toEqual([
+                [
+                    {
+                        warnings: { discount: ['Discount exceeds 30%.'] },
+                        requiredWarnings: ['discount:a1b2c3d4e5f6'],
+                        requiresAcknowledgement: true,
+                        source: 'submit',
+                    },
+                ],
+            ]);
+
+            const retryBtn = document.body.querySelector<HTMLButtonElement>(
+                `[data-slot="${DATA_SLOT.errorSummary}"] button`,
+            );
+            expect(retryBtn).not.toBeNull();
+            retryBtn!.click();
+            await flush();
+
+            expect(wrapper.emitted('error-action')).toEqual([
+                [{ path: '_form', event: 'retry-modal', label: 'Retry modal' }],
+            ]);
         });
     });
 
-    describe('FormErrorSummary.vue _form, _warnings acknowledgement panel & focus management', () => {
-        it('handles _form external errors, avoids nested anchors, suppresses _warnings, and focuses warning panel', async () => {
+    describe('FormErrorSummary.vue _form, _warnings acknowledgement panel, multi-message & repeated blocked-submit focus', () => {
+        it('handles _form external errors, POST target size, external new-tab cue, avoids nested anchors, suppresses _warnings, and focuses warning panel', async () => {
             const fetchMock = vi.fn<typeof fetch>();
             vi.stubGlobal('fetch', fetchMock);
 
@@ -641,9 +1291,9 @@ describe('SoftWarnings (Sub-Epic 2D.2)', () => {
             await flush();
 
             // Red error box suppresses synthetic _warnings when amber acknowledgement box is shown
-            expect(wrapper.find('[data-slot="error-summary"]').exists()).toBe(false);
+            expect(wrapper.find(`[data-slot="${DATA_SLOT.errorSummary}"]`).exists()).toBe(false);
 
-            const warningBox = wrapper.get('[data-slot="warning-summary"]');
+            const warningBox = wrapper.get(`[data-slot="${DATA_SLOT.warningSummary}"]`);
             expect(warningBox.attributes('role')).toBe('region');
             expect(warningBox.attributes('aria-labelledby')).toBeTruthy();
             expect(warningBox.text()).toContain('Discount exceeds 30%.');
@@ -672,12 +1322,12 @@ describe('SoftWarnings (Sub-Epic 2D.2)', () => {
             >;
             expect(secondBody.acknowledged_warnings).toEqual(['discount:a1b2c3d4e5f6']);
 
-            // Verify _form external error + field actionable error without nested <a>
+            // Verify _form external error, POST Link target size, external cue, and field actionable error without nested <a>
             const summaryWrapper = track(
                 mount(FormErrorSummary, {
                     props: {
                         errors: {
-                            _form: ['Gateway timeout.'],
+                            _form: ['Gateway timeout.', 'Verification expired.', 'External docs.'],
                             email: ['Email already exists.'],
                         },
                         actionableErrors: {
@@ -685,6 +1335,18 @@ describe('SoftWarnings (Sub-Epic 2D.2)', () => {
                                 {
                                     message: 'Gateway timeout.',
                                     action: { label: 'Retry payment', event: 'retry-payment' },
+                                },
+                                {
+                                    message: 'Verification expired.',
+                                    action: { label: 'Resend code', url: '/resend', method: 'post' },
+                                },
+                                {
+                                    message: 'External docs.',
+                                    action: {
+                                        label: 'Status page',
+                                        url: 'https://status.example.com',
+                                        method: 'get',
+                                    },
                                 },
                             ],
                             email: [
@@ -699,16 +1361,159 @@ describe('SoftWarnings (Sub-Epic 2D.2)', () => {
             );
             await flush();
 
-            const errorBox = summaryWrapper.get('[data-slot="error-summary"]');
+            const errorBox = summaryWrapper.get(`[data-slot="${DATA_SLOT.errorSummary}"]`);
             expect(errorBox.find('a[href*="_form"]').exists()).toBe(false);
             expect(errorBox.findAll('a a')).toHaveLength(0);
             expect(errorBox.text()).toContain('Gateway timeout.');
             expect(errorBox.find('a[href="/login"]').exists()).toBe(true);
 
-            await errorBox.get('button').trigger('click');
+            const postBtn = errorBox
+                .findAll('button')
+                .find((btn) => btn.text() === 'Resend code');
+            expect(postBtn).toBeDefined();
+            expect(postBtn?.classes()).toContain('inline-flex');
+            expect(postBtn?.classes()).toContain('min-h-6');
+            expect(postBtn?.classes()).toContain('min-w-6');
+            expect(postBtn?.classes()).toContain('items-center');
+
+            const extLink = errorBox.get('a[href="https://status.example.com"]');
+            expect(extLink.attributes('target')).toBe('_blank');
+            expect(extLink.attributes('rel')).toBe('noopener noreferrer');
+            expect(extLink.find('span.sr-only').text()).toBe(' (opens in a new tab)');
+
+            const eventBtn = errorBox
+                .findAll('button')
+                .find((btn) => btn.text() === 'Retry payment');
+            expect(eventBtn).toBeDefined();
+            expect(eventBtn?.classes()).toContain('min-h-6');
+            expect(eventBtn?.classes()).toContain('min-w-6');
+            await eventBtn!.trigger('click');
             expect(summaryWrapper.emitted('error-action')).toEqual([
                 [{ path: '_form', event: 'retry-payment', label: 'Retry payment' }],
             ]);
+        });
+
+        it('displays all non-blank _form and field warning messages inside warning-summary', () => {
+            const wrapper = track(
+                mount(FormErrorSummary, {
+                    props: {
+                        warnings: {
+                            _form: ['First form warning.', '   ', 'Second form warning.'],
+                            discount: ['Exceeds 30%.', '', 'Requires VP approval.'],
+                        },
+                        requiredWarnings: ['discount:a1b2c3d4e5f6'],
+                    },
+                }),
+            );
+
+            const warningBox = wrapper.get(`[data-slot="${DATA_SLOT.warningSummary}"]`);
+            const items = warningBox.findAll('li').map((li) => li.text());
+            expect(items).toHaveLength(4);
+            expect(items[0]).toContain('First form warning.');
+            expect(items[1]).toContain('Second form warning.');
+            expect(items[2]).toContain('Exceeds 30%.');
+            expect(items[3]).toContain('Requires VP approval.');
+        });
+
+        it('refocuses warning-summary, respects prefers-reduced-motion, and re-announces on repeated blocked submits', async () => {
+            let prefersReducedMotion = false;
+            vi.stubGlobal(
+                'matchMedia',
+                vi.fn((query: string) => ({
+                    matches: query === '(prefers-reduced-motion: reduce)' && prefersReducedMotion,
+                    media: query,
+                    onchange: null,
+                    addListener: () => {},
+                    removeListener: () => {},
+                    addEventListener: () => {},
+                    removeEventListener: () => {},
+                    dispatchEvent: () => false,
+                })),
+            );
+
+            const fetchMock = vi.fn<typeof fetch>();
+            vi.stubGlobal('fetch', fetchMock);
+            fetchMock.mockResolvedValueOnce(
+                makeJsonResponse(
+                    {
+                        message: 'Please acknowledge warnings.',
+                        errors: { _warnings: ['Please acknowledge warnings.'] },
+                        warnings: { discount: ['Discount exceeds 30%.'] },
+                        requiredWarnings: ['discount:a1b2c3d4e5f6'],
+                        warningsRequireAcknowledgement: true,
+                        positive: {},
+                        info: {},
+                        actionableErrors: {},
+                    },
+                    422,
+                ),
+            );
+
+            const wrapper = track(
+                mount(FormProvider, {
+                    attachTo: document.body,
+                    props: { schema: makeSchema(), submitMode: 'json' },
+                    slots: {
+                        default: () => [
+                            h(FormErrorSummary),
+                            h('button', { id: 'other-btn', type: 'button' }, 'Other'),
+                        ],
+                    },
+                }),
+            );
+            await flush();
+
+            const liveRegion = wrapper.get('span.sr-only[role="status"][aria-live="polite"][aria-atomic="true"]');
+            expect(liveRegion.text()).toBe('');
+
+            // First blocked submit (server 422)
+            await wrapper.vm.runtime.submit();
+            await flush();
+
+            expect(wrapper.vm.runtime.warningFocusSeq.value).toBe(1);
+            const warningBox = wrapper.get(`[data-slot="${DATA_SLOT.warningSummary}"]`);
+            const scrollSpy = vi.fn();
+            (warningBox.element as HTMLElement).scrollIntoView = scrollSpy;
+
+            expect(document.activeElement).toBe(warningBox.element);
+            expect(liveRegion.text()).toBe(
+                'Submission blocked. Please review and acknowledge the warnings before submitting.',
+            );
+
+            // Move focus away, then submit again (client-side blocked submit)
+            const otherBtn = wrapper.get('#other-btn').element as HTMLButtonElement;
+            otherBtn.focus();
+            expect(document.activeElement).toBe(otherBtn);
+
+            await wrapper.vm.runtime.submit();
+            await flush();
+
+            expect(wrapper.vm.runtime.warningFocusSeq.value).toBe(2);
+            expect(document.activeElement).toBe(warningBox.element);
+            expect(scrollSpy).toHaveBeenLastCalledWith({
+                behavior: 'smooth',
+                block: 'center',
+            });
+            expect(liveRegion.text()).toBe(
+                'Submission blocked. Please review and acknowledge the warnings before submitting.',
+            );
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+
+            // Third blocked submit with prefers-reduced-motion: reduce -> behavior: 'auto'
+            prefersReducedMotion = true;
+            otherBtn.focus();
+            await wrapper.vm.runtime.submit();
+            await flush();
+
+            expect(wrapper.vm.runtime.warningFocusSeq.value).toBe(3);
+            expect(document.activeElement).toBe(warningBox.element);
+            expect(scrollSpy).toHaveBeenLastCalledWith({
+                behavior: 'auto',
+                block: 'center',
+            });
+            expect(liveRegion.text()).toBe(
+                'Submission blocked. Please review and acknowledge the warnings before submitting.',
+            );
         });
 
         it('hydrates Inertia flash feedback parity on submit onError', async () => {
@@ -744,43 +1549,7 @@ describe('SoftWarnings (Sub-Epic 2D.2)', () => {
                     _warnings: 'Please acknowledge the warnings before proceeding.',
                     _form: 'Payment declined.',
                 });
-                opts?.onFinish?.({
-                    method: 'post',
-                    data: {},
-                    replace: false,
-                    preserveScroll: true,
-                    preserveState: true,
-                    only: [],
-                    except: [],
-                    headers: {},
-                    errorBag: null,
-                    forceFormData: false,
-                    queryStringArrayFormat: 'brackets',
-                    async: false,
-                    showProgress: true,
-                    prefetch: false,
-                    fresh: false,
-                    reset: [],
-                    preserveUrl: false,
-                    invalidateCacheTags: [],
-                    viewTransition: false,
-                    url: new URL('http://localhost/orders'),
-                    completed: true,
-                    cancelled: false,
-                    interrupted: false,
-                    onCancelToken: () => {},
-                    onBefore: () => {},
-                    onBeforeUpdate: () => {},
-                    onStart: () => {},
-                    onProgress: () => {},
-                    onFinish: () => {},
-                    onCancel: () => {},
-                    onSuccess: () => {},
-                    onError: () => {},
-                    onFlash: () => {},
-                    onPrefetched: () => {},
-                    onPrefetching: () => {},
-                });
+                opts?.onFinish?.(makeCompletedVisit());
             });
 
             const wrapper = track(
@@ -813,6 +1582,7 @@ describe('SoftWarnings (Sub-Epic 2D.2)', () => {
                 },
             ]);
             expect(wrapper.vm.runtime.warningsRequireAcknowledgement.value).toBe(true);
+            expect(wrapper.vm.runtime.warningFocusSeq.value).toBe(1);
         });
     });
 });

@@ -538,6 +538,8 @@ defineExpose({
                         @field-change="emit('field-change', $event)"
                         @step-change="emit('step-change', $event)"
                         @validation-failed="emit('validation-failed', $event)"
+                        @warnings-received="emit('warnings-received', $event)"
+                        @error-action="emit('error-action', $event)"
                         @draft-saved="emit('draft-saved', $event)"
                         @autosave-status="emit('autosave-status', $event)"
                         @remote-loaded="emit('remote-loaded', $event)"

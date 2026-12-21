@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { Link } from '@inertiajs/vue3';
 import {
+    PopoverContent,
+    PopoverPortal,
+    PopoverRoot,
+    PopoverTrigger,
     TooltipContent,
     TooltipPortal,
     TooltipProvider,
@@ -29,7 +33,9 @@ import { resolveSafeErrorAction, type ResolvedErrorAction } from '../../../engin
 import {
     buildFieldCountId,
     buildFieldErrorId,
+    buildFieldFeedbackId,
     buildFieldHintId,
+    buildFieldWarningId,
 } from '../../../engine/id';
 import { resolveFieldModelPath } from '../../../engine/path';
 import {
@@ -134,7 +140,7 @@ const runtime = useOptionalFormRuntime();
 const registry = useFormBuilderRegistry();
 const rowScope = useRepeaterRow();
 const modalDepth = inject(FORM_MODAL_DEPTH_KEY, 0);
-const tooltipContentStyle = computed(() => ({ zIndex: 48 + modalDepth * 10 }));
+const tooltipContentStyle = computed(() => ({ zIndex: 48 + Math.max(0, modalDepth - 1) * 10 }));
 
 const wrapperEl = useTemplateRef<HTMLElement>('wrapperEl');
 const concretePath = computed(() => resolveFieldModelPath(props.field.path, rowScope.value));
@@ -465,7 +471,7 @@ const visibleErrorItems = computed<VisibleErrorItem[]>(() => {
     const metaList = resolvedActionableErrors.value;
     const consumed = new Set<number>();
 
-    return messages.map((message, index) => {
+    return messages.map((message) => {
         let matched: ActionableErrorPayload | undefined;
         const exactIdx = metaList.findIndex(
             (item, metaIdx) => !consumed.has(metaIdx) && item.message === message,
@@ -473,12 +479,6 @@ const visibleErrorItems = computed<VisibleErrorItem[]>(() => {
         if (exactIdx >= 0) {
             consumed.add(exactIdx);
             matched = metaList[exactIdx];
-        } else {
-            const byIndex = metaList[index];
-            if (byIndex && !consumed.has(index) && byIndex.message === message) {
-                consumed.add(index);
-                matched = byIndex;
-            }
         }
         return {
             message,
@@ -507,12 +507,36 @@ const showInlineErrors = computed(
 const showTooltipErrors = computed(
     () => hasError.value && resolvedErrorDisplay.value.placement === 'tooltip',
 );
+const hasActionableTooltipErrors = computed(() =>
+    visibleErrorItems.value.some((item) => item.action !== null),
+);
+
+watch(showTooltipErrors, (shown) => {
+    if (!shown) {
+        errorTooltipOpen.value = false;
+    }
+});
 
 const hintId = computed(() => buildFieldHintId(props.id));
 const errorId = computed(() => buildFieldErrorId(props.id));
-const warningId = computed(() => `${props.id}-warning`);
-const feedbackId = computed(() => `${props.id}-feedback`);
+const warningId = computed(() => buildFieldWarningId(props.id));
+const feedbackId = computed(() => buildFieldFeedbackId(props.id));
 const countId = computed(() => buildFieldCountId(props.id));
+
+const warningLiveAnnouncement = computed<string>(() =>
+    hasWarning.value ? `Warning: ${visibleWarnings.value.join(' ')}` : '',
+);
+
+const feedbackLiveAnnouncement = computed<string>(() => {
+    const parts: string[] = [];
+    if (showPositive.value && resolvedPositive.value) {
+        parts.push(resolvedPositive.value.trim());
+    }
+    if (showInfo.value && resolvedInfo.value) {
+        parts.push(resolvedInfo.value.trim());
+    }
+    return parts.join(' ');
+});
 
 const shouldShowCount = computed(
     () => props.showCharacterCount && props.characterCount !== null,
@@ -862,7 +886,77 @@ async function handleCopy(): Promise<void> {
                 v-if="showTooltipErrors && !inlineLabel"
                 class="inline-flex shrink-0 items-center"
             >
-                <TooltipProvider :delay-duration="150">
+                <PopoverRoot v-if="hasActionableTooltipErrors" v-model:open="errorTooltipOpen">
+                    <PopoverTrigger as-child>
+                        <button
+                            type="button"
+                            class="fb-touch-target text-fb-danger focus-visible:ring-fb-danger inline-flex items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2"
+                            :aria-label="`Validation error for ${resolvedLabel}`"
+                        >
+                            <svg
+                                aria-hidden="true"
+                                class="size-4"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="2"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                            >
+                                <circle cx="12" cy="12" r="10" />
+                                <path d="M12 8v4" />
+                                <path d="M12 16h.01" />
+                            </svg>
+                        </button>
+                    </PopoverTrigger>
+                    <PopoverPortal>
+                        <PopoverContent
+                            side="top"
+                            :side-offset="6"
+                            :style="tooltipContentStyle"
+                            class="bg-fb-danger text-fb-danger-foreground max-w-xs rounded-[var(--radius-fb-input)] px-2.5 py-1.5 text-xs shadow-md focus:outline-none"
+                        >
+                            <ul class="space-y-0.5">
+                                <li v-for="(item, idx) in visibleErrorItems" :key="idx">
+                                    <span>{{ item.message }}</span>
+                                    <Link
+                                        v-if="item.action && item.action.kind === 'inertia'"
+                                        :href="item.action.url"
+                                        :method="item.action.method"
+                                        :as="item.action.method === 'post' ? 'button' : 'a'"
+                                        :type="item.action.method === 'post' ? 'button' : undefined"
+                                        :class="[
+                                            'text-fb-danger-foreground focus-visible:ring-fb-danger-foreground ms-1 rounded-sm font-medium underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2',
+                                            item.action.method === 'post'
+                                                ? 'inline-flex min-h-6 min-w-6 cursor-pointer items-center'
+                                                : 'inline',
+                                        ]"
+                                    >
+                                        {{ item.action.label }}
+                                    </Link>
+                                    <a
+                                        v-else-if="item.action && item.action.kind === 'external'"
+                                        :href="item.action.url"
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        class="text-fb-danger-foreground focus-visible:ring-fb-danger-foreground ms-1 inline rounded-sm font-medium underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2"
+                                    >
+                                        {{ item.action.label }}<span class="sr-only"> (opens in a new tab)</span>
+                                    </a>
+                                    <button
+                                        v-else-if="item.action && item.action.kind === 'event'"
+                                        type="button"
+                                        class="text-fb-danger-foreground focus-visible:ring-fb-danger-foreground ms-1 inline-flex min-h-6 min-w-6 cursor-pointer items-center rounded-sm font-medium underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2"
+                                        @click="emitErrorAction(item.action)"
+                                    >
+                                        {{ item.action.label }}
+                                    </button>
+                                </li>
+                            </ul>
+                        </PopoverContent>
+                    </PopoverPortal>
+                </PopoverRoot>
+                <TooltipProvider v-else :delay-duration="150">
                     <TooltipRoot v-model:open="errorTooltipOpen">
                         <TooltipTrigger as-child>
                             <button
@@ -897,33 +991,6 @@ async function handleCopy(): Promise<void> {
                                 <ul class="space-y-0.5">
                                     <li v-for="(item, idx) in visibleErrorItems" :key="idx">
                                         <span>{{ item.message }}</span>
-                                        <Link
-                                            v-if="item.action && item.action.kind === 'inertia'"
-                                            :href="item.action.url"
-                                            :method="item.action.method"
-                                            :as="item.action.method === 'post' ? 'button' : 'a'"
-                                            :type="item.action.method === 'post' ? 'button' : undefined"
-                                            class="text-fb-danger-foreground focus-visible:ring-fb-danger-foreground ms-1 inline font-medium underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2"
-                                        >
-                                            {{ item.action.label }}
-                                        </Link>
-                                        <a
-                                            v-else-if="item.action && item.action.kind === 'external'"
-                                            :href="item.action.url"
-                                            target="_blank"
-                                            rel="noopener noreferrer"
-                                            class="text-fb-danger-foreground focus-visible:ring-fb-danger-foreground ms-1 inline font-medium underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2"
-                                        >
-                                            {{ item.action.label }}
-                                        </a>
-                                        <button
-                                            v-else-if="item.action && item.action.kind === 'event'"
-                                            type="button"
-                                            class="text-fb-danger-foreground focus-visible:ring-fb-danger-foreground ms-1 inline cursor-pointer font-medium underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2"
-                                            @click="emitErrorAction(item.action)"
-                                        >
-                                            {{ item.action.label }}
-                                        </button>
                                     </li>
                                 </ul>
                             </TooltipContent>
@@ -940,7 +1007,77 @@ async function handleCopy(): Promise<void> {
             v-if="showTooltipErrors && !inlineLabel && (useFieldset || !showHeaderLabel)"
             class="flex items-center justify-end"
         >
-            <TooltipProvider :delay-duration="150">
+            <PopoverRoot v-if="hasActionableTooltipErrors" v-model:open="errorTooltipOpen">
+                <PopoverTrigger as-child>
+                    <button
+                        type="button"
+                        class="fb-touch-target text-fb-danger focus-visible:ring-fb-danger inline-flex items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2"
+                        :aria-label="`Validation error for ${resolvedLabel}`"
+                    >
+                        <svg
+                            aria-hidden="true"
+                            class="size-4"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="2"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                        >
+                            <circle cx="12" cy="12" r="10" />
+                            <path d="M12 8v4" />
+                            <path d="M12 16h.01" />
+                        </svg>
+                    </button>
+                </PopoverTrigger>
+                <PopoverPortal>
+                    <PopoverContent
+                        side="top"
+                        :side-offset="6"
+                        :style="tooltipContentStyle"
+                        class="bg-fb-danger text-fb-danger-foreground max-w-xs rounded-[var(--radius-fb-input)] px-2.5 py-1.5 text-xs shadow-md focus:outline-none"
+                    >
+                        <ul class="space-y-0.5">
+                            <li v-for="(item, idx) in visibleErrorItems" :key="idx">
+                                <span>{{ item.message }}</span>
+                                <Link
+                                    v-if="item.action && item.action.kind === 'inertia'"
+                                    :href="item.action.url"
+                                    :method="item.action.method"
+                                    :as="item.action.method === 'post' ? 'button' : 'a'"
+                                    :type="item.action.method === 'post' ? 'button' : undefined"
+                                    :class="[
+                                        'text-fb-danger-foreground focus-visible:ring-fb-danger-foreground ms-1 rounded-sm font-medium underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2',
+                                        item.action.method === 'post'
+                                            ? 'inline-flex min-h-6 min-w-6 cursor-pointer items-center'
+                                            : 'inline',
+                                    ]"
+                                >
+                                    {{ item.action.label }}
+                                </Link>
+                                <a
+                                    v-else-if="item.action && item.action.kind === 'external'"
+                                    :href="item.action.url"
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    class="text-fb-danger-foreground focus-visible:ring-fb-danger-foreground ms-1 inline rounded-sm font-medium underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2"
+                                >
+                                    {{ item.action.label }}<span class="sr-only"> (opens in a new tab)</span>
+                                </a>
+                                <button
+                                    v-else-if="item.action && item.action.kind === 'event'"
+                                    type="button"
+                                    class="text-fb-danger-foreground focus-visible:ring-fb-danger-foreground ms-1 inline-flex min-h-6 min-w-6 cursor-pointer items-center rounded-sm font-medium underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2"
+                                    @click="emitErrorAction(item.action)"
+                                >
+                                    {{ item.action.label }}
+                                </button>
+                            </li>
+                        </ul>
+                    </PopoverContent>
+                </PopoverPortal>
+            </PopoverRoot>
+            <TooltipProvider v-else :delay-duration="150">
                 <TooltipRoot v-model:open="errorTooltipOpen">
                     <TooltipTrigger as-child>
                         <button
@@ -975,33 +1112,6 @@ async function handleCopy(): Promise<void> {
                             <ul class="space-y-0.5">
                                 <li v-for="(item, idx) in visibleErrorItems" :key="idx">
                                     <span>{{ item.message }}</span>
-                                    <Link
-                                        v-if="item.action && item.action.kind === 'inertia'"
-                                        :href="item.action.url"
-                                        :method="item.action.method"
-                                        :as="item.action.method === 'post' ? 'button' : 'a'"
-                                        :type="item.action.method === 'post' ? 'button' : undefined"
-                                        class="text-fb-danger-foreground focus-visible:ring-fb-danger-foreground ms-1 inline font-medium underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2"
-                                    >
-                                        {{ item.action.label }}
-                                    </Link>
-                                    <a
-                                        v-else-if="item.action && item.action.kind === 'external'"
-                                        :href="item.action.url"
-                                        target="_blank"
-                                        rel="noopener noreferrer"
-                                        class="text-fb-danger-foreground focus-visible:ring-fb-danger-foreground ms-1 inline font-medium underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2"
-                                    >
-                                        {{ item.action.label }}
-                                    </a>
-                                    <button
-                                        v-else-if="item.action && item.action.kind === 'event'"
-                                        type="button"
-                                        class="text-fb-danger-foreground focus-visible:ring-fb-danger-foreground ms-1 inline cursor-pointer font-medium underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2"
-                                        @click="emitErrorAction(item.action)"
-                                    >
-                                        {{ item.action.label }}
-                                    </button>
                                 </li>
                             </ul>
                         </TooltipContent>
@@ -1167,6 +1277,14 @@ async function handleCopy(): Promise<void> {
                 {{ copied ? 'Copied to clipboard' : '' }}
             </span>
 
+            <span class="sr-only" role="status" aria-live="polite" aria-atomic="true">
+                {{ warningLiveAnnouncement }}
+            </span>
+
+            <span class="sr-only" role="status" aria-live="polite" aria-atomic="true">
+                {{ feedbackLiveAnnouncement }}
+            </span>
+
             <div
                 v-if="resolvedHint || shouldShowCount"
                 class="flex items-start justify-between gap-2"
@@ -1237,7 +1355,12 @@ async function handleCopy(): Promise<void> {
                                 :method="item.action.method"
                                 :as="item.action.method === 'post' ? 'button' : 'a'"
                                 :type="item.action.method === 'post' ? 'button' : undefined"
-                                class="text-fb-danger hover:opacity-80 focus-visible:ring-fb-danger ms-1 inline rounded-sm font-medium underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2"
+                                :class="[
+                                    'text-fb-danger hover:opacity-80 focus-visible:ring-fb-danger ms-1 rounded-sm font-medium underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2',
+                                    item.action.method === 'post'
+                                        ? 'inline-flex min-h-6 min-w-6 cursor-pointer items-center'
+                                        : 'inline',
+                                ]"
                             >
                                 {{ item.action.label }}
                             </Link>
@@ -1248,12 +1371,12 @@ async function handleCopy(): Promise<void> {
                                 rel="noopener noreferrer"
                                 class="text-fb-danger hover:opacity-80 focus-visible:ring-fb-danger ms-1 inline rounded-sm font-medium underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2"
                             >
-                                {{ item.action.label }}
+                                {{ item.action.label }}<span class="sr-only"> (opens in a new tab)</span>
                             </a>
                             <button
                                 v-else-if="item.action && item.action.kind === 'event'"
                                 type="button"
-                                class="text-fb-danger hover:opacity-80 focus-visible:ring-fb-danger ms-1 inline-flex min-h-6 cursor-pointer items-center rounded-sm font-medium underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2"
+                                class="text-fb-danger hover:opacity-80 focus-visible:ring-fb-danger ms-1 inline-flex min-h-6 min-w-6 cursor-pointer items-center rounded-sm font-medium underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2"
                                 @click="emitErrorAction(item.action)"
                             >
                                 {{ item.action.label }}
@@ -1278,7 +1401,12 @@ async function handleCopy(): Promise<void> {
                         :method="item.action.method"
                         :as="item.action.method === 'post' ? 'button' : 'a'"
                         :type="item.action.method === 'post' ? 'button' : undefined"
-                        class="text-fb-danger hover:opacity-80 focus-visible:ring-fb-danger ms-1 inline rounded-sm font-medium underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2"
+                        :class="[
+                            'text-fb-danger hover:opacity-80 focus-visible:ring-fb-danger ms-1 rounded-sm font-medium underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2',
+                            item.action.method === 'post'
+                                ? 'inline-flex min-h-6 min-w-6 cursor-pointer items-center'
+                                : 'inline',
+                        ]"
                     >
                         {{ item.action.label }}
                     </Link>
@@ -1289,12 +1417,12 @@ async function handleCopy(): Promise<void> {
                         rel="noopener noreferrer"
                         class="text-fb-danger hover:opacity-80 focus-visible:ring-fb-danger ms-1 inline rounded-sm font-medium underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2"
                     >
-                        {{ item.action.label }}
+                        {{ item.action.label }}<span class="sr-only"> (opens in a new tab)</span>
                     </a>
                     <button
                         v-else-if="item.action && item.action.kind === 'event'"
                         type="button"
-                        class="text-fb-danger hover:opacity-80 focus-visible:ring-fb-danger ms-1 inline-flex min-h-6 cursor-pointer items-center rounded-sm font-medium underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2"
+                        class="text-fb-danger hover:opacity-80 focus-visible:ring-fb-danger ms-1 inline-flex min-h-6 min-w-6 cursor-pointer items-center rounded-sm font-medium underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2"
                         @click="emitErrorAction(item.action)"
                     >
                         {{ item.action.label }}
@@ -1305,10 +1433,7 @@ async function handleCopy(): Promise<void> {
             <div
                 v-if="hasWarning"
                 :id="warningId"
-                data-slot="field-warning"
-                role="status"
-                aria-live="polite"
-                aria-atomic="true"
+                :data-slot="DATA_SLOT.fieldWarning"
                 class="text-fb-warning flex flex-col gap-0.5 text-start text-xs"
             >
                 <p
@@ -1339,12 +1464,9 @@ async function handleCopy(): Promise<void> {
             <div
                 v-if="showPositive && showInfo"
                 :id="feedbackId"
-                role="status"
-                aria-live="polite"
-                aria-atomic="true"
                 class="flex flex-col gap-0.5 text-start text-xs"
             >
-                <p data-slot="field-positive" class="text-fb-success flex items-start gap-1.5">
+                <p :data-slot="DATA_SLOT.fieldPositive" class="text-fb-success flex items-start gap-1.5">
                     <svg
                         aria-hidden="true"
                         class="mt-0.5 size-3.5 shrink-0"
@@ -1359,7 +1481,7 @@ async function handleCopy(): Promise<void> {
                     </svg>
                     <span>{{ resolvedPositive }}</span>
                 </p>
-                <p data-slot="field-info" class="text-fb-muted flex items-start gap-1.5">
+                <p :data-slot="DATA_SLOT.fieldInfo" class="text-fb-muted flex items-start gap-1.5">
                     <svg
                         aria-hidden="true"
                         class="mt-0.5 size-3.5 shrink-0"
@@ -1380,10 +1502,7 @@ async function handleCopy(): Promise<void> {
             <p
                 v-else-if="showPositive"
                 :id="feedbackId"
-                data-slot="field-positive"
-                role="status"
-                aria-live="polite"
-                aria-atomic="true"
+                :data-slot="DATA_SLOT.fieldPositive"
                 class="text-fb-success flex items-start gap-1.5 text-start text-xs"
             >
                 <svg
@@ -1403,10 +1522,7 @@ async function handleCopy(): Promise<void> {
             <p
                 v-else-if="showInfo"
                 :id="feedbackId"
-                data-slot="field-info"
-                role="status"
-                aria-live="polite"
-                aria-atomic="true"
+                :data-slot="DATA_SLOT.fieldInfo"
                 class="text-fb-muted flex items-start gap-1.5 text-start text-xs"
             >
                 <svg

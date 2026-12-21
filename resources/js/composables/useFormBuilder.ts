@@ -752,6 +752,7 @@ export function useFormBuilder(
     const actionableErrorsState = shallowRef<Record<string, ActionableErrorPayload[]>>({});
     const acknowledgedWarningsSet = shallowRef<Set<string>>(new Set());
     const warningsRequireAcknowledgementState = shallowRef(false);
+    const warningFocusSeq = ref(0);
     const activeActionName = shallowRef<string | null>(null);
     const activeStep = shallowRef<string | null>(null);
     const pendingConfirmAction = shallowRef<ActionSchema | null>(null);
@@ -1332,8 +1333,11 @@ export function useFormBuilder(
         infoFeedbackState.value = nextInfo;
         actionableErrorsState.value = nextActionable;
         acknowledgedWarningsSet.value = nextAck;
-        warningsRequireAcknowledgementState.value =
-            feedback.warningsRequireAcknowledgement && nextRequired.length > 0;
+        const requiresAck = feedback.warningsRequireAcknowledgement && nextRequired.length > 0;
+        warningsRequireAcknowledgementState.value = requiresAck;
+        if (requiresAck) {
+            warningFocusSeq.value += 1;
+        }
 
         if (
             Object.keys(nextWarnings).length > 0 ||
@@ -2433,6 +2437,7 @@ export function useFormBuilder(
         clearLiveValidationTimers();
         if (hasUnacknowledgedRequiredWarnings.value) {
             warningsRequireAcknowledgementState.value = true;
+            warningFocusSeq.value += 1;
             emitEvent('warnings-received', {
                 warnings: warningsState.value,
                 requiredWarnings: [...requiredWarningsState.value],
@@ -2991,6 +2996,7 @@ export function useFormBuilder(
         hasWarnings,
         hasUnacknowledgedRequiredWarnings,
         warningsRequireAcknowledgement: readonly(warningsRequireAcknowledgementState),
+        warningFocusSeq: readonly(warningFocusSeq),
         computedVariables,
         touched: readonly(touchedSet),
         touchedByUser: readonly(touchedByUserSet),

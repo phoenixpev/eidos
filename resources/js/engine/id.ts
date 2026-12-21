@@ -20,6 +20,14 @@ export function buildFieldErrorId(fieldId: string): string {
     return `${fieldId}-error`;
 }
 
+export function buildFieldWarningId(fieldId: string): string {
+    return `${fieldId}-warning`;
+}
+
+export function buildFieldFeedbackId(fieldId: string): string {
+    return `${fieldId}-feedback`;
+}
+
 export function buildFieldCountId(fieldId: string): string {
     return `${fieldId}-count`;
 }

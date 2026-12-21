@@ -151,6 +151,7 @@ export interface FormBuilderRuntime {
     hasWarnings: ComputedRef<boolean>;
     hasUnacknowledgedRequiredWarnings: ComputedRef<boolean>;
     warningsRequireAcknowledgement: Readonly<Ref<boolean>>;
+    warningFocusSeq: Readonly<Ref<number>>;
     computedVariables: ComputedRef<Record<string, unknown>>;
     touched: Readonly<Ref<ReadonlySet<string>>>;
     touchedByUser: Readonly<Ref<ReadonlySet<string>>>;
