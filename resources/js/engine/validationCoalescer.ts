@@ -9,15 +9,18 @@ export interface ValidationCoalescerOptions {
 }
 
 export interface ValidationCoalescer {
-    schedule: (paths: string | readonly string[]) => void;
+    schedule: (paths: string | readonly string[], delayMs?: number) => void;
     flush: () => Promise<void>;
     cancel: () => void;
     dispose: () => void;
 }
 
-function normalizeDebounceMs(value: number | undefined): number {
+function normalizeDebounceMs(
+    value: number | undefined,
+    fallback: number = DEFAULT_VALIDATION_DEBOUNCE_MS,
+): number {
     if (value === undefined || !Number.isFinite(value)) {
-        return DEFAULT_VALIDATION_DEBOUNCE_MS;
+        return fallback;
     }
     return Math.max(0, value);
 }
@@ -132,7 +135,7 @@ export function createValidationCoalescer(
         return Promise.resolve();
     }
 
-    function schedule(input: string | readonly string[]): void {
+    function schedule(input: string | readonly string[], delayMs?: number): void {
         if (disposed) {
             return;
         }
@@ -149,11 +152,12 @@ export function createValidationCoalescer(
             return;
         }
 
+        const delay = normalizeDebounceMs(delayMs, debounceMs);
         clearTimer();
         timer = setTimeout(() => {
             timer = null;
             void dispatch();
-        }, debounceMs);
+        }, delay);
     }
 
     function flush(): Promise<void> {

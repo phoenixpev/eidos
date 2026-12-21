@@ -43,7 +43,6 @@ import {
 import {
     DEFAULT_VALIDATION_DEBOUNCE_MS,
     createValidationCoalescer,
-    type ValidationCoalescer,
 } from '../engine/validationCoalescer';
 import { interpolate as interpolateEngine } from '../engine/interpolate';
 import {
@@ -148,6 +147,7 @@ interface InertiaMethodPair {
 interface PrecognitionValidateOptions {
     only?: string[];
     headers?: Record<string, string>;
+    signal?: AbortSignal;
     onPrecognitionSuccess?: (response?: {
         status?: number;
         headers?: unknown;
@@ -1192,8 +1192,7 @@ export function useFormBuilder(
     let pendingConfirmCallback: (() => void) | null = null;
     let confirmingPending = false;
 
-    const validationCoalescers = new Map<number, ValidationCoalescer>();
-    const pendingValidateResolvers = new Set<(ok: boolean) => void>();
+    const pendingValidateResolvers = new Set<() => void>();
     const pendingSubmitSettles = new Set<() => void>();
     const pendingDraftAborts = new Set<AbortController>();
     const pendingSubmitAborts = new Set<AbortController>();
@@ -3058,34 +3057,38 @@ export function useFormBuilder(
         }
     }
 
+    let precogTimeoutMs = schema.value.validation.debounceMs;
+
+    function syncPrecogTimeout(nextMs: number, force = false): void {
+        if (!precogForm) {
+            return;
+        }
+        if (force || precogTimeoutMs !== nextMs) {
+            precogTimeoutMs = nextMs;
+            precogForm.setValidationTimeout(nextMs);
+        }
+    }
+
+    const validationCoalescer = createValidationCoalescer({
+        debounceMs: schema.value.validation.debounceMs,
+        execute: (paths, signal) => {
+            if (disposed || signal.aborted) {
+                return;
+            }
+            return validateFields(paths, signal);
+        },
+    });
+
     function clearLiveValidationTimers(): void {
-        for (const coalescer of validationCoalescers.values()) {
-            coalescer.cancel();
-        }
+        validationCoalescer.cancel();
     }
 
-    function disposeValidationCoalescers(): void {
-        for (const coalescer of validationCoalescers.values()) {
-            coalescer.dispose();
+    function cancelPendingValidations(): void {
+        const prior = Array.from(pendingValidateResolvers);
+        pendingValidateResolvers.clear();
+        for (const cancelPrior of prior) {
+            cancelPrior();
         }
-        validationCoalescers.clear();
-    }
-
-    function getValidationCoalescer(delay: number): ValidationCoalescer {
-        let coalescer = validationCoalescers.get(delay);
-        if (!coalescer) {
-            coalescer = createValidationCoalescer({
-                debounceMs: delay,
-                execute: (paths, signal) => {
-                    if (disposed || signal.aborted) {
-                        return;
-                    }
-                    return validateFields(paths);
-                },
-            });
-            validationCoalescers.set(delay, coalescer);
-        }
-        return coalescer;
     }
 
     function scheduleLiveValidation(path: string, field?: FieldSchema): void {
@@ -3096,7 +3099,7 @@ export function useFormBuilder(
         const delay = Number.isFinite(rawDelay)
             ? Math.max(0, rawDelay)
             : DEFAULT_VALIDATION_DEBOUNCE_MS;
-        getValidationCoalescer(delay).schedule(path);
+        validationCoalescer.schedule(path, delay);
     }
 
     function resolveEffectiveValidationMode(field?: FieldSchema) {
@@ -3220,9 +3223,12 @@ export function useFormBuilder(
         };
     }
 
-    function validateFields(paths?: string[]): Promise<boolean> {
+    function validateFields(paths?: string[], signal?: AbortSignal): Promise<boolean> {
         if (!precogForm) {
-            return Promise.resolve(true);
+            return Promise.resolve(!signal?.aborted);
+        }
+        if (signal?.aborted) {
+            return Promise.resolve(false);
         }
 
         const targetPaths =
@@ -3238,26 +3244,50 @@ export function useFormBuilder(
 
         // Precognition cancels superseded requests without invoking onFinish on them;
         // settle prior pending resolvers so Promises never hang indefinitely.
-        for (const settlePrior of pendingValidateResolvers) {
-            settlePrior(false);
-        }
-        pendingValidateResolvers.clear();
+        cancelPendingValidations();
 
         return new Promise<boolean>((resolve) => {
+            const attemptController = new AbortController();
             let settled = false;
+            let requestFinished = false;
+
+            const isInactive = (): boolean =>
+                settled ||
+                disposed ||
+                signal?.aborted === true ||
+                !pendingValidateResolvers.has(cancel);
 
             const finish = (ok: boolean): void => {
                 if (settled) {
                     return;
                 }
                 settled = true;
-                pendingValidateResolvers.delete(finish);
+                signal?.removeEventListener('abort', onAbort);
+                pendingValidateResolvers.delete(cancel);
                 resolve(ok);
             };
-            pendingValidateResolvers.add(finish);
+
+            const cancel = (): void => {
+                if (settled) {
+                    return;
+                }
+                if (!requestFinished) {
+                    attemptController.abort();
+                }
+                finish(false);
+            };
+
+            const onAbort = (): void => {
+                cancel();
+            };
+
+            pendingValidateResolvers.add(cancel);
+            if (signal) {
+                signal.addEventListener('abort', onAbort, { once: true });
+            }
 
             const runAttempt = (hasRetried: boolean): void => {
-                if (disposed || !pendingValidateResolvers.has(finish)) {
+                if (isInactive()) {
                     finish(false);
                     return;
                 }
@@ -3271,8 +3301,14 @@ export function useFormBuilder(
                     fallbackStatus: 401 | 403,
                     response?: { status?: number; headers?: unknown; data?: unknown },
                 ): void => {
+                    if (isInactive()) {
+                        return;
+                    }
                     const status = response?.status ?? fallbackStatus;
                     const recordFailure = (): void => {
+                        if (isInactive()) {
+                            return;
+                        }
                         recordDebugLog({
                             kind: 'precognition',
                             url: schema.value.validation.endpoint,
@@ -3291,7 +3327,7 @@ export function useFormBuilder(
 
                     const canAttemptRecovery =
                         !hasRetried &&
-                        !disposed &&
+                        !isInactive() &&
                         Boolean(sanitizeSameOriginUrl(schema.value.contextRefreshEndpoint)) &&
                         sessionRecovery.isRecoverableError({
                             status,
@@ -3307,10 +3343,12 @@ export function useFormBuilder(
                     passed = false;
                     recoveringRetry = true;
                     void sessionRecovery.recover().then((recovered) => {
-                        if (!recovered || disposed || !pendingValidateResolvers.has(finish)) {
-                            if (!disposed && pendingValidateResolvers.has(finish)) {
-                                recordFailure();
-                            }
+                        if (isInactive()) {
+                            finish(false);
+                            return;
+                        }
+                        if (!recovered) {
+                            recordFailure();
                             finish(false);
                             return;
                         }
@@ -3321,7 +3359,11 @@ export function useFormBuilder(
                 const config: PrecognitionValidateOptions = {
                     only: targetPaths,
                     headers,
+                    signal: attemptController.signal,
                     onPrecognitionSuccess: (response) => {
+                        if (isInactive()) {
+                            return;
+                        }
                         recordDebugLog({
                             kind: 'precognition',
                             url: schema.value.validation.endpoint,
@@ -3353,6 +3395,9 @@ export function useFormBuilder(
                         passed = true;
                     },
                     onValidationError: (response) => {
+                        if (isInactive()) {
+                            return;
+                        }
                         passed = false;
                         const rawData = isPlainObject(response?.data) ? response.data : null;
                         const rawErrors =
@@ -3400,7 +3445,12 @@ export function useFormBuilder(
                         handleAuthError(401, response);
                     },
                     onFinish: () => {
+                        if (isInactive()) {
+                            finish(false);
+                            return;
+                        }
                         if (!recoveringRetry) {
+                            requestFinished = true;
                             finish(passed);
                         }
                     },
@@ -3409,13 +3459,19 @@ export function useFormBuilder(
                 // GATE-0 GOTCHA #1 & #3: Always use validate({ only, headers }) so
                 // X-Form-Context-Token + X-Inertia-Error-Bag are sent AND unchanged fields still validate.
                 try {
-                    if (hasRetried) {
-                        // Reset Precognition's leading+trailing debounce window so a silent
-                        // session-recovery retry fires immediately instead of waiting debounceMs.
-                        precogForm.setValidationTimeout(schema.value.validation.debounceMs);
+                    if (signal !== undefined) {
+                        // Coalescer-driven calls are already debounced; avoid double-stacking Precognition's timer.
+                        syncPrecogTimeout(0, true);
+                    } else {
+                        // Reset leading+trailing window on retry, or restore schema debounceMs after a coalesced call.
+                        syncPrecogTimeout(schema.value.validation.debounceMs, hasRetried);
                     }
                     precogForm.validate(config);
                 } catch {
+                    if (isInactive()) {
+                        finish(false);
+                        return;
+                    }
                     recordDebugLog({
                         kind: 'precognition',
                         url: schema.value.validation.endpoint,
@@ -3425,6 +3481,7 @@ export function useFormBuilder(
                         ok: false,
                         errorCount: 1,
                     });
+                    requestFinished = true;
                     finish(false);
                 }
             };
@@ -4598,6 +4655,9 @@ export function useFormBuilder(
     watch(
         () => schema.value.id,
         () => {
+            sessionRecovery.cancel();
+            clearLiveValidationTimers();
+            cancelPendingValidations();
             receiptState.value = null;
             spamState.honeypotValue = '';
             spamState.captchaToken = '';
@@ -4622,7 +4682,7 @@ export function useFormBuilder(
     watch(
         () => schema.value.validation.debounceMs,
         (nextDebounce) => {
-            precogForm?.setValidationTimeout(nextDebounce);
+            syncPrecogTimeout(nextDebounce, true);
         },
     );
 
@@ -4702,11 +4762,8 @@ export function useFormBuilder(
             sessionRecovery.dispose();
             partialCapture.stop();
             partialCaptureScope.stop();
-            disposeValidationCoalescers();
-            for (const settlePrior of pendingValidateResolvers) {
-                settlePrior(false);
-            }
-            pendingValidateResolvers.clear();
+            validationCoalescer.dispose();
+            cancelPendingValidations();
             for (const settleSubmit of pendingSubmitSettles) {
                 settleSubmit();
             }
