@@ -19,6 +19,7 @@ use Eidos\Forms\Fields\AbstractField;
 use Eidos\Forms\Fields\AbstractOptionField;
 use Eidos\Forms\Fields\DateRangePicker;
 use Eidos\Forms\Forms\AbstractForm;
+use Eidos\Forms\Forms\FormConfig;
 use Eidos\Forms\Formulas\FormulaParser;
 use Eidos\Forms\Layouts\AbstractContainer;
 use Eidos\Forms\Layouts\BlockBuilder;
@@ -95,8 +96,24 @@ final class FormLinter
         /** @var array<string, list<string>> $graph */
         $graph = [];
 
-        // Validate computed variables (syntax, limits, path/variable refs, and variable dependency edges).
+        // Validate computed variables (reserved namespaces, syntax, limits, path/variable refs, and dependency edges).
         foreach ($computedVariables as $varName => $expression) {
+            $namespaceRoot = strtolower(explode('.', $varName, 2)[0]);
+            if (in_array($namespaceRoot, FormConfig::RESERVED_VARIABLE_PREFIXES, true)) {
+                $diagnostics[] = $this->diagnostic(
+                    rule: 'reserved_variable_namespace',
+                    severity: 'error',
+                    path: '$'.$varName,
+                    message: "Computed variable [\${$varName}] uses reserved namespace [\${$namespaceRoot}].",
+                    meta: [
+                        'variable' => $varName,
+                        'namespace' => $namespaceRoot,
+                    ],
+                );
+
+                continue;
+            }
+
             $varGraphId = 'var:'.$varName;
             $this->ensureGraphNode($graph, $varGraphId);
 
@@ -279,6 +296,19 @@ final class FormLinter
                 $nodeName = $node->getName();
                 $displayPath = $this->joinPath($groupPrefix, $nodeName);
 
+                if ($nodeName !== '' && str_starts_with($nodeName, '_')) {
+                    $diagnostics[] = $this->diagnostic(
+                        rule: 'W_LEADING_UNDERSCORE_FIELD',
+                        severity: 'warning',
+                        path: $displayPath,
+                        message: "Container [{$nodeName}] starts with a leading underscore, which is reserved for internal keys.",
+                        meta: [
+                            'nodeType' => 'container',
+                            'name' => $nodeName,
+                        ],
+                    );
+                }
+
                 if ($node instanceof AbstractContainer) {
                     $this->lintColumnSpan(
                         node: $node,
@@ -427,6 +457,19 @@ final class FormLinter
 
             if ($node instanceof FieldContract) {
                 $path = $this->joinPath($groupPrefix, $node->getName());
+                if ($node->getName() !== '' && str_starts_with($node->getName(), '_')) {
+                    $diagnostics[] = $this->diagnostic(
+                        rule: 'W_LEADING_UNDERSCORE_FIELD',
+                        severity: 'warning',
+                        path: $path,
+                        message: "Field [{$node->getName()}] starts with a leading underscore, which is reserved for internal keys.",
+                        meta: [
+                            'nodeType' => 'field',
+                            'name' => $node->getName(),
+                        ],
+                    );
+                }
+
                 $this->registerDataPath($scopeId, $path, $scopes, $diagnostics);
 
                 if ($node instanceof DateRangePicker && $node->getMappedKeys() !== null) {

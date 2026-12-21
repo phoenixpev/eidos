@@ -64,6 +64,7 @@ use Eidos\Forms\Support\FeatureFlagGate;
 use Eidos\Forms\Support\FieldEncryption;
 use Eidos\Forms\Support\PathResolver;
 use Eidos\Forms\Support\SchemaDefinitionResolver;
+use Eidos\Forms\Support\SchemaHasher;
 use Eidos\Forms\Support\TenantContext;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Auth\Authenticatable;
@@ -169,6 +170,7 @@ final class SchemaSerializer
             ? $blueprint->computedVariables
             : $this->serializeComputedVariables($config);
         $compiledFormulaAsts = $blueprint !== null ? $blueprint->formulaAsts : null;
+        $hashes = $this->resolveHashesFromEffective($rawNodes, $computedVariables, $blueprint);
 
         // Draft list + optional active draft hydration.
         $availableDrafts = [];
@@ -383,6 +385,10 @@ final class SchemaSerializer
         $payload = [
             'id' => $formId,
             'version' => $driverVersion,
+            'schemaFormat' => 1,
+            'schemaHash' => $hashes['schemaHash'],
+            'structureHash' => $hashes['structureHash'],
+            'contextRefreshEndpoint' => $this->resolveContextRefreshEndpoint($routePrefix, $formId),
             'contextToken' => $contextToken,
             'errorBag' => $form->errorBag(),
             'mode' => $config->getMode()->value,
@@ -2770,6 +2776,94 @@ final class SchemaSerializer
         }
 
         return true;
+    }
+
+    /**
+     * Compute canonical and structural SHA-256 hashes without issuing a context token or running side effects.
+     *
+     * @param  array{
+     *     rawNodes: list<NodeContract>,
+     *     nodes: list<NodeContract>,
+     *     config: FormConfig,
+     *     version: int,
+     *     driverFingerprint: string,
+     *     prunedPaths: list<string>,
+     *     featureGate: FeatureFlagGate|null,
+     *     featureScope: mixed,
+     * }|null  $preResolvedEffective
+     * @return array{schemaHash: string, structureHash: string}
+     */
+    public function computeHashes(AbstractForm $form, ?Request $request = null, ?array $preResolvedEffective = null): array
+    {
+        $effective = $preResolvedEffective ?? $this->resolveEffectiveSchema($form, $request, [
+            'user' => $request?->user(),
+            'record' => $form->getRecord(),
+            'form' => $form,
+            'request' => $request,
+        ]);
+
+        $blueprint = $this->resolveCompiledBlueprint(
+            $form,
+            $effective['config'],
+            $effective['rawNodes'],
+            $effective['version'],
+            $effective['driverFingerprint'],
+        );
+        $computedVariables = $blueprint !== null
+            ? $blueprint->computedVariables
+            : $this->serializeComputedVariables($effective['config']);
+
+        return $this->resolveHashesFromEffective($effective['rawNodes'], $computedVariables, $blueprint);
+    }
+
+    /**
+     * @param  list<NodeContract>  $rawNodes
+     * @param  list<array{name: string, expression: string, ast: array<string, mixed>, dependencies: array{fields: list<string>, variables: list<string>}}>  $computedVariables
+     * @return array{schemaHash: string, structureHash: string}
+     */
+    private function resolveHashesFromEffective(
+        array $rawNodes,
+        array $computedVariables,
+        ?CompiledSchemaBlueprint $blueprint,
+    ): array {
+        if ($blueprint !== null) {
+            return [
+                'schemaHash' => $blueprint->schemaHash,
+                'structureHash' => SchemaHasher::hashStructure($blueprint->nodes),
+            ];
+        }
+
+        /** @var array<string, array{expression: string, ast: array<string, mixed>, dependencies: array{fields: list<string>, variables: list<string>}}> $formulaAsts */
+        $formulaAsts = [];
+        /** @var array<string, array<string, mixed>> $conditionAsts */
+        $conditionAsts = [];
+        $staticNodes = $this->compileStaticNodes($rawNodes, null, $formulaAsts, $conditionAsts);
+
+        return [
+            'schemaHash' => SchemaHasher::hashCanonical(
+                nodes: $staticNodes,
+                computedVariables: $computedVariables,
+                formulaAsts: $formulaAsts,
+                conditionAsts: $conditionAsts,
+            ),
+            'structureHash' => SchemaHasher::hashStructure($staticNodes),
+        ];
+    }
+
+    private function resolveContextRefreshEndpoint(string $routePrefix, string $formId): string
+    {
+        if (
+            $this->container->bound('router')
+            && $this->container->bound('url')
+            && $this->container->make('router')->has('form-builder.context.refresh')
+        ) {
+            $url = $this->container->make('url')->route('form-builder.context.refresh', ['formKey' => $formId], false);
+            if (is_string($url) && $url !== '') {
+                return $url;
+            }
+        }
+
+        return $this->routeUrl($routePrefix, "{$formId}/context/refresh");
     }
 
     private function routeUrl(string $routePrefix, string $suffix): string

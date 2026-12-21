@@ -56,6 +56,8 @@ final readonly class OptionCollection
      *         group?: string,
      *         disabled?: bool,
      *         meta?: array<string, mixed>,
+     *         icon?: string,
+     *         color?: string,
      *     }>,
      *     meta: array{
      *         current_page: int,
