@@ -780,6 +780,7 @@ describe('FormRenderer', () => {
                         },
                         schema: [
                             makeField({
+                                component: 'number',
                                 name: 'amount',
                                 path: 'amount',
                                 label: 'Amount',
