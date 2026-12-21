@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Eidos\Forms\Http\Controllers\AutosaveController;
+use Eidos\Forms\Http\Controllers\ContextRefreshController;
 use Eidos\Forms\Http\Controllers\DeferredSubmissionStatusController;
 use Eidos\Forms\Http\Controllers\DraftController;
 use Eidos\Forms\Http\Controllers\DraftHandoffController;
@@ -77,6 +78,12 @@ Route::prefix($resolvedPrefix)
                 FormRateLimiter::class.':options',
             ])
             ->name('schema');
+
+        Route::post('/{formKey}/context/refresh', ContextRefreshController::class)
+            ->middleware([
+                FormRateLimiter::class.':context-refresh',
+            ])
+            ->name('context.refresh');
 
         Route::post('/{formKey}/validate', ValidateFormController::class)
             ->middleware([

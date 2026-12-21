@@ -40,6 +40,7 @@ final class OptionsController
         if (! $context instanceof ContextTokenPayload) {
             return new JsonResponse([
                 'error' => InvalidContextTokenException::ERROR_CODE,
+                'code' => InvalidContextTokenException::ERROR_CODE,
                 'message' => 'The form context token is invalid or has expired.',
             ], InvalidContextTokenException::STATUS_CODE);
         }
@@ -52,6 +53,7 @@ final class OptionsController
         if ($providerClass === null) {
             return new JsonResponse([
                 'error' => 'forbidden_provider',
+                'code' => 'forbidden_provider',
                 'message' => $this->translatedMessage(
                     'form-builder::form-builder.errors.forbidden_provider',
                     'You are not allowed to query options for this field.',
@@ -110,6 +112,7 @@ final class OptionsController
         if (! $provider instanceof OptionProviderContract) {
             return new JsonResponse([
                 'error' => 'forbidden_provider',
+                'code' => 'forbidden_provider',
                 'message' => $this->translatedMessage(
                     'form-builder::form-builder.errors.forbidden_provider',
                     'You are not allowed to query options for this field.',
@@ -117,6 +120,7 @@ final class OptionsController
             ], 403);
         }
 
+        $locale = $this->resolveLocale($request);
         $user = $request->user();
         $optionContext = new OptionContext(
             formId: $context->formId,
@@ -127,6 +131,7 @@ final class OptionsController
             tenantId: $context->tenantId,
             user: $user instanceof Authenticatable ? $user : null,
             meta: [],
+            locale: $locale,
         );
 
         $query = new OptionQuery(
@@ -136,6 +141,7 @@ final class OptionsController
             dependencies: $dependencies,
             selected: $selected,
             context: $optionContext,
+            locale: $locale,
         );
 
         $collection = $provider->search($query);
@@ -150,6 +156,21 @@ final class OptionsController
         );
 
         return new JsonResponse($payload, 200);
+    }
+
+    private function resolveLocale(Request $request): ?string
+    {
+        $headerLocale = $request->header('X-Form-Locale');
+        if (is_string($headerLocale)) {
+            $candidate = trim($headerLocale);
+            if ($candidate !== '' && preg_match('/^[A-Za-z]{2,8}(?:[_-][A-Za-z0-9]{1,8}){0,3}\z/', $candidate) === 1) {
+                return $candidate;
+            }
+        }
+
+        $fallback = trim(app()->getLocale());
+
+        return $fallback !== '' ? $fallback : null;
     }
 
     private function translatedMessage(string $key, string $fallback): string

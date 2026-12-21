@@ -71,6 +71,9 @@ return [
 
     'security' => [
         'context_ttl_minutes' => 240,
+        'refresh_grace_minutes' => 60,
+        'allow_legacy_query_token_on_submit' => false,
+        'blind_index_key' => env('FORM_BUILDER_BLIND_INDEX_KEY'),
         'idempotency' => true,
         'idempotency_ttl_seconds' => 86400,
         'idempotency_lock_seconds' => 30,
@@ -91,6 +94,8 @@ return [
             'guest' => '30,1',
             'reviews' => '60,1',
             'mcp' => '60,1',
+            'context-refresh' => '30,1',
+            'admin' => '60,1',
         ],
     ],
 
@@ -294,5 +299,17 @@ return [
         'max_body_bytes' => 262_144,
         'server_name' => 'eidos-laravel-forms',
         'server_version' => '0.3.0',
+    ],
+
+    'admin' => [
+        'enabled' => true,
+        'prefix' => 'form-builder/admin',
+        'middleware' => ['web', 'auth'],
+        'abilities' => [
+            'inbox' => 'form-builder.inbox',
+            'integrations' => 'form-builder.integrations',
+            'privacy' => 'form-builder.privacy',
+            'analytics' => 'form-builder.analytics',
+        ],
     ],
 ];
