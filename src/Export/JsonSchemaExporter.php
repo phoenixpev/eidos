@@ -1313,7 +1313,11 @@ final class JsonSchemaExporter
 
         return $field instanceof TimePicker
             || $field instanceof HiddenInput
-            || ($field instanceof FileUpload && ! $field->isMultiple());
+            || ($field instanceof FileUpload && ! $field->isMultiple())
+            || $field instanceof Select
+            || $field instanceof RadioGroup
+            || $field instanceof SegmentedControl
+            || $field instanceof Combobox;
     }
 
     /**
