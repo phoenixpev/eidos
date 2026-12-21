@@ -1850,10 +1850,7 @@ final class SchemaSerializer
         }
 
         if ($this->container->bound(FormulaParser::class)) {
-            $parser = $this->container->make(FormulaParser::class);
-            if ($parser instanceof FormulaParser) {
-                return $parser;
-            }
+            return $this->container->make(FormulaParser::class);
         }
 
         return new FormulaParser;

@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Eidos\Forms\Conditions\Condition;
 use Eidos\Forms\Contracts\LookupProviderContract;
 use Eidos\Forms\DataProviders\LookupContext;
 use Eidos\Forms\DataProviders\LookupResult;
@@ -19,6 +20,7 @@ use Eidos\Forms\Formulas\FormulaParser;
 use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Support\ContextTokenPayload;
 use Eidos\Forms\Tests\Fixtures\Models\TestUser;
+use Eidos\Forms\Validation\FormValidator;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -240,6 +242,37 @@ final class SelfReferencingVariableForm extends AbstractForm
     }
 }
 
+final class RiskGateForm extends AbstractForm
+{
+    public function id(): string
+    {
+        return 'risk-gate-form';
+    }
+
+    public function configure(FormConfig $config): void
+    {
+        $config
+            ->endpoint('/_test-risk-gate', 'POST')
+            ->computedVariable('risk_score', 'score * 2');
+    }
+
+    public function schema(): array
+    {
+        return [
+            NumberInput::make('score')->label('Score')->required()->rules(['numeric', 'min:0']),
+            TextInput::make('escalation_reason')
+                ->label('Escalation Reason')
+                ->visibleWhen(Condition::gte('$risk_score', 80))
+                ->required(),
+        ];
+    }
+
+    public function handle(mixed $data): mixed
+    {
+        return $data;
+    }
+}
+
 function createOptionRequestFor(TestUser $user, ?string $tenantId = null): Request
 {
     $request = Request::create('/parent-option', 'GET');
@@ -398,9 +431,10 @@ it('auto-wraps returned OptionItem in AbstractForm::submit() for JSON and Inerti
     $inertiaSession = new Store('test', new ArraySessionHandler(120), 'sess_inertia_opt_'.$user->id);
     $inertiaSession->start();
     $inertiaReq->setLaravelSession($inertiaSession);
-    $inertiaReq->setUserResolver(static fn (): TestUser => $user);
     $previousRequest = app()->bound('request') ? app('request') : null;
     app()->instance('request', $inertiaReq);
+    // Rebinding 'request' triggers AuthServiceProvider to overwrite the user resolver.
+    $inertiaReq->setUserResolver(static fn (): TestUser => $user);
 
     try {
         $redirectResponse = CreateClientOptionForm::make()->submit($inertiaReq);
@@ -505,6 +539,7 @@ it('topologically sorts computedVariables, serializes formula/defaultFrom, and a
     expect($result['currency'])->toBe('USD');
 
     // Validation runs AFTER formula recomputation (negative qty yields negative line_total violating min:0).
+    $invalidProps = FormulaInvoiceForm::make()->toInertiaProps(createOptionRequestFor($user));
     $invalidReq = Request::create('/_test-formula-invoice', 'POST', [
         'items' => [
             ['qty' => -2, 'unit_price' => 50, 'line_total' => 999],
@@ -512,7 +547,7 @@ it('topologically sorts computedVariables, serializes formula/defaultFrom, and a
         'subtotal_display' => 999,
         'total_display' => 999,
     ]);
-    $invalidReq->headers->set('X-Form-Context-Token', $props['contextToken']);
+    $invalidReq->headers->set('X-Form-Context-Token', $invalidProps['contextToken']);
     $invalidReq->setUserResolver(static fn (): TestUser => $user);
 
     $validation = FormulaInvoiceForm::make()->validateRequest($invalidReq, isSubmit: true);
@@ -543,4 +578,69 @@ it('throws FormulaException circular_variable for cyclic and self-referencing co
     } catch (FormulaException $e) {
         expect($e->errorCode)->toBe('circular_variable');
     }
+});
+
+it('threads evaluated computed variables into HiddenStateCleaner and RuleCompiler for $var conditions', function (): void {
+    $user = TestUser::query()->create(['name' => 'Risk User', 'email' => 'risk-gate@test.local']);
+
+    // Low risk (score=20 => $risk_score=40 < 80): hidden field is stripped and its required rule is skipped.
+    $lowToken = RiskGateForm::make()->toInertiaProps(createOptionRequestFor($user))['contextToken'];
+    $lowReq = Request::create('/_test-risk-gate', 'POST', [
+        'score' => 20,
+        'escalation_reason' => 'Should be stripped',
+    ]);
+    $lowReq->headers->set('X-Form-Context-Token', $lowToken);
+    $lowReq->setUserResolver(static fn (): TestUser => $user);
+
+    $lowResult = RiskGateForm::make()->submit($lowReq);
+    expect($lowResult)->toBe(['score' => 20]);
+    expect($lowResult)->not->toHaveKey('escalation_reason');
+
+    // High risk (score=45 => $risk_score=90 >= 80) missing escalation_reason: fails required validation.
+    $highInvalidToken = RiskGateForm::make()->toInertiaProps(createOptionRequestFor($user))['contextToken'];
+    $highInvalidReq = Request::create('/_test-risk-gate', 'POST', [
+        'score' => 45,
+    ]);
+    $highInvalidReq->headers->set('X-Form-Context-Token', $highInvalidToken);
+    $highInvalidReq->setUserResolver(static fn (): TestUser => $user);
+
+    try {
+        RiskGateForm::make()->submit($highInvalidReq);
+        $this->fail('Expected ValidationException when $risk_score >= 80 and escalation_reason is missing.');
+    } catch (ValidationException $e) {
+        expect($e->errors())->toHaveKey('escalation_reason');
+    }
+
+    // High risk (score=45 => $risk_score=90 >= 80) with escalation_reason: kept and passes validation.
+    $highValidToken = RiskGateForm::make()->toInertiaProps(createOptionRequestFor($user))['contextToken'];
+    $highValidReq = Request::create('/_test-risk-gate', 'POST', [
+        'score' => 45,
+        'escalation_reason' => 'Dual approval required',
+    ]);
+    $highValidReq->headers->set('X-Form-Context-Token', $highValidToken);
+    $highValidReq->setUserResolver(static fn (): TestUser => $user);
+
+    $highResult = RiskGateForm::make()->submit($highValidReq);
+    expect($highResult)->toBe([
+        'score' => 45,
+        'escalation_reason' => 'Dual approval required',
+    ]);
+
+    // Authorization tamper guard: canEdit(false) source field uses originalState before $var evaluation.
+    $validator = app(FormValidator::class);
+    $authValidation = $validator->validate(
+        nodes: [
+            NumberInput::make('score')->label('Score')->canEdit(false)->rules(['numeric']),
+            TextInput::make('escalation_reason')
+                ->label('Escalation Reason')
+                ->visibleWhen(Condition::gte('$risk_score', 80))
+                ->required(),
+        ],
+        data: ['score' => 0],
+        formId: 'risk-gate-auth-check',
+        originalState: ['score' => 45],
+        computedVariables: ['risk_score' => 'score * 2'],
+    );
+    expect($authValidation['valid'])->toBeFalse();
+    expect($authValidation['errors'])->toHaveKey('escalation_reason');
 });

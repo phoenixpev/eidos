@@ -26,6 +26,8 @@ final class HiddenStateCleaner
 {
     public const CONTEXT_FRAMES_KEY = '__frames';
 
+    public const CONTEXT_VARIABLES_KEY = '__variables';
+
     private const MAX_CASCADE_PASSES = 10;
 
     /**
@@ -35,6 +37,7 @@ final class HiddenStateCleaner
      * @param  array<string, mixed>  $state
      * @param  array<string, mixed>  $originalState  Bound model values preserved when `canEdit(false)`.
      * @param  array<string, mixed>  $context
+     * @param  array<string, mixed>  $variables  Computed variable values keyed without leading `$`.
      * @return array<string, mixed>
      */
     public function clean(
@@ -43,6 +46,7 @@ final class HiddenStateCleaner
         array $originalState = [],
         array $context = [],
         bool $isSubmit = true,
+        array $variables = [],
     ): array {
         return $this->runPasses(
             nodes: $nodes,
@@ -50,6 +54,33 @@ final class HiddenStateCleaner
             originalState: $originalState,
             context: $context,
             isSubmit: $isSubmit,
+            variables: $variables,
+        )['cleaned'];
+    }
+
+    /**
+     * Enforce only `canSee(false)` / `canEdit(false)` guards without evaluating visibility conditions.
+     *
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $originalState
+     * @param  array<string, mixed>  $context
+     * @return array<string, mixed>
+     */
+    public function cleanAuthorized(
+        array $nodes,
+        array $state,
+        array $originalState = [],
+        array $context = [],
+    ): array {
+        return $this->runPasses(
+            nodes: $nodes,
+            state: $state,
+            originalState: $originalState,
+            context: $context,
+            isSubmit: false,
+            variables: [],
+            enforceVisibility: false,
         )['cleaned'];
     }
 
@@ -59,6 +90,7 @@ final class HiddenStateCleaner
      * @param  list<NodeContract>  $nodes
      * @param  array<string, mixed>  $state
      * @param  array<string, mixed>  $context
+     * @param  array<string, mixed>  $variables  Computed variable values keyed without leading `$`.
      * @return list<string>
      */
     public function hiddenPaths(
@@ -66,6 +98,7 @@ final class HiddenStateCleaner
         array $state,
         array $context = [],
         bool $isSubmit = true,
+        array $variables = [],
     ): array {
         return $this->runPasses(
             nodes: $nodes,
@@ -73,6 +106,7 @@ final class HiddenStateCleaner
             originalState: [],
             context: $context,
             isSubmit: $isSubmit,
+            variables: $variables,
         )['hiddenPaths'];
     }
 
@@ -83,6 +117,7 @@ final class HiddenStateCleaner
      * @param  array<string, mixed>  $state
      * @param  array<string, mixed>  $originalState
      * @param  array<string, mixed>  $context
+     * @param  array<string, mixed>  $variables
      * @return array{cleaned: array<string, mixed>, hiddenPaths: list<string>}
      */
     private function runPasses(
@@ -91,6 +126,8 @@ final class HiddenStateCleaner
         array $originalState,
         array $context,
         bool $isSubmit,
+        array $variables = [],
+        bool $enforceVisibility = true,
     ): array {
         $cleaned = $state;
         /** @var list<string> $allHiddenPaths */
@@ -114,6 +151,8 @@ final class HiddenStateCleaner
                 ancestorHidden: false,
                 frames: [],
                 currentPrefix: null,
+                variables: $variables,
+                enforceVisibility: $enforceVisibility,
             );
 
             if ($passHiddenPaths !== []) {
@@ -139,6 +178,7 @@ final class HiddenStateCleaner
      * @param  array<string, mixed>  $originalState
      * @param  array<string, mixed>  $context
      * @param  list<array<string, mixed>>  $frames
+     * @param  array<string, mixed>  $variables
      */
     private function walkNodes(
         array $nodes,
@@ -153,10 +193,16 @@ final class HiddenStateCleaner
         bool $ancestorHidden,
         array $frames,
         ?string $currentPrefix,
+        array $variables = [],
+        bool $enforceVisibility = true,
     ): void {
-        $evalContext = $frames === []
-            ? $context
-            : [...$context, self::CONTEXT_FRAMES_KEY => $frames];
+        $evalContext = $context;
+        if ($frames !== []) {
+            $evalContext[self::CONTEXT_FRAMES_KEY] = $frames;
+        }
+        if ($variables !== []) {
+            $evalContext[self::CONTEXT_VARIABLES_KEY] = $variables;
+        }
 
         foreach ($nodes as $node) {
             if ($node instanceof ContainerContract) {
@@ -174,6 +220,8 @@ final class HiddenStateCleaner
                     ancestorHidden: $ancestorHidden,
                     frames: $frames,
                     currentPrefix: $currentPrefix,
+                    variables: $variables,
+                    enforceVisibility: $enforceVisibility,
                 );
 
                 continue;
@@ -193,6 +241,7 @@ final class HiddenStateCleaner
                     ancestorCannotEdit: $ancestorCannotEdit,
                     ancestorHidden: $ancestorHidden,
                     currentPrefix: $currentPrefix,
+                    enforceVisibility: $enforceVisibility,
                 );
             }
         }
@@ -206,6 +255,7 @@ final class HiddenStateCleaner
      * @param  array<string, mixed>  $context
      * @param  array<string, mixed>  $evalContext
      * @param  list<array<string, mixed>>  $frames
+     * @param  array<string, mixed>  $variables
      */
     private function walkContainer(
         ContainerContract $container,
@@ -221,10 +271,12 @@ final class HiddenStateCleaner
         bool $ancestorHidden,
         array $frames,
         ?string $currentPrefix,
+        array $variables = [],
+        bool $enforceVisibility = true,
     ): void {
         $canSee = ! $ancestorCannotSee && $this->nodeCanBeSeen($container, $context);
         $canEdit = ! $ancestorCannotEdit && $this->nodeCanBeEdited($container, $context);
-        $isHidden = $ancestorHidden || ! $container->isVisible($snapshot, $evalContext);
+        $isHidden = $enforceVisibility && ($ancestorHidden || ! $container->isVisible($snapshot, $evalContext));
         $isRepeater = $this->isRepeater($container);
 
         $ownSegment = $isRepeater
@@ -289,6 +341,8 @@ final class HiddenStateCleaner
                     ancestorHidden: $isHidden,
                     frames: [...$frames, $row],
                     currentPrefix: "{$containerPath}.{$index}",
+                    variables: $variables,
+                    enforceVisibility: $enforceVisibility,
                 );
             }
 
@@ -318,6 +372,8 @@ final class HiddenStateCleaner
             ancestorHidden: $isHidden,
             frames: $frames,
             currentPrefix: $nextPrefix,
+            variables: $variables,
+            enforceVisibility: $enforceVisibility,
         );
     }
 
@@ -342,6 +398,7 @@ final class HiddenStateCleaner
         bool $ancestorCannotEdit,
         bool $ancestorHidden,
         ?string $currentPrefix,
+        bool $enforceVisibility = true,
     ): void {
         $path = $this->resolveFieldPath($field, $currentPrefix);
         if ($path === '') {
@@ -359,6 +416,10 @@ final class HiddenStateCleaner
             $this->restoreOrForget($cleaned, $originalState, $path);
             $hiddenPaths[] = $path;
 
+            return;
+        }
+
+        if (! $enforceVisibility) {
             return;
         }
 
