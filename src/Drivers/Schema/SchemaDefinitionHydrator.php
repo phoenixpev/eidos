@@ -68,6 +68,131 @@ final class SchemaDefinitionHydrator
 
     private const MAX_CONDITION_DEPTH = 16;
 
+    private const MAX_CONDITION_NODES = 256;
+
+    private const MAX_KEY_SCAN_DEPTH = 32;
+
+    private const MAX_KEY_SCAN_NODES = 5000;
+
+    private const MAX_REGEX_LENGTH = 256;
+
+    /** @var list<string> */
+    private const BLOCKED_RULES = [
+        'exists',
+        'unique',
+        'active_url',
+        'password',
+        'current_password',
+    ];
+
+    /** @var list<string> */
+    private const ALLOWED_RULES = [
+        'accepted',
+        'accepted_if',
+        'after',
+        'after_or_equal',
+        'alpha',
+        'alpha_dash',
+        'alpha_num',
+        'array',
+        'ascii',
+        'bail',
+        'before',
+        'before_or_equal',
+        'between',
+        'boolean',
+        'confirmed',
+        'date',
+        'date_equals',
+        'date_format',
+        'decimal',
+        'declined',
+        'declined_if',
+        'different',
+        'digits',
+        'digits_between',
+        'dimensions',
+        'distinct',
+        'doesnt_end_with',
+        'doesnt_start_with',
+        'email',
+        'ends_with',
+        'enum',
+        'exclude',
+        'exclude_if',
+        'exclude_unless',
+        'exclude_with',
+        'exclude_without',
+        'extensions',
+        'file',
+        'filled',
+        'gt',
+        'gte',
+        'hex_color',
+        'image',
+        'in',
+        'in_array',
+        'in_array_keys',
+        'integer',
+        'ip',
+        'ipv4',
+        'ipv6',
+        'json',
+        'list',
+        'lowercase',
+        'lt',
+        'lte',
+        'mac_address',
+        'max',
+        'max_digits',
+        'mimes',
+        'mimetypes',
+        'min',
+        'min_digits',
+        'missing',
+        'missing_if',
+        'missing_unless',
+        'missing_with',
+        'missing_with_all',
+        'multiple_of',
+        'not_in',
+        'not_regex',
+        'nullable',
+        'numeric',
+        'present',
+        'present_if',
+        'present_unless',
+        'present_with',
+        'present_with_all',
+        'prohibited',
+        'prohibited_if',
+        'prohibited_if_accepted',
+        'prohibited_if_declined',
+        'prohibited_unless',
+        'prohibits',
+        'regex',
+        'required',
+        'required_array_keys',
+        'required_if',
+        'required_if_accepted',
+        'required_if_declined',
+        'required_unless',
+        'required_with',
+        'required_with_all',
+        'required_without',
+        'required_without_all',
+        'same',
+        'size',
+        'sometimes',
+        'starts_with',
+        'string',
+        'timezone',
+        'ulid',
+        'uppercase',
+        'url',
+        'uuid',
+    ];
+
     /** @var array<string, class-string<NodeContract>> */
     private const BUILTIN_FIELDS = [
         'text' => TextInput::class,
@@ -288,11 +413,17 @@ final class SchemaDefinitionHydrator
 
     private readonly FormulaParser $formulaParser;
 
+    /**
+     * @param  list<string>  $allowedRelationships
+     * @param  list<string>  $allowedDisks
+     */
     public function __construct(
         private readonly ?FormBuilderRegistry $registry = null,
         private readonly int $maxDepth = self::MAX_DEPTH,
         private readonly int $maxNodes = self::MAX_NODES,
         ?FormulaParser $formulaParser = null,
+        private readonly array $allowedRelationships = [],
+        private readonly array $allowedDisks = [],
     ) {
         $this->formulaParser = $formulaParser ?? new FormulaParser;
     }
@@ -316,8 +447,9 @@ final class SchemaDefinitionHydrator
         }
 
         $nodeCount = 0;
+        $allowlist = $this->buildAllowlist();
 
-        return $this->hydrateNodeList($definitions, 1, $nodeCount, 'schema');
+        return $this->hydrateNodeList($definitions, 1, $nodeCount, 'schema', $allowlist);
     }
 
     /**
@@ -327,24 +459,45 @@ final class SchemaDefinitionHydrator
      *
      * @throws InvalidSchemaDefinitionException
      */
-    public function assertSafeKeysRecursive(array $payload, string $path = 'root'): void
-    {
+    public function assertSafeKeysRecursive(
+        array $payload,
+        string $path = 'root',
+        int $maxDepth = self::MAX_KEY_SCAN_DEPTH,
+        int &$visited = 0,
+        int $depth = 0,
+    ): void {
+        if ($depth > $maxDepth) {
+            throw new InvalidSchemaDefinitionException(
+                "Payload exceeds maximum key-validation depth of {$maxDepth} at [{$path}].",
+                ['path' => $path, 'maxDepth' => $maxDepth],
+            );
+        }
+
         foreach ($payload as $key => $value) {
+            $visited++;
+            if ($visited > self::MAX_KEY_SCAN_NODES) {
+                throw new InvalidSchemaDefinitionException(
+                    'Payload exceeds maximum key-validation node limit of '.self::MAX_KEY_SCAN_NODES." at [{$path}].",
+                    ['path' => $path, 'maxNodes' => self::MAX_KEY_SCAN_NODES],
+                );
+            }
+
             if (is_string($key)) {
                 $this->assertSafeKey($key, $path);
             }
 
             if (is_array($value)) {
-                $this->assertSafeKeysRecursive($value, $path.'.'.$key);
+                $this->assertSafeKeysRecursive($value, $path.'.'.$key, $maxDepth, $visited, $depth + 1);
             }
         }
     }
 
     /**
      * @param  list<mixed>  $definitions
+     * @param  array<string, array{class: class-string, isBuiltin: bool}>  $allowlist
      * @return list<NodeContract>
      */
-    private function hydrateNodeList(array $definitions, int $depth, int &$nodeCount, string $path): array
+    private function hydrateNodeList(array $definitions, int $depth, int &$nodeCount, string $path, array $allowlist): array
     {
         if ($depth > $this->maxDepth) {
             throw new InvalidSchemaDefinitionException(
@@ -360,7 +513,7 @@ final class SchemaDefinitionHydrator
                 throw new InvalidSchemaDefinitionException("Schema node at [{$nodePath}] must be an associative object.");
             }
 
-            $nodes[] = $this->hydrateNode($definition, $depth, $nodeCount, $nodePath);
+            $nodes[] = $this->hydrateNode($definition, $depth, $nodeCount, $nodePath, $allowlist);
         }
 
         return $nodes;
@@ -368,8 +521,9 @@ final class SchemaDefinitionHydrator
 
     /**
      * @param  array<mixed, mixed>  $definition
+     * @param  array<string, array{class: class-string, isBuiltin: bool}>  $allowlist
      */
-    private function hydrateNode(array $definition, int $depth, int &$nodeCount, string $path): NodeContract
+    private function hydrateNode(array $definition, int $depth, int &$nodeCount, string $path, array $allowlist): NodeContract
     {
         $nodeCount++;
         if ($nodeCount > $this->maxNodes) {
@@ -393,7 +547,7 @@ final class SchemaDefinitionHydrator
         }
 
         $component = trim($rawComponent);
-        $resolved = $this->resolveAllowedComponent($component, $path);
+        $resolved = $this->resolveAllowedComponent($component, $path, $allowlist);
 
         $declaredNodeType = $definition['nodeType'] ?? null;
         if ($declaredNodeType !== null) {
@@ -496,19 +650,18 @@ final class SchemaDefinitionHydrator
         }
 
         if ($node instanceof AbstractContainer) {
-            $this->hydrateContainerChildren($node, $definition, $depth, $nodeCount, $path);
+            $this->hydrateContainerChildren($node, $definition, $depth, $nodeCount, $path, $allowlist);
         }
 
         return $node;
     }
 
     /**
+     * @param  array<string, array{class: class-string, isBuiltin: bool}>  $allowlist
      * @return array{alias: string, class: class-string<NodeContract>, isContainer: bool, isBuiltin: bool, requiresName: bool}
      */
-    private function resolveAllowedComponent(string $component, string $path): array
+    private function resolveAllowedComponent(string $component, string $path, array $allowlist): array
     {
-        $allowlist = $this->buildAllowlist();
-
         $matchedAlias = null;
         if (array_key_exists($component, $allowlist)) {
             $matchedAlias = $component;
@@ -530,6 +683,29 @@ final class SchemaDefinitionHydrator
         }
 
         $entry = $allowlist[$matchedAlias];
+
+        if ($entry['isBuiltin']) {
+            if (array_key_exists($matchedAlias, self::BUILTIN_LAYOUTS)) {
+                return [
+                    'alias' => $matchedAlias,
+                    'class' => self::BUILTIN_LAYOUTS[$matchedAlias],
+                    'isContainer' => true,
+                    'isBuiltin' => true,
+                    'requiresName' => in_array($matchedAlias, ['repeater', 'table_repeater', 'step', 'block_builder'], true),
+                ];
+            }
+
+            if (array_key_exists($matchedAlias, self::BUILTIN_FIELDS)) {
+                return [
+                    'alias' => $matchedAlias,
+                    'class' => self::BUILTIN_FIELDS[$matchedAlias],
+                    'isContainer' => false,
+                    'isBuiltin' => true,
+                    'requiresName' => true,
+                ];
+            }
+        }
+
         $class = $entry['class'];
 
         if (! class_exists($class) || ! is_a($class, NodeContract::class, true)) {
@@ -554,7 +730,7 @@ final class SchemaDefinitionHydrator
             'alias' => $matchedAlias,
             'class' => $class,
             'isContainer' => $isContainer,
-            'isBuiltin' => $entry['isBuiltin'],
+            'isBuiltin' => false,
             'requiresName' => $requiresName,
         ];
     }
@@ -696,6 +872,7 @@ final class SchemaDefinitionHydrator
 
     /**
      * @param  array<string, mixed>  $definition
+     * @param  array<string, array{class: class-string, isBuiltin: bool}>  $allowlist
      */
     private function hydrateContainerChildren(
         AbstractContainer $container,
@@ -703,6 +880,7 @@ final class SchemaDefinitionHydrator
         int $depth,
         int &$nodeCount,
         string $path,
+        array $allowlist,
     ): void {
         if ($container instanceof BlockBuilder && array_key_exists('blocks', $definition)) {
             $rawBlocks = $definition['blocks'];
@@ -714,11 +892,25 @@ final class SchemaDefinitionHydrator
             $blocks = [];
             foreach ($rawBlocks as $blockIndex => $rawBlock) {
                 $blockPath = "{$path}.blocks[{$blockIndex}]";
+                $nodeCount++;
+                if ($nodeCount > $this->maxNodes) {
+                    throw new InvalidSchemaDefinitionException(
+                        "Schema definition exceeds maximum node count of {$this->maxNodes}.",
+                        ['path' => $blockPath, 'maxNodes' => $this->maxNodes],
+                    );
+                }
+
                 if (! is_array($rawBlock) || ($rawBlock !== [] && array_is_list($rawBlock))) {
                     throw new InvalidSchemaDefinitionException("Block definition at [{$blockPath}] must be an associative object.");
                 }
 
-                $this->assertSafeKeysRecursive($rawBlock, $blockPath);
+                foreach (array_keys($rawBlock) as $blockKey) {
+                    if (! is_string($blockKey)) {
+                        throw new InvalidSchemaDefinitionException("Block definition at [{$blockPath}] must only contain string keys.");
+                    }
+
+                    $this->assertSafeKey($blockKey, $blockPath);
+                }
 
                 $blockType = $rawBlock['type'] ?? null;
                 if (! is_string($blockType) || $blockType === '' || preg_match('/^(?!__)[A-Za-z0-9_][A-Za-z0-9_-]{0,63}\z/', $blockType) !== 1) {
@@ -735,7 +927,7 @@ final class SchemaDefinitionHydrator
                     throw new InvalidSchemaDefinitionException("Block definition at [{$blockPath}] requires a list [schema].");
                 }
 
-                $blockChildren = $this->hydrateNodeList($blockSchemaRaw, $depth + 1, $nodeCount, "{$blockPath}.schema");
+                $blockChildren = $this->hydrateNodeList($blockSchemaRaw, $depth + 1, $nodeCount, "{$blockPath}.schema", $allowlist);
 
                 try {
                     $blocks[] = Block::make($blockType, $blockLabel)->schema($blockChildren);
@@ -757,7 +949,7 @@ final class SchemaDefinitionHydrator
                 throw new InvalidSchemaDefinitionException("Property [pivotSchema] at [{$path}] must be a list.");
             }
 
-            $container->pivotSchema($this->hydrateNodeList($rawPivot, $depth + 1, $nodeCount, "{$path}.pivotSchema"));
+            $container->pivotSchema($this->hydrateNodeList($rawPivot, $depth + 1, $nodeCount, "{$path}.pivotSchema", $allowlist));
         }
 
         if (! array_key_exists('children', $definition)) {
@@ -769,7 +961,7 @@ final class SchemaDefinitionHydrator
             throw new InvalidSchemaDefinitionException("Property [children] at [{$path}] must be a list.");
         }
 
-        $container->schema($this->hydrateNodeList($rawChildren, $depth + 1, $nodeCount, "{$path}.children"));
+        $container->schema($this->hydrateNodeList($rawChildren, $depth + 1, $nodeCount, "{$path}.children", $allowlist));
     }
 
     private function applyCommonSetter(NodeContract $node, string $key, mixed $value, string $path): void
@@ -1075,7 +1267,7 @@ final class SchemaDefinitionHydrator
                 'accept' => $this->invoke(fn () => $node->accept($this->stringOrStringList($value, $key, $path))),
                 'maxFileSize' => $this->invoke(fn () => $node->maxFileSize($this->int($value, $key, $path))),
                 'maxFiles' => $this->invoke(fn () => $node->maxFiles($this->nullableInt($value, $key, $path))),
-                'disk' => $this->invoke(fn () => $node->disk($this->nullableString($value, $key, $path))),
+                'disk' => $this->invoke(fn () => $node->disk($this->validatedAllowedDisk($value, $path))),
                 'directory' => $this->invoke(fn () => $node->directory($this->safeDirectory($value, $path))),
                 'uploadMode' => $this->invoke(fn () => $node->uploadMode($this->string($value, $key, $path))),
                 'previewable' => $this->invoke(fn () => $node->previewable($this->bool($value, $key, $path))),
@@ -1155,7 +1347,7 @@ final class SchemaDefinitionHydrator
 
         if ($node instanceof Group) {
             return match ($key) {
-                'relationship' => $this->invoke(fn () => $node->relationship($this->nullableString($value, $key, $path))),
+                'relationship' => $this->invoke(fn () => $node->relationship($this->validatedAllowedRelationship($value, $path))),
                 'columns' => $this->invoke(fn () => $node->columns($value === null ? null : $this->extractResponsiveInt($value, allowFull: false, default: 12, path: $path))),
                 'gap' => $this->invoke(fn () => $node->gap($this->int($value, $key, $path))),
                 default => false,
@@ -1181,7 +1373,7 @@ final class SchemaDefinitionHydrator
                 'cloneable' => $this->invoke(fn () => $node->cloneable($this->bool($value, $key, $path))),
                 'itemLabel' => $this->invoke(fn () => $node->itemLabel($this->nullableString($value, $key, $path))),
                 'emptyState' => $this->invoke(fn () => $node->emptyState($this->nullableString($value, $key, $path))),
-                'relationship' => $this->invoke(fn () => $node->relationship($this->nullableString($value, $key, $path))),
+                'relationship' => $this->invoke(fn () => $node->relationship($this->validatedAllowedRelationship($value, $path))),
                 'orderColumn' => $this->invoke(fn () => $node->orderColumn($this->nullableString($value, $key, $path))),
                 default => false,
             };
@@ -1566,8 +1758,15 @@ final class SchemaDefinitionHydrator
     /**
      * @param  array<mixed, mixed>  $ast
      */
-    private function assertConditionDepth(array $ast, int $depth, string $path): void
+    private function assertConditionDepth(array $ast, int $depth, string $path, int &$visited = 0): void
     {
+        $visited++;
+        if ($visited > self::MAX_CONDITION_NODES) {
+            throw new InvalidSchemaDefinitionException(
+                'Condition AST exceeds maximum node count of '.self::MAX_CONDITION_NODES." at [{$path}].",
+            );
+        }
+
         if ($depth > self::MAX_CONDITION_DEPTH) {
             throw new InvalidSchemaDefinitionException('Condition AST exceeds maximum depth of '.self::MAX_CONDITION_DEPTH." at [{$path}].");
         }
@@ -1576,14 +1775,14 @@ final class SchemaDefinitionHydrator
             if (array_key_exists($combinator, $ast) && is_array($ast[$combinator])) {
                 foreach ($ast[$combinator] as $child) {
                     if (is_array($child)) {
-                        $this->assertConditionDepth($child, $depth + 1, $path);
+                        $this->assertConditionDepth($child, $depth + 1, $path, $visited);
                     }
                 }
             }
         }
 
         if (array_key_exists('not', $ast) && is_array($ast['not'])) {
-            $this->assertConditionDepth($ast['not'], $depth + 1, $path);
+            $this->assertConditionDepth($ast['not'], $depth + 1, $path, $visited);
         }
     }
 
@@ -1606,10 +1805,181 @@ final class SchemaDefinitionHydrator
                 throw new InvalidSchemaDefinitionException("Rule [{$key}[{$index}]] at [{$path}] must be a safe non-empty string.");
             }
 
+            $trimmedRule = trim($rule);
+            $ruleParts = explode(':', $trimmedRule, 2);
+            $ruleName = strtolower(trim($ruleParts[0]));
+
+            if (in_array($ruleName, self::BLOCKED_RULES, true)) {
+                throw new InvalidSchemaDefinitionException(
+                    "Validation rule [{$ruleName}] is blocked in database schema definitions at [{$path}].",
+                    ['path' => $path, 'rule' => $ruleName],
+                );
+            }
+
+            if (! in_array($ruleName, self::ALLOWED_RULES, true)) {
+                throw new InvalidSchemaDefinitionException(
+                    "Validation rule [{$ruleName}] is not allowed in database schema definitions at [{$path}].",
+                    ['path' => $path, 'rule' => $ruleName],
+                );
+            }
+
+            if ($ruleName === 'regex' || $ruleName === 'not_regex') {
+                $pattern = $ruleParts[1] ?? '';
+                if ($pattern === '') {
+                    throw new InvalidSchemaDefinitionException("Rule [{$ruleName}] at [{$path}] requires a non-empty pattern.");
+                }
+
+                if (strlen($pattern) > self::MAX_REGEX_LENGTH) {
+                    throw new InvalidSchemaDefinitionException(
+                        "Rule [{$ruleName}] pattern exceeds maximum length of ".self::MAX_REGEX_LENGTH." characters at [{$path}].",
+                        ['path' => $path, 'rule' => $ruleName],
+                    );
+                }
+
+                $this->assertSafeRegexPattern($pattern, $ruleName, $path);
+            }
+
             $rules[] = $rule;
         }
 
         return $rules;
+    }
+
+    private function assertSafeRegexPattern(string $pattern, string $ruleName, string $path): void
+    {
+        $open = $pattern[0];
+        $close = match ($open) {
+            '(' => ')',
+            '[' => ']',
+            '{' => '}',
+            '<' => '>',
+            default => $open,
+        };
+
+        $length = strlen($pattern);
+        $closePos = null;
+        for ($i = 1; $i < $length; $i++) {
+            if ($pattern[$i] === '\\') {
+                $i++;
+
+                continue;
+            }
+
+            if ($pattern[$i] === $close) {
+                $closePos = $i;
+
+                break;
+            }
+        }
+
+        if ($closePos === null || $closePos === 1) {
+            throw new InvalidSchemaDefinitionException("Rule [{$ruleName}] at [{$path}] contains a malformed regex delimiter.");
+        }
+
+        $body = substr($pattern, 1, $closePos - 1);
+        $bodyLength = strlen($body);
+        /** @var list<bool> $groupHasQuantifier */
+        $groupHasQuantifier = [false];
+        $inCharClass = false;
+        $i = 0;
+
+        while ($i < $bodyLength) {
+            $char = $body[$i];
+
+            if ($char === '\\') {
+                $i += 2;
+
+                continue;
+            }
+
+            if ($inCharClass) {
+                if ($char === ']') {
+                    $inCharClass = false;
+                }
+                $i++;
+
+                continue;
+            }
+
+            if ($char === '[') {
+                $inCharClass = true;
+                $i++;
+
+                continue;
+            }
+
+            if ($char === '(') {
+                $groupHasQuantifier[] = false;
+                $i++;
+                if ($i + 1 < $bodyLength && $body[$i] === '?' && $body[$i + 1] === ':') {
+                    $i += 2;
+                }
+
+                continue;
+            }
+
+            if ($char === ')' && count($groupHasQuantifier) > 1) {
+                $hadInnerQuantifier = array_pop($groupHasQuantifier);
+                $i++;
+                $quantifierLen = $this->matchRepeatingQuantifierAt($body, $i);
+
+                if ($quantifierLen > 0) {
+                    if ($hadInnerQuantifier) {
+                        throw new InvalidSchemaDefinitionException(
+                            "Rule [{$ruleName}] contains nested quantifiers that risk catastrophic backtracking at [{$path}].",
+                            ['path' => $path, 'rule' => $ruleName],
+                        );
+                    }
+
+                    $groupHasQuantifier[count($groupHasQuantifier) - 1] = true;
+                    $i += $quantifierLen;
+                } elseif ($hadInnerQuantifier) {
+                    $groupHasQuantifier[count($groupHasQuantifier) - 1] = true;
+                }
+
+                continue;
+            }
+
+            $quantifierLen = $this->matchRepeatingQuantifierAt($body, $i);
+            if ($quantifierLen > 0) {
+                $groupHasQuantifier[count($groupHasQuantifier) - 1] = true;
+                $i += $quantifierLen;
+
+                continue;
+            }
+
+            $i++;
+        }
+    }
+
+    private function matchRepeatingQuantifierAt(string $body, int $offset): int
+    {
+        $length = strlen($body);
+        if ($offset >= $length) {
+            return 0;
+        }
+
+        $char = $body[$offset];
+        if ($char === '+' || $char === '*') {
+            $len = 1;
+            if ($offset + 1 < $length && ($body[$offset + 1] === '?' || $body[$offset + 1] === '+')) {
+                $len = 2;
+            }
+
+            return $len;
+        }
+
+        if ($char === '{' && preg_match('/\G\{(\d+)(?:,(\d*))?\}[?+]?/', $body, $matches, 0, $offset) === 1) {
+            $min = (int) $matches[1];
+            $hasComma = array_key_exists(2, $matches);
+            $maxRaw = $matches[2] ?? '';
+
+            if (($hasComma && ($maxRaw === '' || (int) $maxRaw >= 2)) || (! $hasComma && $min >= 2)) {
+                return strlen($matches[0]);
+            }
+        }
+
+        return 0;
     }
 
     /**
@@ -1689,6 +2059,40 @@ final class SchemaDefinitionHydrator
         }
     }
 
+    private function validatedAllowedRelationship(mixed $value, string $path): ?string
+    {
+        $relationship = $this->nullableString($value, 'relationship', $path);
+        if ($relationship === null) {
+            return null;
+        }
+
+        if ($relationship === '' || ! in_array($relationship, $this->allowedRelationships, true)) {
+            throw new InvalidSchemaDefinitionException(
+                "Relationship [{$relationship}] is not allowlisted for database schema definitions at [{$path}].",
+                ['path' => $path, 'relationship' => $relationship],
+            );
+        }
+
+        return $relationship;
+    }
+
+    private function validatedAllowedDisk(mixed $value, string $path): ?string
+    {
+        $disk = $this->nullableString($value, 'disk', $path);
+        if ($disk === null) {
+            return null;
+        }
+
+        if ($disk === '' || ! in_array($disk, $this->allowedDisks, true)) {
+            throw new InvalidSchemaDefinitionException(
+                "Disk [{$disk}] is not allowlisted for database schema definitions at [{$path}].",
+                ['path' => $path, 'disk' => $disk],
+            );
+        }
+
+        return $disk;
+    }
+
     private function safeDirectory(mixed $value, string $path): ?string
     {
         $directory = $this->nullableString($value, 'directory', $path);
@@ -1696,7 +2100,12 @@ final class SchemaDefinitionHydrator
             return null;
         }
 
-        if (preg_match('/[\x00-\x1F\x7F]/', $directory) === 1 || str_contains($directory, '..') || str_starts_with($directory, '/') || str_starts_with($directory, '\\')) {
+        if (
+            preg_match('/\A[A-Za-z0-9_\/-]+\z/', $directory) !== 1
+            || str_starts_with($directory, '/')
+            || str_ends_with($directory, '/')
+            || str_contains($directory, '//')
+        ) {
             throw new InvalidSchemaDefinitionException("Unsafe upload directory [{$directory}] at [{$path}].");
         }
 

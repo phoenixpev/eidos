@@ -8,8 +8,11 @@ use Eidos\Forms\Contracts\SpamDriverContract;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Log;
 use JsonException;
 use RuntimeException;
+use Throwable;
 
 final class HoneypotSpamDriver implements SpamDriverContract
 {
@@ -20,6 +23,8 @@ final class HoneypotSpamDriver implements SpamDriverContract
     private const DEFAULT_MIN_FILL_SECONDS = 2;
 
     private const DEFAULT_MAX_AGE_SECONDS = 14400;
+
+    private const MAX_TOKEN_BYTES = 1024;
 
     private const SAFE_FAILURE_MESSAGE = 'Spam verification failed. Please try again.';
 
@@ -72,6 +77,14 @@ final class HoneypotSpamDriver implements SpamDriverContract
             return SpamVerificationResult::fail(
                 $this->name(),
                 'honeypot_token_missing',
+                self::SAFE_FAILURE_MESSAGE,
+            );
+        }
+
+        if (strlen($rawToken) > self::MAX_TOKEN_BYTES) {
+            return SpamVerificationResult::fail(
+                $this->name(),
+                'honeypot_token_invalid',
                 self::SAFE_FAILURE_MESSAGE,
             );
         }
@@ -163,6 +176,15 @@ final class HoneypotSpamDriver implements SpamDriverContract
             return SpamVerificationResult::fail(
                 $this->name(),
                 'honeypot_token_expired',
+                self::SAFE_FAILURE_MESSAGE,
+            );
+        }
+
+        $remainingTtl = max(1, $maxAgeSeconds - $elapsed);
+        if (! $this->consumeNonce($nonce, $remainingTtl)) {
+            return SpamVerificationResult::fail(
+                $this->name(),
+                'honeypot_token_replayed',
                 self::SAFE_FAILURE_MESSAGE,
             );
         }
@@ -267,19 +289,53 @@ final class HoneypotSpamDriver implements SpamDriverContract
     private function resolveSigningKey(): string
     {
         if ($this->signingKey !== null) {
+            if ($this->signingKey === '') {
+                $this->logMissingKeyWarning();
+            }
+
             return $this->signingKey;
         }
 
         $container = IlluminateContainer::getInstance();
         if (! $container->bound('config')) {
+            $this->logMissingKeyWarning();
+
             return '';
         }
 
         $config = $container->make('config');
 
         $appKey = $config->get('app.key');
+        $resolved = is_string($appKey) ? $appKey : '';
 
-        return is_string($appKey) ? $appKey : '';
+        if ($resolved === '') {
+            $this->logMissingKeyWarning();
+        }
+
+        return $resolved;
+    }
+
+    private function consumeNonce(string $nonce, int $remainingTtl): bool
+    {
+        $container = IlluminateContainer::getInstance();
+        if (! $container->bound('cache')) {
+            return true;
+        }
+
+        return Cache::add('fb:hp:'.hash('sha256', $nonce), 1, $remainingTtl);
+    }
+
+    private function logMissingKeyWarning(): void
+    {
+        try {
+            if (IlluminateContainer::getInstance()->bound('log')) {
+                Log::warning('Honeypot spam driver requires a non-empty app.key.', [
+                    'driver' => $this->name(),
+                ]);
+            }
+        } catch (Throwable) {
+            // Logging failure must never break spam verification handling.
+        }
     }
 
     private function isDecoyFilled(mixed $value): bool

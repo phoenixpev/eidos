@@ -85,6 +85,10 @@ final class BrowsershotPdfDriver implements PdfDriverContract
             throw new FormBuilderException('Generated PDF exceeds the maximum allowed size.', 'pdf_too_large', 413);
         }
 
+        if (! str_starts_with($output, '%PDF-')) {
+            throw new FormBuilderException('PDF rendering returned an invalid PDF document.', 'pdf_render_failed', 502);
+        }
+
         return $output;
     }
 
