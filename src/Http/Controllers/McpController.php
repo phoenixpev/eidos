@@ -16,7 +16,7 @@ final class McpController
     private const DEFAULT_MAX_BODY_BYTES = 262_144;
 
     /** @var array<string, string> */
-    private const SECURITY_HEADERS = [
+    public const SECURITY_HEADERS = [
         'Cache-Control' => 'no-store',
         'X-Content-Type-Options' => 'nosniff',
     ];
@@ -31,7 +31,7 @@ final class McpController
         if ($this->config->get('form-builder.mcp.enabled', false) !== true) {
             return new JsonResponse([
                 'error' => 'mcp_disabled',
-                'message' => $this->translatedMessage(
+                'message' => self::translatedMessage(
                     'form-builder::form-builder.errors.mcp_disabled',
                     'The MCP server endpoint is not enabled.',
                 ),
@@ -41,7 +41,7 @@ final class McpController
         if ($request->user() === null) {
             return new JsonResponse([
                 'error' => 'mcp_unauthenticated',
-                'message' => $this->translatedMessage(
+                'message' => self::translatedMessage(
                     'form-builder::form-builder.errors.mcp_unauthenticated',
                     'Authentication is required to access the MCP endpoint.',
                 ),
@@ -82,7 +82,7 @@ final class McpController
     {
         return new JsonResponse([
             'error' => 'mcp_payload_too_large',
-            'message' => $this->translatedMessage(
+            'message' => self::translatedMessage(
                 'form-builder::form-builder.errors.mcp_payload_too_large',
                 'The MCP request body exceeds the maximum allowed size.',
             ),
@@ -104,10 +104,12 @@ final class McpController
         return self::DEFAULT_MAX_BODY_BYTES;
     }
 
-    private function translatedMessage(string $key, string $fallback): string
+    public static function translatedMessage(string $key, string $fallback): string
     {
         $translated = trans($key);
 
-        return is_string($translated) ? $translated : $fallback;
+        return is_string($translated) && $translated !== '' && $translated !== $key
+            ? $translated
+            : $fallback;
     }
 }

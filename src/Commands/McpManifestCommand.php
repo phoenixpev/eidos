@@ -56,6 +56,12 @@ final class McpManifestCommand extends Command
 
     private function writeFile(Filesystem $files, string $path, string $content): int
     {
+        if ($this->containsSymlink($path)) {
+            $this->error("Unsafe output path [{$path}]: destination must not be or traverse a symbolic link.");
+
+            return self::FAILURE;
+        }
+
         try {
             $directory = dirname($path);
             if ($directory !== '' && $directory !== '.' && ! $files->isDirectory($directory) && ! $files->makeDirectory($directory, 0755, true, true)) {
@@ -78,5 +84,33 @@ final class McpManifestCommand extends Command
         $this->info("Exported MCP manifest to [{$path}].");
 
         return self::SUCCESS;
+    }
+
+    private function containsSymlink(string $path): bool
+    {
+        $normalized = rtrim($path, '/\\');
+        if ($normalized === '') {
+            return false;
+        }
+
+        if (is_link($normalized)) {
+            return true;
+        }
+
+        $candidate = dirname($normalized);
+        while ($candidate !== '' && $candidate !== '.') {
+            if (is_link($candidate)) {
+                return true;
+            }
+
+            $parent = dirname($candidate);
+            if ($parent === $candidate) {
+                break;
+            }
+
+            $candidate = $parent;
+        }
+
+        return false;
     }
 }
