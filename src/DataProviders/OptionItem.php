@@ -16,6 +16,8 @@ final readonly class OptionItem
         public ?string $group = null,
         public bool $disabled = false,
         public array $meta = [],
+        public ?string $icon = null,
+        public ?string $color = null,
     ) {}
 
     /**
@@ -28,6 +30,8 @@ final readonly class OptionItem
         ?string $group = null,
         bool $disabled = false,
         array $meta = [],
+        ?string $icon = null,
+        ?string $color = null,
     ): self {
         return new self(
             value: $value,
@@ -36,6 +40,8 @@ final readonly class OptionItem
             group: $group,
             disabled: $disabled,
             meta: $meta,
+            icon: $icon,
+            color: $color,
         );
     }
 
@@ -47,6 +53,8 @@ final readonly class OptionItem
      *     group?: string,
      *     disabled?: bool,
      *     meta?: array<string, mixed>,
+     *     icon?: string,
+     *     color?: string,
      * }
      */
     public function toArray(): array
@@ -70,6 +78,14 @@ final readonly class OptionItem
 
         if ($this->meta !== []) {
             $data['meta'] = $this->meta;
+        }
+
+        if ($this->icon !== null) {
+            $data['icon'] = $this->icon;
+        }
+
+        if ($this->color !== null) {
+            $data['color'] = $this->color;
         }
 
         return $data;

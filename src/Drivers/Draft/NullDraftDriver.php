@@ -54,6 +54,11 @@ final class NullDraftDriver implements DraftDriverContract
 
     public function delete(DraftKey $key, ?string $draftId = null): void {}
 
+    public function deleteForOwner(string $ownerKey, ?string $tenantId = null): int
+    {
+        return 0;
+    }
+
     public function pruneExpired(): int
     {
         return 0;
