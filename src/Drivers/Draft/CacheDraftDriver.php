@@ -73,6 +73,7 @@ final class CacheDraftDriver implements DraftDriverContract
             label: $record->label,
             lastActiveStep: $record->lastActiveStep,
             updatedAt: $record->updatedAt->format(DateTimeInterface::ATOM),
+            tenantId: $key->tenantId,
         ));
 
         return $record;
@@ -140,6 +141,7 @@ final class CacheDraftDriver implements DraftDriverContract
                 draftId: $id,
                 ownerKey: $key->ownerKey,
                 subjectId: $key->subjectId,
+                tenantId: $key->tenantId,
             ));
         }
     }

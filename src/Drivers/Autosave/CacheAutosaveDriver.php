@@ -67,6 +67,7 @@ final class CacheAutosaveDriver implements AutosaveDriverContract
             lastActiveStep: $record->lastActiveStep,
             savedAt: $record->savedAt->format(DateTimeInterface::ATOM),
             driver: 'cache',
+            tenantId: $key->tenantId,
         ));
 
         return $record;

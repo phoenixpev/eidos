@@ -34,6 +34,7 @@ use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\ContextTokenPayload;
 use Eidos\Forms\Support\FieldEncryption;
 use Eidos\Forms\Support\PathResolver;
+use Eidos\Forms\Support\TenantContext;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Container\Container;
@@ -77,6 +78,7 @@ final class SchemaSerializer
         $subjectId = is_int($rawSubjectKey) || is_string($rawSubjectKey) ? $rawSubjectKey : null;
         $ownerKeyForDrivers = $request !== null ? ContextSigner::resolveOwnerKey($request) : null;
         $tokenOwnerKey = $ownerKeyForDrivers ?? 'guest:default';
+        $tenantId = $this->resolveTenantContext()->resolve($request);
         $activeDraftId ??= $form->getDraftId();
 
         $authContext = [
@@ -97,6 +99,7 @@ final class SchemaSerializer
                 config: $config,
                 ownerKey: $ownerKeyForDrivers,
                 subjectId: $subjectId,
+                tenantId: $tenantId,
                 activeDraftId: $activeDraftId,
                 hasExplicitOverride: $draftOverrideValues !== null,
             );
@@ -143,6 +146,7 @@ final class SchemaSerializer
             routePrefix: $routePrefix,
             ownerKey: $tokenOwnerKey,
             subjectId: $subjectId,
+            tenantId: $tenantId,
             initialValues: $initialValues,
             modelData: $modelData,
             displayPrefix: null,
@@ -178,6 +182,7 @@ final class SchemaSerializer
                 ownerKey: $ownerKeyForDrivers,
                 subject: $subject,
                 subjectId: $subjectId,
+                tenantId: $tenantId,
                 nodes: $nodes,
                 authContext: $authContext,
             );
@@ -202,7 +207,7 @@ final class SchemaSerializer
             version: $form->version(),
             subjectType: $subjectType,
             subjectId: $subjectId,
-            tenantId: null,
+            tenantId: $tenantId,
             ownerKey: $tokenOwnerKey,
             idempotencyKey: (string) Str::uuid(),
             optimisticLockHash: $optimisticLockHash,
@@ -249,6 +254,7 @@ final class SchemaSerializer
                 'debounceMs' => $config->getAutosaveDebounceMs(),
                 'endpoint' => "/{$routePrefix}/{$formId}/autosave",
                 'ttlHours' => $config->getAutosaveTtlHours(),
+                'storageScope' => TenantContext::browserStorageScope($tenantId),
                 'pendingRestore' => $pendingRestore,
             ],
             'drafts' => [
@@ -330,6 +336,7 @@ final class SchemaSerializer
         string $routePrefix,
         string $ownerKey,
         int|string|null $subjectId,
+        int|string|null $tenantId,
         array &$initialValues,
         array $modelData,
         ?string $displayPrefix,
@@ -372,6 +379,7 @@ final class SchemaSerializer
                         routePrefix: $routePrefix,
                         ownerKey: $ownerKey,
                         subjectId: $subjectId,
+                        tenantId: $tenantId,
                         initialValues: $initialValues,
                         modelData: $modelData,
                         displayPrefix: null,
@@ -425,6 +433,7 @@ final class SchemaSerializer
                     routePrefix: $routePrefix,
                     ownerKey: $ownerKey,
                     subjectId: $subjectId,
+                    tenantId: $tenantId,
                     initialValues: $initialValues,
                     modelData: $modelData,
                     displayPrefix: $nextDisplayPrefix,
@@ -513,7 +522,7 @@ final class SchemaSerializer
                             ownerKey: $ownerKey,
                             subjectId: $subjectId,
                             dependencies: $initialValues,
-                            tenantId: null,
+                            tenantId: $tenantId,
                             user: $user instanceof Authenticatable ? $user : null,
                             meta: [],
                         );
@@ -1076,6 +1085,7 @@ final class SchemaSerializer
         FormConfig $config,
         string $ownerKey,
         int|string|null $subjectId,
+        int|string|null $tenantId,
         ?string $activeDraftId,
         bool $hasExplicitOverride,
     ): array {
@@ -1090,7 +1100,7 @@ final class SchemaSerializer
             formKey: $form->id(),
             ownerKey: $ownerKey,
             subjectId: $subjectId,
-            tenantId: null,
+            tenantId: $tenantId,
         );
 
         $availableDrafts = [];
@@ -1137,6 +1147,7 @@ final class SchemaSerializer
         string $ownerKey,
         ?Model $subject,
         int|string|null $subjectId,
+        int|string|null $tenantId,
         array $nodes,
         array $authContext,
     ): ?array {
@@ -1155,7 +1166,7 @@ final class SchemaSerializer
             formKey: $form->id(),
             ownerKey: $ownerKey,
             subjectId: $subjectId,
-            tenantId: null,
+            tenantId: $tenantId,
         );
 
         $record = $driver->find($autosaveKey);
@@ -1369,6 +1380,15 @@ final class SchemaSerializer
         }
 
         return "{$prefix}.{$segment}";
+    }
+
+    private function resolveTenantContext(): TenantContext
+    {
+        if ($this->container->bound(TenantContext::class)) {
+            return $this->container->make(TenantContext::class);
+        }
+
+        return new TenantContext($this->container);
     }
 
     private function contextTtlMinutes(): int

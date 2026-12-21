@@ -14,5 +14,6 @@ final readonly class AutosaveSaved
         public ?string $lastActiveStep,
         public string $savedAt,
         public ?string $driver = null,
+        public int|string|null $tenantId = null,
     ) {}
 }
