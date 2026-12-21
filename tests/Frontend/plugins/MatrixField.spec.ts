@@ -254,6 +254,7 @@ describe('MatrixField component', () => {
 
         const scrollContainer = wrapper.find('[data-matrix-scroll]');
         expect(scrollContainer.exists()).toBe(true);
+        expect(scrollContainer.classes()).toContain('relative');
         expect(scrollContainer.classes()).toContain('overflow-x-auto');
         expect(scrollContainer.attributes('tabindex')).toBe('0');
         expect(scrollContainer.attributes('role')).toBe('region');
@@ -270,6 +271,9 @@ describe('MatrixField component', () => {
         for (const th of colHeaders) {
             expect(th.attributes('scope')).toBe('col');
         }
+        const actionHeader = colHeaders.find((th) => th.text() === 'Row actions');
+        expect(actionHeader?.exists()).toBe(true);
+        expect(actionHeader?.classes()).toContain('relative');
 
         const footer = wrapper.find('tfoot');
         expect(footer.exists()).toBe(true);
@@ -1039,7 +1043,11 @@ describe('MatrixField component', () => {
         });
 
         const scrollContainer = wrapper.get('[data-matrix-scroll]');
+        expect(scrollContainer.classes()).toContain('relative');
         expect(scrollContainer.classes()).toContain('border-fb-danger');
+        const detailsHeader = wrapper.findAll('thead th').find((th) => th.text() === 'Details');
+        expect(detailsHeader?.exists()).toBe(true);
+        expect(detailsHeader?.classes()).toContain('relative');
         expect(wrapper.text()).toContain('Fix row score');
 
         await wrapper.get('button[data-matrix-action="toggle-detail"]').trigger('click');

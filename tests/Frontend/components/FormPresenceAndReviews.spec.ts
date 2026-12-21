@@ -1301,4 +1301,41 @@ describe('Sub-Epic 3C frontend wiring & integration', () => {
                 (compCmp.props() as unknown as Record<string, unknown>).baseHeadingLevel,
         ).toBe(3);
     });
+
+    it('suppresses FormDebugInspector in comparison mode even when dev.inspectorEnabled is true', async () => {
+        const dev = {
+            inspectorEnabled: true,
+            redactedPaths: [],
+            fakeDataEndpoint: null,
+        };
+
+        const comparisonRenderer = track(
+            mount(FormRenderer, {
+                props: {
+                    schema: makeSchema('comparison', {
+                        originalValues: { email: 'old@example.com' },
+                        proposedValues: { email: 'new@example.com' },
+                        dev,
+                    }),
+                },
+            }),
+        );
+        await vi.dynamicImportSettled();
+        await flushPromises();
+
+        expect(comparisonRenderer.find('[data-slot="form-comparison-view"]').exists()).toBe(true);
+        expect(comparisonRenderer.find('[data-slot="debug-inspector-toggle"]').exists()).toBe(false);
+
+        const standardRenderer = track(
+            mount(FormRenderer, {
+                props: {
+                    schema: makeSchema('single_page', { dev }),
+                },
+            }),
+        );
+        await vi.dynamicImportSettled();
+        await flushPromises();
+
+        expect(standardRenderer.find('[data-slot="debug-inspector-toggle"]').exists()).toBe(true);
+    });
 });
