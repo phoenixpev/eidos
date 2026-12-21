@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, shallowRef, useTemplateRef } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useTemplateRef } from 'vue';
 import { useFormBuilderRegistry, useOptionalFormRuntime } from '../../composables/context';
 import { cn } from '../../engine/cn';
 import { formFetch, isAbortError } from '../../engine/http';
@@ -126,12 +126,9 @@ const aspectRatioTolerance = computed<number>(() => {
         ? raw
         : DEFAULT_ASPECT_RATIO_TOLERANCE;
 });
-const cropperEnabled = computed<boolean>(() => props.field.props.cropper !== false);
-const shouldCheckAspectRatio = computed<boolean>(
-    () =>
-        cropperEnabled.value &&
-        targetAspectRatio.value !== null &&
-        cropModalComponent.value !== null,
+const cropperEnabled = computed<boolean>(() => props.field.props.cropper === true);
+const shouldUseCropper = computed<boolean>(
+    () => cropperEnabled.value && cropModalComponent.value !== null,
 );
 const accept = computed(() => {
     const raw = props.field.props.accept;
@@ -377,8 +374,19 @@ function needsCropForAspectRatio(
 }
 
 async function resolveFileForUpload(file: File, isStale: () => boolean): Promise<File | null> {
-    if (!shouldCheckAspectRatio.value || targetAspectRatio.value === null) {
+    if (!shouldUseCropper.value) {
         return file;
+    }
+
+    if (targetAspectRatio.value === null) {
+        if (!ALLOWED_PREVIEW_MIMES.has(normalizeMime(file.type))) {
+            return file;
+        }
+        const cropped = await requestCrop(file);
+        if (isStale() || !cropped) {
+            return null;
+        }
+        return cropped;
     }
 
     const needsCrop = await needsCropForAspectRatio(
@@ -429,7 +437,11 @@ async function processFiles(fileList: FileList | File[]): Promise<void> {
         const result = await uploadSingleFile(fileToUpload, (controller) => {
             activeSingleUploadController = controller;
         });
-        if (isStale() || !result) {
+        if (!result) {
+            return;
+        }
+        if (isUnmounted || isStale()) {
+            void deleteTempUploadBestEffort(result.token);
             return;
         }
         const previous = items.value[0];
@@ -460,9 +472,12 @@ async function processFiles(fileList: FileList | File[]): Promise<void> {
     cancelPendingCrop();
     const seq = ++multiUploadSeq;
     const isStale = (): boolean => isUnmounted || seq !== multiUploadSeq;
-    const uploaded: UploadedFilePayload[] = [];
     for (const file of selected) {
         if (isStale()) {
+            return;
+        }
+        if (maxFiles.value !== null && items.value.length >= maxFiles.value) {
+            uploadError.value = `Maximum of ${maxFiles.value} images reached.`;
             return;
         }
         const fileToUpload = await resolveFileForUpload(file, isStale);
@@ -473,16 +488,21 @@ async function processFiles(fileList: FileList | File[]): Promise<void> {
             continue;
         }
         const res = await uploadSingleFile(fileToUpload);
-        if (res) {
-            uploaded.push(res);
+        if (!res) {
+            continue;
         }
+        if (isUnmounted || isStale()) {
+            void deleteTempUploadBestEffort(res.token);
+            return;
+        }
+        if (maxFiles.value !== null && items.value.length >= maxFiles.value) {
+            void deleteTempUploadBestEffort(res.token);
+            uploadError.value = `Maximum of ${maxFiles.value} images reached.`;
+            return;
+        }
+        commitList([...items.value, res]);
+        await nextTick();
     }
-
-    if (uploaded.length === 0) {
-        return;
-    }
-
-    commitList([...items.value, ...uploaded]);
 }
 
 async function deleteTempUploadBestEffort(token: string): Promise<void> {

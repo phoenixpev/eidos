@@ -258,9 +258,10 @@ import {
     defineComponent,
     nextTick,
     onBeforeUnmount,
+    ref,
     shallowRef,
-    toRaw,
     useTemplateRef,
+    watch,
     type PropType,
 } from 'vue';
 import FormNode from '../../components/core/FormNode.vue';
@@ -310,7 +311,7 @@ const parentRowScope = useRepeaterRow();
 const rootRef = useTemplateRef<HTMLDivElement>('root');
 
 const expandedKeys = shallowRef<ReadonlySet<string>>(new Set());
-const rowKeyMap = new WeakMap<object, string>();
+const rowKeys = ref<string[]>([]);
 let rowKeyCounter = 0;
 let isUnmounted = false;
 
@@ -318,16 +319,13 @@ onBeforeUnmount(() => {
     isUnmounted = true;
 });
 
-function getRowKey(row: Record<string, unknown>, fallbackIndex: number): string {
-    const raw = toRaw(row);
-    const existing = rowKeyMap.get(raw);
-    if (existing) {
-        return existing;
-    }
+function nextRowKey(): string {
     rowKeyCounter += 1;
-    const key = `matrix-row-${rowKeyCounter}-${fallbackIndex}`;
-    rowKeyMap.set(raw, key);
-    return key;
+    return `matrix-row-${rowKeyCounter}`;
+}
+
+function getRowKey(index: number): string {
+    return rowKeys.value[index] ?? `matrix-row-fallback-${index}`;
 }
 
 const concretePath = computed<string>(() =>
@@ -521,14 +519,39 @@ const effectiveRows = computed<Record<string, unknown>[]>(() => {
     return sourceRows.value;
 });
 
+watch(
+    () => effectiveRows.value.length,
+    (len) => {
+        const nextKeys = rowKeys.value.slice(0, len);
+        while (nextKeys.length < len) {
+            nextKeys.push(nextRowKey());
+        }
+        rowKeys.value = nextKeys;
+        if (expandedKeys.value.size > 0) {
+            const validKeys = new Set(nextKeys);
+            let changed = false;
+            const nextExpanded = new Set<string>();
+            for (const key of expandedKeys.value) {
+                if (validKeys.has(key)) {
+                    nextExpanded.add(key);
+                } else {
+                    changed = true;
+                }
+            }
+            if (changed) {
+                expandedKeys.value = nextExpanded;
+            }
+        }
+    },
+    { immediate: true },
+);
+
 const displayRows = computed(() =>
     effectiveRows.value.map((row, index) => {
         const def = usingPredefinedRowsFallback.value
             ? rowDefs.value[index]
             : resolveRowDef(row, index);
-        const key = usingPredefinedRowsFallback.value
-            ? `matrix-def-${def?.key ?? index}`
-            : getRowKey(row, index);
+        const key = getRowKey(index);
         const label =
             def?.label ??
             (typeof row.label === 'string' && row.label.trim().length > 0
@@ -575,7 +598,7 @@ const summaryCells = computed(() =>
                 formatted: '',
             };
         }
-        const raw = computeMatrixSummary(sourceRows.value, col.key, col.summary);
+        const raw = computeMatrixSummary(effectiveRows.value, col.key, col.summary);
         return {
             key: col.key,
             summary: col.summary,
@@ -639,12 +662,17 @@ function isRowExpanded(rowKey: string): boolean {
 
 function toggleRowExpanded(rowKey: string): void {
     const next = new Set(expandedKeys.value);
-    if (next.has(rowKey)) {
-        next.delete(rowKey);
-    } else {
+    const isExpanding = !next.has(rowKey);
+    if (isExpanding) {
         next.add(rowKey);
+    } else {
+        next.delete(rowKey);
     }
     expandedKeys.value = next;
+
+    if (isExpanding && usingPredefinedRowsFallback.value && isInteractive.value) {
+        emit('update:modelValue', getWritableRows());
+    }
 }
 
 function isOptionChecked(cellValue: unknown, optionValue: string | number): boolean {
@@ -834,14 +862,26 @@ function addRow(): void {
         return;
     }
     const current = sourceRows.value;
+    const nextRowDef = rowDefs.value[current.length];
     let nextRow: Record<string, unknown>;
     if (copyDefaultValueFromLastEntry.value && current.length > 0) {
         const lastRow = current[current.length - 1];
-        nextRow = lastRow ? cloneValue(lastRow) : buildDefaultRow(rowDefs.value[current.length]);
+        if (lastRow) {
+            nextRow = cloneValue(lastRow);
+            delete nextRow.key;
+            delete nextRow._rowKey;
+            delete nextRow.label;
+            if (nextRowDef?.key !== undefined) {
+                nextRow.key = nextRowDef.key;
+            }
+        } else {
+            nextRow = buildDefaultRow(nextRowDef);
+        }
     } else {
-        nextRow = buildDefaultRow(rowDefs.value[current.length]);
+        nextRow = buildDefaultRow(nextRowDef);
     }
     const nextRows = [...current.map((row) => cloneValue(row)), nextRow];
+    rowKeys.value = [...rowKeys.value.slice(0, current.length), nextRowKey()];
     emit('update:modelValue', nextRows);
     focusRowAfterAdd(nextRows.length - 1);
 }
@@ -850,15 +890,13 @@ function removeRow(index: number): void {
     if (!canRemove.value || index < 0 || index >= sourceRows.value.length) {
         return;
     }
-    const removedRow = sourceRows.value[index];
-    if (removedRow) {
-        const removedKey = getRowKey(removedRow, index);
-        if (expandedKeys.value.has(removedKey)) {
-            const nextExpanded = new Set(expandedKeys.value);
-            nextExpanded.delete(removedKey);
-            expandedKeys.value = nextExpanded;
-        }
+    const removedKey = rowKeys.value[index];
+    if (removedKey && expandedKeys.value.has(removedKey)) {
+        const nextExpanded = new Set(expandedKeys.value);
+        nextExpanded.delete(removedKey);
+        expandedKeys.value = nextExpanded;
     }
+    rowKeys.value = rowKeys.value.filter((_, idx) => idx !== index);
     const nextRows = sourceRows.value
         .filter((_, idx) => idx !== index)
         .map((row) => cloneValue(row));
@@ -889,6 +927,10 @@ const iconButtonClasses =
         :field="field"
         :id="id"
         :errors="errors"
+        :warnings="warnings"
+        :positive="positiveMessage"
+        :info="infoMessage"
+        :actionable-errors="actionableErrors"
         :disabled="disabled"
         :readonly="readonly"
         :required="required"
@@ -896,10 +938,18 @@ const iconButtonClasses =
         :use-fieldset="true"
         :hide-chrome="true"
     >
-        <template #default="{ describedBy }">
+        <template #default="{ describedBy, invalid }">
             <div ref="root" class="space-y-2.5" data-slot="matrix-field">
                 <div
-                    class="border-fb-border bg-fb-surface overflow-x-auto rounded-[var(--radius-fb-card)] border"
+                    role="region"
+                    tabindex="0"
+                    :aria-label="`${field.label || 'Matrix'} table`"
+                    :class="
+                        cn(
+                            'border-fb-border bg-fb-surface focus-visible:ring-fb-ring overflow-x-auto rounded-[var(--radius-fb-card)] border focus-visible:outline-none focus-visible:ring-2',
+                            invalid && 'border-fb-danger',
+                        )
+                    "
                     data-matrix-scroll
                 >
                     <table
@@ -1226,84 +1276,106 @@ const iconButtonClasses =
                                                     class="col-span-12 space-y-1 sm:col-span-6"
                                                 >
                                                     <label
+                                                        v-if="detailField.component === 'checkbox'"
                                                         :for="detailInputId(item.index, detailField.name)"
-                                                        class="text-fb-foreground block text-xs font-medium"
+                                                        :class="
+                                                            cn(
+                                                                'fb-touch-target text-fb-foreground inline-flex cursor-pointer items-center gap-2 text-xs font-medium',
+                                                                (disabled || readonly || detailField.disabled || detailField.readonly) &&
+                                                                    'cursor-not-allowed opacity-60',
+                                                            )
+                                                        "
                                                     >
-                                                        {{ detailField.label }}
-                                                        <span
-                                                            v-if="detailField.required"
-                                                            aria-hidden="true"
-                                                            class="text-fb-danger ms-0.5"
-                                                        >*</span>
+                                                        <input
+                                                            :id="detailInputId(item.index, detailField.name)"
+                                                            type="checkbox"
+                                                            :checked="Boolean(item.row[detailField.name])"
+                                                            :disabled="disabled || readonly || detailField.disabled || detailField.readonly"
+                                                            :required="detailField.required"
+                                                            class="border-fb-border text-fb-primary focus-visible:ring-fb-ring size-4 rounded-[4px] focus-visible:outline-none focus-visible:ring-2"
+                                                            @change="handleFallbackDetailInput(item.index, detailField, $event)"
+                                                        />
+                                                        <span>
+                                                            {{ detailField.label }}
+                                                            <span
+                                                                v-if="detailField.required"
+                                                                aria-hidden="true"
+                                                                class="text-fb-danger ms-0.5"
+                                                            >*</span>
+                                                        </span>
                                                     </label>
 
-                                                    <textarea
-                                                        v-if="detailField.component === 'textarea'"
-                                                        :id="detailInputId(item.index, detailField.name)"
-                                                        :value="getStringCellValue(item.row, detailField.name)"
-                                                        :placeholder="detailField.placeholder ?? undefined"
-                                                        :disabled="disabled || detailField.disabled"
-                                                        :readonly="readonly || detailField.readonly"
-                                                        :required="detailField.required"
-                                                        rows="2"
-                                                        :class="cellInputClasses"
-                                                        @input="handleFallbackDetailInput(item.index, detailField, $event)"
-                                                    />
-                                                    <select
-                                                        v-else-if="detailField.component === 'select'"
-                                                        :id="detailInputId(item.index, detailField.name)"
-                                                        :value="getStringCellValue(item.row, detailField.name)"
-                                                        :disabled="disabled || readonly || detailField.disabled || detailField.readonly"
-                                                        :required="detailField.required"
-                                                        :class="cellInputClasses"
-                                                        @change="handleFallbackDetailInput(item.index, detailField, $event)"
-                                                    >
-                                                        <option value="">
-                                                            {{ detailField.placeholder || 'Select...' }}
-                                                        </option>
-                                                        <option
-                                                            v-for="opt in detailField.options"
-                                                            :key="`${typeof opt.value}:${String(opt.value)}`"
-                                                            :value="String(opt.value)"
-                                                            :disabled="opt.disabled"
+                                                    <template v-else>
+                                                        <label
+                                                            :for="detailInputId(item.index, detailField.name)"
+                                                            class="text-fb-foreground block text-xs font-medium"
                                                         >
-                                                            {{ opt.label }}
-                                                        </option>
-                                                    </select>
-                                                    <input
-                                                        v-else-if="detailField.component === 'checkbox'"
-                                                        :id="detailInputId(item.index, detailField.name)"
-                                                        type="checkbox"
-                                                        :checked="Boolean(item.row[detailField.name])"
-                                                        :disabled="disabled || readonly || detailField.disabled || detailField.readonly"
-                                                        :required="detailField.required"
-                                                        class="border-fb-border text-fb-primary focus-visible:ring-fb-ring size-4 rounded-[4px] focus-visible:outline-none focus-visible:ring-2"
-                                                        @change="handleFallbackDetailInput(item.index, detailField, $event)"
-                                                    />
-                                                    <input
-                                                        v-else-if="detailField.component === 'number'"
-                                                        :id="detailInputId(item.index, detailField.name)"
-                                                        type="number"
-                                                        :value="getNumberCellValue(item.row, detailField.name)"
-                                                        :placeholder="detailField.placeholder ?? undefined"
-                                                        :disabled="disabled || detailField.disabled"
-                                                        :readonly="readonly || detailField.readonly"
-                                                        :required="detailField.required"
-                                                        :class="cn(cellInputClasses, 'tabular-nums')"
-                                                        @input="handleFallbackDetailInput(item.index, detailField, $event)"
-                                                    />
-                                                    <input
-                                                        v-else
-                                                        :id="detailInputId(item.index, detailField.name)"
-                                                        type="text"
-                                                        :value="getStringCellValue(item.row, detailField.name)"
-                                                        :placeholder="detailField.placeholder ?? undefined"
-                                                        :disabled="disabled || detailField.disabled"
-                                                        :readonly="readonly || detailField.readonly"
-                                                        :required="detailField.required"
-                                                        :class="cellInputClasses"
-                                                        @input="handleFallbackDetailInput(item.index, detailField, $event)"
-                                                    />
+                                                            {{ detailField.label }}
+                                                            <span
+                                                                v-if="detailField.required"
+                                                                aria-hidden="true"
+                                                                class="text-fb-danger ms-0.5"
+                                                            >*</span>
+                                                        </label>
+
+                                                        <textarea
+                                                            v-if="detailField.component === 'textarea'"
+                                                            :id="detailInputId(item.index, detailField.name)"
+                                                            :value="getStringCellValue(item.row, detailField.name)"
+                                                            :placeholder="detailField.placeholder ?? undefined"
+                                                            :disabled="disabled || detailField.disabled"
+                                                            :readonly="readonly || detailField.readonly"
+                                                            :required="detailField.required"
+                                                            rows="2"
+                                                            :class="cellInputClasses"
+                                                            @input="handleFallbackDetailInput(item.index, detailField, $event)"
+                                                        />
+                                                        <select
+                                                            v-else-if="detailField.component === 'select'"
+                                                            :id="detailInputId(item.index, detailField.name)"
+                                                            :value="getStringCellValue(item.row, detailField.name)"
+                                                            :disabled="disabled || readonly || detailField.disabled || detailField.readonly"
+                                                            :required="detailField.required"
+                                                            :class="cellInputClasses"
+                                                            @change="handleFallbackDetailInput(item.index, detailField, $event)"
+                                                        >
+                                                            <option value="">
+                                                                {{ detailField.placeholder || 'Select...' }}
+                                                            </option>
+                                                            <option
+                                                                v-for="opt in detailField.options"
+                                                                :key="`${typeof opt.value}:${String(opt.value)}`"
+                                                                :value="String(opt.value)"
+                                                                :disabled="opt.disabled"
+                                                            >
+                                                                {{ opt.label }}
+                                                            </option>
+                                                        </select>
+                                                        <input
+                                                            v-else-if="detailField.component === 'number'"
+                                                            :id="detailInputId(item.index, detailField.name)"
+                                                            type="number"
+                                                            :value="getNumberCellValue(item.row, detailField.name)"
+                                                            :placeholder="detailField.placeholder ?? undefined"
+                                                            :disabled="disabled || detailField.disabled"
+                                                            :readonly="readonly || detailField.readonly"
+                                                            :required="detailField.required"
+                                                            :class="cn(cellInputClasses, 'tabular-nums')"
+                                                            @input="handleFallbackDetailInput(item.index, detailField, $event)"
+                                                        />
+                                                        <input
+                                                            v-else
+                                                            :id="detailInputId(item.index, detailField.name)"
+                                                            type="text"
+                                                            :value="getStringCellValue(item.row, detailField.name)"
+                                                            :placeholder="detailField.placeholder ?? undefined"
+                                                            :disabled="disabled || detailField.disabled"
+                                                            :readonly="readonly || detailField.readonly"
+                                                            :required="detailField.required"
+                                                            :class="cellInputClasses"
+                                                            @input="handleFallbackDetailInput(item.index, detailField, $event)"
+                                                        />
+                                                    </template>
                                                 </div>
                                             </template>
                                         </div>

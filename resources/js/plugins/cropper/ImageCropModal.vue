@@ -56,6 +56,8 @@ export const CROP_MIN_ZOOM = 1;
 export const CROP_MAX_ZOOM = 3;
 export const CROP_ZOOM_STEP = 0.05;
 export const DEFAULT_CROP_ASPECT_TOLERANCE = 0.02;
+export const MAX_EXPORT_DIMENSION = 4096;
+export const MAX_EXPORT_PIXELS = 16_000_000;
 
 const SUPPORTED_OUTPUT_MIMES = new Set<string>(['image/png', 'image/jpeg', 'image/webp']);
 
@@ -101,6 +103,30 @@ export function clampCropPan(pan: number, maxPan: number): number {
     return normalizeZero(Math.max(-maxPan, Math.min(maxPan, pan)));
 }
 
+export function clampExportDimensions(
+    width: number,
+    height: number,
+): { outputWidth: number; outputHeight: number } {
+    let outW = Math.max(1, Math.round(width));
+    let outH = Math.max(1, Math.round(height));
+
+    const maxSide = Math.max(outW, outH);
+    if (maxSide > MAX_EXPORT_DIMENSION) {
+        const sideScale = MAX_EXPORT_DIMENSION / maxSide;
+        outW = Math.max(1, Math.min(MAX_EXPORT_DIMENSION, Math.round(outW * sideScale)));
+        outH = Math.max(1, Math.min(MAX_EXPORT_DIMENSION, Math.round(outH * sideScale)));
+    }
+
+    const pixels = outW * outH;
+    if (pixels > MAX_EXPORT_PIXELS) {
+        const pixelScale = Math.sqrt(MAX_EXPORT_PIXELS / pixels);
+        outW = Math.max(1, Math.floor(outW * pixelScale));
+        outH = Math.max(1, Math.floor(outH * pixelScale));
+    }
+
+    return { outputWidth: outW, outputHeight: outH };
+}
+
 function computeOutputDimensions(
     cropWidth: number,
     cropHeight: number,
@@ -109,10 +135,7 @@ function computeOutputDimensions(
     tolerance: number,
 ): { outputWidth: number; outputHeight: number } {
     if (!hasLockedRatio) {
-        return {
-            outputWidth: Math.max(1, Math.round(cropWidth)),
-            outputHeight: Math.max(1, Math.round(cropHeight)),
-        };
+        return clampExportDimensions(cropWidth, cropHeight);
     }
 
     const safeTolerance =
@@ -159,7 +182,7 @@ function computeOutputDimensions(
         outH = bestH;
     }
 
-    return { outputWidth: outW, outputHeight: outH };
+    return clampExportDimensions(outW, outH);
 }
 
 export function computeCropRect(input: CropGeometryInput): CropRect {
@@ -356,12 +379,16 @@ const statusAnnouncement = shallowRef('');
 let activeObjectUrl: string | null = null;
 let loadedImage: HTMLImageElement | null = null;
 let loadSeq = 0;
+let isUnmounted = false;
 
 let activePointerId: number | null = null;
 let dragStartX = 0;
 let dragStartY = 0;
 let dragStartPanX = 0;
 let dragStartPanY = 0;
+let dragBoundsWidth = 0;
+let dragBoundsHeight = 0;
+let pendingDragRafId: number | null = null;
 
 let viewportObserver: ResizeObserver | null = null;
 
@@ -470,7 +497,31 @@ const iconButtonClasses = computed(() =>
     ),
 );
 
+function cancelPendingDragFrame(): void {
+    if (pendingDragRafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(pendingDragRafId);
+    }
+    pendingDragRafId = null;
+}
+
+function scheduleDragPreview(): void {
+    if (typeof requestAnimationFrame !== 'function') {
+        drawPreview();
+        return;
+    }
+    if (pendingDragRafId !== null) {
+        return;
+    }
+    pendingDragRafId = requestAnimationFrame(() => {
+        pendingDragRafId = null;
+        if (!isUnmounted && imageReady.value) {
+            drawPreview();
+        }
+    });
+}
+
 function stopActiveDrag(): void {
+    cancelPendingDragFrame();
     const viewport = viewportRef.value;
     if (viewport && activePointerId !== null) {
         try {
@@ -482,6 +533,8 @@ function stopActiveDrag(): void {
         }
     }
     activePointerId = null;
+    dragBoundsWidth = 0;
+    dragBoundsHeight = 0;
     isDragging.value = false;
 }
 
@@ -761,6 +814,7 @@ watch(
 );
 
 onBeforeUnmount(() => {
+    isUnmounted = true;
     stopActiveDrag();
     viewportObserver?.disconnect();
     viewportObserver = null;
@@ -807,6 +861,11 @@ function handleReset(): void {
     resetTransformState();
     statusAnnouncement.value = 'Crop reset';
     drawPreview();
+    void nextTick(() => {
+        if (!isUnmounted) {
+            viewportRef.value?.focus();
+        }
+    });
 }
 
 function handleViewportKeydown(event: KeyboardEvent): void {
@@ -868,6 +927,9 @@ function handlePointerDown(event: PointerEvent): void {
         return;
     }
 
+    const bounds = viewport.getBoundingClientRect();
+    dragBoundsWidth = bounds.width;
+    dragBoundsHeight = bounds.height;
     activePointerId = event.pointerId;
     dragStartX = event.clientX;
     dragStartY = event.clientY;
@@ -887,29 +949,27 @@ function handlePointerMove(event: PointerEvent): void {
         return;
     }
 
-    const viewport = viewportRef.value;
-    if (!viewport) {
-        return;
-    }
-
-    const bounds = viewport.getBoundingClientRect();
     const rect = cropRect.value;
-    const scaleX = bounds.width > 0 ? rect.width / bounds.width : 1;
-    const scaleY = bounds.height > 0 ? rect.height / bounds.height : 1;
+    const scaleX = dragBoundsWidth > 0 ? rect.width / dragBoundsWidth : 1;
+    const scaleY = dragBoundsHeight > 0 ? rect.height / dragBoundsHeight : 1;
 
     const deltaX = event.clientX - dragStartX;
     const deltaY = event.clientY - dragStartY;
 
     panX.value = clampCropPan(dragStartPanX - deltaX * scaleX, rect.maxPanX);
     panY.value = clampCropPan(dragStartPanY - deltaY * scaleY, rect.maxPanY);
-    drawPreview();
+    scheduleDragPreview();
 }
 
 function handlePointerUp(event: PointerEvent): void {
     if (event.pointerId !== activePointerId) {
         return;
     }
+    const hadPendingFrame = pendingDragRafId !== null;
     stopActiveDrag();
+    if (hadPendingFrame && imageReady.value && !isUnmounted) {
+        drawPreview();
+    }
     announcePosition();
 }
 
@@ -967,8 +1027,14 @@ function handleApply(): void {
     offscreen.width = rect.outputWidth;
     offscreen.height = rect.outputHeight;
 
+    const releaseOffscreen = (): void => {
+        offscreen.width = 0;
+        offscreen.height = 0;
+    };
+
     const ctx = offscreen.getContext('2d');
     if (!ctx) {
+        releaseOffscreen();
         isExporting.value = false;
         cropError.value = 'Canvas rendering is unavailable in this browser.';
         return;
@@ -986,6 +1052,7 @@ function handleApply(): void {
     );
 
     if (typeof offscreen.toBlob !== 'function') {
+        releaseOffscreen();
         isExporting.value = false;
         cropError.value = 'Failed to export the cropped image. Please try again.';
         return;
@@ -993,6 +1060,7 @@ function handleApply(): void {
 
     try {
         const onBlob = (blob: Blob | null): void => {
+            releaseOffscreen();
             if (captureSeq !== loadSeq) {
                 isExporting.value = false;
                 return;
@@ -1019,6 +1087,7 @@ function handleApply(): void {
             offscreen.toBlob(onBlob, outputMime, quality);
         }
     } catch {
+        releaseOffscreen();
         isExporting.value = false;
         cropError.value = 'Failed to export the cropped image. Please try again.';
     }
