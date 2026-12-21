@@ -155,7 +155,7 @@ class RichText extends AbstractField implements ProvidesFakeData, ProvidesJsonSc
                 return $value;
             }
 
-            if (strlen($value) > HtmlSanitizer::MAX_INPUT_BYTES) {
+            if (strlen($value) > HtmlSanitizer::MAX_INPUT_BYTES || HtmlSanitizer::exceedsMaxNestingDepth($value)) {
                 return $value;
             }
 
@@ -195,8 +195,18 @@ class RichText extends AbstractField implements ProvidesFakeData, ProvidesJsonSc
         }
 
         $rules[] = static function (string $attribute, mixed $value, Closure $fail): void {
-            if (is_string($value) && strlen($value) > HtmlSanitizer::MAX_INPUT_BYTES) {
+            if (! is_string($value)) {
+                return;
+            }
+
+            if (strlen($value) > HtmlSanitizer::MAX_INPUT_BYTES) {
                 $fail("The {$attribute} field must not exceed ".HtmlSanitizer::MAX_INPUT_BYTES.' bytes.');
+
+                return;
+            }
+
+            if (HtmlSanitizer::exceedsMaxNestingDepth($value)) {
+                $fail("The {$attribute} field must not exceed ".HtmlSanitizer::MAX_RAW_NESTING_DEPTH.' levels of nested HTML tags.');
             }
         };
 
