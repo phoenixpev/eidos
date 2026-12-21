@@ -10,6 +10,7 @@ use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
 use Eidos\Forms\Http\Controllers\PlaygroundController;
+use Eidos\Forms\Http\Middleware\RunFormMiddleware;
 use Eidos\Forms\SchemaSerializer;
 use Eidos\Forms\Support\DevToolsGate;
 use Eidos\Forms\Support\Redactor;
@@ -49,6 +50,42 @@ final class PgGateSampleForm extends AbstractForm
             PasswordInput::make('password')->required(),
             TextInput::make('api_secret')->redacted()->required(),
             TextInput::make('recovery_note')->encrypted(),
+        ];
+    }
+
+    public function handle(mixed $data): mixed
+    {
+        return $data;
+    }
+}
+
+final class PgGateRecordScopedForm extends AbstractForm
+{
+    public function id(): string
+    {
+        return 'pg-gate-record-scoped';
+    }
+
+    public function configure(FormConfig $config): void
+    {
+        $config->endpoint('/api/pg-gate-record-scoped', 'POST');
+    }
+
+    public function schema(): array
+    {
+        return [
+            TextInput::make('title')->required(),
+            TextInput::make('vip_note')
+                ->canSee(static function (array $context): bool {
+                    $record = $context['record'] ?? null;
+
+                    return $record instanceof TestUser && $record->name === 'VIP Record';
+                })
+                ->canEdit(static function (array $context): bool {
+                    $record = $context['record'] ?? null;
+
+                    return $record instanceof TestUser && $record->name === 'VIP Record';
+                }),
         ];
     }
 
@@ -332,4 +369,40 @@ it('validates seed, enforces defense-in-depth 404, and returns deterministic fak
     expect($decoded['seed'])->toBe(42);
     expect($decoded['values'])->toHaveKeys(['email', 'password', 'api_secret', 'recovery_note']);
     expect($decoded['redactedPaths'])->toContain('password', 'api_secret', 'recovery_note');
+});
+
+it('prefers the RunFormMiddleware form instance in PlaygroundController::fakeData so record-dependent rules apply', function (): void {
+    $registry = $this->app->make(FormBuilderRegistry::class);
+    $registry->register(PgGateRecordScopedForm::class);
+
+    config()->set('form-builder.dev.inspector_enabled', true);
+
+    $controller = $this->app->make(PlaygroundController::class);
+    $vipRecord = new TestUser(['name' => 'VIP Record', 'email' => 'vip@test.local']);
+    $standardRecord = new TestUser(['name' => 'Standard Record', 'email' => 'std@test.local']);
+
+    // Without FORM_ATTRIBUTE, fallback resolution has no record so vip_note is omitted.
+    $fallbackResponse = $controller->fakeData(
+        Request::create('/_form-builder/pg-gate-record-scoped/dev/fake-data', 'POST', ['seed' => 42]),
+        'pg-gate-record-scoped',
+    );
+    expect($fallbackResponse->getStatusCode())->toBe(200);
+    $fallbackPayload = json_decode((string) $fallbackResponse->getContent(), true, 512, JSON_THROW_ON_ERROR);
+    expect($fallbackPayload['values'])->toHaveKey('title')->not->toHaveKey('vip_note');
+
+    // With FORM_ATTRIBUTE bound to a VIP record, vip_note is generated.
+    $vipRequest = Request::create('/_form-builder/pg-gate-record-scoped/dev/fake-data', 'POST', ['seed' => 42]);
+    $vipRequest->attributes->set(RunFormMiddleware::FORM_ATTRIBUTE, PgGateRecordScopedForm::make()->forRecord($vipRecord));
+    $vipResponse = $controller->fakeData($vipRequest, 'pg-gate-record-scoped');
+    expect($vipResponse->getStatusCode())->toBe(200);
+    $vipPayload = json_decode((string) $vipResponse->getContent(), true, 512, JSON_THROW_ON_ERROR);
+    expect($vipPayload['values'])->toHaveKeys(['title', 'vip_note']);
+
+    // With FORM_ATTRIBUTE bound to a non-VIP record, vip_note is omitted.
+    $stdRequest = Request::create('/_form-builder/pg-gate-record-scoped/dev/fake-data', 'POST', ['seed' => 42]);
+    $stdRequest->attributes->set(RunFormMiddleware::FORM_ATTRIBUTE, PgGateRecordScopedForm::make()->forRecord($standardRecord));
+    $stdResponse = $controller->fakeData($stdRequest, 'pg-gate-record-scoped');
+    expect($stdResponse->getStatusCode())->toBe(200);
+    $stdPayload = json_decode((string) $stdResponse->getContent(), true, 512, JSON_THROW_ON_ERROR);
+    expect($stdPayload['values'])->toHaveKey('title')->not->toHaveKey('vip_note');
 });

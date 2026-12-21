@@ -8,6 +8,7 @@ use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Support\FormLinter;
 use Illuminate\Console\Command;
+use stdClass;
 use Throwable;
 
 final class CheckFormsCommand extends Command
@@ -52,7 +53,7 @@ final class CheckFormsCommand extends Command
                                     'severity' => 'error',
                                     'path' => null,
                                     'message' => $message,
-                                    'meta' => [],
+                                    'meta' => new stdClass,
                                 ],
                             ],
                         ],
@@ -83,7 +84,7 @@ final class CheckFormsCommand extends Command
                             'severity' => 'error',
                             'path' => null,
                             'message' => $target['error'],
-                            'meta' => [],
+                            'meta' => new stdClass,
                         ],
                     ],
                 ];
@@ -104,7 +105,7 @@ final class CheckFormsCommand extends Command
                             'severity' => 'error',
                             'path' => null,
                             'message' => "Form [{$target['key']}] could not be resolved.",
-                            'meta' => [],
+                            'meta' => new stdClass,
                         ],
                     ],
                 ];
@@ -310,7 +311,7 @@ final class CheckFormsCommand extends Command
      *         key: string,
      *         class: string,
      *         ok: bool,
-     *         diagnostics: list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>}>,
+     *         diagnostics: list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>|stdClass}>,
      *     }>,
      * }  $payload
      */

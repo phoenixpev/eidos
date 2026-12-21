@@ -28,6 +28,7 @@ use Eidos\Forms\Layouts\Repeater;
 use InvalidArgumentException;
 use ReflectionClass;
 use ReflectionObject;
+use stdClass;
 
 final class FormLinter
 {
@@ -50,7 +51,7 @@ final class FormLinter
      *         severity: 'error'|'warning',
      *         path: string|null,
      *         message: string,
-     *         meta: array<string, mixed>,
+     *         meta: array<string, mixed>|stdClass,
      *     }>,
      * }
      */
@@ -60,10 +61,10 @@ final class FormLinter
         $nodes = $form->resolvedSchema();
         $computedVariables = $config->getComputedVariables();
 
-        /** @var list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>}> $diagnostics */
+        /** @var list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>|stdClass}> $diagnostics */
         $diagnostics = [];
 
-        /** @var array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, list<string>>}> $scopes */
+        /** @var array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, array{typeKey: string, dataKey: string, blockScopeIds: list<string>}>}> $scopes */
         $scopes = [
             '' => [
                 'parent' => null,
@@ -259,9 +260,9 @@ final class FormLinter
     /**
      * @param  list<NodeContract>  $nodes
      * @param  array<string, int>  $gridColumns
-     * @param  array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, list<string>>}>  $scopes
+     * @param  array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, array{typeKey: string, dataKey: string, blockScopeIds: list<string>}>}>  $scopes
      * @param  list<array{scopeId: string, path: string, graphId: string, node: NodeContract}>  $collectedNodes
-     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>}>  $diagnostics
+     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>|stdClass}>  $diagnostics
      */
     private function collectNodes(
         array $nodes,
@@ -341,7 +342,11 @@ final class FormLinter
                     }
 
                     $scope = $scopes[$scopeId];
-                    $scope['blockBuilderScopes'][$builderPath] = $blockScopeIds;
+                    $scope['blockBuilderScopes'][$builderPath] = [
+                        'typeKey' => $node->getTypeKey(),
+                        'dataKey' => $node->getDataKey(),
+                        'blockScopeIds' => $blockScopeIds,
+                    ];
                     $scopes[$scopeId] = $scope;
 
                     continue;
@@ -453,8 +458,8 @@ final class FormLinter
     }
 
     /**
-     * @param  array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, list<string>>}>  $scopes
-     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>}>  $diagnostics
+     * @param  array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, array{typeKey: string, dataKey: string, blockScopeIds: list<string>}>}>  $scopes
+     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>|stdClass}>  $diagnostics
      */
     private function registerDataPath(
         string $scopeId,
@@ -505,10 +510,10 @@ final class FormLinter
     }
 
     /**
-     * @param  array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, list<string>>}>  $scopes
+     * @param  array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, array{typeKey: string, dataKey: string, blockScopeIds: list<string>}>}>  $scopes
      * @param  array<string, string>  $computedVariables
      * @param  array<string, list<string>>  $graph
-     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>}>  $diagnostics
+     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>|stdClass}>  $diagnostics
      */
     private function lintNodeConditions(
         AbstractField|AbstractDisplayElement $node,
@@ -576,10 +581,10 @@ final class FormLinter
     }
 
     /**
-     * @param  array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, list<string>>}>  $scopes
+     * @param  array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, array{typeKey: string, dataKey: string, blockScopeIds: list<string>}>}>  $scopes
      * @param  array<string, string>  $computedVariables
      * @param  array<string, list<string>>  $graph
-     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>}>  $diagnostics
+     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>|stdClass}>  $diagnostics
      */
     private function lintContainerConditions(
         AbstractContainer $container,
@@ -620,9 +625,9 @@ final class FormLinter
     }
 
     /**
-     * @param  array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, list<string>>}>  $scopes
+     * @param  array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, array{typeKey: string, dataKey: string, blockScopeIds: list<string>}>}>  $scopes
      * @param  array<string, string>  $computedVariables
-     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>}>  $diagnostics
+     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>|stdClass}>  $diagnostics
      */
     private function lintActionConditions(
         AbstractAction $action,
@@ -657,10 +662,10 @@ final class FormLinter
     }
 
     /**
-     * @param  array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, list<string>>}>  $scopes
+     * @param  array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, array{typeKey: string, dataKey: string, blockScopeIds: list<string>}>}>  $scopes
      * @param  array<string, string>  $computedVariables
      * @param  array<string, list<string>>  $graph
-     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>}>  $diagnostics
+     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>|stdClass}>  $diagnostics
      */
     private function validateCondition(
         Condition $condition,
@@ -699,10 +704,10 @@ final class FormLinter
     }
 
     /**
-     * @param  array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, list<string>>}>  $scopes
+     * @param  array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, array{typeKey: string, dataKey: string, blockScopeIds: list<string>}>}>  $scopes
      * @param  array<string, string>  $computedVariables
      * @param  array<string, list<string>>  $graph
-     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>}>  $diagnostics
+     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>|stdClass}>  $diagnostics
      */
     private function lintFieldDependencies(
         AbstractField $field,
@@ -795,10 +800,10 @@ final class FormLinter
     }
 
     /**
-     * @param  array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, list<string>>}>  $scopes
+     * @param  array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, array{typeKey: string, dataKey: string, blockScopeIds: list<string>}>}>  $scopes
      * @param  array<string, string>  $computedVariables
      * @param  array<string, list<string>>  $graph
-     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>}>  $diagnostics
+     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>|stdClass}>  $diagnostics
      */
     private function lintFieldFormulas(
         AbstractField $field,
@@ -883,7 +888,7 @@ final class FormLinter
     }
 
     /**
-     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>}>  $diagnostics
+     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>|stdClass}>  $diagnostics
      */
     private function lintProviders(AbstractField $field, string $path, array &$diagnostics): void
     {
@@ -948,7 +953,7 @@ final class FormLinter
 
     /**
      * @param  array<string, int>  $parentGridColumns
-     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>}>  $diagnostics
+     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>|stdClass}>  $diagnostics
      */
     private function lintColumnSpan(
         AbstractField|AbstractDisplayElement|AbstractContainer $node,
@@ -1048,7 +1053,7 @@ final class FormLinter
     }
 
     /**
-     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>}>  $diagnostics
+     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>|stdClass}>  $diagnostics
      */
     private function lintDeprecation(AbstractField|AbstractDisplayElement $node, string $path, array &$diagnostics): void
     {
@@ -1071,7 +1076,7 @@ final class FormLinter
     /**
      * @param  array{enabled: bool, submit: string|null, saveDraft: string|null, escape: 'auto'|'cancel'|false}  $formShortcuts
      * @param  list<AbstractAction>  $actions
-     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>}>  $diagnostics
+     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>|stdClass}>  $diagnostics
      */
     private function lintShortcuts(array $formShortcuts, array $actions, array &$diagnostics): void
     {
@@ -1144,7 +1149,7 @@ final class FormLinter
     }
 
     /**
-     * @param  array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, list<string>>}>  $scopes
+     * @param  array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, array{typeKey: string, dataKey: string, blockScopeIds: list<string>}>}>  $scopes
      * @param  array<string, string>  $computedVariables
      */
     private function referenceExists(
@@ -1185,7 +1190,7 @@ final class FormLinter
     }
 
     /**
-     * @param  array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, list<string>>}>  $scopes
+     * @param  array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, array{typeKey: string, dataKey: string, blockScopeIds: list<string>}>}>  $scopes
      */
     private function pathExistsInScope(string $scopeId, string $path, array $scopes): bool
     {
@@ -1220,16 +1225,31 @@ final class FormLinter
             if (isset($scope['blockBuilderScopes'][$prefix]) && isset($segments[$i + 1])) {
                 $nextSeg = $segments[$i + 1];
                 if ($nextSeg === '*' || ctype_digit($nextSeg)) {
-                    $remainder = implode('.', array_slice($segments, $i + 2));
-                    if ($remainder === '') {
+                    if (! isset($segments[$i + 2])) {
                         return true;
                     }
 
-                    foreach ($scope['blockBuilderScopes'][$prefix] as $blockScopeId) {
-                        if ($this->pathExistsInScope($blockScopeId, $remainder, $scopes)) {
+                    $entry = $scope['blockBuilderScopes'][$prefix];
+                    $envelopeSeg = $segments[$i + 2];
+
+                    if ($envelopeSeg === $entry['typeKey']) {
+                        return ! isset($segments[$i + 3]);
+                    }
+
+                    if ($envelopeSeg === $entry['dataKey']) {
+                        if (! isset($segments[$i + 3])) {
                             return true;
                         }
+
+                        $innerRemainder = implode('.', array_slice($segments, $i + 3));
+                        foreach ($entry['blockScopeIds'] as $blockScopeId) {
+                            if ($this->pathExistsInScope($blockScopeId, $innerRemainder, $scopes)) {
+                                return true;
+                            }
+                        }
                     }
+
+                    return false;
                 }
             }
         }
@@ -1238,7 +1258,7 @@ final class FormLinter
     }
 
     /**
-     * @param  array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, list<string>>}>  $scopes
+     * @param  array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, array{typeKey: string, dataKey: string, blockScopeIds: list<string>}>}>  $scopes
      */
     private function resolveGraphTarget(string $reference, string $scopeId, array $scopes): ?string
     {
@@ -1270,7 +1290,7 @@ final class FormLinter
     }
 
     /**
-     * @param  array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, list<string>>}>  $scopes
+     * @param  array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, array{typeKey: string, dataKey: string, blockScopeIds: list<string>}>}>  $scopes
      */
     private function qualifyGraphId(string $scopeId, string $path, array $scopes): string
     {
@@ -1506,7 +1526,7 @@ final class FormLinter
     /**
      * @param  'error'|'warning'  $severity
      * @param  array<string, mixed>  $meta
-     * @return array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>}
+     * @return array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>|stdClass}
      */
     private function diagnostic(
         string $rule,
@@ -1520,7 +1540,7 @@ final class FormLinter
             'severity' => $severity,
             'path' => $path,
             'message' => $message,
-            'meta' => $meta,
+            'meta' => $meta === [] ? new stdClass : $meta,
         ];
     }
 }
