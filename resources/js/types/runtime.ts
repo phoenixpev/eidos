@@ -233,6 +233,7 @@ export interface FormTelemetryController {
     trackStepDropped: (stepName: string) => void;
     trackValidationFailed: (fieldPath: string, ruleName?: string) => void;
     trackFormSubmitted: (durationMs?: number) => void;
+    flush?: (options?: { keepalive?: boolean }) => void;
 }
 
 export interface FormBuilderRuntime {

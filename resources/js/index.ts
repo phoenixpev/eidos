@@ -85,6 +85,7 @@ export {
 export {
     useFormTelemetry,
     type UseFormTelemetryOptions,
+    type UseFormTelemetryReturn,
 } from './composables/useFormTelemetry';
 export {
     DEFAULT_VIRTUAL_ESTIMATE_SIZE,
@@ -132,6 +133,7 @@ export { default as FormReceiptView } from './components/core/FormReceiptView.vu
 export {
     default as FormSpamField,
     CAPTCHA_FIELD_NAMES,
+    DEFAULT_CUSTOM_CAPTCHA_FIELD,
     getCaptchaFieldName,
 } from './components/core/FormSpamField.vue';
 export { default as FormFieldInline } from './components/core/FormFieldInline.vue';
