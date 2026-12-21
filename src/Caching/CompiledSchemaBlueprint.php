@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Caching;
 
+use Eidos\Forms\Support\SchemaHasher;
+
 /**
  * Immutable, static-only compiled schema blueprint safe to cache across users and Octane requests.
  *
@@ -86,12 +88,12 @@ final readonly class CompiledSchemaBlueprint
         array $formulaAsts = [],
         array $conditionAsts = [],
     ): string {
-        return hash('sha256', json_encode([
-            'nodes' => $nodes,
-            'computedVariables' => $computedVariables,
-            'formulaAsts' => $formulaAsts,
-            'conditionAsts' => $conditionAsts,
-        ], JSON_THROW_ON_ERROR));
+        return SchemaHasher::hashCanonical(
+            nodes: $nodes,
+            computedVariables: $computedVariables,
+            formulaAsts: $formulaAsts,
+            conditionAsts: $conditionAsts,
+        );
     }
 
     /**

@@ -16,6 +16,7 @@ class FormBuilderException extends \RuntimeException
 
     /**
      * @param  array<string, mixed>  $context
+     * @param  array<string, mixed>  $details
      */
     public function __construct(
         string $message = '',
@@ -23,6 +24,7 @@ class FormBuilderException extends \RuntimeException
         public readonly int $statusCode = self::STATUS_CODE,
         public readonly array $context = [],
         ?\Throwable $previous = null,
+        public readonly array $details = [],
     ) {
         parent::__construct($message, $statusCode, $previous);
     }
@@ -40,10 +42,17 @@ class FormBuilderException extends \RuntimeException
      */
     public function toArray(): array
     {
-        return [
+        $payload = [
             'error' => $this->errorCode,
+            'code' => $this->errorCode,
             'message' => $this->getMessage(),
         ];
+
+        if ($this->details !== []) {
+            $payload['details'] = $this->details;
+        }
+
+        return $payload;
     }
 
     public function render(Request $request): Response|false
