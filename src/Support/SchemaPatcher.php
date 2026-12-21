@@ -44,7 +44,7 @@ final class SchemaPatcher implements Countable
      */
     private function __construct(array $nodes = [])
     {
-        $this->baseNodes = array_values($nodes);
+        $this->baseNodes = $nodes;
     }
 
     /**
@@ -259,7 +259,7 @@ final class SchemaPatcher implements Countable
             static function (array $list) use ($offset, $insertNodes): array {
                 array_splice($list, $offset, 0, $insertNodes);
 
-                return array_values($list);
+                return $list;
             },
         );
     }
@@ -438,7 +438,7 @@ final class SchemaPatcher implements Countable
             static function (array $list) use ($offset, $movedNode): array {
                 array_splice($list, $offset, 0, [$movedNode]);
 
-                return array_values($list);
+                return $list;
             },
         );
     }
@@ -458,7 +458,7 @@ final class SchemaPatcher implements Countable
             static function (array $list) use ($index): array {
                 array_splice($list, $index, 1);
 
-                return array_values($list);
+                return $list;
             },
         );
     }
@@ -682,7 +682,7 @@ final class SchemaPatcher implements Countable
             return [$nodes];
         }
 
-        return array_values($nodes);
+        return $nodes;
     }
 
     private function validateTarget(string $target, string $label = 'target'): string
