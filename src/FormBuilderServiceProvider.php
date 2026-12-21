@@ -15,11 +15,13 @@ use Eidos\Forms\Commands\GenerateTypesCommand;
 use Eidos\Forms\Commands\MakeFormCommand;
 use Eidos\Forms\Commands\MakeFormFieldCommand;
 use Eidos\Forms\Commands\MakeOptionProviderCommand;
+use Eidos\Forms\Commands\McpManifestCommand;
 use Eidos\Forms\Commands\PruneDraftsCommand;
 use Eidos\Forms\Commands\PruneTelemetryCommand;
 use Eidos\Forms\Commands\PruneUploadsCommand;
 use Eidos\Forms\Commands\PublishComponentCommand;
 use Eidos\Forms\Compliance\ConsentSnapshotRecorder;
+use Eidos\Forms\Conditions\HiddenStateCleaner;
 use Eidos\Forms\Contracts\FeatureFlagResolverContract;
 use Eidos\Forms\Contracts\FormPluginContract;
 use Eidos\Forms\Contracts\TenantResolverContract;
@@ -36,6 +38,9 @@ use Eidos\Forms\Export\FormHtmlRenderer;
 use Eidos\Forms\Export\JsonSchemaExporter;
 use Eidos\Forms\Formulas\FormulaEvaluator;
 use Eidos\Forms\Formulas\FormulaParser;
+use Eidos\Forms\Mcp\McpDraftTool;
+use Eidos\Forms\Mcp\McpFormServer;
+use Eidos\Forms\Mcp\McpToolRegistry;
 use Eidos\Forms\Persistence\DeferredSubmissionStore;
 use Eidos\Forms\Persistence\DtoHydrator;
 use Eidos\Forms\Persistence\EloquentPersister;
@@ -92,6 +97,7 @@ final class FormBuilderServiceProvider extends ServiceProvider
         'telemetry' => '120,1',
         'guest' => '30,1',
         'reviews' => '60,1',
+        'mcp' => '60,1',
     ];
 
     public function register(): void
@@ -552,6 +558,48 @@ final class FormBuilderServiceProvider extends ServiceProvider
                 );
             },
         );
+
+        $this->app->scoped(
+            McpToolRegistry::class,
+            static fn (Application $app): McpToolRegistry => new McpToolRegistry(
+                registry: $app->make(FormBuilderRegistry::class),
+                serializer: $app->make(SchemaSerializer::class),
+            ),
+        );
+
+        $this->app->scoped(
+            McpDraftTool::class,
+            static fn (Application $app): McpDraftTool => new McpDraftTool(
+                toolRegistry: $app->make(McpToolRegistry::class),
+                serializer: $app->make(SchemaSerializer::class),
+                exporter: $app->make(JsonSchemaExporter::class),
+                cleaner: new HiddenStateCleaner,
+                validator: $app->make(FormValidator::class),
+                drafts: $app->make(DraftManager::class),
+                tenantContext: $app->make(TenantContext::class),
+                spamGuard: $app->make(SpamGuard::class),
+                container: $app,
+            ),
+        );
+
+        $this->app->scoped(
+            McpFormServer::class,
+            static function (Application $app): McpFormServer {
+                $config = $app->bound('config') ? $app->make('config') : null;
+                $rawName = $config instanceof ConfigRepository
+                    ? $config->get('form-builder.mcp.server_name', McpFormServer::DEFAULT_SERVER_NAME)
+                    : McpFormServer::DEFAULT_SERVER_NAME;
+                $rawVersion = $config instanceof ConfigRepository
+                    ? $config->get('form-builder.mcp.server_version', McpFormServer::DEFAULT_SERVER_VERSION)
+                    : McpFormServer::DEFAULT_SERVER_VERSION;
+
+                return new McpFormServer(
+                    draftTool: $app->make(McpDraftTool::class),
+                    serverName: is_string($rawName) && trim($rawName) !== '' ? trim($rawName) : McpFormServer::DEFAULT_SERVER_NAME,
+                    serverVersion: is_string($rawVersion) && trim($rawVersion) !== '' ? trim($rawVersion) : McpFormServer::DEFAULT_SERVER_VERSION,
+                );
+            },
+        );
     }
 
     public function boot(): void
@@ -601,6 +649,7 @@ final class FormBuilderServiceProvider extends ServiceProvider
                 MakeFormCommand::class,
                 MakeFormFieldCommand::class,
                 MakeOptionProviderCommand::class,
+                McpManifestCommand::class,
                 PruneDraftsCommand::class,
                 PruneTelemetryCommand::class,
                 PruneUploadsCommand::class,
