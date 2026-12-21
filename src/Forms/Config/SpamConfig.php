@@ -25,6 +25,16 @@ final readonly class SpamConfig
                 "Invalid spam failure mode [{$this->failureMode}]. Expected 'fail_closed' or 'fail_open'.",
             );
         }
+
+        $captchaDrivers = array_values(array_filter(
+            $this->drivers,
+            static fn (string $driver): bool => $driver !== 'null' && $driver !== 'honeypot',
+        ));
+        if (count($captchaDrivers) > 1) {
+            throw new InvalidArgumentException(
+                'At most one non-honeypot spam/CAPTCHA driver may be configured per form. Got: ['.implode(', ', $captchaDrivers).'].',
+            );
+        }
     }
 
     /**

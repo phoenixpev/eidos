@@ -4,10 +4,13 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Security;
 
+use ArrayObject;
 use Eidos\Forms\Support\Redactor;
+use Illuminate\Contracts\Support\Arrayable;
 use ReflectionMethod;
 use ReflectionReference;
 use stdClass;
+use Throwable;
 
 final class RedactingLogProcessor
 {
@@ -36,6 +39,17 @@ final class RedactingLogProcessor
         'grecaptcharesponse' => true,
         'fbhptoken' => true,
         'spamtoken' => true,
+        'xformbuildersignature' => true,
+        'webhooksecret' => true,
+        'accesstoken' => true,
+        'refreshtoken' => true,
+        'idtoken' => true,
+        'clientsecret' => true,
+        'privatekey' => true,
+        'xapikey' => true,
+        'xcsrftoken' => true,
+        'xxsrftoken' => true,
+        'sessionid' => true,
     ];
 
     /** @var array<string, list<string>> */
@@ -94,6 +108,15 @@ final class RedactingLogProcessor
      */
     public function __invoke(mixed $record): mixed
     {
+        try {
+            return $this->processRecord($record);
+        } catch (Throwable) {
+            return $this->failClosedRecord($record);
+        }
+    }
+
+    private function processRecord(mixed $record): mixed
+    {
         if (is_array($record)) {
             $hasLogSlots = (array_key_exists('context', $record) && is_array($record['context']))
                 || (array_key_exists('extra', $record) && is_array($record['extra']));
@@ -138,6 +161,53 @@ final class RedactingLogProcessor
         return $record;
     }
 
+    private function failClosedRecord(mixed $record): mixed
+    {
+        if (is_array($record)) {
+            $hasLogSlots = (array_key_exists('context', $record) && is_array($record['context']))
+                || (array_key_exists('extra', $record) && is_array($record['extra']));
+            if (! $hasLogSlots) {
+                return ['redaction_error' => Redactor::MASK];
+            }
+
+            if (array_key_exists('context', $record) && is_array($record['context'])) {
+                $record['context'] = ['redaction_error' => Redactor::MASK];
+            }
+
+            if (array_key_exists('extra', $record) && is_array($record['extra'])) {
+                $record['extra'] = ['redaction_error' => Redactor::MASK];
+            }
+
+            return $record;
+        }
+
+        if (is_object($record) && is_a($record, $this->monologLogRecordClass()) && method_exists($record, 'with')) {
+            try {
+                $args = [];
+                if (property_exists($record, 'context') && is_array($record->context) && $record->context !== []) {
+                    $args['context'] = ['redaction_error' => Redactor::MASK];
+                }
+
+                if (property_exists($record, 'extra') && is_array($record->extra) && $record->extra !== []) {
+                    $args['extra'] = ['redaction_error' => Redactor::MASK];
+                }
+
+                if ($args === []) {
+                    return $record;
+                }
+
+                $withMethod = new ReflectionMethod($record, 'with');
+                if ($withMethod->isPublic()) {
+                    return $withMethod->invokeArgs($record, $args);
+                }
+            } catch (Throwable) {
+                // Fall through to returning a fully masked fallback payload.
+            }
+        }
+
+        return ['redaction_error' => Redactor::MASK];
+    }
+
     /**
      * @param  array<array-key, mixed>  $data
      * @param  list<string>  $segments
@@ -156,7 +226,7 @@ final class RedactingLogProcessor
 
         foreach ($data as $key => $value) {
             $keyStr = is_int($key) ? (string) $key : $key;
-            $nextSegments = [...$segments, strtolower($keyStr)];
+            $nextSegments = $this->appendSegments($segments, $keyStr);
 
             if ($this->shouldRedact($key, $nextSegments)) {
                 $result[$key] = Redactor::MASK;
@@ -201,12 +271,48 @@ final class RedactingLogProcessor
         array $seenRefs,
         array $seenObjects,
     ): mixed {
+        if ($value instanceof Throwable) {
+            return $value;
+        }
+
         if (is_array($value)) {
             if ($depth >= $this->maxDepth) {
                 return Redactor::MASK;
             }
 
             return $this->redactArray($value, $segments, $depth, $seenRefs, $seenObjects);
+        }
+
+        if ($value instanceof ArrayObject) {
+            if ($depth >= $this->maxDepth) {
+                return Redactor::MASK;
+            }
+
+            $objectId = spl_object_id($value);
+            if (isset($seenObjects[$objectId])) {
+                return self::CIRCULAR_MASK;
+            }
+
+            $childSeenObjects = $seenObjects;
+            $childSeenObjects[$objectId] = true;
+
+            return $this->redactArray($value->getArrayCopy(), $segments, $depth, $seenRefs, $childSeenObjects);
+        }
+
+        if ($value instanceof Arrayable) {
+            if ($depth >= $this->maxDepth) {
+                return Redactor::MASK;
+            }
+
+            $objectId = spl_object_id($value);
+            if (isset($seenObjects[$objectId])) {
+                return self::CIRCULAR_MASK;
+            }
+
+            $childSeenObjects = $seenObjects;
+            $childSeenObjects[$objectId] = true;
+
+            return $this->redactArray($value->toArray(), $segments, $depth, $seenRefs, $childSeenObjects);
         }
 
         if ($value instanceof stdClass) {
@@ -227,7 +333,7 @@ final class RedactingLogProcessor
 
             foreach ($vars as $prop => $propValue) {
                 $propName = strval($prop);
-                $nextSegments = [...$segments, strtolower($propName)];
+                $nextSegments = $this->appendSegments($segments, $propName);
 
                 if ($this->shouldRedact($propName, $nextSegments)) {
                     $redacted[$propName] = Redactor::MASK;
@@ -248,6 +354,24 @@ final class RedactingLogProcessor
         }
 
         return $value;
+    }
+
+    /**
+     * @param  list<string>  $segments
+     * @return list<string>
+     */
+    private function appendSegments(array $segments, string $key): array
+    {
+        if (! str_contains($key, '.')) {
+            return [...$segments, strtolower($key)];
+        }
+
+        $parts = array_values(array_filter(
+            array_map(static fn (string $part): string => strtolower(trim($part)), explode('.', $key)),
+            static fn (string $part): bool => $part !== '',
+        ));
+
+        return [...$segments, ...$parts];
     }
 
     /**

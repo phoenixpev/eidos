@@ -30,6 +30,11 @@ final class DompdfPdfDriver implements PdfDriverContract
         $this->invoke($dompdfOptions, 'set', ['isRemoteEnabled', $this->enableRemote]);
         $this->invoke($dompdfOptions, 'set', ['isPhpEnabled', false]);
 
+        if (! $this->enableRemote) {
+            $this->invoke($dompdfOptions, 'set', ['chroot', [sys_get_temp_dir()]]);
+            $this->invoke($dompdfOptions, 'set', ['allowedProtocols', ['data://' => ['rules' => []]]]);
+        }
+
         $dompdf = (new ReflectionClass($this->dompdfClass))->newInstance($dompdfOptions);
         $this->invoke($dompdf, 'setPaper', [$options->paper, $options->orientation]);
         $this->invoke($dompdf, 'loadHtml', [$html, 'UTF-8']);
@@ -43,6 +48,10 @@ final class DompdfPdfDriver implements PdfDriverContract
         $maxPdfBytes = max(1, $this->maxPdfBytes);
         if (strlen($output) > $maxPdfBytes) {
             throw new FormBuilderException('Generated PDF exceeds the maximum allowed size.', 'pdf_too_large', 413);
+        }
+
+        if (! str_starts_with($output, '%PDF-')) {
+            throw new FormBuilderException('PDF rendering returned an invalid PDF document.', 'pdf_render_failed', 502);
         }
 
         return $output;

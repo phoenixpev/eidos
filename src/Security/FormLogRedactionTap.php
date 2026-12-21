@@ -5,16 +5,18 @@ declare(strict_types=1);
 namespace Eidos\Forms\Security;
 
 use Illuminate\Container\Container as IlluminateContainer;
+use Illuminate\Contracts\Container\Container;
 use ReflectionMethod;
 
 final class FormLogRedactionTap
 {
     public function __construct(
         private readonly ?RedactingLogProcessor $processor = null,
+        private readonly ?Container $container = null,
     ) {}
 
     /**
-     * Attach RedactingLogProcessor to a Laravel/Monolog logger channel when supported.
+     * Attach RedactingLogProcessor (or an Octane-safe container proxy) to a Laravel/Monolog logger channel.
      */
     public function __invoke(mixed $logger): void
     {
@@ -27,21 +29,21 @@ final class FormLogRedactionTap
             return;
         }
 
-        $processor = $this->resolveProcessor();
+        $candidate = $this->processor ?? $this->createContainerProxy($this->container);
 
-        if ($this->alreadyAttached($target, $processor)) {
+        if ($this->alreadyAttached($target, $candidate)) {
             return;
         }
 
         $pushProcessor = new ReflectionMethod($target, 'pushProcessor');
         if ($pushProcessor->isPublic()) {
-            $pushProcessor->invoke($target, $processor);
+            $pushProcessor->invoke($target, $candidate);
         }
     }
 
     private function isEnabled(): bool
     {
-        $container = IlluminateContainer::getInstance();
+        $container = $this->container ?? IlluminateContainer::getInstance();
         if (! $container->bound('config')) {
             return true;
         }
@@ -72,21 +74,27 @@ final class FormLogRedactionTap
         return null;
     }
 
-    private function resolveProcessor(): RedactingLogProcessor
+    private function createContainerProxy(?Container $container): object
     {
-        if ($this->processor !== null) {
-            return $this->processor;
-        }
+        return new readonly class($container)
+        {
+            public function __construct(
+                private ?Container $container,
+            ) {}
 
-        $container = IlluminateContainer::getInstance();
-        if ($container->bound(RedactingLogProcessor::class)) {
-            return $container->make(RedactingLogProcessor::class);
-        }
+            public function __invoke(mixed $record): mixed
+            {
+                $resolvedContainer = $this->container ?? IlluminateContainer::getInstance();
+                $processor = $resolvedContainer->bound(RedactingLogProcessor::class)
+                    ? $resolvedContainer->make(RedactingLogProcessor::class)
+                    : new RedactingLogProcessor;
 
-        return new RedactingLogProcessor;
+                return $processor($record);
+            }
+        };
     }
 
-    private function alreadyAttached(object $target, RedactingLogProcessor $processor): bool
+    private function alreadyAttached(object $target, object $candidate): bool
     {
         if (! method_exists($target, 'getProcessors')) {
             return false;
@@ -103,7 +111,15 @@ final class FormLogRedactionTap
         }
 
         foreach ($existing as $item) {
-            if ($item === $processor) {
+            if ($this->processor !== null) {
+                if ($item === $candidate) {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if (is_object($item) && $item::class === $candidate::class) {
                 return true;
             }
         }

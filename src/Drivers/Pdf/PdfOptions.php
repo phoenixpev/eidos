@@ -132,14 +132,15 @@ final readonly class PdfOptions
 
     public function sanitizedFilename(): string
     {
-        $stripped = preg_replace('/[\x00-\x1F\x7F\/\\\\":*?<>|]+/', '-', $this->filename);
+        $base = preg_replace('/\.pdf\z/i', '', $this->filename) ?? $this->filename;
+        $stripped = preg_replace('/[^\x20-\x7E]+|[\/\\\\";:*?<>|]+/', '-', $base);
         $clean = is_string($stripped) ? trim($stripped, ' .-') : '';
 
         if ($clean === '') {
             return 'form.pdf';
         }
 
-        return str_ends_with(strtolower($clean), '.pdf') ? $clean : "{$clean}.pdf";
+        return "{$clean}.pdf";
     }
 
     /**
