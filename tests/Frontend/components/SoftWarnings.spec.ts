@@ -798,7 +798,7 @@ describe('SoftWarnings (Sub-Epic 2D.2)', () => {
             expect(externalLink.exists()).toBe(true);
             expect(externalLink.attributes('target')).toBe('_blank');
             expect(externalLink.attributes('rel')).toBe('noopener noreferrer');
-            expect(externalLink.find('span.sr-only').text()).toBe(' (opens in a new tab)');
+            expect(externalLink.find('span.sr-only').text()).toBe('(opens in a new tab)');
 
             const retryBtn = wrapper.findAll('button').find((btn) => btn.text() === 'Retry now');
             expect(retryBtn).toBeDefined();
@@ -1379,7 +1379,7 @@ describe('SoftWarnings (Sub-Epic 2D.2)', () => {
             const extLink = errorBox.get('a[href="https://status.example.com"]');
             expect(extLink.attributes('target')).toBe('_blank');
             expect(extLink.attributes('rel')).toBe('noopener noreferrer');
-            expect(extLink.find('span.sr-only').text()).toBe(' (opens in a new tab)');
+            expect(extLink.find('span.sr-only').text()).toBe('(opens in a new tab)');
 
             const eventBtn = errorBox
                 .findAll('button')
