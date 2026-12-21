@@ -4,6 +4,7 @@ import {
     useFormBuilderRegistry,
     useFormRuntime,
     useNextHeadingLevel,
+    useRepeaterRow,
 } from '../../composables/context';
 import { cn } from '../../engine/cn';
 import { buildStepId } from '../../engine/id';
@@ -36,6 +37,28 @@ const props = withDefaults(
 const runtime = useFormRuntime();
 const registry = useFormBuilderRegistry();
 const headingLevel = useNextHeadingLevel();
+const injectedRowScope = useRepeaterRow();
+const effectiveRowScope = computed<RepeaterRowScope | null>(() =>
+    props.rowScope !== undefined ? props.rowScope : injectedRowScope.value,
+);
+
+const resolvedLabel = computed<string | null>(() => {
+    const raw = props.node.label;
+    if (!raw) {
+        return null;
+    }
+    const interpolated = runtime.interpolate(raw, effectiveRowScope.value);
+    return interpolated.length > 0 ? interpolated : null;
+});
+
+const resolvedDescription = computed<string | null>(() => {
+    const raw = props.node.description;
+    if (!raw) {
+        return null;
+    }
+    const interpolated = runtime.interpolate(raw, effectiveRowScope.value);
+    return interpolated.length > 0 ? interpolated : null;
+});
 
 const containerState = computed(() =>
     runtime.getContainerState(
@@ -87,7 +110,7 @@ const bodyGridClasses = computed<string>(() =>
     <div
         v-if="containerState.visible"
         role="region"
-        :aria-labelledby="props.node.label ? stepTitleId : undefined"
+        :aria-labelledby="resolvedLabel ? stepTitleId : undefined"
         :data-form-step="props.node.name"
         :data-state="stepStatus"
         :data-dirty="containerState.isDirty ? 'true' : undefined"
@@ -95,7 +118,7 @@ const bodyGridClasses = computed<string>(() =>
         :class="cardClasses"
     >
         <div
-            v-if="props.node.label || props.node.description"
+            v-if="resolvedLabel || resolvedDescription"
             class="border-b border-fb-border pb-3 text-start"
         >
             <div class="flex flex-wrap items-center gap-2">
@@ -107,11 +130,11 @@ const bodyGridClasses = computed<string>(() =>
                 />
                 <component
                     :is="headingTag"
-                    v-if="props.node.label"
+                    v-if="resolvedLabel"
                     :id="stepTitleId"
                     class="text-base font-semibold text-fb-foreground"
                 >
-                    {{ props.node.label }}
+                    {{ resolvedLabel }}
                 </component>
                 <span
                     v-if="isOptional"
@@ -136,8 +159,8 @@ const bodyGridClasses = computed<string>(() =>
                     </span>
                 </span>
             </div>
-            <p v-if="props.node.description" class="mt-1 text-sm text-fb-muted">
-                {{ props.node.description }}
+            <p v-if="resolvedDescription" class="mt-1 text-sm text-fb-muted">
+                {{ resolvedDescription }}
             </p>
         </div>
 

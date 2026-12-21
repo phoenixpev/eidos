@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { useOptionalFormRuntime } from '../../../composables/context';
+import { useOptionalFormRuntime, useRepeaterRow } from '../../../composables/context';
 import type { DisplaySchema, FieldSchema, SchemaNode } from '../../../types';
 
 interface SummaryEntry {
@@ -14,15 +14,23 @@ const props = defineProps<{
 }>();
 
 const runtime = useOptionalFormRuntime();
+const rowScope = useRepeaterRow();
 
 const title = computed<string | null>(() => {
     const raw = props.node.props.title;
-    return typeof raw === 'string' && raw.length > 0 ? raw : null;
+    if (typeof raw !== 'string' || raw.length === 0) {
+        return null;
+    }
+    const interpolated = runtime ? runtime.interpolate(raw, rowScope.value) : raw;
+    return interpolated.length > 0 ? interpolated : null;
 });
 
 const emptyMessage = computed(() => {
     const raw = props.node.props.emptyMessage;
-    return typeof raw === 'string' && raw.length > 0 ? raw : 'No values entered yet.';
+    if (typeof raw !== 'string' || raw.length === 0) {
+        return 'No values entered yet.';
+    }
+    return runtime ? runtime.interpolate(raw, rowScope.value) : raw;
 });
 
 const showEmpty = computed(() => props.node.props.showEmpty === true);
@@ -159,7 +167,7 @@ const entries = computed<SummaryEntry[]>(() => {
                     if (count > 0 || showEmpty.value) {
                         collected.push({
                             path: node.path,
-                            label: node.label ?? node.name,
+                            label: node.label ? runtime.interpolate(node.label, null) : node.name,
                             displayValue: count === 1 ? '1 item' : `${count} items`,
                         });
                     }
@@ -185,7 +193,7 @@ const entries = computed<SummaryEntry[]>(() => {
             }
             collected.push({
                 path: node.path,
-                label: fieldState.label,
+                label: runtime.interpolate(fieldState.label, null),
                 displayValue: formatSingleValue(node, rawValue),
             });
         }
