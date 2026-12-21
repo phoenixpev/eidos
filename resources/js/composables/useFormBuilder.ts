@@ -154,6 +154,19 @@ function normalizeErrorsMap(raw: Record<string, unknown>): Record<string, string
 
 const VARIABLE_REF_RE = /^\$([A-Za-z_][A-Za-z0-9_]*)$/;
 
+const POST_SUBMIT_BEHAVIORS = new Set<PostSubmitBehavior>([
+    'redirect',
+    'stay_and_rehydrate',
+    'reset_and_stay',
+    'close_and_refresh_parent',
+]);
+
+function parsePostSubmitBehavior(value: unknown): PostSubmitBehavior | undefined {
+    return typeof value === 'string' && POST_SUBMIT_BEHAVIORS.has(value as PostSubmitBehavior)
+        ? (value as PostSubmitBehavior)
+        : undefined;
+}
+
 function normalizeCreatedOption(raw: unknown): OptionItem | null {
     if (!isPlainObject(raw)) {
         return null;
@@ -404,10 +417,7 @@ function readFlashPayload(pageInput: unknown, formId: string): FormFlashPayload 
 
         return {
             formId: raw.formId,
-            postSubmit:
-                typeof raw.postSubmit === 'string'
-                    ? (raw.postSubmit as PostSubmitBehavior)
-                    : undefined,
+            postSubmit: parsePostSubmitBehavior(raw.postSubmit),
             initialValues: isPlainObject(raw.initialValues) ? raw.initialValues : undefined,
             contextToken: typeof raw.contextToken === 'string' ? raw.contextToken : undefined,
             message: typeof raw.message === 'string' ? raw.message : undefined,
@@ -1812,6 +1822,9 @@ export function useFormBuilder(
             }
 
             const payload = isPlainObject(response) ? response : {};
+            if (payload.formId !== undefined && payload.formId !== schema.value.id) {
+                return;
+            }
             if (typeof payload.contextToken === 'string' && payload.contextToken.length > 0) {
                 contextToken.value = payload.contextToken;
             }
@@ -1820,9 +1833,7 @@ export function useFormBuilder(
             clearErrors();
 
             const behavior: PostSubmitBehavior =
-                typeof payload.postSubmit === 'string'
-                    ? (payload.postSubmit as PostSubmitBehavior)
-                    : defaultPostSubmit;
+                parsePostSubmitBehavior(payload.postSubmit) ?? defaultPostSubmit;
 
             if (behavior === 'stay_and_rehydrate') {
                 if (isPlainObject(payload.initialValues)) {

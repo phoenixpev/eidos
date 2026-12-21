@@ -3,7 +3,17 @@ import { mount, type VueWrapper } from '@vue/test-utils';
 import { defineComponent, h, nextTick } from 'vue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AutosaveStatus, type AutosaveStatusState } from '../../../resources/js/index';
-import type { ActionSchema, ContainerSchema, FieldSchema, FormBuilderRuntime, FormSchema } from '@/types';
+import { collectFormulaDependencies, parseFormula } from '@/engine/evaluateFormula';
+import type {
+    ActionSchema,
+    ComputedVariableSchema,
+    ContainerSchema,
+    FieldFormulaConfig,
+    FieldSchema,
+    FormBuilderRuntime,
+    FormSchema,
+    RepeaterRowScope,
+} from '@/types';
 
 interface CapturedXhrRequest {
     url: string;
@@ -1579,6 +1589,671 @@ describe('useFormBuilder (Gate 1b FE Precognition + ErrorBag + Post-Submit)', ()
             expect(form.formState.value).toBe('idle');
         } finally {
             document.removeEventListener('inertia:before', externalBefore);
+            unmount();
+        }
+    });
+});
+
+function makeFormula(expression: string): FieldFormulaConfig {
+    const ast = parseFormula(expression);
+    return {
+        expression,
+        ast,
+        dependencies: collectFormulaDependencies(ast),
+    };
+}
+
+function makeComputedVariable(name: string, expression: string): ComputedVariableSchema {
+    const ast = parseFormula(expression);
+    return {
+        name,
+        expression,
+        ast,
+        dependencies: collectFormulaDependencies(ast),
+    };
+}
+
+function makeJsonResponse(body: unknown, status = 200): Response {
+    return new Response(JSON.stringify(body), {
+        status,
+        headers: { 'content-type': 'application/json' },
+    });
+}
+
+describe('useFormBuilder (2D.1)', () => {
+    beforeEach(() => {
+        mockedState.currentPage = { props: {}, flash: undefined };
+    });
+
+    afterEach(() => {
+        vi.unstubAllGlobals();
+        vi.restoreAllMocks();
+    });
+
+    it('cascades repeater and root formulas with topologically ordered computedVariables', () => {
+        const schema = makeSchema({
+            id: 'invoice-formula-form',
+            initialValues: {
+                items: [
+                    { qty: 2, unit_price: 25, line_total: 0 },
+                    { qty: 1, unit_price: 50, line_total: 0 },
+                ],
+                grand_total: 0,
+            },
+            computedVariables: [
+                makeComputedVariable('subtotal', 'sum(items.*.line_total)'),
+                makeComputedVariable('tax', 'round($subtotal * 0.2, 2)'),
+                makeComputedVariable('total', 'round($subtotal + $tax, 2)'),
+            ],
+            schema: [
+                makeContainer({
+                    component: 'repeater',
+                    name: 'items',
+                    path: 'items',
+                    label: 'Line Items',
+                    children: [
+                        makeField({ component: 'number', name: 'qty', path: 'qty', label: 'Qty' }),
+                        makeField({
+                            component: 'number',
+                            name: 'unit_price',
+                            path: 'unit_price',
+                            label: 'Unit Price',
+                        }),
+                        makeField({
+                            component: 'number',
+                            name: 'line_total',
+                            path: 'line_total',
+                            label: 'Line Total',
+                            formula: makeFormula('round($.qty * $.unit_price, 2)'),
+                        }),
+                    ],
+                }),
+                makeField({
+                    component: 'number',
+                    name: 'grand_total',
+                    path: 'grand_total',
+                    label: 'Grand Total',
+                    formula: makeFormula('$total'),
+                }),
+            ],
+        });
+
+        const { form, unmount } = mountFormBuilder(schema);
+        try {
+            // Mount stabilization computes repeater rows -> computedVariables -> root formula and stays pristine.
+            expect(form.getValue('items.0.line_total')).toBe(50);
+            expect(form.getValue('items.1.line_total')).toBe(50);
+            expect(form.computedVariables.value).toEqual({
+                subtotal: 100,
+                tax: 20,
+                total: 120,
+            });
+            expect(form.getValue('grand_total')).toBe(120);
+            expect(form.isDirty.value).toBe(false);
+
+            // Editing a repeater row cascades cleanly through variables and root formula.
+            form.setValue('items.0.qty', 4);
+            expect(form.getValue('items.0.line_total')).toBe(100);
+            expect(form.computedVariables.value).toEqual({
+                subtotal: 150,
+                tax: 30,
+                total: 180,
+            });
+            expect(form.getValue('grand_total')).toBe(180);
+            expect(form.isDirty.value).toBe(true);
+        } finally {
+            unmount();
+        }
+    });
+
+    it('runs live clearHidden for fields and sections gated on $var computed variables', () => {
+        const schema = makeSchema({
+            id: 'var-clear-hidden-form',
+            initialValues: {
+                amount: 120,
+                approver: 'Jane Doe',
+                approval_note: 'Needs manager sign-off',
+            },
+            computedVariables: [makeComputedVariable('total', 'round(amount * 1, 2)')],
+            schema: [
+                makeField({ component: 'number', name: 'amount', path: 'amount', label: 'Amount' }),
+                makeContainer({
+                    component: 'section',
+                    name: 'approval',
+                    path: 'approval',
+                    label: 'Approval',
+                    conditions: {
+                        visible: { op: 'gte', field: '$total', value: 100 },
+                        disabled: null,
+                        readonly: null,
+                    },
+                    children: [
+                        makeField({
+                            name: 'approver',
+                            path: 'approver',
+                            label: 'Approver',
+                            clearWhenHidden: 'on_hidden',
+                        }),
+                    ],
+                }),
+                makeField({
+                    name: 'approval_note',
+                    path: 'approval_note',
+                    label: 'Approval Note',
+                    clearWhenHidden: 'on_hidden',
+                    conditions: {
+                        visible: { op: 'gt', field: '$total', value: 50 },
+                        disabled: null,
+                        readonly: null,
+                        required: null,
+                        fetch: null,
+                    },
+                }),
+            ],
+        });
+
+        const { form, unmount } = mountFormBuilder(schema);
+        try {
+            expect(form.computedVariables.value.total).toBe(120);
+            expect(form.getValue('approver')).toBe('Jane Doe');
+            expect(form.getValue('approval_note')).toBe('Needs manager sign-off');
+
+            // Drop below section threshold (100) while staying above field threshold (50).
+            form.setValue('amount', 80);
+            expect(form.computedVariables.value.total).toBe(80);
+            expect(form.getValue('approver')).toBeNull();
+            expect(form.getValue('approval_note')).toBe('Needs manager sign-off');
+
+            // Drop below field threshold (50) as well.
+            form.setValue('amount', 40);
+            expect(form.computedVariables.value.total).toBe(40);
+            expect(form.getValue('approval_note')).toBeNull();
+        } finally {
+            unmount();
+        }
+    });
+
+    it('marks touchedByUser only for source=user and never for formula, default, lookup, system, or blur', () => {
+        const { form, unmount } = mountFormBuilder(makeSchema());
+        try {
+            form.setValue('name', 'Formula Val', undefined, { source: 'formula' });
+            expect(form.isTouchedByUser('name')).toBe(false);
+            expect(form.isTouched('name')).toBe(false);
+
+            form.setValue('name', 'Default Val', undefined, { source: 'default' });
+            expect(form.isTouchedByUser('name')).toBe(false);
+
+            form.setValue('name', 'Lookup Val', undefined, { source: 'lookup' });
+            expect(form.isTouchedByUser('name')).toBe(false);
+
+            form.setValue('name', 'System Val', undefined, { source: 'system' });
+            expect(form.isTouchedByUser('name')).toBe(false);
+
+            form.handleFieldBlur('name');
+            expect(form.isTouched('name')).toBe(true);
+            expect(form.isTouchedByUser('name')).toBe(false);
+
+            form.setValue('name', 'User Val', undefined, { source: 'user' });
+            expect(form.isTouched('name')).toBe(true);
+            expect(form.isTouchedByUser('name')).toBe(true);
+
+            // Omitted source defaults to 'user'.
+            form.setValue('email', 'user@example.com');
+            expect(form.isTouchedByUser('email')).toBe(true);
+        } finally {
+            unmount();
+        }
+    });
+
+    it('evaluates defaultFrom field-map and formula configs, preserves hydrated non-empty values on mount, and updates pristine fields only', () => {
+        const schema = makeSchema({
+            id: 'default-from-form',
+            initialValues: {
+                country: 'GB',
+                currency: null,
+                hydrated_currency: 'CAD',
+                first_name: 'Ada',
+                last_name: 'Lovelace',
+                display_name: '',
+            },
+            schema: [
+                makeField({ name: 'country', path: 'country', label: 'Country' }),
+                makeField({
+                    name: 'currency',
+                    path: 'currency',
+                    label: 'Currency',
+                    defaultFrom: {
+                        kind: 'field',
+                        source: 'country',
+                        map: { GB: 'GBP', US: 'USD', DE: 'EUR' },
+                        fallback: 'USD',
+                        showResetAction: true,
+                    },
+                }),
+                makeField({
+                    name: 'hydrated_currency',
+                    path: 'hydrated_currency',
+                    label: 'Hydrated Currency',
+                    defaultFrom: {
+                        kind: 'field',
+                        source: 'country',
+                        map: { GB: 'GBP', US: 'USD', DE: 'EUR' },
+                        fallback: 'USD',
+                        showResetAction: true,
+                    },
+                }),
+                makeField({ name: 'first_name', path: 'first_name', label: 'First Name' }),
+                makeField({ name: 'last_name', path: 'last_name', label: 'Last Name' }),
+                makeField({
+                    name: 'display_name',
+                    path: 'display_name',
+                    label: 'Display Name',
+                    defaultFrom: {
+                        kind: 'formula',
+                        ...makeFormula("concat(first_name, ' ', last_name)"),
+                        showResetAction: true,
+                    },
+                }),
+            ],
+        });
+
+        const { form, unmount } = mountFormBuilder(schema);
+        try {
+            // Empty defaultFrom fields populate on mount; hydrated non-empty value is preserved.
+            expect(form.getValue('currency')).toBe('GBP');
+            expect(form.getValue('hydrated_currency')).toBe('CAD');
+            expect(form.getValue('display_name')).toBe('Ada Lovelace');
+            expect(form.isDirty.value).toBe(false);
+
+            // Dependency change updates pristine fields (including un-touched hydrated field).
+            form.setValue('country', 'US');
+            expect(form.getValue('currency')).toBe('USD');
+            expect(form.getValue('hydrated_currency')).toBe('USD');
+
+            // User edit protects currency from subsequent dependency updates; hydrated_currency stays pristine.
+            form.setValue('currency', 'JPY', undefined, { source: 'user' });
+            expect(form.isTouchedByUser('currency')).toBe(true);
+            form.setValue('country', 'DE');
+            expect(form.getValue('currency')).toBe('JPY');
+            expect(form.getValue('hydrated_currency')).toBe('EUR');
+
+            // Formula defaultFrom tracks dependencies until touched by user.
+            form.setValue('first_name', 'Grace');
+            expect(form.getValue('display_name')).toBe('Grace Lovelace');
+            form.setValue('display_name', 'Custom Name', undefined, { source: 'user' });
+            form.setValue('last_name', 'Hopper');
+            expect(form.getValue('display_name')).toBe('Custom Name');
+        } finally {
+            unmount();
+        }
+    });
+
+    it('clears touchedByUser and restores static defaults, defaultFrom values, and root/repeater formulas on resetFieldToDefault()', () => {
+        const schema = makeSchema({
+            id: 'reset-default-form',
+            initialValues: {
+                role: 'viewer',
+                country: 'DE',
+                currency: 'EUR',
+                qty: 3,
+                price: 10,
+                total: 30,
+                items: [{ qty: 2, price: 15, line_total: 30 }],
+            },
+            schema: [
+                makeField({ name: 'role', path: 'role', label: 'Role', default: 'viewer' }),
+                makeField({ name: 'country', path: 'country', label: 'Country' }),
+                makeField({
+                    name: 'currency',
+                    path: 'currency',
+                    label: 'Currency',
+                    defaultFrom: {
+                        kind: 'field',
+                        source: 'country',
+                        map: { GB: 'GBP', DE: 'EUR' },
+                        fallback: 'USD',
+                        showResetAction: true,
+                    },
+                }),
+                makeField({ component: 'number', name: 'qty', path: 'qty', label: 'Qty' }),
+                makeField({ component: 'number', name: 'price', path: 'price', label: 'Price' }),
+                makeField({
+                    component: 'number',
+                    name: 'total',
+                    path: 'total',
+                    label: 'Total',
+                    formula: makeFormula('round(qty * price, 2)'),
+                }),
+                makeContainer({
+                    component: 'repeater',
+                    name: 'items',
+                    path: 'items',
+                    label: 'Items',
+                    children: [
+                        makeField({ component: 'number', name: 'qty', path: 'qty', label: 'Qty' }),
+                        makeField({
+                            component: 'number',
+                            name: 'price',
+                            path: 'price',
+                            label: 'Price',
+                        }),
+                        makeField({
+                            component: 'number',
+                            name: 'line_total',
+                            path: 'line_total',
+                            label: 'Line Total',
+                            formula: makeFormula('round($.qty * $.price, 2)'),
+                        }),
+                    ],
+                }),
+            ],
+        });
+
+        const { form, unmount } = mountFormBuilder(schema);
+        try {
+            // Static default field
+            form.setValue('role', 'admin', undefined, { source: 'user' });
+            expect(form.isTouchedByUser('role')).toBe(true);
+            form.resetFieldToDefault('role');
+            expect(form.isTouchedByUser('role')).toBe(false);
+            expect(form.getValue('role')).toBe('viewer');
+
+            // defaultFrom field
+            form.setValue('currency', 'JPY', undefined, { source: 'user' });
+            expect(form.isTouchedByUser('currency')).toBe(true);
+            form.resetFieldToDefault('currency');
+            expect(form.isTouchedByUser('currency')).toBe(false);
+            expect(form.getValue('currency')).toBe('EUR');
+
+            // Subsequent dependency change updates reset field again because touchedByUser was cleared.
+            form.setValue('country', 'GB');
+            expect(form.getValue('currency')).toBe('GBP');
+
+            // Root formula field
+            form.markTouchedByUser('total');
+            form.values.total = 999;
+            form.resetFieldToDefault('total');
+            expect(form.isTouchedByUser('total')).toBe(false);
+            expect(form.getValue('total')).toBe(30);
+
+            // Repeater formula field
+            const items = form.values.items as Array<Record<string, unknown>>;
+            const row = items[0]!;
+            form.markTouchedByUser('items.0.line_total');
+            row.line_total = 777;
+            form.resetFieldToDefault('items.0.line_total');
+            expect(form.isTouchedByUser('items.0.line_total')).toBe(false);
+            expect(form.getValue('items.0.line_total')).toBe(30);
+        } finally {
+            unmount();
+        }
+    });
+
+    it('handles submitMode=json responses (200 + createdOption + token rotation, 422 errors, network error, invalid postSubmit fallback, mismatched formId)', async () => {
+        const events: Array<{ event: string; payload: unknown }> = [];
+        const onCloseModal = vi.fn();
+        const reloadSpy = vi.spyOn(router, 'reload').mockImplementation(() => {});
+        const fetchMock = vi.fn<typeof fetch>();
+        vi.stubGlobal('fetch', fetchMock);
+
+        const { form, unmount } = mountFormBuilder(makeSchema(), {
+            submitMode: 'json',
+            onCloseModal,
+            onEvent: (event, ...args) => {
+                events.push({ event, payload: args[0] });
+            },
+        });
+
+        try {
+            // 1. 200 OK with matching formId, createdOption, and token rotation (skips router.reload).
+            fetchMock.mockResolvedValueOnce(
+                makeJsonResponse({
+                    formId: 'profile-form',
+                    contextToken: 'ctx_json_rotated',
+                    postSubmit: 'close_and_refresh_parent',
+                    createdOption: { value: 42, label: 'Acme Corp' },
+                }),
+            );
+            await form.submit(
+                makeAction({
+                    postSubmit: 'redirect',
+                    reloadOnly: ['options'],
+                }),
+            );
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+            const [url, init] = fetchMock.mock.calls[0]!;
+            expect(url).toBe('/profile');
+            expect(init?.method).toBe('POST');
+            expect(new Headers(init?.headers).get('X-Form-Context-Token')).toBe('ctx_initial');
+            expect(JSON.parse(String(init?.body))).toMatchObject({
+                email: 'alice@example.com',
+                vat_number: null,
+                contextToken: 'ctx_initial',
+            });
+            expect(form.contextToken.value).toBe('ctx_json_rotated');
+            expect(onCloseModal).toHaveBeenCalledTimes(1);
+            expect(reloadSpy).not.toHaveBeenCalled();
+            expect(events).toContainEqual({
+                event: 'submit-success',
+                payload: {
+                    formId: 'profile-form',
+                    postSubmit: 'close_and_refresh_parent',
+                    createdOption: { value: 42, label: 'Acme Corp' },
+                },
+            });
+            expect(form.submitting.value).toBe(false);
+
+            // 2. Invalid postSubmit falls back to action.postSubmit (also works when formId is omitted).
+            events.length = 0;
+            form.setValue('name', 'Dirty Before Fallback');
+            expect(form.isDirty.value).toBe(true);
+            fetchMock.mockResolvedValueOnce(
+                makeJsonResponse({
+                    contextToken: 'ctx_json_fallback',
+                    postSubmit: 'evil_unlisted_behavior',
+                }),
+            );
+            await form.submit(makeAction({ postSubmit: 'stay_and_rehydrate' }));
+            expect(form.contextToken.value).toBe('ctx_json_fallback');
+            expect(form.isDirty.value).toBe(false);
+            expect(events).toContainEqual({
+                event: 'submit-success',
+                payload: {
+                    formId: 'profile-form',
+                    postSubmit: 'stay_and_rehydrate',
+                },
+            });
+
+            // 3. 422 response sets local errors and emits validation-failed + submit-error.
+            events.length = 0;
+            fetchMock.mockResolvedValueOnce(
+                makeJsonResponse(
+                    {
+                        message: 'Validation failed.',
+                        errors: { email: ['Email already exists.'] },
+                    },
+                    422,
+                ),
+            );
+            await form.submit(makeAction({ postSubmit: 'redirect' }));
+            expect(form.getErrors('email')).toEqual(['Email already exists.']);
+            expect(form.contextToken.value).toBe('ctx_json_fallback');
+            expect(events).toContainEqual({
+                event: 'validation-failed',
+                payload: {
+                    errors: { email: ['Email already exists.'] },
+                    source: 'submit',
+                },
+            });
+            expect(events).toContainEqual({
+                event: 'submit-error',
+                payload: {
+                    formId: 'profile-form',
+                    errors: { email: ['Email already exists.'] },
+                    status: 422,
+                },
+            });
+            expect(events.some((entry) => entry.event === 'submit-success')).toBe(false);
+
+            // 4. Mismatched formId is ignored: no token rotation, no error clear, no close, no submit-success.
+            events.length = 0;
+            onCloseModal.mockClear();
+            fetchMock.mockResolvedValueOnce(
+                makeJsonResponse({
+                    formId: 'other-form',
+                    contextToken: 'ctx_wrong_form',
+                    postSubmit: 'close_and_refresh_parent',
+                    createdOption: { value: 99, label: 'Wrong' },
+                }),
+            );
+            await form.submit(makeAction({ postSubmit: 'redirect' }));
+            expect(form.contextToken.value).toBe('ctx_json_fallback');
+            expect(form.getErrors('email')).toEqual(['Email already exists.']);
+            expect(onCloseModal).not.toHaveBeenCalled();
+            expect(events.some((entry) => entry.event === 'submit-success')).toBe(false);
+            expect(form.submitting.value).toBe(false);
+
+            // 5. Network failure emits submit-error without status and resets submitting.
+            events.length = 0;
+            fetchMock.mockRejectedValueOnce(new TypeError('Network unavailable'));
+            await form.submit(makeAction({ postSubmit: 'redirect' }));
+            expect(events).toContainEqual({
+                event: 'submit-error',
+                payload: {
+                    formId: 'profile-form',
+                    errors: { email: ['Email already exists.'] },
+                },
+            });
+            expect(events.some((entry) => entry.event === 'submit-success')).toBe(false);
+            expect(form.submitting.value).toBe(false);
+        } finally {
+            unmount();
+        }
+    });
+
+    it('falls back to action postSubmit when Inertia flash contains an invalid postSubmit value', async () => {
+        const events: Array<{ event: string; payload: unknown }> = [];
+        vi.spyOn(router, 'post').mockImplementationOnce((_url, _data, opts) => {
+            opts?.onSuccess?.(
+                makeInertiaPage({
+                    props: {
+                        errors: {},
+                        flash: {
+                            formBuilder: {
+                                formId: 'profile-form',
+                                postSubmit: 'not_a_valid_behavior',
+                                contextToken: 'ctx_flash_valid',
+                            },
+                        },
+                    },
+                }),
+            );
+            opts?.onFinish?.(makeInertiaVisit());
+        });
+
+        const { form, unmount } = mountFormBuilder(makeSchema(), {
+            onEvent: (event, ...args) => {
+                events.push({ event, payload: args[0] });
+            },
+        });
+        try {
+            form.setValue('name', 'Temporary');
+            await form.submit(makeAction({ postSubmit: 'reset_and_stay' }));
+            expect(form.contextToken.value).toBe('ctx_flash_valid');
+            expect(form.getValue('name')).toBe('Alice');
+            expect(events).toContainEqual({
+                event: 'submit-success',
+                payload: {
+                    formId: 'profile-form',
+                    postSubmit: 'reset_and_stay',
+                },
+            });
+        } finally {
+            unmount();
+        }
+    });
+
+    it('redacts password and sensitive fields in runtime.interpolate() including repeater rowScope', () => {
+        const schema = makeSchema({
+            id: 'interpolate-redaction-form',
+            initialValues: {
+                name: 'Alice',
+                secret_pass: 'hunter2',
+                api_key: 'sk_live_12345',
+                items: [
+                    {
+                        title: 'Primary Key',
+                        token: 'tok_row_secret',
+                        pin: '9999',
+                    },
+                ],
+            },
+            computedVariables: [makeComputedVariable('greeting', "concat('Hello ', name)")],
+            schema: [
+                makeField({ name: 'name', path: 'name', label: 'Name' }),
+                makeField({
+                    component: 'password',
+                    name: 'secret_pass',
+                    path: 'secret_pass',
+                    label: 'Password',
+                }),
+                makeField({
+                    component: 'text',
+                    name: 'api_key',
+                    path: 'api_key',
+                    label: 'API Key',
+                    props: { sensitive: true },
+                }),
+                makeContainer({
+                    component: 'repeater',
+                    name: 'items',
+                    path: 'items',
+                    label: 'Keys',
+                    children: [
+                        makeField({ name: 'title', path: 'title', label: 'Title' }),
+                        makeField({
+                            component: 'password',
+                            name: 'token',
+                            path: 'token',
+                            label: 'Token',
+                        }),
+                        makeField({
+                            component: 'text',
+                            name: 'pin',
+                            path: 'pin',
+                            label: 'PIN',
+                            props: { sensitive: true },
+                        }),
+                    ],
+                }),
+            ],
+        });
+
+        const { form, unmount } = mountFormBuilder(schema);
+        try {
+            expect(
+                form.interpolate(
+                    'User: {{ name }}, pass: {{ secret_pass | fallback:"[redacted]" }}, key: {{ api_key | fallback:"[hidden]" }}, var: {{ $greeting }}',
+                ),
+            ).toBe('User: Alice, pass: [redacted], key: [hidden], var: Hello Alice');
+
+            expect(form.interpolate('{{ secret_pass }}|{{ api_key }}')).toBe('|');
+            expect(form.interpolate('{{ items.0.token }}|{{ items.0.pin }}')).toBe('|');
+
+            const items = form.values.items as Array<Record<string, unknown>>;
+            const rowScope: RepeaterRowScope = {
+                path: 'items.0',
+                index: 0,
+                row: items[0]!,
+                parent: null,
+            };
+            expect(
+                form.interpolate(
+                    '{{ $.title }} / {{ $.token | fallback:"***" }} / {{ $.pin | fallback:"***" }} / {{ ../name }}',
+                    rowScope,
+                ),
+            ).toBe('Primary Key / *** / *** / Alice');
+        } finally {
             unmount();
         }
     });
