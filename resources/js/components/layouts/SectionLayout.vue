@@ -6,7 +6,7 @@ import {
     AccordionRoot,
     AccordionTrigger,
 } from 'reka-ui';
-import { computed, inject, shallowRef } from 'vue';
+import { computed, inject, shallowRef, watch } from 'vue';
 import {
     useFormBuilderRegistry,
     useFormRuntime,
@@ -14,6 +14,8 @@ import {
     useRepeaterRow,
 } from '../../composables/context';
 import { cn } from '../../engine/cn';
+import { buildSectionId } from '../../engine/id';
+import { nodeTreeContainsPath } from '../../engine/path';
 import {
     DENSITY_CLASSES,
     THEME_PRESET_CLASSES,
@@ -70,9 +72,32 @@ const defaultCollapsed = computed(
     () => props.node.props.collapsed === true || props.node.props.defaultCollapsed === true,
 );
 const itemValue = computed(() => props.node.path || props.node.name || 'section');
+const sectionAnchorId = computed<string>(() =>
+    buildSectionId(runtime.schema.value.id, props.node.name || props.node.path || 'section'),
+);
 
 const accordionValue = shallowRef<string | undefined>(
     defaultCollapsed.value ? undefined : itemValue.value,
+);
+
+watch(
+    () => runtime.revealRequest.value,
+    (req) => {
+        if (!req || !isCollapsible.value) {
+            return;
+        }
+        const matchesSelf =
+            req.path === props.node.path ||
+            req.path === props.node.name ||
+            req.path === sectionAnchorId.value;
+        if (
+            matchesSelf ||
+            nodeTreeContainsPath(props.node.children, req.path, effectiveRowScope.value)
+        ) {
+            accordionValue.value = itemValue.value;
+        }
+    },
+    { immediate: true },
 );
 
 const isOpen = computed<boolean>(() => {
@@ -99,7 +124,7 @@ const gap = computed<number>(() => {
 const sectionClasses = computed<string>(() =>
     cn(
         THEME_PRESET_CLASSES[preset.value].section,
-        'break-inside-avoid print:border print:border-fb-border print:shadow-none',
+        'scroll-mt-20 break-inside-avoid print:border print:border-fb-border print:shadow-none',
     ),
 );
 
@@ -138,6 +163,7 @@ const collapsibleTriggerFallback = computed<string | null>(() => {
 <template>
     <section
         v-if="containerState.visible"
+        :id="sectionAnchorId"
         :data-slot="DATA_SLOT.section"
         :data-state="isOpen ? 'open' : 'closed'"
         :data-invalid="containerState.errorCount > 0 ? 'true' : undefined"

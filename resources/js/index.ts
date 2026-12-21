@@ -20,6 +20,8 @@ export { interpolate, type InterpolateOptions } from './engine/interpolate';
 export * from './engine/clearHidden';
 export * from './engine/mask';
 export * from './engine/theme';
+export * from './engine/stepNavigation';
+export * from './engine/urlSafety';
 export {
     FormHttpError,
     DEFAULT_FETCH_TIMEOUT_MS,
@@ -56,6 +58,7 @@ export * from './composables/useRemoteOptions';
 export * from './composables/useLookup';
 export * from './composables/useAutosave';
 export * from './composables/useFormModal';
+export * from './composables/useFieldSpotlight';
 export * from './composables/useDirtyGuard';
 export * from './composables/useFormShortcuts';
 
@@ -79,6 +82,15 @@ export { default as FormView } from './components/core/FormView.vue';
 export { default as AutosaveBanner } from './components/core/AutosaveBanner.vue';
 export { default as AutosaveStatus } from './components/core/AutosaveStatus.vue';
 export { default as FormErrorSummary } from './components/core/FormErrorSummary.vue';
+export { default as FormFieldInline } from './components/core/FormFieldInline.vue';
+export { default as FormOutlineSidebar } from './components/core/FormOutlineSidebar.vue';
+
+// Mode components
+export { default as FormFilterBar } from './components/modes/FormFilterBar.vue';
+export { default as ActiveFilterChips } from './components/modes/ActiveFilterChips.vue';
+export { default as FormBulkEdit } from './components/modes/FormBulkEdit.vue';
+export { default as FormConversational } from './components/modes/FormConversational.vue';
+export { default as FormSplitPreview } from './components/modes/FormSplitPreview.vue';
 
 // Action components
 export { default as ActionArea, default as FormActions } from './components/actions/ActionArea.vue';
@@ -96,6 +108,7 @@ export { default as TabsLayout } from './components/layouts/TabsLayout.vue';
 export { default as StepLayout } from './components/layouts/StepLayout.vue';
 export { default as RepeaterLayout } from './components/layouts/RepeaterLayout.vue';
 export { default as TableRepeaterLayout } from './components/layouts/TableRepeaterLayout.vue';
+export { default as BlockBuilderLayout } from './components/layouts/BlockBuilderLayout.vue';
 
 // Shared field UI
 export { default as FieldWrapper } from './components/fields/shared/FieldWrapper.vue';

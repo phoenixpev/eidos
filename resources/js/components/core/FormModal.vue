@@ -23,7 +23,11 @@ import {
     useOptionalFormRuntime,
 } from '../../composables/context';
 import { didSubmitActionReload } from '../../composables/internal/formModalSync';
-import { useFormModal, type LazySchemaRequest } from '../../composables/useFormModal';
+import {
+    useFormModal,
+    type LazySchemaRequest,
+    type RoutableModalConfig,
+} from '../../composables/useFormModal';
 import { cn } from '../../engine/cn';
 import { cloneValue, isPlainObject, isSafeKey, setByPathMutable } from '../../engine/path';
 import {
@@ -78,6 +82,7 @@ const props = withDefaults(
         referenceUpdatedAt?: string | null;
         submitMode?: FormSubmitMode;
         initialValueOverrides?: Record<string, unknown>;
+        routable?: RoutableModalConfig | null;
     }>(),
     {
         open: undefined,
@@ -101,6 +106,7 @@ const props = withDefaults(
         referenceUpdatedAt: null,
         submitMode: undefined,
         initialValueOverrides: undefined,
+        routable: null,
     },
 );
 
@@ -132,6 +138,7 @@ const modalCtrl = useFormModal({
     schema: props.schema,
     lazy: props.lazy,
     dirtyGuard: props.dirtyGuard,
+    routable: props.routable,
     onClosed: () => {
         if (!closingExternally) {
             emit('update:open', false);
@@ -143,6 +150,15 @@ const modalCtrl = useFormModal({
 const isControlled = computed<boolean>(() => props.open !== undefined);
 const effectiveOpen = computed<boolean>(() =>
     isControlled.value ? Boolean(props.open) : modalCtrl.isOpen.value,
+);
+
+watch(
+    () => modalCtrl.isOpen.value,
+    (nextOpen) => {
+        if (props.routable && isControlled.value && nextOpen && !props.open) {
+            emit('update:open', true);
+        }
+    },
 );
 
 const activeSchema = computed<FormSchema | null>(() => {
@@ -537,6 +553,7 @@ defineExpose({
                         :submit-mode="props.submitMode"
                         @field-change="emit('field-change', $event)"
                         @step-change="emit('step-change', $event)"
+                        @step-early-end="emit('step-early-end', $event)"
                         @validation-failed="emit('validation-failed', $event)"
                         @warnings-received="emit('warnings-received', $event)"
                         @error-action="emit('error-action', $event)"

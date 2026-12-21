@@ -79,14 +79,41 @@ const hasExplicitStepActions = computed<boolean>(() => {
     );
 });
 
+const earlyEnd = computed(() => runtime.earlyEnd.value);
+
 const hasPrevious = computed<boolean>(() => currentIndex.value > 0);
 const hasNext = computed<boolean>(
-    () => currentIndex.value >= 0 && currentIndex.value < visibleSteps.value.length - 1,
+    () =>
+        earlyEnd.value === null &&
+        currentIndex.value >= 0 &&
+        currentIndex.value < visibleSteps.value.length - 1,
 );
 
 const checkIcon = computed(() => registry.resolveIcon('check'));
 const alertIcon = computed(() => registry.resolveIcon('alert-circle'));
 const loaderIcon = computed(() => registry.resolveIcon('loader-circle'));
+
+function submitEarlyEnd(): void {
+    const requestedAction = earlyEnd.value?.submitAction;
+    if (requestedAction) {
+        const matched = runtime.schema.value.actions.items.find(
+            (item) => item.name === requestedAction,
+        );
+        if (matched) {
+            void runtime.requestAction(matched);
+            return;
+        }
+    }
+    const primarySubmit =
+        runtime.schema.value.actions.items.find(
+            (item) => item.type === 'submit' && item.variant === 'primary',
+        ) ?? runtime.schema.value.actions.items.find((item) => item.type === 'submit');
+    if (primarySubmit) {
+        void runtime.requestAction(primarySubmit);
+        return;
+    }
+    void runtime.submit();
+}
 
 function isStepDirty(stepName: string): boolean {
     const container = stepContainerMap.value.get(stepName);
@@ -113,6 +140,9 @@ function getStepButtonClasses(step: StepRuntimeState, index: number): string {
     if (step.status === 'complete') {
         return cn(base, 'border-fb-success/40 bg-fb-surface text-fb-foreground hover:bg-fb-surface-muted');
     }
+    if (step.status === 'skipped') {
+        return cn(base, 'border-dashed border-fb-border bg-fb-surface-muted/30 text-fb-muted italic');
+    }
     if (isStepButtonDisabled(index)) {
         return cn(base, 'border-fb-border bg-fb-surface-muted/40 text-fb-muted');
     }
@@ -131,6 +161,9 @@ function getIndicatorClasses(step: StepRuntimeState): string {
     }
     if (step.status === 'complete') {
         return cn(base, 'bg-fb-success text-fb-success-foreground');
+    }
+    if (step.status === 'skipped') {
+        return cn(base, 'border border-dashed border-fb-border bg-fb-surface-muted/50 text-fb-muted');
     }
     return cn(base, 'border border-fb-border bg-fb-surface-muted text-fb-muted');
 }
@@ -214,10 +247,14 @@ function handleStepClick(stepName: string, index: number): void {
                             >
                                 <path d="m5 12 4.5 4.5L19 7" stroke-linecap="round" stroke-linejoin="round" />
                             </svg>
+                            <span v-else-if="step.status === 'skipped'">—</span>
                             <span v-else>{{ idx + 1 }}</span>
                         </span>
 
-                        <span class="min-w-0 flex-1 truncate">{{ step.label }}</span>
+                        <span class="min-w-0 flex-1 truncate">
+                            {{ step.label }}
+                            <span v-if="step.status === 'skipped'" class="sr-only"> (skipped)</span>
+                        </span>
 
                         <span
                             v-if="isStepDirty(step.name)"
@@ -241,7 +278,62 @@ function handleStepClick(stepName: string, index: number): void {
             </ol>
         </nav>
 
+        <div
+            v-if="earlyEnd"
+            role="status"
+            aria-live="polite"
+            data-state="early-end"
+            class="space-y-4 rounded-[var(--radius-fb-card)] border border-fb-border bg-fb-surface p-6 text-start"
+        >
+            <div class="space-y-1.5">
+                <p
+                    v-if="earlyEnd.outcome"
+                    class="text-xs font-semibold uppercase tracking-wide text-fb-muted"
+                >
+                    {{ earlyEnd.outcome }}
+                </p>
+                <p class="text-sm text-fb-foreground">
+                    {{
+                        earlyEnd.message ??
+                        'Based on your answers, no further steps are required. You can go back to edit your answers or submit now.'
+                    }}
+                </p>
+            </div>
+
+            <div class="flex items-center justify-between gap-2 pt-2 print:hidden">
+                <button
+                    type="button"
+                    data-form-action="previous_step"
+                    :class="
+                        cn(
+                            'inline-flex items-center gap-2 rounded-[var(--radius-fb-input)] px-4 py-2 text-sm font-medium fb-touch-target motion-safe:transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2',
+                            ACTION_VARIANT_CLASSES.outline,
+                        )
+                    "
+                    @click="runtime.clearEarlyEnd()"
+                >
+                    Back
+                </button>
+
+                <button
+                    type="button"
+                    data-form-action="submit"
+                    :disabled="runtime.submitting.value"
+                    :class="
+                        cn(
+                            'inline-flex items-center gap-2 rounded-[var(--radius-fb-input)] px-4 py-2 text-sm font-medium fb-touch-target motion-safe:transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50',
+                            ACTION_VARIANT_CLASSES.primary,
+                        )
+                    "
+                    @click="submitEarlyEnd()"
+                >
+                    <span>{{ runtime.submitting.value ? 'Submitting...' : 'Submit' }}</span>
+                </button>
+            </div>
+        </div>
+
         <Transition
+            v-else
             mode="out-in"
             enter-active-class="motion-safe:transition-opacity motion-safe:duration-150"
             enter-from-class="opacity-0"
@@ -259,7 +351,7 @@ function handleStepClick(stepName: string, index: number): void {
         </Transition>
 
         <div
-            v-if="!hasExplicitStepActions && (hasPrevious || hasNext)"
+            v-if="!earlyEnd && !hasExplicitStepActions && (hasPrevious || hasNext)"
             class="flex items-center justify-between gap-2 pt-2 print:hidden"
         >
             <button

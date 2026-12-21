@@ -1,5 +1,12 @@
 import { REPEATER_COMPONENTS } from '../registry/constants';
-import type { FieldSchema, RepeaterRowScope, SchemaNode } from '../types';
+import type {
+    BlockDefinitionSchema,
+    ConditionAst,
+    ContainerSchema,
+    FieldSchema,
+    RepeaterRowScope,
+    SchemaNode,
+} from '../types';
 
 const FORBIDDEN_KEYS = new Set<string>(['__proto__', 'constructor', 'prototype']);
 
@@ -481,6 +488,162 @@ export function deepEqual(a: unknown, b: unknown): boolean {
     );
 }
 
+export function isBlockBuilderNode(
+    node: SchemaNode,
+): node is ContainerSchema & { component: 'block_builder' } {
+    return node.nodeType === 'container' && node.component === 'block_builder';
+}
+
+export function getBlockBuilderKeys(node: ContainerSchema): {
+    typeKey: string;
+    dataKey: string;
+} {
+    const rawTypeKey = node.props.typeKey;
+    const rawDataKey = node.props.dataKey;
+    const typeKey =
+        typeof rawTypeKey === 'string' && isSafeKey(rawTypeKey) ? rawTypeKey : 'type';
+    const dataKey =
+        typeof rawDataKey === 'string' && isSafeKey(rawDataKey) ? rawDataKey : 'data';
+
+    if (typeKey === dataKey) {
+        return { typeKey: 'type', dataKey: 'data' };
+    }
+
+    return { typeKey, dataKey };
+}
+
+export function getBlockDefinitions(node: ContainerSchema): BlockDefinitionSchema[] {
+    const rawBlocks = node.props.blocks;
+    if (!Array.isArray(rawBlocks)) {
+        return [];
+    }
+
+    const definitions: BlockDefinitionSchema[] = [];
+    for (const item of rawBlocks) {
+        if (!isPlainObject(item) || typeof item.type !== 'string' || !isSafeKey(item.type)) {
+            continue;
+        }
+        const conditionsObj = isPlainObject(item.conditions) ? item.conditions : null;
+        const visibleCond =
+            conditionsObj && isPlainObject(conditionsObj.visible)
+                ? (conditionsObj.visible as unknown as ConditionAst)
+                : null;
+        definitions.push({
+            type: item.type,
+            label: typeof item.label === 'string' && item.label.length > 0 ? item.label : item.type,
+            description: typeof item.description === 'string' ? item.description : null,
+            icon: typeof item.icon === 'string' ? item.icon : null,
+            maxInstances:
+                typeof item.maxInstances === 'number' &&
+                Number.isFinite(item.maxInstances) &&
+                item.maxInstances >= 1
+                    ? Math.floor(item.maxInstances)
+                    : null,
+            conditions: {
+                visible: visibleCond,
+            },
+            children: Array.isArray(item.children) ? (item.children as SchemaNode[]) : [],
+        });
+    }
+
+    return definitions;
+}
+
+/**
+ * Checks whether a subtree contains a given field/container path or name,
+ * normalizing concrete numeric indices inside repeaters and block_builder items.
+ */
+export function nodeTreeContainsPath(
+    nodes: readonly SchemaNode[],
+    targetPath: string,
+    rowScope: RepeaterRowScope | null = null,
+): boolean {
+    if (!targetPath) {
+        return false;
+    }
+
+    for (const node of nodes) {
+        if (node.nodeType === 'display') {
+            continue;
+        }
+
+        const resolvedPath = rowScope ? resolveFieldModelPath(node.path, rowScope) : node.path;
+        if (resolvedPath === targetPath || node.path === targetPath || node.name === targetPath) {
+            return true;
+        }
+
+        if (node.nodeType === 'container') {
+            if (REPEATER_COMPONENTS.has(node.component)) {
+                const prefix = `${resolvedPath}.`;
+                if (targetPath.startsWith(prefix)) {
+                    const match = targetPath.slice(prefix.length).match(/^(\d+)(?:\.(.*))?$/);
+                    if (match) {
+                        const rest = match[2];
+                        if (!rest) {
+                            return true;
+                        }
+                        const childScope: RepeaterRowScope = {
+                            path: `${resolvedPath}.${match[1]}`,
+                            index: Number(match[1]),
+                            row: {},
+                            parent: rowScope,
+                        };
+                        if (nodeTreeContainsPath(node.children, targetPath, childScope)) {
+                            return true;
+                        }
+                        if (nodeTreeContainsPath(node.children, rest, null)) {
+                            return true;
+                        }
+                    } else if (nodeTreeContainsPath(node.children, targetPath, null)) {
+                        return true;
+                    }
+                }
+                continue;
+            }
+
+            if (isBlockBuilderNode(node)) {
+                const { dataKey } = getBlockBuilderKeys(node);
+                const prefix = `${resolvedPath}.`;
+                if (targetPath.startsWith(prefix)) {
+                    const restAfterContainer = targetPath.slice(prefix.length);
+                    const match = restAfterContainer.match(/^(\d+)(?:\.(.*))?$/);
+                    if (match) {
+                        const afterIndex = match[2];
+                        if (!afterIndex || afterIndex === dataKey) {
+                            return true;
+                        }
+                        const dataPrefix = `${dataKey}.`;
+                        const afterData = afterIndex.startsWith(dataPrefix)
+                            ? afterIndex.slice(dataPrefix.length)
+                            : afterIndex;
+                        const childScope: RepeaterRowScope = {
+                            path: `${resolvedPath}.${match[1]}.${dataKey}`,
+                            index: Number(match[1]),
+                            row: {},
+                            parent: rowScope,
+                        };
+                        for (const block of getBlockDefinitions(node)) {
+                            if (
+                                nodeTreeContainsPath(block.children, targetPath, childScope) ||
+                                nodeTreeContainsPath(block.children, afterData, null)
+                            ) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+
+            if (nodeTreeContainsPath(node.children, targetPath, rowScope)) {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
 export function collectFieldNodes(
     nodes: SchemaNode[],
     options: { includeRepeaters?: boolean } = {},
@@ -493,7 +656,16 @@ export function collectFieldNodes(
             if (node.nodeType === 'field') {
                 fields.push(node);
             } else if (node.nodeType === 'container') {
-                if (!includeRepeaters && REPEATER_COMPONENTS.has(node.component)) {
+                if (
+                    !includeRepeaters &&
+                    (REPEATER_COMPONENTS.has(node.component) || isBlockBuilderNode(node))
+                ) {
+                    continue;
+                }
+                if (isBlockBuilderNode(node)) {
+                    for (const block of getBlockDefinitions(node)) {
+                        visit(block.children);
+                    }
                     continue;
                 }
                 visit(node.children);

@@ -4,6 +4,7 @@ import type { DraftRecord, OptionItem, PostSubmitBehavior } from './schema';
 export interface FormBuilderEvents {
     'field-change': [payload: { path: string; value: unknown; previousValue: unknown }];
     'step-change': [payload: { from: string | null; to: string; index: number }];
+    'step-early-end': [payload: { from: string; outcome: string | null; message: string | null }];
     'validation-failed': [
         payload: { errors: Record<string, string[]>; source: 'precognition' | 'submit' },
     ];
