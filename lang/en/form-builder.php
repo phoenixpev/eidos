@@ -18,10 +18,17 @@ return [
     'autosave' => [
         'saving' => 'Saving changes...',
         'saved' => 'All changes saved',
+        'offline' => 'Offline — saved locally',
         'error' => 'Could not save changes',
         'restore_title' => 'You have unsaved changes from an earlier session.',
         'restore' => 'Restore',
         'discard' => 'Discard',
+    ],
+
+    'receipt' => [
+        'queued_title' => 'Submission received',
+        'queued_message' => 'Your submission has been queued for processing.',
+        'scheduled_message' => 'Your submission has been scheduled for processing.',
     ],
 
     'modal' => [
@@ -71,5 +78,12 @@ return [
         'chain_invalid_step' => 'The requested form step cannot be submitted out of order.',
         'block_max_instances' => 'The :block block may only be added :max time(s).',
         'block_invalid_type' => 'The selected block type is invalid or not allowed.',
+        'templates_disabled' => 'Templates are not enabled for this form.',
+        'template_not_found' => 'The requested template could not be found.',
+        'templates_shared_disabled' => 'Shared templates are not enabled for this form.',
+        'templates_limit_reached' => 'Maximum number of templates (:max) reached for this form.',
+        'revisions_disabled' => 'Revisions are not enabled for this form.',
+        'revision_not_found' => 'The requested revision could not be found.',
+        'submission_not_found' => 'The requested submission could not be found.',
     ],
 ];

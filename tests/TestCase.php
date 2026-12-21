@@ -61,6 +61,15 @@ abstract class TestCase extends OrchestraTestCase
         $autosavesMigration = require __DIR__.'/../database/migrations/create_form_autosaves_table.php.stub';
         $autosavesMigration->up();
 
+        $revisionsMigration = require __DIR__.'/../database/migrations/create_form_revisions_table.php.stub';
+        $revisionsMigration->up();
+
+        $templatesMigration = require __DIR__.'/../database/migrations/create_form_templates_table.php.stub';
+        $templatesMigration->up();
+
+        $deferredMigration = require __DIR__.'/../database/migrations/create_form_deferred_submissions_table.php.stub';
+        $deferredMigration->up();
+
         $this->createFixtureTables();
     }
 

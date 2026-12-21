@@ -26,6 +26,11 @@ final class AutosaveManager extends Manager
         return new PassthroughClientAutosaveDriver('session_storage');
     }
 
+    public function createIndexedDbDriver(): AutosaveDriverContract
+    {
+        return new PassthroughClientAutosaveDriver('indexed_db');
+    }
+
     public function createDatabaseDriver(): AutosaveDriverContract
     {
         $resolver = $this->container->make('db');
