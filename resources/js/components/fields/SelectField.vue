@@ -51,13 +51,21 @@ import FormModal, {
     MAX_MODAL_NESTING_DEPTH,
 } from '../core/FormModal.vue';
 import FieldWrapper from './shared/FieldWrapper.vue';
-import OptionTemplateRenderer from './shared/OptionTemplateRenderer.vue';
+import OptionTemplateRenderer, {
+    appendAllowOtherOption,
+    extractSingleOtherText,
+    extractSingleScalar,
+    resolveAllowOtherConfig,
+    type OptionOtherValue,
+} from './shared/OptionTemplateRenderer.vue';
 import RemoteOptionsFooter from './shared/RemoteOptionsFooter.vue';
 
-const props = defineProps<FieldComponentProps<string | number | null>>();
+type SelectModelValue = string | number | OptionOtherValue | null;
+
+const props = defineProps<FieldComponentProps<SelectModelValue>>();
 
 const emit = defineEmits<{
-    'update:modelValue': [value: string | number | null];
+    'update:modelValue': [value: SelectModelValue];
     blur: [event: FocusEvent];
     focus: [event: FocusEvent];
 }>();
@@ -131,6 +139,26 @@ const effectiveFieldState = computed(() =>
     runtime ? runtime.getFieldState(props.field, rowScope.value) : null,
 );
 
+const allowOtherConfig = computed(() => resolveAllowOtherConfig(props.field.props));
+const selectedScalarValue = computed<string | number | null>(() =>
+    extractSingleScalar(props.modelValue),
+);
+const isOtherSelected = computed<boolean>(
+    () =>
+        allowOtherConfig.value !== null &&
+        selectedScalarValue.value === allowOtherConfig.value.sentinel,
+);
+const otherText = computed<string>(() =>
+    allowOtherConfig.value
+        ? extractSingleOtherText(props.modelValue, allowOtherConfig.value.sentinel)
+        : '',
+);
+const otherInputId = computed(() => `${props.id}-other`);
+
+function isOptionSelected(value: string | number): boolean {
+    return selectedScalarValue.value === value;
+}
+
 const remote = useRemoteOptions({
     path: () => props.field.path,
     remote: () => props.field.remote,
@@ -139,7 +167,7 @@ const remote = useRemoteOptions({
     rowScope: () => rowScope.value,
     visible: () => effectiveFieldState.value?.visible ?? true,
     fetchAllowed: () => effectiveFieldState.value?.fetchAllowed ?? true,
-    currentValue: () => props.modelValue,
+    currentValue: () => selectedScalarValue.value,
     onClearValue: () => {
         emit('update:modelValue', null);
     },
@@ -148,14 +176,15 @@ const remote = useRemoteOptions({
     },
 });
 
-const sourceOptions = computed<OptionItem[]>(() =>
-    isRemote.value
+const sourceOptions = computed<OptionItem[]>(() => {
+    const base = isRemote.value
         ? remote.optionsWithPinned.value
         : mergeUniqueOptions(
               localCreatedOptions.value,
               effectiveFieldState.value?.options ?? props.field.options,
-          ),
-);
+          );
+    return appendAllowOtherOption(base, allowOtherConfig.value);
+});
 
 const allOptions = computed<OptionItem[]>(() => {
     if (isRemote.value) {
@@ -220,7 +249,7 @@ const valueByItemKey = computed(() => {
 });
 
 const selectModelValue = computed<string | undefined>(() => {
-    const val = props.modelValue;
+    const val = selectedScalarValue.value;
     if (val === null || val === undefined) {
         return undefined;
     }
@@ -352,7 +381,7 @@ const effectivePlaceholder = computed(() => {
 });
 
 const selectedOption = computed<OptionItem | null>(() => {
-    const val = props.modelValue;
+    const val = selectedScalarValue.value;
     if (val === null || val === undefined) {
         return null;
     }
@@ -363,9 +392,9 @@ const canClear = computed(
     () =>
         isClearable.value &&
         !isControlDisabled.value &&
-        props.modelValue !== null &&
-        props.modelValue !== undefined &&
-        (props.modelValue !== '' || hasExplicitEmptyOption.value),
+        selectedScalarValue.value !== null &&
+        selectedScalarValue.value !== undefined &&
+        (selectedScalarValue.value !== '' || hasExplicitEmptyOption.value),
 );
 
 function mapFromSelectValue(raw: unknown): string | number | null {
@@ -382,24 +411,53 @@ function mapFromSelectValue(raw: unknown): string | number | null {
     return null;
 }
 
-function handleSelectUpdate(raw: unknown): void {
-    const mapped = mapFromSelectValue(raw);
-    emit('update:modelValue', mapped);
+function emitSelectedScalar(mapped: string | number | null): void {
+    if (mapped === null) {
+        emit('update:modelValue', null);
+        if (isRemote.value) {
+            remote.pinSelected([]);
+        }
+        return;
+    }
+    if (allowOtherConfig.value && mapped === allowOtherConfig.value.sentinel) {
+        emit('update:modelValue', {
+            value: allowOtherConfig.value.sentinel,
+            other: otherText.value,
+        });
+    } else {
+        emit('update:modelValue', mapped);
+    }
     if (isRemote.value) {
         const matched = sourceOptions.value.find((opt) => opt.value === mapped);
         remote.pinSelected(matched ? [matched] : []);
     }
 }
 
+function handleSelectUpdate(raw: unknown): void {
+    emitSelectedScalar(mapFromSelectValue(raw));
+}
+
 function handleNativeChange(event: Event): void {
     const target = event.target as HTMLSelectElement;
     const raw = target.value;
     if (raw === '') {
-        emit('update:modelValue', hasExplicitEmptyOption.value ? '' : null);
+        emitSelectedScalar(hasExplicitEmptyOption.value ? '' : null);
         return;
     }
     const matched = sourceOptions.value.find((opt) => String(opt.value) === raw);
-    emit('update:modelValue', matched ? matched.value : raw);
+    emitSelectedScalar(matched ? matched.value : raw);
+}
+
+function handleOtherTextInput(event: Event): void {
+    const cfg = allowOtherConfig.value;
+    if (!cfg || isControlDisabled.value) {
+        return;
+    }
+    const target = event.target as HTMLInputElement;
+    emit('update:modelValue', {
+        value: cfg.sentinel,
+        other: target.value,
+    });
 }
 
 function handleClear(): void {
@@ -621,9 +679,9 @@ function findLastEnabledIndex(): number {
 function findPreferredIndex(): number {
     const selectedIdx = flatDisplayOptions.value.findIndex(
         (opt) =>
-            props.modelValue !== null &&
-            props.modelValue !== undefined &&
-            opt.value === props.modelValue &&
+            selectedScalarValue.value !== null &&
+            selectedScalarValue.value !== undefined &&
+            opt.value === selectedScalarValue.value &&
             !opt.disabled,
     );
     return selectedIdx >= 0 ? selectedIdx : findFirstEnabledIndex();
@@ -957,14 +1015,11 @@ watch(open, (isOpen) => {
     }
 });
 
-watch(
-    () => props.modelValue,
-    (next) => {
-        if (isRemote.value) {
-            remote.syncSelectedFromValues(next);
-        }
-    },
-);
+watch(selectedScalarValue, (next) => {
+    if (isRemote.value) {
+        remote.syncSelectedFromValues(next);
+    }
+});
 </script>
 
 <template>
@@ -983,7 +1038,7 @@ watch(
                 <select
                     :id="id"
                     :name="field.path"
-                    :value="props.modelValue === null || props.modelValue === undefined ? '' : String(props.modelValue)"
+                    :value="selectedScalarValue === null || selectedScalarValue === undefined ? '' : String(selectedScalarValue)"
                     :disabled="isControlDisabled"
                     :required="required"
                     :aria-describedby="describedBy"
@@ -1171,14 +1226,14 @@ watch(
                                             :aria-setsize="flatDisplayOptions.length"
                                             :aria-posinset="entry.row.index + 1"
                                             :tabindex="isSearchable ? -1 : entry.row.index === activeIndex ? 0 : -1"
-                                            :aria-selected="props.modelValue === entry.row.option.value"
+                                            :aria-selected="isOptionSelected(entry.row.option.value)"
                                             :disabled="entry.row.option.disabled"
                                             :style="virtualRowStyle(entry.vItem.start)"
                                             :class="
                                                 cn(
                                                     'fb-touch-target hover:bg-fb-surface-muted focus-visible:ring-fb-ring flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-fb-input)] py-1.5 ps-2.5 pe-8 text-start text-sm outline-none select-none disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2',
                                                     entry.row.index === activeIndex && 'bg-fb-surface-muted',
-                                                    props.modelValue === entry.row.option.value && 'text-fb-primary',
+                                                    isOptionSelected(entry.row.option.value) && 'text-fb-primary',
                                                 )
                                             "
                                             @mouseenter="!entry.row.option.disabled && (activeIndex = entry.row.index)"
@@ -1189,17 +1244,17 @@ watch(
                                                 <slot
                                                     name="option"
                                                     :option="entry.row.option"
-                                                    :selected="props.modelValue === entry.row.option.value"
+                                                    :selected="isOptionSelected(entry.row.option.value)"
                                                 >
                                                     <OptionTemplateRenderer
                                                         :option="entry.row.option"
                                                         :template="optionTemplate"
-                                                        :selected="props.modelValue === entry.row.option.value"
+                                                        :selected="isOptionSelected(entry.row.option.value)"
                                                     />
                                                 </slot>
                                             </span>
                                             <span
-                                                v-if="props.modelValue === entry.row.option.value"
+                                                v-if="isOptionSelected(entry.row.option.value)"
                                                 aria-hidden="true"
                                                 class="text-fb-primary absolute end-2 inline-flex items-center"
                                             >
@@ -1243,13 +1298,13 @@ watch(
                                             type="button"
                                             role="option"
                                             :tabindex="isSearchable ? -1 : entry.index === activeIndex ? 0 : -1"
-                                            :aria-selected="props.modelValue === entry.option.value"
+                                            :aria-selected="isOptionSelected(entry.option.value)"
                                             :disabled="entry.option.disabled"
                                             :class="
                                                 cn(
                                                     'fb-touch-target hover:bg-fb-surface-muted focus-visible:ring-fb-ring relative flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-fb-input)] py-1.5 ps-2.5 pe-8 text-start text-sm outline-none select-none disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2',
                                                     entry.index === activeIndex && 'bg-fb-surface-muted',
-                                                    props.modelValue === entry.option.value && 'text-fb-primary',
+                                                    isOptionSelected(entry.option.value) && 'text-fb-primary',
                                                 )
                                             "
                                             @mouseenter="!entry.option.disabled && (activeIndex = entry.index)"
@@ -1260,17 +1315,17 @@ watch(
                                                 <slot
                                                     name="option"
                                                     :option="entry.option"
-                                                    :selected="props.modelValue === entry.option.value"
+                                                    :selected="isOptionSelected(entry.option.value)"
                                                 >
                                                     <OptionTemplateRenderer
                                                         :option="entry.option"
                                                         :template="optionTemplate"
-                                                        :selected="props.modelValue === entry.option.value"
+                                                        :selected="isOptionSelected(entry.option.value)"
                                                     />
                                                 </slot>
                                             </span>
                                             <span
-                                                v-if="props.modelValue === entry.option.value"
+                                                v-if="isOptionSelected(entry.option.value)"
                                                 aria-hidden="true"
                                                 class="text-fb-primary absolute end-2 inline-flex items-center"
                                             >
@@ -1297,13 +1352,13 @@ watch(
                                             type="button"
                                             role="option"
                                             :tabindex="isSearchable ? -1 : entry.index === activeIndex ? 0 : -1"
-                                            :aria-selected="props.modelValue === entry.option.value"
+                                            :aria-selected="isOptionSelected(entry.option.value)"
                                             :disabled="entry.option.disabled"
                                             :class="
                                                 cn(
                                                     'fb-touch-target hover:bg-fb-surface-muted focus-visible:ring-fb-ring relative flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-fb-input)] py-1.5 ps-2.5 pe-8 text-start text-sm outline-none select-none disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2',
                                                     entry.index === activeIndex && 'bg-fb-surface-muted',
-                                                    props.modelValue === entry.option.value && 'text-fb-primary',
+                                                    isOptionSelected(entry.option.value) && 'text-fb-primary',
                                                 )
                                             "
                                             @mouseenter="!entry.option.disabled && (activeIndex = entry.index)"
@@ -1314,17 +1369,17 @@ watch(
                                                 <slot
                                                     name="option"
                                                     :option="entry.option"
-                                                    :selected="props.modelValue === entry.option.value"
+                                                    :selected="isOptionSelected(entry.option.value)"
                                                 >
                                                     <OptionTemplateRenderer
                                                         :option="entry.option"
                                                         :template="optionTemplate"
-                                                        :selected="props.modelValue === entry.option.value"
+                                                        :selected="isOptionSelected(entry.option.value)"
                                                     />
                                                 </slot>
                                             </span>
                                             <span
-                                                v-if="props.modelValue === entry.option.value"
+                                                v-if="isOptionSelected(entry.option.value)"
                                                 aria-hidden="true"
                                                 class="text-fb-primary absolute end-2 inline-flex items-center"
                                             >
@@ -1525,12 +1580,12 @@ watch(
                                             <slot
                                                 name="option"
                                                 :option="opt"
-                                                :selected="props.modelValue === opt.value"
+                                                :selected="isOptionSelected(opt.value)"
                                             >
                                                 <OptionTemplateRenderer
                                                     :option="opt"
                                                     :template="optionTemplate"
-                                                    :selected="props.modelValue === opt.value"
+                                                    :selected="isOptionSelected(opt.value)"
                                                 />
                                             </slot>
                                         </SelectItemText>
@@ -1585,6 +1640,39 @@ watch(
                         <path d="m6 6 12 12" />
                     </svg>
                 </button>
+            </div>
+
+            <div
+                v-if="allowOtherConfig && isOtherSelected"
+                class="mt-2 space-y-1"
+            >
+                <label
+                    :for="otherInputId"
+                    class="text-fb-foreground block text-start text-xs font-medium"
+                >
+                    Specify {{ allowOtherConfig.label }}
+                </label>
+                <input
+                    :id="otherInputId"
+                    type="text"
+                    data-slot="other-input"
+                    :value="otherText"
+                    :placeholder="allowOtherConfig.placeholder"
+                    :disabled="isControlDisabled"
+                    :readonly="readonly"
+                    :aria-describedby="describedBy"
+                    :aria-invalid="invalid"
+                    :class="
+                        cn(
+                            'border-fb-border bg-fb-surface text-fb-foreground placeholder:text-fb-muted focus-visible:ring-fb-ring w-full rounded-[var(--radius-fb-input)] border px-3 py-1.5 text-sm transition-colors motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 disabled:cursor-not-allowed disabled:opacity-60',
+                            invalid && 'border-fb-danger focus-visible:ring-fb-danger',
+                            readonly && 'bg-fb-surface-muted/60',
+                        )
+                    "
+                    @input="handleOtherTextInput"
+                    @blur="emit('blur', $event)"
+                    @focus="emit('focus', $event)"
+                />
             </div>
 
             <FormModal

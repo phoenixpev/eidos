@@ -6,13 +6,21 @@ import { useRemoteOptions } from '../../composables/useRemoteOptions';
 import { cn } from '../../engine/cn';
 import type { FieldComponentProps, OptionItem } from '../../types';
 import FieldWrapper from './shared/FieldWrapper.vue';
-import OptionTemplateRenderer from './shared/OptionTemplateRenderer.vue';
+import OptionTemplateRenderer, {
+    appendAllowOtherOption,
+    extractSingleOtherText,
+    extractSingleScalar,
+    resolveAllowOtherConfig,
+    type OptionOtherValue,
+} from './shared/OptionTemplateRenderer.vue';
 import RemoteOptionsFooter from './shared/RemoteOptionsFooter.vue';
 
-const props = defineProps<FieldComponentProps<string | number | null>>();
+type RadioModelValue = string | number | OptionOtherValue | null;
+
+const props = defineProps<FieldComponentProps<RadioModelValue>>();
 
 const emit = defineEmits<{
-    'update:modelValue': [value: string | number | null];
+    'update:modelValue': [value: RadioModelValue];
     blur: [event: FocusEvent];
     focus: [event: FocusEvent];
 }>();
@@ -50,6 +58,22 @@ const effectiveFieldState = computed(() =>
     runtime ? runtime.getFieldState(props.field, rowScope.value) : null,
 );
 
+const allowOtherConfig = computed(() => resolveAllowOtherConfig(props.field.props));
+const selectedScalarValue = computed<string | number | null>(() =>
+    extractSingleScalar(props.modelValue),
+);
+const isOtherSelected = computed<boolean>(
+    () =>
+        allowOtherConfig.value !== null &&
+        selectedScalarValue.value === allowOtherConfig.value.sentinel,
+);
+const otherText = computed<string>(() =>
+    allowOtherConfig.value
+        ? extractSingleOtherText(props.modelValue, allowOtherConfig.value.sentinel)
+        : '',
+);
+const otherInputId = computed(() => `${props.id}-other`);
+
 const remote = useRemoteOptions({
     path: () => props.field.path,
     remote: () => props.field.remote,
@@ -58,7 +82,7 @@ const remote = useRemoteOptions({
     rowScope: () => rowScope.value,
     visible: () => effectiveFieldState.value?.visible ?? true,
     fetchAllowed: () => effectiveFieldState.value?.fetchAllowed ?? true,
-    currentValue: () => props.modelValue,
+    currentValue: () => selectedScalarValue.value,
     onClearValue: () => {
         emit('update:modelValue', null);
     },
@@ -78,11 +102,12 @@ onMounted(() => {
     }
 });
 
-const options = computed<OptionItem[]>(() =>
-    isRemote.value
+const options = computed<OptionItem[]>(() => {
+    const base = isRemote.value
         ? remote.optionsWithPinned.value
-        : (effectiveFieldState.value?.options ?? props.field.options),
-);
+        : (effectiveFieldState.value?.options ?? props.field.options);
+    return appendAllowOtherOption(base, allowOtherConfig.value);
+});
 
 const valueLookup = computed(() => {
     const map = new Map<string, string | number>();
@@ -93,15 +118,19 @@ const valueLookup = computed(() => {
 });
 
 const radioModelValue = computed<string | undefined>(() => {
-    if (props.modelValue === null || props.modelValue === undefined) {
+    if (selectedScalarValue.value === null || selectedScalarValue.value === undefined) {
         return undefined;
     }
-    return String(props.modelValue);
+    return String(selectedScalarValue.value);
 });
 
 const isControlDisabled = computed(
     () => props.disabled || props.readonly || remote.isWaiting.value,
 );
+
+function isOptionSelected(value: string | number): boolean {
+    return selectedScalarValue.value === value;
+}
 
 function optionDomId(value: string | number, index: number): string {
     const slug = String(value).replace(/[^a-zA-Z0-9_-]+/g, '-');
@@ -115,21 +144,37 @@ function handleUpdate(raw: unknown): void {
     }
     const key = String(raw);
     const resolved = valueLookup.value.get(key) ?? key;
-    emit('update:modelValue', resolved);
+    if (allowOtherConfig.value && resolved === allowOtherConfig.value.sentinel) {
+        emit('update:modelValue', {
+            value: allowOtherConfig.value.sentinel,
+            other: otherText.value,
+        });
+    } else {
+        emit('update:modelValue', resolved);
+    }
     if (isRemote.value) {
         const matched = options.value.find((opt) => opt.value === resolved);
         remote.pinSelected(matched ? [matched] : []);
     }
 }
 
-watch(
-    () => props.modelValue,
-    (next) => {
-        if (isRemote.value) {
-            remote.syncSelectedFromValues(next);
-        }
-    },
-);
+function handleOtherTextInput(event: Event): void {
+    const cfg = allowOtherConfig.value;
+    if (!cfg || isControlDisabled.value) {
+        return;
+    }
+    const target = event.target as HTMLInputElement;
+    emit('update:modelValue', {
+        value: cfg.sentinel,
+        other: target.value,
+    });
+}
+
+watch(selectedScalarValue, (next) => {
+    if (isRemote.value) {
+        remote.syncSelectedFromValues(next);
+    }
+});
 </script>
 
 <template>
@@ -168,7 +213,7 @@ watch(
                                 layout === 'cards' &&
                                     'border-fb-border bg-fb-surface hover:bg-fb-surface-muted/60 rounded-[var(--radius-fb-card)] border p-3',
                                 layout === 'cards' &&
-                                    props.modelValue === opt.value &&
+                                    isOptionSelected(opt.value) &&
                                     'border-fb-primary bg-fb-primary/5',
                                 (isControlDisabled || opt.disabled) &&
                                     'cursor-not-allowed opacity-60',
@@ -196,17 +241,50 @@ watch(
                             <slot
                                 name="option"
                                 :option="opt"
-                                :selected="props.modelValue === opt.value"
+                                :selected="isOptionSelected(opt.value)"
                             >
                                 <OptionTemplateRenderer
                                     :option="opt"
                                     :template="optionTemplate"
-                                    :selected="props.modelValue === opt.value"
+                                    :selected="isOptionSelected(opt.value)"
                                 />
                             </slot>
                         </span>
                     </label>
                 </RadioGroupRoot>
+
+                <div
+                    v-if="allowOtherConfig && isOtherSelected"
+                    class="space-y-1"
+                >
+                    <label
+                        :for="otherInputId"
+                        class="text-fb-foreground block text-start text-xs font-medium"
+                    >
+                        Specify {{ allowOtherConfig.label }}
+                    </label>
+                    <input
+                        :id="otherInputId"
+                        type="text"
+                        data-slot="other-input"
+                        :value="otherText"
+                        :placeholder="allowOtherConfig.placeholder"
+                        :disabled="isControlDisabled"
+                        :readonly="readonly"
+                        :aria-describedby="describedBy"
+                        :aria-invalid="invalid"
+                        :class="
+                            cn(
+                                'border-fb-border bg-fb-surface text-fb-foreground placeholder:text-fb-muted focus-visible:ring-fb-ring w-full rounded-[var(--radius-fb-input)] border px-3 py-1.5 text-sm transition-colors motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 disabled:cursor-not-allowed disabled:opacity-60',
+                                invalid && 'border-fb-danger focus-visible:ring-fb-danger',
+                                readonly && 'bg-fb-surface-muted/60',
+                            )
+                        "
+                        @input="handleOtherTextInput"
+                        @blur="emit('blur', $event)"
+                        @focus="emit('focus', $event)"
+                    />
+                </div>
 
                 <RemoteOptionsFooter
                     v-if="isRemote"
