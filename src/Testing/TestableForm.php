@@ -11,14 +11,19 @@ use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\DraftDriverContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\OptionProviderContract;
+use Eidos\Forms\Contracts\SchemaArchiveContract;
+use Eidos\Forms\Contracts\TempUploadRepositoryContract;
 use Eidos\Forms\DataProviders\OptionContext;
 use Eidos\Forms\DataProviders\OptionQuery;
 use Eidos\Forms\Drivers\Autosave\AutosaveKey;
 use Eidos\Forms\Drivers\Autosave\AutosaveManager;
 use Eidos\Forms\Drivers\Draft\DraftKey;
 use Eidos\Forms\Drivers\Draft\DraftManager;
+use Eidos\Forms\Enums\ScanStatus;
+use Eidos\Forms\Enums\TempUploadStatus;
 use Eidos\Forms\Exceptions\FormValidationException;
 use Eidos\Forms\Fields\AbstractOptionField;
+use Eidos\Forms\Fields\FileUpload;
 use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Formulas\FormulaAst;
@@ -26,27 +31,83 @@ use Eidos\Forms\Formulas\FormulaEvaluator;
 use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Layouts\Step;
+use Eidos\Forms\Models\FormSubmission;
+use Eidos\Forms\Persistence\TempUploadLedger;
+use Eidos\Forms\Schema\History\SchemaArchive;
+use Eidos\Forms\Submissions\SubmissionStore;
 use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\PathResolver;
 use Eidos\Forms\Support\TenantContext;
+use Eidos\Forms\Uploads\TempUploadData;
+use Eidos\Forms\Uploads\UploadOwner;
+use finfo;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Container\Container;
+use Illuminate\Contracts\Filesystem\Filesystem;
 use Illuminate\Contracts\Session\Session;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Session\ArraySessionHandler;
 use Illuminate\Session\Store;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use PHPUnit\Framework\Assert;
+use RuntimeException;
 use Symfony\Component\HttpFoundation\Response;
+use Throwable;
 
 final class TestableForm
 {
+    /** @var list<string> */
+    private const BLOCKED_UPLOAD_EXTENSIONS = [
+        'php',
+        'php1',
+        'php2',
+        'php3',
+        'php4',
+        'php5',
+        'php7',
+        'php8',
+        'pht',
+        'phtml',
+        'phps',
+        'phar',
+        'inc',
+        'exe',
+        'dll',
+        'msi',
+        'bat',
+        'cmd',
+        'ps1',
+        'vbs',
+        'sh',
+        'js',
+        'mjs',
+        'cjs',
+        'html',
+        'htm',
+        'xhtml',
+        'shtml',
+        'xml',
+        'svg',
+        'svgz',
+        'htaccess',
+        'htpasswd',
+        'user.ini',
+        'asp',
+        'aspx',
+        'jsp',
+        'cgi',
+        'pl',
+        'py',
+    ];
+
     /** @var class-string<AbstractForm> */
     private readonly string $formClass;
 
@@ -100,6 +161,13 @@ final class TestableForm
     private ?string $capturedOwnerKey = null;
 
     private ?Session $sessionStore = null;
+
+    private bool $hasSubmitted = false;
+
+    private ?FormSubmission $capturedSubmission = null;
+
+    /** @var array<string, list<string>> */
+    private array $tempUploadTokensByField = [];
 
     /**
      * @param  class-string<AbstractForm>  $formClass
@@ -407,8 +475,19 @@ final class TestableForm
             $method = $form->getConfig()->getEndpointMethod();
             $request = $this->buildRequest($method, $payload);
 
+            $previousSubmission = $this->resolveStoreLastRecorded($form->id());
+            $this->hasSubmitted = true;
+            $this->capturedSubmission = null;
+
             try {
                 $result = $form->submit($request);
+                $currentSubmission = $this->resolveStoreLastRecorded($form->id());
+                if (
+                    $currentSubmission !== null
+                    && ($previousSubmission === null || $currentSubmission->id !== $previousSubmission->id)
+                ) {
+                    $this->capturedSubmission = $currentSubmission;
+                }
                 $this->errors = [];
                 $this->warnings = [];
                 $this->requiredWarnings = [];
@@ -791,6 +870,296 @@ final class TestableForm
             snapshotPath: $snapshotPath,
             update: $update,
         );
+
+        return $this;
+    }
+
+    public function assertSubmissionStored(?Closure $assert = null): static
+    {
+        $submission = $this->resolveLastSubmission();
+        Assert::assertNotNull(
+            $submission,
+            "Expected a submission to be stored for form [{$this->form()->id()}], but none was recorded.",
+        );
+
+        if ($assert !== null) {
+            $assert($submission);
+        }
+
+        return $this;
+    }
+
+    public function assertSubmissionNotStored(): static
+    {
+        $submission = $this->resolveLastSubmission();
+        if ($submission !== null) {
+            Assert::fail(
+                "Expected no submission to be stored for form [{$this->form()->id()}], but reference [{$submission->reference}] was recorded.",
+            );
+        }
+
+        return $this;
+    }
+
+    public function assertReferenceMatches(string $pattern): static
+    {
+        $submission = $this->submission();
+        Assert::assertMatchesRegularExpression(
+            $pattern,
+            $submission->reference,
+            "Expected submission reference [{$submission->reference}] to match pattern [{$pattern}].",
+        );
+
+        return $this;
+    }
+
+    public function submission(): FormSubmission
+    {
+        $submission = $this->resolveLastSubmission();
+        if ($submission === null) {
+            Assert::fail(
+                "Expected a stored submission for form [{$this->form()->id()}], but none was recorded.",
+            );
+        }
+
+        return $submission;
+    }
+
+    public function assertSchemaArchived(): static
+    {
+        $this->withScopedTenant(function (): void {
+            $form = $this->form();
+            $archive = $this->resolveSchemaArchive();
+            $hash = $archive->hash($form);
+
+            Assert::assertNotNull(
+                $archive->find($hash),
+                "Expected schema version [{$hash}] for form [{$form->id()}] to be archived, but it was not found.",
+            );
+        });
+
+        return $this;
+    }
+
+    public function withTempUpload(string $field, UploadedFile $file, ?ScanStatus $scan = null): static
+    {
+        $this->withScopedTenant(function () use ($field, $file, $scan): void {
+            $realPath = $file->getRealPath();
+            if (! is_string($realPath) || $realPath === '' || ! is_file($realPath)) {
+                throw new InvalidArgumentException('Unable to read the uploaded file.');
+            }
+
+            $form = $this->form();
+            $normalizedFieldPath = $this->normalizeFieldPath($field);
+            $rawFileField = $this->findRawFileField($form->resolvedSchema(), $normalizedFieldPath, null);
+
+            $this->capturedOwnerKey ??= ContextSigner::resolveOwnerKey($this->buildRequest('GET'));
+            $ownerKey = $this->capturedOwnerKey;
+            $normalizedTenantId = TenantContext::normalize($this->resolveTenantId());
+            $tenantSegment = TenantContext::pathSegment($normalizedTenantId);
+
+            $originalName = $this->sanitizeUploadOriginalName($file->getClientOriginalName());
+            $clientExtension = strtolower(pathinfo($originalName, PATHINFO_EXTENSION));
+            $guessedExtension = strtolower((string) ($file->guessExtension() ?? ''));
+            $storageExt = $this->resolveSafeUploadExtension($guessedExtension, $clientExtension);
+            $rawLedgerExt = $storageExt !== '' ? $storageExt : ($clientExtension !== '' ? $clientExtension : $guessedExtension);
+            $ledgerExt = $rawLedgerExt !== '' ? Str::substr($rawLedgerExt, 0, 16) : null;
+
+            $mime = $this->detectUploadMime($file, $realPath);
+            $rawClientMime = $file->getClientMimeType();
+            $clientMime = $rawClientMime !== '' ? strtolower(trim($rawClientMime)) : null;
+            $size = (int) ($file->getSize() ?: 0);
+            $rawChecksum = hash_file('sha256', $realPath);
+            $checksum = is_string($rawChecksum) ? $rawChecksum : null;
+            [$width, $height] = $this->extractUploadImageDimensions($realPath, $mime);
+
+            $tempDisk = $this->readConfigString('form-builder.uploads.temp_disk', 'local');
+            $baseTempDir = trim($this->normalizeUploadPath($this->readConfigString('form-builder.uploads.temp_directory', 'form-builder/tmp')), '/');
+            if ($baseTempDir === '') {
+                $baseTempDir = 'form-builder/tmp';
+            }
+            $tempDir = $tenantSegment !== null ? $this->normalizeUploadPath($baseTempDir.'/'.$tenantSegment) : $baseTempDir;
+
+            $uuid = strtolower(Str::uuid()->toString());
+            $token = 'tmp_'.$uuid;
+            $storedPath = $this->normalizeUploadPath($tempDir.'/'.$uuid.($storageExt !== '' ? '.'.$storageExt : ''));
+            $metaPath = $this->normalizeUploadPath($tempDir.'/'.$uuid.'.meta.json');
+
+            $now = CarbonImmutable::now('UTC');
+            $expiresAt = $now->addHours($this->readConfigPositiveInt('form-builder.uploads.prune_after_hours', 24));
+            $storage = Storage::disk($tempDisk);
+
+            $this->writeStreamToDisk($storage, $storedPath, $realPath, 'Failed to store temporary upload file for testing.');
+
+            $metaWritten = false;
+            $quarantineWritten = false;
+            $quarantineDisk = null;
+            $quarantinePath = null;
+
+            try {
+                $metadata = [
+                    'token' => $token,
+                    'disk' => $tempDisk,
+                    'ownerKey' => $ownerKey,
+                    'tenantId' => $normalizedTenantId,
+                    'formId' => $form->id(),
+                    'fieldPath' => $normalizedFieldPath,
+                    'originalName' => $originalName,
+                    'mime' => $mime,
+                    'size' => $size,
+                    'width' => $width,
+                    'height' => $height,
+                    'storedPath' => $storedPath,
+                    'createdAt' => $now->format(DATE_ATOM),
+                ];
+
+                $metaWritten = $storage->put($metaPath, json_encode($metadata, JSON_THROW_ON_ERROR));
+                if (! $metaWritten) {
+                    throw new RuntimeException('Failed to store temporary upload metadata for testing.');
+                }
+
+                if ($scan === ScanStatus::Infected) {
+                    $quarantineDisk = $this->readConfigString('form-builder.file_scanning.quarantine.disk', $tempDisk);
+                    $quarantineDir = trim(
+                        $this->normalizeUploadPath($this->readConfigString('form-builder.file_scanning.quarantine.directory', 'form-builder/quarantine')),
+                        '/',
+                    );
+                    if ($quarantineDir === '') {
+                        $quarantineDir = 'form-builder/quarantine';
+                    }
+                    $quarantinePath = $this->normalizeUploadPath(
+                        ($tenantSegment !== null ? $quarantineDir.'/'.$tenantSegment : $quarantineDir)
+                        .'/'.$uuid
+                        .($storageExt !== '' ? '.'.$storageExt : ''),
+                    );
+
+                    if ($this->hasFilesystemDisk($quarantineDisk)) {
+                        $this->writeStreamToDisk(
+                            Storage::disk($quarantineDisk),
+                            $quarantinePath,
+                            $realPath,
+                            'Failed to write quarantined temporary upload file for testing.',
+                        );
+                        $quarantineWritten = true;
+                    }
+                }
+
+                $ledger = $this->resolveTempUploadLedger();
+                if ($ledger->isAvailable()) {
+                    $status = match ($scan) {
+                        ScanStatus::Clean => TempUploadStatus::Clean,
+                        ScanStatus::Infected => TempUploadStatus::Quarantined,
+                        ScanStatus::Error => TempUploadStatus::ScanFailed,
+                        ScanStatus::Unscannable => TempUploadStatus::Rejected,
+                        ScanStatus::Skipped, null => TempUploadStatus::Uploaded,
+                    };
+
+                    $ledger->create(new TempUploadData(
+                        token: $token,
+                        formKey: $form->id(),
+                        fieldPath: $normalizedFieldPath,
+                        ownerKey: $ownerKey,
+                        disk: $tempDisk,
+                        path: $storedPath,
+                        originalName: $originalName,
+                        size: $size,
+                        expiresAt: $expiresAt,
+                        tenantId: $normalizedTenantId,
+                        status: $status,
+                        transport: 'multipart_form',
+                        clientMime: $clientMime,
+                        detectedMime: $mime,
+                        extension: $ledgerExt,
+                        checksumSha256: $checksum,
+                        scanDriver: $scan !== null ? 'fake' : null,
+                        scanStatus: $scan?->value,
+                        scanSignatures: $scan === ScanStatus::Infected ? ['Test.Simulated.Threat'] : null,
+                        scanAttempts: $scan !== null && $scan !== ScanStatus::Skipped ? 1 : 0,
+                        scannedAt: $scan !== null ? $now : null,
+                        quarantineDisk: $quarantineDisk,
+                        quarantinePath: $quarantinePath,
+                    ));
+                }
+            } catch (Throwable $exception) {
+                $storage->delete($storedPath);
+                if ($metaWritten) {
+                    $storage->delete($metaPath);
+                }
+                if ($quarantineWritten && $quarantineDisk !== null && $quarantinePath !== null) {
+                    Storage::disk($quarantineDisk)->delete($quarantinePath);
+                }
+
+                throw $exception;
+            }
+
+            $this->tempUploadTokensByField[$normalizedFieldPath][] = $token;
+
+            if ($rawFileField !== null && $rawFileField->isMultiple()) {
+                $existing = PathResolver::get($this->values, $field);
+                $next = is_array($existing) ? $existing : [];
+                $next[] = $token;
+                PathResolver::set($this->values, $field, $next);
+            } else {
+                PathResolver::set($this->values, $field, $token);
+            }
+        });
+
+        return $this;
+    }
+
+    public function assertUploadQuarantined(string $field): static
+    {
+        $this->withScopedTenant(function () use ($field): void {
+            $form = $this->form();
+            $normalizedFieldPath = $this->normalizeFieldPath($field);
+            $tokens = $this->collectUploadTokensForField($field, $normalizedFieldPath);
+
+            Assert::assertNotEmpty(
+                $tokens,
+                "Expected at least one temporary upload token for field [{$field}] on form [{$form->id()}].",
+            );
+
+            $ledger = $this->resolveTempUploadLedger();
+            if (! $ledger->isAvailable()) {
+                Assert::fail(
+                    'Cannot assert upload quarantine status because the temporary upload ledger table is not available.',
+                );
+            }
+
+            $owner = UploadOwner::make(
+                formKey: $form->id(),
+                fieldPath: $normalizedFieldPath,
+                ownerKey: $this->resolveOwnerKey(),
+                tenantId: $this->resolveTenantId(),
+            );
+
+            $foundAny = false;
+            $statuses = [];
+
+            foreach ($tokens as $token) {
+                $upload = $ledger->findByToken($token, $owner);
+                if ($upload === null) {
+                    $statuses[] = "{$token}=missing";
+
+                    continue;
+                }
+
+                $foundAny = true;
+                $statuses[] = "{$token}={$upload->status->value}";
+
+                if ($upload->status === TempUploadStatus::Quarantined) {
+                    return;
+                }
+            }
+
+            $detail = $foundAny
+                ? implode(', ', $statuses)
+                : 'no matching ledger rows found ('.implode(', ', $statuses).')';
+
+            Assert::fail(
+                "Expected temporary upload for field [{$field}] on form [{$form->id()}] to be quarantined, got: {$detail}.",
+            );
+        });
 
         return $this;
     }
@@ -1289,5 +1658,255 @@ final class TestableForm
         $this->lastSchema = null;
         $this->capturedContextToken = null;
         $this->capturedOwnerKey = null;
+    }
+
+    private function resolveLastSubmission(): ?FormSubmission
+    {
+        if ($this->hasSubmitted) {
+            return $this->capturedSubmission;
+        }
+
+        return $this->resolveStoreLastRecorded($this->form()->id());
+    }
+
+    private function resolveStoreLastRecorded(string $formKey): ?FormSubmission
+    {
+        if (! $this->container->bound(SubmissionStore::class)) {
+            return null;
+        }
+
+        $store = $this->container->make(SubmissionStore::class);
+
+        return $store instanceof SubmissionStore ? $store->lastRecorded($formKey) : null;
+    }
+
+    private function resolveSchemaArchive(): SchemaArchiveContract
+    {
+        if ($this->container->bound(SchemaArchiveContract::class)) {
+            $archive = $this->container->make(SchemaArchiveContract::class);
+            if ($archive instanceof SchemaArchiveContract) {
+                return $archive;
+            }
+        }
+
+        if ($this->container->bound(SchemaArchive::class)) {
+            $archive = $this->container->make(SchemaArchive::class);
+            if ($archive instanceof SchemaArchive) {
+                return $archive;
+            }
+        }
+
+        return new SchemaArchive($this->container);
+    }
+
+    private function resolveTempUploadLedger(): TempUploadRepositoryContract
+    {
+        if ($this->container->bound(TempUploadRepositoryContract::class)) {
+            $repo = $this->container->make(TempUploadRepositoryContract::class);
+            if ($repo instanceof TempUploadRepositoryContract) {
+                return $repo;
+            }
+        }
+
+        if ($this->container->bound(TempUploadLedger::class)) {
+            $ledger = $this->container->make(TempUploadLedger::class);
+            if ($ledger instanceof TempUploadLedger) {
+                return $ledger;
+            }
+        }
+
+        return new TempUploadLedger($this->container);
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
+     */
+    private function findRawFileField(array $nodes, string $targetPath, ?string $prefix): ?FileUpload
+    {
+        foreach ($nodes as $node) {
+            if ($node instanceof Repeater) {
+                $nextPrefix = $this->joinPath($prefix, $node->getName());
+                $found = $this->findRawFileField($node->getChildren(), $targetPath, $nextPrefix);
+                if ($found !== null) {
+                    return $found;
+                }
+
+                continue;
+            }
+
+            if ($node instanceof ContainerContract) {
+                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
+                    ? $this->joinPath($prefix, $groupPrefix)
+                    : $prefix;
+
+                $found = $this->findRawFileField($node->getChildren(), $targetPath, $nextPrefix);
+                if ($found !== null) {
+                    return $found;
+                }
+
+                continue;
+            }
+
+            if ($node instanceof FileUpload && $this->joinPath($prefix, $node->getName()) === $targetPath) {
+                return $node;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function collectUploadTokensForField(string $field, string $normalizedFieldPath): array
+    {
+        $tokens = [];
+        $value = PathResolver::get($this->values, $field);
+
+        if (is_string($value) && str_starts_with($value, 'tmp_')) {
+            $tokens[] = $value;
+        } elseif (is_array($value)) {
+            foreach ($value as $item) {
+                if (is_string($item) && str_starts_with($item, 'tmp_')) {
+                    $tokens[] = $item;
+                } elseif (is_array($item) && isset($item['token']) && is_string($item['token']) && str_starts_with($item['token'], 'tmp_')) {
+                    $tokens[] = $item['token'];
+                }
+            }
+        }
+
+        if ($tokens === []) {
+            return $this->tempUploadTokensByField[$normalizedFieldPath] ?? [];
+        }
+
+        return $tokens;
+    }
+
+    private function sanitizeUploadOriginalName(string $name): string
+    {
+        $base = basename(str_replace('\\', '/', $name));
+        $cleaned = preg_replace('/[\x00-\x1F\x7F]+/', '', $base) ?? 'upload';
+        $trimmed = trim($cleaned);
+
+        return $trimmed !== '' ? Str::substr($trimmed, 0, 255) : 'upload';
+    }
+
+    private function resolveSafeUploadExtension(string $guessedExtension, string $clientExtension): string
+    {
+        if (
+            $guessedExtension !== ''
+            && preg_match('/^[a-z0-9]{1,10}$/', $guessedExtension) === 1
+            && ! in_array($guessedExtension, self::BLOCKED_UPLOAD_EXTENSIONS, true)
+        ) {
+            return $guessedExtension;
+        }
+
+        if (
+            $clientExtension !== ''
+            && preg_match('/^[a-z0-9]{1,10}$/', $clientExtension) === 1
+            && ! in_array($clientExtension, self::BLOCKED_UPLOAD_EXTENSIONS, true)
+        ) {
+            return $clientExtension;
+        }
+
+        return '';
+    }
+
+    private function detectUploadMime(UploadedFile $file, string $realPath): string
+    {
+        $finfo = new finfo(FILEINFO_MIME_TYPE);
+        $detected = $finfo->file($realPath);
+        if (is_string($detected) && $detected !== '') {
+            return strtolower(trim($detected));
+        }
+
+        $fallback = $file->getMimeType();
+
+        return is_string($fallback) && $fallback !== '' ? strtolower(trim($fallback)) : 'application/octet-stream';
+    }
+
+    /**
+     * @return array{0: int|null, 1: int|null}
+     */
+    private function extractUploadImageDimensions(string $realPath, string $mime): array
+    {
+        if (! str_starts_with($mime, 'image/') || $mime === 'image/svg+xml') {
+            return [null, null];
+        }
+
+        $info = @getimagesize($realPath);
+        if (! is_array($info)) {
+            return [null, null];
+        }
+
+        return [
+            $info[0] > 0 ? $info[0] : null,
+            $info[1] > 0 ? $info[1] : null,
+        ];
+    }
+
+    private function writeStreamToDisk(Filesystem $disk, string $path, string $realPath, string $failureMessage): void
+    {
+        $stream = fopen($realPath, 'rb');
+        if ($stream === false) {
+            throw new RuntimeException('Unable to open the uploaded file for storage.');
+        }
+
+        try {
+            $written = $disk->writeStream($path, $stream);
+        } finally {
+            if (is_resource($stream)) {
+                fclose($stream);
+            }
+        }
+
+        if (! $written) {
+            throw new RuntimeException($failureMessage);
+        }
+    }
+
+    private function normalizeUploadPath(string $path): string
+    {
+        $normalized = str_replace('\\', '/', $path);
+        $collapsed = preg_replace('#/+#', '/', $normalized);
+
+        return is_string($collapsed) ? $collapsed : $normalized;
+    }
+
+    private function readConfigString(string $key, string $default): string
+    {
+        if (! $this->container->bound('config')) {
+            return $default;
+        }
+
+        $value = $this->container->make('config')->get($key, $default);
+
+        return is_string($value) && trim($value) !== '' ? trim($value) : $default;
+    }
+
+    private function readConfigPositiveInt(string $key, int $default): int
+    {
+        if (! $this->container->bound('config')) {
+            return $default;
+        }
+
+        $value = $this->container->make('config')->get($key, $default);
+        if (is_int($value) && $value >= 1) {
+            return $value;
+        }
+
+        return is_numeric($value) && (int) $value >= 1 ? (int) $value : $default;
+    }
+
+    private function hasFilesystemDisk(string $disk): bool
+    {
+        if (! $this->container->bound('config')) {
+            return false;
+        }
+
+        $disks = $this->container->make('config')->get('filesystems.disks');
+
+        return is_array($disks) && array_key_exists($disk, $disks) && is_array($disks[$disk]);
     }
 }
