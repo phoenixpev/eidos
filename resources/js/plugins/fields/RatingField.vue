@@ -143,7 +143,20 @@ function handleKeyDown(value: number, event: KeyboardEvent): void {
         return;
     }
 
-    if (event.key === 'ArrowRight' || event.key === 'ArrowUp') {
+    const isRtl =
+        typeof window !== 'undefined' &&
+        typeof window.getComputedStyle === 'function' &&
+        event.currentTarget instanceof Element &&
+        window.getComputedStyle(event.currentTarget).direction === 'rtl';
+
+    const isIncrementKey =
+        event.key === 'ArrowUp' ||
+        (isRtl ? event.key === 'ArrowLeft' : event.key === 'ArrowRight');
+    const isDecrementKey =
+        event.key === 'ArrowDown' ||
+        (isRtl ? event.key === 'ArrowRight' : event.key === 'ArrowLeft');
+
+    if (isIncrementKey) {
         event.preventDefault();
         if (props.readonly) {
             return;
@@ -154,7 +167,7 @@ function handleKeyDown(value: number, event: KeyboardEvent): void {
         return;
     }
 
-    if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') {
+    if (isDecrementKey) {
         event.preventDefault();
         if (props.readonly) {
             return;
@@ -339,7 +352,6 @@ function handleGroupFocusOut(event: FocusEvent): void {
                                 :tabindex="disabled ? undefined : activeTabStopValue === unit - 0.5 ? 0 : -1"
                                 :aria-checked="currentValue === unit - 0.5 ? 'true' : 'false'"
                                 :aria-label="formatStepLabel(unit - 0.5)"
-                                :aria-readonly="readonly ? 'true' : undefined"
                                 :class="
                                     cn(
                                         'fb-touch-target focus-visible:ring-fb-ring h-9 w-6 cursor-pointer rounded-s-[var(--radius-fb-input)] bg-transparent focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2',
@@ -360,7 +372,6 @@ function handleGroupFocusOut(event: FocusEvent): void {
                                 :tabindex="disabled ? undefined : activeTabStopValue === unit ? 0 : -1"
                                 :aria-checked="currentValue === unit ? 'true' : 'false'"
                                 :aria-label="formatStepLabel(unit)"
-                                :aria-readonly="readonly ? 'true' : undefined"
                                 :class="
                                     cn(
                                         'fb-touch-target focus-visible:ring-fb-ring h-9 w-6 cursor-pointer rounded-e-[var(--radius-fb-input)] bg-transparent focus-visible:z-10 focus-visible:outline-none focus-visible:ring-2',
@@ -387,7 +398,6 @@ function handleGroupFocusOut(event: FocusEvent): void {
                             :tabindex="disabled ? undefined : activeTabStopValue === unit ? 0 : -1"
                             :aria-checked="currentValue === unit ? 'true' : 'false'"
                             :aria-label="formatStepLabel(unit)"
-                            :aria-readonly="readonly ? 'true' : undefined"
                             :class="
                                 cn(
                                     'fb-touch-target focus-visible:ring-fb-ring inline-flex size-9 cursor-pointer items-center justify-center rounded-[var(--radius-fb-input)] transition-transform motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2',
