@@ -68,7 +68,7 @@ final class FormProfile
 
     protected ?bool $hideModalTitle = null;
 
-    /** @var array{enabled: bool, submit: string|null, saveDraft: string|null, escape: 'auto'|'cancel'|false|null}|null */
+    /** @var array{enabled: bool|null, submit: string|false|null, saveDraft: string|false|null, escape: 'auto'|'cancel'|false|null}|null */
     protected ?array $shortcuts = null;
 
     private function __construct() {}
@@ -309,27 +309,39 @@ final class FormProfile
         return $this;
     }
 
+    /**
+     * Configure keyboard shortcut overrides for this profile.
+     *
+     * Pass `null` to leave an existing setting unchanged, or `false`/`''` on
+     * `$submit`/`$saveDraft` to clear the binding.
+     */
     public function shortcuts(
-        bool $enabled = true,
-        ?string $submit = null,
-        ?string $saveDraft = null,
+        ?bool $enabled = null,
+        string|false|null $submit = null,
+        string|false|null $saveDraft = null,
         string|false|null $escape = null,
     ): static {
         $current = $this->shortcuts ?? [
-            'enabled' => true,
+            'enabled' => null,
             'submit' => null,
             'saveDraft' => null,
             'escape' => null,
         ];
 
-        $current['enabled'] = $enabled;
+        if ($enabled !== null) {
+            $current['enabled'] = $enabled;
+        }
 
         if ($submit !== null) {
-            $current['submit'] = $submit === '' ? '' : ShortcutValidator::normalize($submit);
+            $current['submit'] = ($submit === false || $submit === '')
+                ? false
+                : ShortcutValidator::normalize($submit);
         }
 
         if ($saveDraft !== null) {
-            $current['saveDraft'] = $saveDraft === '' ? '' : ShortcutValidator::normalize($saveDraft);
+            $current['saveDraft'] = ($saveDraft === false || $saveDraft === '')
+                ? false
+                : ShortcutValidator::normalize($saveDraft);
         }
 
         if ($escape !== null) {
@@ -600,8 +612,8 @@ final class FormProfile
 
         return [
             'enabled' => $this->shortcuts['enabled'] ?? true,
-            'submit' => $submit === '' ? null : $submit,
-            'saveDraft' => $saveDraft === '' ? null : $saveDraft,
+            'submit' => is_string($submit) ? $submit : null,
+            'saveDraft' => is_string($saveDraft) ? $saveDraft : null,
             'escape' => $this->shortcuts['escape'] ?? 'auto',
         ];
     }

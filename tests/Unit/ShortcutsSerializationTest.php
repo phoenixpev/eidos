@@ -100,6 +100,28 @@ it('supports fluent shortcut overrides and withoutShortcuts on FormConfig', func
         'escape' => false,
     ]);
 
+    $config->shortcuts(submit: 'Alt+Enter');
+
+    expect($config->getShortcuts())->toBe([
+        'enabled' => false,
+        'submit' => 'Alt+Enter',
+        'saveDraft' => 'Alt+S',
+        'escape' => false,
+    ]);
+
+    $config->shortcuts(submit: false, saveDraft: false);
+
+    expect($config->getShortcuts())->toBe([
+        'enabled' => false,
+        'submit' => null,
+        'saveDraft' => null,
+        'escape' => false,
+    ]);
+
+    $config->shortcuts(enabled: true);
+
+    expect($config->getShortcuts()['enabled'])->toBeTrue();
+
     expect(static fn (): FormConfig => FormConfig::fromDefaults('bare-shortcut')->shortcuts(submit: 's'))
         ->toThrow(InvalidArgumentException::class);
 
@@ -165,6 +187,40 @@ it('supports shortcut overrides and withoutShortcuts on FormProfile without clob
     expect($config->getShortcuts())->toBe([
         'enabled' => false,
         'submit' => 'Mod+Shift+Enter',
+        'saveDraft' => null,
+        'escape' => 'cancel',
+    ]);
+
+    $overrideWhileDisabled = FormProfile::make()->shortcuts(submit: 'Alt+Enter');
+    expect($overrideWhileDisabled->getShortcuts())->toBe([
+        'enabled' => true,
+        'submit' => 'Alt+Enter',
+        'saveDraft' => null,
+        'escape' => 'auto',
+    ]);
+
+    $config->applyProfile($overrideWhileDisabled);
+
+    expect($config->getShortcuts())->toBe([
+        'enabled' => false,
+        'submit' => 'Alt+Enter',
+        'saveDraft' => null,
+        'escape' => 'cancel',
+    ]);
+
+    $clearWithFalse = FormProfile::make()->shortcuts(submit: false, saveDraft: false);
+    expect($clearWithFalse->getShortcuts())->toBe([
+        'enabled' => true,
+        'submit' => null,
+        'saveDraft' => null,
+        'escape' => 'auto',
+    ]);
+
+    $config->shortcuts(saveDraft: 'Alt+S')->applyProfile($clearWithFalse);
+
+    expect($config->getShortcuts())->toBe([
+        'enabled' => false,
+        'submit' => null,
         'saveDraft' => null,
         'escape' => 'cancel',
     ]);
