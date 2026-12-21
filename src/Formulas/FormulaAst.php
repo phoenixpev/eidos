@@ -124,7 +124,7 @@ final readonly class FormulaAst
     {
         self::validateFunctionCall($fn, count($args));
 
-        return new self(type: 'call', fn: $fn, args: array_values($args));
+        return new self(type: 'call', fn: $fn, args: $args);
     }
 
     /**

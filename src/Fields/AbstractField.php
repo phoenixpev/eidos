@@ -161,7 +161,7 @@ abstract class AbstractField implements FieldContract
     }
 
     /**
-     * @param  LookupProviderContract|class-string<LookupProviderContract>  $provider
+     * @param  LookupProviderContract|string  $provider
      * @param  list<string>  $mapsTo
      * @param  list<string>  $dependsOn
      */
