@@ -518,7 +518,8 @@ const singleModelValue = computed<string | number | undefined>(() => {
                         <ComboboxContent
                             position="popper"
                             :side-offset="4"
-                            class="border-fb-border bg-fb-surface text-fb-foreground z-50 max-h-80 w-[var(--reka-combobox-trigger-width)] min-w-56 overflow-hidden rounded-[var(--radius-fb-card)] border shadow-md"
+                            class="border-fb-border bg-fb-surface text-fb-foreground max-h-80 w-[var(--reka-combobox-trigger-width)] min-w-56 overflow-hidden rounded-[var(--radius-fb-card)] border shadow-md"
+                            :style="{ zIndex: 48 + modalDepth * 10 }"
                         >
                             <ComboboxViewport class="max-h-60 overflow-y-auto p-1">
                                 <ComboboxEmpty
@@ -638,7 +639,8 @@ const singleModelValue = computed<string | number | undefined>(() => {
                         <ComboboxContent
                             position="popper"
                             :side-offset="4"
-                            class="border-fb-border bg-fb-surface text-fb-foreground z-50 max-h-80 w-[var(--reka-combobox-trigger-width)] min-w-56 overflow-hidden rounded-[var(--radius-fb-card)] border shadow-md"
+                            class="border-fb-border bg-fb-surface text-fb-foreground max-h-80 w-[var(--reka-combobox-trigger-width)] min-w-56 overflow-hidden rounded-[var(--radius-fb-card)] border shadow-md"
+                            :style="{ zIndex: 48 + modalDepth * 10 }"
                         >
                             <ComboboxViewport class="max-h-60 overflow-y-auto p-1">
                                 <ComboboxEmpty

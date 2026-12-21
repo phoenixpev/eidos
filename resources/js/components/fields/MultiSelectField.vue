@@ -640,7 +640,8 @@ const activeOptionId = computed<string | undefined>(() => {
                         <PopoverContent
                             align="start"
                             :side-offset="4"
-                            class="border-fb-border bg-fb-surface text-fb-foreground z-50 w-[var(--reka-popover-trigger-width)] min-w-56 overflow-hidden rounded-[var(--radius-fb-card)] border shadow-md"
+                            class="border-fb-border bg-fb-surface text-fb-foreground w-[var(--reka-popover-trigger-width)] min-w-56 overflow-hidden rounded-[var(--radius-fb-card)] border shadow-md"
+                            :style="{ zIndex: 48 + modalDepth * 10 }"
                         >
                             <div
                                 v-if="isSearchable || (isClearable && selectedValues.length > 0)"
