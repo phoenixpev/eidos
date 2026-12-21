@@ -286,7 +286,7 @@ it('exports all 21 Phase 1 fields, Draft 2020-12 union nullability, enums, group
     expect($props['billing']['properties']['country']['type'])->toBe('string');
     expect($props['billing']['properties']['postal_code']['type'])->toBe(['string', 'null']);
     expect($props['company']['type'])->toBe('object');
-    expect($props['company']['required'])->toBe(['vat_number']);
+    expect($props['company'])->not->toHaveKey('required');
     expect($schema['required'])->not->toContain('company');
 
     // TableRepeater including pivotSchema
@@ -423,4 +423,191 @@ it('runs form-builder:export-schema command respecting format sensitivity defaul
     } finally {
         File::deleteDirectory($tempDir);
     }
+});
+
+final class ExportRegressionFieldsForm extends AbstractForm
+{
+    public function id(): string
+    {
+        return 'export-regression-fields';
+    }
+
+    public function configure(FormConfig $config): void
+    {
+        $config->endpoint('/api/shared-endpoint', 'POST');
+    }
+
+    public function schema(): array
+    {
+        return [
+            Combobox::make('combo_int_custom')->options([1 => 'One', 2 => 'Two'])->allowCustom()->required(),
+            Combobox::make('combo_int_custom_nullable')->options([1 => 'One', 2 => 'Two'])->allowCustom(),
+            Combobox::make('combo_int_custom_multi')->options([1 => 'One', 2 => 'Two'])->allowCustom()->multiple(),
+            Combobox::make('combo_str_custom')->options(['a' => 'Alpha'])->allowCustom()->required(),
+            Combobox::make('combo_mixed_custom_multi')->options(['a' => 'Alpha', 2 => 'Two'])->allowCustom()->multiple(),
+            Combobox::make('combo_multi_filled')->options(['a' => 'A', 'b' => 'B'])->multiple()->rules(['array', 'filled']),
+            TextInput::make('ro_required')->readonly()->required(),
+            TableRepeater::make('ro_items')->readonly()->minItems(1)->schema([
+                TextInput::make('sku')->required(),
+            ]),
+            Group::make('profile_uncond')->prefix('profile')->schema([
+                TextInput::make('name')->required(),
+            ]),
+            Group::make('profile_cond')->prefix('profile')->visibleWhen(Condition::equals('toggle', true))->schema([
+                TextInput::make('tax_id')->required(),
+            ]),
+            Group::make('nested_cond_first')->prefix('meta.billing')->visibleWhen(Condition::equals('toggle', true))->schema([
+                TextInput::make('vat')->required(),
+            ]),
+            Group::make('nested_opt_second')->prefix('meta.billing')->schema([
+                TextInput::make('note'),
+            ]),
+            Group::make('ro_first_a')->prefix('ro_first')->canEdit(false)->schema([
+                TextInput::make('a')->required(),
+            ]),
+            Group::make('ro_first_b')->prefix('ro_first')->canEdit(true)->schema([
+                TextInput::make('b')->required(),
+            ]),
+            Group::make('ed_first_a')->prefix('ed_first')->canEdit(true)->schema([
+                TextInput::make('a'),
+            ]),
+            Group::make('ed_first_b')->prefix('ed_first')->canEdit(false)->schema([
+                TextInput::make('b'),
+            ]),
+            Group::make('parent_ro_a')->prefix('parent_ro')->canEdit(false)->schema([
+                TextInput::make('a'),
+            ]),
+            Group::make('parent_ro_child')->prefix('parent_ro.child')->canEdit(true)->schema([
+                TextInput::make('b'),
+            ]),
+            Group::make('all_ro_group')->prefix('all_ro')->canEdit(false)->schema([
+                TextInput::make('a'),
+            ]),
+        ];
+    }
+
+    public function handle(mixed $data): mixed
+    {
+        return $data;
+    }
+}
+
+final class ExportRegressionCollisionForm extends AbstractForm
+{
+    public function id(): string
+    {
+        return 'export-regression-collision';
+    }
+
+    public function configure(FormConfig $config): void
+    {
+        $config->endpoint('https://example.com/api/shared-endpoint', 'POST');
+    }
+
+    public function schema(): array
+    {
+        return [
+            TextInput::make('name'),
+        ];
+    }
+
+    public function handle(mixed $data): mixed
+    {
+        return $data;
+    }
+}
+
+final class ExportRegressionGetForm extends AbstractForm
+{
+    public function id(): string
+    {
+        return 'export-regression-get';
+    }
+
+    public function configure(FormConfig $config): void
+    {
+        $config->endpoint('/api/shared-endpoint', 'GET');
+    }
+
+    public function schema(): array
+    {
+        return [
+            TextInput::make('q'),
+        ];
+    }
+
+    public function handle(mixed $data): mixed
+    {
+        return $data;
+    }
+}
+
+it('handles combobox custom/multiple types, conditional/readOnly merged groups, and readonly required fields', function (): void {
+    $exporter = new JsonSchemaExporter;
+    $schema = $exporter->exportJsonSchema(ExportRegressionFieldsForm::make());
+    $props = $schema['properties'];
+
+    // HIGH-3: allowCustom() always includes 'string' in inferred scalar type.
+    expect($props['combo_int_custom']['type'])->toBe(['string', 'integer']);
+    expect($props['combo_int_custom'])->not->toHaveKey('enum');
+    expect($props['combo_int_custom_nullable']['type'])->toBe(['string', 'integer', 'null']);
+    expect($props['combo_int_custom_nullable'])->not->toHaveKey('enum');
+    expect($props['combo_int_custom_multi']['items']['type'])->toBe(['string', 'integer']);
+    expect($props['combo_str_custom']['type'])->toBe('string');
+    expect($props['combo_str_custom'])->not->toHaveKey('enum');
+    expect($props['combo_mixed_custom_multi']['items']['type'])->toBe(['string', 'integer']);
+
+    // LOW-2: multiple Combobox is not forced nullable when rules omit nullable (e.g. filled).
+    expect($props['combo_multi_filled']['type'])->toBe('array');
+
+    // MEDIUM-3: readonly fields and repeaters are excluded from unconditional required[].
+    expect($props['ro_required']['readOnly'])->toBeTrue();
+    expect($props['ro_required']['type'])->toBe('string');
+    expect($props['ro_items']['readOnly'])->toBeTrue();
+    expect($schema['required'])->not->toContain('ro_required', 'ro_items');
+
+    // MEDIUM-5: conditional prefixed group required fields never leak into shared or parent required[].
+    expect($props['profile']['required'])->toBe(['name']);
+    expect($props['meta'])->not->toHaveKey('required');
+    expect($props['meta']['properties']['billing'])->not->toHaveKey('required');
+    expect($schema['required'])->toContain('profile');
+    expect($schema['required'])->not->toContain('meta');
+
+    // MEDIUM-8: readOnly on merged groups only persists when every merged group is non-editable.
+    expect($props['ro_first'])->not->toHaveKey('readOnly');
+    expect($props['ro_first']['properties']['a']['readOnly'])->toBeTrue();
+    expect($props['ro_first']['properties']['b'])->not->toHaveKey('readOnly');
+    expect($props['ro_first']['required'])->toBe(['b']);
+    expect($schema['required'])->toContain('ro_first');
+
+    expect($props['ed_first'])->not->toHaveKey('readOnly');
+    expect($props['ed_first']['properties']['a'])->not->toHaveKey('readOnly');
+    expect($props['ed_first']['properties']['b']['readOnly'])->toBeTrue();
+
+    expect($props['parent_ro'])->not->toHaveKey('readOnly');
+    expect($props['parent_ro']['properties']['a']['readOnly'])->toBeTrue();
+    expect($props['parent_ro']['properties']['child'])->not->toHaveKey('readOnly');
+    expect($props['parent_ro']['properties']['child']['properties']['b'])->not->toHaveKey('readOnly');
+
+    expect($props['all_ro']['readOnly'])->toBeTrue();
+    expect($props['all_ro']['properties']['a']['readOnly'])->toBeTrue();
+});
+
+it('rejects duplicate OpenAPI path+method collisions, omits requestBody on GET, and exposes optional ApiError.currentUpdatedAt', function (): void {
+    $exporter = new JsonSchemaExporter;
+
+    expect(fn (): array => $exporter->exportOpenApiDocument([
+        ExportRegressionFieldsForm::make(),
+        ExportRegressionCollisionForm::make(),
+    ]))->toThrow(InvalidArgumentException::class, 'POST /api/shared-endpoint');
+
+    $doc = $exporter->exportOpenApiDocument([
+        ExportRegressionFieldsForm::make(),
+        ExportRegressionGetForm::make(),
+    ]);
+
+    expect($doc['paths']['/api/shared-endpoint']['post'])->toHaveKey('requestBody');
+    expect($doc['paths']['/api/shared-endpoint']['get'])->not->toHaveKey('requestBody');
+    expect($doc['components']['schemas']['ApiError']['required'])->toBe(['error', 'message']);
+    expect($doc['components']['schemas']['ApiError']['properties']['currentUpdatedAt'])->toBe(['type' => 'string']);
 });
