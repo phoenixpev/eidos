@@ -1,6 +1,6 @@
-import { flushPromises, mount } from '@vue/test-utils';
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { computed, reactive, readonly, shallowRef } from 'vue';
+import { computed, nextTick, reactive, readonly, shallowRef } from 'vue';
 import FormDebugInspector, {
     type FormBuilderRuntimeWithDebug,
     type FormDebugLogEntry,
@@ -400,6 +400,8 @@ function createMockRuntime(
 }
 
 describe('FormDebugInspector', () => {
+    enableAutoUnmount(afterEach);
+
     afterEach(() => {
         vi.restoreAllMocks();
     });
@@ -589,5 +591,45 @@ describe('FormDebugInspector', () => {
         });
 
         expect(wrapper.find('[data-slot="debug-inspector-toggle"]').exists()).toBe(true);
+    });
+
+    it('stacks multiple enabled inspector toggles vertically with form-ID-scoped labels and collapses on unmount', async () => {
+        const firstRuntime = createMockRuntime(makeSchema({ id: 'form-alpha' })).runtime;
+        const disabledRuntime = createMockRuntime(
+            makeSchema({ id: 'form-disabled', dev: undefined }),
+        ).runtime;
+        const secondRuntime = createMockRuntime(makeSchema({ id: 'form-beta' })).runtime;
+
+        const first = mount(FormDebugInspector, { props: { runtime: firstRuntime } });
+        const firstToggle = first.find<HTMLButtonElement>('[data-slot="debug-inspector-toggle"]');
+
+        expect(firstToggle.element.style.bottom).toBe('1rem');
+        expect(firstToggle.text()).toBe('Inspector');
+        expect(firstToggle.attributes('aria-label')).toBeUndefined();
+
+        const disabled = mount(FormDebugInspector, { props: { runtime: disabledRuntime } });
+        await nextTick();
+        expect(disabled.find('[data-slot="debug-inspector-toggle"]').exists()).toBe(false);
+        expect(firstToggle.element.style.bottom).toBe('1rem');
+        expect(firstToggle.text()).toBe('Inspector');
+
+        const second = mount(FormDebugInspector, { props: { runtime: secondRuntime } });
+        await nextTick();
+        const secondToggle = second.find<HTMLButtonElement>('[data-slot="debug-inspector-toggle"]');
+
+        expect(firstToggle.element.style.bottom).toBe('1rem');
+        expect(firstToggle.text()).toBe('Inspect (form-alpha)');
+        expect(firstToggle.attributes('aria-label')).toContain('Inspect (form-alpha)');
+
+        expect(secondToggle.element.style.bottom).toBe('4.25rem');
+        expect(secondToggle.text()).toBe('Inspect (form-beta)');
+        expect(secondToggle.attributes('aria-label')).toContain('Inspect (form-beta)');
+
+        first.unmount();
+        await nextTick();
+
+        expect(secondToggle.element.style.bottom).toBe('1rem');
+        expect(secondToggle.text()).toBe('Inspector');
+        expect(secondToggle.attributes('aria-label')).toBeUndefined();
     });
 });
