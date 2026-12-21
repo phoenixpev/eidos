@@ -15,7 +15,9 @@ describe('sanitizeHtml', () => {
             '<iframe src="https://evil.example">fallback</iframe>',
             '<object data="evil.swf"><param name="x" value="1"></object>',
             '<embed src="evil.swf">',
-            '<svg><script>alert(1)</script><circle r="5"/></svg>',
+            // Keep nested <svg><script> in its own assertion below: happy-dom 21's HTML parser
+            // swallows trailing siblings after <script> inside <svg>.
+            '<svg><circle r="5"/></svg>',
             '<math><mtext>evil</mtext></math>',
             '<form action="https://evil.example"><input name="pw"></form>',
             '<!-- secret comment -->',
@@ -35,6 +37,12 @@ describe('sanitizeHtml', () => {
         expect(clean).not.toContain('<math');
         expect(clean).not.toContain('<form');
         expect(clean).not.toContain('<!--');
+
+        const nestedSvgScript = sanitizeHtml(
+            '<p>Before</p><svg><script>alert(1)</script><circle r="5"/></svg>',
+        );
+        expect(nestedSvgScript).toBe('<p>Before</p>');
+        expect(sanitizeHtml('<svg><script>alert(1)</script><circle r="5"/></svg>')).toBe('');
     });
 
     it('strips all event handlers, style, srcdoc, and formaction attributes', () => {
