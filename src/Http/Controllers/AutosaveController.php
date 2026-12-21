@@ -23,6 +23,7 @@ use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Validation\Factory as ValidatorFactory;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Session\Store;
 use Symfony\Component\HttpFoundation\Response;
 
 final class AutosaveController
@@ -35,6 +36,14 @@ final class AutosaveController
 
     public function store(Request $request, string $formKey): Response
     {
+        if ($request->hasSession()) {
+            $session = $request->session();
+            if ($session instanceof Store) {
+                // Keep flash data from a concurrent 302 submit intact for the follow-up GET.
+                $session->reflash();
+            }
+        }
+
         $resolved = $this->resolveContextAndForm($request);
         if ($resolved === null) {
             return $this->invalidContextResponse();
