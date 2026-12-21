@@ -4078,6 +4078,7 @@ export function useFormBuilder(
 
     function reportStepAbandonment(): void {
         if (
+            schema.value.mode === 'view' ||
             hasSubmittedForm ||
             stepDropTracked ||
             allSteps.value.length === 0 ||
