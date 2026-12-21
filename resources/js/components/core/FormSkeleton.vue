@@ -31,6 +31,7 @@ import {
     resolveGapClass,
     resolveGridColsClass,
 } from '../../engine/theme';
+import { DATA_SLOT } from '../../registry/constants';
 import type { SchemaNode } from '../../types';
 
 type ResolvedSkeletonNode =
@@ -76,9 +77,6 @@ const COMPACT_FIELD_COMPONENTS = new Set<string>(['checkbox', 'toggle']);
 const SECTION_COMPONENTS = new Set<string>(['section', 'fieldset']);
 const REPEATER_LIKE_COMPONENTS = new Set<string>(['repeater', 'table_repeater', 'block_builder']);
 const GRID_LIKE_COMPONENTS = new Set<string>(['grid', 'columns']);
-
-// Literal slot string; Wave 2D.5a swaps to DATA_SLOT.formSkeleton.
-const FORM_SKELETON_SLOT = 'form-skeleton';
 
 const props = withDefaults(defineProps<FormSkeletonProps>(), {
     schema: null,
@@ -636,7 +634,7 @@ const SkeletonNodes = defineComponent({
         role="status"
         aria-busy="true"
         :aria-label="props.label"
-        :data-slot="FORM_SKELETON_SLOT"
+        :data-slot="DATA_SLOT.formSkeleton"
         :data-density="effectiveDensity"
         :class="cn('motion-safe:animate-pulse', densityStyles.formGap)"
     >

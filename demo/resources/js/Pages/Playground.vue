@@ -1,9 +1,6 @@
 <script setup lang="ts">
 import { Head } from '@inertiajs/vue3';
-// Wave 2D.5a switches this import to `@eidos/laravel-forms/dev` once the ./dev export & demo alias are wired.
-import FieldPlayground, {
-    type PlaygroundPayload,
-} from '../../../../resources/js/components/dev/FieldPlayground.vue';
+import { FieldPlayground, type PlaygroundPayload } from '@eidos/laravel-forms/dev';
 import DemoLayout from '../Layouts/DemoLayout.vue';
 
 defineOptions({ layout: DemoLayout });

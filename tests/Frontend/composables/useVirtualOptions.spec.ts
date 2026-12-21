@@ -1,5 +1,9 @@
+import { useVirtualizer } from '@tanstack/vue-virtual';
+import { mount, type VueWrapper } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { computed, effectScope, nextTick, onScopeDispose, shallowRef } from 'vue';
+import MultiSelectField from '@/components/fields/MultiSelectField.vue';
+import SelectField from '@/components/fields/SelectField.vue';
 import {
     DEFAULT_VIRTUAL_THRESHOLD,
     registerVirtualizer,
@@ -8,6 +12,7 @@ import {
     type UseVirtualizerFn,
     type VirtualItemSlice,
 } from '@/composables/useVirtualOptions';
+import type { FieldSchema, OptionItem } from '@/types';
 
 async function flushMicrotasks(): Promise<void> {
     await Promise.resolve();
@@ -63,13 +68,110 @@ function createFakeVirtualizer(onDispose?: () => void) {
     };
 }
 
-// Note: Wave 2D.5a adds a real `@tanstack/vue-virtual` integration test after `pnpm add -D`.
+const realVirtualizerAdapter: UseVirtualizerFn = (options) => useVirtualizer(options);
+
+function makeOptions(count: number, groupCount = 0): OptionItem[] {
+    return Array.from({ length: count }, (_, idx) => ({
+        value: `opt-${idx}`,
+        label: `Option ${idx + 1}`,
+        ...(groupCount > 0 ? { group: `Group ${(idx % groupCount) + 1}` } : {}),
+    }));
+}
+
+function makeField(component: 'select' | 'multi-select', options: OptionItem[], overrides: Partial<FieldSchema> = {}): FieldSchema {
+    return {
+        nodeType: 'field',
+        component,
+        name: 'items',
+        path: 'items',
+        label: 'Items',
+        placeholder: 'Select items',
+        hint: null,
+        tooltip: null,
+        prefix: null,
+        suffix: null,
+        icon: null,
+        copyable: false,
+        columnSpan: { default: 12 },
+        columnStart: null,
+        labelPosition: null,
+        wrapperClass: null,
+        inputClass: null,
+        default: null,
+        required: false,
+        disabled: false,
+        readonly: false,
+        clearWhenHidden: null,
+        validateOn: null,
+        validationDebounceMs: null,
+        errorDisplay: null,
+        inputMask: null,
+        unmaskOnSubmit: true,
+        deprecated: null,
+        conditions: {
+            visible: null,
+            disabled: null,
+            readonly: null,
+            required: null,
+            fetch: null,
+        },
+        overrides: [],
+        props: {},
+        options,
+        remote: null,
+        ...overrides,
+    };
+}
+
+function mockScrollableContainer(el: HTMLElement, height = 240): void {
+    Object.defineProperty(el, 'clientHeight', { value: height, configurable: true });
+    Object.defineProperty(el, 'offsetHeight', { value: height, configurable: true });
+    Object.defineProperty(el, 'getBoundingClientRect', {
+        configurable: true,
+        value: () => ({
+            width: 320,
+            height,
+            top: 0,
+            left: 0,
+            right: 320,
+            bottom: height,
+            x: 0,
+            y: 0,
+            toJSON: () => ({}),
+        }),
+    });
+    Object.defineProperty(el, 'scrollTo', {
+        configurable: true,
+        value: (arg: ScrollToOptions | number) => {
+            const top = typeof arg === 'number' ? arg : (arg.top ?? 0);
+            el.scrollTop = top;
+            el.dispatchEvent(new Event('scroll'));
+        },
+    });
+}
+
 describe('useVirtualOptions', () => {
+    const wrappers: VueWrapper[] = [];
+    let originalGetBoundingClientRect: typeof HTMLElement.prototype.getBoundingClientRect | null =
+        null;
+
+    function track<T extends VueWrapper>(wrapper: T): T {
+        wrappers.push(wrapper);
+        return wrapper;
+    }
+
     beforeEach(() => {
         resetVirtualizerCacheForTests();
     });
 
     afterEach(() => {
+        wrappers.splice(0).forEach((w) => w.unmount());
+        document.body.innerHTML = '';
+        if (originalGetBoundingClientRect) {
+            HTMLElement.prototype.getBoundingClientRect = originalGetBoundingClientRect;
+            originalGetBoundingClientRect = null;
+        }
+        vi.unstubAllGlobals();
         resetVirtualizerCacheForTests();
     });
 
@@ -226,5 +328,219 @@ describe('useVirtualOptions', () => {
 
         scope.stop();
         expect(onDispose).toHaveBeenCalledTimes(1);
+    });
+
+    it('integrates with real @tanstack/vue-virtual for 50 vs 51+ items and scrollToIndex', async () => {
+        const scrollEl = document.createElement('div');
+        mockScrollableContainer(scrollEl, 240);
+        document.body.appendChild(scrollEl);
+
+        const count = shallowRef<number>(50);
+        const scope = effectScope();
+
+        const api = scope.run(() =>
+            useVirtualOptions({
+                count,
+                scrollElement: scrollEl,
+                estimateSize: 36,
+            }),
+        );
+
+        expect(api!.isVirtualized.value).toBe(false);
+        expect(api!.virtualItems.value).toEqual([]);
+
+        count.value = 200;
+        await vi.waitFor(
+            () => {
+                expect(api!.isVirtualized.value).toBe(true);
+                expect(api!.virtualItems.value.length).toBeGreaterThan(0);
+            },
+            { timeout: 3000 },
+        );
+
+        expect(api!.isModuleAvailable.value).toBe(true);
+        expect(api!.isVirtualized.value).toBe(true);
+        expect(api!.totalSize.value).toBe(200 * 36);
+        expect(api!.virtualItems.value.length).toBeGreaterThan(0);
+        expect(api!.virtualItems.value.length).toBeLessThan(200);
+
+        const scrollToSpy = vi.spyOn(scrollEl, 'scrollTo');
+        api!.scrollToIndex(150, 'start');
+        await flushMicrotasks();
+
+        expect(scrollToSpy).toHaveBeenCalled();
+        expect(scrollEl.scrollTop).toBeGreaterThan(0);
+        const indices = api!.virtualItems.value.map((item) => item.index);
+        expect(indices.some((idx) => idx >= 145)).toBe(true);
+
+        // Dropping back to 50 disables virtualization immediately.
+        count.value = 50;
+        await flushMicrotasks();
+        expect(api!.isVirtualized.value).toBe(false);
+        expect(api!.virtualItems.value).toEqual([]);
+
+        scope.stop();
+        scrollEl.remove();
+    });
+
+    it('routes SelectField > 50 options through virtualized Popover with ARIA setsize/posinset while keeping <= 50 on SelectRoot', async () => {
+        registerVirtualizer(realVirtualizerAdapter);
+
+        const static50 = track(
+            mount(SelectField, {
+                attachTo: document.body,
+                props: {
+                    field: makeField('select', makeOptions(50)),
+                    modelValue: null,
+                    id: 'sel-50',
+                    errors: [],
+                    disabled: false,
+                    readonly: false,
+                    required: false,
+                    loading: false,
+                },
+            }),
+        );
+        expect(static50.findComponent({ name: 'SelectRoot' }).exists()).toBe(true);
+        expect(static50.findComponent({ name: 'PopoverRoot' }).exists()).toBe(false);
+
+        originalGetBoundingClientRect = HTMLElement.prototype.getBoundingClientRect;
+        HTMLElement.prototype.getBoundingClientRect = () => ({
+            width: 320,
+            height: 240,
+            top: 0,
+            left: 0,
+            right: 320,
+            bottom: 240,
+            x: 0,
+            y: 0,
+            toJSON: () => ({}),
+        });
+
+        const grouped200 = track(
+            mount(SelectField, {
+                attachTo: document.body,
+                props: {
+                    field: makeField('select', makeOptions(200, 4)),
+                    modelValue: null,
+                    id: 'sel-200',
+                    errors: [],
+                    disabled: false,
+                    readonly: false,
+                    required: false,
+                    loading: false,
+                },
+            }),
+        );
+        expect(grouped200.findComponent({ name: 'PopoverRoot' }).exists()).toBe(true);
+        expect(grouped200.findComponent({ name: 'SelectRoot' }).exists()).toBe(false);
+
+        await grouped200.get('button#sel-200').trigger('click');
+        await vi.waitFor(
+            () => {
+                const listbox = document.body.querySelector('[role="listbox"]');
+                expect(listbox).not.toBeNull();
+                expect(listbox!.querySelectorAll('[role="option"]').length).toBeGreaterThan(0);
+            },
+            { timeout: 3000 },
+        );
+        await flushMicrotasks();
+
+        const listbox = document.body.querySelector('[role="listbox"]') as HTMLElement;
+        const options = Array.from(listbox.querySelectorAll<HTMLButtonElement>('[role="option"]'));
+        expect(options.length).toBeGreaterThan(0);
+        expect(options.length).toBeLessThan(200);
+        for (const opt of options) {
+            expect(opt.getAttribute('aria-setsize')).toBe('200');
+            const pos = Number(opt.getAttribute('aria-posinset'));
+            expect(pos).toBeGreaterThanOrEqual(1);
+            expect(pos).toBeLessThanOrEqual(200);
+        }
+    });
+
+    it('virtualizes MultiSelectField > 50 remote options with ARIA setsize/posinset and keeps RemoteOptionsFooter outside listbox', async () => {
+        registerVirtualizer(realVirtualizerAdapter);
+
+        originalGetBoundingClientRect = HTMLElement.prototype.getBoundingClientRect;
+        HTMLElement.prototype.getBoundingClientRect = () => ({
+            width: 320,
+            height: 240,
+            top: 0,
+            left: 0,
+            right: 320,
+            bottom: 240,
+            x: 0,
+            y: 0,
+            toJSON: () => ({}),
+        });
+
+        const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+            new Response(
+                JSON.stringify({
+                    data: makeOptions(120),
+                    meta: { current_page: 1, per_page: 120, has_more: true, total: 240 },
+                }),
+                { status: 200, headers: { 'content-type': 'application/json' } },
+            ),
+        );
+        vi.stubGlobal('fetch', fetchMock);
+
+        const wrapper = track(
+            mount(MultiSelectField, {
+                attachTo: document.body,
+                props: {
+                    field: makeField('multi-select', [], {
+                        remote: {
+                            endpoint: '/_form-builder/demo/fields/items/options',
+                            dependsOn: [],
+                            dependencyBehavior: 'clear_and_refetch',
+                            searchable: true,
+                            minChars: 0,
+                            debounceMs: 0,
+                            paginated: true,
+                            perPage: 120,
+                            optionTemplate: 'simple',
+                            waitingPlaceholder: null,
+                            hydratedSelected: [],
+                        },
+                    }),
+                    modelValue: [],
+                    id: 'multi-120',
+                    errors: [],
+                    disabled: false,
+                    readonly: false,
+                    required: false,
+                    loading: false,
+                },
+            }),
+        );
+
+        await wrapper.get('button#multi-120').trigger('click');
+        await vi.waitFor(
+            () => {
+                const listbox = document.body.querySelector('[role="listbox"]');
+                expect(listbox).not.toBeNull();
+                expect(listbox!.querySelectorAll('[role="option"]').length).toBeGreaterThan(0);
+            },
+            { timeout: 3000 },
+        );
+        await flushMicrotasks();
+
+        const listbox = document.body.querySelector('[role="listbox"]') as HTMLElement;
+        const options = Array.from(listbox.querySelectorAll<HTMLButtonElement>('[role="option"]'));
+        expect(options.length).toBeGreaterThan(0);
+        expect(options.length).toBeLessThan(120);
+        for (const opt of options) {
+            expect(opt.getAttribute('aria-setsize')).toBe('120');
+            const pos = Number(opt.getAttribute('aria-posinset'));
+            expect(pos).toBeGreaterThanOrEqual(1);
+            expect(pos).toBeLessThanOrEqual(120);
+        }
+
+        const loadMoreBtn = Array.from(document.body.querySelectorAll('button')).find((btn) =>
+            btn.textContent?.includes('Load more'),
+        );
+        expect(loadMoreBtn).toBeDefined();
+        expect(listbox.contains(loadMoreBtn!)).toBe(false);
     });
 });

@@ -17,9 +17,25 @@ import {
     SelectValue,
     SelectViewport,
 } from 'reka-ui';
-import { computed, inject, nextTick, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from 'vue';
+import {
+    computed,
+    inject,
+    nextTick,
+    onBeforeUnmount,
+    ref,
+    shallowRef,
+    useTemplateRef,
+    watch,
+    type CSSProperties,
+} from 'vue';
 import { useOptionalFormRuntime, useRepeaterRow } from '../../composables/context';
 import { useRemoteOptions } from '../../composables/useRemoteOptions';
+import {
+    DEFAULT_VIRTUAL_ESTIMATE_SIZE,
+    DEFAULT_VIRTUAL_THRESHOLD,
+    useVirtualOptions,
+    type VirtualItemSlice,
+} from '../../composables/useVirtualOptions';
 import { cn } from '../../engine/cn';
 import { isSafeKey, resolveFieldModelPath } from '../../engine/path';
 import { DENSITY_CLASSES, THEME_PRESET_CLASSES } from '../../engine/theme';
@@ -224,7 +240,11 @@ const canCreateOption = computed<boolean>(
         modalDepth < MAX_MODAL_NESTING_DEPTH,
 );
 const usePopover = computed(
-    () => isSearchable.value || isRemote.value || canCreateOption.value,
+    () =>
+        isSearchable.value ||
+        isRemote.value ||
+        canCreateOption.value ||
+        (!isNative.value && sourceOptions.value.length > DEFAULT_VIRTUAL_THRESHOLD),
 );
 
 const createModalInitialValues = computed<Record<string, unknown> | undefined>(() => {
@@ -414,6 +434,121 @@ const flatDisplayOptions = computed<OptionItem[]>(() =>
     indexedGroupedOptions.value.flatMap((group) => group.items.map((entry) => entry.option)),
 );
 
+type FlatSelectRow =
+    | { kind: 'group'; key: string; label: string; groupIdx: number }
+    | { kind: 'option'; key: string; option: OptionItem; index: number };
+
+const flatVirtualData = computed<{
+    rows: FlatSelectRow[];
+    optionRowIndices: number[];
+}>(() => {
+    const rows: FlatSelectRow[] = [];
+    const optionRowIndices: number[] = [];
+
+    indexedGroupedOptions.value.forEach((group, groupIdx) => {
+        if (group.label) {
+            rows.push({
+                kind: 'group',
+                key: `group-${groupIdx}-${group.label}`,
+                label: group.label,
+                groupIdx,
+            });
+        }
+        for (const entry of group.items) {
+            optionRowIndices[entry.index] = rows.length;
+            rows.push({
+                kind: 'option',
+                key: `opt-${entry.index}-${toItemValue(entry.option.value)}`,
+                option: entry.option,
+                index: entry.index,
+            });
+        }
+    });
+
+    return { rows, optionRowIndices };
+});
+
+const flatVirtualRows = computed<FlatSelectRow[]>(() => flatVirtualData.value.rows);
+const optionRowIndices = computed<number[]>(() => flatVirtualData.value.optionRowIndices);
+
+const estimatedOptionHeight = computed<number>(() => {
+    switch (optionTemplate.value) {
+        case 'with_description':
+            return 60;
+        case 'avatar_with_subtitle':
+        case 'badge_row':
+            return 52;
+        default:
+            return DEFAULT_VIRTUAL_ESTIMATE_SIZE;
+    }
+});
+
+const virtual = useVirtualOptions({
+    count: () => flatVirtualRows.value.length,
+    scrollElement: () => listboxRef.value,
+    enabled: () =>
+        open.value &&
+        listboxRef.value !== null &&
+        flatDisplayOptions.value.length > DEFAULT_VIRTUAL_THRESHOLD,
+    estimateSize: (index) =>
+        flatVirtualRows.value[index]?.kind === 'group' ? 28 : estimatedOptionHeight.value,
+});
+
+const renderedVirtualRows = computed<Array<{ vItem: VirtualItemSlice; row: FlatSelectRow }>>(
+    () => {
+        if (!virtual.isVirtualized.value) {
+            return [];
+        }
+        const rows = flatVirtualRows.value;
+        const out: Array<{ vItem: VirtualItemSlice; row: FlatSelectRow }> = [];
+        for (const vItem of virtual.virtualItems.value) {
+            const row = rows[vItem.index];
+            if (row) {
+                out.push({ vItem, row });
+            }
+        }
+        return out;
+    },
+);
+
+function virtualRowStyle(start: number): CSSProperties {
+    return {
+        position: 'absolute',
+        top: '0px',
+        insetInlineStart: '0px',
+        width: '100%',
+        transform: `translateY(${start}px)`,
+    };
+}
+
+function scrollVirtualOption(optionIdx: number): void {
+    if (!virtual.isVirtualized.value) {
+        return;
+    }
+    const rowIdx = optionRowIndices.value[optionIdx];
+    if (rowIdx !== undefined) {
+        virtual.scrollToIndex(rowIdx, 'auto');
+    }
+}
+
+watch(
+    [flatVirtualRows, optionTemplate],
+    () => {
+        if (virtual.isVirtualized.value) {
+            virtual.measure();
+        }
+    },
+);
+
+watch(
+    () => virtual.isVirtualized.value,
+    (isVirt) => {
+        if (isVirt) {
+            void nextTick(() => virtual.measure());
+        }
+    },
+);
+
 const listboxId = computed(() => `${props.id}-listbox`);
 
 function optionId(index: number): string {
@@ -485,8 +620,9 @@ function stepEnabledIndex(start: number, delta: 1 | -1): number {
 }
 
 function scrollActiveOptionIntoView(): void {
+    scrollVirtualOption(activeIndex.value);
     void nextTick(() => {
-        if (typeof document === 'undefined') {
+        if (virtual.isVirtualized.value || typeof document === 'undefined') {
             return;
         }
         const el = document.getElementById(optionId(activeIndex.value));
@@ -497,6 +633,11 @@ function scrollActiveOptionIntoView(): void {
 }
 
 function focusActiveOption(): void {
+    const targetIdx =
+        flatDisplayOptions.value.length > 0
+            ? Math.min(Math.max(activeIndex.value, 0), flatDisplayOptions.value.length - 1)
+            : 0;
+    scrollVirtualOption(targetIdx);
     void nextTick(() => {
         if (isUnmounted || typeof document === 'undefined' || flatDisplayOptions.value.length === 0) {
             return;
@@ -504,7 +645,7 @@ function focusActiveOption(): void {
         const idx = Math.min(Math.max(activeIndex.value, 0), flatDisplayOptions.value.length - 1);
         const el = document.getElementById(optionId(idx));
         el?.focus();
-        if (el && typeof el.scrollIntoView === 'function') {
+        if (!virtual.isVirtualized.value && el && typeof el.scrollIntoView === 'function') {
             el.scrollIntoView({ block: 'nearest' });
         }
     });
@@ -947,8 +1088,89 @@ watch(
                                 class="max-h-60 overflow-y-auto p-1"
                                 @keydown="handleListboxKeydown"
                             >
+                                <div
+                                    v-if="virtual.isVirtualized.value"
+                                    :style="{
+                                        height: `${virtual.totalSize.value}px`,
+                                        position: 'relative',
+                                        width: '100%',
+                                    }"
+                                >
+                                    <template
+                                        v-for="entry in renderedVirtualRows"
+                                        :key="entry.row.key"
+                                    >
+                                        <div
+                                            v-if="entry.row.kind === 'group'"
+                                            :id="groupLabelId(entry.row.groupIdx)"
+                                            :data-index="entry.vItem.index"
+                                            role="presentation"
+                                            class="text-fb-muted truncate px-2.5 py-1.5 text-xs font-semibold"
+                                            :style="virtualRowStyle(entry.vItem.start)"
+                                        >
+                                            {{ entry.row.label }}
+                                        </div>
+
+                                        <button
+                                            v-else
+                                            :id="optionId(entry.row.index)"
+                                            :data-index="entry.vItem.index"
+                                            type="button"
+                                            role="option"
+                                            :aria-setsize="flatDisplayOptions.length"
+                                            :aria-posinset="entry.row.index + 1"
+                                            :tabindex="isSearchable ? -1 : entry.row.index === activeIndex ? 0 : -1"
+                                            :aria-selected="props.modelValue === entry.row.option.value"
+                                            :disabled="entry.row.option.disabled"
+                                            :style="virtualRowStyle(entry.vItem.start)"
+                                            :class="
+                                                cn(
+                                                    'fb-touch-target hover:bg-fb-surface-muted focus-visible:ring-fb-ring flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-fb-input)] py-1.5 ps-2.5 pe-8 text-start text-sm outline-none select-none disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2',
+                                                    entry.row.index === activeIndex && 'bg-fb-surface-muted',
+                                                    props.modelValue === entry.row.option.value && 'text-fb-primary',
+                                                )
+                                            "
+                                            @mouseenter="!entry.row.option.disabled && (activeIndex = entry.row.index)"
+                                            @mousedown="isSearchable && $event.preventDefault()"
+                                            @click="selectPopoverOption(entry.row.option)"
+                                        >
+                                            <span class="min-w-0 flex-1">
+                                                <slot
+                                                    name="option"
+                                                    :option="entry.row.option"
+                                                    :selected="props.modelValue === entry.row.option.value"
+                                                >
+                                                    <OptionTemplateRenderer
+                                                        :option="entry.row.option"
+                                                        :template="optionTemplate"
+                                                        :selected="props.modelValue === entry.row.option.value"
+                                                    />
+                                                </slot>
+                                            </span>
+                                            <span
+                                                v-if="props.modelValue === entry.row.option.value"
+                                                aria-hidden="true"
+                                                class="text-fb-primary absolute end-2 inline-flex items-center"
+                                            >
+                                                <svg
+                                                    class="size-4"
+                                                    viewBox="0 0 24 24"
+                                                    fill="none"
+                                                    stroke="currentColor"
+                                                    stroke-width="2"
+                                                    stroke-linecap="round"
+                                                    stroke-linejoin="round"
+                                                >
+                                                    <path d="M20 6 9 17l-5-5" />
+                                                </svg>
+                                            </span>
+                                        </button>
+                                    </template>
+                                </div>
+
                                 <template
                                     v-for="(group, groupIdx) in indexedGroupedOptions"
+                                    v-else
                                     :key="group.label ?? `group-${groupIdx}`"
                                 >
                                     <div

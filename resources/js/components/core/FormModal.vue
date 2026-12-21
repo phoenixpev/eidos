@@ -56,6 +56,7 @@ import AutosaveStatus from './AutosaveStatus.vue';
 import FormErrorSummary from './FormErrorSummary.vue';
 import FormNode from './FormNode.vue';
 import FormProvider from './FormProvider.vue';
+import FormSkeleton, { type FormSkeletonProps } from './FormSkeleton.vue';
 import FormView from './FormView.vue';
 import FormWizard from './FormWizard.vue';
 
@@ -83,6 +84,7 @@ const props = withDefaults(
         submitMode?: FormSubmitMode;
         initialValueOverrides?: Record<string, unknown>;
         routable?: RoutableModalConfig | null;
+        skeleton?: Omit<FormSkeletonProps, 'schema'> | null;
     }>(),
     {
         open: undefined,
@@ -107,6 +109,7 @@ const props = withDefaults(
         submitMode: undefined,
         initialValueOverrides: undefined,
         routable: null,
+        skeleton: null,
     },
 );
 
@@ -291,6 +294,13 @@ const contentClasses = computed<string>(() => {
 
 const innerDensity = computed(() => props.theme?.density ?? activeSchema.value?.ui.density ?? 'comfortable');
 
+const modalSkeletonColumns = computed<number>(() => {
+    if (props.skeleton?.columns !== undefined) {
+        return props.skeleton.columns;
+    }
+    return effectiveSize.value === 'sm' || effectiveSize.value === 'md' ? 1 : 12;
+});
+
 const innerGridClasses = computed<string>(() =>
     cn(
         'grid',
@@ -467,36 +477,18 @@ defineExpose({
                 <div class="flex-1 overflow-y-auto overscroll-contain px-5 py-4">
                     <slot v-if="hasDefaultSlot" />
 
-                    <div
+                    <FormSkeleton
                         v-else-if="modalCtrl.loading.value"
-                        role="status"
-                        aria-busy="true"
-                        aria-label="Loading form"
-                        class="space-y-4 motion-safe:animate-pulse"
-                    >
-                        <div class="space-y-2">
-                            <div class="h-4 w-28 rounded bg-fb-surface-muted" />
-                            <div class="h-10 w-full rounded-[var(--radius-fb-input)] bg-fb-surface-muted" />
-                        </div>
-                        <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                            <div class="space-y-2">
-                                <div class="h-4 w-24 rounded bg-fb-surface-muted" />
-                                <div class="h-10 w-full rounded-[var(--radius-fb-input)] bg-fb-surface-muted" />
-                            </div>
-                            <div class="space-y-2">
-                                <div class="h-4 w-20 rounded bg-fb-surface-muted" />
-                                <div class="h-10 w-full rounded-[var(--radius-fb-input)] bg-fb-surface-muted" />
-                            </div>
-                        </div>
-                        <div class="space-y-2">
-                            <div class="h-4 w-36 rounded bg-fb-surface-muted" />
-                            <div class="h-24 w-full rounded-[var(--radius-fb-input)] bg-fb-surface-muted" />
-                        </div>
-                        <div class="flex justify-end gap-2 pt-2">
-                            <div class="h-9 w-20 rounded-[var(--radius-fb-input)] bg-fb-surface-muted" />
-                            <div class="h-9 w-28 rounded-[var(--radius-fb-input)] bg-fb-surface-muted" />
-                        </div>
-                    </div>
+                        :layout="props.skeleton?.layout"
+                        :columns="modalSkeletonColumns"
+                        :gap="props.skeleton?.gap"
+                        :density="props.skeleton?.density ?? innerDensity"
+                        :rows="props.skeleton?.rows"
+                        :mode="props.skeleton?.mode ?? effectiveMode"
+                        :show-steps="props.skeleton?.showSteps"
+                        :show-actions="props.skeleton?.showActions"
+                        :label="props.skeleton?.label"
+                    />
 
                     <div
                         v-else-if="modalCtrl.error.value"
