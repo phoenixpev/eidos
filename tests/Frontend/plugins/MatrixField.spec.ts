@@ -843,8 +843,36 @@ describe('MatrixField component', () => {
         wrapper.unmount();
     });
 
-    it('materializes full dense array and preserves expanded panel when expanding row i > 0 on predefined fallback', async () => {
+    it('preserves declared label and key columns when copying last entry while still stripping _rowKey', async () => {
+        const wrapper = mountMatrix(
+            {
+                columns: [
+                    { key: 'key', label: 'Key', type: 'text' },
+                    { key: 'label', label: 'Label', type: 'text' },
+                    { key: 'title', label: 'Title', type: 'text' },
+                ],
+                rows: [
+                    { key: 'first', label: 'First' },
+                    { key: 'second', label: 'Second' },
+                ],
+                allowAddRows: true,
+                copyDefaultValueFromLastEntry: true,
+            },
+            [{ key: 'K-1', _rowKey: 'rk-1', label: 'Custom Label', title: 'Copied' }],
+        );
+
+        await wrapper.find('button[data-matrix-action="add"]').trigger('click');
+        const emitted = wrapper.emitted('update:modelValue')?.at(-1)?.[0] as Array<Record<string, unknown>>;
+        expect(emitted).toHaveLength(2);
+        expect(emitted[1]).toEqual({ key: 'K-1', label: 'Custom Label', title: 'Copied' });
+        expect('_rowKey' in (emitted[1] ?? {})).toBe(false);
+
+        wrapper.unmount();
+    });
+
+    it('materializes full dense array only on first detail edit (not on expand) for predefined fallback', async () => {
         const rowsModel = ref<Array<Record<string, unknown>>>([]);
+        const emittedUpdates: Array<Array<Record<string, unknown>> | null> = [];
         const field = makeField({
             props: {
                 columns: [{ key: 'score', label: 'Score', type: 'number', default: 5 }],
@@ -872,6 +900,7 @@ describe('MatrixField component', () => {
                         required: false,
                         loading: false,
                         'onUpdate:modelValue': (next: Array<Record<string, unknown>> | null) => {
+                            emittedUpdates.push(next);
                             rowsModel.value = next ?? [];
                         },
                     });
@@ -885,13 +914,95 @@ describe('MatrixField component', () => {
         await secondToggle.trigger('click');
         await nextTick();
 
+        // Expanding alone must NOT emit or dirty an untouched form
+        expect(emittedUpdates).toHaveLength(0);
+        expect(rowsModel.value).toEqual([]);
+        expect(wrapper.findAll('button[data-matrix-action="toggle-detail"]')[1]!.attributes('aria-expanded')).toBe('true');
+        expect(wrapper.get('[data-matrix-detail="1"]').attributes('hidden')).toBeUndefined();
+
+        // First actual detail edit materializes full dense array with the edit applied
+        const detailInput = wrapper.get('[data-matrix-detail="1"] input[type="text"]');
+        await detailInput.setValue('Needs tuning');
+        await nextTick();
+
+        expect(emittedUpdates).toHaveLength(1);
         expect(rowsModel.value).toHaveLength(2);
         expect(0 in rowsModel.value).toBe(true);
         expect(1 in rowsModel.value).toBe(true);
         expect(rowsModel.value[0]).toEqual({ score: 5, notes: null });
-        expect(rowsModel.value[1]).toEqual({ score: 5, notes: null });
+        expect(rowsModel.value[1]).toEqual({ score: 5, notes: 'Needs tuning' });
         expect(wrapper.findAll('button[data-matrix-action="toggle-detail"]')[1]!.attributes('aria-expanded')).toBe('true');
         expect(wrapper.get('[data-matrix-detail="1"]').attributes('hidden')).toBeUndefined();
+
+        wrapper.unmount();
+    });
+
+    it('keeps FormRenderer clean on predefined fallback expand and materializes densely on first detail edit', async () => {
+        const detailField = makeField({
+            component: 'text',
+            name: 'notes',
+            path: 'notes',
+            label: 'Justification',
+            default: 'Default note',
+        });
+
+        const matrixField = makeField({
+            component: 'matrix',
+            name: 'items',
+            path: 'items',
+            label: 'Items Matrix',
+            props: {
+                columns: [{ key: 'score', label: 'Score', type: 'number', default: 5 }],
+                rows: [
+                    { key: 'speed', label: 'Speed' },
+                    { key: 'quality', label: 'Quality', default: { notes: 'Quality preset' } },
+                ],
+                allowAddRows: false,
+                expandableDetailSchema: [detailField],
+            },
+        });
+
+        const schema = makeFormSchema(matrixField, []);
+        const plugin = createFormBuilder({ fields: { ...matrixPluginComponents } });
+
+        const wrapper = mount(FormRenderer, {
+            props: { schema },
+            global: {
+                plugins: [plugin],
+            },
+        });
+
+        await nextTick();
+
+        const secondToggle = wrapper.findAll('button[data-matrix-action="toggle-detail"]')[1]!;
+        await secondToggle.trigger('click');
+        await nextTick();
+
+        const matrixWrapper = wrapper.findComponent(MatrixField);
+        expect(matrixWrapper.emitted('update:modelValue')).toBeUndefined();
+        expect(secondToggle.attributes('aria-expanded')).toBe('true');
+        expect(wrapper.get('[data-matrix-detail="1"]').attributes('hidden')).toBeUndefined();
+
+        const scopedInput = wrapper.get('[data-matrix-detail="1"] input[name="items.1.notes"]');
+        expect((scopedInput.element as HTMLInputElement).value).toBe('Quality preset');
+
+        await scopedInput.setValue('Updated justification');
+        await nextTick();
+
+        const emitted = matrixWrapper.emitted('update:modelValue')?.at(-1)?.[0] as Array<Record<string, unknown>>;
+        expect(emitted).toHaveLength(2);
+        expect(0 in emitted).toBe(true);
+        expect(1 in emitted).toBe(true);
+        expect(emitted[0]).toEqual({ score: 5, notes: 'Default note' });
+        expect(emitted[1]).toEqual({ score: 5, notes: 'Updated justification' });
+        expect((scopedInput.element as HTMLInputElement).value).toBe('Updated justification');
+        expect(wrapper.findAll('button[data-matrix-action="toggle-detail"]')[1]!.attributes('aria-expanded')).toBe('true');
+        expect(wrapper.get('[data-matrix-detail="1"]').attributes('hidden')).toBeUndefined();
+
+        // Subsequent edit writes cleanly through the real runtime without resetting row 0
+        await scopedInput.setValue('Second edit');
+        await nextTick();
+        expect((scopedInput.element as HTMLInputElement).value).toBe('Second edit');
 
         wrapper.unmount();
     });
