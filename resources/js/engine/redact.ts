@@ -1,5 +1,5 @@
 import { REPEATER_COMPONENTS } from '../registry/constants';
-import type { FormSchema, SchemaNode } from '../types';
+import type { FormDevConfig, FormSchema, SchemaNode } from '../types';
 import {
     getBlockBuilderKeys,
     getBlockDefinitions,
@@ -10,19 +10,9 @@ import {
 
 export const REDACTED_MASK = '[REDACTED]' as const;
 
-/**
- * Local standalone contract mirroring §3.7 `FormDevConfig` until Wave 2D.5a
- * adds `dev?: FormDevConfig | null` to `resources/js/types/schema.ts`.
- */
-export interface FormDevConfig {
-    inspectorEnabled: boolean;
-    redactedPaths: string[];
-    fakeDataEndpoint: string | null;
-}
+export type { FormDevConfig };
 
-export type FormSchemaWithDev = FormSchema & {
-    dev?: FormDevConfig | null;
-};
+export type FormSchemaWithDev = FormSchema;
 
 export interface EncryptedEnvelope {
     __fb_enc: string;

@@ -15,6 +15,11 @@
             "import": "./dist/index.js",
             "require": "./dist/index.cjs"
         },
+        "./dev": {
+            "types": "./dist/dev.d.ts",
+            "import": "./dist/dev.js",
+            "require": "./dist/dev.cjs"
+        },
         "./icons/lucide": {
             "types": "./dist/icons/lucide.d.ts",
             "import": "./dist/icons/lucide.js",
@@ -37,12 +42,16 @@
     "peerDependencies": {
         "@inertiajs/vue3": ">=2.3.0 <3.0.0",
         "@lucide/vue": "^1.0.0",
+        "@tanstack/vue-virtual": "^3.13.0",
         "reka-ui": "^2.12.0",
         "tailwindcss": "^4.0.0",
         "vue": "^3.5.0"
     },
     "peerDependenciesMeta": {
         "@lucide/vue": {
+            "optional": true
+        },
+        "@tanstack/vue-virtual": {
             "optional": true
         }
     },

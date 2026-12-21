@@ -1,8 +1,24 @@
 <script setup lang="ts">
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui';
-import { computed, inject, nextTick, onBeforeUnmount, ref, shallowRef, useTemplateRef, watch } from 'vue';
+import {
+    computed,
+    inject,
+    nextTick,
+    onBeforeUnmount,
+    ref,
+    shallowRef,
+    useTemplateRef,
+    watch,
+    type CSSProperties,
+} from 'vue';
 import { useOptionalFormRuntime, useRepeaterRow } from '../../composables/context';
 import { useRemoteOptions } from '../../composables/useRemoteOptions';
+import {
+    DEFAULT_VIRTUAL_ESTIMATE_SIZE,
+    DEFAULT_VIRTUAL_THRESHOLD,
+    useVirtualOptions,
+    type VirtualItemSlice,
+} from '../../composables/useVirtualOptions';
 import { cn } from '../../engine/cn';
 import { isSafeKey, resolveFieldModelPath } from '../../engine/path';
 import type {
@@ -42,6 +58,7 @@ const createPrefillValue = shallowRef('');
 const createStatusMessage = shallowRef<string | null>(null);
 const searchInputRef = useTemplateRef<HTMLInputElement>('searchInput');
 const triggerRef = useTemplateRef<HTMLButtonElement>('triggerEl');
+const listboxRef = useTemplateRef<HTMLElement>('listboxEl');
 let focusRafId: number | null = null;
 let isUnmounted = false;
 
@@ -147,6 +164,158 @@ const visibleOptions = computed<OptionItem[]>(() => {
             (opt.description?.toLowerCase().includes(term) ?? false),
     );
 });
+
+type FlatMultiSelectRow =
+    | { kind: 'group'; key: string; label: string; groupIdx: number }
+    | { kind: 'option'; key: string; option: OptionItem; index: number };
+
+const indexedGroupedOptions = computed(() => {
+    const groups: Array<{ label: string | null; items: OptionItem[] }> = [];
+    const byLabel = new Map<string, OptionItem[]>();
+    const ungrouped: OptionItem[] = [];
+
+    for (const opt of visibleOptions.value) {
+        if (opt.group) {
+            let bucket = byLabel.get(opt.group);
+            if (!bucket) {
+                bucket = [];
+                byLabel.set(opt.group, bucket);
+                groups.push({ label: opt.group, items: bucket });
+            }
+            bucket.push(opt);
+        } else {
+            ungrouped.push(opt);
+        }
+    }
+
+    const orderedGroups =
+        ungrouped.length > 0 ? [{ label: null, items: ungrouped }, ...groups] : groups;
+
+    let cursor = 0;
+    return orderedGroups.map((group) => ({
+        label: group.label,
+        items: group.items.map((option) => ({
+            option,
+            index: cursor++,
+        })),
+    }));
+});
+
+const orderedOptions = computed<OptionItem[]>(() =>
+    indexedGroupedOptions.value.flatMap((group) => group.items.map((entry) => entry.option)),
+);
+
+const flatVirtualData = computed<{
+    rows: FlatMultiSelectRow[];
+    optionRowIndices: number[];
+}>(() => {
+    const rows: FlatMultiSelectRow[] = [];
+    const optionRowIndices: number[] = [];
+
+    indexedGroupedOptions.value.forEach((group, groupIdx) => {
+        if (group.label) {
+            rows.push({
+                kind: 'group',
+                key: `group-${groupIdx}-${group.label}`,
+                label: group.label,
+                groupIdx,
+            });
+        }
+        for (const entry of group.items) {
+            optionRowIndices[entry.index] = rows.length;
+            rows.push({
+                kind: 'option',
+                key: `opt-${entry.index}-${typeof entry.option.value}:${String(entry.option.value)}`,
+                option: entry.option,
+                index: entry.index,
+            });
+        }
+    });
+
+    return { rows, optionRowIndices };
+});
+
+const flatVirtualRows = computed<FlatMultiSelectRow[]>(() => flatVirtualData.value.rows);
+const optionRowIndices = computed<number[]>(() => flatVirtualData.value.optionRowIndices);
+
+const estimatedOptionHeight = computed<number>(() => {
+    switch (optionTemplate.value) {
+        case 'with_description':
+            return 60;
+        case 'avatar_with_subtitle':
+        case 'badge_row':
+            return 52;
+        default:
+            return DEFAULT_VIRTUAL_ESTIMATE_SIZE;
+    }
+});
+
+const virtual = useVirtualOptions({
+    count: () => flatVirtualRows.value.length,
+    scrollElement: () => listboxRef.value,
+    enabled: () =>
+        open.value &&
+        listboxRef.value !== null &&
+        visibleOptions.value.length > DEFAULT_VIRTUAL_THRESHOLD,
+    estimateSize: (index) =>
+        flatVirtualRows.value[index]?.kind === 'group' ? 28 : estimatedOptionHeight.value,
+});
+
+const navOptions = computed<OptionItem[]>(() =>
+    virtual.isVirtualized.value ? orderedOptions.value : visibleOptions.value,
+);
+
+const renderedVirtualRows = computed<
+    Array<{ vItem: VirtualItemSlice; row: FlatMultiSelectRow }>
+>(() => {
+    if (!virtual.isVirtualized.value) {
+        return [];
+    }
+    const rows = flatVirtualRows.value;
+    const out: Array<{ vItem: VirtualItemSlice; row: FlatMultiSelectRow }> = [];
+    for (const vItem of virtual.virtualItems.value) {
+        const row = rows[vItem.index];
+        if (row) {
+            out.push({ vItem, row });
+        }
+    }
+    return out;
+});
+
+function virtualRowStyle(start: number): CSSProperties {
+    return {
+        position: 'absolute',
+        top: '0px',
+        insetInlineStart: '0px',
+        width: '100%',
+        transform: `translateY(${start}px)`,
+    };
+}
+
+function scrollVirtualOption(optionIdx: number): void {
+    if (!virtual.isVirtualized.value) {
+        return;
+    }
+    const rowIdx = optionRowIndices.value[optionIdx];
+    if (rowIdx !== undefined) {
+        virtual.scrollToIndex(rowIdx, 'auto');
+    }
+}
+
+watch([flatVirtualRows, optionTemplate], () => {
+    if (virtual.isVirtualized.value) {
+        virtual.measure();
+    }
+});
+
+watch(
+    () => virtual.isVirtualized.value,
+    (isVirt) => {
+        if (isVirt) {
+            void nextTick(() => virtual.measure());
+        }
+    },
+);
 
 const optionMap = computed(() => {
     const map = new Map<string, OptionItem>();
@@ -340,8 +509,9 @@ function handleSearchInput(event: Event): void {
 }
 
 function scrollActiveOptionIntoView(): void {
+    scrollVirtualOption(activeIndex.value);
     void nextTick(() => {
-        if (typeof document === 'undefined') {
+        if (virtual.isVirtualized.value || typeof document === 'undefined') {
             return;
         }
         const el = document.getElementById(optionId(activeIndex.value));
@@ -352,7 +522,7 @@ function scrollActiveOptionIntoView(): void {
 }
 
 function handleSearchKeydown(event: KeyboardEvent): void {
-    const count = visibleOptions.value.length;
+    const count = navOptions.value.length;
     if (count === 0) {
         return;
     }
@@ -366,7 +536,7 @@ function handleSearchKeydown(event: KeyboardEvent): void {
         scrollActiveOptionIntoView();
     } else if (event.key === 'Enter') {
         event.preventDefault();
-        const opt = visibleOptions.value[activeIndex.value];
+        const opt = navOptions.value[activeIndex.value];
         if (opt) {
             toggleOption(opt);
         }
@@ -374,28 +544,28 @@ function handleSearchKeydown(event: KeyboardEvent): void {
 }
 
 function findFirstEnabledIndex(): number {
-    const idx = visibleOptions.value.findIndex((opt) => !isOptionBlocked(opt));
+    const idx = navOptions.value.findIndex((opt) => !isOptionBlocked(opt));
     return idx >= 0 ? idx : 0;
 }
 
 function findLastEnabledIndex(): number {
-    for (let i = visibleOptions.value.length - 1; i >= 0; i -= 1) {
-        const opt = visibleOptions.value[i];
+    for (let i = navOptions.value.length - 1; i >= 0; i -= 1) {
+        const opt = navOptions.value[i];
         if (opt && !isOptionBlocked(opt)) {
             return i;
         }
     }
-    return Math.max(0, visibleOptions.value.length - 1);
+    return Math.max(0, navOptions.value.length - 1);
 }
 
 function stepEnabledIndex(start: number, delta: 1 | -1): number {
-    const count = visibleOptions.value.length;
+    const count = navOptions.value.length;
     if (count === 0) {
         return 0;
     }
     for (let step = 1; step <= count; step += 1) {
         const candidate = (start + delta * step + count) % count;
-        const opt = visibleOptions.value[candidate];
+        const opt = navOptions.value[candidate];
         if (opt && !isOptionBlocked(opt)) {
             return candidate;
         }
@@ -404,14 +574,19 @@ function stepEnabledIndex(start: number, delta: 1 | -1): number {
 }
 
 function focusActiveOption(): void {
+    const targetIdx =
+        navOptions.value.length > 0
+            ? Math.min(Math.max(activeIndex.value, 0), navOptions.value.length - 1)
+            : 0;
+    scrollVirtualOption(targetIdx);
     void nextTick(() => {
-        if (typeof document === 'undefined' || visibleOptions.value.length === 0) {
+        if (typeof document === 'undefined' || navOptions.value.length === 0) {
             return;
         }
-        const idx = Math.min(Math.max(activeIndex.value, 0), visibleOptions.value.length - 1);
+        const idx = Math.min(Math.max(activeIndex.value, 0), navOptions.value.length - 1);
         const el = document.getElementById(optionId(idx));
         el?.focus();
-        if (el && typeof el.scrollIntoView === 'function') {
+        if (!virtual.isVirtualized.value && el && typeof el.scrollIntoView === 'function') {
             el.scrollIntoView({ block: 'nearest' });
         }
     });
@@ -421,7 +596,7 @@ function handleListboxKeydown(event: KeyboardEvent): void {
     if (isSearchable.value) {
         return;
     }
-    const count = visibleOptions.value.length;
+    const count = navOptions.value.length;
     if (count === 0) {
         return;
     }
@@ -443,7 +618,7 @@ function handleListboxKeydown(event: KeyboardEvent): void {
         focusActiveOption();
     } else if (event.key === 'Enter' || event.key === ' ') {
         event.preventDefault();
-        const opt = visibleOptions.value[activeIndex.value];
+        const opt = navOptions.value[activeIndex.value];
         if (opt) {
             toggleOption(opt);
         }
@@ -451,7 +626,7 @@ function handleListboxKeydown(event: KeyboardEvent): void {
 }
 
 watch(
-    () => visibleOptions.value.length,
+    () => navOptions.value.length,
     (count) => {
         if (count === 0) {
             activeIndex.value = 0;
@@ -506,10 +681,10 @@ function optionId(index: number): string {
 }
 
 const activeOptionId = computed<string | undefined>(() => {
-    if (!open.value || visibleOptions.value.length === 0) {
+    if (!open.value || navOptions.value.length === 0) {
         return undefined;
     }
-    const idx = Math.min(Math.max(activeIndex.value, 0), visibleOptions.value.length - 1);
+    const idx = Math.min(Math.max(activeIndex.value, 0), navOptions.value.length - 1);
     return optionId(idx);
 });
 </script>
@@ -676,14 +851,104 @@ const activeOptionId = computed<string | undefined>(() => {
 
                             <div
                                 :id="listboxId"
+                                ref="listboxEl"
                                 role="listbox"
                                 aria-multiselectable="true"
                                 :aria-label="field.label"
                                 class="max-h-60 overflow-y-auto p-1"
                                 @keydown="handleListboxKeydown"
                             >
+                                <div
+                                    v-if="virtual.isVirtualized.value"
+                                    :style="{
+                                        height: `${virtual.totalSize.value}px`,
+                                        position: 'relative',
+                                        width: '100%',
+                                    }"
+                                >
+                                    <template
+                                        v-for="entry in renderedVirtualRows"
+                                        :key="entry.row.key"
+                                    >
+                                        <div
+                                            v-if="entry.row.kind === 'group'"
+                                            :data-index="entry.vItem.index"
+                                            role="presentation"
+                                            class="text-fb-muted truncate px-2.5 py-1.5 text-xs font-semibold"
+                                            :style="virtualRowStyle(entry.vItem.start)"
+                                        >
+                                            {{ entry.row.label }}
+                                        </div>
+
+                                        <button
+                                            v-else
+                                            :id="optionId(entry.row.index)"
+                                            :data-index="entry.vItem.index"
+                                            type="button"
+                                            role="option"
+                                            :aria-setsize="orderedOptions.length"
+                                            :aria-posinset="entry.row.index + 1"
+                                            :tabindex="isSearchable ? -1 : entry.row.index === activeIndex ? 0 : -1"
+                                            :aria-selected="isSelected(entry.row.option.value)"
+                                            :disabled="isOptionBlocked(entry.row.option)"
+                                            :style="virtualRowStyle(entry.vItem.start)"
+                                            :class="
+                                                cn(
+                                                    'fb-touch-target flex w-full items-center gap-2.5 rounded-[var(--radius-fb-input)] px-2.5 py-1.5 text-start text-sm transition-colors motion-safe:duration-100 disabled:cursor-not-allowed disabled:opacity-50',
+                                                    entry.row.index === activeIndex && 'bg-fb-surface-muted',
+                                                    isSelected(entry.row.option.value) && 'text-fb-primary',
+                                                    'hover:bg-fb-surface-muted focus-visible:ring-fb-ring focus-visible:outline-none focus-visible:ring-2',
+                                                )
+                                            "
+                                            @mouseenter="activeIndex = entry.row.index"
+                                            @mousedown="isSearchable && $event.preventDefault()"
+                                            @click="toggleOption(entry.row.option)"
+                                        >
+                                            <span
+                                                aria-hidden="true"
+                                                :class="
+                                                    cn(
+                                                        'flex size-4 shrink-0 items-center justify-center rounded-[4px] border',
+                                                        isSelected(entry.row.option.value)
+                                                            ? 'border-fb-primary bg-fb-primary text-fb-primary-foreground'
+                                                            : 'border-fb-border bg-fb-surface',
+                                                    )
+                                                "
+                                            >
+                                                <svg
+                                                    v-if="isSelected(entry.row.option.value)"
+                                                    class="size-3"
+                                                    viewBox="0 0 24 24"
+                                                    fill="none"
+                                                    stroke="currentColor"
+                                                    stroke-width="3"
+                                                    stroke-linecap="round"
+                                                    stroke-linejoin="round"
+                                                >
+                                                    <path d="M20 6 9 17l-5-5" />
+                                                </svg>
+                                            </span>
+
+                                            <span class="min-w-0 flex-1">
+                                                <slot
+                                                    name="option"
+                                                    :option="entry.row.option"
+                                                    :selected="isSelected(entry.row.option.value)"
+                                                >
+                                                    <OptionTemplateRenderer
+                                                        :option="entry.row.option"
+                                                        :template="optionTemplate"
+                                                        :selected="isSelected(entry.row.option.value)"
+                                                    />
+                                                </slot>
+                                            </span>
+                                        </button>
+                                    </template>
+                                </div>
+
                                 <button
                                     v-for="(opt, idx) in visibleOptions"
+                                    v-else
                                     :id="optionId(idx)"
                                     :key="`${typeof opt.value}:${String(opt.value)}`"
                                     type="button"

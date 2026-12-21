@@ -23,6 +23,10 @@ export default defineConfig({
     resolve: {
         alias: [
             {
+                find: '@eidos/laravel-forms/dev',
+                replacement: path.resolve(__dirname, '../resources/js/dev.ts'),
+            },
+            {
                 find: '@eidos/laravel-forms/icons/lucide',
                 replacement: path.resolve(__dirname, '../resources/js/icons/lucide.ts'),
             },
