@@ -83,6 +83,10 @@ export {
     type UseFormHistoryOptions,
 } from './composables/useFormHistory';
 export {
+    useFormTelemetry,
+    type UseFormTelemetryOptions,
+} from './composables/useFormTelemetry';
+export {
     DEFAULT_VIRTUAL_ESTIMATE_SIZE,
     DEFAULT_VIRTUAL_OVERSCAN,
     DEFAULT_VIRTUAL_THRESHOLD,
@@ -125,6 +129,11 @@ export {
     type SkeletonNodeHint,
 } from './components/core/FormSkeleton.vue';
 export { default as FormReceiptView } from './components/core/FormReceiptView.vue';
+export {
+    default as FormSpamField,
+    CAPTCHA_FIELD_NAMES,
+    getCaptchaFieldName,
+} from './components/core/FormSpamField.vue';
 export { default as FormFieldInline } from './components/core/FormFieldInline.vue';
 export { default as FormOutlineSidebar } from './components/core/FormOutlineSidebar.vue';
 
