@@ -76,15 +76,17 @@ return [
     'uploads' => [
         'temp_disk' => env('FORM_BUILDER_TEMP_DISK', 'local'),
         'temp_directory' => 'form-builder/tmp',
+        'max_size_kb' => 10240,
         'prune_after_hours' => 24,
-        'transactional_cleanup' => true,
-        'preview_ttl_minutes' => 120,
+        'preview_ttl_minutes' => 30,
     ],
 
     'security' => [
         'context_ttl_minutes' => 240,
         'idempotency' => true,
         'idempotency_ttl_seconds' => 86400,
+        'idempotency_lock_seconds' => 30,
+        'idempotency_wait_seconds' => 5,
         'rate_limits' => [
             'options' => '120,1',
             'validate' => '60,1',
