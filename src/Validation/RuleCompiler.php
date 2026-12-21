@@ -4,14 +4,18 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Validation;
 
+use Closure;
 use Eidos\Forms\Conditions\HiddenStateCleaner;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\OptionProviderContract;
 use Eidos\Forms\Enums\ClearWhenHidden;
+use Eidos\Forms\Enums\SoftValidationMode;
 use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Support\PathResolver;
+use Illuminate\Container\Container as IlluminateContainer;
+use Illuminate\Contracts\Translation\Translator;
 
 final class RuleCompiler
 {
@@ -20,13 +24,16 @@ final class RuleCompiler
     ) {}
 
     /**
-     * Compile validation rules, messages, attributes, sanitizers, and remote providers.
+     * Compile validation rules, messages, attributes, sanitizers, remote providers, soft rules, and actionable messages.
      *
      * @param  list<NodeContract>  $nodes
      * @param  array<string, mixed>  $state
      * @param  array<string, string>  $formMessages
      * @param  array<string, mixed>  $context
      * @param  array<string, mixed>  $variables  Computed variable values keyed without leading `$`.
+     * @param  array<string, string|list<mixed>>  $formSoftRules
+     * @param  array<string, string>  $formSoftMessages
+     * @param  array<string, ActionableError|Closure>  $formActionableMessages
      * @return array{
      *     rules: array<string, list<mixed>>,
      *     messages: array<string, string>,
@@ -35,6 +42,10 @@ final class RuleCompiler
      *     remoteProviders: array<string, OptionProviderContract|class-string<OptionProviderContract>>,
      *     fields: array<string, FieldContract>,
      *     containers: list<string>,
+     *     softRules: array<string, list<mixed>>,
+     *     softMessages: array<string, string>,
+     *     softModes: array<string, SoftValidationMode>,
+     *     actionableMessages: array<string, array<string, ActionableError|Closure>>,
      * }
      */
     public function compile(
@@ -45,12 +56,25 @@ final class RuleCompiler
         array $context = [],
         bool $bailByDefault = false,
         array $variables = [],
+        array $formSoftRules = [],
+        array $formSoftMessages = [],
+        array $formActionableMessages = [],
     ): array {
         $rules = [];
         $sanitizers = [];
         $remoteProviders = [];
         $fields = [];
         $containers = [];
+        /** @var array<string, list<mixed>> $softRules */
+        $softRules = [];
+        /** @var array<string, SoftValidationMode> $softModes */
+        $softModes = [];
+        /** @var array<string, array<string, string>> $containerMessages */
+        $containerMessages = [];
+        /** @var array<string, array<string, string>> $containerSoftMessages */
+        $containerSoftMessages = [];
+        /** @var array<string, array<string, ActionableError|Closure>> $actionableMessages */
+        $actionableMessages = [];
 
         $this->collectNodes(
             nodes: $nodes,
@@ -60,6 +84,7 @@ final class RuleCompiler
             ancestorCannotSee: false,
             ancestorCannotEdit: false,
             ancestorHidden: false,
+            inheritedSoftMode: null,
             frames: [],
             currentPrefix: null,
             rules: $rules,
@@ -67,17 +92,58 @@ final class RuleCompiler
             remoteProviders: $remoteProviders,
             fields: $fields,
             containers: $containers,
+            softRules: $softRules,
+            softModes: $softModes,
+            containerMessages: $containerMessages,
+            containerSoftMessages: $containerSoftMessages,
+            actionableMessages: $actionableMessages,
             variables: $variables,
+        );
+
+        $containers = array_values(array_unique($containers));
+
+        if ($formSoftRules !== [] || $formActionableMessages !== []) {
+            /** @var array<string, true> $allSchemaPaths */
+            $allSchemaPaths = [];
+            $this->collectAllSchemaPaths($nodes, null, $allSchemaPaths);
+
+            $allowedSchemaPaths = $this->buildAllowedSchemaPaths($fields, $containers);
+
+            $this->mergeFormSoftRules($formSoftRules, $fields, $allSchemaPaths, $allowedSchemaPaths, $softRules);
+            $this->mergeFormActionableMessages($formActionableMessages, $fields, $allSchemaPaths, $allowedSchemaPaths, $actionableMessages);
+        }
+
+        $messages = $this->messageResolver->resolveMessages($formId, $fields, $formMessages);
+        foreach ($actionableMessages as $path => $entries) {
+            foreach ($entries as $ruleKey => $entry) {
+                if ($entry instanceof ActionableError && ! isset($messages["{$path}.{$ruleKey}"])) {
+                    $messages["{$path}.{$ruleKey}"] = $entry->getMessage();
+                }
+            }
+        }
+
+        $softMessages = $this->resolveSoftMessages(
+            formId: $formId,
+            fields: $fields,
+            containers: $containers,
+            formMessages: $formMessages,
+            formSoftMessages: $formSoftMessages,
+            containerMessages: $containerMessages,
+            containerSoftMessages: $containerSoftMessages,
         );
 
         return [
             'rules' => $rules,
-            'messages' => $this->messageResolver->resolveMessages($formId, $fields, $formMessages),
+            'messages' => $messages,
             'attributes' => $this->messageResolver->resolveAttributes($fields),
             'sanitizers' => $sanitizers,
             'remoteProviders' => $remoteProviders,
             'fields' => $fields,
-            'containers' => array_values(array_unique($containers)),
+            'containers' => $containers,
+            'softRules' => $softRules,
+            'softMessages' => $softMessages,
+            'softModes' => $softModes,
+            'actionableMessages' => $actionableMessages,
         ];
     }
 
@@ -91,6 +157,11 @@ final class RuleCompiler
      * @param  array<string, OptionProviderContract|class-string<OptionProviderContract>>  $remoteProviders
      * @param  array<string, FieldContract>  $fields
      * @param  list<string>  $containers
+     * @param  array<string, list<mixed>>  $softRules
+     * @param  array<string, SoftValidationMode>  $softModes
+     * @param  array<string, array<string, string>>  $containerMessages
+     * @param  array<string, array<string, string>>  $containerSoftMessages
+     * @param  array<string, array<string, ActionableError|Closure>>  $actionableMessages
      * @param  array<string, mixed>  $variables
      */
     private function collectNodes(
@@ -101,6 +172,7 @@ final class RuleCompiler
         bool $ancestorCannotSee,
         bool $ancestorCannotEdit,
         bool $ancestorHidden,
+        ?SoftValidationMode $inheritedSoftMode,
         array $frames,
         ?string $currentPrefix,
         array &$rules,
@@ -108,6 +180,11 @@ final class RuleCompiler
         array &$remoteProviders,
         array &$fields,
         array &$containers,
+        array &$softRules,
+        array &$softModes,
+        array &$containerMessages,
+        array &$containerSoftMessages,
+        array &$actionableMessages,
         array $variables = [],
     ): void {
         $evalContext = $context;
@@ -129,6 +206,7 @@ final class RuleCompiler
                     ancestorCannotSee: $ancestorCannotSee,
                     ancestorCannotEdit: $ancestorCannotEdit,
                     ancestorHidden: $ancestorHidden,
+                    inheritedSoftMode: $inheritedSoftMode,
                     frames: $frames,
                     currentPrefix: $currentPrefix,
                     rules: $rules,
@@ -136,6 +214,11 @@ final class RuleCompiler
                     remoteProviders: $remoteProviders,
                     fields: $fields,
                     containers: $containers,
+                    softRules: $softRules,
+                    softModes: $softModes,
+                    containerMessages: $containerMessages,
+                    containerSoftMessages: $containerSoftMessages,
+                    actionableMessages: $actionableMessages,
                     variables: $variables,
                 );
 
@@ -152,11 +235,15 @@ final class RuleCompiler
                     ancestorCannotSee: $ancestorCannotSee,
                     ancestorCannotEdit: $ancestorCannotEdit,
                     ancestorHidden: $ancestorHidden,
+                    inheritedSoftMode: $inheritedSoftMode,
                     currentPrefix: $currentPrefix,
                     rules: $rules,
                     sanitizers: $sanitizers,
                     remoteProviders: $remoteProviders,
                     fields: $fields,
+                    softRules: $softRules,
+                    softModes: $softModes,
+                    actionableMessages: $actionableMessages,
                 );
             }
         }
@@ -172,6 +259,11 @@ final class RuleCompiler
      * @param  array<string, OptionProviderContract|class-string<OptionProviderContract>>  $remoteProviders
      * @param  array<string, FieldContract>  $fields
      * @param  list<string>  $containers
+     * @param  array<string, list<mixed>>  $softRules
+     * @param  array<string, SoftValidationMode>  $softModes
+     * @param  array<string, array<string, string>>  $containerMessages
+     * @param  array<string, array<string, string>>  $containerSoftMessages
+     * @param  array<string, array<string, ActionableError|Closure>>  $actionableMessages
      * @param  array<string, mixed>  $variables
      */
     private function collectContainer(
@@ -183,6 +275,7 @@ final class RuleCompiler
         bool $ancestorCannotSee,
         bool $ancestorCannotEdit,
         bool $ancestorHidden,
+        ?SoftValidationMode $inheritedSoftMode,
         array $frames,
         ?string $currentPrefix,
         array &$rules,
@@ -190,6 +283,11 @@ final class RuleCompiler
         array &$remoteProviders,
         array &$fields,
         array &$containers,
+        array &$softRules,
+        array &$softModes,
+        array &$containerMessages,
+        array &$containerSoftMessages,
+        array &$actionableMessages,
         array $variables = [],
     ): void {
         $canSee = ! $ancestorCannotSee && $this->nodeCanBeSeen($container, $context);
@@ -201,6 +299,13 @@ final class RuleCompiler
 
         $isHidden = $ancestorHidden || ! $container->isVisible($state, $evalContext);
         $isRepeater = $this->isRepeater($container);
+
+        $ownSoftMode = method_exists($container, 'getSoftValidationMode')
+            ? $container->getSoftValidationMode()
+            : null;
+        $effectiveSoftMode = $ownSoftMode instanceof SoftValidationMode
+            ? $ownSoftMode
+            : $inheritedSoftMode;
 
         $ownSegment = $isRepeater
             ? $container->getName()
@@ -216,10 +321,53 @@ final class RuleCompiler
             $containers[] = $container->getName();
         }
 
-        if ($containerPath !== null && ! $isHidden && method_exists($container, 'getRules')) {
-            $containerRules = $container->getRules($state);
-            if (is_array($containerRules) && $containerRules !== []) {
-                $rules[$containerPath] = array_values($containerRules);
+        if ($containerPath !== null && ! $isHidden) {
+            if (method_exists($container, 'getRules')) {
+                $containerRules = $container->getRules($state);
+                if (is_array($containerRules) && $containerRules !== []) {
+                    $rules[$containerPath] = array_values($containerRules);
+                }
+            }
+
+            if (method_exists($container, 'getSoftRules')) {
+                $declaredSoftRules = $container->getSoftRules($state);
+                if (is_array($declaredSoftRules) && $declaredSoftRules !== []) {
+                    $softRules[$containerPath] = array_values($declaredSoftRules);
+                }
+            }
+
+            if (method_exists($container, 'getValidationMessages')) {
+                $declaredMessages = $container->getValidationMessages();
+                if (is_array($declaredMessages) && $declaredMessages !== []) {
+                    $normalized = [];
+                    foreach ($declaredMessages as $key => $message) {
+                        if (is_string($key) && is_string($message)) {
+                            $normalized[$key] = $message;
+                        }
+                    }
+                    if ($normalized !== []) {
+                        $containerMessages[$containerPath] = $normalized;
+                    }
+                }
+            }
+
+            if (method_exists($container, 'getSoftValidationMessages')) {
+                $declaredSoftMessages = $container->getSoftValidationMessages();
+                if (is_array($declaredSoftMessages) && $declaredSoftMessages !== []) {
+                    $normalized = [];
+                    foreach ($declaredSoftMessages as $key => $message) {
+                        if (is_string($key) && is_string($message)) {
+                            $normalized[$key] = $message;
+                        }
+                    }
+                    if ($normalized !== []) {
+                        $containerSoftMessages[$containerPath] = $normalized;
+                    }
+                }
+            }
+
+            if ($effectiveSoftMode !== null) {
+                $softModes[$containerPath] = $effectiveSoftMode;
             }
         }
 
@@ -251,6 +399,7 @@ final class RuleCompiler
                     ancestorCannotSee: false,
                     ancestorCannotEdit: false,
                     ancestorHidden: $isHidden,
+                    inheritedSoftMode: $effectiveSoftMode,
                     frames: [...$frames, $row],
                     currentPrefix: "{$containerPath}.{$index}",
                     rules: $rules,
@@ -258,6 +407,11 @@ final class RuleCompiler
                     remoteProviders: $remoteProviders,
                     fields: $fields,
                     containers: $containers,
+                    softRules: $softRules,
+                    softModes: $softModes,
+                    containerMessages: $containerMessages,
+                    containerSoftMessages: $containerSoftMessages,
+                    actionableMessages: $actionableMessages,
                     variables: $variables,
                 );
             }
@@ -273,6 +427,7 @@ final class RuleCompiler
             ancestorCannotSee: false,
             ancestorCannotEdit: false,
             ancestorHidden: $isHidden,
+            inheritedSoftMode: $effectiveSoftMode,
             frames: $frames,
             currentPrefix: $containerPath ?? $currentPrefix,
             rules: $rules,
@@ -280,6 +435,11 @@ final class RuleCompiler
             remoteProviders: $remoteProviders,
             fields: $fields,
             containers: $containers,
+            softRules: $softRules,
+            softModes: $softModes,
+            containerMessages: $containerMessages,
+            containerSoftMessages: $containerSoftMessages,
+            actionableMessages: $actionableMessages,
             variables: $variables,
         );
     }
@@ -292,6 +452,9 @@ final class RuleCompiler
      * @param  array<string, list<string|callable>>  $sanitizers
      * @param  array<string, OptionProviderContract|class-string<OptionProviderContract>>  $remoteProviders
      * @param  array<string, FieldContract>  $fields
+     * @param  array<string, list<mixed>>  $softRules
+     * @param  array<string, SoftValidationMode>  $softModes
+     * @param  array<string, array<string, ActionableError|Closure>>  $actionableMessages
      */
     private function collectField(
         FieldContract $field,
@@ -302,11 +465,15 @@ final class RuleCompiler
         bool $ancestorCannotSee,
         bool $ancestorCannotEdit,
         bool $ancestorHidden,
+        ?SoftValidationMode $inheritedSoftMode,
         ?string $currentPrefix,
         array &$rules,
         array &$sanitizers,
         array &$remoteProviders,
         array &$fields,
+        array &$softRules,
+        array &$softModes,
+        array &$actionableMessages,
     ): void {
         if ($ancestorCannotSee || ! $this->nodeCanBeSeen($field, $context)) {
             return;
@@ -348,6 +515,42 @@ final class RuleCompiler
             $rules[$path] = $fieldRules;
         }
 
+        if (method_exists($field, 'getSoftRules')) {
+            $declaredSoftRules = $field->getSoftRules($state);
+            if (is_array($declaredSoftRules) && $declaredSoftRules !== []) {
+                $softRules[$path] = array_values($declaredSoftRules);
+            }
+        }
+
+        $ownSoftMode = method_exists($field, 'getSoftValidationMode')
+            ? $field->getSoftValidationMode()
+            : null;
+        $effectiveSoftMode = $ownSoftMode instanceof SoftValidationMode
+            ? $ownSoftMode
+            : $inheritedSoftMode;
+        if ($effectiveSoftMode !== null) {
+            $softModes[$path] = $effectiveSoftMode;
+        }
+
+        if (method_exists($field, 'getActionableMessages')) {
+            $declaredActionable = $field->getActionableMessages();
+            if (is_array($declaredActionable) && $declaredActionable !== []) {
+                foreach ($declaredActionable as $ruleKey => $entry) {
+                    if (! is_string($ruleKey) || (! $entry instanceof ActionableError && ! $entry instanceof Closure)) {
+                        continue;
+                    }
+
+                    $normalizedKey = str_starts_with($ruleKey, "{$path}.")
+                        ? substr($ruleKey, strlen($path) + 1)
+                        : $ruleKey;
+
+                    if ($normalizedKey !== '') {
+                        $actionableMessages[$path][$normalizedKey] = $entry;
+                    }
+                }
+            }
+        }
+
         if (! $isHidden && method_exists($field, 'getOptionProvider')) {
             $provider = $field->getOptionProvider();
             if (
@@ -357,6 +560,326 @@ final class RuleCompiler
                 $remoteProviders[$path] = $provider;
             }
         }
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, true>  $allPaths
+     */
+    private function collectAllSchemaPaths(array $nodes, ?string $currentPrefix, array &$allPaths): void
+    {
+        foreach ($nodes as $node) {
+            if ($node instanceof ContainerContract) {
+                $isRepeater = $this->isRepeater($node);
+                $ownSegment = $isRepeater ? $node->getName() : $node->getPrefix();
+
+                $containerPath = null;
+                if ($ownSegment !== null && $ownSegment !== '') {
+                    $containerPath = $currentPrefix !== null && $currentPrefix !== ''
+                        ? "{$currentPrefix}.{$ownSegment}"
+                        : $ownSegment;
+                    $allPaths[$containerPath] = true;
+                } elseif ($node->getName() !== '') {
+                    $allPaths[$node->getName()] = true;
+                }
+
+                if ($isRepeater && $containerPath !== null) {
+                    $repeaterNodes = $node instanceof Repeater
+                        ? [...$node->getChildren(), ...$node->getPivotSchema()]
+                        : $node->getChildren();
+                    $this->collectAllSchemaPaths($repeaterNodes, "{$containerPath}.*", $allPaths);
+
+                    continue;
+                }
+
+                $this->collectAllSchemaPaths($node->getChildren(), $containerPath ?? $currentPrefix, $allPaths);
+
+                continue;
+            }
+
+            if ($node instanceof FieldContract) {
+                $path = $currentPrefix !== null && $currentPrefix !== ''
+                    ? "{$currentPrefix}.".$node->getName()
+                    : ($node->getPath() !== '' ? $node->getPath() : $node->getName());
+                if ($path !== '') {
+                    $allPaths[$path] = true;
+                }
+            }
+        }
+    }
+
+    /**
+     * @param  array<string, FieldContract>  $fields
+     * @param  list<string>  $containers
+     * @return array<string, true>
+     */
+    private function buildAllowedSchemaPaths(array $fields, array $containers): array
+    {
+        /** @var array<string, true> $allowed */
+        $allowed = [];
+
+        foreach (array_keys($fields) as $path) {
+            $allowed[$path] = true;
+        }
+
+        foreach ($containers as $containerPath) {
+            $allowed[$containerPath] = true;
+        }
+
+        return $allowed;
+    }
+
+    /**
+     * @param  array<string, string|list<mixed>>  $formSoftRules
+     * @param  array<string, FieldContract>  $fields
+     * @param  array<string, true>  $allSchemaPaths
+     * @param  array<string, true>  $allowedSchemaPaths
+     * @param  array<string, list<mixed>>  $softRules
+     */
+    private function mergeFormSoftRules(
+        array $formSoftRules,
+        array $fields,
+        array $allSchemaPaths,
+        array $allowedSchemaPaths,
+        array &$softRules,
+    ): void {
+        foreach ($formSoftRules as $rawKey => $rawRules) {
+            $key = trim($rawKey);
+            if ($key === '') {
+                continue;
+            }
+
+            $normalizedRules = is_string($rawRules)
+                ? array_values(array_filter(explode('|', $rawRules), static fn (string $rule): bool => $rule !== ''))
+                : array_values($rawRules);
+
+            if ($normalizedRules === []) {
+                continue;
+            }
+
+            if (str_contains($key, '*')) {
+                $pattern = $this->wildcardToRegex($key);
+                foreach (array_keys($fields) as $fieldPath) {
+                    if (preg_match($pattern, $fieldPath) === 1) {
+                        $softRules[$fieldPath] = [...($softRules[$fieldPath] ?? []), ...$normalizedRules];
+                    }
+                }
+
+                continue;
+            }
+
+            if (! $this->isFormKeyAllowed($key, $allSchemaPaths, $allowedSchemaPaths)) {
+                continue;
+            }
+
+            $softRules[$key] = [...($softRules[$key] ?? []), ...$normalizedRules];
+        }
+    }
+
+    /**
+     * @param  array<string, ActionableError|Closure>  $formActionableMessages
+     * @param  array<string, FieldContract>  $fields
+     * @param  array<string, true>  $allSchemaPaths
+     * @param  array<string, true>  $allowedSchemaPaths
+     * @param  array<string, array<string, ActionableError|Closure>>  $actionableMessages
+     */
+    private function mergeFormActionableMessages(
+        array $formActionableMessages,
+        array $fields,
+        array $allSchemaPaths,
+        array $allowedSchemaPaths,
+        array &$actionableMessages,
+    ): void {
+        foreach ($formActionableMessages as $fullKey => $entry) {
+            $dotPosition = strrpos($fullKey, '.');
+            if ($dotPosition === false || $dotPosition === 0) {
+                continue;
+            }
+
+            $path = substr($fullKey, 0, $dotPosition);
+            $ruleKey = substr($fullKey, $dotPosition + 1);
+            if ($path === '' || $ruleKey === '') {
+                continue;
+            }
+
+            if (str_contains($path, '*')) {
+                $pattern = $this->wildcardToRegex($path);
+                foreach (array_keys($fields) as $fieldPath) {
+                    if (preg_match($pattern, $fieldPath) === 1 && ! isset($actionableMessages[$fieldPath][$ruleKey])) {
+                        $actionableMessages[$fieldPath][$ruleKey] = $entry;
+                    }
+                }
+
+                continue;
+            }
+
+            if (! $this->isFormKeyAllowed($path, $allSchemaPaths, $allowedSchemaPaths)) {
+                continue;
+            }
+
+            if (! isset($actionableMessages[$path][$ruleKey])) {
+                $actionableMessages[$path][$ruleKey] = $entry;
+            }
+        }
+    }
+
+    /**
+     * @param  array<string, true>  $allSchemaPaths
+     * @param  array<string, true>  $allowedSchemaPaths
+     */
+    private function isFormKeyAllowed(string $path, array $allSchemaPaths, array $allowedSchemaPaths): bool
+    {
+        if ($path === '_form' || isset($allowedSchemaPaths[$path])) {
+            return true;
+        }
+
+        if (isset($allSchemaPaths[$path])) {
+            return false;
+        }
+
+        $wildcard = preg_replace('/\.\d+(?=\.|$)/', '.*', $path);
+        if (is_string($wildcard) && $wildcard !== $path && isset($allSchemaPaths[$wildcard])) {
+            return false;
+        }
+
+        return true;
+    }
+
+    private function wildcardToRegex(string $wildcard): string
+    {
+        $escaped = preg_quote($wildcard, '/');
+
+        return '/^'.str_replace('\*', '[^.]+', $escaped).'\z/';
+    }
+
+    /**
+     * Resolve soft validation messages in strict precedence (highest to lowest):
+     * 1. Field/Container `getSoftValidationMessages()`
+     * 2. Form `$formSoftMessages`
+     * 3. Field/Container `getValidationMessages()` / Form `$formMessages`
+     * 4. `lang/{locale}/forms.php` (`forms.{formId}.fields.{path}.soft_messages.{rule}`)
+     * 5. Laravel `validation.php` fallback
+     *
+     * @param  array<string, FieldContract>  $fields
+     * @param  list<string>  $containers
+     * @param  array<string, string>  $formMessages
+     * @param  array<string, string>  $formSoftMessages
+     * @param  array<string, array<string, string>>  $containerMessages
+     * @param  array<string, array<string, string>>  $containerSoftMessages
+     * @return array<string, string>
+     */
+    private function resolveSoftMessages(
+        string $formId,
+        array $fields,
+        array $containers,
+        array $formMessages,
+        array $formSoftMessages,
+        array $containerMessages,
+        array $containerSoftMessages,
+    ): array {
+        $softMessages = [];
+        $translator = $this->resolveTranslator();
+
+        // Level 4: lang/{locale}/forms.php (messages baseline, then soft_messages override).
+        if ($translator !== null) {
+            $paths = array_values(array_unique([...$containers, ...array_keys($fields)]));
+            foreach ($paths as $path) {
+                foreach ($this->translateMessagesBySection($translator, $formId, $path, 'messages') as $rule => $message) {
+                    $softMessages["{$path}.{$rule}"] = $message;
+                }
+                foreach ($this->translateMessagesBySection($translator, $formId, $path, 'soft_messages') as $rule => $message) {
+                    $softMessages["{$path}.{$rule}"] = $message;
+                }
+            }
+        }
+
+        // Level 3: Form $formMessages, then Container/Field getValidationMessages().
+        foreach ($formMessages as $key => $message) {
+            $softMessages[$key] = $message;
+        }
+        foreach ($containerMessages as $path => $entries) {
+            foreach ($entries as $key => $message) {
+                $fullKey = str_starts_with($key, "{$path}.") ? $key : "{$path}.{$key}";
+                $softMessages[$fullKey] = $message;
+            }
+        }
+        foreach ($fields as $path => $field) {
+            foreach ($field->getValidationMessages() as $key => $message) {
+                $fullKey = str_starts_with($key, "{$path}.") ? $key : "{$path}.{$key}";
+                $softMessages[$fullKey] = $message;
+            }
+        }
+
+        // Level 2: Form $formSoftMessages.
+        foreach ($formSoftMessages as $key => $message) {
+            $softMessages[$key] = $message;
+        }
+
+        // Level 1: Container/Field getSoftValidationMessages() (highest).
+        foreach ($containerSoftMessages as $path => $entries) {
+            foreach ($entries as $key => $message) {
+                $fullKey = str_starts_with($key, "{$path}.") ? $key : "{$path}.{$key}";
+                $softMessages[$fullKey] = $message;
+            }
+        }
+        foreach ($fields as $path => $field) {
+            if (! method_exists($field, 'getSoftValidationMessages')) {
+                continue;
+            }
+
+            $declared = $field->getSoftValidationMessages();
+            if (! is_array($declared)) {
+                continue;
+            }
+
+            foreach ($declared as $key => $message) {
+                if (! is_string($key) || ! is_string($message)) {
+                    continue;
+                }
+
+                $fullKey = str_starts_with($key, "{$path}.") ? $key : "{$path}.{$key}";
+                $softMessages[$fullKey] = $message;
+            }
+        }
+
+        return $softMessages;
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    private function translateMessagesBySection(Translator $translator, string $formId, string $path, string $section): array
+    {
+        $langKey = "forms.{$formId}.fields.{$path}.{$section}";
+        if (! $translator->has($langKey)) {
+            return [];
+        }
+
+        $translated = $translator->get($langKey);
+        if (! is_array($translated)) {
+            return [];
+        }
+
+        $resolved = [];
+        foreach ($translated as $rule => $message) {
+            if (is_string($rule) && is_string($message)) {
+                $resolved[$rule] = $message;
+            }
+        }
+
+        return $resolved;
+    }
+
+    private function resolveTranslator(): ?Translator
+    {
+        $container = IlluminateContainer::getInstance();
+        if (! $container->bound('translator')) {
+            return null;
+        }
+
+        $translator = $container->make('translator');
+
+        return $translator instanceof Translator ? $translator : null;
     }
 
     /**
