@@ -294,7 +294,7 @@ final class TestableForm
         if (is_array($remote)) {
             $collect($remote['hydratedSelected'] ?? []);
 
-            $rawField = $this->findRawOptionField($this->form()->schema(), $this->normalizeFieldPath($path), null);
+            $rawField = $this->findRawOptionField($this->form()->resolvedSchema(), $this->normalizeFieldPath($path), null);
             if ($rawField !== null && $rawField->getOptionProvider() !== null) {
                 $providerRef = $rawField->getOptionProvider();
                 $provider = $providerRef instanceof OptionProviderContract
@@ -347,7 +347,7 @@ final class TestableForm
 
     public function validateStep(string $stepName): self
     {
-        $step = $this->findStep($this->form()->schema(), $stepName);
+        $step = $this->findStep($this->form()->resolvedSchema(), $stepName);
         if (! $step instanceof Step) {
             Assert::fail("Step [{$stepName}] was not found on form [{$this->form()->id()}].");
         }

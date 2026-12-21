@@ -185,6 +185,7 @@ final class SchemaSerializer
             repeaterTypeKey: null,
             repeaterBlockType: null,
             repeaterFramePrefixes: [],
+            inBlockBuilder: false,
             ancestorCannotSee: false,
             ancestorCannotEdit: false,
             allowedProviders: $allowedProviders,
@@ -401,6 +402,7 @@ final class SchemaSerializer
         ?string $repeaterTypeKey,
         ?string $repeaterBlockType,
         array $repeaterFramePrefixes,
+        bool $inBlockBuilder,
         bool $ancestorCannotSee,
         bool $ancestorCannotEdit,
         array &$allowedProviders,
@@ -433,7 +435,7 @@ final class SchemaSerializer
                 if ($node instanceof BlockBuilder) {
                     $containerDisplayPath = $this->joinPath($displayPrefix, $node->getName());
                     $containerTrackingPath = $this->joinPath($trackingPrefix, $node->getName());
-                    $containerUploadTrackingPrefix = $this->joinPath($uploadTrackingPrefix, $node->getName()).'.'.$node->getDataKey();
+                    $containerUploadTrackingPath = $this->joinPath($uploadTrackingPrefix, $node->getName());
                     $typeKey = $node->getTypeKey();
                     $dataKey = $node->getDataKey();
 
@@ -466,6 +468,7 @@ final class SchemaSerializer
                     $serializedBlocks = [];
                     foreach ($allowedBlocks as $blockType => $block) {
                         $blockTrackingPrefix = "{$containerTrackingPath}.{$blockType}.{$dataKey}";
+                        $blockUploadPrefix = "{$containerUploadTrackingPath}.{$blockType}.{$dataKey}";
                         $blockChildren = $this->serializeNodes(
                             nodes: $block->getSchema(),
                             authContext: $authContext,
@@ -479,7 +482,7 @@ final class SchemaSerializer
                             modelData: $modelData,
                             displayPrefix: null,
                             trackingPrefix: $blockTrackingPrefix,
-                            uploadTrackingPrefix: $containerUploadTrackingPrefix,
+                            uploadTrackingPrefix: $blockUploadPrefix,
                             unauthorizedPrefix: null,
                             recordUnauthorized: false,
                             repeaterPath: $containerTrackingPath,
@@ -487,6 +490,7 @@ final class SchemaSerializer
                             repeaterTypeKey: $typeKey,
                             repeaterBlockType: $blockType,
                             repeaterFramePrefixes: [...$repeaterFramePrefixes, $containerTrackingPath],
+                            inBlockBuilder: true,
                             ancestorCannotSee: false,
                             ancestorCannotEdit: ! $containerCanEdit,
                             allowedProviders: $allowedProviders,
@@ -565,6 +569,7 @@ final class SchemaSerializer
                         repeaterTypeKey: null,
                         repeaterBlockType: null,
                         repeaterFramePrefixes: [...$repeaterFramePrefixes, $containerTrackingPath],
+                        inBlockBuilder: $inBlockBuilder,
                         ancestorCannotSee: false,
                         ancestorCannotEdit: ! $containerCanEdit,
                         allowedProviders: $allowedProviders,
@@ -633,6 +638,7 @@ final class SchemaSerializer
                     repeaterTypeKey: $repeaterTypeKey,
                     repeaterBlockType: $repeaterBlockType,
                     repeaterFramePrefixes: $repeaterFramePrefixes,
+                    inBlockBuilder: $inBlockBuilder,
                     ancestorCannotSee: false,
                     ancestorCannotEdit: ! $containerCanEdit,
                     allowedProviders: $allowedProviders,
@@ -736,6 +742,7 @@ final class SchemaSerializer
                     }
                 }
 
+                $uploadTrackingPath = null;
                 if ($node instanceof FileUpload) {
                     $uploadTrackingPath = $this->joinPath($uploadTrackingPrefix, $node->getName());
                     $fieldContext['uploadEndpoint'] = "/{$routePrefix}/{$formId}/uploads/temp";
@@ -746,6 +753,14 @@ final class SchemaSerializer
 
                 $serializedField = $node->toArray($fieldContext);
                 $serializedField['path'] = $displayPath;
+
+                if ($uploadTrackingPath !== null && $inBlockBuilder) {
+                    if (! isset($serializedField['props']) || ! is_array($serializedField['props'])) {
+                        $serializedField['props'] = [];
+                    }
+
+                    $serializedField['props']['uploadFieldPath'] = $uploadTrackingPath;
+                }
 
                 $serializedField['formula'] = $this->serializeFieldFormula($node);
                 if ($serializedField['formula'] !== null) {

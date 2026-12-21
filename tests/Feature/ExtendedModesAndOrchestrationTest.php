@@ -282,6 +282,85 @@ it('validates BulkEdit submissions strictly for active set/clear modes and rejec
     } catch (FormValidationException $exception) {
         expect($exception->errors())->toHaveKeys(['_record_ids', '_bulk', '_bulk_modes.locked']);
     }
+
+    // validateRequest() matches prepareBulkEditSubmission() mode checks, returns valid on all-unchanged, and intersects Precognition-Validate-Only.
+    $allUnchanged = $makeForm()->validateRequest(extModesRequestFor($user, '/bulk-projects', 'POST', [
+        '_bulk_modes' => ['title' => 'unchanged'],
+        'title' => '',
+    ]), isSubmit: false);
+    expect($allUnchanged['valid'])->toBeTrue();
+    expect($allUnchanged['errors'])->toBe([]);
+
+    $invalidModes = $makeForm()->validateRequest(extModesRequestFor($user, '/bulk-projects', 'POST', [
+        '_bulk_modes' => ['locked' => 'set', 'status' => 'bogus'],
+    ]), isSubmit: false);
+    expect($invalidModes['valid'])->toBeFalse();
+    expect($invalidModes['errors'])->toHaveKeys(['_bulk_modes.locked', '_bulk_modes.status']);
+
+    $intersectedActive = $makeForm()->validateRequest(extModesRequestFor($user, '/bulk-projects', 'POST', [
+        '_bulk_modes' => ['title' => 'unchanged', 'status' => 'set'],
+        'title' => '',
+        'status' => '',
+    ], [
+        'Precognition-Validate-Only' => 'title,status',
+    ]), isSubmit: false);
+    expect($intersectedActive['valid'])->toBeFalse();
+    expect($intersectedActive['errors'])->toHaveKey('status');
+    expect($intersectedActive['errors'])->not->toHaveKey('title');
+
+    $intersectedEmpty = $makeForm()->validateRequest(extModesRequestFor($user, '/bulk-projects', 'POST', [
+        '_bulk_modes' => ['title' => 'unchanged', 'status' => 'set'],
+        'title' => '',
+        'status' => '',
+    ], [
+        'Precognition-Validate-Only' => 'title',
+    ]), isSubmit: false);
+    expect($intersectedEmpty['valid'])->toBeTrue();
+    expect($intersectedEmpty['errors'])->toBe([]);
+
+    // Canonical ID deduplication and trimming ([1, "1", " 1 "] -> [1], [" 42 ", "42", 42] -> ["42"]).
+    $dedupeForm = $makeForm();
+    $dedupeToken = $dedupeForm->toInertiaProps(extModesRequestFor($user))['contextToken'];
+    $dedupeForm->submit(extModesRequestFor($user, '/bulk-projects', 'POST', [
+        '_record_ids' => [1, '1', ' 1 '],
+        '_bulk_modes' => ['status' => 'set'],
+        'status' => 'active',
+    ], [
+        'Accept' => 'application/json',
+        'X-Form-Context-Token' => $dedupeToken,
+    ]));
+    expect($dedupeForm->getBulkRecordIds())->toBe([1]);
+
+    $dedupeStrForm = $makeForm();
+    $dedupeStrToken = $dedupeStrForm->toInertiaProps(extModesRequestFor($user))['contextToken'];
+    $dedupeStrForm->submit(extModesRequestFor($user, '/bulk-projects', 'POST', [
+        '_record_ids' => [' 42 ', '42', 42],
+        '_bulk_modes' => ['status' => 'set'],
+        'status' => 'active',
+    ], [
+        'Accept' => 'application/json',
+        'X-Form-Context-Token' => $dedupeStrToken,
+    ]));
+    expect($dedupeStrForm->getBulkRecordIds())->toBe(['42']);
+
+    // Control characters and >128 byte string IDs are rejected.
+    foreach (["1\n", "1\x00", str_repeat('a', 129)] as $badId) {
+        $badIdForm = $makeForm();
+        $badIdToken = $badIdForm->toInertiaProps(extModesRequestFor($user))['contextToken'];
+        try {
+            $badIdForm->submit(extModesRequestFor($user, '/bulk-projects', 'POST', [
+                '_record_ids' => [$badId],
+                '_bulk_modes' => ['status' => 'set'],
+                'status' => 'active',
+            ], [
+                'Accept' => 'application/json',
+                'X-Form-Context-Token' => $badIdToken,
+            ]));
+            $this->fail('Expected FormValidationException for invalid bulk record ID.');
+        } catch (FormValidationException $exception) {
+            expect($exception->errors())->toHaveKey('_record_ids');
+        }
+    }
 });
 
 it('handles X-Form-Inline-Field single-field updates and returns 403 for readonly, unauthorized, or unknown fields', function (): void {
