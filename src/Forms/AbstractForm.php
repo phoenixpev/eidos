@@ -18,6 +18,7 @@ use Eidos\Forms\Drivers\Draft\DraftKey;
 use Eidos\Forms\Drivers\Draft\DraftManager;
 use Eidos\Forms\Enums\PostSubmitBehavior;
 use Eidos\Forms\Events\FormSubmitted;
+use Eidos\Forms\Exceptions\FormValidationException;
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Exceptions\OptimisticLockException;
 use Eidos\Forms\Export\JsonSchemaExporter;
@@ -41,7 +42,9 @@ use Eidos\Forms\Support\PathResolver;
 use Eidos\Forms\Support\Redactor;
 use Eidos\Forms\Support\TenantContext;
 use Eidos\Forms\Testing\TestableForm;
+use Eidos\Forms\Validation\ActionableError;
 use Eidos\Forms\Validation\FormValidator;
+use Eidos\Forms\Validation\SoftValidator;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Eloquent\Model;
@@ -54,11 +57,13 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use InvalidArgumentException;
 use ReflectionClass;
+use stdClass;
 
 abstract class AbstractForm
 {
-    public const INTERNAL_KEYS = ['contextToken', '_contextToken', '_action', '_method', '_token'];
+    public const INTERNAL_KEYS = ['contextToken', '_contextToken', '_action', '_method', '_token', 'acknowledged_warnings'];
 
     private const CLIENT_ONLY_AUTOSAVE_DRIVERS = ['local_storage', 'session_storage', 'null'];
 
@@ -69,6 +74,12 @@ abstract class AbstractForm
     protected ?string $draftId = null;
 
     private ?FormConfig $resolvedConfig = null;
+
+    /** @var array<string, list<string>> */
+    private array $externalErrors = [];
+
+    /** @var array<string, list<array{message: string, action: array{label: string, url: string|null, method: string, event: string|null, external: bool}|null}>> */
+    private array $externalActionableErrors = [];
 
     public static function make(mixed ...$args): static
     {
@@ -134,6 +145,125 @@ abstract class AbstractForm
     public function messages(): array
     {
         return [];
+    }
+
+    /**
+     * @return array<string, string|list<mixed>>
+     */
+    public function softRules(): array
+    {
+        return [];
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    public function softMessages(): array
+    {
+        return [];
+    }
+
+    /**
+     * @return array<string, ActionableError|\Closure>
+     */
+    public function actionableMessages(): array
+    {
+        return [];
+    }
+
+    /**
+     * Optionally return positive or informational async feedback messages keyed by field path.
+     * Positive messages for paths with hard errors or soft warnings are automatically suppressed.
+     * Info messages for paths with hard errors are automatically suppressed.
+     *
+     * @param  array<string, mixed>  $data  Cleaned, sanitized, formula-evaluated payload.
+     * @param  list<string>|null  $onlyKeys  Precognition-Validate-Only keys (null on full validation).
+     * @param  array<string, list<string>>  $errors  Hard errors detected on this pass.
+     * @return array{positive?: array<string, string>, info?: array<string, string>}
+     */
+    protected function validationFeedback(array $data, ?array $onlyKeys = null, array $errors = []): array
+    {
+        return [];
+    }
+
+    /**
+     * Record a structured external API error (e.g., Stripe, CRM, ERP) targeting a field path or '_form'.
+     * When called inside handle(), AbstractForm rolls back the DB transaction and temp uploads
+     * and maps the error + ActionableError metadata back to the form's isolated error bag.
+     *
+     * @param  'get'|'post'  $actionMethod
+     */
+    public function addExternalError(
+        string $field,
+        string|ActionableError $message,
+        ?string $actionLabel = null,
+        ?string $actionUrl = null,
+        string $actionMethod = 'get',
+        ?string $actionEvent = null,
+        bool $actionExternal = false,
+    ): static {
+        $trimmedField = trim($field);
+        if ($trimmedField === '') {
+            throw new InvalidArgumentException('External error field must not be empty.');
+        }
+
+        if ($message instanceof ActionableError) {
+            if ($actionLabel !== null) {
+                throw new InvalidArgumentException('Cannot specify $actionLabel when $message is already an ActionableError instance.');
+            }
+
+            $error = $message;
+        } else {
+            if (trim($message) === '') {
+                throw new InvalidArgumentException('External error message must not be empty.');
+            }
+
+            $error = ActionableError::make($message);
+            if ($actionLabel !== null) {
+                $error = $error->action(
+                    label: $actionLabel,
+                    url: $actionUrl,
+                    method: $actionMethod,
+                    event: $actionEvent,
+                    external: $actionExternal,
+                );
+            }
+        }
+
+        $this->externalErrors[$trimmedField][] = $error->getMessage();
+
+        if ($error->hasAction()) {
+            $this->externalActionableErrors[$trimmedField][] = $error->toArray();
+        }
+
+        return $this;
+    }
+
+    public function hasExternalErrors(): bool
+    {
+        return $this->externalErrors !== [];
+    }
+
+    /**
+     * @return array{
+     *     errors: array<string, list<string>>,
+     *     actionableErrors: array<string, list<array{message: string, action: array{label: string, url: string|null, method: string, event: string|null, external: bool}|null}>>,
+     * }
+     */
+    public function getExternalErrors(): array
+    {
+        return [
+            'errors' => $this->externalErrors,
+            'actionableErrors' => $this->externalActionableErrors,
+        ];
+    }
+
+    public function clearExternalErrors(): static
+    {
+        $this->externalErrors = [];
+        $this->externalActionableErrors = [];
+
+        return $this;
     }
 
     public function forRecord(Model $record): static
@@ -393,7 +523,17 @@ abstract class AbstractForm
      * Run cleaning, sanitization, and validation against an HTTP request without invoking persistence or `handle()`.
      *
      * @param  list<string>|null  $onlyKeys
-     * @return array{data: array<string, mixed>, errors: array<string, list<string>>, valid: bool}
+     * @return array{
+     *     data: array<string, mixed>,
+     *     errors: array<string, list<string>>,
+     *     valid: bool,
+     *     warnings: array<string, list<string>>,
+     *     requiredWarnings: list<string>,
+     *     warningModes: array<string, string>,
+     *     positive: array<string, string>,
+     *     info: array<string, string>,
+     *     actionableErrors: array<string, list<array{message: string, action: array{label: string, url: string|null, method: string, event: string|null, external: bool}|null}>>,
+     * }
      */
     public function validateRequest(Request $request, ?array $onlyKeys = null, bool $isSubmit = false): array
     {
@@ -453,6 +593,11 @@ abstract class AbstractForm
             isSubmit: $isSubmit,
             computedVariables: $config->getComputedVariables(),
             today: CarbonImmutable::now($config->getTimezone())->toDateString(),
+            formSoftRules: $this->softRules(),
+            formSoftMessages: $this->softMessages(),
+            formActionableMessages: $this->actionableMessages(),
+            softValidationMode: $config->getSoftValidationMode(),
+            feedbackResolver: fn (array $data, ?array $keys, array $errors): array => $this->validationFeedback($data, $keys, $errors),
         );
     }
 
@@ -532,12 +677,17 @@ abstract class AbstractForm
         ?string $actionName,
         ?AbstractAction $matchedAction,
     ): array {
+        $this->clearExternalErrors();
+
         $authContext = [
             'user' => $request->user(),
             'record' => $this->record,
             'form' => $this,
             'request' => $request,
         ];
+
+        $acknowledgedWarnings = $this->extractAcknowledgedWarnings($request);
+        $expectsPlainJson = $request->expectsJson() && ! $request->header('X-Inertia');
 
         $rawInput = $this->extractRequestPayload($request);
         $input = $this->beforeValidate($rawInput);
@@ -576,10 +726,45 @@ abstract class AbstractForm
             isSubmit: true,
             computedVariables: $config->getComputedVariables(),
             today: CarbonImmutable::now($config->getTimezone())->toDateString(),
+            formSoftRules: $this->softRules(),
+            formSoftMessages: $this->softMessages(),
+            formActionableMessages: $this->actionableMessages(),
+            softValidationMode: $config->getSoftValidationMode(),
+            feedbackResolver: fn (array $data, ?array $keys, array $errors): array => $this->validationFeedback($data, $keys, $errors),
         );
 
         if (! $validation['valid']) {
-            throw ValidationException::withMessages($validation['errors'])->errorBag($this->errorBag());
+            throw FormValidationException::fromFeedback(
+                errors: $validation['errors'],
+                errorBag: $this->errorBag(),
+                warnings: $validation['warnings'],
+                requiredWarnings: $validation['requiredWarnings'],
+                warningsRequireAcknowledgement: false,
+                positive: $validation['positive'],
+                info: $validation['info'],
+                actionableErrors: $validation['actionableErrors'],
+                asJsonResponse: $expectsPlainJson,
+                formId: $this->id(),
+            );
+        }
+
+        $unacknowledged = SoftValidator::unacknowledgedTokens(
+            $validation['requiredWarnings'],
+            $acknowledgedWarnings,
+        );
+        if ($unacknowledged !== []) {
+            throw FormValidationException::fromFeedback(
+                errors: ['_warnings' => [$this->acknowledgeWarningsMessage($container)]],
+                errorBag: $this->errorBag(),
+                warnings: $validation['warnings'],
+                requiredWarnings: $validation['requiredWarnings'],
+                warningsRequireAcknowledgement: true,
+                positive: $validation['positive'],
+                info: $validation['info'],
+                actionableErrors: $validation['actionableErrors'],
+                asJsonResponse: $expectsPlainJson,
+                formId: $this->id(),
+            );
         }
 
         $validated = $validation['data'];
@@ -588,7 +773,7 @@ abstract class AbstractForm
 
         $transactions = $container->make(FormTransactionManager::class);
 
-        $result = $transactions->run(function () use ($container, $config, $payload, $transactions, $authContext, &$persistable, $validated): mixed {
+        $result = $transactions->run(function () use ($container, $config, $payload, $transactions, $authContext, &$persistable, $validated, $validation, $expectsPlainJson): mixed {
             if ($this->record !== null && $this->record->exists && $config->usesOptimisticLock()) {
                 $guard = $container->make(OptimisticLockGuard::class);
 
@@ -611,14 +796,34 @@ abstract class AbstractForm
 
                 $dto = $hydrator->hydrate($dtoClass, $persistable);
 
-                return $this->handle($dto);
+                $handled = $this->handle($dto);
+            } else {
+                if ($this->record !== null) {
+                    $this->persistRecord($container, $persistable, $validated, $authContext);
+                }
+
+                $handled = $this->handle($persistable);
             }
 
-            if ($this->record !== null) {
-                $this->persistRecord($container, $persistable, $validated, $authContext);
+            if ($this->hasExternalErrors()) {
+                $external = $this->getExternalErrors();
+                $this->clearExternalErrors();
+
+                throw FormValidationException::fromFeedback(
+                    errors: $external['errors'],
+                    errorBag: $this->errorBag(),
+                    warnings: $validation['warnings'],
+                    requiredWarnings: $validation['requiredWarnings'],
+                    warningsRequireAcknowledgement: false,
+                    positive: $validation['positive'],
+                    info: $validation['info'],
+                    actionableErrors: $external['actionableErrors'],
+                    asJsonResponse: $expectsPlainJson,
+                    formId: $this->id(),
+                );
             }
 
-            return $this->handle($persistable);
+            return $handled;
         }, $this->record?->getConnectionName());
 
         // Isolate post-commit hooks so failures after commit never prevent IdempotencyStore
@@ -650,6 +855,9 @@ abstract class AbstractForm
             validated: $validated,
             matchedAction: $matchedAction,
             result: $result,
+            warnings: $validation['warnings'],
+            positive: $validation['positive'],
+            info: $validation['info'],
         );
     }
 
@@ -921,6 +1129,9 @@ abstract class AbstractForm
     /**
      * @param  array<string, mixed>  $authContext
      * @param  array<string, mixed>  $validated
+     * @param  array<string, list<string>>  $warnings
+     * @param  array<string, string>  $positive
+     * @param  array<string, string>  $info
      * @return array{response: mixed, replay: array<string, mixed>}
      */
     private function buildPostSubmitOutcome(
@@ -932,6 +1143,9 @@ abstract class AbstractForm
         array $validated,
         ?AbstractAction $matchedAction,
         mixed $result,
+        array $warnings = [],
+        array $positive = [],
+        array $info = [],
     ): array {
         if ($result instanceof OptionItem) {
             $result = FormSubmissionResult::createdOption($result);
@@ -998,6 +1212,11 @@ abstract class AbstractForm
         );
 
         $flashPayload = $submissionResult->toFlashPayload($this->id());
+        if ($warnings !== [] || $positive !== [] || $info !== []) {
+            $flashPayload['warnings'] = $warnings === [] ? new stdClass : $warnings;
+            $flashPayload['positive'] = $positive === [] ? new stdClass : $positive;
+            $flashPayload['info'] = $info === [] ? new stdClass : $info;
+        }
 
         if ($submissionResult->response instanceof RedirectResponse) {
             $response = $submissionResult->response->with('formBuilder', $flashPayload);
@@ -1012,6 +1231,10 @@ abstract class AbstractForm
             $response = new JsonResponse([
                 'status' => 'ok',
                 ...$flashPayload,
+                'warnings' => $warnings === [] ? new stdClass : $warnings,
+                'positive' => $positive === [] ? new stdClass : $positive,
+                'info' => $info === [] ? new stdClass : $info,
+                'warningsRequireAcknowledgement' => false,
             ]);
 
             return [
@@ -1438,6 +1661,53 @@ abstract class AbstractForm
 
         /** @var array<string, mixed> $payload */
         return $payload;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function extractAcknowledgedWarnings(Request $request): array
+    {
+        $raw = $request->input('acknowledged_warnings', []);
+        if (! is_array($raw)) {
+            return [];
+        }
+
+        $tokens = [];
+        foreach ($raw as $item) {
+            if (count($tokens) >= 200) {
+                break;
+            }
+
+            if (! is_string($item)) {
+                continue;
+            }
+
+            $trimmed = trim($item);
+            if ($trimmed === '' || strlen($trimmed) > 256) {
+                continue;
+            }
+
+            $tokens[] = $trimmed;
+        }
+
+        return $tokens;
+    }
+
+    private function acknowledgeWarningsMessage(Container $container): string
+    {
+        if ($container->bound('translator')) {
+            $translator = $container->make('translator');
+            $key = 'form-builder::form-builder.warnings.acknowledge_required';
+            if ($translator->has($key)) {
+                $translated = $translator->get($key);
+                if (is_string($translated)) {
+                    return $translated;
+                }
+            }
+        }
+
+        return 'Please acknowledge the warnings before proceeding.';
     }
 
     private function extractContextToken(Request $request): string

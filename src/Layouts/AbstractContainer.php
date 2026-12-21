@@ -11,6 +11,7 @@ use Eidos\Forms\Conditions\HiddenStateCleaner;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Enums\ClearWhenHidden;
+use Eidos\Forms\Enums\SoftValidationMode;
 use InvalidArgumentException;
 
 abstract class AbstractContainer implements ContainerContract
@@ -57,6 +58,14 @@ abstract class AbstractContainer implements ContainerContract
 
     /** @var array<string, string> */
     protected array $validationMessages = [];
+
+    /** @var list<mixed>|Closure */
+    protected array|Closure $softRules = [];
+
+    /** @var array<string, string> */
+    protected array $softValidationMessages = [];
+
+    protected ?SoftValidationMode $softValidationMode = null;
 
     abstract public function getComponent(): string;
 
@@ -359,6 +368,61 @@ abstract class AbstractContainer implements ContainerContract
     public function getValidationMessages(): array
     {
         return $this->validationMessages;
+    }
+
+    /**
+     * @param  list<mixed>|Closure  $rules
+     */
+    public function softRules(array|Closure $rules): static
+    {
+        $this->softRules = $rules;
+
+        return $this;
+    }
+
+    /**
+     * @param  array<string, mixed>  $state
+     * @return list<mixed>
+     */
+    public function getSoftRules(array $state): array
+    {
+        if ($this->softRules instanceof Closure) {
+            $resolved = ($this->softRules)($state);
+
+            return is_array($resolved) ? array_values($resolved) : [];
+        }
+
+        return $this->softRules;
+    }
+
+    /**
+     * @param  array<string, string>  $messages
+     */
+    public function softValidationMessages(array $messages): static
+    {
+        $this->softValidationMessages = $messages;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    public function getSoftValidationMessages(): array
+    {
+        return $this->softValidationMessages;
+    }
+
+    public function softValidationMode(SoftValidationMode|string|null $mode): static
+    {
+        $this->softValidationMode = is_string($mode) ? SoftValidationMode::from($mode) : $mode;
+
+        return $this;
+    }
+
+    public function getSoftValidationMode(): ?SoftValidationMode
+    {
+        return $this->softValidationMode;
     }
 
     /**

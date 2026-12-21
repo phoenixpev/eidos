@@ -32,6 +32,8 @@ return [
         'use_precognition' => true,
         'debounce_ms' => 350,
         'bail_by_default' => false,
+        'soft_mode' => 'informational', // 'informational' | 'require_acknowledgement'
+        'precognition_feedback_max_bytes' => 4096, // Hard cap <= 4096 on encoded X-Form-Precognition-Feedback header
     ],
 
     'drafts' => [

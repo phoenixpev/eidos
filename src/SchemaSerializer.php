@@ -279,6 +279,7 @@ final class SchemaSerializer
                 'usePrecognition' => $config->usesPrecognition(),
                 'endpoint' => $config->getValidateEndpoint(),
                 'debounceMs' => $config->getValidationDebounceMs(),
+                'softMode' => $config->getSoftValidationMode()->value,
             ],
             'autosave' => [
                 'enabled' => $config->autosaveEnabled(),
@@ -646,6 +647,13 @@ final class SchemaSerializer
 
                 if ($node instanceof AbstractField && $node->getDeprecated() !== null) {
                     $deprecatedFields[$trackingPath] = $node->getDeprecated();
+                }
+
+                if ($node instanceof AbstractField) {
+                    $softValidationMode = $node->getSoftValidationMode();
+                    if ($softValidationMode !== null) {
+                        $serializedField['softValidationMode'] = $softValidationMode->value;
+                    }
                 }
 
                 $serialized[] = $this->normalizeEmptyProps($serializedField);
