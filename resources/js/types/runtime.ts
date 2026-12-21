@@ -1,6 +1,7 @@
 import type { ComputedRef, DeepReadonly, Ref } from 'vue';
 import type { FormBuilderEvents } from './events';
 import type {
+    ActionableErrorPayload,
     ActionSchema,
     ContainerSchema,
     DraftRecord,
@@ -141,6 +142,15 @@ export interface FormBuilderRuntime {
     dirtyFields: ComputedRef<string[]>;
     errors: ComputedRef<Record<string, string[]>>;
     hasErrors: ComputedRef<boolean>;
+    warnings: Readonly<Ref<Record<string, string[]>>>;
+    requiredWarnings: Readonly<Ref<readonly string[]>>;
+    positiveFeedback: Readonly<Ref<Record<string, string>>>;
+    infoFeedback: Readonly<Ref<Record<string, string>>>;
+    actionableErrors: Readonly<Ref<Record<string, ActionableErrorPayload[]>>>;
+    acknowledgedWarnings: Readonly<Ref<ReadonlySet<string>>>;
+    hasWarnings: ComputedRef<boolean>;
+    hasUnacknowledgedRequiredWarnings: ComputedRef<boolean>;
+    warningsRequireAcknowledgement: Readonly<Ref<boolean>>;
     computedVariables: ComputedRef<Record<string, unknown>>;
     touched: Readonly<Ref<ReadonlySet<string>>>;
     touchedByUser: Readonly<Ref<ReadonlySet<string>>>;
@@ -170,6 +180,13 @@ export interface FormBuilderRuntime {
     setErrors: (errors: Record<string, string | string[]>) => void;
     setSingleError: (path: string, message: string | string[]) => void;
     clearErrors: (...paths: string[]) => void;
+    getWarnings: (path: string) => string[];
+    getPositiveFeedback: (path: string) => string | null;
+    getInfoFeedback: (path: string) => string | null;
+    getActionableErrors: (path: string) => ActionableErrorPayload[];
+    acknowledgeWarnings: (tokens?: string[]) => void;
+    clearWarningAcknowledgements: (paths?: string[]) => void;
+    clearFeedback: (...paths: string[]) => void;
     markTouched: (path: string) => void;
     isTouched: (path: string) => boolean;
     isTouchedByUser: (path: string) => boolean;
