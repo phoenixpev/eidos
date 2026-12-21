@@ -17,6 +17,7 @@ final readonly class OptionQuery
         public array $dependencies = [],
         public array $selected = [],
         public ?OptionContext $context = null,
+        public ?string $locale = null,
     ) {}
 
     public function offset(): int

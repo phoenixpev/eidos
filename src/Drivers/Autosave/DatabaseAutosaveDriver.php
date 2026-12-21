@@ -119,6 +119,20 @@ final class DatabaseAutosaveDriver implements AutosaveDriverContract
             ->delete();
     }
 
+    public function deleteForOwner(string $ownerKey, ?string $tenantId = null): int
+    {
+        $query = $this->connection->table($this->table)
+            ->where('owner_key', $ownerKey);
+
+        if ($tenantId === null) {
+            $query->whereNull('tenant_id');
+        } else {
+            $query->where('tenant_id', $tenantId);
+        }
+
+        return $query->delete();
+    }
+
     public function pruneExpired(): int
     {
         return $this->connection->table($this->table)
