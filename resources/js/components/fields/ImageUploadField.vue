@@ -1,10 +1,38 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useTemplateRef } from 'vue';
+import {
+    computed,
+    effectScope,
+    nextTick,
+    onBeforeUnmount,
+    ref,
+    shallowRef,
+    useTemplateRef,
+    watch,
+    type EffectScope,
+} from 'vue';
 import { useFormBuilderRegistry, useOptionalFormRuntime } from '../../composables/context';
+import {
+    DEFAULT_POLL_INITIAL_MS,
+    DEFAULT_POLL_MAX_MS,
+    DEFAULT_POLL_TIMEOUT_SECONDS,
+    deriveUploadItemState,
+    isTerminalUploadStatus,
+    useUploadStatus,
+    type UseUploadStatusReturn,
+} from '../../composables/useUploadStatus';
 import { cn } from '../../engine/cn';
 import { formFetch, isAbortError } from '../../engine/http';
-import type { FieldComponentProps, UploadedFilePayload } from '../../types';
+import type {
+    FieldComponentProps,
+    FileFieldScanSchema,
+    TempUploadStatusResponse,
+    TempUploadWireStatus,
+    UploadItemState,
+    UploadScanState,
+    UploadedFilePayload,
+} from '../../types';
 import FieldWrapper from './shared/FieldWrapper.vue';
+import FormUploadScanStatus from './shared/FormUploadScanStatus.vue';
 
 type UploadModelValue = UploadedFilePayload | UploadedFilePayload[] | null;
 
@@ -14,6 +42,20 @@ interface PendingImage {
     size: number;
     previewObjectUrl: string;
     controller: AbortController;
+}
+
+interface ManagedScanEntry {
+    scope: EffectScope;
+    controller: UseUploadStatusReturn;
+}
+
+interface DisplayUploadItem {
+    item: UploadedFilePayload;
+    inModel: boolean;
+    itemState: UploadItemState;
+    message: string | null;
+    retrying: boolean;
+    previewUrl: string | null;
 }
 
 const ALLOWED_PREVIEW_MIMES = new Set([
@@ -26,9 +68,120 @@ const ALLOWED_PREVIEW_MIMES = new Set([
 
 const SAFE_PREVIEW_URL_RE = /^(?:https?:\/\/|\/(?![/\\])|blob:|data:image\/(?:png|jpeg|webp|gif|avif);base64,)/i;
 const DEFAULT_ASPECT_RATIO_TOLERANCE = 0.02;
+const SUBMIT_BUTTON_SELECTOR = 'button[type="submit"], input[type="submit"]';
+const PENDING_UPLOAD_SELECTOR =
+    '[data-slot="upload-item"][data-state="uploading"], [data-slot="upload-item"][data-state="processing"], [data-slot="upload-item"][data-state="scanning"]';
 
 function normalizeMime(mime: string): string {
     return mime.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+}
+
+function parseScanConfig(raw: unknown): FileFieldScanSchema | null {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+        return null;
+    }
+    if (!('enabled' in raw) || raw.enabled !== true) {
+        return null;
+    }
+    const statusEndpoint =
+        'statusEndpoint' in raw && typeof raw.statusEndpoint === 'string'
+            ? raw.statusEndpoint.trim()
+            : '';
+    const rescanEndpoint =
+        'rescanEndpoint' in raw && typeof raw.rescanEndpoint === 'string'
+            ? raw.rescanEndpoint.trim()
+            : '';
+    const pollInitialMs =
+        'pollInitialMs' in raw &&
+        typeof raw.pollInitialMs === 'number' &&
+        Number.isFinite(raw.pollInitialMs) &&
+        raw.pollInitialMs > 0
+            ? raw.pollInitialMs
+            : DEFAULT_POLL_INITIAL_MS;
+    const pollMaxMs =
+        'pollMaxMs' in raw &&
+        typeof raw.pollMaxMs === 'number' &&
+        Number.isFinite(raw.pollMaxMs) &&
+        raw.pollMaxMs > 0
+            ? raw.pollMaxMs
+            : DEFAULT_POLL_MAX_MS;
+    const timeoutSeconds =
+        'timeoutSeconds' in raw &&
+        typeof raw.timeoutSeconds === 'number' &&
+        Number.isFinite(raw.timeoutSeconds) &&
+        raw.timeoutSeconds > 0
+            ? raw.timeoutSeconds
+            : DEFAULT_POLL_TIMEOUT_SECONDS;
+    return {
+        enabled: true,
+        statusEndpoint,
+        rescanEndpoint,
+        pollInitialMs,
+        pollMaxMs,
+        timeoutSeconds,
+    };
+}
+
+function resolveTokenEndpoint(
+    template: string,
+    token: string,
+    fallbackSuffix: 'status' | 'rescan',
+    baseUploadEndpoint: string,
+): string {
+    const encodedToken = encodeURIComponent(token);
+    const trimmed = template.trim();
+    if (trimmed.length > 0) {
+        if (trimmed.includes('{token}')) {
+            return trimmed.replaceAll('{token}', encodedToken);
+        }
+        if (trimmed.includes('%7Btoken%7D')) {
+            return trimmed.replaceAll('%7Btoken%7D', encodedToken);
+        }
+        const withoutTrailingSlash = trimmed.replace(/\/+$/, '');
+        return `${withoutTrailingSlash}/${encodedToken}/${fallbackSuffix}`;
+    }
+    if (baseUploadEndpoint.length > 0) {
+        const withoutTrailingSlash = baseUploadEndpoint.replace(/\/+$/, '');
+        return `${withoutTrailingSlash}/${encodedToken}/${fallbackSuffix}`;
+    }
+    return '';
+}
+
+function isBlockedUploadPayload(
+    status: TempUploadWireStatus | null | undefined,
+    scan: Readonly<UploadScanState> | null | undefined,
+): boolean {
+    return (
+        status === 'infected' ||
+        status === 'quarantined' ||
+        (status === 'uploaded' && scan?.status === 'infected')
+    );
+}
+
+function isPendingItemState(state: UploadItemState): boolean {
+    return state === 'uploading' || state === 'processing' || state === 'scanning';
+}
+
+function hasStatusRemoveAction(state: UploadItemState): boolean {
+    return (
+        state === 'infected' ||
+        state === 'scan_failed' ||
+        state === 'rejected' ||
+        state === 'error'
+    );
+}
+
+function shouldManageScanEntry(item: UploadedFilePayload): boolean {
+    if (item.status === undefined) {
+        return false;
+    }
+    if (!isTerminalUploadStatus(item.status, item.scan ?? null)) {
+        return true;
+    }
+    return (
+        item.status === 'scan_failed' ||
+        (item.status === 'uploaded' && item.scan?.status === 'error')
+    );
 }
 
 const props = defineProps<FieldComponentProps<UploadModelValue>>();
@@ -41,6 +194,7 @@ const emit = defineEmits<{
 
 const runtime = useOptionalFormRuntime();
 const registry = useFormBuilderRegistry();
+const rootEl = useTemplateRef<HTMLElement>('rootEl');
 const fileInputRef = useTemplateRef<HTMLInputElement>('fileInput');
 
 const cropModalComponent = computed(() => registry.resolveComponent('image-crop-modal') ?? null);
@@ -50,6 +204,9 @@ const pendingCropFile = shallowRef<File | null>(null);
 const isDragging = shallowRef(false);
 const uploadError = shallowRef<string | null>(null);
 const pendingUploads = ref<PendingImage[]>([]);
+const retainedItems = shallowRef<UploadedFilePayload[]>([]);
+const scanRegistryVersion = shallowRef(0);
+const managedScanEntries = new Map<string, ManagedScanEntry>();
 let pendingCounter = 0;
 let singleUploadSeq = 0;
 let multiUploadSeq = 0;
@@ -57,6 +214,128 @@ let isUnmounted = false;
 let activeSingleUploadController: AbortController | null = null;
 let activeProbeCleanup: (() => void) | null = null;
 let pendingCropResolve: ((file: File | null) => void) | null = null;
+let attachedForm: HTMLFormElement | null = null;
+
+function disposeScanEntry(token: string): void {
+    const entry = managedScanEntries.get(token);
+    if (!entry) {
+        return;
+    }
+    managedScanEntries.delete(token);
+    entry.controller.dispose();
+    entry.scope.stop();
+    scanRegistryVersion.value += 1;
+}
+
+function disposeAllScanEntries(): void {
+    if (managedScanEntries.size === 0) {
+        return;
+    }
+    const entries = Array.from(managedScanEntries.values());
+    managedScanEntries.clear();
+    for (const entry of entries) {
+        entry.controller.dispose();
+        entry.scope.stop();
+    }
+    scanRegistryVersion.value += 1;
+}
+
+function disposeScanEntriesNotIn(activeTokens: ReadonlySet<string>): void {
+    let removed = false;
+    for (const [token, entry] of managedScanEntries) {
+        if (!activeTokens.has(token)) {
+            managedScanEntries.delete(token);
+            entry.controller.dispose();
+            entry.scope.stop();
+            removed = true;
+        }
+    }
+    if (removed) {
+        scanRegistryVersion.value += 1;
+    }
+}
+
+function focusFirstPendingItem(form: HTMLFormElement): void {
+    const firstPending = form.querySelector<HTMLElement>(PENDING_UPLOAD_SELECTOR);
+    if (!firstPending) {
+        return;
+    }
+    if (!firstPending.hasAttribute('tabindex')) {
+        firstPending.setAttribute('tabindex', '-1');
+    }
+    firstPending.focus();
+}
+
+function handleFormSubmitGuard(event: Event): void {
+    if (!hasPendingScans.value) {
+        return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    if (attachedForm) {
+        focusFirstPendingItem(attachedForm);
+    }
+}
+
+function handleSubmitButtonClickGuard(event: MouseEvent): void {
+    if (!hasPendingScans.value || !attachedForm) {
+        return;
+    }
+    const target = event.target;
+    if (!(target instanceof Element)) {
+        return;
+    }
+    const submitControl = target.closest(SUBMIT_BUTTON_SELECTOR);
+    if (!submitControl || !attachedForm.contains(submitControl)) {
+        return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    focusFirstPendingItem(attachedForm);
+}
+
+function releasePendingFormGuard(): void {
+    if (attachedForm === null) {
+        return;
+    }
+    const form = attachedForm;
+    attachedForm = null;
+    form.removeEventListener('submit', handleFormSubmitGuard, true);
+    form.removeEventListener('click', handleSubmitButtonClickGuard, true);
+    const root = rootEl.value;
+    const othersPending = Array.from(
+        form.querySelectorAll<HTMLElement>(PENDING_UPLOAD_SELECTOR),
+    ).some((el) => !root?.contains(el));
+    if (!othersPending) {
+        form.removeAttribute('data-pending-scans');
+        for (const btn of form.querySelectorAll<HTMLElement>(
+            '[data-fb-pending-scan-disabled="true"]',
+        )) {
+            btn.removeAttribute('aria-disabled');
+            btn.removeAttribute('data-fb-pending-scan-disabled');
+        }
+    }
+}
+
+function acquirePendingFormGuard(): void {
+    const form = rootEl.value?.closest('form') ?? null;
+    if (!form) {
+        return;
+    }
+    if (attachedForm !== form) {
+        releasePendingFormGuard();
+        attachedForm = form;
+        form.addEventListener('submit', handleFormSubmitGuard, true);
+        form.addEventListener('click', handleSubmitButtonClickGuard, true);
+    }
+    form.setAttribute('data-pending-scans', 'true');
+    for (const btn of form.querySelectorAll<HTMLElement>(SUBMIT_BUTTON_SELECTOR)) {
+        if (btn.getAttribute('aria-disabled') !== 'true') {
+            btn.setAttribute('aria-disabled', 'true');
+            btn.setAttribute('data-fb-pending-scan-disabled', 'true');
+        }
+    }
+}
 
 function settlePendingCrop(result: File | null): void {
     const resolve = pendingCropResolve;
@@ -108,9 +387,16 @@ onBeforeUnmount(() => {
         }
     }
     pendingUploads.value = [];
+    releasePendingFormGuard();
+    disposeAllScanEntries();
+    retainedItems.value = [];
 });
 
 const isMultiple = computed(() => props.field.props.multiple === true);
+const scanConfig = computed<FileFieldScanSchema | null>(() =>
+    parseScanConfig(props.field.props.scanning),
+);
+const scanningEnabled = computed<boolean>(() => scanConfig.value !== null);
 const avatarMode = computed(() => !isMultiple.value && props.field.props.avatarMode === true);
 const targetAspectRatio = computed<number | null>(() => {
     const raw = props.field.props.aspectRatio;
@@ -212,11 +498,88 @@ const items = computed<UploadedFilePayload[]>(() => {
 const isBusy = computed(() => props.loading || pendingUploads.value.length > 0);
 const isControlDisabled = computed(() => props.disabled || props.readonly);
 
-function safePreviewUrl(item: UploadedFilePayload): string | null {
+const displayItems = computed<DisplayUploadItem[]>(() => {
+    if (!scanningEnabled.value) {
+        return [];
+    }
+    // Track additions and disposals inside the imperative controller map.
+    void scanRegistryVersion.value;
+
+    const modelList = items.value;
+    const seen = new Set<string>();
+    const combined: Array<{ item: UploadedFilePayload; inModel: boolean }> = [];
+
+    for (const item of modelList) {
+        seen.add(item.token);
+        combined.push({ item, inModel: true });
+    }
+    for (const item of retainedItems.value) {
+        if (!seen.has(item.token)) {
+            seen.add(item.token);
+            combined.push({ item, inModel: false });
+        }
+    }
+
+    return combined.map(({ item, inModel }) => {
+        const managed = managedScanEntries.get(item.token);
+        const itemState: UploadItemState = managed
+            ? managed.controller.itemState.value
+            : item.status !== undefined
+              ? deriveUploadItemState(item.status, item.scan ?? null)
+              : 'ready';
+        const message = managed
+            ? (managed.controller.error.value ??
+              managed.controller.scan.value?.message ??
+              item.scan?.message ??
+              null)
+            : (item.scan?.message ?? null);
+        const retrying = managed ? managed.controller.rescanning.value : false;
+        const previewUrl =
+            itemState !== 'ready'
+                ? null
+                : managed
+                  ? managed.controller.previewUrl.value
+                  : (item.previewUrl ?? null);
+
+        return {
+            item,
+            inModel,
+            itemState,
+            message,
+            retrying,
+            previewUrl,
+        };
+    });
+});
+
+const primaryDisplayItem = computed<DisplayUploadItem | null>(
+    () => displayItems.value[0] ?? null,
+);
+
+const hasPendingScans = computed<boolean>(() => {
+    if (!scanningEnabled.value) {
+        return false;
+    }
+    if (pendingUploads.value.length > 0) {
+        return true;
+    }
+    return displayItems.value.some((entry) => isPendingItemState(entry.itemState));
+});
+
+const avatarShowSpinner = computed<boolean>(
+    () =>
+        isBusy.value ||
+        (scanningEnabled.value &&
+            primaryDisplayItem.value !== null &&
+            isPendingItemState(primaryDisplayItem.value.itemState)),
+);
+
+function safePreviewUrl(item: UploadedFilePayload, overrideUrl?: string | null): string | null {
     if (!ALLOWED_PREVIEW_MIMES.has(normalizeMime(item.mime))) {
         return null;
     }
-    const candidate = item.previewUrl?.trim();
+    const raw = overrideUrl === undefined ? item.previewUrl : overrideUrl;
+    const candidate = raw?.trim();
     if (!candidate || candidate.includes('\\') || !SAFE_PREVIEW_URL_RE.test(candidate)) {
         return null;
     }
@@ -224,9 +587,202 @@ function safePreviewUrl(item: UploadedFilePayload): string | null {
 }
 
 const avatarPreviewUrl = computed<string | null>(() => {
+    if (scanningEnabled.value) {
+        const primary = primaryDisplayItem.value;
+        return primary ? safePreviewUrl(primary.item, primary.previewUrl) : null;
+    }
     const first = items.value[0];
     return first ? safePreviewUrl(first) : null;
 });
+
+function retainBlockedItem(item: UploadedFilePayload): void {
+    const sanitized: UploadedFilePayload = {
+        ...item,
+        previewUrl: null,
+    };
+    const idx = retainedItems.value.findIndex((entry) => entry.token === item.token);
+    if (idx >= 0) {
+        const next = [...retainedItems.value];
+        next[idx] = sanitized;
+        retainedItems.value = next;
+    } else {
+        retainedItems.value = [...retainedItems.value, sanitized];
+    }
+}
+
+function clearRetainedItems(exceptToken?: string): void {
+    const next: UploadedFilePayload[] = [];
+    for (const entry of retainedItems.value) {
+        if (exceptToken !== undefined && entry.token === exceptToken) {
+            next.push(entry);
+        } else if (!items.value.some((modelItem) => modelItem.token === entry.token)) {
+            disposeScanEntry(entry.token);
+        }
+    }
+    retainedItems.value = next;
+}
+
+function handleScanStatusUpdate(
+    token: string,
+    response: TempUploadStatusResponse,
+): void {
+    if (isUnmounted || !scanningEnabled.value) {
+        return;
+    }
+    const modelMatch = items.value.find((entry) => entry.token === token);
+    const retainedMatch = retainedItems.value.find((entry) => entry.token === token);
+    const base = modelMatch ?? retainedMatch;
+    if (!base) {
+        return;
+    }
+
+    const blocked = isBlockedUploadPayload(response.status, response.scan);
+    const updated: UploadedFilePayload = {
+        ...base,
+        status: response.status,
+        scan: response.scan,
+        previewUrl: blocked ? null : response.previewUrl,
+    };
+
+    if (blocked) {
+        retainBlockedItem(updated);
+        if (modelMatch) {
+            commitList(items.value.filter((entry) => entry.token !== token));
+        }
+        return;
+    }
+
+    if (retainedMatch) {
+        retainedItems.value = retainedItems.value.map((entry) =>
+            entry.token === token ? updated : entry,
+        );
+    }
+
+    if (modelMatch) {
+        commitList(items.value.map((entry) => (entry.token === token ? updated : entry)));
+    }
+}
+
+function ensureScanEntry(item: UploadedFilePayload): ManagedScanEntry | null {
+    const cfg = scanConfig.value;
+    if (!cfg || isUnmounted) {
+        return null;
+    }
+    const existing = managedScanEntries.get(item.token);
+    if (existing) {
+        return existing;
+    }
+
+    const token = item.token;
+    const initialState =
+        item.status !== undefined
+            ? deriveUploadItemState(item.status, item.scan ?? null)
+            : 'ready';
+    const scope = effectScope();
+    const controller = scope.run(() =>
+        useUploadStatus({
+            statusEndpoint: () => {
+                const current = scanConfig.value;
+                return current
+                    ? resolveTokenEndpoint(
+                          current.statusEndpoint,
+                          token,
+                          'status',
+                          uploadEndpoint.value,
+                      )
+                    : '';
+            },
+            rescanEndpoint: () => {
+                const current = scanConfig.value;
+                return current
+                    ? resolveTokenEndpoint(
+                          current.rescanEndpoint,
+                          token,
+                          'rescan',
+                          uploadEndpoint.value,
+                      )
+                    : '';
+            },
+            contextToken: () => runtime?.contextToken.value ?? null,
+            initialStatus: item.status ?? null,
+            initialScan: item.scan ?? null,
+            initialPreviewUrl: initialState === 'ready' ? (item.previewUrl ?? null) : null,
+            pollInitialMs: cfg.pollInitialMs,
+            pollMaxMs: cfg.pollMaxMs,
+            timeoutSeconds: cfg.timeoutSeconds,
+            onStatus: (response) => handleScanStatusUpdate(token, response),
+        }),
+    );
+
+    if (!controller) {
+        scope.stop();
+        return null;
+    }
+
+    const entry: ManagedScanEntry = { scope, controller };
+    managedScanEntries.set(token, entry);
+    scanRegistryVersion.value += 1;
+    return entry;
+}
+
+function syncScanState(): void {
+    if (!scanningEnabled.value) {
+        disposeAllScanEntries();
+        if (retainedItems.value.length > 0) {
+            retainedItems.value = [];
+        }
+        return;
+    }
+
+    const modelList = items.value;
+    const modelTokens = new Set(modelList.map((entry) => entry.token));
+
+    if (!isMultiple.value && modelList.length > 0 && retainedItems.value.length > 0) {
+        retainedItems.value = retainedItems.value.filter((entry) =>
+            modelTokens.has(entry.token),
+        );
+    }
+
+    const blockedInModel = modelList.filter((entry) =>
+        isBlockedUploadPayload(entry.status, entry.scan),
+    );
+    if (blockedInModel.length > 0) {
+        for (const blocked of blockedInModel) {
+            retainBlockedItem(blocked);
+        }
+        commitList(modelList.filter((entry) => !isBlockedUploadPayload(entry.status, entry.scan)));
+    }
+
+    const activeTokens = new Set<string>();
+    for (const entry of modelList) {
+        activeTokens.add(entry.token);
+        if (shouldManageScanEntry(entry)) {
+            ensureScanEntry(entry);
+        }
+    }
+    for (const entry of retainedItems.value) {
+        activeTokens.add(entry.token);
+        if (shouldManageScanEntry(entry)) {
+            ensureScanEntry(entry);
+        }
+    }
+
+    disposeScanEntriesNotIn(activeTokens);
+}
+
+watch([scanConfig, items], syncScanState, { immediate: true });
+
+watch(
+    hasPendingScans,
+    (pending) => {
+        if (pending) {
+            acquirePendingFormGuard();
+        } else {
+            releasePendingFormGuard();
+        }
+    },
+    { immediate: true, flush: 'post' },
+);
 
 function formatBytes(bytes: number): string {
     if (!Number.isFinite(bytes) || bytes <= 0) {
@@ -445,8 +1001,31 @@ async function processFiles(fileList: FileList | File[]): Promise<void> {
             return;
         }
         const previous = items.value[0];
+        if (scanningEnabled.value && isBlockedUploadPayload(result.status, result.scan)) {
+            clearRetainedItems(result.token);
+            if (previous?.token && previous.token !== result.token) {
+                disposeScanEntry(previous.token);
+            }
+            retainBlockedItem(result);
+            if (previous) {
+                commitList([]);
+                if (previous.token && previous.token !== result.token && uploadEndpoint.value) {
+                    void deleteTempUploadBestEffort(previous.token);
+                }
+            }
+            return;
+        }
+        if (scanningEnabled.value) {
+            clearRetainedItems(result.token);
+            if (previous?.token && previous.token !== result.token) {
+                disposeScanEntry(previous.token);
+            }
+            if (shouldManageScanEntry(result)) {
+                ensureScanEntry(result);
+            }
+        }
         commitList([result]);
-        if (previous?.token && uploadEndpoint.value) {
+        if (previous?.token && previous.token !== result.token && uploadEndpoint.value) {
             void deleteTempUploadBestEffort(previous.token);
         }
         return;
@@ -499,6 +1078,13 @@ async function processFiles(fileList: FileList | File[]): Promise<void> {
             void deleteTempUploadBestEffort(res.token);
             uploadError.value = `Maximum of ${maxFiles.value} images reached.`;
             return;
+        }
+        if (scanningEnabled.value && isBlockedUploadPayload(res.status, res.scan)) {
+            retainBlockedItem(res);
+            continue;
+        }
+        if (scanningEnabled.value && shouldManageScanEntry(res)) {
+            ensureScanEntry(res);
         }
         commitList([...items.value, res]);
         await nextTick();
@@ -565,6 +1151,42 @@ function handlePaste(event: ClipboardEvent): void {
     }
 }
 
+function retryItem(token: string): void {
+    if (isControlDisabled.value || !scanningEnabled.value) {
+        return;
+    }
+    const existing =
+        items.value.find((entry) => entry.token === token) ??
+        retainedItems.value.find((entry) => entry.token === token);
+    if (!existing) {
+        return;
+    }
+    const managed = managedScanEntries.get(token) ?? ensureScanEntry(existing);
+    if (!managed) {
+        return;
+    }
+    void managed.controller.rescan();
+}
+
+function removeDisplayItem(token: string): void {
+    if (isControlDisabled.value) {
+        return;
+    }
+    const inModel = items.value.some((entry) => entry.token === token);
+    const inRetained = retainedItems.value.some((entry) => entry.token === token);
+    if (!inModel && !inRetained) {
+        return;
+    }
+    disposeScanEntry(token);
+    if (inRetained) {
+        retainedItems.value = retainedItems.value.filter((entry) => entry.token !== token);
+    }
+    if (inModel) {
+        commitList(items.value.filter((entry) => entry.token !== token));
+    }
+    void deleteTempUploadBestEffort(token);
+}
+
 function removeItem(index: number): void {
     if (isControlDisabled.value) {
         return;
@@ -573,8 +1195,7 @@ function removeItem(index: number): void {
     if (!target) {
         return;
     }
-    commitList(items.value.filter((_, idx) => idx !== index));
-    void deleteTempUploadBestEffort(target.token);
+    removeDisplayItem(target.token);
 }
 
 function moveItem(index: number, delta: -1 | 1): void {
@@ -642,7 +1263,7 @@ function mergeDescribedBy(base: string | undefined): string | undefined {
         :hide-chrome="true"
     >
         <template #default="{ describedBy, invalid, required: ariaRequired }">
-            <div class="space-y-3">
+            <div ref="rootEl" class="space-y-3">
                 <input
                     :id="id"
                     ref="fileInput"
@@ -702,13 +1323,13 @@ function mergeDescribedBy(base: string | undefined): string | undefined {
                         @focus="emit('focus', $event)"
                     >
                         <img
-                            v-if="avatarPreviewUrl && items[0]"
+                            v-if="avatarPreviewUrl"
                             :src="avatarPreviewUrl"
                             alt=""
                             class="size-full object-cover"
                         />
                         <svg
-                            v-else-if="isBusy"
+                            v-else-if="avatarShowSpinner"
                             aria-hidden="true"
                             class="text-fb-primary size-6 motion-safe:animate-spin"
                             viewBox="0 0 24 24"
@@ -756,7 +1377,12 @@ function mergeDescribedBy(base: string | undefined): string | undefined {
                                 {{ items.length > 0 ? 'Change photo' : 'Upload photo' }}
                             </button>
                             <button
-                                v-if="items.length > 0 && !isControlDisabled"
+                                v-if="
+                                    items.length > 0 &&
+                                    !isControlDisabled &&
+                                    (!scanningEnabled ||
+                                        !(primaryDisplayItem && hasStatusRemoveAction(primaryDisplayItem.itemState)))
+                                "
                                 type="button"
                                 class="fb-touch-target text-fb-danger hover:bg-fb-danger/10 focus-visible:ring-fb-danger inline-flex items-center rounded-[var(--radius-fb-input)] px-2.5 py-1.5 text-xs font-medium focus-visible:outline-none focus-visible:ring-2"
                                 @click="removeItem(0)"
@@ -767,6 +1393,45 @@ function mergeDescribedBy(base: string | undefined): string | undefined {
                         <p v-if="helperMeta" :id="helperMetaId" class="text-fb-muted text-xs">
                             {{ helperMeta }}
                         </p>
+                        <div
+                            v-if="scanningEnabled && (pendingUploads.length > 0 || displayItems.length > 0)"
+                            class="space-y-1.5"
+                        >
+                            <div
+                                v-for="pending in pendingUploads"
+                                :key="pending.id"
+                                data-slot="upload-item"
+                                data-state="uploading"
+                                :data-form-upload="pending.id"
+                                tabindex="-1"
+                                class="focus-visible:ring-fb-ring rounded-[var(--radius-fb-input)] focus-visible:outline-none focus-visible:ring-2"
+                            >
+                                <FormUploadScanStatus
+                                    state="uploading"
+                                    :file-name="pending.name"
+                                    :show-remove="false"
+                                />
+                            </div>
+                            <div
+                                v-for="entry in displayItems"
+                                :key="entry.item.token"
+                                data-slot="upload-item"
+                                :data-state="entry.itemState"
+                                :data-form-upload="entry.item.token"
+                                :tabindex="isPendingItemState(entry.itemState) ? -1 : undefined"
+                                class="focus-visible:ring-fb-ring rounded-[var(--radius-fb-input)] focus-visible:outline-none focus-visible:ring-2"
+                            >
+                                <FormUploadScanStatus
+                                    :state="entry.itemState"
+                                    :file-name="entry.item.name"
+                                    :message="entry.message"
+                                    :retrying="entry.retrying"
+                                    :disabled="isControlDisabled"
+                                    @retry="retryItem(entry.item.token)"
+                                    @remove="removeDisplayItem(entry.item.token)"
+                                />
+                            </div>
+                        </div>
                     </div>
                 </div>
 
@@ -831,8 +1496,148 @@ function mergeDescribedBy(base: string | undefined): string | undefined {
                         </div>
                     </div>
 
+                    <template v-if="scanningEnabled">
+                        <div
+                            v-if="pendingUploads.length > 0 || displayItems.length > 0"
+                            class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4"
+                        >
+                            <div
+                                v-for="pending in pendingUploads"
+                                :key="pending.id"
+                                data-slot="upload-item"
+                                data-state="uploading"
+                                :data-form-upload="pending.id"
+                                tabindex="-1"
+                                class="border-fb-border bg-fb-surface-muted/40 focus-visible:ring-fb-ring flex flex-col overflow-hidden rounded-[var(--radius-fb-card)] border focus-visible:outline-none focus-visible:ring-2"
+                            >
+                                <div class="bg-fb-surface-muted relative aspect-square flex items-center justify-center">
+                                    <img
+                                        v-if="pending.previewObjectUrl"
+                                        :src="pending.previewObjectUrl"
+                                        :alt="pending.name"
+                                        class="size-full object-cover opacity-50"
+                                    />
+                                    <svg
+                                        aria-hidden="true"
+                                        class="text-fb-primary absolute size-6 motion-safe:animate-spin"
+                                        viewBox="0 0 24 24"
+                                        fill="none"
+                                        stroke="currentColor"
+                                        stroke-width="2"
+                                        stroke-linecap="round"
+                                    >
+                                        <path d="M21 12a9 9 0 1 1-6.219-8.56" />
+                                    </svg>
+                                </div>
+                                <div class="flex flex-col gap-1.5 p-2 text-start">
+                                    <p class="text-fb-muted truncate text-xs">
+                                        {{ pending.name }}
+                                    </p>
+                                    <FormUploadScanStatus
+                                        state="uploading"
+                                        :file-name="pending.name"
+                                        :show-remove="false"
+                                    />
+                                </div>
+                            </div>
+
+                            <div
+                                v-for="(entry, idx) in displayItems"
+                                :key="entry.item.token"
+                                data-slot="upload-item"
+                                :data-state="entry.itemState"
+                                :data-form-upload="entry.item.token"
+                                :tabindex="isPendingItemState(entry.itemState) ? -1 : undefined"
+                                class="border-fb-border bg-fb-surface focus-visible:ring-fb-ring flex flex-col overflow-hidden rounded-[var(--radius-fb-card)] border focus-visible:outline-none focus-visible:ring-2"
+                            >
+                                <div class="bg-fb-surface-muted relative aspect-square flex items-center justify-center">
+                                    <img
+                                        v-if="safePreviewUrl(entry.item, entry.previewUrl)"
+                                        :src="safePreviewUrl(entry.item, entry.previewUrl) ?? ''"
+                                        :alt="entry.item.name"
+                                        class="size-full object-cover"
+                                        loading="lazy"
+                                    />
+                                    <span
+                                        v-else
+                                        class="text-fb-muted px-2 text-center text-xs"
+                                    >
+                                        No preview
+                                    </span>
+                                </div>
+
+                                <div class="flex flex-col gap-1.5 p-2 text-start">
+                                    <p class="text-fb-foreground truncate text-xs font-medium">
+                                        {{ entry.item.name }}
+                                    </p>
+                                    <p class="text-fb-muted text-[11px] tabular-nums">
+                                        {{ formatBytes(entry.item.size) }}
+                                        <span v-if="entry.item.width && entry.item.height">
+                                            ({{ entry.item.width }}×{{ entry.item.height }})
+                                        </span>
+                                    </p>
+                                    <FormUploadScanStatus
+                                        :state="entry.itemState"
+                                        :file-name="entry.item.name"
+                                        :message="entry.message"
+                                        :retrying="entry.retrying"
+                                        :disabled="isControlDisabled"
+                                        @retry="retryItem(entry.item.token)"
+                                        @remove="removeDisplayItem(entry.item.token)"
+                                    />
+                                    <div
+                                        v-if="
+                                            !isControlDisabled &&
+                                            ((isMultiple && items.length > 1 && entry.inModel) ||
+                                                !hasStatusRemoveAction(entry.itemState))
+                                        "
+                                        class="flex items-center justify-between gap-1 pt-0.5"
+                                    >
+                                        <div v-if="isMultiple && items.length > 1 && entry.inModel" class="flex items-center gap-0.5">
+                                            <button
+                                                type="button"
+                                                :disabled="idx === 0"
+                                                :aria-label="`Move ${entry.item.name} earlier`"
+                                                class="fb-touch-target text-fb-muted hover:text-fb-foreground focus-visible:ring-fb-ring inline-flex items-center justify-center rounded-sm p-1 disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2"
+                                                @click="moveItem(idx, -1)"
+                                            >
+                                                <svg aria-hidden="true" class="size-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                                    <path d="m15 18-6-6 6-6" />
+                                                </svg>
+                                            </button>
+                                            <button
+                                                type="button"
+                                                :disabled="idx === items.length - 1"
+                                                :aria-label="`Move ${entry.item.name} later`"
+                                                class="fb-touch-target text-fb-muted hover:text-fb-foreground focus-visible:ring-fb-ring inline-flex items-center justify-center rounded-sm p-1 disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2"
+                                                @click="moveItem(idx, 1)"
+                                            >
+                                                <svg aria-hidden="true" class="size-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                                    <path d="m9 18 6-6-6-6" />
+                                                </svg>
+                                            </button>
+                                        </div>
+                                        <button
+                                            v-if="!hasStatusRemoveAction(entry.itemState)"
+                                            type="button"
+                                            :aria-label="`Remove ${entry.item.name}`"
+                                            class="fb-touch-target text-fb-muted hover:text-fb-danger focus-visible:ring-fb-danger ms-auto inline-flex items-center justify-center rounded-sm p-1 focus-visible:outline-none focus-visible:ring-2"
+                                            @click="removeDisplayItem(entry.item.token)"
+                                        >
+                                            <svg aria-hidden="true" class="size-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                                <path d="M3 6h18" />
+                                                <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
+                                                <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
+                                            </svg>
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </template>
+
                     <div
-                        v-if="pendingUploads.length > 0 || items.length > 0"
+                        v-else-if="pendingUploads.length > 0 || items.length > 0"
                         class="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4"
                     >
                         <div

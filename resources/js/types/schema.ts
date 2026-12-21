@@ -1,3 +1,21 @@
+import type {
+    FileFieldScanSchema,
+    TempUploadStatusResponse,
+    TempUploadWireStatus,
+    UploadItemState,
+    UploadScanState,
+    UploadScanStatusValue,
+} from '../composables/useUploadStatus';
+
+export type {
+    FileFieldScanSchema,
+    TempUploadStatusResponse,
+    TempUploadWireStatus,
+    UploadItemState,
+    UploadScanState,
+    UploadScanStatusValue,
+};
+
 export type FormMode =
     | 'single_page'
     | 'multi_step'
@@ -266,6 +284,23 @@ export interface UploadedFilePayload {
     width?: number | null;
     height?: number | null;
     previewUrl?: string | null;
+    status?: TempUploadWireStatus;
+    scan?: UploadScanState | null;
+}
+
+export interface FileUploadFieldProps {
+    multiple?: boolean;
+    accept?: string | string[];
+    maxFiles?: number | null;
+    maxSizeBytes?: number | null;
+    maxFileSize?: number | null;
+    maxSizeKb?: number | null;
+    maxSize?: number | null;
+    uploadEndpoint?: string | null;
+    endpoint?: string | null;
+    uploadFieldPath?: string | null;
+    scanning?: FileFieldScanSchema;
+    [key: string]: unknown;
 }
 
 export interface FormImageCropProps {
@@ -273,6 +308,11 @@ export interface FormImageCropProps {
     aspectRatioLabel?: string | null;
     aspectRatioTolerance?: number;
     cropper?: boolean;
+}
+
+export interface ImageUploadFieldProps extends FileUploadFieldProps, FormImageCropProps {
+    avatarMode?: boolean;
+    minDimensions?: { width?: number | null; height?: number | null } | null;
 }
 
 export interface DateRangeValue {
