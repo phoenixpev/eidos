@@ -65,6 +65,7 @@ export interface FormFetchOptions {
     headers?: Record<string, string>;
     signal?: AbortSignal;
     timeoutMs?: number;
+    keepalive?: boolean;
 }
 
 function readCookie(name: string): string | null {
@@ -180,6 +181,7 @@ export async function formFetch<T = unknown>(
             headers,
             body,
             credentials: 'same-origin',
+            ...(options.keepalive !== undefined ? { keepalive: options.keepalive } : {}),
             signal: controller.signal,
         });
     } finally {

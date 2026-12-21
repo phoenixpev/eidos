@@ -589,6 +589,10 @@ defineExpose({
 
                             <AutosaveStatus />
                         </div>
+
+                        <template v-if="$slots.captcha" #captcha="captchaScope">
+                            <slot name="captcha" v-bind="captchaScope" />
+                        </template>
                     </FormProvider>
                 </div>
             </DialogContent>

@@ -66,4 +66,6 @@ export const DATA_SLOT = {
     debugInspectorToggle: 'debug-inspector-toggle',
     debugInspectorPanel: 'debug-inspector-panel',
     inspectorAutofill: 'inspector-autofill',
+    SPAM_HONEYPOT: 'spam-honeypot',
+    SPAM_CAPTCHA: 'spam-captcha',
 } as const;
