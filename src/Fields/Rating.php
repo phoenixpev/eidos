@@ -92,12 +92,10 @@ class Rating extends AbstractField implements ProvidesFakeData, ProvidesJsonSche
         }
 
         $min = $this->allowHalf ? 0.5 : 1;
-        $rules[] = "min:{$min}";
-        $rules[] = "max:{$this->max}";
-
+        $max = $this->max;
         $step = $this->allowHalf ? 0.5 : 1.0;
 
-        $rules[] = static function (string $attribute, mixed $value, Closure $fail) use ($step): void {
+        $rules[] = static function (string $attribute, mixed $value, Closure $fail) use ($min, $max, $step): void {
             if (! is_numeric($value)) {
                 return;
             }
@@ -105,6 +103,12 @@ class Rating extends AbstractField implements ProvidesFakeData, ProvidesJsonSche
             $numeric = (float) $value;
             if (! is_finite($numeric)) {
                 $fail("The {$attribute} field must be a valid rating.");
+
+                return;
+            }
+
+            if ($numeric < $min || $numeric > $max) {
+                $fail("The {$attribute} field must be between {$min} and {$max}.");
 
                 return;
             }

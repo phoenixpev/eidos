@@ -175,8 +175,25 @@ class Slider extends AbstractField implements ProvidesFakeData, ProvidesJsonSche
             $rules[] = 'numeric';
         }
 
-        $rules[] = "min:{$this->min}";
-        $rules[] = "max:{$this->max}";
+        $min = $this->min;
+        $max = $this->max;
+
+        $rules[] = static function (string $attribute, mixed $value, Closure $fail) use ($min, $max): void {
+            if (! is_numeric($value)) {
+                return;
+            }
+
+            $numeric = (float) $value;
+            if (! is_finite($numeric)) {
+                $fail("The {$attribute} field must be a finite number.");
+
+                return;
+            }
+
+            if ($numeric < $min || $numeric > $max) {
+                $fail("The {$attribute} field must be between {$min} and {$max}.");
+            }
+        };
 
         return $rules;
     }

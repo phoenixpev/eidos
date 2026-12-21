@@ -144,8 +144,11 @@ final class SpatieMediaLibraryAdapter implements MediaLibraryAdapterContract
             }
         }
 
-        if ($reference->disk !== null && $reference->disk !== '' && $reference->path !== '' && $this->isRelativePath($reference->path)) {
-            return Storage::disk($reference->disk)->delete(str_replace('\\', '/', $reference->path));
+        if ($reference->disk !== null && $reference->disk !== '' && $reference->path !== '') {
+            $normalizedPath = str_replace('\\', '/', $reference->path);
+            if ($this->isRelativePath($normalizedPath)) {
+                return Storage::disk($reference->disk)->delete($normalizedPath);
+            }
         }
 
         return false;
