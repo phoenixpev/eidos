@@ -20,12 +20,12 @@ enum FormErrorCode: string
     case RateLimited = 'rate_limited';
     case FormClosed = 'form_closed';
     case QuotaExceeded = 'quota_exceeded';
-    case GuestLinksDisabled = 'guest_links_disabled';
+    case GuestLinksDisabled = 'guest_link_disabled';
     case GuestLinkConsumed = 'guest_link_consumed';
     case ReviewForbidden = 'review_forbidden';
     case PdfExportDisabled = 'pdf_export_disabled';
     case PartialCaptureDisabled = 'partial_capture_disabled';
-    case WebhookSecurityError = 'webhook_security_error';
+    case WebhookSecurityError = 'ssrf_blocked';
 
     // Edition error codes
     case Unauthenticated = 'unauthenticated';

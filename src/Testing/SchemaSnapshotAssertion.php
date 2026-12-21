@@ -247,10 +247,6 @@ final class SchemaSnapshotAssertion
                 throw new RuntimeException("Refusing to write snapshot inside symlink directory [{$current}].");
             }
 
-            if (file_exists($current)) {
-                break;
-            }
-
             $current = dirname($current);
         }
     }

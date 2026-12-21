@@ -12,6 +12,7 @@ use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Exceptions\InvalidSchemaDefinitionException;
 use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\Exceptions\MissingBlindIndexKeyException;
+use Eidos\Forms\Exceptions\WebhookSecurityException;
 use Eidos\Forms\Fields\AbstractField;
 use Eidos\Forms\Fields\TextInput;
 use Eidos\Forms\Forms\AbstractForm;
@@ -28,6 +29,7 @@ use Eidos\Forms\Support\FormLinter;
 use Eidos\Forms\Support\KeyDerivation;
 use Eidos\Forms\Support\SchemaHasher;
 use Eidos\Forms\Support\TenantContext;
+use Eidos\Forms\Testing\SchemaSnapshotAssertion;
 use Eidos\Forms\Validation\FormValidator;
 use Illuminate\Http\Request;
 use Illuminate\Session\ArraySessionHandler;
@@ -236,12 +238,12 @@ it('preserves all 19 shipped v0.3.0 FormErrorCode values verbatim and includes a
         'rate_limited',
         'form_closed',
         'quota_exceeded',
-        'guest_links_disabled',
+        'guest_link_disabled',
         'guest_link_consumed',
         'review_forbidden',
         'pdf_export_disabled',
         'partial_capture_disabled',
-        'webhook_security_error',
+        'ssrf_blocked',
     ];
 
     $allValues = array_map(static fn (FormErrorCode $case): string => $case->value, FormErrorCode::cases());
@@ -252,6 +254,8 @@ it('preserves all 19 shipped v0.3.0 FormErrorCode values verbatim and includes a
     }
 
     expect($shippedV030)->toHaveCount(19);
+    expect(FormErrorCode::GuestLinksDisabled->value)->toBe('guest_link_disabled');
+    expect(FormErrorCode::WebhookSecurityError->value)->toBe(WebhookSecurityException::ERROR_CODE);
 
     $editionCodes = [
         'context_token_expired',
@@ -475,21 +479,110 @@ it('derives distinct 32-byte HKDF-SHA256 keys per info label, supports non-prod 
     expect(array_unique([$blindIndex, $otpHmac, $ipHash, $signingChain]))->toHaveCount(4);
     expect(KeyDerivation::deriveKey(KeyDerivation::INFO_BLIND_INDEX, $masterKey, 'production'))->toBe($blindIndex);
 
-    // Non-production falls back to HKDF-derived APP_KEY when FORM_BUILDER_BLIND_INDEX_KEY is absent.
+    // Non-production allowlist ('local', 'testing') falls back to HKDF-derived APP_KEY when FORM_BUILDER_BLIND_INDEX_KEY is absent.
     config()->set('form-builder.security.blind_index_key', null);
     $fallbackKey = KeyDerivation::deriveKey(KeyDerivation::INFO_BLIND_INDEX, null, 'testing');
     expect(strlen($fallbackKey))->toBe(32);
     expect($fallbackKey)->not->toBe($blindIndex);
 
-    // Production throws MissingBlindIndexKeyException when FORM_BUILDER_BLIND_INDEX_KEY is missing.
-    expect(static fn () => KeyDerivation::deriveKey(KeyDerivation::INFO_BLIND_INDEX, null, 'production'))
-        ->toThrow(MissingBlindIndexKeyException::class);
+    // Leading/trailing whitespace on master key and app.key is trimmed before decoding.
+    expect(KeyDerivation::deriveKey(KeyDerivation::INFO_BLIND_INDEX, "  {$masterKey}  ", 'production'))
+        ->toBe($blindIndex);
+    $originalAppKey = config('app.key');
+    if (is_string($originalAppKey) && trim($originalAppKey) !== '') {
+        config()->set('app.key', "  {$originalAppKey}  ");
+        try {
+            expect(KeyDerivation::deriveKey(KeyDerivation::INFO_BLIND_INDEX, null, 'testing'))
+                ->toBe($fallbackKey);
+        } finally {
+            config()->set('app.key', $originalAppKey);
+        }
+    }
+
+    // Any environment outside ['local', 'testing'] throws MissingBlindIndexKeyException when FORM_BUILDER_BLIND_INDEX_KEY is missing.
+    foreach (['production', 'prod', 'staging', 'preprod', ''] as $env) {
+        expect(static fn () => KeyDerivation::deriveKey(KeyDerivation::INFO_BLIND_INDEX, null, $env))
+            ->toThrow(MissingBlindIndexKeyException::class);
+    }
     expect(static fn () => KeyDerivation::deriveKey(KeyDerivation::INFO_BLIND_INDEX, '', 'prod'))
+        ->toThrow(MissingBlindIndexKeyException::class);
+
+    // Explicit blind_index_key shorter than 16 bytes is rejected.
+    expect(static fn () => KeyDerivation::deriveKey(KeyDerivation::INFO_BLIND_INDEX, 'too-short-key', 'testing'))
+        ->toThrow(MissingBlindIndexKeyException::class);
+    expect(static fn () => KeyDerivation::deriveKey(KeyDerivation::INFO_BLIND_INDEX, 'base64:'.base64_encode('short'), 'production'))
         ->toThrow(MissingBlindIndexKeyException::class);
 
     // Empty info string rejected.
     expect(static fn () => KeyDerivation::deriveKey('', $masterKey, 'testing'))
         ->toThrow(InvalidArgumentException::class);
+});
+
+it('locks admin config default disabled and nested abilities shape across package and demo configs', function (): void {
+    $expectedAbilities = [
+        'inbox' => [
+            'view' => 'form-builder.inbox.view',
+            'transition' => 'form-builder.inbox.transition',
+            'export' => 'form-builder.inbox.export',
+            'manage' => 'form-builder.inbox.manage',
+        ],
+        'integrations' => [
+            'view' => 'form-builder.integrations.view',
+            'replay' => 'form-builder.integrations.replay',
+            'manage' => 'form-builder.integrations.manage',
+        ],
+        'privacy' => [
+            'view' => 'form-builder.privacy.view',
+            'retention' => 'form-builder.privacy.retention',
+            'dsr' => 'form-builder.privacy.dsr',
+            'erase' => 'form-builder.privacy.erase',
+            'export_sensitive' => 'form-builder.privacy.export-sensitive',
+            'holds' => 'form-builder.privacy.holds',
+            'audit' => 'form-builder.privacy.audit',
+        ],
+        'analytics' => [
+            'view' => 'form-builder.analytics.view',
+            'export' => 'form-builder.analytics.export',
+        ],
+    ];
+
+    expect(config('form-builder.admin.enabled'))->toBeFalse();
+    expect(config('form-builder.admin.abilities'))->toBe($expectedAbilities);
+
+    $demoConfig = require __DIR__.'/../../demo/config/form-builder.php';
+    expect($demoConfig['security'])->toHaveKeys(['refresh_grace_minutes', 'allow_legacy_query_token_on_submit', 'blind_index_key']);
+    expect($demoConfig['security']['rate_limits'])->toHaveKeys(['context-refresh', 'admin']);
+    expect($demoConfig['admin']['enabled'])->toBeFalse();
+    expect($demoConfig['admin']['abilities'])->toBe($expectedAbilities);
+});
+
+it('checks every ancestor directory for symlinks in SchemaSnapshotAssertion even when subdirectories exist', function (): void {
+    $baseDir = sys_get_temp_dir().'/fb-snap-symlink-'.uniqid('', true);
+    $realTarget = $baseDir.'/real-target';
+    $linkDir = $baseDir.'/link-dir';
+    $nestedExisting = $linkDir.'/existing-subdir';
+    mkdir($realTarget.'/existing-subdir', 0755, true);
+
+    try {
+        if (! @symlink($realTarget, $linkDir)) {
+            $this->markTestSkipped('OS does not permit creating directory symlinks.');
+        }
+
+        expect(static fn () => SchemaSnapshotAssertion::assertMatches(
+            ['ok' => true],
+            $nestedExisting.'/snap.json',
+            update: true,
+        ))->toThrow(RuntimeException::class, 'symlink');
+    } finally {
+        if (is_link($linkDir)) {
+            if (! @unlink($linkDir)) {
+                @rmdir($linkDir);
+            }
+        }
+        @rmdir($realTarget.'/existing-subdir');
+        @rmdir($realTarget);
+        @rmdir($baseDir);
+    }
 });
 
 it('locks all 12 PiiCategory enum cases and HasPrivacy fluent API on AbstractField', function (): void {

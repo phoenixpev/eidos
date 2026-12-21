@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Carbon\CarbonImmutable;
+use Closure;
 use Eidos\Forms\Contracts\OptionProviderContract;
 use Eidos\Forms\Contracts\TenantResolverContract;
 use Eidos\Forms\DataProviders\OptionCollection;
@@ -11,6 +12,7 @@ use Eidos\Forms\DataProviders\OptionItem;
 use Eidos\Forms\DataProviders\OptionQuery;
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Facades\FormBuilder;
+use Eidos\Forms\Fields\FileUpload;
 use Eidos\Forms\Fields\Select;
 use Eidos\Forms\Fields\TextInput;
 use Eidos\Forms\Forms\AbstractForm;
@@ -23,11 +25,13 @@ use Eidos\Forms\Support\FormErrorCode;
 use Eidos\Forms\Support\NullTenantResolver;
 use Eidos\Forms\Tests\Fixtures\Models\Project;
 use Eidos\Forms\Tests\Fixtures\Models\TestUser;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Route;
+use Symfony\Component\HttpFoundation\Response;
 
 final class ContextRefreshPreviewHeaderTenantResolver implements TenantResolverContract
 {
@@ -72,11 +76,32 @@ final class ContextRefreshPreviewOptionProvider implements OptionProviderContrac
     }
 }
 
+final class ContextRefreshPreviewBlockMiddleware
+{
+    /**
+     * @param  Closure(Request): Response  $next
+     */
+    public function handle(Request $request, Closure $next): Response
+    {
+        return new JsonResponse(['error' => 'blocked'], Response::HTTP_TOO_MANY_REQUESTS);
+    }
+}
+
+abstract class ContextRefreshPreviewAbstractForm extends AbstractForm {}
+
 final class ContextRefreshPreviewForm extends AbstractForm
 {
+    /** @var list<string> */
+    public static array $middleware = [];
+
     public function id(): string
     {
         return 'crp-form';
+    }
+
+    public function middleware(): array
+    {
+        return self::$middleware;
     }
 
     public function configure(FormConfig $config): void
@@ -91,6 +116,8 @@ final class ContextRefreshPreviewForm extends AbstractForm
         return [
             TextInput::make('title')->label('Title')->required(),
             Select::make('choice')->remoteOptions(ContextRefreshPreviewOptionProvider::class),
+            FileUpload::make('avatar'),
+            FileUpload::make('contract'),
         ];
     }
 
@@ -182,6 +209,7 @@ beforeEach(function (): void {
     config()->set('form-builder.tenancy.strict', false);
     config()->set('form-builder.security.context_ttl_minutes', 240);
     config()->set('form-builder.security.refresh_grace_minutes', 60);
+    ContextRefreshPreviewForm::$middleware = [];
 
     FormBuilder::resolveTenantUsing(null);
     FormBuilder::register(ContextRefreshPreviewForm::class);
@@ -305,7 +333,7 @@ it('refreshes a form context token within refresh_grace_minutes and preserves bi
         idempotencyKey: 'idem-preserve-99',
         optimisticLockHash: 'lock-preserve-88',
         meta: ['invite' => 'inv_77', 'custom' => ['nested' => true]],
-        allowedUploads: ['avatar', 'contract'],
+        allowedUploads: ['avatar', 'stale_upload'],
     );
     $expiredToken = ContextSigner::issue($original);
 
@@ -370,7 +398,7 @@ it('rejects expired-beyond-grace, missing, tampered, preview, and mismatched tok
         ->assertJsonPath('error', FormErrorCode::InvalidContextToken->value)
         ->assertJsonPath('code', FormErrorCode::InvalidContextToken->value);
 
-    // Expired beyond 60m grace (61m ago) -> 403 invalid_context_token
+    // Expired beyond 60m grace (61m ago) -> 403 context_token_expired on refresh, invalid_context_token on regular verify()
     $beyondGrace = ContextSigner::issue(crpPayload(
         owner: $userA,
         issuedAt: $now->subHours(5)->getTimestamp(),
@@ -382,8 +410,18 @@ it('rejects expired-beyond-grace, missing, tampered, preview, and mismatched tok
         ->withHeader('X-Form-Context-Token', $beyondGrace)
         ->postJson('/_form-builder/crp-form/context/refresh')
         ->assertForbidden()
-        ->assertJsonPath('error', FormErrorCode::InvalidContextToken->value)
-        ->assertJsonPath('code', FormErrorCode::InvalidContextToken->value);
+        ->assertJsonPath('error', FormErrorCode::ContextTokenExpired->value)
+        ->assertJsonPath('code', FormErrorCode::ContextTokenExpired->value);
+
+    $verifyReq = Request::create('/__crp-submit', 'POST');
+    $verifyReq->setUserResolver(static fn (): TestUser => $userA);
+    try {
+        ContextSigner::verify($beyondGrace, $verifyReq, 'crp-form', expectedTenantId: 'tenant-a');
+        $this->fail('Expected InvalidContextTokenException for expired token.');
+    } catch (InvalidContextTokenException $exception) {
+        expect($exception->errorCode)->toBe(FormErrorCode::InvalidContextToken->value);
+        expect($exception->statusCode)->toBe(403);
+    }
 
     // Preview token -> 403 preview_token_read_only
     $previewToken = ContextSigner::issue(crpPayload(
@@ -398,6 +436,75 @@ it('rejects expired-beyond-grace, missing, tampered, preview, and mismatched tok
         ->assertForbidden()
         ->assertJsonPath('error', FormErrorCode::PreviewTokenReadOnly->value)
         ->assertJsonPath('code', FormErrorCode::PreviewTokenReadOnly->value);
+
+    // Expired or mismatched preview tokens -> 403 invalid_context_token (never preview_token_read_only)
+    $expiredPreviewToken = ContextSigner::issue(crpPayload(
+        owner: $userA,
+        purpose: 'preview',
+        issuedAt: $now->subHours(2)->getTimestamp(),
+        expiresAt: $now->subMinute()->getTimestamp(),
+        tenantId: 'tenant-a',
+    ));
+    $this->actingAs($userA)
+        ->withHeader('X-Tenant-ID', 'tenant-a')
+        ->withHeader('X-Form-Context-Token', $expiredPreviewToken)
+        ->postJson('/_form-builder/crp-form/context/refresh')
+        ->assertForbidden()
+        ->assertJsonPath('error', FormErrorCode::InvalidContextToken->value)
+        ->assertJsonPath('code', FormErrorCode::InvalidContextToken->value);
+
+    $this->actingAs($userB)
+        ->withHeader('X-Tenant-ID', 'tenant-a')
+        ->withHeader('X-Form-Context-Token', $previewToken)
+        ->postJson('/_form-builder/crp-form/context/refresh')
+        ->assertForbidden()
+        ->assertJsonPath('error', FormErrorCode::InvalidContextToken->value);
+
+    $this->actingAs($userA)
+        ->withHeader('X-Tenant-ID', 'tenant-b')
+        ->withHeader('X-Form-Context-Token', $previewToken)
+        ->postJson('/_form-builder/crp-form/context/refresh')
+        ->assertForbidden()
+        ->assertJsonPath('error', FormErrorCode::InvalidContextToken->value);
+
+    // Oversized raw token (> 16,384 bytes) -> 403 invalid_context_token with response headers
+    $oversizedRes = $this->actingAs($userA)
+        ->withHeader('X-Tenant-ID', 'tenant-a')
+        ->withHeader('X-Form-Context-Token', str_repeat('a', 16_385))
+        ->postJson('/_form-builder/crp-form/context/refresh')
+        ->assertForbidden()
+        ->assertHeader('X-Form-Server-Time', $now->toIso8601ZuluString())
+        ->assertJsonPath('error', FormErrorCode::InvalidContextToken->value);
+    expect((string) $oversizedRes->headers->get('Cache-Control'))->toContain('no-store');
+
+    // Unregistered abstract form class -> 403 invalid_context_token with response headers
+    $abstractToken = ContextSigner::issue(crpPayload(
+        owner: $userA,
+        tenantId: 'tenant-a',
+        formId: 'crp-unregistered-abstract',
+        formClass: ContextRefreshPreviewAbstractForm::class,
+    ));
+    $abstractRes = $this->actingAs($userA)
+        ->withHeader('X-Tenant-ID', 'tenant-a')
+        ->withHeader('X-Form-Context-Token', $abstractToken)
+        ->postJson('/_form-builder/crp-unregistered-abstract/context/refresh')
+        ->assertForbidden()
+        ->assertHeader('X-Form-Server-Time', $now->toIso8601ZuluString())
+        ->assertJsonPath('error', FormErrorCode::InvalidContextToken->value);
+    expect((string) $abstractRes->headers->get('Cache-Control'))->toContain('no-store');
+
+    // Middleware short-circuit response still carries X-Form-Server-Time and Cache-Control: no-store
+    ContextRefreshPreviewForm::$middleware = [ContextRefreshPreviewBlockMiddleware::class];
+    $validFormToken = ContextSigner::issue(crpPayload(owner: $userA, tenantId: 'tenant-a'));
+    $blockedRes = $this->actingAs($userA)
+        ->withHeader('X-Tenant-ID', 'tenant-a')
+        ->withHeader('X-Form-Context-Token', $validFormToken)
+        ->postJson('/_form-builder/crp-form/context/refresh')
+        ->assertStatus(Response::HTTP_TOO_MANY_REQUESTS)
+        ->assertHeader('X-Form-Server-Time', $now->toIso8601ZuluString())
+        ->assertJsonPath('error', 'blocked');
+    expect((string) $blockedRes->headers->get('Cache-Control'))->toContain('no-store');
+    ContextRefreshPreviewForm::$middleware = [];
 
     // Mismatched tenant -> 403 invalid_context_token
     $validTenantAToken = ContextSigner::issue(crpPayload(owner: $userA, tenantId: 'tenant-a'));
@@ -609,4 +716,74 @@ it('enforces the VerifyFormContextToken preview positive allowlist and rejects i
         ->assertForbidden()
         ->assertJsonPath('error', FormErrorCode::InvalidContextToken->value)
         ->assertJsonPath('code', FormErrorCode::InvalidContextToken->value);
+});
+
+it('preserves all 14 optional §3.3 claims across AbstractForm::rotateContextToken()', function (): void {
+    $now = Carbon::now()->getTimestamp();
+    $user = crpUser('rotate-14');
+
+    $original = new ContextTokenPayload(
+        v: 1,
+        purpose: 'form',
+        formClass: ContextRefreshPreviewForm::class,
+        formId: 'crp-form',
+        version: 1,
+        subjectType: null,
+        subjectId: null,
+        tenantId: 'tenant-a',
+        ownerKey: 'user:'.$user->id,
+        idempotencyKey: 'idem-rotate-orig',
+        optimisticLockHash: null,
+        allowedProviders: ['choice' => ContextRefreshPreviewOptionProvider::class],
+        allowedUploads: ['avatar', 'contract'],
+        issuedAt: $now,
+        expiresAt: $now + 3600,
+        meta: ['source' => 'rotate'],
+        allowedLookups: [],
+        allowedCreateForms: [],
+        tokenId: 'tok_rotate_01',
+        schemaHash: str_repeat('a', 64),
+        tz: 'UTC',
+        submissionId: 'sub_rotate_01',
+        editGrant: 3,
+        offlineUntil: $now + 86400,
+        offlineMulti: true,
+        authHash: str_repeat('b', 64),
+        invitationId: 'inv_rotate_01',
+        locked: true,
+        seed: 'seed-rotate',
+        attemptId: 'att_rotate_01',
+        vars: ['tier' => 'enterprise'],
+        varsHash: str_repeat('c', 64),
+    );
+    $initialToken = ContextSigner::issue($original);
+
+    $submitReq = Request::create('/__crp-submit', 'POST', ['title' => 'Rotated']);
+    $submitReq->headers->set('Accept', 'application/json');
+    $submitReq->headers->set('X-Form-Context-Token', $initialToken);
+    $submitReq->setUserResolver(static fn (): TestUser => $user);
+
+    config()->set('form-builder.tenancy.resolver', ContextRefreshPreviewHeaderTenantResolver::class);
+    $submitReq->headers->set('X-Tenant-ID', 'tenant-a');
+
+    $response = ContextRefreshPreviewForm::make()->submit($submitReq);
+    expect($response)->toBeInstanceOf(JsonResponse::class);
+    $rotatedToken = $response->getData(true)['contextToken'];
+    expect($rotatedToken)->toBeString()->not->toBe($initialToken);
+
+    $rotated = ContextTokenPayload::fromArray(json_decode(Crypt::decryptString($rotatedToken), true, 512, JSON_THROW_ON_ERROR));
+    expect($rotated->tokenId)->toBe('tok_rotate_01');
+    expect($rotated->schemaHash)->toBe(str_repeat('a', 64));
+    expect($rotated->tz)->toBe('UTC');
+    expect($rotated->submissionId)->toBe('sub_rotate_01');
+    expect($rotated->editGrant)->toBe(3);
+    expect($rotated->offlineUntil)->toBe($now + 86400);
+    expect($rotated->offlineMulti)->toBeTrue();
+    expect($rotated->authHash)->toBe(str_repeat('b', 64));
+    expect($rotated->invitationId)->toBe('inv_rotate_01');
+    expect($rotated->locked)->toBeTrue();
+    expect($rotated->seed)->toBe('seed-rotate');
+    expect($rotated->attemptId)->toBe('att_rotate_01');
+    expect($rotated->vars)->toBe(['tier' => 'enterprise']);
+    expect($rotated->varsHash)->toBe(str_repeat('c', 64));
 });
