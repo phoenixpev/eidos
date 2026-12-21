@@ -81,7 +81,7 @@ class MarkdownEditor extends AbstractField implements ProvidesFakeData, Provides
         return $this;
     }
 
-    public function allowHtml(bool $allow = false): static
+    public function allowHtml(bool $allow = true): static
     {
         $this->allowHtml = $allow;
 
@@ -96,11 +96,11 @@ class MarkdownEditor extends AbstractField implements ProvidesFakeData, Provides
         $sanitizers = parent::getSanitizers();
 
         $sanitizers[] = function (mixed $value): mixed {
-            if ($this->allowHtml || ! is_string($value)) {
+            if (! is_string($value)) {
                 return $value;
             }
 
-            return (new HtmlSanitizer)->stripHtmlForMarkdown($value);
+            return $this->sanitizeMarkdown($value);
         };
 
         return $sanitizers;
@@ -110,17 +110,22 @@ class MarkdownEditor extends AbstractField implements ProvidesFakeData, Provides
     {
         $custom = parent::getDehydrateCallback();
 
-        if ($this->allowHtml) {
-            return $custom;
-        }
-
         return function (mixed $value, array $state = []) use ($custom): mixed {
-            if (! $this->allowHtml && is_string($value)) {
-                $value = (new HtmlSanitizer)->stripHtmlForMarkdown($value);
+            if (is_string($value)) {
+                $value = $this->sanitizeMarkdown($value);
             }
 
             return $custom !== null ? $custom($value, $state) : $value;
         };
+    }
+
+    private function sanitizeMarkdown(string $value): string
+    {
+        $sanitizer = new HtmlSanitizer;
+
+        return $this->allowHtml
+            ? $sanitizer->sanitizeMarkdownHtml($value)
+            : $sanitizer->stripHtmlForMarkdown($value);
     }
 
     /**

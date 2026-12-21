@@ -8,12 +8,13 @@ use Eidos\Forms\Exceptions\FormValidationException;
 use GdImage;
 use InvalidArgumentException;
 use RuntimeException;
+use Throwable;
 
 final class ImageProcessor
 {
     private const MAX_DIMENSION = 16_384;
 
-    private const MAX_PIXELS = 40_000_000;
+    private const MAX_PIXELS = 20_000_000;
 
     /** @var list<string> */
     private const SUPPORTED_RASTER_MIMES = [
@@ -140,6 +141,12 @@ final class ImageProcessor
             ]);
         }
 
+        if ($this->exceedsDimensionLimits($width, $height)) {
+            throw FormValidationException::withMessages([
+                'file' => ['The image dimensions exceed the maximum allowed size.'],
+            ]);
+        }
+
         $effectiveMinWidth = $minWidth ?? 0;
         $effectiveMinHeight = $minHeight ?? 0;
         if (($effectiveMinWidth > 0 && $width < $effectiveMinWidth) || ($effectiveMinHeight > 0 && $height < $effectiveMinHeight)) {
@@ -161,7 +168,7 @@ final class ImageProcessor
                 $label = $this->formatAspectRatio($aspectRatio);
 
                 throw FormValidationException::withMessages([
-                    'file' => ["The image aspect ratio must be {$label}."],
+                    'file' => [$this->aspectRatioMessage($label)],
                 ]);
             }
         }
@@ -218,6 +225,12 @@ final class ImageProcessor
             : 'application/octet-stream';
         $originalSize = (int) (filesize($sourcePath) ?: 0);
 
+        if ($this->exceedsDimensionLimits($originalWidth, $originalHeight)) {
+            throw FormValidationException::withMessages([
+                'file' => ['The image dimensions exceed the maximum allowed pixel count.'],
+            ]);
+        }
+
         $untouched = [
             'path' => $sourcePath,
             'width' => $originalWidth,
@@ -231,6 +244,10 @@ final class ImageProcessor
         ];
 
         if (! $this->isGdAvailable() || ! in_array($originalMime, self::SUPPORTED_RASTER_MIMES, true)) {
+            return $untouched;
+        }
+
+        if ($originalMime === 'image/gif' && $this->isAnimatedGif($sourcePath)) {
             return $untouched;
         }
 
@@ -254,12 +271,6 @@ final class ImageProcessor
             return $untouched;
         }
 
-        if (($originalWidth * $originalHeight) > self::MAX_PIXELS) {
-            throw FormValidationException::withMessages([
-                'file' => ['The image dimensions exceed the maximum allowed pixel count.'],
-            ]);
-        }
-
         $rawBytes = file_get_contents($sourcePath);
         if (! is_string($rawBytes) || $rawBytes === '') {
             throw FormValidationException::withMessages([
@@ -268,6 +279,7 @@ final class ImageProcessor
         }
 
         $sourceImage = @imagecreatefromstring($rawBytes);
+        unset($rawBytes);
         if (! $sourceImage instanceof GdImage) {
             throw FormValidationException::withMessages([
                 'file' => ['The uploaded image could not be decoded.'],
@@ -278,34 +290,71 @@ final class ImageProcessor
         $safeTargetWidth = max(1, $targetWidth);
         $safeTargetHeight = max(1, $targetHeight);
 
-        $destinationImage = imagecreatetruecolor($safeTargetWidth, $safeTargetHeight);
-        if (! $destinationImage instanceof GdImage) {
-            throw new RuntimeException('Failed to allocate destination image buffer.');
-        }
-
-        if (in_array($targetMime, ['image/png', 'image/webp', 'image/gif'], true)) {
-            imagealphablending($destinationImage, false);
-            imagesavealpha($destinationImage, true);
-            $transparent = imagecolorallocatealpha($destinationImage, 0, 0, 0, 127);
-            if ($transparent !== false) {
-                imagefilledrectangle($destinationImage, 0, 0, $safeTargetWidth, $safeTargetHeight, $transparent);
+        if (! $needsResize) {
+            if ($targetMime === 'image/webp' && ! imageistruecolor($sourceImage) && ! imagepalettetotruecolor($sourceImage)) {
+                throw new RuntimeException('Failed to convert palette image to truecolor.');
             }
-        }
 
-        $resampled = imagecopyresampled(
-            $destinationImage,
-            $sourceImage,
-            0,
-            0,
-            0,
-            0,
-            $safeTargetWidth,
-            $safeTargetHeight,
-            max(1, $originalWidth),
-            max(1, $originalHeight),
-        );
-        if (! $resampled) {
-            throw new RuntimeException('Failed to resample uploaded image.');
+            if (in_array($targetMime, ['image/png', 'image/webp'], true)) {
+                imagealphablending($sourceImage, false);
+                imagesavealpha($sourceImage, true);
+            } elseif ($targetMime === 'image/gif' && ! imageistruecolor($sourceImage)) {
+                $transparentIndex = imagecolortransparent($sourceImage);
+                if ($transparentIndex >= 0 && $transparentIndex < imagecolorstotal($sourceImage)) {
+                    imagecolortransparent($sourceImage, $transparentIndex);
+                }
+            }
+
+            $imageToEncode = $sourceImage;
+        } else {
+            $destinationImage = imagecreatetruecolor($safeTargetWidth, $safeTargetHeight);
+            if (! $destinationImage instanceof GdImage) {
+                throw new RuntimeException('Failed to allocate destination image buffer.');
+            }
+
+            if (in_array($targetMime, ['image/png', 'image/webp'], true)) {
+                imagealphablending($destinationImage, false);
+                imagesavealpha($destinationImage, true);
+                $transparent = imagecolorallocatealpha($destinationImage, 0, 0, 0, 127);
+                if ($transparent !== false) {
+                    imagefilledrectangle($destinationImage, 0, 0, $safeTargetWidth, $safeTargetHeight, $transparent);
+                }
+            } elseif ($targetMime === 'image/gif') {
+                imagealphablending($destinationImage, false);
+                $transparentIndex = imagecolortransparent($sourceImage);
+                if ($transparentIndex >= 0 && $transparentIndex < imagecolorstotal($sourceImage)) {
+                    $transparentColor = imagecolorsforindex($sourceImage, $transparentIndex);
+                    $destTransparent = imagecolorallocate(
+                        $destinationImage,
+                        max(0, min(255, $transparentColor['red'])),
+                        max(0, min(255, $transparentColor['green'])),
+                        max(0, min(255, $transparentColor['blue'])),
+                    );
+                    if ($destTransparent !== false) {
+                        imagefill($destinationImage, 0, 0, $destTransparent);
+                        imagecolortransparent($destinationImage, $destTransparent);
+                    }
+                }
+            }
+
+            $resampled = imagecopyresampled(
+                $destinationImage,
+                $sourceImage,
+                0,
+                0,
+                0,
+                0,
+                $safeTargetWidth,
+                $safeTargetHeight,
+                max(1, $originalWidth),
+                max(1, $originalHeight),
+            );
+            unset($sourceImage);
+            if (! $resampled) {
+                throw new RuntimeException('Failed to resample uploaded image.');
+            }
+
+            $imageToEncode = $destinationImage;
         }
 
         $outputPath = tempnam(sys_get_temp_dir(), 'fbimg_');
@@ -313,7 +362,14 @@ final class ImageProcessor
             throw new RuntimeException('Failed to allocate a temporary file for image processing.');
         }
 
-        $encoded = $this->encodeImage($destinationImage, $outputPath, $targetMime, $clampedQuality);
+        try {
+            $encoded = $this->encodeImage($imageToEncode, $outputPath, $targetMime, $clampedQuality);
+        } catch (Throwable $exception) {
+            @unlink($outputPath);
+
+            throw $exception;
+        }
+
         if (! $encoded) {
             @unlink($outputPath);
 
@@ -391,6 +447,61 @@ final class ImageProcessor
             'image/gif' => function_exists('imagegif') && imagegif($image, $outputPath),
             default => false,
         };
+    }
+
+    private function exceedsDimensionLimits(int $width, int $height): bool
+    {
+        return $width > self::MAX_DIMENSION
+            || $height > self::MAX_DIMENSION
+            || $width > intdiv(self::MAX_PIXELS, max(1, $height));
+    }
+
+    private function isAnimatedGif(string $filePath): bool
+    {
+        $handle = @fopen($filePath, 'rb');
+        if ($handle === false) {
+            return false;
+        }
+
+        $marker = "\x00\x21\xF9\x04";
+        $chunkSize = 65_536;
+        $maxScanBytes = 4_194_304;
+        $bytesRead = 0;
+        $overlap = '';
+        $count = 0;
+
+        try {
+            while (! feof($handle) && $bytesRead < $maxScanBytes) {
+                $toRead = min($chunkSize, $maxScanBytes - $bytesRead);
+                $chunk = fread($handle, $toRead);
+                if (! is_string($chunk) || $chunk === '') {
+                    break;
+                }
+
+                $bytesRead += strlen($chunk);
+                $buffer = $overlap.$chunk;
+                $count += substr_count($buffer, $marker);
+                if ($count >= 2) {
+                    return true;
+                }
+
+                $overlap = strlen($buffer) >= 3 ? substr($buffer, -3) : $buffer;
+            }
+        } finally {
+            fclose($handle);
+        }
+
+        return false;
+    }
+
+    private function aspectRatioMessage(string $label): string
+    {
+        $key = 'form-builder::form-builder.errors.image_aspect_ratio';
+        $translated = trans($key, ['ratio' => $label]);
+
+        return is_string($translated) && $translated !== '' && $translated !== $key
+            ? $translated
+            : "The image aspect ratio must be {$label}.";
     }
 
     private function formatAspectRatio(float $aspectRatio): string
