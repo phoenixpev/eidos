@@ -357,7 +357,7 @@ watch(
                         <TagsInputItemDelete
                             v-if="!isControlDisabled"
                             :aria-label="`Remove ${tagLabel(tag)}`"
-                            class="text-fb-muted hover:text-fb-foreground focus-visible:ring-fb-ring inline-flex size-4 shrink-0 items-center justify-center rounded-sm focus-visible:outline-none focus-visible:ring-2"
+                            class="fb-touch-target text-fb-muted hover:text-fb-foreground focus-visible:ring-fb-ring inline-flex shrink-0 items-center justify-center rounded-sm focus-visible:outline-none focus-visible:ring-2"
                         >
                             <svg
                                 aria-hidden="true"
