@@ -25,7 +25,10 @@ const moveUpRefs = new Map<number, HTMLButtonElement>();
 const moveDownRefs = new Map<number, HTMLButtonElement>();
 const addButtonRef = ref<HTMLButtonElement | null>(null);
 
+let isUnmounted = false;
+
 onBeforeUnmount(() => {
+    isUnmounted = true;
     keyInputRefs.clear();
     moveUpRefs.clear();
     moveDownRefs.clear();
@@ -96,6 +99,35 @@ const duplicateCounts = computed<Map<string, number>>(() => {
     return counts;
 });
 
+const duplicateKeys = computed<string[]>(() => {
+    if (!uniqueKeys.value) {
+        return [];
+    }
+    const duplicates: string[] = [];
+    for (const [key, count] of duplicateCounts.value) {
+        if (count > 1) {
+            duplicates.push(key);
+        }
+    }
+    return duplicates.sort();
+});
+
+const duplicateSummary = computed<string>(() => {
+    const keys = duplicateKeys.value;
+    if (keys.length === 0) {
+        return '';
+    }
+    return keys.map((key) => `Duplicate key "${key}". Keys must be unique.`).join(' ');
+});
+
+watch(duplicateSummary, (next, prev) => {
+    if (next && next !== prev) {
+        liveAnnouncement.value = next;
+    } else if (!next && prev && liveAnnouncement.value === prev) {
+        liveAnnouncement.value = '';
+    }
+});
+
 function getDuplicateKeyWarning(index: number): string | null {
     if (!uniqueKeys.value) {
         return null;
@@ -161,6 +193,9 @@ async function addRow(): Promise<void> {
     emit('update:modelValue', nextRows);
     liveAnnouncement.value = `Added row ${nextRows.length}.`;
     await nextTick();
+    if (isUnmounted) {
+        return;
+    }
     keyInputRefs.get(nextRows.length - 1)?.focus();
 }
 
@@ -174,6 +209,9 @@ async function removeRow(index: number): Promise<void> {
     emit('update:modelValue', nextRows);
     liveAnnouncement.value = `Removed row ${index + 1}.`;
     await nextTick();
+    if (isUnmounted) {
+        return;
+    }
     if (nextRows.length === 0) {
         addButtonRef.value?.focus();
     } else {
@@ -210,6 +248,9 @@ async function moveRow(fromIndex: number, toIndex: number, preferredDirection: '
     emit('update:modelValue', nextRows);
     liveAnnouncement.value = `Moved row ${fromIndex + 1} to position ${toIndex + 1} of ${nextRows.length}.`;
     await nextTick();
+    if (isUnmounted) {
+        return;
+    }
 
     const preferredBtn =
         preferredDirection === 'up' ? moveUpRefs.get(toIndex) : moveDownRefs.get(toIndex);
@@ -400,7 +441,6 @@ async function moveRow(fromIndex: number, toIndex: number, preferredDirection: '
                         <p
                             v-if="getDuplicateKeyWarning(index)"
                             :id="`${id}-dup-${index}`"
-                            role="status"
                             data-slot="key-value-duplicate-warning"
                             class="text-fb-warning flex items-center gap-1.5 text-start text-xs font-medium"
                         >

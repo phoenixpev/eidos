@@ -197,7 +197,7 @@ function handleDrop(targetIndex: number, event: DragEvent): void {
         :use-fieldset="true"
         :hide-chrome="true"
     >
-        <template #default="{ describedBy, invalid, required: ariaRequired }">
+        <template #default="{ describedBy, invalid }">
             <div class="space-y-2">
                 <p
                     role="status"
@@ -221,8 +221,6 @@ function handleDrop(targetIndex: number, event: DragEvent): void {
                     :id="id"
                     role="list"
                     :aria-describedby="describedBy"
-                    :aria-invalid="invalid"
-                    :aria-required="ariaRequired"
                     data-slot="field-input"
                     class="space-y-2"
                 >

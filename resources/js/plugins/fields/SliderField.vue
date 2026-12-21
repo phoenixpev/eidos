@@ -197,10 +197,10 @@ function getValueText(index: number): string {
     return formatValueLabel(val);
 }
 
-function getThumbLabel(index: number): string | undefined {
+function getThumbLabel(index: number): string {
     const baseLabel = props.field.label.trim();
     if (!isRange.value) {
-        return undefined;
+        return baseLabel || 'Value';
     }
     if (index === 0) {
         return baseLabel ? `${baseLabel} minimum` : 'Minimum value';
@@ -292,7 +292,7 @@ function handleThumbBlur(index: number, event: FocusEvent): void {
         :use-fieldset="isRange"
         :hide-chrome="true"
     >
-        <template #default="{ describedBy, invalid, required: ariaRequired }">
+        <template #default="{ describedBy, invalid }">
             <div
                 class="space-y-2"
                 :data-readonly="readonly && !disabled ? 'true' : undefined"
@@ -358,7 +358,6 @@ function handleThumbBlur(index: number, event: FocusEvent): void {
                             :aria-valuetext="getValueText(thumbIndex)"
                             :aria-describedby="describedBy"
                             :aria-invalid="invalid"
-                            :aria-required="ariaRequired"
                             :aria-readonly="readonly ? 'true' : undefined"
                             data-slot="field-input"
                             :class="

@@ -128,8 +128,12 @@ function handleInput(index: number, event: Event): void {
     if (clean.length > 1) {
         // Handle SMS autofill / multi-character input / replacing an already-filled slot
         const existing = slots.value[index] ?? '';
-        if (clean.length === 2 && existing !== '' && clean[0] === existing) {
-            const singleChar = clean[1] ?? '';
+        if (
+            clean.length === 2 &&
+            existing !== '' &&
+            (clean[0] === existing || clean[1] === existing)
+        ) {
+            const singleChar = (clean[0] === existing ? clean[1] : clean[0]) ?? '';
             const next = [...slots.value];
             next[index] = singleChar;
             target.value = singleChar;
