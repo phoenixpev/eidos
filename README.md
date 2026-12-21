@@ -452,10 +452,8 @@ Released under the [MIT License](LICENSE).
 
 ### Known Phase 1 limitations & follow-ups
 
-- **Deferred features:** Keyboard shortcuts, form-level JSON Schema / OpenAPI export, and multi-tenant resolution (tables carry a nullable `tenant_id` column seam only; non-null `tenantId` context tokens are rejected in Phase 1).
-- **Internal modal reload helper:** `didSubmitActionReload` is exported from `useFormBuilder` (and re-exported from the package root) solely so `FormModal` can avoid firing a duplicate `router.reload()` when an action already triggered one. Treat it as internal rather than a stable public API.
-- **Minor non-blocking WCAG follow-ups:**
-  - Searchable `SelectField` and `MultiSelectField` popover trigger buttons (`<button type="button">`) currently forward `:aria-required`, which is not a permitted ARIA attribute on the `button` role.
-  - `ImageUploadField` in avatar mode renders visible button text (`"Upload photo"` / `"Change photo"`) while setting `aria-label` to `` `Upload ${field.label}` `` / `` `Change ${field.label}` ``, which can diverge from WCAG 2.5.3 Label in Name when `field.label` does not include `"photo"`.
-- **Client-side password stripping on explicit drafts:** `DraftController::store()` strips `PasswordInput` and `excludeFromDrafts()` fields on the server before persisting, but `useFormBuilder::saveDraft()` currently sends the cloned form values object on the `POST /_form-builder/{formKey}/drafts` request rather than stripping excluded draft fields client-side before transmission.
-- **Dev-only npm audit advisories:** Root `devDependencies` currently surface 4 moderate advisories in transitive `glob` (`13.0.7`) and `minimatch` (`10.2.6`) via `@vue/test-utils` (`js-beautify`). Production/runtime dependencies are unaffected.
+- **Deferred features:** Keyboard shortcuts, form-level JSON Schema / OpenAPI export, and multi-tenant resolution (`form_drafts` and `form_autosaves` include a nullable `tenant_id` column seam only; non-null `tenantId` context tokens are rejected in Phase 1).
+- **Minor non-blocking accessibility notes:**
+  - Opt-in non-searchable remote `SelectField` (`remote` with explicit `searchable: false`) nests `<RemoteOptionsFooter>` inside Reka UI's `<SelectContent>` (`role="listbox"`).
+  - Compact clear and chip-remove buttons meet WCAG 2.5.8 AA without using `fb-touch-target` on coarse pointers.
+- **Operational caveats:** See [Security & Operational Notes](#security--operational-notes) for pre-existing un-enveloped dev `form_drafts` / `form_autosaves` rows (encrypted fields decrypt to `null`) and `OptimisticLockGuard` initialization on newly created models with SQL-default `version` columns (`->refresh()` or `protected $attributes = ['version' => 1];`).
