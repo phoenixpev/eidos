@@ -1,0 +1,1688 @@
+{
+    "version": 1,
+    "description": "Canonical shared PHP/TS Formula Parser & Evaluator parity fixture (Sub-Epic 2D.1). frames is ordered outermost-to-innermost row objects excluding root state.",
+    "today": "2026-12-21",
+    "parseCases": [
+        {
+            "name": "integer literal",
+            "expression": "42",
+            "expectedAst": {
+                "type": "literal",
+                "value": 42
+            }
+        },
+        {
+            "name": "float literal",
+            "expression": "3.14",
+            "expectedAst": {
+                "type": "literal",
+                "value": 3.14
+            }
+        },
+        {
+            "name": "single-quoted string literal with escapes",
+            "expression": "'it\\'s\\nok\\t\\\\'",
+            "expectedAst": {
+                "type": "literal",
+                "value": "it's\nok\t\\"
+            }
+        },
+        {
+            "name": "double-quoted string literal with escapes",
+            "expression": "\"say \\\"hi\\\"\\r\"",
+            "expectedAst": {
+                "type": "literal",
+                "value": "say \"hi\"\r"
+            }
+        },
+        {
+            "name": "boolean and null literals",
+            "expression": "true && !false && (null == null)",
+            "expectedAst": {
+                "type": "binary",
+                "op": "&&",
+                "left": {
+                    "type": "binary",
+                    "op": "&&",
+                    "left": {
+                        "type": "literal",
+                        "value": true
+                    },
+                    "right": {
+                        "type": "unary",
+                        "op": "!",
+                        "arg": {
+                            "type": "literal",
+                            "value": false
+                        }
+                    }
+                },
+                "right": {
+                    "type": "binary",
+                    "op": "==",
+                    "left": {
+                        "type": "literal",
+                        "value": null
+                    },
+                    "right": {
+                        "type": "literal",
+                        "value": null
+                    }
+                }
+            }
+        },
+        {
+            "name": "root nested and indexed ref path",
+            "expression": "billing.items.0.qty",
+            "expectedAst": {
+                "type": "ref",
+                "path": "billing.items.0.qty"
+            }
+        },
+        {
+            "name": "relative current row and wildcard path",
+            "expression": "$.sub_items.*.amount",
+            "expectedAst": {
+                "type": "ref",
+                "path": "$.sub_items.*.amount"
+            }
+        },
+        {
+            "name": "relative parent and grandparent path",
+            "expression": "../currency == ../../default_currency",
+            "expectedAst": {
+                "type": "binary",
+                "op": "==",
+                "left": {
+                    "type": "ref",
+                    "path": "../currency"
+                },
+                "right": {
+                    "type": "ref",
+                    "path": "../../default_currency"
+                }
+            }
+        },
+        {
+            "name": "computed variable ref strips leading dollar",
+            "expression": "$risk_score + $_bonus1",
+            "expectedAst": {
+                "type": "binary",
+                "op": "+",
+                "left": {
+                    "type": "var",
+                    "name": "risk_score"
+                },
+                "right": {
+                    "type": "var",
+                    "name": "_bonus1"
+                }
+            }
+        },
+        {
+            "name": "operator precedence multiply before add",
+            "expression": "a + b * 2",
+            "expectedAst": {
+                "type": "binary",
+                "op": "+",
+                "left": {
+                    "type": "ref",
+                    "path": "a"
+                },
+                "right": {
+                    "type": "binary",
+                    "op": "*",
+                    "left": {
+                        "type": "ref",
+                        "path": "b"
+                    },
+                    "right": {
+                        "type": "literal",
+                        "value": 2
+                    }
+                }
+            }
+        },
+        {
+            "name": "parentheses override precedence without wrapper node",
+            "expression": "(a + b) * 2",
+            "expectedAst": {
+                "type": "binary",
+                "op": "*",
+                "left": {
+                    "type": "binary",
+                    "op": "+",
+                    "left": {
+                        "type": "ref",
+                        "path": "a"
+                    },
+                    "right": {
+                        "type": "ref",
+                        "path": "b"
+                    }
+                },
+                "right": {
+                    "type": "literal",
+                    "value": 2
+                }
+            }
+        },
+        {
+            "name": "left associativity for subtraction and division",
+            "expression": "10 - 3 - 2 + 24 / 6 / 2",
+            "expectedAst": {
+                "type": "binary",
+                "op": "+",
+                "left": {
+                    "type": "binary",
+                    "op": "-",
+                    "left": {
+                        "type": "binary",
+                        "op": "-",
+                        "left": {
+                            "type": "literal",
+                            "value": 10
+                        },
+                        "right": {
+                            "type": "literal",
+                            "value": 3
+                        }
+                    },
+                    "right": {
+                        "type": "literal",
+                        "value": 2
+                    }
+                },
+                "right": {
+                    "type": "binary",
+                    "op": "/",
+                    "left": {
+                        "type": "binary",
+                        "op": "/",
+                        "left": {
+                            "type": "literal",
+                            "value": 24
+                        },
+                        "right": {
+                            "type": "literal",
+                            "value": 6
+                        }
+                    },
+                    "right": {
+                        "type": "literal",
+                        "value": 2
+                    }
+                }
+            }
+        },
+        {
+            "name": "full precedence chain or and eq cmp add mul unary",
+            "expression": "a || b && c == d != e < f <= g > h >= i + j - k * -l % +m",
+            "expectedAst": {
+                "type": "binary",
+                "op": "||",
+                "left": {
+                    "type": "ref",
+                    "path": "a"
+                },
+                "right": {
+                    "type": "binary",
+                    "op": "&&",
+                    "left": {
+                        "type": "ref",
+                        "path": "b"
+                    },
+                    "right": {
+                        "type": "binary",
+                        "op": "!=",
+                        "left": {
+                            "type": "binary",
+                            "op": "==",
+                            "left": {
+                                "type": "ref",
+                                "path": "c"
+                            },
+                            "right": {
+                                "type": "ref",
+                                "path": "d"
+                            }
+                        },
+                        "right": {
+                            "type": "binary",
+                            "op": ">=",
+                            "left": {
+                                "type": "binary",
+                                "op": ">",
+                                "left": {
+                                    "type": "binary",
+                                    "op": "<=",
+                                    "left": {
+                                        "type": "binary",
+                                        "op": "<",
+                                        "left": {
+                                            "type": "ref",
+                                            "path": "e"
+                                        },
+                                        "right": {
+                                            "type": "ref",
+                                            "path": "f"
+                                        }
+                                    },
+                                    "right": {
+                                        "type": "ref",
+                                        "path": "g"
+                                    }
+                                },
+                                "right": {
+                                    "type": "ref",
+                                    "path": "h"
+                                }
+                            },
+                            "right": {
+                                "type": "binary",
+                                "op": "-",
+                                "left": {
+                                    "type": "binary",
+                                    "op": "+",
+                                    "left": {
+                                        "type": "ref",
+                                        "path": "i"
+                                    },
+                                    "right": {
+                                        "type": "ref",
+                                        "path": "j"
+                                    }
+                                },
+                                "right": {
+                                    "type": "binary",
+                                    "op": "%",
+                                    "left": {
+                                        "type": "binary",
+                                        "op": "*",
+                                        "left": {
+                                            "type": "ref",
+                                            "path": "k"
+                                        },
+                                        "right": {
+                                            "type": "unary",
+                                            "op": "-",
+                                            "arg": {
+                                                "type": "ref",
+                                                "path": "l"
+                                            }
+                                        }
+                                    },
+                                    "right": {
+                                        "type": "unary",
+                                        "op": "+",
+                                        "arg": {
+                                            "type": "ref",
+                                            "path": "m"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        {
+            "name": "right-associative unary chain",
+            "expression": "--5",
+            "expectedAst": {
+                "type": "unary",
+                "op": "-",
+                "arg": {
+                    "type": "unary",
+                    "op": "-",
+                    "arg": {
+                        "type": "literal",
+                        "value": 5
+                    }
+                }
+            }
+        },
+        {
+            "name": "function names normalized to lowercase and allow whitespace before paren",
+            "expression": "addDays (start_date, countFilled(items.*.name))",
+            "expectedAst": {
+                "type": "call",
+                "fn": "adddays",
+                "args": [
+                    {
+                        "type": "ref",
+                        "path": "start_date"
+                    },
+                    {
+                        "type": "call",
+                        "fn": "countfilled",
+                        "args": [
+                            {
+                                "type": "ref",
+                                "path": "items.*.name"
+                            }
+                        ]
+                    }
+                ]
+            }
+        },
+        {
+            "name": "keyword followed by dot parses as ref path",
+            "expression": "true.flag",
+            "expectedAst": {
+                "type": "ref",
+                "path": "true.flag"
+            }
+        },
+        {
+            "name": "wildcard segment disambiguated from multiplication operator",
+            "expression": "sum(items.*.total) * 2",
+            "expectedAst": {
+                "type": "binary",
+                "op": "*",
+                "left": {
+                    "type": "call",
+                    "fn": "sum",
+                    "args": [
+                        {
+                            "type": "ref",
+                            "path": "items.*.total"
+                        }
+                    ]
+                },
+                "right": {
+                    "type": "literal",
+                    "value": 2
+                }
+            }
+        }
+    ],
+    "invalidCases": [
+        {
+            "name": "rejects empty formula",
+            "expression": "",
+            "expectedErrorCode": "formula_empty"
+        },
+        {
+            "name": "rejects whitespace-only formula",
+            "expression": "   \t\n  ",
+            "expectedErrorCode": "formula_empty"
+        },
+        {
+            "name": "rejects expression exceeding 2048 ASCII bytes",
+            "expression": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "expectedErrorCode": "formula_too_long"
+        },
+        {
+            "name": "rejects expression exceeding 2048 UTF-8 bytes even under 2048 chars",
+            "expression": "'ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé'",
+            "expectedErrorCode": "formula_too_long"
+        },
+        {
+            "name": "rejects AST depth exceeding 32 via nested function calls",
+            "expression": "abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(1)))))))))))))))))))))))))))))))))))",
+            "expectedErrorCode": "formula_depth_exceeded"
+        },
+        {
+            "name": "rejects parser nesting depth exceeding 32 via nested parentheses",
+            "expression": "(((((((((((((((((((((((((((((((((((1)))))))))))))))))))))))))))))))))))",
+            "expectedErrorCode": "formula_depth_exceeded"
+        },
+        {
+            "name": "rejects AST depth exceeding 32 via left-associative binary chain",
+            "expression": "1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1",
+            "expectedErrorCode": "formula_depth_exceeded"
+        },
+        {
+            "name": "rejects function call exceeding 32 arguments",
+            "expression": "sum(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33)",
+            "expectedErrorCode": "invalid_arity"
+        },
+        {
+            "name": "rejects today() with argument",
+            "expression": "today(1)",
+            "expectedErrorCode": "invalid_arity"
+        },
+        {
+            "name": "rejects round() with zero arguments",
+            "expression": "round()",
+            "expectedErrorCode": "invalid_arity"
+        },
+        {
+            "name": "rejects round() with three arguments",
+            "expression": "round(1, 2, 3)",
+            "expectedErrorCode": "invalid_arity"
+        },
+        {
+            "name": "rejects clamp() with two arguments",
+            "expression": "clamp(1, 2)",
+            "expectedErrorCode": "invalid_arity"
+        },
+        {
+            "name": "rejects ifEmpty() with one argument",
+            "expression": "ifEmpty(a)",
+            "expectedErrorCode": "invalid_arity"
+        },
+        {
+            "name": "rejects unknown function eval()",
+            "expression": "eval('1+1')",
+            "expectedErrorCode": "unknown_function"
+        },
+        {
+            "name": "rejects keyword true() as unknown function",
+            "expression": "true()",
+            "expectedErrorCode": "unknown_function"
+        },
+        {
+            "name": "rejects prototype pollution __proto__ root path",
+            "expression": "__proto__.polluted",
+            "expectedErrorCode": "invalid_path"
+        },
+        {
+            "name": "rejects prototype pollution __proto__ nested path",
+            "expression": "user.__proto__",
+            "expectedErrorCode": "invalid_path"
+        },
+        {
+            "name": "rejects prototype pollution constructor segment",
+            "expression": "a.constructor.b",
+            "expectedErrorCode": "invalid_path"
+        },
+        {
+            "name": "rejects prototype pollution prototype in relative path",
+            "expression": "$.prototype",
+            "expectedErrorCode": "invalid_path"
+        },
+        {
+            "name": "rejects prototype pollution constructor in parent path",
+            "expression": "../constructor.name",
+            "expectedErrorCode": "invalid_path"
+        },
+        {
+            "name": "rejects bare dollar sign",
+            "expression": "$",
+            "expectedErrorCode": "invalid_path"
+        },
+        {
+            "name": "rejects trailing dot in current row path",
+            "expression": "$.",
+            "expectedErrorCode": "invalid_path"
+        },
+        {
+            "name": "rejects parent prefix without segment",
+            "expression": "../",
+            "expectedErrorCode": "invalid_path"
+        },
+        {
+            "name": "rejects trailing comma in function arguments",
+            "expression": "round(1, )",
+            "expectedErrorCode": "syntax_error"
+        },
+        {
+            "name": "rejects unclosed parenthesis",
+            "expression": "(1 + 2",
+            "expectedErrorCode": "syntax_error"
+        },
+        {
+            "name": "rejects scientific notation numeric literal",
+            "expression": "1e5",
+            "expectedErrorCode": "syntax_error"
+        },
+        {
+            "name": "rejects leading-dot numeric literal",
+            "expression": ".5",
+            "expectedErrorCode": "syntax_error"
+        },
+        {
+            "name": "rejects single assignment operator",
+            "expression": "a = 1",
+            "expectedErrorCode": "syntax_error"
+        },
+        {
+            "name": "rejects single ampersand",
+            "expression": "a & b",
+            "expectedErrorCode": "syntax_error"
+        },
+        {
+            "name": "rejects single pipe",
+            "expression": "a | b",
+            "expectedErrorCode": "syntax_error"
+        },
+        {
+            "name": "rejects unterminated string literal",
+            "expression": "'hello",
+            "expectedErrorCode": "syntax_error"
+        }
+    ],
+    "evalCases": [
+        {
+            "name": "precedence multiply before add evaluates correctly",
+            "expression": "a + b * 2",
+            "state": {
+                "a": 3,
+                "b": 4
+            },
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": 11
+        },
+        {
+            "name": "subtraction and division are left-associative",
+            "expression": "10 - 3 - 2 + 24 / 6 / 2",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": 7
+        },
+        {
+            "name": "binary plus coerces numeric strings instead of concatenating",
+            "expression": "'1' + '2'",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": 3
+        },
+        {
+            "name": "binary plus returns null for non-numeric string",
+            "expression": "'abc' + 1",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": null
+        },
+        {
+            "name": "binary plus returns null for boolean",
+            "expression": "true + 1",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": null
+        },
+        {
+            "name": "toNumber rejects scientific notation hex NaN Infinity and empty string",
+            "expression": "a + 1",
+            "state": {
+                "a": "1e5"
+            },
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": null
+        },
+        {
+            "name": "toNumber rejects hex string",
+            "expression": "a + 1",
+            "state": {
+                "a": "0x10"
+            },
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": null
+        },
+        {
+            "name": "toNumber rejects NaN string",
+            "expression": "a + 1",
+            "state": {
+                "a": "NaN"
+            },
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": null
+        },
+        {
+            "name": "toNumber rejects Infinity string",
+            "expression": "a + 1",
+            "state": {
+                "a": "Infinity"
+            },
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": null
+        },
+        {
+            "name": "toNumber rejects empty string",
+            "expression": "'' + 1",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": null
+        },
+        {
+            "name": "toNumber accepts trimmed signed decimal string",
+            "expression": "a + b",
+            "state": {
+                "a": "  -2.5 ",
+                "b": "+.5"
+            },
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": -2
+        },
+        {
+            "name": "arithmetic propagates null",
+            "expression": "a * 5",
+            "state": {
+                "a": null
+            },
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": null
+        },
+        {
+            "name": "division by zero returns null",
+            "expression": "total / qty",
+            "state": {
+                "total": 100,
+                "qty": 0
+            },
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": null
+        },
+        {
+            "name": "modulo by zero returns null",
+            "expression": "10 % 0",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": null
+        },
+        {
+            "name": "modulo sign matches dividend",
+            "expression": "-5.5 % 2",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": -1.5
+        },
+        {
+            "name": "negative zero normalizes to positive zero",
+            "expression": "0 * -5",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": 0
+        },
+        {
+            "name": "unary operators handle strings null and booleans",
+            "expression": "-'4.5'",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": -4.5
+        },
+        {
+            "name": "unary minus on invalid string returns null",
+            "expression": "-'bad'",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": null
+        },
+        {
+            "name": "unary not treats string zero as truthy",
+            "expression": "!'0'",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": false
+        },
+        {
+            "name": "unary not treats zero empty string empty array and null as falsy",
+            "expression": "!0 && !'' && !items && !null",
+            "state": {
+                "items": []
+            },
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": true
+        },
+        {
+            "name": "equality matches int and float numerically",
+            "expression": "10 == 10.0",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": true
+        },
+        {
+            "name": "equality does not coerce string to number",
+            "expression": "'10' == 10",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": false
+        },
+        {
+            "name": "equality does not match false and zero",
+            "expression": "false == 0",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": false
+        },
+        {
+            "name": "equality matches null and null",
+            "expression": "null == null",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": true
+        },
+        {
+            "name": "inequality compares strictly",
+            "expression": "null != ''",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": true
+        },
+        {
+            "name": "ordering compares numeric values",
+            "expression": "a < b && b <= c && c > a && c >= b",
+            "state": {
+                "a": 2,
+                "b": "10",
+                "c": 10
+            },
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": true
+        },
+        {
+            "name": "ordering compares valid ISO dates lexicographically",
+            "expression": "'2026-01-01' < '2026-12-31'",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": true
+        },
+        {
+            "name": "ordering returns false for incompatible types",
+            "expression": "'abc' < 5",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": false
+        },
+        {
+            "name": "ordering returns false when operand is null",
+            "expression": "null <= 5",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": false
+        },
+        {
+            "name": "logical and/or return strict boolean values",
+            "expression": "'0' && 5",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": true
+        },
+        {
+            "name": "logical or returns strict boolean false when both operands falsy",
+            "expression": "0 || ''",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": false
+        },
+        {
+            "name": "logical and short-circuits right operand",
+            "expression": "false && (1 / 0)",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": false
+        },
+        {
+            "name": "logical or short-circuits right operand",
+            "expression": "true || (1 / 0)",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": true
+        },
+        {
+            "name": "round half away from zero matches PHP and TS for 1.005",
+            "expression": "round(1.005, 2)",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": 1.01
+        },
+        {
+            "name": "round half away from zero for negative half",
+            "expression": "round(-1.5, 0)",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": -2
+        },
+        {
+            "name": "round defaults precision to zero",
+            "expression": "round(2.5)",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": 3
+        },
+        {
+            "name": "round normalizes negative zero result to positive zero",
+            "expression": "round(-0.001, 2)",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": 0
+        },
+        {
+            "name": "round rejects negative precision",
+            "expression": "round(12.34, -1)",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": null
+        },
+        {
+            "name": "round rejects precision above 10",
+            "expression": "round(12.34, 11)",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": null
+        },
+        {
+            "name": "round rejects non-integer precision",
+            "expression": "round(12.34, 1.5)",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": null
+        },
+        {
+            "name": "floor handles positive and negative values",
+            "expression": "floor(-3.1)",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": -4
+        },
+        {
+            "name": "floor returns null for non-numeric input",
+            "expression": "floor('x')",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": null
+        },
+        {
+            "name": "ceil handles positive values",
+            "expression": "ceil(3.1)",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": 4
+        },
+        {
+            "name": "ceil normalizes negative zero",
+            "expression": "ceil(-0.5)",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": 0
+        },
+        {
+            "name": "abs returns magnitude or null",
+            "expression": "abs(-7.5)",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": 7.5
+        },
+        {
+            "name": "abs propagates null",
+            "expression": "abs(null)",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": null
+        },
+        {
+            "name": "min flattens arrays and skips non-numeric values",
+            "expression": "min(items.*.price, '5', null, true)",
+            "state": {
+                "items": [
+                    {
+                        "price": 10
+                    },
+                    {
+                        "price": null
+                    },
+                    {
+                        "price": -2
+                    },
+                    {
+                        "price": "bad"
+                    }
+                ]
+            },
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": -2
+        },
+        {
+            "name": "min returns null on empty array",
+            "expression": "min(items.*.price)",
+            "state": {
+                "items": []
+            },
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": null
+        },
+        {
+            "name": "max flattens arrays and skips non-numeric values",
+            "expression": "max(items.*.price, '25', null, -2)",
+            "state": {
+                "items": [
+                    {
+                        "price": 10
+                    },
+                    {
+                        "price": "skip"
+                    }
+                ]
+            },
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": 25
+        },
+        {
+            "name": "max returns null when no numeric items exist",
+            "expression": "max(null, 'nope', false)",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": null
+        },
+        {
+            "name": "clamp caps high value",
+            "expression": "clamp(15, 0, 10)",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": 10
+        },
+        {
+            "name": "clamp raises low value",
+            "expression": "clamp(-5, 0, 10)",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": 0
+        },
+        {
+            "name": "clamp keeps in-range value",
+            "expression": "clamp(5, 0, 10)",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": 5
+        },
+        {
+            "name": "clamp returns null when lo greater than hi",
+            "expression": "clamp(5, 10, 0)",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": null
+        },
+        {
+            "name": "clamp propagates null argument",
+            "expression": "clamp(null, 0, 10)",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": null
+        },
+        {
+            "name": "sum aggregates wildcard values skipping nulls and non-numeric entries",
+            "expression": "sum(items.*.total)",
+            "state": {
+                "items": [
+                    {
+                        "total": 10
+                    },
+                    {
+                        "total": "20.5"
+                    },
+                    {
+                        "total": null
+                    },
+                    {
+                        "total": "abc"
+                    },
+                    {
+                        "total": true
+                    },
+                    {
+                        "total": 4.5
+                    }
+                ]
+            },
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": 35
+        },
+        {
+            "name": "sum returns zero on empty wildcard list",
+            "expression": "sum(items.*.total)",
+            "state": {
+                "items": []
+            },
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": 0
+        },
+        {
+            "name": "sum returns zero when all items are non-numeric",
+            "expression": "sum(null, 'abc', true)",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": 0
+        },
+        {
+            "name": "avg averages numeric items ignoring null and non-numeric",
+            "expression": "avg(items.*.score)",
+            "state": {
+                "items": [
+                    {
+                        "score": 10
+                    },
+                    {
+                        "score": null
+                    },
+                    {
+                        "score": 20
+                    },
+                    {
+                        "score": "x"
+                    },
+                    {
+                        "score": 30
+                    }
+                ]
+            },
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": 20
+        },
+        {
+            "name": "avg returns null on empty wildcard list",
+            "expression": "avg(items.*.score)",
+            "state": {
+                "items": []
+            },
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": null
+        },
+        {
+            "name": "count returns array length including null leaf entries from wildcard",
+            "expression": "count(items.*.name)",
+            "state": {
+                "items": [
+                    {
+                        "name": "Alice"
+                    },
+                    {
+                        "other": 1
+                    },
+                    {
+                        "name": ""
+                    }
+                ]
+            },
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": 3
+        },
+        {
+            "name": "count returns 0 for null and 1 for scalar or object",
+            "expression": "count(null) + count(obj) + count(label)",
+            "state": {
+                "obj": {
+                    "a": 1,
+                    "b": 2
+                },
+                "label": "hello"
+            },
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": 2
+        },
+        {
+            "name": "countFilled skips empty values and preserves 0 string zero and false",
+            "expression": "countFilled(items.*.name, 0, '0', false, '', '   ', null, empty_arr)",
+            "state": {
+                "items": [
+                    {
+                        "name": "Alice"
+                    },
+                    {
+                        "name": ""
+                    },
+                    {
+                        "name": "   "
+                    },
+                    {
+                        "other": 1
+                    }
+                ],
+                "empty_arr": []
+            },
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": 4
+        },
+        {
+            "name": "iif returns then branch lazily when condition is true",
+            "expression": "iif(qty > 0, total / qty, 0)",
+            "state": {
+                "qty": 4,
+                "total": 100
+            },
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": 25
+        },
+        {
+            "name": "iif returns else branch lazily avoiding division by zero",
+            "expression": "iif(qty > 0, total / qty, 0)",
+            "state": {
+                "qty": 0,
+                "total": 100
+            },
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": 0
+        },
+        {
+            "name": "coalesce keeps whitespace string because only null and empty string are skipped",
+            "expression": "coalesce(null, '', '  ', 'fallback')",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": "  "
+        },
+        {
+            "name": "coalesce keeps zero false and string zero",
+            "expression": "coalesce(null, '', 0, 'fallback')",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": 0
+        },
+        {
+            "name": "coalesce preserves false",
+            "expression": "coalesce(null, '', false, 'fallback')",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": false
+        },
+        {
+            "name": "coalesce returns null when all arguments are null or empty string",
+            "expression": "coalesce(null, '', null)",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": null
+        },
+        {
+            "name": "ifEmpty replaces whitespace-only string",
+            "expression": "ifEmpty('   ', 'fallback')",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": "fallback"
+        },
+        {
+            "name": "ifEmpty replaces empty array",
+            "expression": "ifEmpty(items, 'none')",
+            "state": {
+                "items": []
+            },
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": "none"
+        },
+        {
+            "name": "ifEmpty preserves zero false and string zero",
+            "expression": "ifEmpty(0, 'fallback') == 0 && ifEmpty(false, 'fallback') == false && ifEmpty('0', 'fallback') == '0'",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": true
+        },
+        {
+            "name": "today returns injected ISO date override",
+            "expression": "today()",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": "2026-12-21"
+        },
+        {
+            "name": "addDays adds positive days",
+            "expression": "addDays('2026-01-10', 7)",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": "2026-01-17"
+        },
+        {
+            "name": "addDays handles leap year Feb 29",
+            "expression": "addDays('2024-02-28', 1)",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": "2024-02-29"
+        },
+        {
+            "name": "addDays handles non-leap year rollover",
+            "expression": "addDays('2026-02-28', 1)",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": "2026-03-01"
+        },
+        {
+            "name": "addDays handles negative days across year boundary",
+            "expression": "addDays('2026-01-10', -15)",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": "2025-12-26"
+        },
+        {
+            "name": "addDays truncates fractional days toward zero",
+            "expression": "addDays('2026-01-10', -2.9)",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": "2026-01-08"
+        },
+        {
+            "name": "addDays accepts ISO datetime prefix",
+            "expression": "addDays('2026-01-10T12:00:00Z', 3)",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": "2026-01-13"
+        },
+        {
+            "name": "addDays rejects invalid Gregorian date Feb 30",
+            "expression": "addDays('2026-02-30', 1)",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": null
+        },
+        {
+            "name": "addDays rejects Feb 29 on non-leap year",
+            "expression": "addDays('2025-02-29', 1)",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": null
+        },
+        {
+            "name": "addDays rejects out-of-range offset",
+            "expression": "addDays('2026-01-10', 365001)",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": null
+        },
+        {
+            "name": "diffDays returns positive day difference",
+            "expression": "diffDays('2026-01-10', '2026-01-03')",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": 7
+        },
+        {
+            "name": "diffDays returns negative day difference",
+            "expression": "diffDays('2026-01-03', '2026-01-10')",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": -7
+        },
+        {
+            "name": "diffDays accounts for leap year",
+            "expression": "diffDays('2024-03-01', '2024-02-28')",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": 2
+        },
+        {
+            "name": "diffDays rejects invalid dates",
+            "expression": "diffDays('2026-02-28', 'not-a-date')",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": null
+        },
+        {
+            "name": "concat coerces scalars and skips arrays and objects",
+            "expression": "concat('A', null, 42, true, false, items, obj, 'Z')",
+            "state": {
+                "items": [
+                    1,
+                    2
+                ],
+                "obj": {
+                    "k": "v"
+                }
+            },
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": "A42truefalseZ"
+        },
+        {
+            "name": "lower converts UTF-8 string to lowercase",
+            "expression": "lower('HeLLo CAFÉ')",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": "hello café"
+        },
+        {
+            "name": "lower coerces number and rejects bool null array",
+            "expression": "concat(lower(42), lower(true), lower(null), lower(items))",
+            "state": {
+                "items": [
+                    1
+                ]
+            },
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": "42"
+        },
+        {
+            "name": "upper converts UTF-8 string to uppercase",
+            "expression": "upper('heLLo café')",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": "HELLO CAFÉ"
+        },
+        {
+            "name": "len counts UTF-8 code points including emoji",
+            "expression": "len('café🚀')",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": 5
+        },
+        {
+            "name": "len counts list length and returns 0 for null",
+            "expression": "len(items) + len(null)",
+            "state": {
+                "items": [
+                    "a",
+                    "b",
+                    "c"
+                ]
+            },
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": 3
+        },
+        {
+            "name": "len returns null for numbers booleans and objects",
+            "expression": "len(42) == null && len(true) == null && len(obj) == null",
+            "state": {
+                "obj": {
+                    "a": 1
+                }
+            },
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": true
+        },
+        {
+            "name": "resolves root nested and indexed paths",
+            "expression": "billing.tax_rate * items.0.qty",
+            "state": {
+                "billing": {
+                    "tax_rate": 0.2
+                },
+                "items": [
+                    {
+                        "qty": 5
+                    }
+                ]
+            },
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": 1
+        },
+        {
+            "name": "resolves current row parent frame and grandparent root paths",
+            "expression": "$.qty * $.unit_price * (1 - ../../discount) + ../fee",
+            "state": {
+                "discount": 0.1
+            },
+            "frames": [
+                {
+                    "fee": 5,
+                    "currency": "USD"
+                },
+                {
+                    "qty": 2,
+                    "unit_price": 50
+                }
+            ],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": 95
+        },
+        {
+            "name": "stepping above root returns null",
+            "expression": "../../../missing",
+            "state": {
+                "missing": 10
+            },
+            "frames": [
+                {
+                    "qty": 1
+                }
+            ],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": null
+        },
+        {
+            "name": "resolves relative nested wildcard path",
+            "expression": "sum($.sub_items.*.amount)",
+            "state": [],
+            "frames": [
+                {
+                    "sub_items": [
+                        {
+                            "amount": 10
+                        },
+                        {
+                            "amount": 15.5
+                        },
+                        {
+                            "other": "ignored"
+                        }
+                    ]
+                }
+            ],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": 25.5
+        },
+        {
+            "name": "resolves multi-level nested wildcard path across empty and non-array rows",
+            "expression": "sum(items.*.sub_items.*.amount)",
+            "state": {
+                "items": [
+                    {
+                        "sub_items": [
+                            {
+                                "amount": 3
+                            },
+                            {
+                                "amount": 7
+                            }
+                        ]
+                    },
+                    {
+                        "sub_items": []
+                    },
+                    {
+                        "sub_items": "not-a-list"
+                    },
+                    [],
+                    {
+                        "sub_items": [
+                            {
+                                "amount": 5
+                            }
+                        ]
+                    }
+                ]
+            },
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": 15
+        },
+        {
+            "name": "resolves computed variables and defaults missing variable to null",
+            "expression": "iif($missing == null, $subtotal * (1 + $tax_rate), 0)",
+            "state": [],
+            "frames": [],
+            "variables": {
+                "subtotal": 200,
+                "tax_rate": 0.25
+            },
+            "today": "2026-12-21",
+            "expected": 250
+        },
+        {
+            "name": "missing wildcard root yields zero for sum and null for avg",
+            "expression": "iif(avg(absent.*.val) == null, sum(absent.*.val), -1)",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "today": "2026-12-21",
+            "expected": 0
+        }
+    ]
+}
