@@ -538,9 +538,9 @@ describe('Sub-Epic 3C frontend wiring & integration', () => {
         expect(banner.exists()).toBe(true);
         expect(banner.attributes('role')).toBeUndefined();
         expect(banner.text()).toContain('Maya is also viewing this form');
-        expect(banner.text()).toContain('notes');
+        expect(banner.text()).toContain('Notes');
         expect(presenceLiveRegion.text()).toContain('Maya is also viewing this form');
-        expect(presenceLiveRegion.text()).toContain('notes');
+        expect(presenceLiveRegion.text()).toContain('Notes');
         expect(wrapper.vm.runtime.softLockedFields?.value).toEqual(['notes']);
 
         harness.emitJoining({ id: 3, name: 'Leo' });
