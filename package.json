@@ -51,6 +51,7 @@
         "@lucide/vue": "^1.0.0",
         "@playwright/test": "^1.66.1",
         "@tailwindcss/vite": "^4.0.0",
+        "@tanstack/vue-virtual": "^3.14.4",
         "@types/node": "^26.0.0",
         "@vitejs/plugin-vue": "^6.0.0",
         "@vue/language-core": "^3.2.4",
