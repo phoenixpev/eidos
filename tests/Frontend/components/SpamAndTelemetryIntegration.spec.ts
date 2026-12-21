@@ -23,8 +23,8 @@ type InertiaActiveVisit = Parameters<NonNullable<InertiaPostOptions['onFinish']>
 const mockedState = vi.hoisted(() => ({
     capturedXhr: [] as CapturedXhrRequest[],
     currentPage: { props: {}, flash: undefined } as Record<string, unknown>,
-    precogStatus: 200,
-    precogBody: '{}',
+    precogStatus: 204,
+    precogBody: '',
 }));
 
 vi.mock('@inertiajs/vue3', async (importOriginal) => {
@@ -58,6 +58,7 @@ class FakeXMLHttpRequest {
     private reqMethod = 'GET';
     private reqUrl = '';
     private reqHeaders: Record<string, string> = {};
+    private resHeaders: Record<string, string> = {};
     private listeners = new Map<string, Set<() => void>>();
 
     open(method: string, url: string): void {
@@ -72,11 +73,13 @@ class FakeXMLHttpRequest {
     }
 
     getAllResponseHeaders(): string {
-        return 'content-type: application/json\r\n';
+        return Object.entries(this.resHeaders)
+            .map(([k, v]) => `${k}: ${v}`)
+            .join('\r\n');
     }
 
     getResponseHeader(name: string): string | null {
-        return name.toLowerCase() === 'content-type' ? 'application/json' : null;
+        return this.resHeaders[name.toLowerCase()] ?? null;
     }
 
     addEventListener(type: string, listener: () => void): void {
@@ -110,8 +113,23 @@ class FakeXMLHttpRequest {
             data: parsed,
         });
 
+        this.resHeaders =
+            mockedState.precogStatus === 204
+                ? {
+                      precognition: 'true',
+                      'precognition-success': 'true',
+                  }
+                : {
+                      'content-type': 'application/json',
+                      precognition: 'true',
+                  };
         this.status = mockedState.precogStatus;
-        this.statusText = mockedState.precogStatus === 200 ? 'OK' : 'Unprocessable Entity';
+        this.statusText =
+            mockedState.precogStatus === 204
+                ? 'No Content'
+                : mockedState.precogStatus === 200
+                  ? 'OK'
+                  : 'Unprocessable Entity';
         this.responseText = mockedState.precogBody;
         this.response = mockedState.precogBody;
         this.readyState = 4;
@@ -289,8 +307,8 @@ describe('Spam and Telemetry Integration', () => {
     beforeEach(() => {
         mockedState.capturedXhr = [];
         mockedState.currentPage = { props: {}, flash: undefined };
-        mockedState.precogStatus = 200;
-        mockedState.precogBody = '{}';
+        mockedState.precogStatus = 204;
+        mockedState.precogBody = '';
         vi.stubGlobal('XMLHttpRequest', FakeXMLHttpRequest);
     });
 
