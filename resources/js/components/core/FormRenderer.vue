@@ -131,6 +131,12 @@ const runtime = useFormBuilder(() => props.schema, {
             case 'validation-failed':
                 emit('validation-failed', args[0] as FormBuilderEvents['validation-failed'][0]);
                 break;
+            case 'warnings-received':
+                emit('warnings-received', args[0] as FormBuilderEvents['warnings-received'][0]);
+                break;
+            case 'error-action':
+                emit('error-action', args[0] as FormBuilderEvents['error-action'][0]);
+                break;
             case 'draft-saved':
                 emit('draft-saved', args[0] as FormBuilderEvents['draft-saved'][0]);
                 break;

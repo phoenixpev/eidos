@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Link } from '@inertiajs/vue3';
-import { computed, nextTick, shallowRef, useId, useTemplateRef, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, shallowRef, useId, useTemplateRef, watch } from 'vue';
 import {
     useFormBuilderRegistry,
     useOptionalFormRuntime,
@@ -49,12 +49,22 @@ const emit = defineEmits<{
     'acknowledge-warnings': [acknowledged: boolean];
 }>();
 
+const BLOCKED_SUBMIT_ANNOUNCEMENT =
+    'Submission blocked. Please review and acknowledge the warnings before submitting.';
+
 const runtime = useOptionalFormRuntime();
 const registry = useFormBuilderRegistry();
 const summaryRef = useTemplateRef<HTMLDivElement>('summary');
 const warningSummaryRef = useTemplateRef<HTMLDivElement>('warningSummary');
 const warningHeadingId = useId();
 const localAcknowledged = shallowRef(false);
+const blockedSubmitAnnouncement = shallowRef('');
+let announceSeq = 0;
+let isUnmounted = false;
+
+onBeforeUnmount(() => {
+    isUnmounted = true;
+});
 
 const alertIcon = computed(() => registry.resolveIcon('alert-circle'));
 
@@ -142,7 +152,10 @@ const resolvedActionableSource = computed<Record<string, ActionableErrorPayload[
 
 const hasFormLevelWarning = computed(() => {
     const formWarnings = resolvedWarningsSource.value._form;
-    return Array.isArray(formWarnings) && formWarnings.some((msg) => msg.trim().length > 0);
+    return (
+        Array.isArray(formWarnings) &&
+        formWarnings.some((msg) => typeof msg === 'string' && msg.trim().length > 0)
+    );
 });
 
 const warningEntries = computed<SummaryEntry[]>(() => {
@@ -152,32 +165,36 @@ const warningEntries = computed<SummaryEntry[]>(() => {
         if (!Array.isArray(messages) || messages.length === 0) {
             continue;
         }
-        const firstMessage = messages.find(
+        const validMessages = messages.filter(
             (msg): msg is string => typeof msg === 'string' && msg.trim().length > 0,
         );
-        if (!firstMessage) {
+        if (validMessages.length === 0) {
             continue;
         }
         if (path === '_form') {
-            list.push({
-                path,
-                label: 'Form warning',
-                message: firstMessage,
-                stepName: null,
-                isFormLevel: true,
-                action: null,
-            });
+            for (const message of validMessages) {
+                list.push({
+                    path,
+                    label: 'Form warning',
+                    message,
+                    stepName: null,
+                    isFormLevel: true,
+                    action: null,
+                });
+            }
             continue;
         }
         const meta = resolveLabelAndStep(path);
-        list.push({
-            path,
-            label: meta.label,
-            message: firstMessage,
-            stepName: meta.stepName,
-            isFormLevel: false,
-            action: null,
-        });
+        for (const message of validMessages) {
+            list.push({
+                path,
+                label: meta.label,
+                message,
+                stepName: meta.stepName,
+                isFormLevel: false,
+                action: null,
+            });
+        }
     }
 
     return list;
@@ -265,11 +282,35 @@ const allRequiredWarningsAcknowledged = computed<boolean>(() => {
     return required.every((token) => runtime.acknowledgedWarnings.value.has(token));
 });
 
-const acknowledgeAnnouncement = computed<string>(() =>
-    allRequiredWarningsAcknowledged.value
-        ? 'Warnings acknowledged. You may now submit the form.'
-        : '',
-);
+const warningLiveAnnouncement = computed<string>(() => {
+    if (allRequiredWarningsAcknowledged.value) {
+        return 'Warnings acknowledged. You may now submit the form.';
+    }
+    return blockedSubmitAnnouncement.value;
+});
+
+function focusWarningSummary(): void {
+    const target = warningSummaryRef.value;
+    if (!target) {
+        return;
+    }
+    const reduceMotion =
+        typeof window !== 'undefined' &&
+        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (typeof target.scrollIntoView === 'function') {
+        target.scrollIntoView({
+            behavior: reduceMotion ? 'auto' : 'smooth',
+            block: 'center',
+        });
+    }
+    target.focus();
+}
+
+watch(allRequiredWarningsAcknowledged, (acknowledged) => {
+    if (acknowledged) {
+        blockedSubmitAnnouncement.value = '';
+    }
+});
 
 watch(
     () => resolvedRequiredWarnings.value.join('\0'),
@@ -281,14 +322,39 @@ watch(
 );
 
 watch(
+    () => runtime?.warningFocusSeq.value ?? 0,
+    (seq, prevSeq) => {
+        if (seq <= prevSeq) {
+            return;
+        }
+        const currentAnnounce = ++announceSeq;
+        blockedSubmitAnnouncement.value = '';
+        void nextTick(() => {
+            if (isUnmounted) {
+                return;
+            }
+            if (showWarningSummary.value) {
+                focusWarningSummary();
+            }
+            if (currentAnnounce === announceSeq && !allRequiredWarningsAcknowledged.value) {
+                blockedSubmitAnnouncement.value = BLOCKED_SUBMIT_ANNOUNCEMENT;
+            }
+        });
+    },
+);
+
+watch(
     () => runtime?.submitting.value ?? false,
     (submittingNow, wasSubmitting) => {
         if (wasSubmitting && !submittingNow) {
             void nextTick(() => {
+                if (isUnmounted) {
+                    return;
+                }
                 if (entries.value.length > 0) {
                     summaryRef.value?.focus();
                 } else if (showWarningSummary.value && resolvedWarningsRequireAck.value) {
-                    warningSummaryRef.value?.focus();
+                    focusWarningSummary();
                 }
             });
         }
@@ -298,7 +364,9 @@ watch(
 watch(resolvedWarningsRequireAck, (requiresAck, previouslyRequired) => {
     if (requiresAck && !previouslyRequired && showWarningSummary.value) {
         void nextTick(() => {
-            warningSummaryRef.value?.focus();
+            if (!isUnmounted) {
+                focusWarningSummary();
+            }
         });
     }
 });
@@ -308,7 +376,9 @@ watch(
     (nextLen, prevLen) => {
         if (!runtime && nextLen > 0 && prevLen === 0) {
             void nextTick(() => {
-                summaryRef.value?.focus();
+                if (!isUnmounted) {
+                    summaryRef.value?.focus();
+                }
             });
         }
     },
@@ -317,7 +387,9 @@ watch(
 watch(showWarningSummary, (shown, wasShown) => {
     if (!runtime && shown && !wasShown && resolvedRequiredWarnings.value.length > 0) {
         void nextTick(() => {
-            warningSummaryRef.value?.focus();
+            if (!isUnmounted) {
+                focusWarningSummary();
+            }
         });
     }
 });
@@ -465,7 +537,12 @@ async function focusField(entry: SummaryEntry): Promise<void> {
                                 :method="entry.action.method"
                                 :as="entry.action.method === 'post' ? 'button' : 'a'"
                                 :type="entry.action.method === 'post' ? 'button' : undefined"
-                                class="text-fb-danger hover:opacity-80 focus-visible:ring-fb-danger ms-1.5 inline rounded-sm font-medium underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2"
+                                :class="[
+                                    'text-fb-danger hover:opacity-80 focus-visible:ring-fb-danger ms-1.5 rounded-sm font-medium underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2',
+                                    entry.action.method === 'post'
+                                        ? 'inline-flex min-h-6 min-w-6 cursor-pointer items-center'
+                                        : 'inline',
+                                ]"
                             >
                                 {{ entry.action.label }}
                             </Link>
@@ -476,12 +553,12 @@ async function focusField(entry: SummaryEntry): Promise<void> {
                                 rel="noopener noreferrer"
                                 class="text-fb-danger hover:opacity-80 focus-visible:ring-fb-danger ms-1.5 inline rounded-sm font-medium underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2"
                             >
-                                {{ entry.action.label }}
+                                {{ entry.action.label }}<span class="sr-only"> (opens in a new tab)</span>
                             </a>
                             <button
                                 v-else-if="entry.action && entry.action.kind === 'event'"
                                 type="button"
-                                class="text-fb-danger hover:opacity-80 focus-visible:ring-fb-danger ms-1.5 inline-flex min-h-6 cursor-pointer items-center rounded-sm font-medium underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2"
+                                class="text-fb-danger hover:opacity-80 focus-visible:ring-fb-danger ms-1.5 inline-flex min-h-6 min-w-6 cursor-pointer items-center rounded-sm font-medium underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2"
                                 @click="emitErrorAction(entry.path, entry.action)"
                             >
                                 {{ entry.action.label }}
@@ -495,7 +572,7 @@ async function focusField(entry: SummaryEntry): Promise<void> {
         <div
             v-if="showWarningSummary"
             ref="warningSummary"
-            data-slot="warning-summary"
+            :data-slot="DATA_SLOT.warningSummary"
             role="region"
             :aria-labelledby="warningHeadingId"
             tabindex="-1"
@@ -545,11 +622,11 @@ async function focusField(entry: SummaryEntry): Promise<void> {
                             <span>{{ props.acknowledgeLabel }}</span>
                         </label>
                     </div>
-                    <span class="sr-only" aria-live="polite">
-                        {{ acknowledgeAnnouncement }}
-                    </span>
                 </div>
             </div>
         </div>
     </div>
+    <span class="sr-only" role="status" aria-live="polite" aria-atomic="true">
+        {{ warningLiveAnnouncement }}
+    </span>
 </template>

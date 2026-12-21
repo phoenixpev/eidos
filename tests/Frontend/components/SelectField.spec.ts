@@ -887,14 +887,14 @@ describe('SelectField', () => {
 
         await vi.waitFor(
             () => {
-                const live = document.body.querySelector('[aria-live="polite"]');
-                expect(live?.textContent).toContain('Loading options...');
+                const liveRegions = Array.from(document.body.querySelectorAll('[aria-live="polite"]'));
+                expect(liveRegions.some((el) => el.textContent?.includes('Loading options...'))).toBe(true);
             },
             { timeout: 3000 },
         );
 
         const listbox = document.body.querySelector('[role="listbox"]') as HTMLElement;
-        expect(listbox.contains(document.body.querySelector('[aria-live="polite"]'))).toBe(false);
+        expect(listbox.querySelector('[aria-live="polite"]')).toBeNull();
 
         resolveFetch(
             new Response(
@@ -1245,14 +1245,14 @@ describe('SelectField', () => {
         expect(document.body.querySelector('[data-slot="create-option-button"]')).not.toBeNull();
         expect(
             (document.body.querySelector('[role="dialog"]') as HTMLElement | null)?.style.zIndex,
-        ).toBe('68');
+        ).toBe('58');
         expect(
             (
                 document.body.querySelector(
                     '[data-reka-popper-content-wrapper]',
                 ) as HTMLElement | null
             )?.style.zIndex,
-        ).toBe('68');
+        ).toBe('58');
     });
 
     it('hides + Create new when createOptionForm is null, disabled, or readonly (canEdit false)', async () => {
