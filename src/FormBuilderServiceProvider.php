@@ -212,9 +212,6 @@ final class FormBuilderServiceProvider extends ServiceProvider
             DeferredSubmissionStore::class,
             static function (Application $app): DeferredSubmissionStore {
                 $db = $app->make('db');
-                if (! $db instanceof ConnectionResolverInterface) {
-                    throw new \RuntimeException('Database connection resolver is required for DeferredSubmissionStore.');
-                }
 
                 $config = $app->bound('config') ? $app->make('config') : null;
                 $rawTable = $config instanceof ConfigRepository
@@ -233,9 +230,6 @@ final class FormBuilderServiceProvider extends ServiceProvider
             RevisionStore::class,
             static function (Application $app): RevisionStore {
                 $db = $app->make('db');
-                if (! $db instanceof ConnectionResolverInterface) {
-                    throw new \RuntimeException('Database connection resolver is required for RevisionStore.');
-                }
 
                 $config = $app->bound('config') ? $app->make('config') : null;
                 $rawTable = $config instanceof ConfigRepository
@@ -262,9 +256,6 @@ final class FormBuilderServiceProvider extends ServiceProvider
             TemplateStore::class,
             static function (Application $app): TemplateStore {
                 $db = $app->make('db');
-                if (! $db instanceof ConnectionResolverInterface) {
-                    throw new \RuntimeException('Database connection resolver is required for TemplateStore.');
-                }
 
                 $config = $app->bound('config') ? $app->make('config') : null;
                 $rawTable = $config instanceof ConfigRepository

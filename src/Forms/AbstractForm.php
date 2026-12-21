@@ -1490,142 +1490,149 @@ abstract class AbstractForm
             : null;
 
         $transactions = $container->make(FormTransactionManager::class);
+        $previousRecord = $this->record;
 
-        $result = $transactions->run(function () use (
-            $container,
-            $config,
-            $payload,
-            $transactions,
-            $authContext,
-            $nodes,
-            &$persistable,
-            $validated,
-            $warnings,
-            $positive,
-            $info,
-            $expectsPlainJson,
-            $inlineDestinations,
-            $hasEloquentDestination,
-            $pipelineSteps,
-            $pipelineTransactional,
-            $pipelineRunner,
-            $actionName,
-        ): mixed {
-            if ($this->record !== null && $this->record->exists && $config->usesOptimisticLock()) {
-                $guard = $container->make(OptimisticLockGuard::class);
-
-                $guard->assertUnchanged(
-                    model: $this->record,
-                    expectedHash: $payload->optimisticLockHash,
-                    column: $config->getOptimisticLockColumn(),
-                );
-            }
-
-            $this->promoteUploads($container, $persistable, $payload, $transactions, $nodes);
-
-            $dtoClass = $config->getDtoClass();
-            $destination = function (SubmissionContext $ctx) use (
+        try {
+            $result = $transactions->run(function () use (
                 $container,
-                $dtoClass,
+                $config,
                 $payload,
+                $transactions,
                 $authContext,
                 $nodes,
                 &$persistable,
                 $validated,
+                $warnings,
+                $positive,
+                $info,
+                $expectsPlainJson,
                 $inlineDestinations,
                 $hasEloquentDestination,
+                $pipelineSteps,
+                $pipelineTransactional,
+                $pipelineRunner,
                 $actionName,
             ): mixed {
-                if ($dtoClass === null && is_array($ctx->data)) {
-                    /** @var array<string, mixed> $updatedData */
-                    $updatedData = $ctx->data;
-                    $persistable = $updatedData;
+                if ($this->record !== null && $this->record->exists && $config->usesOptimisticLock()) {
+                    $guard = $container->make(OptimisticLockGuard::class);
+
+                    $guard->assertUnchanged(
+                        model: $this->record,
+                        expectedHash: $payload->optimisticLockHash,
+                        column: $config->getOptimisticLockColumn(),
+                    );
                 }
 
-                if ($this->record !== null && ! $hasEloquentDestination) {
-                    $this->persistRecord($container, $persistable, $validated, $authContext, $nodes);
-                    $ctx->record = $this->record;
-                }
+                $this->promoteUploads($container, $persistable, $payload, $transactions, $nodes);
 
-                if ($inlineDestinations !== []) {
-                    foreach ($inlineDestinations as $entry) {
-                        $destPayload = $this->buildDestinationPayload(
-                            payload: $payload,
-                            data: $persistable,
-                            changes: $this->currentChanges,
-                            actionName: $actionName,
-                            meta: [
-                                'validated' => $validated,
-                                'authContext' => [...$authContext, 'record' => $this->record],
-                            ],
-                        );
-                        $destResult = $entry['driver']->deliver($this, $destPayload, $entry['config']);
-                        if (! $destResult->ok) {
-                            throw new \RuntimeException(
-                                $destResult->message ?? "Transactional destination [{$entry['name']}] failed.",
-                            );
-                        }
+                $dtoClass = $config->getDtoClass();
+                $destination = function (SubmissionContext $ctx) use (
+                    $container,
+                    $dtoClass,
+                    $payload,
+                    $authContext,
+                    $nodes,
+                    &$persistable,
+                    $validated,
+                    $inlineDestinations,
+                    $hasEloquentDestination,
+                    $actionName,
+                ): mixed {
+                    if ($dtoClass === null && is_array($ctx->data)) {
+                        /** @var array<string, mixed> $updatedData */
+                        $updatedData = $ctx->data;
+                        $persistable = $updatedData;
                     }
 
-                    $ctx->record = $this->record;
-                }
+                    if ($this->record !== null && ! $hasEloquentDestination) {
+                        $this->persistRecord($container, $persistable, $validated, $authContext, $nodes);
+                        $ctx->record = $this->record;
+                    }
 
-                if ($dtoClass !== null) {
-                    $handleArg = $ctx->data instanceof $dtoClass
-                        ? $ctx->data
-                        : $container->make(DtoHydrator::class)->hydrate($dtoClass, $persistable);
-                    $handled = $this->handle($handleArg);
+                    if ($inlineDestinations !== []) {
+                        foreach ($inlineDestinations as $entry) {
+                            $destPayload = $this->buildDestinationPayload(
+                                payload: $payload,
+                                data: $persistable,
+                                changes: $this->currentChanges,
+                                actionName: $actionName,
+                                meta: [
+                                    'validated' => $validated,
+                                    'authContext' => [...$authContext, 'record' => $this->record],
+                                ],
+                            );
+                            $destResult = $entry['driver']->deliver($this, $destPayload, $entry['config']);
+                            if (! $destResult->ok) {
+                                throw new \RuntimeException(
+                                    $destResult->message ?? "Transactional destination [{$entry['name']}] failed.",
+                                );
+                            }
+                        }
+
+                        $ctx->record = $this->record;
+                    }
+
+                    if ($dtoClass !== null) {
+                        $handleArg = $ctx->data instanceof $dtoClass
+                            ? $ctx->data
+                            : $container->make(DtoHydrator::class)->hydrate($dtoClass, $persistable);
+                        $handled = $this->handle($handleArg);
+                    } else {
+                        $handled = $this->handle($persistable);
+                    }
+
+                    $ctx->result = $handled;
+
+                    return $handled;
+                };
+
+                $initialContextData = $dtoClass !== null
+                    ? $container->make(DtoHydrator::class)->hydrate($dtoClass, $persistable)
+                    : $persistable;
+
+                $submissionContext = new SubmissionContext(
+                    form: $this,
+                    data: $initialContextData,
+                    validated: $validated,
+                    changes: $this->currentChanges,
+                    record: $this->record,
+                    tenantId: $payload->tenantId,
+                    ownerKey: $payload->ownerKey,
+                    idempotencyKey: $payload->idempotencyKey,
+                    actionName: $actionName,
+                );
+
+                if ($pipelineRunner !== null && $pipelineTransactional) {
+                    $handled = $pipelineRunner->run($submissionContext, $pipelineSteps, $destination);
                 } else {
-                    $handled = $this->handle($persistable);
+                    $handled = $destination($submissionContext);
                 }
 
-                $ctx->result = $handled;
+                if ($this->hasExternalErrors()) {
+                    $external = $this->getExternalErrors();
+                    $this->clearExternalErrors();
+
+                    throw FormValidationException::fromFeedback(
+                        errors: $external['errors'],
+                        errorBag: $this->errorBag(),
+                        warnings: $warnings,
+                        requiredWarnings: [],
+                        warningsRequireAcknowledgement: false,
+                        positive: $positive,
+                        info: $info,
+                        actionableErrors: $external['actionableErrors'],
+                        asJsonResponse: $expectsPlainJson,
+                        formId: $this->id(),
+                    );
+                }
 
                 return $handled;
-            };
+            }, $this->record?->getConnectionName());
+        } catch (\Throwable $exception) {
+            $this->record = $previousRecord;
 
-            $initialContextData = $dtoClass !== null
-                ? $container->make(DtoHydrator::class)->hydrate($dtoClass, $persistable)
-                : $persistable;
-
-            $submissionContext = new SubmissionContext(
-                form: $this,
-                data: $initialContextData,
-                validated: $validated,
-                changes: $this->currentChanges,
-                record: $this->record,
-                tenantId: $payload->tenantId,
-                ownerKey: $payload->ownerKey,
-                idempotencyKey: $payload->idempotencyKey,
-                actionName: $actionName,
-            );
-
-            if ($pipelineRunner !== null && $pipelineTransactional) {
-                $handled = $pipelineRunner->run($submissionContext, $pipelineSteps, $destination);
-            } else {
-                $handled = $destination($submissionContext);
-            }
-
-            if ($this->hasExternalErrors()) {
-                $external = $this->getExternalErrors();
-                $this->clearExternalErrors();
-
-                throw FormValidationException::fromFeedback(
-                    errors: $external['errors'],
-                    errorBag: $this->errorBag(),
-                    warnings: $warnings,
-                    requiredWarnings: [],
-                    warningsRequireAcknowledgement: false,
-                    positive: $positive,
-                    info: $info,
-                    actionableErrors: $external['actionableErrors'],
-                    asJsonResponse: $expectsPlainJson,
-                    formId: $this->id(),
-                );
-            }
-
-            return $handled;
-        }, $this->record?->getConnectionName());
+            throw $exception;
+        }
 
         // Post-commit hooks (isolated so failures after DB commit never prevent idempotency caching).
         if ($pipelineRunner !== null && ! $pipelineTransactional) {

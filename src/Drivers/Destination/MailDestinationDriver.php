@@ -186,15 +186,10 @@ final class MailDestinationDriver implements DestinationDriverContract
         }
 
         $container = IlluminateContainer::getInstance();
-        $resolved = $container->bound('mail.manager')
+
+        return $container->bound('mail.manager')
             ? $container->make('mail.manager')
             : $container->make(MailFactory::class);
-
-        if (! $resolved instanceof MailFactory) {
-            throw new \RuntimeException('Unable to resolve mail factory.');
-        }
-
-        return $resolved;
     }
 
     /**

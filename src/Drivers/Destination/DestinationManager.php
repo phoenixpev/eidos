@@ -54,7 +54,7 @@ final class DestinationManager extends Manager
         $mailDefaults = is_array($defaults) ? $defaults : [];
 
         return new MailDestinationDriver(
-            mailer: $mailer instanceof MailFactory ? $mailer : null,
+            mailer: $mailer,
             defaults: $mailDefaults,
         );
     }

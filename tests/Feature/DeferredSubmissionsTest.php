@@ -92,7 +92,7 @@ final class DeferredTestQueuedForm extends AbstractForm
             : null;
 
         if (self::$throwTransient) {
-            throw new \RuntimeException('Temporary downstream outage');
+            throw new RuntimeException('Temporary downstream outage');
         }
 
         Project::query()->create([
@@ -228,7 +228,7 @@ it('schedules deferred submissions in UTC when scheduledForField is in the futur
     $respFuture = $form->submit(deferredRequestFor($user, 'POST', '/submit', [
         'contextToken' => $tokenFuture,
         'title' => 'Future Launch',
-        'publish_at' => $future->format(\DateTimeInterface::ATOM),
+        'publish_at' => $future->format(DateTimeInterface::ATOM),
     ], json: true));
 
     $futureData = $respFuture->getData(true);
@@ -247,7 +247,7 @@ it('schedules deferred submissions in UTC when scheduledForField is in the futur
     $respPast = $form->submit(deferredRequestFor($user, 'POST', '/submit', [
         'contextToken' => $tokenPast,
         'title' => 'Past Launch',
-        'publish_at' => CarbonImmutable::now('UTC')->subMinutes(30)->format(\DateTimeInterface::ATOM),
+        'publish_at' => CarbonImmutable::now('UTC')->subMinutes(30)->format(DateTimeInterface::ATOM),
     ], json: true));
 
     $pastData = $respPast->getData(true);
@@ -402,7 +402,7 @@ it('fails tampered payloads immediately without retry and transitions transient 
     $transientId = (string) $createdTransient['row']->id;
 
     $job = new ProcessDeferredSubmissionJob($transientId, null, tries: 2);
-    expect(static fn () => $job->handle())->toThrow(\RuntimeException::class, 'Temporary downstream outage');
+    expect(static fn () => $job->handle())->toThrow(RuntimeException::class, 'Temporary downstream outage');
 
     $afterFirst = DB::table('form_deferred_submissions')->where('id', $transientId)->first();
     expect($afterFirst->status)->toBe('queued');
