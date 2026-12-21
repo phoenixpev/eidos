@@ -546,8 +546,61 @@ it('guards against PCRE2 reqchar, distinct backtick, and deep nesting DoS vector
     expect(HtmlSanitizer::exceedsMaxNestingDepth(str_repeat('<div>', 256).'x'.str_repeat('</div>', 256)))->toBeFalse()
         ->and(HtmlSanitizer::exceedsMaxNestingDepth(str_repeat('<div>', 257).'x'.str_repeat('</div>', 257)))->toBeTrue()
         ->and(HtmlSanitizer::exceedsMaxNestingDepth(str_repeat('<br>', 300)))->toBeFalse()
-        ->and(HtmlSanitizer::exceedsMaxNestingDepth(str_repeat('<div/>', 300)))->toBeFalse()
-        ->and(HtmlSanitizer::exceedsMaxNestingDepth('<!--'.str_repeat('<div>', 300).'-->'))->toBeFalse();
+        ->and(HtmlSanitizer::exceedsMaxNestingDepth(str_repeat('<div/>', 300)))->toBeTrue()
+        ->and(HtmlSanitizer::exceedsMaxNestingDepth('<!--'.str_repeat('<div>', 300).'-->'))->toBeFalse()
+        ->and(HtmlSanitizer::exceedsMaxNestingDepth(str_repeat('<p>text', 500)))->toBeFalse()
+        ->and(HtmlSanitizer::exceedsMaxNestingDepth(str_repeat('<li>item', 500)))->toBeFalse();
+});
+
+it('rejects HTML5 stack and tokenizer bypasses in exceedsMaxNestingDepth and excludes backticks from autolinks', function (): void {
+    $sanitizer = new HtmlSanitizer;
+
+    $mismatched = str_repeat('<div></span>', 10_000);
+    $selfClosing = str_repeat('<div/>', 10_000);
+    $bogusComment = '<! ">'.str_repeat('<div>', 10_000);
+    $abruptComment = '<!-->'.str_repeat('<div>', 10_000);
+    $abruptCommentDash = '<!--->'.str_repeat('<div>', 10_000);
+    $bangComment = '<!-- --!>'.str_repeat('<div>', 10_000);
+    $unquotedQuote = '<div a=b">'.str_repeat('<div>', 10_000);
+    $nulSplitTag = str_repeat("<\0div>", 257);
+
+    foreach ([
+        $mismatched,
+        $selfClosing,
+        $bogusComment,
+        $abruptComment,
+        $abruptCommentDash,
+        $bangComment,
+        $unquotedQuote,
+        $nulSplitTag,
+    ] as $payload) {
+        $start = hrtime(true);
+        expect(static fn () => $sanitizer->sanitize($payload))
+            ->toThrow(InvalidArgumentException::class);
+        expect((hrtime(true) - $start) / 1_000_000)->toBeLessThan(50.0);
+    }
+
+    expect(HtmlSanitizer::exceedsMaxNestingDepth($nulSplitTag))->toBeTrue();
+
+    expect($sanitizer->sanitizeMarkdownHtml('<b>'.$mismatched.'</b>'))
+        ->not->toContain('<div>')
+        ->toContain('&lt;div>');
+    expect($sanitizer->sanitizeMarkdownHtml('<b>'.$selfClosing.'</b>'))
+        ->not->toContain('<div/>')
+        ->toContain('&lt;div/>');
+
+    expect(HtmlSanitizer::exceedsMaxNestingDepth('<div>'.str_repeat('<table>', 1).str_repeat('</div>', 10_000).str_repeat('<div>', 256)))
+        ->toBeTrue();
+
+    $backtickAutolink = '<https://example.com`backtick> <script>alert(1)</script> `foo`';
+    expect($sanitizer->sanitizeMarkdownHtml($backtickAutolink))
+        ->not->toContain('https://example.com')
+        ->not->toContain('<script')
+        ->not->toContain('alert(1)');
+    expect($sanitizer->stripHtmlForMarkdown($backtickAutolink))
+        ->not->toContain('https://example.com')
+        ->not->toContain('<script')
+        ->not->toContain('alert(1)');
 });
 
 it('falls back to per-fragment sanitization when batch isolation fails on benign small markdown', function (): void {
