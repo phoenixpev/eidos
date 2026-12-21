@@ -149,4 +149,11 @@ return [
             'mailer' => null,
         ],
     ],
+
+    'dev' => [
+        'inspector_enabled' => (bool) env('FORM_BUILDER_INSPECTOR_ENABLED', true),
+        'playground_enabled' => (bool) env('FORM_BUILDER_PLAYGROUND_ENABLED', true),
+        'environments' => ['local', 'testing'],
+        'playground_inertia_component' => 'Playground',
+    ],
 ];

@@ -147,4 +147,19 @@ return [
             'mailer' => null,
         ],
     ],
+
+    'dev' => [
+        // Enable <FormDebugInspector> metadata & autofill endpoint (active ONLY in allowed non-production environments).
+        'inspector_enabled' => (bool) env('FORM_BUILDER_INSPECTOR_ENABLED', false),
+
+        // Enable GET /_form-builder/playground (route is NOT even registered when false or outside allowed environments).
+        'playground_enabled' => (bool) env('FORM_BUILDER_PLAYGROUND_ENABLED', false),
+
+        // Allowed non-production environments. 'production' and 'prod' are ALWAYS rejected regardless of this list.
+        'environments' => ['local', 'testing'],
+
+        // Optional Inertia page component name for GET /_form-builder/playground browser visits (e.g. 'Playground').
+        // When null, PlaygroundController serves a self-contained HTML summary (or JSON for Accept: application/json).
+        'playground_inertia_component' => null,
+    ],
 ];

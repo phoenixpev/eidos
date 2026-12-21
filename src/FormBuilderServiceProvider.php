@@ -4,12 +4,15 @@ declare(strict_types=1);
 
 namespace Eidos\Forms;
 
+use Eidos\Forms\Commands\CheckFormsCommand;
 use Eidos\Forms\Commands\ExportSchemaCommand;
+use Eidos\Forms\Commands\GenerateTypesCommand;
 use Eidos\Forms\Commands\MakeFormCommand;
 use Eidos\Forms\Commands\MakeFormFieldCommand;
 use Eidos\Forms\Commands\MakeOptionProviderCommand;
 use Eidos\Forms\Commands\PruneDraftsCommand;
 use Eidos\Forms\Commands\PruneUploadsCommand;
+use Eidos\Forms\Commands\PublishComponentCommand;
 use Eidos\Forms\Contracts\TenantResolverContract;
 use Eidos\Forms\Drivers\Autosave\AutosaveManager;
 use Eidos\Forms\Drivers\Destination\DestinationManager;
@@ -29,9 +32,11 @@ use Eidos\Forms\Persistence\TemplateStore;
 use Eidos\Forms\Persistence\TempUploadStore;
 use Eidos\Forms\Pipelines\SubmissionPipeline;
 use Eidos\Forms\Support\ContextSigner;
+use Eidos\Forms\Support\FormLinter;
 use Eidos\Forms\Support\NullTenantResolver;
 use Eidos\Forms\Support\TenantContext;
 use Eidos\Forms\Support\WebhookUrlGuard;
+use Eidos\Forms\Testing\FakeDataGenerator;
 use Eidos\Forms\Validation\FormValidator;
 use Eidos\Forms\Validation\SoftValidator;
 use Illuminate\Cache\RateLimiting\Limit;
@@ -98,6 +103,18 @@ final class FormBuilderServiceProvider extends ServiceProvider
         );
 
         $this->app->singleton(JsonSchemaExporter::class);
+
+        $this->app->singleton(
+            FormLinter::class,
+            static fn (Application $app): FormLinter => new FormLinter(
+                $app->make(FormulaParser::class),
+            ),
+        );
+
+        $this->app->singleton(
+            FakeDataGenerator::class,
+            static fn (Application $app): FakeDataGenerator => new FakeDataGenerator($app),
+        );
 
         $this->app->singleton(
             ContextSigner::class,
@@ -302,12 +319,15 @@ final class FormBuilderServiceProvider extends ServiceProvider
             ], 'form-builder-stubs');
 
             $this->commands([
+                CheckFormsCommand::class,
                 ExportSchemaCommand::class,
+                GenerateTypesCommand::class,
                 MakeFormCommand::class,
                 MakeFormFieldCommand::class,
                 MakeOptionProviderCommand::class,
                 PruneDraftsCommand::class,
                 PruneUploadsCommand::class,
+                PublishComponentCommand::class,
             ]);
         }
     }
