@@ -8,17 +8,23 @@ use Eidos\Forms\Events\TempUploadExpired;
 use Eidos\Forms\Events\TempUploadPromoted;
 use Eidos\Forms\Events\TempUploadReceived;
 use Eidos\Forms\Events\TempUploadRejected;
+use Eidos\Forms\Exceptions\InvalidUploadTokenException;
 use Eidos\Forms\Exceptions\InvalidUploadTransitionException;
 use Eidos\Forms\Facades\FileScanner;
 use Eidos\Forms\Facades\FormBuilder;
+use Eidos\Forms\Fields\FileUpload;
+use Eidos\Forms\Forms\AbstractForm;
+use Eidos\Forms\Forms\FormConfig;
 use Eidos\Forms\Jobs\ScanTempUploadJob;
 use Eidos\Forms\Models\TempUpload;
 use Eidos\Forms\Persistence\TempUploadLedger;
 use Eidos\Forms\Persistence\TempUploadStore;
+use Eidos\Forms\Scanning\ScanCoordinator;
 use Eidos\Forms\Tests\Fixtures\Forms\UploadForm;
 use Eidos\Forms\Tests\Fixtures\Models\TestUser;
 use Eidos\Forms\Uploads\TempUploadData;
 use Eidos\Forms\Uploads\UploadOwner;
+use Illuminate\Contracts\Events\ShouldDispatchAfterCommit;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Session\ArraySessionHandler;
@@ -171,17 +177,51 @@ function ledgerTestCreateStoredUpload(
     ];
 }
 
+final class LedgerRevocableUploadForm extends AbstractForm
+{
+    public static bool $allowUpload = true;
+
+    public function id(): string
+    {
+        return 'ledger-revocable-upload';
+    }
+
+    public function configure(FormConfig $config): void
+    {
+        $config->endpoint('/ledger-revocable-upload', 'POST');
+    }
+
+    public function schema(): array
+    {
+        return [
+            FileUpload::make('document')
+                ->label('Document')
+                ->accept(['text/plain'])
+                ->disk('public')
+                ->directory('permanent/docs')
+                ->canSee(static fn (): bool => self::$allowUpload),
+        ];
+    }
+
+    public function handle(mixed $data): mixed
+    {
+        return $data;
+    }
+}
+
 beforeEach(function (): void {
     Storage::fake('local');
     Storage::fake('public');
     FormBuilder::register(UploadForm::class);
     UploadForm::$shouldThrowInHandle = false;
     UploadForm::$lastHandledData = null;
+    LedgerRevocableUploadForm::$allowUpload = true;
 });
 
 afterEach(function (): void {
     FileScanner::clearFake();
     FormBuilder::resolveTenantUsing(null);
+    LedgerRevocableUploadForm::$allowUpload = true;
 });
 
 it('stores SHA-256 token_hash and owner_key_hash only and encrypts original_name in the raw DB row', function (): void {
@@ -671,4 +711,227 @@ it('omits filenames, file bytes, raw tokens, owner keys, and storage paths from 
 
         return true;
     });
+});
+
+it('enforces expires_at across findByToken(), status, preview, and requestRescan()', function (): void {
+    config()->set('form-builder.file_scanning.enabled', true);
+    config()->set('form-builder.file_scanning.driver', 'fake');
+    config()->set('form-builder.file_scanning.max_attempts', 3);
+    Bus::fake([ScanTempUploadJob::class]);
+
+    $user = TestUser::query()->create(['name' => 'Expiry User', 'email' => 'expiry@test.local']);
+    $ownerKey = 'user:'.$user->id;
+    $contextToken = UploadForm::make()->toInertiaProps(ledgerTestUploadRequest($user))['contextToken'];
+    $expiredAt = CarbonImmutable::now('UTC')->subMinute();
+
+    // Keep sidecar createdAt fresh so only the ledger expires_at column is expired.
+    $clean = ledgerTestCreateStoredUpload(
+        ownerKey: $ownerKey,
+        content: 'expiring document body',
+        originalName: 'expiring.txt',
+        mime: 'text/plain',
+        extension: 'txt',
+        status: TempUploadStatus::Clean,
+        scanStatus: 'clean',
+        scanAttempts: 1,
+    );
+
+    DB::table('form_temp_uploads')
+        ->where('id', $clean['record']->id)
+        ->update(['expires_at' => $expiredAt->toDateTimeString()]);
+
+    $ledger = app(TempUploadLedger::class);
+    $owner = UploadOwner::make('upload-form', 'document', $ownerKey);
+    expect($ledger->findByToken($clean['token'], $owner))->toBeNull();
+
+    $this->actingAs($user)
+        ->withHeader('X-Form-Context-Token', $contextToken)
+        ->getJson("/_form-builder/upload-form/uploads/temp/{$clean['token']}/status")
+        ->assertNotFound()
+        ->assertJsonPath('error', 'invalid_upload_token')
+        ->assertJsonPath('code', 'invalid_upload_token');
+
+    $this->get($clean['previewUrl'])
+        ->assertNotFound()
+        ->assertJsonPath('error', 'invalid_upload_token')
+        ->assertJsonPath('code', 'invalid_upload_token');
+
+    $expiredFailed = $ledger->create(ledgerTestMakeData(
+        token: 'tmp_'.strtolower(Str::uuid()->toString()),
+        ownerKey: $ownerKey,
+        status: TempUploadStatus::ScanFailed,
+        expiresAt: $expiredAt,
+        scanStatus: 'error',
+        scanAttempts: 1,
+    ));
+
+    expect(static fn () => app(ScanCoordinator::class)->requestRescan($expiredFailed))
+        ->toThrow(InvalidUploadTokenException::class);
+
+    expect($expiredFailed->fresh()?->status)->toBe(TempUploadStatus::ScanFailed);
+    Bus::assertNotDispatched(ScanTempUploadJob::class);
+});
+
+it('fails closed on store(), status(), and preview() when the ledger is unmigrated and scanning requires clean uploads', function (): void {
+    $user = TestUser::query()->create(['name' => 'Fail Closed User', 'email' => 'fail-closed@test.local']);
+    $ownerKey = 'user:'.$user->id;
+    $contextToken = UploadForm::make()->toInertiaProps(ledgerTestUploadRequest($user))['contextToken'];
+
+    Schema::dropIfExists('form_temp_uploads');
+    app(TempUploadLedger::class)->resetAvailabilityCache();
+    expect(app(TempUploadLedger::class)->isAvailable())->toBeFalse();
+
+    // Seed one valid sidecar-backed upload while scanning is disabled so status() and preview() can target it.
+    config()->set('form-builder.file_scanning.enabled', false);
+    $existing = app(TempUploadStore::class)->store(
+        file: UploadedFile::fake()->createWithContent('existing-sidecar.txt', 'sidecar body'),
+        ownerKey: $ownerKey,
+        formId: 'upload-form',
+        fieldPath: 'document',
+        acceptedTypes: ['text/plain'],
+    );
+    expect($existing['previewUrl'])->toBeString()->not->toBe('');
+    $beforeFiles = Storage::disk('local')->files('form-builder/tmp');
+
+    config()->set('form-builder.file_scanning.enabled', true);
+    config()->set('form-builder.file_scanning.require_clean', true);
+
+    $failClosed = app(TempUploadStore::class)->store(
+        file: UploadedFile::fake()->createWithContent('blocked-unmigrated.txt', 'sensitive body'),
+        ownerKey: $ownerKey,
+        formId: 'upload-form',
+        fieldPath: 'document',
+        acceptedTypes: ['text/plain'],
+    );
+
+    expect($failClosed['status'])->toBe(TempUploadStatus::ScanFailed->value)
+        ->and($failClosed['scan']['status'])->toBe('error')
+        ->and($failClosed['scan']['message'] ?? '')->toBeString()->not->toBe('')
+        ->and($failClosed['previewUrl'])->toBeNull()
+        ->and(Storage::disk('local')->exists($failClosed['storedPath']))->toBeFalse()
+        ->and(Storage::disk('local')->files('form-builder/tmp'))->toBe($beforeFiles);
+
+    $this->actingAs($user)
+        ->withHeader('X-Form-Context-Token', $contextToken)
+        ->getJson("/_form-builder/upload-form/uploads/temp/{$existing['token']}/status")
+        ->assertOk()
+        ->assertJsonPath('token', $existing['token'])
+        ->assertJsonPath('status', 'scan_failed')
+        ->assertJsonPath('scan.status', 'error')
+        ->assertJsonPath('previewUrl', null);
+
+    $this->get((string) $existing['previewUrl'])
+        ->assertNotFound()
+        ->assertJsonPath('error', 'invalid_upload_token')
+        ->assertJsonPath('code', 'invalid_upload_token');
+});
+
+it('returns 403 on rescan() when upload field authorization is revoked', function (): void {
+    config()->set('form-builder.file_scanning.enabled', true);
+    config()->set('form-builder.file_scanning.driver', 'fake');
+    config()->set('form-builder.file_scanning.max_attempts', 3);
+    Bus::fake([ScanTempUploadJob::class]);
+    FormBuilder::register(LedgerRevocableUploadForm::class);
+
+    $user = TestUser::query()->create(['name' => 'Revoked Rescan User', 'email' => 'revoked-rescan@test.local']);
+    $ownerKey = 'user:'.$user->id;
+    $ledger = app(TempUploadLedger::class);
+
+    // Mint a context token while authorized, then revoke field visibility before calling rescan().
+    LedgerRevocableUploadForm::$allowUpload = true;
+    $revocableContextToken = LedgerRevocableUploadForm::make()->toInertiaProps(ledgerTestUploadRequest($user))['contextToken'];
+    $revokedToken = 'tmp_'.strtolower(Str::uuid()->toString());
+    $revokedRecord = $ledger->create(ledgerTestMakeData(
+        token: $revokedToken,
+        ownerKey: $ownerKey,
+        formKey: 'ledger-revocable-upload',
+        fieldPath: 'document',
+        status: TempUploadStatus::ScanFailed,
+        scanStatus: 'error',
+        scanAttempts: 1,
+    ));
+
+    LedgerRevocableUploadForm::$allowUpload = false;
+    $this->actingAs($user)
+        ->withHeader('X-Form-Context-Token', $revocableContextToken)
+        ->postJson("/_form-builder/ledger-revocable-upload/uploads/temp/{$revokedToken}/rescan")
+        ->assertStatus(403)
+        ->assertJsonPath('error', 'forbidden_upload_field')
+        ->assertJsonPath('code', 'forbidden_upload_field');
+
+    expect($revokedRecord->fresh()?->status)->toBe(TempUploadStatus::ScanFailed);
+
+    // Upload targeting a field absent from allowedUploads also returns 403.
+    $uploadContextToken = UploadForm::make()->toInertiaProps(ledgerTestUploadRequest($user))['contextToken'];
+    $forbiddenToken = 'tmp_'.strtolower(Str::uuid()->toString());
+    $forbiddenRecord = $ledger->create(ledgerTestMakeData(
+        token: $forbiddenToken,
+        ownerKey: $ownerKey,
+        formKey: 'upload-form',
+        fieldPath: 'forbidden_doc',
+        status: TempUploadStatus::ScanFailed,
+        scanStatus: 'error',
+        scanAttempts: 1,
+    ));
+
+    $this->actingAs($user)
+        ->withHeader('X-Form-Context-Token', $uploadContextToken)
+        ->postJson("/_form-builder/upload-form/uploads/temp/{$forbiddenToken}/rescan")
+        ->assertStatus(403)
+        ->assertJsonPath('error', 'forbidden_upload_field')
+        ->assertJsonPath('code', 'forbidden_upload_field');
+
+    expect($forbiddenRecord->fresh()?->status)->toBe(TempUploadStatus::ScanFailed);
+    Bus::assertNotDispatched(ScanTempUploadJob::class);
+});
+
+it('marks TempUploadPromoted to dispatch after database commit', function (): void {
+    expect(is_subclass_of(TempUploadPromoted::class, ShouldDispatchAfterCommit::class))->toBeTrue();
+});
+
+it('includes matching error and code fields on TempUploadController 404 and 403 responses', function (): void {
+    $user = TestUser::query()->create(['name' => 'Error Shape User', 'email' => 'error-shape@test.local']);
+    $contextToken = UploadForm::make()->toInertiaProps(ledgerTestUploadRequest($user))['contextToken'];
+    $unknown = 'tmp_'.strtolower(Str::uuid()->toString());
+
+    $this->actingAs($user)
+        ->withHeader('X-Form-Context-Token', $contextToken)
+        ->getJson("/_form-builder/upload-form/uploads/temp/{$unknown}/status")
+        ->assertNotFound()
+        ->assertJsonPath('error', 'invalid_upload_token')
+        ->assertJsonPath('code', 'invalid_upload_token');
+
+    $this->actingAs($user)
+        ->withHeader('X-Form-Context-Token', $contextToken)
+        ->postJson("/_form-builder/upload-form/uploads/temp/{$unknown}/rescan")
+        ->assertNotFound()
+        ->assertJsonPath('error', 'invalid_upload_token')
+        ->assertJsonPath('code', 'invalid_upload_token');
+
+    $unknownPreviewUrl = URL::temporarySignedRoute(
+        'form-builder.uploads.preview',
+        CarbonImmutable::now('UTC')->addMinutes(30),
+        ['formKey' => 'upload-form', 'token' => $unknown],
+    );
+    $this->get($unknownPreviewUrl)
+        ->assertNotFound()
+        ->assertJsonPath('error', 'invalid_upload_token')
+        ->assertJsonPath('code', 'invalid_upload_token');
+
+    $this->actingAs($user)
+        ->withHeader('X-Form-Context-Token', $contextToken)
+        ->deleteJson("/_form-builder/upload-form/uploads/temp/{$unknown}")
+        ->assertNotFound()
+        ->assertJsonPath('error', 'invalid_upload_token')
+        ->assertJsonPath('code', 'invalid_upload_token');
+
+    $this->actingAs($user)
+        ->withHeader('X-Form-Context-Token', $contextToken)
+        ->postJson('/_form-builder/upload-form/uploads/temp', [
+            'field' => 'forbidden_doc',
+            'file' => UploadedFile::fake()->createWithContent('denied.txt', 'denied body'),
+        ])
+        ->assertStatus(403)
+        ->assertJsonPath('error', 'forbidden_upload_field')
+        ->assertJsonPath('code', 'forbidden_upload_field');
 });
