@@ -171,24 +171,48 @@ const showReviewBadge = computed<boolean>(
             canReviewField.value),
 );
 
-function handleReviewAddComment(payload: {
+const DEFAULT_REVIEW_STATUS_BODIES: Record<ReviewCommentStatus, string> = {
+    comment: 'Review comment',
+    approved: 'Approved',
+    changes_requested: 'Changes requested',
+    resolved: 'Resolved',
+};
+
+async function handleReviewAddComment(payload: {
     fieldPath: string;
     body: string;
     status: ReviewCommentStatus;
-}): void {
-    void runtime?.submitReviewComment?.(payload.fieldPath, payload.body, payload.status);
+}): Promise<boolean> {
+    if (!runtime?.submitReviewComment) {
+        return false;
+    }
+    const item = await runtime.submitReviewComment(
+        payload.fieldPath,
+        payload.body,
+        payload.status,
+    );
+    return item !== null;
 }
 
-function handleReviewUpdateStatus(payload: {
+async function handleReviewUpdateStatus(payload: {
     fieldPath: string;
     commentId: string | null;
     status: ReviewCommentStatus;
-}): void {
+    body?: string;
+}): Promise<boolean> {
     if (payload.commentId !== null) {
-        void runtime?.updateReviewStatus?.(payload.commentId, payload.status);
-        return;
+        if (!runtime?.updateReviewStatus) {
+            return false;
+        }
+        const item = await runtime.updateReviewStatus(payload.commentId, payload.status);
+        return item !== null;
     }
-    void runtime?.submitReviewComment?.(payload.fieldPath, '', payload.status);
+    if (!runtime?.submitReviewComment) {
+        return false;
+    }
+    const body = payload.body?.trim() || DEFAULT_REVIEW_STATUS_BODIES[payload.status];
+    const item = await runtime.submitReviewComment(payload.fieldPath, body, payload.status);
+    return item !== null;
 }
 
 const lookupConfig = computed(() => props.field.lookup ?? null);
@@ -851,16 +875,6 @@ async function handleCopy(): Promise<void> {
                     </TooltipRoot>
                 </TooltipProvider>
             </span>
-
-            <FieldReviewBadge
-                v-if="showReviewBadge && resolvedLabelPosition !== 'hidden'"
-                :field-path="concretePath"
-                :comments="fieldReviewComments"
-                :can-review="canReviewField"
-                :locked="isFieldReviewLocked"
-                @add-comment="handleReviewAddComment"
-                @update-status="handleReviewUpdateStatus"
-            />
         </legend>
 
         <div
@@ -945,11 +959,12 @@ async function handleCopy(): Promise<void> {
                 <FieldReviewBadge
                     v-if="showReviewBadge"
                     :field-path="concretePath"
+                    :field-label="resolvedLabel"
                     :comments="fieldReviewComments"
                     :can-review="canReviewField"
                     :locked="isFieldReviewLocked"
-                    @add-comment="handleReviewAddComment"
-                    @update-status="handleReviewUpdateStatus"
+                    :submit-comment="handleReviewAddComment"
+                    :update-status="handleReviewUpdateStatus"
                 />
 
                 <div
@@ -1075,16 +1090,17 @@ async function handleCopy(): Promise<void> {
         </div>
 
         <div
-            v-if="showReviewBadge && (!showHeaderLabel || (useFieldset && resolvedLabelPosition === 'hidden'))"
+            v-if="showReviewBadge && (useFieldset || !showHeaderLabel)"
             class="flex items-center justify-end"
         >
             <FieldReviewBadge
                 :field-path="concretePath"
+                :field-label="resolvedLabel"
                 :comments="fieldReviewComments"
                 :can-review="canReviewField"
                 :locked="isFieldReviewLocked"
-                @add-comment="handleReviewAddComment"
-                @update-status="handleReviewUpdateStatus"
+                :submit-comment="handleReviewAddComment"
+                :update-status="handleReviewUpdateStatus"
             />
         </div>
 

@@ -19,6 +19,7 @@ export interface FormComparisonViewProps {
     labels?: Record<string, string>;
     onlyChanged?: boolean;
     fieldPaths?: string[];
+    baseHeadingLevel?: number;
 }
 
 interface StatusStyle {
@@ -303,17 +304,28 @@ function isStructuredValue(present: boolean, value: unknown): boolean {
 
 <script setup lang="ts">
 import { computed, shallowRef, useId, watch } from 'vue';
+import { clampHeadingLevel, useHeadingLevel } from '../../composables/context';
 import { cn } from '../../engine/cn';
 
 const props = withDefaults(defineProps<FormComparisonViewProps>(), {
     labels: undefined,
     onlyChanged: false,
     fieldPaths: undefined,
+    baseHeadingLevel: undefined,
 });
 
+const inheritedHeadingLevel = useHeadingLevel();
 const captionId = useId();
 const filterInputId = useId();
 const showOnlyChanged = shallowRef<boolean>(props.onlyChanged);
+
+const resolvedHeadingLevel = computed<number>(() =>
+    props.baseHeadingLevel !== undefined
+        ? clampHeadingLevel(props.baseHeadingLevel)
+        : inheritedHeadingLevel.value,
+);
+
+const headingTag = computed<string>(() => `h${resolvedHeadingLevel.value}`);
 
 watch(
     () => props.onlyChanged,
@@ -380,8 +392,12 @@ const visibleRows = computed<FormComparisonRow[]>(() =>
 const displayRows = computed(() =>
     visibleRows.value.map((row) => ({
         row,
+        originalEmpty:
+            !row.originalPresent || row.originalValue === null || row.originalValue === undefined,
         originalText: formatComparisonValue(row.originalPresent, row.originalValue),
         originalStructured: isStructuredValue(row.originalPresent, row.originalValue),
+        proposedEmpty:
+            !row.proposedPresent || row.proposedValue === null || row.proposedValue === undefined,
         proposedText: formatComparisonValue(row.proposedPresent, row.proposedValue),
         proposedStructured: isStructuredValue(row.proposedPresent, row.proposedValue),
     })),
@@ -394,7 +410,13 @@ const summaryText = computed<string>(() => {
     }
     const changes = changedCount.value;
     if (changes === 0) {
-        return `No changes across ${total} ${total === 1 ? 'field' : 'fields'}`;
+        return showOnlyChanged.value
+            ? `Showing 0 of ${total} ${total === 1 ? 'field' : 'fields'} (no changes)`
+            : `No changes across ${total} ${total === 1 ? 'field' : 'fields'}`;
+    }
+    if (showOnlyChanged.value) {
+        const shown = visibleRows.value.length;
+        return `Showing ${shown} ${shown === 1 ? 'change' : 'changes'} of ${total} ${total === 1 ? 'field' : 'fields'}`;
     }
     return `${changes} ${changes === 1 ? 'change' : 'changes'} of ${total} ${total === 1 ? 'field' : 'fields'}`;
 });
@@ -408,9 +430,13 @@ const summaryText = computed<string>(() => {
     >
         <div class="flex flex-wrap items-center justify-between gap-3">
             <div class="space-y-0.5">
-                <h2 :id="captionId" class="text-sm font-semibold text-fb-foreground">
+                <component
+                    :is="headingTag"
+                    :id="captionId"
+                    class="text-sm font-semibold text-fb-foreground"
+                >
                     Field comparison
-                </h2>
+                </component>
                 <p role="status" aria-live="polite" class="text-xs text-fb-muted">
                     {{ summaryText }}
                 </p>
@@ -418,7 +444,7 @@ const summaryText = computed<string>(() => {
 
             <label
                 :for="filterInputId"
-                class="fb-touch-target inline-flex cursor-pointer items-center gap-2 rounded-[var(--radius-fb-input)] px-2 py-1 text-xs font-medium text-fb-foreground hover:bg-fb-surface-muted focus-within:ring-2 focus-within:ring-fb-ring"
+                class="fb-touch-target inline-flex cursor-pointer items-center gap-2 rounded-[var(--radius-fb-input)] px-2 py-1 text-xs font-medium text-fb-foreground hover:bg-fb-surface-muted focus-within:outline-2 focus-within:outline-transparent focus-within:ring-2 focus-within:ring-fb-ring"
             >
                 <input
                     :id="filterInputId"
@@ -447,43 +473,54 @@ const summaryText = computed<string>(() => {
             No changes detected. Uncheck "Show changes only" to view unchanged fields.
         </div>
 
-        <div v-else class="overflow-x-auto rounded-[var(--radius-fb-input)] border border-fb-border-subtle">
-            <table class="block w-full border-collapse text-start text-sm sm:table">
+        <div
+            v-else
+            tabindex="0"
+            role="region"
+            aria-label="Field comparison table"
+            class="overflow-x-auto rounded-[var(--radius-fb-input)] border border-fb-border-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
+        >
+            <table role="table" class="block w-full border-collapse text-start text-sm sm:table">
                 <caption class="sr-only">
                     Comparison of original and proposed form values
                 </caption>
-                <thead class="sr-only sm:not-sr-only sm:table-header-group sm:bg-fb-surface-muted">
-                    <tr class="sm:table-row">
+                <thead role="rowgroup" class="sr-only sm:not-sr-only sm:table-header-group sm:bg-fb-surface-muted">
+                    <tr role="row" class="sm:table-row">
                         <th
                             scope="col"
+                            role="columnheader"
                             class="px-3 py-2 text-start text-xs font-semibold text-fb-foreground"
                         >
                             Field
                         </th>
                         <th
                             scope="col"
+                            role="columnheader"
                             class="px-3 py-2 text-start text-xs font-semibold text-fb-foreground"
                         >
                             Status
                         </th>
                         <th
                             scope="col"
+                            role="columnheader"
                             class="px-3 py-2 text-start text-xs font-semibold text-fb-foreground"
                         >
                             Original
                         </th>
                         <th
                             scope="col"
+                            role="columnheader"
                             class="px-3 py-2 text-start text-xs font-semibold text-fb-foreground"
                         >
                             Proposed
                         </th>
                     </tr>
                 </thead>
-                <tbody class="block divide-y divide-fb-border-subtle sm:table-row-group">
+                <tbody role="rowgroup" class="block divide-y divide-fb-border-subtle sm:table-row-group">
                     <tr
                         v-for="item in displayRows"
                         :key="item.row.path"
+                        role="row"
                         :data-comparison-row="item.row.path"
                         :data-status="item.row.status"
                         :class="
@@ -495,12 +532,13 @@ const summaryText = computed<string>(() => {
                     >
                         <th
                             scope="row"
+                            role="rowheader"
                             class="text-start align-top font-medium text-fb-foreground sm:table-cell sm:px-3 sm:py-2.5"
                         >
                             {{ item.row.label }}
                         </th>
 
-                        <td class="align-top sm:table-cell sm:px-3 sm:py-2.5">
+                        <td role="cell" class="align-top sm:table-cell sm:px-3 sm:py-2.5">
                             <span
                                 data-slot="comparison-status-badge"
                                 :class="
@@ -571,38 +609,42 @@ const summaryText = computed<string>(() => {
                         </td>
 
                         <td
+                            role="cell"
                             data-comparison-col="original"
                             class="align-top text-fb-muted sm:table-cell sm:px-3 sm:py-2.5"
                         >
-                            <span
-                                aria-hidden="true"
-                                class="mb-0.5 block text-xs font-medium text-fb-muted sm:hidden"
-                            >
+                            <span class="mb-0.5 block text-xs font-medium text-fb-muted sm:hidden">
                                 Original
                             </span>
                             <pre
                                 v-if="item.originalStructured"
                                 class="max-w-full overflow-x-auto rounded-[var(--radius-fb-input)] bg-fb-surface-muted p-2 font-mono text-xs whitespace-pre-wrap break-words text-fb-foreground"
                             >{{ item.originalText }}</pre>
+                            <template v-else-if="item.originalEmpty">
+                                <span aria-hidden="true">—</span>
+                                <span class="sr-only">Empty</span>
+                            </template>
                             <span v-else class="break-words text-fb-foreground">
                                 {{ item.originalText }}
                             </span>
                         </td>
 
                         <td
+                            role="cell"
                             data-comparison-col="proposed"
                             class="align-top text-fb-foreground sm:table-cell sm:px-3 sm:py-2.5"
                         >
-                            <span
-                                aria-hidden="true"
-                                class="mb-0.5 block text-xs font-medium text-fb-muted sm:hidden"
-                            >
+                            <span class="mb-0.5 block text-xs font-medium text-fb-muted sm:hidden">
                                 Proposed
                             </span>
                             <pre
                                 v-if="item.proposedStructured"
                                 class="max-w-full overflow-x-auto rounded-[var(--radius-fb-input)] bg-fb-surface-muted p-2 font-mono text-xs whitespace-pre-wrap break-words text-fb-foreground"
                             >{{ item.proposedText }}</pre>
+                            <template v-else-if="item.proposedEmpty">
+                                <span aria-hidden="true">—</span>
+                                <span class="sr-only">Empty</span>
+                            </template>
                             <span v-else class="break-words text-fb-foreground">
                                 {{ item.proposedText }}
                             </span>
