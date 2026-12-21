@@ -5,22 +5,30 @@ declare(strict_types=1);
 namespace Eidos\Forms\Validation;
 
 use Closure;
+use Eidos\Forms\Conditions\ConditionEvaluator;
 use Eidos\Forms\Conditions\HiddenStateCleaner;
+use Eidos\Forms\Conditions\StepBranchEvaluator;
+use Eidos\Forms\Contracts\BlockContract;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\OptionProviderContract;
 use Eidos\Forms\Enums\ClearWhenHidden;
 use Eidos\Forms\Enums\SoftValidationMode;
+use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Repeater;
+use Eidos\Forms\Layouts\Step;
 use Eidos\Forms\Support\PathResolver;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Translation\Translator;
+use Illuminate\Validation\Rule;
 
 final class RuleCompiler
 {
     public function __construct(
         private readonly MessageResolver $messageResolver = new MessageResolver,
+        private readonly ConditionEvaluator $conditionEvaluator = new ConditionEvaluator,
+        private readonly StepBranchEvaluator $stepBranchEvaluator = new StepBranchEvaluator,
     ) {}
 
     /**
@@ -75,6 +83,12 @@ final class RuleCompiler
         $containerSoftMessages = [];
         /** @var array<string, array<string, ActionableError|Closure>> $actionableMessages */
         $actionableMessages = [];
+        $branchResult = $this->stepBranchEvaluator->evaluate($nodes, $state, $context, $variables);
+        /** @var array<string, true> $skippedSteps */
+        $skippedSteps = [];
+        foreach ($branchResult['skippedSteps'] as $stepName) {
+            $skippedSteps[$stepName] = true;
+        }
 
         $this->collectNodes(
             nodes: $nodes,
@@ -98,6 +112,7 @@ final class RuleCompiler
             containerSoftMessages: $containerSoftMessages,
             actionableMessages: $actionableMessages,
             variables: $variables,
+            skippedSteps: $skippedSteps,
         );
 
         $containers = array_values(array_unique($containers));
@@ -163,6 +178,7 @@ final class RuleCompiler
      * @param  array<string, array<string, string>>  $containerSoftMessages
      * @param  array<string, array<string, ActionableError|Closure>>  $actionableMessages
      * @param  array<string, mixed>  $variables
+     * @param  array<string, true>  $skippedSteps
      */
     private function collectNodes(
         array $nodes,
@@ -186,6 +202,7 @@ final class RuleCompiler
         array &$containerSoftMessages,
         array &$actionableMessages,
         array $variables = [],
+        array $skippedSteps = [],
     ): void {
         $evalContext = $context;
         if ($frames !== []) {
@@ -220,6 +237,7 @@ final class RuleCompiler
                     containerSoftMessages: $containerSoftMessages,
                     actionableMessages: $actionableMessages,
                     variables: $variables,
+                    skippedSteps: $skippedSteps,
                 );
 
                 continue;
@@ -265,6 +283,7 @@ final class RuleCompiler
      * @param  array<string, array<string, string>>  $containerSoftMessages
      * @param  array<string, array<string, ActionableError|Closure>>  $actionableMessages
      * @param  array<string, mixed>  $variables
+     * @param  array<string, true>  $skippedSteps
      */
     private function collectContainer(
         ContainerContract $container,
@@ -289,6 +308,7 @@ final class RuleCompiler
         array &$containerSoftMessages,
         array &$actionableMessages,
         array $variables = [],
+        array $skippedSteps = [],
     ): void {
         $canSee = ! $ancestorCannotSee && $this->nodeCanBeSeen($container, $context);
         $canEdit = ! $ancestorCannotEdit && $this->nodeCanBeEdited($container, $context);
@@ -297,8 +317,10 @@ final class RuleCompiler
             return;
         }
 
-        $isHidden = $ancestorHidden || ! $container->isVisible($state, $evalContext);
+        $isSkippedStep = $container instanceof Step && isset($skippedSteps[$container->getName()]);
+        $isHidden = $ancestorHidden || $isSkippedStep || ! $container->isVisible($state, $evalContext);
         $isRepeater = $this->isRepeater($container);
+        $isBlockBuilder = $container instanceof BlockBuilder;
 
         $ownSoftMode = method_exists($container, 'getSoftValidationMode')
             ? $container->getSoftValidationMode()
@@ -307,7 +329,7 @@ final class RuleCompiler
             ? $ownSoftMode
             : $inheritedSoftMode;
 
-        $ownSegment = $isRepeater
+        $ownSegment = ($isRepeater || $isBlockBuilder)
             ? $container->getName()
             : $container->getPrefix();
 
@@ -373,6 +395,165 @@ final class RuleCompiler
             }
         }
 
+        if ($container instanceof BlockBuilder && $containerPath !== null) {
+            $typeKey = $container->getTypeKey();
+            $dataKey = $container->getDataKey();
+
+            /** @var array<string, BlockContract> $authorizedBlocks */
+            $authorizedBlocks = [];
+            /** @var list<string> $allowedVisibleTypes */
+            $allowedVisibleTypes = [];
+            /** @var array<string, int> $maxInstancesByType */
+            $maxInstancesByType = [];
+            /** @var array<string, string> $labelsByType */
+            $labelsByType = [];
+
+            foreach ($container->getBlocks() as $block) {
+                if (! $block->canBeSeen($context)) {
+                    continue;
+                }
+
+                $blockType = $block->getType();
+                $authorizedBlocks[$blockType] = $block;
+
+                $visibleCondition = $block->getVisibleCondition();
+                if ($visibleCondition === null || $this->conditionEvaluator->evaluate($visibleCondition, $state, $frames, $variables)) {
+                    $allowedVisibleTypes[] = $blockType;
+                }
+
+                $maxInstances = $block->getMaxInstances();
+                if ($maxInstances !== null) {
+                    $maxInstancesByType[$blockType] = $maxInstances;
+                    $labelsByType[$blockType] = $block->getLabel();
+                }
+            }
+
+            if (! $isHidden) {
+                $builderRules = $rules[$containerPath] ?? [];
+                if (
+                    ! in_array('required', $builderRules, true)
+                    && ! in_array('nullable', $builderRules, true)
+                    && ! in_array('sometimes', $builderRules, true)
+                    && ! in_array('present', $builderRules, true)
+                ) {
+                    array_unshift($builderRules, 'nullable');
+                }
+                if (! in_array('array', $builderRules, true)) {
+                    $builderRules[] = 'array';
+                }
+
+                if ($maxInstancesByType !== []) {
+                    $translator = $this->resolveTranslator();
+                    $builderRules[] = static function (string $attribute, mixed $value, Closure $fail) use ($typeKey, $maxInstancesByType, $labelsByType, $translator): void {
+                        if (! is_array($value)) {
+                            return;
+                        }
+
+                        /** @var array<string, int> $counts */
+                        $counts = [];
+                        /** @var array<string, true> $reported */
+                        $reported = [];
+                        foreach ($value as $item) {
+                            if (! is_array($item)) {
+                                continue;
+                            }
+
+                            $type = $item[$typeKey] ?? null;
+                            if (! is_string($type) || ! isset($maxInstancesByType[$type])) {
+                                continue;
+                            }
+
+                            $counts[$type] = ($counts[$type] ?? 0) + 1;
+                            if ($counts[$type] > $maxInstancesByType[$type] && ! isset($reported[$type])) {
+                                $reported[$type] = true;
+                                $label = $labelsByType[$type] ?? $type;
+                                $max = $maxInstancesByType[$type];
+                                $message = self::formatTranslatedError(
+                                    $translator,
+                                    'form-builder::form-builder.errors.block_max_instances',
+                                    ['block' => $label, 'max' => (string) $max],
+                                    "The {$label} block may only be added {$max} time(s).",
+                                );
+                                $fail($message);
+                            }
+                        }
+                    };
+                }
+
+                $rules[$containerPath] = array_values($builderRules);
+            }
+
+            if ($isHidden && $this->containerClearPolicy($container) !== ClearWhenHidden::Never) {
+                return;
+            }
+
+            $rows = PathResolver::get($state, $containerPath);
+            if (! is_array($rows)) {
+                return;
+            }
+
+            $translator = $this->resolveTranslator();
+            foreach ($rows as $index => $row) {
+                if (! is_array($row)) {
+                    $rules["{$containerPath}.{$index}"] = ['array'];
+
+                    continue;
+                }
+
+                $typeRule = $allowedVisibleTypes !== []
+                    ? Rule::in($allowedVisibleTypes)
+                    : static function (string $attribute, mixed $value, Closure $fail) use ($translator): void {
+                        $fail(self::formatTranslatedError(
+                            $translator,
+                            'form-builder::form-builder.errors.block_invalid_type',
+                            [],
+                            'The selected block type is invalid or not allowed.',
+                        ));
+                    };
+
+                $rules["{$containerPath}.{$index}.{$typeKey}"] = ['required', 'string', $typeRule];
+                $rules["{$containerPath}.{$index}.{$dataKey}"] = ['present', 'array'];
+
+                $itemType = $row[$typeKey] ?? null;
+                if (
+                    is_string($itemType)
+                    && isset($authorizedBlocks[$itemType])
+                    && in_array($itemType, $allowedVisibleTypes, true)
+                ) {
+                    $rawItemData = $row[$dataKey] ?? [];
+                    /** @var array<string, mixed> $itemData */
+                    $itemData = is_array($rawItemData) ? $rawItemData : [];
+
+                    $this->collectNodes(
+                        nodes: $authorizedBlocks[$itemType]->getSchema(),
+                        state: $state,
+                        context: $context,
+                        bailByDefault: $bailByDefault,
+                        ancestorCannotSee: false,
+                        ancestorCannotEdit: false,
+                        ancestorHidden: $isHidden,
+                        inheritedSoftMode: $effectiveSoftMode,
+                        frames: [...$frames, $itemData],
+                        currentPrefix: "{$containerPath}.{$index}.{$dataKey}",
+                        rules: $rules,
+                        sanitizers: $sanitizers,
+                        remoteProviders: $remoteProviders,
+                        fields: $fields,
+                        containers: $containers,
+                        softRules: $softRules,
+                        softModes: $softModes,
+                        containerMessages: $containerMessages,
+                        containerSoftMessages: $containerSoftMessages,
+                        actionableMessages: $actionableMessages,
+                        variables: $variables,
+                        skippedSteps: [],
+                    );
+                }
+            }
+
+            return;
+        }
+
         if ($isRepeater && $containerPath !== null) {
             if ($isHidden && $this->containerClearPolicy($container) !== ClearWhenHidden::Never) {
                 return;
@@ -415,6 +596,7 @@ final class RuleCompiler
                     containerSoftMessages: $containerSoftMessages,
                     actionableMessages: $actionableMessages,
                     variables: $variables,
+                    skippedSteps: [],
                 );
             }
 
@@ -443,6 +625,7 @@ final class RuleCompiler
             containerSoftMessages: $containerSoftMessages,
             actionableMessages: $actionableMessages,
             variables: $variables,
+            skippedSteps: $skippedSteps,
         );
     }
 
@@ -573,7 +756,8 @@ final class RuleCompiler
         foreach ($nodes as $node) {
             if ($node instanceof ContainerContract) {
                 $isRepeater = $this->isRepeater($node);
-                $ownSegment = $isRepeater ? $node->getName() : $node->getPrefix();
+                $isBlockBuilder = $node instanceof BlockBuilder;
+                $ownSegment = ($isRepeater || $isBlockBuilder) ? $node->getName() : $node->getPrefix();
 
                 $containerPath = null;
                 if ($ownSegment !== null && $ownSegment !== '') {
@@ -583,6 +767,15 @@ final class RuleCompiler
                     $allPaths[$containerPath] = true;
                 } elseif ($node->getName() !== '') {
                     $allPaths[$node->getName()] = true;
+                }
+
+                if ($node instanceof BlockBuilder && $containerPath !== null) {
+                    $dataKey = $node->getDataKey();
+                    foreach ($node->getBlocks() as $block) {
+                        $this->collectAllSchemaPaths($block->getSchema(), "{$containerPath}.*.{$dataKey}", $allPaths);
+                    }
+
+                    continue;
                 }
 
                 if ($isRepeater && $containerPath !== null) {
@@ -887,6 +1080,30 @@ final class RuleCompiler
         }
 
         return $resolved;
+    }
+
+    /**
+     * @param  array<string, string>  $replace
+     */
+    private static function formatTranslatedError(
+        ?Translator $translator,
+        string $key,
+        array $replace,
+        string $fallback,
+    ): string {
+        if ($translator !== null && $translator->has($key)) {
+            $translated = $translator->get($key, $replace);
+            if (is_string($translated)) {
+                return $translated;
+            }
+        }
+
+        $formatted = $fallback;
+        foreach ($replace as $name => $value) {
+            $formatted = str_replace(":{$name}", $value, $formatted);
+        }
+
+        return $formatted;
     }
 
     private function resolveTranslator(): ?Translator

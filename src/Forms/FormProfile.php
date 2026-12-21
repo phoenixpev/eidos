@@ -9,6 +9,7 @@ use Eidos\Forms\Enums\ClearWhenHidden;
 use Eidos\Forms\Enums\Density;
 use Eidos\Forms\Enums\ErrorDisplayStrategy;
 use Eidos\Forms\Enums\ErrorPlacement;
+use Eidos\Forms\Enums\FormLayout;
 use Eidos\Forms\Enums\FormMode;
 use Eidos\Forms\Enums\LabelPosition;
 use Eidos\Forms\Enums\SoftValidationMode;
@@ -20,6 +21,23 @@ use Eidos\Forms\Support\ShortcutValidator;
 final class FormProfile
 {
     protected ?FormMode $mode = null;
+
+    protected ?FormLayout $layout = null;
+
+    /** @var array{ratio: '40/60'|'50/50'|'60/40'|'65/35', previewPosition: 'left'|'right', sticky: bool}|null */
+    protected ?array $splitPreview = null;
+
+    /** @var array{enabled: bool, position: 'left'|'right'}|null */
+    protected ?array $outlineSidebar = null;
+
+    /** @var array{debounceMs: int, syncQuery: bool, only: list<string>, preserveScroll: bool, autoSubmit: bool}|null */
+    protected ?array $filter = null;
+
+    /** @var array{recordIdsKey: string, modesKey: string}|null */
+    protected ?array $bulkEdit = null;
+
+    /** @var array{showQuestionNumbers: bool, allowKeyboardEnter: bool, groupByStep: bool}|null */
+    protected ?array $conversational = null;
 
     protected ?Density $density = null;
 
@@ -84,6 +102,121 @@ final class FormProfile
     public function mode(FormMode $mode): static
     {
         $this->mode = $mode;
+
+        return $this;
+    }
+
+    public function layout(FormLayout $layout): static
+    {
+        $this->layout = $layout;
+
+        return $this;
+    }
+
+    public function splitPreview(
+        string $ratio = '50/50',
+        string $previewPosition = 'right',
+        bool $sticky = true,
+    ): static {
+        $normalizedRatio = match ($ratio) {
+            '40/60', '50/50', '60/40', '65/35' => $ratio,
+            default => throw new \InvalidArgumentException("Invalid splitPreview ratio [{$ratio}]."),
+        };
+
+        $normalizedPosition = match ($previewPosition) {
+            'left', 'right' => $previewPosition,
+            default => throw new \InvalidArgumentException("Invalid splitPreview previewPosition [{$previewPosition}]."),
+        };
+
+        $this->layout = FormLayout::SplitPreview;
+        $this->splitPreview = [
+            'ratio' => $normalizedRatio,
+            'previewPosition' => $normalizedPosition,
+            'sticky' => $sticky,
+        ];
+
+        return $this;
+    }
+
+    public function outlineSidebar(
+        bool $enabled = true,
+        string $position = 'right',
+    ): static {
+        $normalizedPosition = match ($position) {
+            'left', 'right' => $position,
+            default => throw new \InvalidArgumentException("Invalid outlineSidebar position [{$position}]."),
+        };
+
+        $this->outlineSidebar = [
+            'enabled' => $enabled,
+            'position' => $normalizedPosition,
+        ];
+
+        return $this;
+    }
+
+    /**
+     * @param  list<string>  $only
+     */
+    public function filter(
+        int $debounceMs = 300,
+        bool $syncQuery = true,
+        array $only = [],
+        bool $preserveScroll = true,
+        bool $autoSubmit = true,
+    ): static {
+        $normalizedOnly = [];
+        foreach ($only as $entry) {
+            $trimmed = trim($entry);
+            if ($trimmed !== '' && ! in_array($trimmed, $normalizedOnly, true)) {
+                $normalizedOnly[] = $trimmed;
+            }
+        }
+
+        $this->filter = [
+            'debounceMs' => max(0, $debounceMs),
+            'syncQuery' => $syncQuery,
+            'only' => $normalizedOnly,
+            'preserveScroll' => $preserveScroll,
+            'autoSubmit' => $autoSubmit,
+        ];
+
+        return $this;
+    }
+
+    public function bulkEdit(
+        string $recordIdsKey = '_record_ids',
+        string $modesKey = '_bulk_modes',
+    ): static {
+        $forbidden = ['__proto__', 'constructor', 'prototype'];
+        foreach (['recordIdsKey' => $recordIdsKey, 'modesKey' => $modesKey] as $label => $key) {
+            if (in_array($key, $forbidden, true) || preg_match('/^[A-Za-z_][A-Za-z0-9_]{0,63}\z/', $key) !== 1) {
+                throw new \InvalidArgumentException("Invalid bulkEdit {$label} [{$key}].");
+            }
+        }
+
+        if ($recordIdsKey === $modesKey) {
+            throw new \InvalidArgumentException('BulkEdit recordIdsKey and modesKey must be distinct.');
+        }
+
+        $this->bulkEdit = [
+            'recordIdsKey' => $recordIdsKey,
+            'modesKey' => $modesKey,
+        ];
+
+        return $this;
+    }
+
+    public function conversational(
+        bool $showQuestionNumbers = true,
+        bool $allowKeyboardEnter = true,
+        bool $groupByStep = false,
+    ): static {
+        $this->conversational = [
+            'showQuestionNumbers' => $showQuestionNumbers,
+            'allowKeyboardEnter' => $allowKeyboardEnter,
+            'groupByStep' => $groupByStep,
+        ];
 
         return $this;
     }
@@ -379,6 +512,50 @@ final class FormProfile
             $config->mode($this->mode);
         }
 
+        if ($this->splitPreview !== null) {
+            $config->splitPreview(
+                ratio: $this->splitPreview['ratio'],
+                previewPosition: $this->splitPreview['previewPosition'],
+                sticky: $this->splitPreview['sticky'],
+            );
+        }
+
+        if ($this->layout !== null) {
+            $config->layout($this->layout);
+        }
+
+        if ($this->outlineSidebar !== null) {
+            $config->outlineSidebar(
+                enabled: $this->outlineSidebar['enabled'],
+                position: $this->outlineSidebar['position'],
+            );
+        }
+
+        if ($this->filter !== null) {
+            $config->filter(
+                debounceMs: $this->filter['debounceMs'],
+                syncQuery: $this->filter['syncQuery'],
+                only: $this->filter['only'],
+                preserveScroll: $this->filter['preserveScroll'],
+                autoSubmit: $this->filter['autoSubmit'],
+            );
+        }
+
+        if ($this->bulkEdit !== null) {
+            $config->bulkEdit(
+                recordIdsKey: $this->bulkEdit['recordIdsKey'],
+                modesKey: $this->bulkEdit['modesKey'],
+            );
+        }
+
+        if ($this->conversational !== null) {
+            $config->conversational(
+                showQuestionNumbers: $this->conversational['showQuestionNumbers'],
+                allowKeyboardEnter: $this->conversational['allowKeyboardEnter'],
+                groupByStep: $this->conversational['groupByStep'],
+            );
+        }
+
         if ($this->density !== null) {
             $config->density($this->density);
         }
@@ -498,6 +675,51 @@ final class FormProfile
     public function getMode(): ?FormMode
     {
         return $this->mode;
+    }
+
+    public function getLayout(): ?FormLayout
+    {
+        return $this->layout;
+    }
+
+    /**
+     * @return array{ratio: '40/60'|'50/50'|'60/40'|'65/35', previewPosition: 'left'|'right', sticky: bool}|null
+     */
+    public function getSplitPreview(): ?array
+    {
+        return $this->splitPreview;
+    }
+
+    /**
+     * @return array{enabled: bool, position: 'left'|'right'}|null
+     */
+    public function getOutlineSidebar(): ?array
+    {
+        return $this->outlineSidebar;
+    }
+
+    /**
+     * @return array{debounceMs: int, syncQuery: bool, only: list<string>, preserveScroll: bool, autoSubmit: bool}|null
+     */
+    public function getFilter(): ?array
+    {
+        return $this->filter;
+    }
+
+    /**
+     * @return array{recordIdsKey: string, modesKey: string}|null
+     */
+    public function getBulkEdit(): ?array
+    {
+        return $this->bulkEdit;
+    }
+
+    /**
+     * @return array{showQuestionNumbers: bool, allowKeyboardEnter: bool, groupByStep: bool}|null
+     */
+    public function getConversational(): ?array
+    {
+        return $this->conversational;
     }
 
     public function getDensity(): ?Density
