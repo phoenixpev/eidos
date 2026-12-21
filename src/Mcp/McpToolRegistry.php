@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Mcp;
 
-use Closure;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\FormBuilderRegistry;
@@ -21,7 +20,6 @@ use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response as HttpResponse;
 use Illuminate\Pipeline\Pipeline;
-use Illuminate\Routing\MiddlewareNameResolver;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use ReflectionClass;
@@ -167,7 +165,7 @@ final class McpToolRegistry
     private function passesFormMiddleware(AbstractForm $form, Request $request): bool
     {
         $container = $this->container ?? IlluminateContainer::getInstance();
-        $middleware = $this->resolveMiddlewareAliases($form->getEffectiveMiddleware(), $container);
+        $middleware = RunFormMiddleware::resolveAliases($form->getEffectiveMiddleware(), $container);
         if ($middleware === []) {
             return true;
         }
@@ -206,42 +204,6 @@ final class McpToolRegistry
                 }
             }
         }
-    }
-
-    /**
-     * @param  list<string>  $middleware
-     * @return list<string|Closure>
-     */
-    private function resolveMiddlewareAliases(array $middleware, Container $container): array
-    {
-        if ($middleware === []) {
-            return [];
-        }
-
-        $map = [];
-        $groups = [];
-
-        if ($container->bound('router')) {
-            $router = $container->make('router');
-            $map = $router->getMiddleware();
-            $groups = $router->getMiddlewareGroups();
-        }
-
-        $resolved = [];
-        foreach ($middleware as $entry) {
-            $result = MiddlewareNameResolver::resolve($entry, $map, $groups);
-            if (is_array($result)) {
-                foreach ($result as $item) {
-                    if (is_string($item) || $item instanceof Closure) {
-                        $resolved[] = $item;
-                    }
-                }
-            } else {
-                $resolved[] = $result;
-            }
-        }
-
-        return $resolved;
     }
 
     private function logSkippedForm(string $formKey, Throwable $exception): void
