@@ -267,6 +267,7 @@ import {
 import FormNode from '../../components/core/FormNode.vue';
 import FieldWrapper from '../../components/fields/shared/FieldWrapper.vue';
 import {
+    provideFormRuntime,
     provideRepeaterRow,
     useOptionalFormRuntime,
     useRepeaterRow,
@@ -274,29 +275,19 @@ import {
 import { cn } from '../../engine/cn';
 import {
     cloneValue,
+    getByPath,
     remapRepeaterErrors,
     resolveFieldModelPath,
+    setByPathMutable,
 } from '../../engine/path';
 import { ACTION_VARIANT_CLASSES } from '../../engine/theme';
 import type {
     FieldComponentProps,
     FieldSchema,
+    FormBuilderRuntime,
     RepeaterRowScope,
+    SetValueOptions,
 } from '../../types';
-
-const MatrixRowScopeProvider = defineComponent({
-    name: 'MatrixRowScopeProvider',
-    props: {
-        scope: {
-            type: Object as PropType<RepeaterRowScope>,
-            required: true,
-        },
-    },
-    setup(providerProps, { slots }) {
-        provideRepeaterRow(() => providerProps.scope);
-        return () => slots.default?.();
-    },
-});
 
 const props = defineProps<FieldComponentProps<Array<Record<string, unknown>> | null>>();
 
@@ -431,6 +422,17 @@ const expandableDetailSchema = computed<FieldSchema[]>(() => {
 
 const hasExpandableDetail = computed<boolean>(() => expandableDetailSchema.value.length > 0);
 const hasAnySummary = computed<boolean>(() => columns.value.some((col) => col.summary !== null && col.summary !== undefined));
+
+const declaredFieldKeys = computed<ReadonlySet<string>>(() => {
+    const keys = new Set<string>();
+    for (const col of columns.value) {
+        keys.add(col.key);
+    }
+    for (const detail of expandableDetailSchema.value) {
+        keys.add(detail.name);
+    }
+    return keys;
+});
 
 const rowHeaderLabel = computed<string>(() => {
     const raw = props.field.props.rowHeaderLabel;
@@ -619,6 +621,103 @@ function getWritableRows(): Record<string, unknown>[] {
     return [];
 }
 
+function parseFallbackRowPath(
+    path: string,
+): { rowIndex: number; relativePath: string | null } | null {
+    const prefix = `${concretePath.value}.`;
+    if (!path.startsWith(prefix)) {
+        return null;
+    }
+    const match = path.slice(prefix.length).match(/^(\d+)(?:\.(.+))?$/);
+    if (!match || match[1] === undefined) {
+        return null;
+    }
+    const rowIndex = Number(match[1]);
+    if (!Number.isInteger(rowIndex) || rowIndex < 0 || rowIndex >= rowDefs.value.length) {
+        return null;
+    }
+    return {
+        rowIndex,
+        relativePath: match[2] ?? null,
+    };
+}
+
+function createFallbackRuntimeProxy(base: FormBuilderRuntime): FormBuilderRuntime {
+    return new Proxy(base, {
+        get(target, prop, receiver) {
+            if (prop === 'setValue') {
+                return (
+                    path: string,
+                    nextValue: unknown,
+                    targetField?: FieldSchema,
+                    setOptions?: SetValueOptions,
+                ): void => {
+                    if (usingPredefinedRowsFallback.value) {
+                        const parsed = parseFallbackRowPath(path);
+                        if (parsed) {
+                            if (!isInteractive.value) {
+                                return;
+                            }
+                            const nextRows = getWritableRows();
+                            const targetRow = nextRows[parsed.rowIndex];
+                            if (!targetRow) {
+                                return;
+                            }
+                            if (parsed.relativePath !== null) {
+                                setByPathMutable(targetRow, parsed.relativePath, nextValue);
+                            } else if (isPlainObject(nextValue)) {
+                                nextRows[parsed.rowIndex] = cloneValue(nextValue);
+                            } else {
+                                return;
+                            }
+                            emit('update:modelValue', nextRows);
+                            return;
+                        }
+                    }
+                    target.setValue(path, nextValue, targetField, setOptions);
+                };
+            }
+            if (prop === 'getValue') {
+                return (path: string): unknown => {
+                    if (usingPredefinedRowsFallback.value) {
+                        const parsed = parseFallbackRowPath(path);
+                        if (parsed) {
+                            const row = effectiveRows.value[parsed.rowIndex];
+                            if (!row) {
+                                return null;
+                            }
+                            return parsed.relativePath === null
+                                ? row
+                                : getByPath(row, parsed.relativePath);
+                        }
+                    }
+                    return target.getValue(path);
+                };
+            }
+            return Reflect.get(target, prop, receiver);
+        },
+    });
+}
+
+const fallbackRuntimeProxy = runtime ? createFallbackRuntimeProxy(runtime) : null;
+
+const MatrixRowScopeProvider = defineComponent({
+    name: 'MatrixRowScopeProvider',
+    props: {
+        scope: {
+            type: Object as PropType<RepeaterRowScope>,
+            required: true,
+        },
+    },
+    setup(providerProps, { slots }) {
+        provideRepeaterRow(() => providerProps.scope);
+        if (fallbackRuntimeProxy) {
+            provideFormRuntime(fallbackRuntimeProxy);
+        }
+        return () => slots.default?.();
+    },
+});
+
 function updateRowCell(rowIndex: number, columnKey: string, value: unknown): void {
     if (!isInteractive.value || !isSafeKey(columnKey)) {
         return;
@@ -662,17 +761,12 @@ function isRowExpanded(rowKey: string): boolean {
 
 function toggleRowExpanded(rowKey: string): void {
     const next = new Set(expandedKeys.value);
-    const isExpanding = !next.has(rowKey);
-    if (isExpanding) {
-        next.add(rowKey);
-    } else {
+    if (next.has(rowKey)) {
         next.delete(rowKey);
+    } else {
+        next.add(rowKey);
     }
     expandedKeys.value = next;
-
-    if (isExpanding && usingPredefinedRowsFallback.value && isInteractive.value) {
-        emit('update:modelValue', getWritableRows());
-    }
 }
 
 function isOptionChecked(cellValue: unknown, optionValue: string | number): boolean {
@@ -868,10 +962,14 @@ function addRow(): void {
         const lastRow = current[current.length - 1];
         if (lastRow) {
             nextRow = cloneValue(lastRow);
-            delete nextRow.key;
             delete nextRow._rowKey;
-            delete nextRow.label;
-            if (nextRowDef?.key !== undefined) {
+            if (!declaredFieldKeys.value.has('key')) {
+                delete nextRow.key;
+            }
+            if (!declaredFieldKeys.value.has('label')) {
+                delete nextRow.label;
+            }
+            if (nextRowDef?.key !== undefined && !declaredFieldKeys.value.has('key')) {
                 nextRow.key = nextRowDef.key;
             }
         } else {
