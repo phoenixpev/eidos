@@ -736,12 +736,19 @@ describe('Tier 2 plugin inputs subpath', () => {
 
             const inputs = wrapper.findAll('input');
             expect(inputs).toHaveLength(6);
+            const group = inputs[0]?.element.parentElement;
+            expect(group?.classList.contains('gap-1.5')).toBe(true);
+            expect(group?.classList.contains('sm:gap-2')).toBe(true);
+            expect(group?.classList.contains('gap-2')).toBe(false);
             inputs.forEach((input, idx) => {
                 expect(input.attributes('autocomplete')).toBe('one-time-code');
                 expect(input.attributes('inputmode')).toBe('numeric');
                 expect(input.attributes('aria-label')).toBe(`Digit ${idx + 1} of 6`);
                 expect(input.attributes('type')).toBe('text');
                 expect(input.classes()).toContain('fb-touch-target');
+                expect(input.classes()).toContain('w-9');
+                expect(input.classes()).toContain('sm:w-10');
+                expect(input.classes()).not.toContain('w-10');
             });
 
             await inputs[0]!.setValue('a');
