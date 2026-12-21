@@ -14,7 +14,7 @@
         }
     ],
     "require": {
-        "php": "^8.2",
+        "php": "^8.4",
         "eidos/laravel-forms": "@dev",
         "inertiajs/inertia-laravel": "^2.0",
         "laravel/framework": "^12.0"
