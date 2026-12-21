@@ -241,6 +241,7 @@ final class SchemaSerializer
                 'wizardNavigation' => $config->getWizardNavigation()->value,
                 'errorDisplay' => $config->getErrorDisplay(),
                 'modal' => $config->getModal(),
+                'shortcuts' => $config->getShortcuts(),
             ],
             'validation' => [
                 'mode' => $config->getValidationMode()->value,

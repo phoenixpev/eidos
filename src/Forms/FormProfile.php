@@ -14,6 +14,7 @@ use Eidos\Forms\Enums\LabelPosition;
 use Eidos\Forms\Enums\ThemePreset;
 use Eidos\Forms\Enums\ValidationMode;
 use Eidos\Forms\Enums\WizardNavigation;
+use Eidos\Forms\Support\ShortcutValidator;
 
 final class FormProfile
 {
@@ -66,6 +67,9 @@ final class FormProfile
     protected ?string $modalSide = null;
 
     protected ?bool $hideModalTitle = null;
+
+    /** @var array{enabled: bool, submit: string|null, saveDraft: string|null, escape: 'auto'|'cancel'|false|null}|null */
+    protected ?array $shortcuts = null;
 
     private function __construct() {}
 
@@ -305,6 +309,43 @@ final class FormProfile
         return $this;
     }
 
+    public function shortcuts(
+        bool $enabled = true,
+        ?string $submit = null,
+        ?string $saveDraft = null,
+        string|false|null $escape = null,
+    ): static {
+        $current = $this->shortcuts ?? [
+            'enabled' => true,
+            'submit' => null,
+            'saveDraft' => null,
+            'escape' => null,
+        ];
+
+        $current['enabled'] = $enabled;
+
+        if ($submit !== null) {
+            $current['submit'] = $submit === '' ? '' : ShortcutValidator::normalize($submit);
+        }
+
+        if ($saveDraft !== null) {
+            $current['saveDraft'] = $saveDraft === '' ? '' : ShortcutValidator::normalize($saveDraft);
+        }
+
+        if ($escape !== null) {
+            $current['escape'] = self::normalizeShortcutEscape($escape);
+        }
+
+        $this->shortcuts = $current;
+
+        return $this;
+    }
+
+    public function withoutShortcuts(): static
+    {
+        return $this->shortcuts(enabled: false);
+    }
+
     public function applyTo(FormConfig $config): void
     {
         if ($this->mode !== null) {
@@ -409,6 +450,15 @@ final class FormProfile
                 size: $this->modalSize ?? $current['size'],
                 side: $this->modalSide ?? $current['side'],
                 hideTitle: $this->hideModalTitle ?? $current['hideTitle'],
+            );
+        }
+
+        if ($this->shortcuts !== null) {
+            $config->shortcuts(
+                enabled: $this->shortcuts['enabled'],
+                submit: $this->shortcuts['submit'],
+                saveDraft: $this->shortcuts['saveDraft'],
+                escape: $this->shortcuts['escape'],
             );
         }
     }
@@ -538,5 +588,34 @@ final class FormProfile
     public function getHideModalTitle(): ?bool
     {
         return $this->hideModalTitle;
+    }
+
+    /**
+     * @return array{enabled: bool, submit: string|null, saveDraft: string|null, escape: 'auto'|'cancel'|false}
+     */
+    public function getShortcuts(): array
+    {
+        $submit = $this->shortcuts['submit'] ?? null;
+        $saveDraft = $this->shortcuts['saveDraft'] ?? null;
+
+        return [
+            'enabled' => $this->shortcuts['enabled'] ?? true,
+            'submit' => $submit === '' ? null : $submit,
+            'saveDraft' => $saveDraft === '' ? null : $saveDraft,
+            'escape' => $this->shortcuts['escape'] ?? 'auto',
+        ];
+    }
+
+    /**
+     * @return 'auto'|'cancel'|false
+     */
+    private static function normalizeShortcutEscape(string|false $escape): string|false
+    {
+        return match ($escape) {
+            'auto', 'cancel', false => $escape,
+            default => throw new \InvalidArgumentException(
+                "Invalid escape shortcut policy [{$escape}]. Expected 'auto', 'cancel', or false.",
+            ),
+        };
     }
 }

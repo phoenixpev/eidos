@@ -14,6 +14,7 @@ use Eidos\Forms\Enums\LabelPosition;
 use Eidos\Forms\Enums\ThemePreset;
 use Eidos\Forms\Enums\ValidationMode;
 use Eidos\Forms\Enums\WizardNavigation;
+use Eidos\Forms\Support\ShortcutValidator;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 
@@ -102,6 +103,15 @@ final class FormConfig
 
     protected bool $idempotencyEnabled = true;
 
+    protected bool $shortcutsEnabled = true;
+
+    protected ?string $shortcutsSubmit = 'Mod+Enter';
+
+    protected ?string $shortcutsSaveDraft = 'Mod+S';
+
+    /** @var 'auto'|'cancel'|false */
+    protected string|false $shortcutsEscape = 'auto';
+
     /** @var class-string|null */
     protected ?string $dtoClass = null;
 
@@ -170,6 +180,23 @@ final class FormConfig
         $instance->purgeAutosaveOnSubmit = self::readBool($configRepo, 'form-builder.autosave.purge_on_submit', true);
 
         $instance->idempotencyEnabled = self::readBool($configRepo, 'form-builder.security.idempotency', true);
+
+        $instance->shortcutsEnabled = self::readBool($configRepo, 'form-builder.shortcuts.enabled', true);
+
+        $rawSubmitShortcut = $configRepo?->get('form-builder.shortcuts.submit', 'Mod+Enter');
+        $instance->shortcutsSubmit = is_string($rawSubmitShortcut) && $rawSubmitShortcut !== ''
+            ? ShortcutValidator::normalize($rawSubmitShortcut)
+            : null;
+
+        $rawSaveDraftShortcut = $configRepo?->get('form-builder.shortcuts.save_draft', 'Mod+S');
+        $instance->shortcutsSaveDraft = is_string($rawSaveDraftShortcut) && $rawSaveDraftShortcut !== ''
+            ? ShortcutValidator::normalize($rawSaveDraftShortcut)
+            : null;
+
+        $rawEscapeShortcut = $configRepo?->get('form-builder.shortcuts.escape', 'auto');
+        $instance->shortcutsEscape = $rawEscapeShortcut === null
+            ? 'auto'
+            : self::normalizeShortcutEscape($rawEscapeShortcut);
 
         return $instance;
     }
@@ -444,6 +471,34 @@ final class FormConfig
         return $this;
     }
 
+    public function shortcuts(
+        bool $enabled = true,
+        ?string $submit = null,
+        ?string $saveDraft = null,
+        string|false|null $escape = null,
+    ): static {
+        $this->shortcutsEnabled = $enabled;
+
+        if ($submit !== null) {
+            $this->shortcutsSubmit = $submit === '' ? null : ShortcutValidator::normalize($submit);
+        }
+
+        if ($saveDraft !== null) {
+            $this->shortcutsSaveDraft = $saveDraft === '' ? null : ShortcutValidator::normalize($saveDraft);
+        }
+
+        if ($escape !== null) {
+            $this->shortcutsEscape = self::normalizeShortcutEscape($escape);
+        }
+
+        return $this;
+    }
+
+    public function withoutShortcuts(): static
+    {
+        return $this->shortcuts(enabled: false);
+    }
+
     /**
      * @param  class-string|null  $dtoClass
      */
@@ -650,6 +705,19 @@ final class FormConfig
     }
 
     /**
+     * @return array{enabled: bool, submit: string|null, saveDraft: string|null, escape: 'auto'|'cancel'|false}
+     */
+    public function getShortcuts(): array
+    {
+        return [
+            'enabled' => $this->shortcutsEnabled,
+            'submit' => $this->shortcutsSubmit,
+            'saveDraft' => $this->shortcutsSaveDraft,
+            'escape' => $this->shortcutsEscape,
+        ];
+    }
+
+    /**
      * @return class-string|null
      */
     public function getDtoClass(): ?string
@@ -686,5 +754,21 @@ final class FormConfig
         $value = $repo?->get($key, $default);
 
         return is_bool($value) ? $value : $default;
+    }
+
+    /**
+     * @return 'auto'|'cancel'|false
+     */
+    private static function normalizeShortcutEscape(mixed $escape): string|false
+    {
+        return match ($escape) {
+            'auto', 'cancel', false => $escape,
+            default => throw new \InvalidArgumentException(
+                sprintf(
+                    "Invalid escape shortcut policy [%s]. Expected 'auto', 'cancel', or false.",
+                    is_string($escape) ? $escape : get_debug_type($escape),
+                ),
+            ),
+        };
     }
 }
