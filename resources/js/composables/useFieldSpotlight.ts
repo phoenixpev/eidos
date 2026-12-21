@@ -37,7 +37,7 @@ const CONTROL_CHAR_RE = /[\x00-\x1F\x7F]/;
 const SAFE_PATH_RE = /^[A-Za-z0-9_$-]+(?:\.[A-Za-z0-9_$-]+)*$/;
 const HIGHLIGHT_CLASSES = ['ring-2', 'ring-fb-ring', 'ring-offset-2'] as const;
 const FOCUSABLE_SELECTOR =
-    'input:not([type="hidden"]):not([disabled]):not([tabindex="-1"]), select:not([disabled]):not([tabindex="-1"]), textarea:not([disabled]):not([tabindex="-1"]), button:not([disabled]):not([tabindex="-1"]), [tabindex]:not([tabindex="-1"]):not([disabled])';
+    'input:not([type="hidden"]):not([disabled]):not([tabindex="-1"]):not(.sr-only), select:not([disabled]):not([tabindex="-1"]):not(.sr-only), textarea:not([disabled]):not([tabindex="-1"]):not(.sr-only), button:not([disabled]):not([tabindex="-1"]):not(.sr-only), [tabindex]:not([tabindex="-1"]):not([disabled]):not(.sr-only)';
 
 /**
  * Escapes an arbitrary string for safe use inside a CSS attribute selector value.
@@ -273,7 +273,10 @@ export function useFieldSpotlight(
         clearSpotlight();
 
         if (target.stepName !== null && runtime.activeStep.value !== target.stepName) {
-            await runtime.goToStep(target.stepName);
+            const switched = await runtime.goToStep(target.stepName, { skipValidation: true });
+            if (!switched) {
+                return false;
+            }
             await nextTick();
         }
 
@@ -358,7 +361,7 @@ export function useFieldSpotlight(
             : foundEl.matches(FOCUSABLE_SELECTOR)
               ? foundEl
               : (foundEl.querySelector<HTMLElement>(FOCUSABLE_SELECTOR) ?? scrollTarget);
-        if (target.isSection && focusTarget === scrollTarget && !focusTarget.hasAttribute('tabindex')) {
+        if (focusTarget === scrollTarget && !focusTarget.hasAttribute('tabindex')) {
             focusTarget.setAttribute('tabindex', '-1');
             addedTabIndex = true;
         }
