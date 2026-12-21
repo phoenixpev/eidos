@@ -17,7 +17,6 @@ use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Support\FieldEncryption;
 use Eidos\Forms\Support\PathResolver;
-use ReflectionClass;
 
 /**
  * Cohesive MCP schema inspection and payload allowlist filtering backed by a single recursive traversal.
@@ -408,7 +407,7 @@ final class McpSchemaInspector
                 }
 
                 $matrixPath = $this->joinPath($prefix, $name);
-                $matrixCanEdit = $nodeCanEdit && ! $node->isReadonly();
+                $matrixCanEdit = $nodeCanEdit && ! $node->isReadonly() && ! $node->isDisabled();
 
                 if ($onField !== null && ! $onField($node, $matrixPath, true, $matrixCanEdit)) {
                     return false;
@@ -444,8 +443,8 @@ final class McpSchemaInspector
 
                     /** @var array<string, mixed> $rowAllowed */
                     $rowAllowed = [];
-                    foreach ([...$this->extractMatrixMetaKeys(), ...$this->extractMatrixColumnKeys($node)] as $allowedKey) {
-                        if (! isset($hiddenDetails[$allowedKey])) {
+                    foreach ([...MatrixField::ALLOWED_ROW_META_KEYS, ...$node->getColumnKeys()] as $allowedKey) {
+                        if (! $this->isDisallowedKey($allowedKey) && ! isset($hiddenDetails[$allowedKey])) {
                             $rowAllowed[$allowedKey] = ['kind' => 'field'];
                         }
                     }
@@ -555,55 +554,6 @@ final class McpSchemaInspector
     private function isSensitiveField(FieldContract $field): bool
     {
         return $field->isSensitive() || $field->isRedacted() || $field->isEncrypted();
-    }
-
-    /**
-     * @return list<string>
-     */
-    private function extractMatrixColumnKeys(MatrixField $matrix): array
-    {
-        $reflection = new ReflectionClass(MatrixField::class);
-        $rawColumns = $reflection->getProperty('columns')->getValue($matrix);
-        if (! is_array($rawColumns)) {
-            return [];
-        }
-
-        $keys = [];
-        foreach ($rawColumns as $column) {
-            if (! is_array($column)) {
-                continue;
-            }
-
-            $key = $column['key'] ?? null;
-            if (is_string($key) && $key !== '' && ! $this->isDisallowedKey($key) && ! in_array($key, $keys, true)) {
-                $keys[] = $key;
-            }
-        }
-
-        return $keys;
-    }
-
-    /**
-     * Read MatrixField::ALLOWED_ROW_META_KEYS via Reflection since the constant is private.
-     *
-     * @return list<string>
-     */
-    private function extractMatrixMetaKeys(): array
-    {
-        $reflection = new ReflectionClass(MatrixField::class);
-        $rawMetaKeys = $reflection->getConstant('ALLOWED_ROW_META_KEYS');
-        if (! is_array($rawMetaKeys)) {
-            return [];
-        }
-
-        $keys = [];
-        foreach ($rawMetaKeys as $key) {
-            if (is_string($key) && $key !== '' && ! $this->isDisallowedKey($key)) {
-                $keys[] = $key;
-            }
-        }
-
-        return $keys;
     }
 
     /**

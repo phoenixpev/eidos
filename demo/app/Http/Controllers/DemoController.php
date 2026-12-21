@@ -24,6 +24,7 @@ use Eidos\Forms\Contracts\FeatureFlagResolverContract;
 use Eidos\Forms\Drivers\Telemetry\DatabaseTelemetryDriver;
 use Eidos\Forms\Enums\FormMode;
 use Eidos\Forms\Enums\ValidationMode;
+use Eidos\Forms\Enums\WizardNavigation;
 use Eidos\Forms\Facades\FormBuilder;
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Http\Request;
@@ -132,8 +133,13 @@ final class DemoController
 
     public function wizard(Request $request): Response
     {
+        $navigation = $request->query('navigation') === 'free'
+            ? WizardNavigation::Free
+            : WizardNavigation::Linear;
+
         return Inertia::render('Wizard', [
-            'form' => OnboardingWizardForm::make()->toInertiaProps($request),
+            'form' => OnboardingWizardForm::make()->withNavigation($navigation)->toInertiaProps($request),
+            'wizardNavigation' => $navigation->value,
         ]);
     }
 
