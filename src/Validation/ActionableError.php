@@ -16,7 +16,7 @@ final class ActionableError implements Stringable
 
     private const ALLOWED_METHODS = ['get', 'post'];
 
-    private const EVENT_NAME_PATTERN = '/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/';
+    private const EVENT_NAME_PATTERN = '/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}\z/';
 
     private ?string $actionLabel = null;
 
@@ -246,7 +246,7 @@ final class ActionableError implements Stringable
         }
 
         $allowedOrigins = self::resolveAllowedOrigins();
-        if ($allowedOrigins !== [] && ! in_array($targetOrigin, $allowedOrigins, true)) {
+        if ($allowedOrigins === [] || ! in_array($targetOrigin, $allowedOrigins, true)) {
             throw new InvalidArgumentException('Cross-origin ActionableError actions cannot use the "post" method.');
         }
     }

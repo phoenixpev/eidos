@@ -27,6 +27,7 @@ use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\NullTenantResolver;
 use Eidos\Forms\Support\TenantContext;
 use Eidos\Forms\Validation\FormValidator;
+use Eidos\Forms\Validation\SoftValidator;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
@@ -105,11 +106,19 @@ final class FormBuilderServiceProvider extends ServiceProvider
         );
 
         $this->app->singleton(
+            SoftValidator::class,
+            static fn (Application $app): SoftValidator => new SoftValidator(
+                container: $app,
+            ),
+        );
+
+        $this->app->singleton(
             FormValidator::class,
             static fn (Application $app): FormValidator => new FormValidator(
                 container: $app,
                 formulaParser: $app->make(FormulaParser::class),
                 formulaEvaluator: $app->make(FormulaEvaluator::class),
+                softValidator: $app->make(SoftValidator::class),
             ),
         );
 

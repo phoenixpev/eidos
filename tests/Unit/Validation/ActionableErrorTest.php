@@ -132,6 +132,9 @@ it('validates action labels, methods, event names, and rejects external or cross
     expect(static fn () => ActionableError::make('Err')->eventAction('Fix', 'bad event!'))
         ->toThrow(InvalidArgumentException::class);
 
+    expect(static fn () => ActionableError::make('Err')->eventAction('Fix', "retry-payment\n"))
+        ->toThrow(InvalidArgumentException::class);
+
     $relativePost = ActionableError::make('Err')->action('Retry', '/retry', method: 'post');
     expect($relativePost->getAction()['method'] ?? null)->toBe('post');
 
@@ -140,6 +143,26 @@ it('validates action labels, methods, event names, and rejects external or cross
 
     $externalGet = ActionableError::make('Err')->action('Docs', 'https://other.test/docs', method: 'get', external: true);
     expect($externalGet->getAction()['external'] ?? null)->toBeTrue();
+
+    // Fail closed when no allowed origins can be resolved for an absolute POST URL.
+    $previousAppUrl = config('app.url');
+    $hadRequest = app()->bound('request');
+    $previousRequest = $hadRequest ? app('request') : null;
+    try {
+        config()->set('app.url', '');
+        app()->forgetInstance('request');
+
+        expect(static fn () => ActionableError::make('Err')->action('Retry', 'https://other.test/pay', method: 'post'))
+            ->toThrow(InvalidArgumentException::class);
+
+        $stillAllowedRelative = ActionableError::make('Err')->action('Retry', '/retry', method: 'post');
+        expect($stillAllowedRelative->getAction()['url'] ?? null)->toBe('/retry');
+    } finally {
+        config()->set('app.url', $previousAppUrl);
+        if ($hadRequest && $previousRequest !== null) {
+            app()->instance('request', $previousRequest);
+        }
+    }
 });
 
 it('evaluates soft rules, suppresses hard-errored paths, scopes onlyKeys, and mints deterministic tokens', function (): void {

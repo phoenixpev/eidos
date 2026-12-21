@@ -17,6 +17,7 @@ use Eidos\Forms\Drivers\Autosave\AutosaveKey;
 use Eidos\Forms\Drivers\Autosave\AutosaveManager;
 use Eidos\Forms\Drivers\Draft\DraftKey;
 use Eidos\Forms\Drivers\Draft\DraftManager;
+use Eidos\Forms\Exceptions\FormValidationException;
 use Eidos\Forms\Fields\AbstractOptionField;
 use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
@@ -33,6 +34,8 @@ use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Session\Session;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Session\ArraySessionHandler;
 use Illuminate\Session\Store;
@@ -64,6 +67,24 @@ final class TestableForm
 
     /** @var array<string, list<string>> */
     private array $errors = [];
+
+    /** @var array<string, list<string>> */
+    private array $warnings = [];
+
+    /** @var list<string> */
+    private array $requiredWarnings = [];
+
+    /** @var list<string> */
+    private array $acknowledgedWarnings = [];
+
+    /** @var array<string, string> */
+    private array $positiveFeedback = [];
+
+    /** @var array<string, string> */
+    private array $infoFeedback = [];
+
+    /** @var array<string, list<array{message: string, action: array{label: string, url: string|null, method: string, event: string|null, external: bool}|null}>> */
+    private array $actionableErrors = [];
 
     private bool $successful = false;
 
@@ -359,6 +380,11 @@ final class TestableForm
             );
 
             $this->errors = $result['errors'];
+            $this->warnings = $result['warnings'];
+            $this->requiredWarnings = $result['requiredWarnings'];
+            $this->positiveFeedback = $result['positive'];
+            $this->infoFeedback = $result['info'];
+            $this->actionableErrors = $result['actionableErrors'];
             $this->successful = $result['valid'];
             $this->response = null;
 
@@ -375,12 +401,31 @@ final class TestableForm
 
             $form = $this->form();
             $payload = $this->effectiveState();
+            if ($this->acknowledgedWarnings !== []) {
+                $payload['acknowledged_warnings'] = $this->acknowledgedWarnings;
+            }
             $method = $form->getConfig()->getEndpointMethod();
             $request = $this->buildRequest($method, $payload);
 
             try {
                 $result = $form->submit($request);
                 $this->errors = [];
+                $this->warnings = [];
+                $this->requiredWarnings = [];
+                $this->positiveFeedback = [];
+                $this->infoFeedback = [];
+                $this->actionableErrors = [];
+                if ($result instanceof JsonResponse) {
+                    $decoded = $result->getData(true);
+                    if (is_array($decoded)) {
+                        $this->hydrateFeedbackFromArray($decoded);
+                    }
+                } elseif ($result instanceof RedirectResponse) {
+                    $flash = ($result->getSession() ?? $this->resolveSession())->get('formBuilder');
+                    if (is_array($flash)) {
+                        $this->hydrateFeedbackFromArray($flash);
+                    }
+                }
                 $this->successful = ! ($result instanceof Response && $result->getStatusCode() >= 400);
                 $this->response = $result;
             } catch (ValidationException $exception) {
@@ -390,6 +435,19 @@ final class TestableForm
                 }
 
                 $this->errors = $normalized;
+                if ($exception instanceof FormValidationException) {
+                    $this->warnings = $exception->warnings;
+                    $this->requiredWarnings = $exception->requiredWarnings;
+                    $this->positiveFeedback = $exception->positive;
+                    $this->infoFeedback = $exception->info;
+                    $this->actionableErrors = $exception->actionableErrors;
+                } else {
+                    $this->warnings = [];
+                    $this->requiredWarnings = [];
+                    $this->positiveFeedback = [];
+                    $this->infoFeedback = [];
+                    $this->actionableErrors = [];
+                }
                 $this->successful = false;
                 $this->response = null;
             }
@@ -465,6 +523,199 @@ final class TestableForm
         return $this;
     }
 
+    /**
+     * Acknowledge the supplied warning tokens, or all currently active required warnings when omitted.
+     *
+     * @param  list<string>|null  $tokens
+     */
+    public function acknowledgeWarnings(?array $tokens = null): self
+    {
+        $toAcknowledge = $tokens ?? $this->requiredWarnings;
+        $merged = $this->acknowledgedWarnings;
+
+        foreach ($toAcknowledge as $token) {
+            $trimmed = trim($token);
+            if ($trimmed !== '' && ! in_array($trimmed, $merged, true)) {
+                $merged[] = $trimmed;
+            }
+        }
+
+        $this->acknowledgedWarnings = $merged;
+
+        return $this;
+    }
+
+    /**
+     * @param  array<int|string, string>  $keysOrMessages
+     */
+    public function assertHasWarnings(array $keysOrMessages = []): self
+    {
+        if ($keysOrMessages === []) {
+            Assert::assertNotEmpty(
+                $this->warnings,
+                'Expected soft validation warnings, but none were found.',
+            );
+
+            return $this;
+        }
+
+        foreach ($keysOrMessages as $key => $value) {
+            if (is_int($key)) {
+                Assert::assertArrayHasKey(
+                    $value,
+                    $this->warnings,
+                    "Expected soft warning for field [{$value}], but none was found.",
+                );
+
+                continue;
+            }
+
+            Assert::assertArrayHasKey(
+                $key,
+                $this->warnings,
+                "Expected soft warning for field [{$key}], but none was found.",
+            );
+
+            $messages = $this->warnings[$key];
+            $matched = false;
+            foreach ($messages as $message) {
+                if ($message === $value || str_contains($message, $value)) {
+                    $matched = true;
+
+                    break;
+                }
+            }
+
+            Assert::assertTrue(
+                $matched,
+                "Expected field [{$key}] to have soft warning containing [{$value}], got: ".implode('; ', $messages),
+            );
+        }
+
+        return $this;
+    }
+
+    /**
+     * @param  list<string>  $keys
+     */
+    public function assertHasNoWarnings(array $keys = []): self
+    {
+        if ($keys === []) {
+            Assert::assertSame(
+                [],
+                $this->warnings,
+                'Expected no soft warnings, got: '.json_encode($this->warnings),
+            );
+
+            return $this;
+        }
+
+        foreach ($keys as $key) {
+            Assert::assertArrayNotHasKey(
+                $key,
+                $this->warnings,
+                "Expected no soft warning for field [{$key}], got: ".implode('; ', $this->warnings[$key] ?? []),
+            );
+        }
+
+        return $this;
+    }
+
+    /**
+     * @param  array<int|string, string>  $keysOrMessages
+     */
+    public function assertHasPositiveFeedback(array $keysOrMessages = []): self
+    {
+        if ($keysOrMessages === []) {
+            Assert::assertNotEmpty(
+                $this->positiveFeedback,
+                'Expected positive validation feedback, but none was found.',
+            );
+
+            return $this;
+        }
+
+        $this->assertFeedbackMapMatches($this->positiveFeedback, $keysOrMessages, 'positive');
+
+        return $this;
+    }
+
+    /**
+     * @param  array<int|string, string>  $keysOrMessages
+     */
+    public function assertHasInfoFeedback(array $keysOrMessages = []): self
+    {
+        if ($keysOrMessages === []) {
+            Assert::assertNotEmpty(
+                $this->infoFeedback,
+                'Expected informational validation feedback, but none was found.',
+            );
+
+            return $this;
+        }
+
+        $this->assertFeedbackMapMatches($this->infoFeedback, $keysOrMessages, 'info');
+
+        return $this;
+    }
+
+    public function assertHasActionableError(
+        string $key,
+        ?string $actionLabel = null,
+        ?string $actionUrl = null,
+        ?string $actionEvent = null,
+        ?string $messageContains = null,
+    ): self {
+        Assert::assertArrayHasKey(
+            $key,
+            $this->actionableErrors,
+            "Expected actionable error for [{$key}], but none was found.",
+        );
+
+        $entries = $this->actionableErrors[$key];
+        Assert::assertNotEmpty(
+            $entries,
+            "Expected at least one actionable error entry for [{$key}].",
+        );
+
+        if (
+            $actionLabel === null
+            && $actionUrl === null
+            && $actionEvent === null
+            && $messageContains === null
+        ) {
+            return $this;
+        }
+
+        $matched = false;
+        foreach ($entries as $entry) {
+            $action = $entry['action'];
+            if ($messageContains !== null && ! str_contains($entry['message'], $messageContains)) {
+                continue;
+            }
+            if ($actionLabel !== null && ($action === null || $action['label'] !== $actionLabel)) {
+                continue;
+            }
+            if ($actionUrl !== null && ($action === null || $action['url'] !== $actionUrl)) {
+                continue;
+            }
+            if ($actionEvent !== null && ($action === null || $action['event'] !== $actionEvent)) {
+                continue;
+            }
+
+            $matched = true;
+
+            break;
+        }
+
+        Assert::assertTrue(
+            $matched,
+            "Expected actionable error for [{$key}] matching requested criteria, got: ".json_encode($entries),
+        );
+
+        return $this;
+    }
+
     public function assertSuccessful(): self
     {
         Assert::assertSame(
@@ -531,6 +782,80 @@ final class TestableForm
         );
 
         return $this;
+    }
+
+    /**
+     * @param  array<string, string>  $feedback
+     * @param  array<int|string, string>  $keysOrMessages
+     */
+    private function assertFeedbackMapMatches(array $feedback, array $keysOrMessages, string $kind): void
+    {
+        foreach ($keysOrMessages as $key => $value) {
+            if (is_int($key)) {
+                Assert::assertArrayHasKey(
+                    $value,
+                    $feedback,
+                    "Expected {$kind} feedback for field [{$value}], but none was found.",
+                );
+
+                continue;
+            }
+
+            Assert::assertArrayHasKey(
+                $key,
+                $feedback,
+                "Expected {$kind} feedback for field [{$key}], but none was found.",
+            );
+
+            $actual = $feedback[$key];
+            Assert::assertTrue(
+                $actual === $value || str_contains($actual, $value),
+                "Expected field [{$key}] to have {$kind} feedback containing [{$value}], got: {$actual}",
+            );
+        }
+    }
+
+    /**
+     * @param  array<mixed, mixed>  $data
+     */
+    private function hydrateFeedbackFromArray(array $data): void
+    {
+        if (isset($data['warnings']) && is_array($data['warnings'])) {
+            foreach ($data['warnings'] as $path => $messages) {
+                if (is_string($path) && is_array($messages)) {
+                    $this->warnings[$path] = array_values(array_map(
+                        static fn (mixed $msg): string => is_scalar($msg) ? (string) $msg : '',
+                        $messages,
+                    ));
+                }
+            }
+        }
+
+        if (isset($data['requiredWarnings']) && is_array($data['requiredWarnings'])) {
+            $tokens = [];
+            foreach ($data['requiredWarnings'] as $token) {
+                if (is_string($token) && $token !== '') {
+                    $tokens[] = $token;
+                }
+            }
+            $this->requiredWarnings = $tokens;
+        }
+
+        if (isset($data['positive']) && is_array($data['positive'])) {
+            foreach ($data['positive'] as $path => $message) {
+                if (is_string($path) && is_string($message)) {
+                    $this->positiveFeedback[$path] = $message;
+                }
+            }
+        }
+
+        if (isset($data['info']) && is_array($data['info'])) {
+            foreach ($data['info'] as $path => $message) {
+                if (is_string($path) && is_string($message)) {
+                    $this->infoFeedback[$path] = $message;
+                }
+            }
+        }
     }
 
     /**
