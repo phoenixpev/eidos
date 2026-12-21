@@ -4,7 +4,11 @@ declare(strict_types=1);
 
 namespace Eidos\Forms;
 
+use Eidos\Forms\Availability\AvailabilityGuard;
+use Eidos\Forms\Broadcasting\PresenceChannelAuthorizer;
 use Eidos\Forms\Caching\SchemaCache;
+use Eidos\Forms\Collaboration\DraftHandoffStore;
+use Eidos\Forms\Collaboration\ReviewCommentStore;
 use Eidos\Forms\Commands\CheckFormsCommand;
 use Eidos\Forms\Commands\ExportSchemaCommand;
 use Eidos\Forms\Commands\GenerateTypesCommand;
@@ -15,6 +19,7 @@ use Eidos\Forms\Commands\PruneDraftsCommand;
 use Eidos\Forms\Commands\PruneTelemetryCommand;
 use Eidos\Forms\Commands\PruneUploadsCommand;
 use Eidos\Forms\Commands\PublishComponentCommand;
+use Eidos\Forms\Compliance\ConsentSnapshotRecorder;
 use Eidos\Forms\Contracts\FeatureFlagResolverContract;
 use Eidos\Forms\Contracts\FormPluginContract;
 use Eidos\Forms\Contracts\TenantResolverContract;
@@ -39,6 +44,7 @@ use Eidos\Forms\Persistence\IdempotencyStore;
 use Eidos\Forms\Persistence\Media\MediaAdapterManager;
 use Eidos\Forms\Persistence\MediaPromotionCoordinator;
 use Eidos\Forms\Persistence\OptimisticLockGuard;
+use Eidos\Forms\Persistence\PartialSubmissionStore;
 use Eidos\Forms\Persistence\RevisionStore;
 use Eidos\Forms\Persistence\TemplateStore;
 use Eidos\Forms\Persistence\TempUploadStore;
@@ -84,6 +90,8 @@ final class FormBuilderServiceProvider extends ServiceProvider
         'revisions' => '60,1',
         'pdf' => '15,1',
         'telemetry' => '120,1',
+        'guest' => '30,1',
+        'reviews' => '60,1',
     ];
 
     public function register(): void
@@ -451,6 +459,99 @@ final class FormBuilderServiceProvider extends ServiceProvider
                 );
             },
         );
+
+        $this->app->scoped(
+            AvailabilityGuard::class,
+            static function (Application $app): AvailabilityGuard {
+                $db = $app->bound('db') ? $app->make('db') : null;
+                $config = $app->bound('config') ? $app->make('config') : null;
+                $rawTable = $config instanceof ConfigRepository
+                    ? $config->get('form-builder.availability.table', 'form_quota_counters')
+                    : 'form_quota_counters';
+                $table = is_string($rawTable) && $rawTable !== '' ? $rawTable : 'form_quota_counters';
+
+                return new AvailabilityGuard(
+                    db: $db instanceof ConnectionResolverInterface ? $db : null,
+                    table: $table,
+                );
+            },
+        );
+
+        $this->app->scoped(
+            ConsentSnapshotRecorder::class,
+            static function (Application $app): ConsentSnapshotRecorder {
+                $db = $app->bound('db') ? $app->make('db') : null;
+                $config = $app->bound('config') ? $app->make('config') : null;
+                $rawTable = $config instanceof ConfigRepository
+                    ? $config->get('form-builder.compliance.consent_table', 'form_consent_snapshots')
+                    : 'form_consent_snapshots';
+                $table = is_string($rawTable) && $rawTable !== '' ? $rawTable : 'form_consent_snapshots';
+
+                $rawSalt = $config instanceof ConfigRepository
+                    ? $config->get('form-builder.compliance.ip_hash_salt')
+                    : null;
+                $salt = is_string($rawSalt) && trim($rawSalt) !== '' ? $rawSalt : null;
+
+                return new ConsentSnapshotRecorder(
+                    db: $db instanceof ConnectionResolverInterface ? $db : null,
+                    table: $table,
+                    ipHashSalt: $salt,
+                );
+            },
+        );
+
+        $this->app->scoped(
+            DraftHandoffStore::class,
+            static function (Application $app): DraftHandoffStore {
+                $db = $app->bound('db') ? $app->make('db') : null;
+                $config = $app->bound('config') ? $app->make('config') : null;
+                $rawTable = $config instanceof ConfigRepository
+                    ? $config->get('form-builder.drafts.handoff_table', 'form_draft_handoffs')
+                    : 'form_draft_handoffs';
+                $table = is_string($rawTable) && $rawTable !== '' ? $rawTable : 'form_draft_handoffs';
+
+                return new DraftHandoffStore(
+                    db: $db instanceof ConnectionResolverInterface ? $db : null,
+                    table: $table,
+                );
+            },
+        );
+
+        $this->app->scoped(
+            ReviewCommentStore::class,
+            static function (Application $app): ReviewCommentStore {
+                $db = $app->bound('db') ? $app->make('db') : null;
+                $config = $app->bound('config') ? $app->make('config') : null;
+                $rawTable = $config instanceof ConfigRepository
+                    ? $config->get('form-builder.reviews.table', 'form_review_comments')
+                    : 'form_review_comments';
+                $table = is_string($rawTable) && $rawTable !== '' ? $rawTable : 'form_review_comments';
+
+                return new ReviewCommentStore(
+                    db: $db instanceof ConnectionResolverInterface ? $db : null,
+                    table: $table,
+                );
+            },
+        );
+
+        $this->app->singleton(PresenceChannelAuthorizer::class);
+
+        $this->app->scoped(
+            PartialSubmissionStore::class,
+            static function (Application $app): PartialSubmissionStore {
+                $db = $app->bound('db') ? $app->make('db') : null;
+                $config = $app->bound('config') ? $app->make('config') : null;
+                $rawTable = $config instanceof ConfigRepository
+                    ? $config->get('form-builder.partial_capture.table', 'form_partial_submissions')
+                    : 'form_partial_submissions';
+                $table = is_string($rawTable) && $rawTable !== '' ? $rawTable : 'form_partial_submissions';
+
+                return new PartialSubmissionStore(
+                    db: $db instanceof ConnectionResolverInterface ? $db : null,
+                    table: $table,
+                );
+            },
+        );
     }
 
     public function boot(): void
@@ -478,6 +579,11 @@ final class FormBuilderServiceProvider extends ServiceProvider
                 __DIR__.'/../database/migrations/create_form_deferred_submissions_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 4).'_create_form_deferred_submissions_table.php'),
                 __DIR__.'/../database/migrations/create_form_schema_definitions_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 5).'_create_form_schema_definitions_table.php'),
                 __DIR__.'/../database/migrations/create_form_telemetry_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 6).'_create_form_telemetry_table.php'),
+                __DIR__.'/../database/migrations/create_form_quota_counters_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 7).'_create_form_quota_counters_table.php'),
+                __DIR__.'/../database/migrations/create_form_consent_snapshots_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 8).'_create_form_consent_snapshots_table.php'),
+                __DIR__.'/../database/migrations/create_form_draft_handoffs_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 9).'_create_form_draft_handoffs_table.php'),
+                __DIR__.'/../database/migrations/create_form_review_comments_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 10).'_create_form_review_comments_table.php'),
+                __DIR__.'/../database/migrations/create_form_partial_submissions_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 11).'_create_form_partial_submissions_table.php'),
             ], 'form-builder-migrations');
 
             $this->publishes([

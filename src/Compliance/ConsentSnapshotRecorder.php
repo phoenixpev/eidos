@@ -14,7 +14,6 @@ use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Support\AnswerPiper;
 use Eidos\Forms\Support\PathResolver;
 use Illuminate\Container\Container as IlluminateContainer;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\ConnectionResolverInterface;
 use Illuminate\Support\Str;
@@ -138,9 +137,8 @@ final class ConsentSnapshotRecorder
             : null;
         $ipHash = $this->hashIp($ipAddress);
         $truncatedUserAgent = $this->truncateUserAgent($userAgent);
-        $normalizedConsents = array_values($consents);
         $encodedConsents = json_encode(
-            $normalizedConsents,
+            $consents,
             JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES,
         );
 
@@ -179,7 +177,7 @@ final class ConsentSnapshotRecorder
             idempotencyKey: $normalizedIdempotencyKey,
             ipHash: $ipHash,
             userAgent: $truncatedUserAgent,
-            consents: $normalizedConsents,
+            consents: $consents,
             submittedAtUtc: $isoTimestamp,
         );
     }
@@ -405,7 +403,7 @@ final class ConsentSnapshotRecorder
         $serialized = $checkbox->toArray(['path' => $path]);
         $props = is_array($serialized['props'] ?? null) ? $serialized['props'] : [];
 
-        $shouldCapture = (method_exists($checkbox, 'shouldCaptureConsentSnapshot') && $checkbox->shouldCaptureConsentSnapshot() === true)
+        $shouldCapture = $checkbox->shouldCaptureConsentSnapshot()
             || (($props['captureConsentSnapshot'] ?? false) === true);
 
         if (! $shouldCapture) {
@@ -538,16 +536,14 @@ final class ConsentSnapshotRecorder
         $container = IlluminateContainer::getInstance();
         if ($container->bound('config')) {
             $config = $container->make('config');
-            if ($config instanceof ConfigRepository) {
-                $configuredSalt = $config->get('form-builder.compliance.ip_hash_salt');
-                if (is_string($configuredSalt) && trim($configuredSalt) !== '') {
-                    return $configuredSalt;
-                }
+            $configuredSalt = $config->get('form-builder.compliance.ip_hash_salt');
+            if (is_string($configuredSalt) && trim($configuredSalt) !== '') {
+                return $configuredSalt;
+            }
 
-                $appKey = $config->get('app.key');
-                if (is_string($appKey) && trim($appKey) !== '') {
-                    return $appKey;
-                }
+            $appKey = $config->get('app.key');
+            if (is_string($appKey) && trim($appKey) !== '') {
+                return $appKey;
             }
         }
 
@@ -567,10 +563,7 @@ final class ConsentSnapshotRecorder
         }
 
         if ($container->bound('db')) {
-            $resolver = $container->make('db');
-            if ($resolver instanceof ConnectionResolverInterface) {
-                return $resolver->connection();
-            }
+            return $container->make('db')->connection();
         }
 
         throw new RuntimeException('A database ConnectionResolverInterface is required to record consent snapshots.');

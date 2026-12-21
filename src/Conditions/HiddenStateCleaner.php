@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Conditions;
 
+use Eidos\Forms\Collaboration\ReviewLockEnforcer;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
@@ -46,6 +47,8 @@ final class HiddenStateCleaner
      * @param  array<string, mixed>  $originalState  Bound model values preserved when `canEdit(false)`.
      * @param  array<string, mixed>  $context
      * @param  array<string, mixed>  $variables  Computed variable values keyed without leading `$`.
+     * @param  list<string>  $lockedPaths  Approved field paths restored from server-authoritative state.
+     * @param  array<string, mixed>|null  $originalValues  Optional override original values for locked field restoration (defaults to `$originalState`).
      * @return array<string, mixed>
      */
     public function clean(
@@ -55,8 +58,10 @@ final class HiddenStateCleaner
         array $context = [],
         bool $isSubmit = true,
         array $variables = [],
+        array $lockedPaths = [],
+        ?array $originalValues = null,
     ): array {
-        return $this->runPasses(
+        $cleaned = $this->runPasses(
             nodes: $nodes,
             state: $state,
             originalState: $originalState,
@@ -64,6 +69,16 @@ final class HiddenStateCleaner
             isSubmit: $isSubmit,
             variables: $variables,
         )['cleaned'];
+
+        if ($lockedPaths !== []) {
+            $cleaned = ReviewLockEnforcer::enforceLockedValues(
+                submitted: $cleaned,
+                original: $originalValues ?? $originalState,
+                lockedFields: $lockedPaths,
+            );
+        }
+
+        return $cleaned;
     }
 
     /**

@@ -4,6 +4,11 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Forms\Concerns;
 
+use Closure;
+use DateTimeImmutable;
+use DateTimeInterface;
+use Eidos\Forms\Forms\Config\AvailabilityConfig;
+use Eidos\Forms\Forms\Config\PartialCaptureConfig;
 use Eidos\Forms\Forms\Config\SpamConfig;
 use InvalidArgumentException;
 
@@ -25,6 +30,29 @@ trait HasEnterpriseConfig
     protected ?bool $cacheable = null;
 
     protected ?string $schemaDriver = null;
+
+    protected ?AvailabilityConfig $availabilityConfig = null;
+
+    protected bool $allowGuestLinks = false;
+
+    protected bool $captureConsentSnapshot = false;
+
+    protected bool $handoffEnabled = false;
+
+    /** @var list<string> */
+    protected array $handoffStages = [];
+
+    protected bool $reviewsEnabled = false;
+
+    protected ?Closure $canReviewResolver = null;
+
+    protected bool $lockApprovedOnChangesRequested = true;
+
+    protected bool $presenceEnabled = false;
+
+    protected bool $presenceSoftLock = true;
+
+    protected ?PartialCaptureConfig $partialCaptureConfig = null;
 
     /**
      * @param  string|array<array-key, string>  $drivers
@@ -155,5 +183,167 @@ trait HasEnterpriseConfig
     public function getSchemaDriver(): ?string
     {
         return $this->schemaDriver;
+    }
+
+    public function availableBetween(?DateTimeInterface $opensAt, ?DateTimeInterface $closesAt): static
+    {
+        $opens = $opensAt !== null ? DateTimeImmutable::createFromInterface($opensAt) : null;
+        $closes = $closesAt !== null ? DateTimeImmutable::createFromInterface($closesAt) : null;
+        $this->availabilityConfig = ($this->availabilityConfig ?? new AvailabilityConfig)->withWindow($opens, $closes);
+
+        return $this;
+    }
+
+    public function maxSubmissions(?int $max, string $scope = AvailabilityConfig::SCOPE_GLOBAL): static
+    {
+        $this->availabilityConfig = ($this->availabilityConfig ?? new AvailabilityConfig)->withMaxSubmissions($max, $scope);
+
+        return $this;
+    }
+
+    public function closedView(string $title, string $message): static
+    {
+        $this->availabilityConfig = ($this->availabilityConfig ?? new AvailabilityConfig)->withClosedView($title, $message);
+
+        return $this;
+    }
+
+    public function getAvailabilityConfig(): ?AvailabilityConfig
+    {
+        return $this->availabilityConfig;
+    }
+
+    public function allowGuestLinks(bool $allow = true): static
+    {
+        $this->allowGuestLinks = $allow;
+
+        return $this;
+    }
+
+    public function allowsGuestLinks(): bool
+    {
+        return $this->allowGuestLinks;
+    }
+
+    public function captureConsentSnapshot(bool $enabled = true): static
+    {
+        $this->captureConsentSnapshot = $enabled;
+
+        return $this;
+    }
+
+    public function capturesConsentSnapshot(): bool
+    {
+        return $this->captureConsentSnapshot;
+    }
+
+    /**
+     * @param  list<string>  $stages
+     */
+    public function handoff(bool $enabled = true, array $stages = []): static
+    {
+        $this->handoffEnabled = $enabled;
+
+        $normalized = [];
+        foreach ($stages as $stage) {
+            $trimmed = trim($stage);
+            if ($trimmed !== '' && ! in_array($trimmed, $normalized, true)) {
+                $normalized[] = $trimmed;
+            }
+        }
+        $this->handoffStages = $normalized;
+
+        return $this;
+    }
+
+    public function handoffEnabled(): bool
+    {
+        return $this->handoffEnabled;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getHandoffStages(): array
+    {
+        return $this->handoffStages;
+    }
+
+    public function reviews(
+        bool $enabled = true,
+        ?Closure $canReview = null,
+        bool $lockApprovedOnChangesRequested = true,
+    ): static {
+        $this->reviewsEnabled = $enabled;
+        $this->canReviewResolver = $canReview;
+        $this->lockApprovedOnChangesRequested = $lockApprovedOnChangesRequested;
+
+        return $this;
+    }
+
+    public function reviewsEnabled(): bool
+    {
+        return $this->reviewsEnabled;
+    }
+
+    /**
+     * @param  array<string, mixed>  $authContext
+     */
+    public function canReview(array $authContext): bool
+    {
+        if (! $this->reviewsEnabled || $this->canReviewResolver === null) {
+            return false;
+        }
+
+        return (bool) ($this->canReviewResolver)($authContext);
+    }
+
+    public function locksApprovedOnChangesRequested(): bool
+    {
+        return $this->lockApprovedOnChangesRequested;
+    }
+
+    public function presence(bool $enabled = true, bool $softLock = true): static
+    {
+        $this->presenceEnabled = $enabled;
+        $this->presenceSoftLock = $softLock;
+
+        return $this;
+    }
+
+    public function presenceEnabled(): bool
+    {
+        return $this->presenceEnabled;
+    }
+
+    public function presenceSoftLockEnabled(): bool
+    {
+        return $this->presenceSoftLock;
+    }
+
+    /**
+     * @param  list<string>  $fields
+     */
+    public function partialCapture(
+        bool $enabled = true,
+        int $ttlDays = 14,
+        array $fields = [],
+        bool $onStepChange = true,
+        bool $onBlur = false,
+    ): static {
+        $this->partialCaptureConfig = new PartialCaptureConfig(
+            enabled: $enabled,
+            ttlDays: $ttlDays,
+            fields: $fields,
+            onStepChange: $onStepChange,
+            onBlur: $onBlur,
+        );
+
+        return $this;
+    }
+
+    public function getPartialCaptureConfig(): ?PartialCaptureConfig
+    {
+        return $this->partialCaptureConfig;
     }
 }

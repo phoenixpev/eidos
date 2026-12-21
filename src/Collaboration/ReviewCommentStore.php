@@ -19,7 +19,7 @@ final class ReviewCommentStore
 {
     public const MAX_BODY_LENGTH = 5000;
 
-    public const MAX_FIELD_PATH_LENGTH = 255;
+    public const MAX_FIELD_PATH_LENGTH = 180;
 
     /** @var list<string> */
     public const ALLOWED_STATUSES = [

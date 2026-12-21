@@ -76,6 +76,21 @@ abstract class TestCase extends OrchestraTestCase
         $telemetryMigration = require __DIR__.'/../database/migrations/create_form_telemetry_table.php.stub';
         $telemetryMigration->up();
 
+        $quotaMigration = require __DIR__.'/../database/migrations/create_form_quota_counters_table.php.stub';
+        $quotaMigration->up();
+
+        $consentMigration = require __DIR__.'/../database/migrations/create_form_consent_snapshots_table.php.stub';
+        $consentMigration->up();
+
+        $handoffsMigration = require __DIR__.'/../database/migrations/create_form_draft_handoffs_table.php.stub';
+        $handoffsMigration->up();
+
+        $reviewsMigration = require __DIR__.'/../database/migrations/create_form_review_comments_table.php.stub';
+        $reviewsMigration->up();
+
+        $partialsMigration = require __DIR__.'/../database/migrations/create_form_partial_submissions_table.php.stub';
+        $partialsMigration->up();
+
         $this->createFixtureTables();
     }
 

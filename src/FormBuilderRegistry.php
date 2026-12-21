@@ -5,7 +5,10 @@ declare(strict_types=1);
 namespace Eidos\Forms;
 
 use Closure;
+use DateTimeInterface;
 use Eidos\Forms\Actions\AbstractAction;
+use Eidos\Forms\Broadcasting\PresenceChannelAuthorizer;
+use Eidos\Forms\Collaboration\DraftHandoffStore;
 use Eidos\Forms\Contracts\AutosaveDriverContract;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\DestinationDriverContract;
@@ -16,11 +19,13 @@ use Eidos\Forms\Contracts\OptionProviderContract;
 use Eidos\Forms\Drivers\Autosave\AutosaveManager;
 use Eidos\Forms\Drivers\Destination\DestinationManager;
 use Eidos\Forms\Drivers\Draft\DraftManager;
+use Eidos\Forms\Drivers\Draft\DraftRecord;
 use Eidos\Forms\Drivers\Pdf\PdfManager;
 use Eidos\Forms\Drivers\Schema\SchemaManager;
 use Eidos\Forms\Drivers\Spam\SpamManager;
 use Eidos\Forms\Drivers\Telemetry\TelemetryManager;
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
+use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Persistence\Media\MediaAdapterManager;
 use Eidos\Forms\Plugins\PluginRegistry;
@@ -34,6 +39,8 @@ use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Broadcast;
+use Illuminate\Support\Facades\URL;
 use Illuminate\Support\Str;
 
 final class FormBuilderRegistry
@@ -84,6 +91,8 @@ final class FormBuilderRegistry
     private ?Closure $tenantResolver = null;
 
     private ?Closure $jobTenantInitializer = null;
+
+    private ?Closure $presenceChannelAuthorizer = null;
 
     public function __construct(?Container $container = null)
     {
@@ -624,6 +633,166 @@ final class FormBuilderRegistry
             expiresAt: $now + ($ttlMinutes * 60),
             meta: [],
         ));
+    }
+
+    /**
+     * Issue a signed temporary URL granting guest access to a form that opts in via allowGuestLinks().
+     *
+     * @param  class-string<AbstractForm>  $formClass
+     * @param  array<string, mixed>  $context
+     */
+    public function signedGuestUrl(
+        string $formClass,
+        DateTimeInterface $expires,
+        array $context = [],
+        bool $singleUse = false,
+        ?string $routeName = null,
+    ): string {
+        if (! class_exists($formClass) || ! is_subclass_of($formClass, AbstractForm::class)) {
+            throw new \InvalidArgumentException("Form class [{$formClass}] must extend ".AbstractForm::class.'.');
+        }
+
+        $form = $this->container->make($formClass);
+        if (! $form instanceof AbstractForm) {
+            throw new \InvalidArgumentException("Unable to resolve form class [{$formClass}].");
+        }
+
+        $rawTenant = array_key_exists('tenantId', $context) ? $context['tenantId'] : null;
+        $tenantId = is_int($rawTenant) || is_string($rawTenant)
+            ? $rawTenant
+            : $this->resolveTenantId($this->resolveCurrentRequest());
+
+        $linkId = Str::orderedUuid()->toString();
+        $now = Carbon::now('UTC')->getTimestamp();
+        $expiresAt = Carbon::instance($expires)->setTimezone('UTC')->getTimestamp();
+
+        $token = ContextSigner::issue(new ContextTokenPayload(
+            v: 1,
+            purpose: 'guest',
+            formClass: $formClass,
+            formId: $form->id(),
+            version: $form->version(),
+            subjectType: null,
+            subjectId: null,
+            tenantId: $tenantId,
+            ownerKey: ContextSigner::GUEST_LINK_PREFIX.$linkId,
+            idempotencyKey: (string) Str::uuid(),
+            optimisticLockHash: null,
+            allowedProviders: [],
+            allowedUploads: [],
+            issuedAt: $now,
+            expiresAt: $expiresAt,
+            meta: [
+                'linkId' => $linkId,
+                'singleUse' => $singleUse,
+                'guestContext' => $context,
+            ],
+        ));
+
+        return URL::temporarySignedRoute(
+            $routeName ?? 'form-builder.guest.show',
+            $expires,
+            [
+                'formKey' => $form->id(),
+                'token' => $token,
+            ],
+        );
+    }
+
+    /**
+     * Create a draft handoff token record and return its temporary signed URL.
+     */
+    public function signedDraftHandoffUrl(
+        DraftRecord $draft,
+        DateTimeInterface $expires,
+        ?string $stage = null,
+        ?string $toRole = null,
+        ?string $toOwnerKey = null,
+    ): string {
+        $store = $this->container->make(DraftHandoffStore::class);
+        $created = $store->create(
+            draftId: $draft->id,
+            formKey: $draft->formKey,
+            fromOwnerKey: $draft->ownerKey,
+            expiresAt: $expires,
+            stage: $stage,
+            toOwnerKey: $toOwnerKey,
+            toRole: $toRole,
+            tenantId: $draft->tenantId,
+        );
+
+        return URL::temporarySignedRoute(
+            'form-builder.handoff.show',
+            $expires,
+            [
+                'formKey' => $draft->formKey,
+                'token' => $created['token'],
+            ],
+        );
+    }
+
+    /**
+     * Register an authorization callback for form presence channels (and wire Broadcast::channel when available).
+     */
+    public function registerPresenceChannel(?Closure $authorizer = null): void
+    {
+        $this->presenceChannelAuthorizer = $authorizer;
+
+        if (! class_exists(Broadcast::class) || ! $this->container->bound('Illuminate\Contracts\Broadcasting\Factory')) {
+            return;
+        }
+
+        $prefix = 'form-builder.presence';
+        if ($this->container->bound('config')) {
+            $rawPrefix = $this->container->make('config')->get('form-builder.presence.channel_prefix', 'form-builder.presence');
+            if (is_string($rawPrefix) && trim($rawPrefix) !== '') {
+                $prefix = trim($rawPrefix);
+            }
+        }
+
+        $guard = $this->container->bound(PresenceChannelAuthorizer::class)
+            ? $this->container->make(PresenceChannelAuthorizer::class)
+            : new PresenceChannelAuthorizer;
+
+        $resolveTenant = function (): ?string {
+            try {
+                return $this->resolveTenantContext()->resolveNormalized($this->resolveCurrentRequest(), enforceStrict: false);
+            } catch (InvalidTenantContextException) {
+                return null;
+            }
+        };
+
+        $singleTenantHandler = static function (mixed $user, string $formKey) use ($authorizer, $guard, $resolveTenant): array|false {
+            if ($resolveTenant() !== null) {
+                return false;
+            }
+
+            return $guard->authorize($user, $formKey, null, null, $authorizer);
+        };
+
+        $tenantHandler = static function (mixed $user, string $tenantHash, string $formKey) use ($authorizer, $guard, $resolveTenant): array|false {
+            $userTenantId = $resolveTenant();
+            if ($userTenantId === null) {
+                return false;
+            }
+
+            $expectedHash = substr(hash('sha256', $userTenantId), 0, 24);
+            if (! hash_equals($expectedHash, $tenantHash)) {
+                return false;
+            }
+
+            return $guard->authorize($user, $formKey, $userTenantId, $userTenantId, $authorizer);
+        };
+
+        Broadcast::channel("{$prefix}.f.{formKey}", $singleTenantHandler);
+        Broadcast::channel("{$prefix}.f.{formKey}.s.{subjectId}", static fn (mixed $user, string $formKey, string $subjectId): array|false => $singleTenantHandler($user, $formKey));
+        Broadcast::channel("{$prefix}.t.{tenantHash}.f.{formKey}", $tenantHandler);
+        Broadcast::channel("{$prefix}.t.{tenantHash}.f.{formKey}.s.{subjectId}", static fn (mixed $user, string $tenantHash, string $formKey, string $subjectId): array|false => $tenantHandler($user, $tenantHash, $formKey));
+    }
+
+    public function getPresenceChannelAuthorizer(): ?Closure
+    {
+        return $this->presenceChannelAuthorizer;
     }
 
     /**
