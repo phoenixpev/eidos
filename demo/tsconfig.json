@@ -18,6 +18,8 @@
             "@/*": ["./resources/js/*"],
             "@eidos/laravel-forms/dev": ["../resources/js/dev.ts"],
             "@eidos/laravel-forms/icons/lucide": ["../resources/js/icons/lucide.ts"],
+            "@eidos/laravel-forms/plugins/*": ["../resources/js/plugins/*.ts"],
+            "@eidos/laravel-forms/plugins": ["../resources/js/plugins/index.ts"],
             "@eidos/laravel-forms": ["../resources/js/index.ts"],
             "vue": ["./node_modules/vue"],
             "@inertiajs/vue3": ["./node_modules/@inertiajs/vue3"],
