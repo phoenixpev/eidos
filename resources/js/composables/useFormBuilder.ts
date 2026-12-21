@@ -46,6 +46,7 @@ import {
     getBlockBuilderKeys,
     getBlockDefinitions,
     getByPath,
+    getPathSegments,
     getWildcardByPath,
     isBlockBuilderNode,
     isDescendantPath,
@@ -75,6 +76,7 @@ import type {
     FieldEffectiveState,
     FieldSchema,
     FieldValueSource,
+    FormAvailabilityState,
     FormBuilderEventEmitter,
     FormBuilderEvents,
     FormBuilderRuntime,
@@ -82,6 +84,7 @@ import type {
     FormFlashPayload,
     FormPayloadTransformer,
     FormReceiptPayload,
+    FormReviewsConfig,
     FormSchema,
     FormSpamState,
     FormState,
@@ -95,6 +98,8 @@ import type {
     ReceiptSummaryItem,
     RepeaterRowScope,
     RevealPathRequest,
+    ReviewCommentItem,
+    ReviewCommentStatus,
     SchemaNode,
     SetValueOptions,
     StepEarlyEndState,
@@ -112,7 +117,9 @@ import { useConditions } from './useConditions';
 import { useCrossTabSync } from './useCrossTabSync';
 import { useDirtyGuard } from './useDirtyGuard';
 import { useFormHistory } from './useFormHistory';
+import { useFormPresence } from './useFormPresence';
 import { useFormTelemetry } from './useFormTelemetry';
+import { usePartialCapture } from './usePartialCapture';
 
 export interface UseFormBuilderOptions {
     onEvent?: <K extends keyof FormBuilderEvents>(
@@ -202,6 +209,98 @@ function normalizeErrorsMap(raw: Record<string, unknown>): Record<string, string
 
 const VARIABLE_REF_RE = /^\$([A-Za-z_][A-Za-z0-9_]*)$/;
 const WARNING_TOKEN_HASH_RE = /^[0-9a-f]{12}$/;
+const HTTP_SCHEME_RE = /^https?:\/\//i;
+const REVIEW_COMMENT_STATUSES = new Set<ReviewCommentStatus>([
+    'comment',
+    'changes_requested',
+    'approved',
+    'resolved',
+]);
+
+function isSafeReviewFieldPath(path: string): boolean {
+    if (typeof path !== 'string' || path.trim().length === 0 || path.trim() !== path) {
+        return false;
+    }
+    const segments = getPathSegments(path);
+    return segments.length > 0 && segments.every(isSafeKey);
+}
+
+function resolveSafeSameOriginEndpoint(rawEndpoint: string | null | undefined): string | null {
+    if (typeof window === 'undefined' || typeof rawEndpoint !== 'string') {
+        return null;
+    }
+    const trimmed = rawEndpoint.trim();
+    if (trimmed.length === 0 || trimmed !== rawEndpoint || trimmed.startsWith('//')) {
+        return null;
+    }
+    if (!trimmed.startsWith('/') && !HTTP_SCHEME_RE.test(trimmed)) {
+        return null;
+    }
+    return sanitizeSameOriginUrl(trimmed);
+}
+
+function buildReviewItemUrl(safeBaseEndpoint: string, commentId: string): string | null {
+    const origin =
+        typeof window !== 'undefined' &&
+        typeof window.location?.origin === 'string' &&
+        window.location.origin.length > 0 &&
+        window.location.origin !== 'null'
+            ? window.location.origin
+            : 'https://eidos-ssr.invalid';
+    try {
+        const parsed = new URL(safeBaseEndpoint, origin);
+        parsed.pathname = `${parsed.pathname.replace(/\/+$/, '')}/${encodeURIComponent(commentId)}`;
+        return sanitizeSameOriginUrl(`${parsed.pathname}${parsed.search}${parsed.hash}`);
+    } catch {
+        return null;
+    }
+}
+
+function cloneReviewComments(
+    raw: Record<string, ReviewCommentItem[]> | null | undefined,
+): Record<string, ReviewCommentItem[]> {
+    const out: Record<string, ReviewCommentItem[]> = {};
+    if (!raw || !isPlainObject(raw)) {
+        return out;
+    }
+    for (const [key, items] of Object.entries(raw)) {
+        if (!isSafeReviewFieldPath(key) || !Array.isArray(items)) {
+            continue;
+        }
+        out[key] = items.map((item) => ({ ...item }));
+    }
+    return out;
+}
+
+function normalizeReviewCommentItem(raw: unknown): ReviewCommentItem | null {
+    if (!isPlainObject(raw)) {
+        return null;
+    }
+    const candidate = isPlainObject(raw.comment)
+        ? raw.comment
+        : isPlainObject(raw.data)
+          ? raw.data
+          : raw;
+    if (
+        typeof candidate.id !== 'string' ||
+        candidate.id.length === 0 ||
+        typeof candidate.fieldPath !== 'string' ||
+        !isSafeReviewFieldPath(candidate.fieldPath) ||
+        typeof candidate.status !== 'string' ||
+        !REVIEW_COMMENT_STATUSES.has(candidate.status as ReviewCommentStatus)
+    ) {
+        return null;
+    }
+    return {
+        id: candidate.id,
+        fieldPath: candidate.fieldPath,
+        authorName: typeof candidate.authorName === 'string' ? candidate.authorName : null,
+        status: candidate.status as ReviewCommentStatus,
+        body: typeof candidate.body === 'string' ? candidate.body : '',
+        createdAt: typeof candidate.createdAt === 'string' ? candidate.createdAt : '',
+        resolvedAt: typeof candidate.resolvedAt === 'string' ? candidate.resolvedAt : null,
+    };
+}
 
 function extractPathFromWarningToken(token: string): string | null {
     const separator = token.lastIndexOf(':');
@@ -1006,6 +1105,7 @@ export function useFormBuilder(
     const pendingSubmitSettles = new Set<() => void>();
     const pendingDraftAborts = new Set<AbortController>();
     const pendingSubmitAborts = new Set<AbortController>();
+    const pendingReviewAborts = new Set<AbortController>();
     let loadDraftSeq = 0;
     let isCascading = false;
     let disposed = false;
@@ -1104,11 +1204,56 @@ export function useFormBuilder(
         return payload;
     }
 
+    const availability = computed<FormAvailabilityState | null>(
+        () => schema.value.availability ?? null,
+    );
+    const isReadOnlyOrClosedMode = computed<boolean>(
+        () =>
+            schema.value.mode === 'view' ||
+            schema.value.mode === 'comparison' ||
+            availability.value?.open === false,
+    );
+
+    const reviewsConfig = computed<FormReviewsConfig | null>(() => schema.value.reviews ?? null);
+    const reviewCommentsState = shallowRef<Record<string, ReviewCommentItem[]>>(
+        cloneReviewComments(schema.value.reviewComments),
+    );
+    const serverLockedFieldsOverride = shallowRef<readonly string[] | null>(null);
+    const serverFlaggedFieldsOverride = shallowRef<readonly string[] | null>(null);
+
+    const lockedFields = computed<readonly string[]>(() => {
+        if (!reviewsConfig.value?.enabled) {
+            return [];
+        }
+        return serverLockedFieldsOverride.value ?? reviewsConfig.value.lockedFields ?? [];
+    });
+    const lockedFieldSet = computed<ReadonlySet<string>>(() => new Set(lockedFields.value));
+
+    const flaggedFields = computed<readonly string[]>(() => {
+        if (!reviewsConfig.value?.enabled) {
+            return [];
+        }
+        return serverFlaggedFieldsOverride.value ?? reviewsConfig.value.flaggedFields ?? [];
+    });
+    const flaggedFieldSet = computed<ReadonlySet<string>>(() => new Set(flaggedFields.value));
+
+    const presence = useFormPresence(() =>
+        availability.value?.open === false ? null : schema.value.presence,
+    );
+    const softLockedFields = computed<readonly string[]>(() =>
+        Object.keys(presence.activeEditorsByField.value),
+    );
+
+    const partialCapture = usePartialCapture({
+        config: () => (isReadOnlyOrClosedMode.value ? null : schema.value.partialCapture),
+        getContextToken: () => contextToken.value,
+    });
+
     const telemetry = useFormTelemetry({
         config: () => schema.value.telemetry,
         formId: () => schema.value.id,
         getContextToken: () => contextToken.value,
-        enabled: () => schema.value.telemetry?.enabled === true,
+        enabled: () => schema.value.telemetry?.enabled === true && !isReadOnlyOrClosedMode.value,
     });
 
     const NON_FIELD_ERROR_KEYS = new Set<string>(['_form', '_spam', '_warnings']);
@@ -1979,6 +2124,192 @@ export function useFormBuilder(
         return paths.some((path) => isFieldDirty(path));
     }
 
+    function getFieldReviews(fieldPath: string): ReviewCommentItem[] {
+        if (!reviewsConfig.value?.enabled || !isSafeReviewFieldPath(fieldPath)) {
+            return [];
+        }
+        return Object.prototype.hasOwnProperty.call(reviewCommentsState.value, fieldPath)
+            ? (reviewCommentsState.value[fieldPath] ?? [])
+            : [];
+    }
+
+    function isFieldLocked(fieldPath: string): boolean {
+        return reviewsConfig.value?.enabled === true && lockedFieldSet.value.has(fieldPath);
+    }
+
+    function isFieldFlagged(fieldPath: string): boolean {
+        return reviewsConfig.value?.enabled === true && flaggedFieldSet.value.has(fieldPath);
+    }
+
+    function applyReviewLocksFromResponse(raw: unknown): void {
+        if (!isPlainObject(raw)) {
+            return;
+        }
+        const locksSource = isPlainObject(raw.reviews) ? raw.reviews : raw;
+        if (Array.isArray(locksSource.lockedFields)) {
+            serverLockedFieldsOverride.value = locksSource.lockedFields.filter(
+                (item): item is string => typeof item === 'string' && isSafeReviewFieldPath(item),
+            );
+        }
+        if (Array.isArray(locksSource.flaggedFields)) {
+            serverFlaggedFieldsOverride.value = locksSource.flaggedFields.filter(
+                (item): item is string => typeof item === 'string' && isSafeReviewFieldPath(item),
+            );
+        }
+    }
+
+    function upsertReviewCommentItem(item: ReviewCommentItem): void {
+        const next: Record<string, ReviewCommentItem[]> = {};
+        let replaced = false;
+        for (const [key, list] of Object.entries(reviewCommentsState.value)) {
+            const updatedList = list.map((existing) => {
+                if (existing.id === item.id) {
+                    replaced = true;
+                    return item;
+                }
+                return existing;
+            });
+            next[key] = updatedList;
+        }
+        if (!replaced) {
+            const existingForField = Object.prototype.hasOwnProperty.call(next, item.fieldPath)
+                ? (next[item.fieldPath] ?? [])
+                : [];
+            next[item.fieldPath] = [...existingForField, item];
+        }
+        reviewCommentsState.value = next;
+    }
+
+    async function withReviewAbort<T>(fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
+        const controller = new AbortController();
+        pendingReviewAborts.add(controller);
+        try {
+            return await fn(controller.signal);
+        } finally {
+            pendingReviewAborts.delete(controller);
+        }
+    }
+
+    async function submitReviewComment(
+        fieldPath: string,
+        body: string,
+        status: ReviewCommentStatus = 'comment',
+    ): Promise<ReviewCommentItem | null> {
+        const cfg = reviewsConfig.value;
+        if (
+            disposed ||
+            !cfg?.enabled ||
+            !cfg.canReview ||
+            !isSafeReviewFieldPath(fieldPath) ||
+            !REVIEW_COMMENT_STATUSES.has(status) ||
+            isFieldLocked(fieldPath)
+        ) {
+            return null;
+        }
+        const trimmedBody = typeof body === 'string' ? body.trim() : '';
+        if (status === 'comment' && trimmedBody.length === 0) {
+            return null;
+        }
+        const safeEndpoint = resolveSafeSameOriginEndpoint(cfg.endpoint);
+        if (!safeEndpoint) {
+            return null;
+        }
+        try {
+            const response = await withReviewAbort((signal) =>
+                formFetch<unknown>(safeEndpoint, {
+                    method: 'POST',
+                    contextToken: contextToken.value,
+                    signal,
+                    body: {
+                        fieldPath,
+                        body: trimmedBody,
+                        status,
+                    },
+                }),
+            );
+            if (disposed) {
+                return null;
+            }
+            const item = normalizeReviewCommentItem(response);
+            if (!item) {
+                return null;
+            }
+            upsertReviewCommentItem(item);
+            applyReviewLocksFromResponse(response);
+            emitEvent('review-comment', { fieldPath: item.fieldPath, comment: item });
+            return item;
+        } catch (err) {
+            if (!disposed && err instanceof FormHttpError) {
+                emitEvent('submit-error', {
+                    formId: schema.value.id,
+                    errors: errors.value,
+                    status: err.status,
+                });
+            }
+            return null;
+        }
+    }
+
+    async function updateReviewStatus(
+        commentId: string,
+        status: ReviewCommentStatus,
+    ): Promise<ReviewCommentItem | null> {
+        const cfg = reviewsConfig.value;
+        const normalizedId = typeof commentId === 'string' ? commentId.trim() : '';
+        if (
+            disposed ||
+            !cfg?.enabled ||
+            !cfg.canReview ||
+            normalizedId.length === 0 ||
+            !REVIEW_COMMENT_STATUSES.has(status)
+        ) {
+            return null;
+        }
+        const safeEndpoint = resolveSafeSameOriginEndpoint(cfg.endpoint);
+        if (!safeEndpoint) {
+            return null;
+        }
+        const targetUrl = buildReviewItemUrl(safeEndpoint, normalizedId);
+        if (!targetUrl) {
+            return null;
+        }
+        try {
+            const response = await withReviewAbort((signal) =>
+                formFetch<unknown>(targetUrl, {
+                    method: 'PATCH',
+                    contextToken: contextToken.value,
+                    signal,
+                    body: { status },
+                }),
+            );
+            if (disposed) {
+                return null;
+            }
+            const item = normalizeReviewCommentItem(response);
+            if (!item) {
+                return null;
+            }
+            upsertReviewCommentItem(item);
+            applyReviewLocksFromResponse(response);
+            emitEvent('review-status', {
+                fieldPath: item.fieldPath,
+                commentId: item.id,
+                status: item.status,
+                comment: item,
+            });
+            return item;
+        } catch (err) {
+            if (!disposed && err instanceof FormHttpError) {
+                emitEvent('submit-error', {
+                    formId: schema.value.id,
+                    errors: errors.value,
+                    status: err.status,
+                });
+            }
+            return null;
+        }
+    }
+
     function getFieldState(
         field: FieldSchema,
         rowScope: RepeaterRowScope | null = null,
@@ -1986,11 +2317,13 @@ export function useFormBuilder(
         parentDisabled = false,
         parentReadonly = false,
     ): FieldEffectiveState {
+        const concretePath = resolveFieldModelPath(field.path, rowScope);
+        const locked = isFieldLocked(concretePath) || isFieldLocked(field.path);
         return conditions.evaluateField(field, {
             rowScope,
             parentVisible,
             parentDisabled,
-            parentReadonly,
+            parentReadonly: parentReadonly || locked,
         });
     }
 
@@ -2624,6 +2957,9 @@ export function useFormBuilder(
         setOptions?: SetValueOptions,
     ): void {
         const source: FieldValueSource = setOptions?.source ?? 'user';
+        if (source === 'user' && isFieldLocked(path)) {
+            return;
+        }
         const previousValue = cloneValue(getByPath(values, path));
         setByPathMutable(values, path, nextValue);
         if (source === 'user') {
@@ -2712,6 +3048,7 @@ export function useFormBuilder(
 
     function handleFieldBlur(path: string, field?: FieldSchema): void {
         markTouched(path);
+        partialCapture.onFieldBlur(values, path, activeStep.value);
         const targetField = field ?? fieldIndexMap.value.get(path);
         const mode = resolveEffectiveValidationMode(targetField);
 
@@ -3244,6 +3581,9 @@ export function useFormBuilder(
     }
 
     function submit(action: ActionSchema | null = null): Promise<void> {
+        if (isReadOnlyOrClosedMode.value) {
+            return Promise.resolve();
+        }
         if (submitGuard && !submitGuard()) {
             return Promise.resolve();
         }
@@ -3501,6 +3841,7 @@ export function useFormBuilder(
             if (movingForward && from) {
                 telemetry.trackStepCompleted(from, stepDurationMs);
             }
+            partialCapture.onStepChange(values, stepName);
         }
 
         emitEvent('step-change', { from, to: stepName, index: targetIdx });
@@ -3551,6 +3892,7 @@ export function useFormBuilder(
             const stepDurationMs = getElapsedMs(stepEnteredAtMs);
             stepEnteredAtMs = getNowMs();
             telemetry.trackStepCompleted(transition.fromStep, stepDurationMs);
+            partialCapture.onStepChange(values, transition.fromStep);
             emitEvent('step-early-end', {
                 from: transition.fromStep,
                 outcome: transition.outcome,
@@ -3575,6 +3917,7 @@ export function useFormBuilder(
         if (from) {
             telemetry.trackStepCompleted(from, stepDurationMs);
         }
+        partialCapture.onStepChange(values, transition.target);
 
         const targetIdx = visibleSteps.value.findIndex((step) => step.name === transition.target);
         emitEvent('step-change', {
@@ -3602,6 +3945,7 @@ export function useFormBuilder(
                 visitedSteps.value = new Set(history);
                 activeStep.value = prevName;
                 stepEnteredAtMs = getNowMs();
+                partialCapture.onStepChange(values, prevName);
                 const targetIdx = visibleSteps.value.findIndex((step) => step.name === prevName);
                 emitEvent('step-change', {
                     from,
@@ -3621,6 +3965,7 @@ export function useFormBuilder(
         stepHistory.value = [prev.name];
         visitedSteps.value = new Set([prev.name]);
         stepEnteredAtMs = getNowMs();
+        partialCapture.onStepChange(values, prev.name);
         emitEvent('step-change', {
             from,
             to: prev.name,
@@ -3897,7 +4242,7 @@ export function useFormBuilder(
         action: ActionSchema,
         requestOptions?: { onConfirmed?: () => void },
     ): Promise<void> {
-        if (schema.value.mode === 'view') {
+        if (isReadOnlyOrClosedMode.value) {
             return;
         }
         if (
@@ -4023,11 +4368,29 @@ export function useFormBuilder(
     );
 
     watch(
+        () => schema.value.reviewComments,
+        (next) => {
+            reviewCommentsState.value = cloneReviewComments(next);
+        },
+    );
+
+    watch(
+        () => schema.value.reviews,
+        () => {
+            serverLockedFieldsOverride.value = null;
+            serverFlaggedFieldsOverride.value = null;
+        },
+    );
+
+    watch(
         () => schema.value.id,
         () => {
             receiptState.value = null;
             spamState.honeypotValue = '';
             spamState.captchaToken = '';
+            reviewCommentsState.value = cloneReviewComments(schema.value.reviewComments);
+            serverLockedFieldsOverride.value = null;
+            serverFlaggedFieldsOverride.value = null;
             hasSubmittedForm = false;
             stepDropTracked = false;
             formMountedAtMs = getNowMs();
@@ -4036,7 +4399,7 @@ export function useFormBuilder(
             if (schema.value.contextToken) {
                 contextToken.value = schema.value.contextToken;
             }
-            if (!disposed && typeof window !== 'undefined') {
+            if (!disposed && typeof window !== 'undefined' && !isReadOnlyOrClosedMode.value) {
                 telemetry.trackFormViewed();
             }
         },
@@ -4078,7 +4441,7 @@ export function useFormBuilder(
 
     function reportStepAbandonment(): void {
         if (
-            schema.value.mode === 'view' ||
+            isReadOnlyOrClosedMode.value ||
             hasSubmittedForm ||
             stepDropTracked ||
             allSteps.value.length === 0 ||
@@ -4102,7 +4465,9 @@ export function useFormBuilder(
             }
             formMountedAtMs = getNowMs();
             stepEnteredAtMs = formMountedAtMs;
-            telemetry.trackFormViewed();
+            if (!isReadOnlyOrClosedMode.value) {
+                telemetry.trackFormViewed();
+            }
             window.addEventListener('pagehide', onAbandonmentPageHide);
         });
         onBeforeUnmount(() => {
@@ -4137,6 +4502,10 @@ export function useFormBuilder(
                 controller.abort();
             }
             pendingSubmitAborts.clear();
+            for (const controller of pendingReviewAborts) {
+                controller.abort();
+            }
+            pendingReviewAborts.clear();
             pendingConfirmAction.value = null;
             pendingConfirmCallback = null;
         });
@@ -4243,5 +4612,20 @@ export function useFormBuilder(
         setCaptchaToken,
         getSpamPayload,
         telemetry,
+        availability,
+        reviews: reviewsConfig,
+        reviewComments: readonly(reviewCommentsState) as Readonly<
+            Ref<Record<string, ReviewCommentItem[]>>
+        >,
+        lockedFields,
+        flaggedFields,
+        softLockedFields,
+        presence,
+        getFieldReviews,
+        isFieldLocked,
+        isFieldFlagged,
+        submitReviewComment,
+        updateReviewStatus,
+        announceEditing: presence.announceEditing,
     };
 }

@@ -1,15 +1,7 @@
 <script lang="ts">
-export type ReviewCommentStatus = 'comment' | 'changes_requested' | 'approved' | 'resolved';
+import type { ReviewCommentItem, ReviewCommentStatus } from '../../../types';
 
-export interface ReviewCommentItem {
-    id: string;
-    fieldPath: string;
-    authorName: string | null;
-    status: ReviewCommentStatus;
-    body: string;
-    createdAt: string;
-    resolvedAt: string | null;
-}
+export type { ReviewCommentItem, ReviewCommentStatus };
 
 export interface FieldReviewBadgeProps {
     fieldPath: string;

@@ -18,7 +18,7 @@ import { useFieldSpotlight } from '../../composables/useFieldSpotlight';
 import { useFormBuilder } from '../../composables/useFormBuilder';
 import { useFormShortcuts } from '../../composables/useFormShortcuts';
 import { cn } from '../../engine/cn';
-import { isPlainObject } from '../../engine/path';
+import { collectFieldNodes, isPlainObject } from '../../engine/path';
 import {
     ACTION_VARIANT_CLASSES,
     DENSITY_CLASSES,
@@ -38,15 +38,18 @@ import type {
 import ActionArea from '../actions/ActionArea.vue';
 import ConfirmModal from '../actions/ConfirmModal.vue';
 import FormBulkEdit from '../modes/FormBulkEdit.vue';
+import FormComparisonView from '../modes/FormComparisonView.vue';
 import FormConversational from '../modes/FormConversational.vue';
 import FormFilterBar from '../modes/FormFilterBar.vue';
 import FormSplitPreview from '../modes/FormSplitPreview.vue';
 import AutosaveBanner from './AutosaveBanner.vue';
 import AutosaveStatus from './AutosaveStatus.vue';
+import FormClosedView from './FormClosedView.vue';
 import FormErrorSummary from './FormErrorSummary.vue';
 import FormModal from './FormModal.vue';
 import FormNode from './FormNode.vue';
 import FormOutlineSidebar from './FormOutlineSidebar.vue';
+import FormPresenceBanner from './FormPresenceBanner.vue';
 import FormReceiptView from './FormReceiptView.vue';
 import FormSpamField from './FormSpamField.vue';
 import {
@@ -112,7 +115,7 @@ provideFormBuilderPlugin({ registry: mergedRegistry });
 provide(FORM_SLOTS_KEY, slots);
 provide(
     FORM_VIEW_MODE_KEY,
-    computed(() => props.schema.mode === 'view'),
+    computed(() => props.schema.mode === 'view' || props.schema.mode === 'comparison'),
 );
 
 provideHeadingLevel(
@@ -190,6 +193,12 @@ const runtime = useFormBuilder(() => props.schema, {
                 break;
             case 'receipt-shown':
                 emit('receipt-shown', args[0] as FormBuilderEvents['receipt-shown'][0]);
+                break;
+            case 'review-comment':
+                emit('review-comment', args[0] as FormBuilderEvents['review-comment'][0]);
+                break;
+            case 'review-status':
+                emit('review-status', args[0] as FormBuilderEvents['review-status'][0]);
                 break;
         }
     },
@@ -316,6 +325,35 @@ const showFooterActions = computed(
 );
 const isCustomActions = computed(() => actionPosition.value === 'custom');
 
+const closedAvailability = computed(() =>
+    props.schema.availability && props.schema.availability.open === false
+        ? props.schema.availability
+        : null,
+);
+
+const isComparisonMode = computed<boolean>(() => props.schema.mode === 'comparison');
+
+const isViewOrComparisonMode = computed<boolean>(
+    () => props.schema.mode === 'view' || props.schema.mode === 'comparison',
+);
+
+const comparisonLabels = computed<Record<string, string>>(() => {
+    if (!isComparisonMode.value) {
+        return {};
+    }
+    const labels: Record<string, string> = {};
+    for (const field of collectFieldNodes(props.schema.schema, { includeRepeaters: false })) {
+        if (field.path && field.label) {
+            labels[field.path] = field.label;
+        }
+    }
+    return labels;
+});
+
+const presencePeers = computed(() => runtime.presence?.peers.value ?? []);
+const presenceSoftLockedFields = computed(() => runtime.softLockedFields?.value ?? []);
+const presenceActiveEditors = computed(() => runtime.presence?.activeEditorsByField.value);
+
 const isModalMode = computed<boolean>(
     () => props.schema.mode === 'modal' || props.schema.mode === 'slide_over',
 );
@@ -425,7 +463,38 @@ defineExpose({
 
 <template>
     <div
-        v-if="props.schema.mode === 'view'"
+        v-if="closedAvailability"
+        :data-form-id="props.schema.id"
+        :data-form-state="runtime.formState.value"
+        :data-slot="DATA_SLOT.formRoot"
+        :data-theme="effectivePreset"
+        :data-density="effectiveDensity"
+        :class="rootClasses"
+    >
+        <FormClosedView
+            :availability="closedAvailability"
+            :base-heading-level="props.baseHeadingLevel"
+        />
+    </div>
+
+    <div
+        v-else-if="isComparisonMode"
+        :data-form-id="props.schema.id"
+        :data-form-state="runtime.formState.value"
+        :data-slot="DATA_SLOT.formRoot"
+        :data-theme="effectivePreset"
+        :data-density="effectiveDensity"
+        :class="rootClasses"
+    >
+        <FormComparisonView
+            :original-values="props.schema.originalValues ?? {}"
+            :proposed-values="props.schema.proposedValues ?? {}"
+            :labels="comparisonLabels"
+        />
+    </div>
+
+    <div
+        v-else-if="props.schema.mode === 'view'"
         :data-form-id="props.schema.id"
         :data-form-state="runtime.formState.value"
         :data-slot="DATA_SLOT.formRoot"
@@ -469,6 +538,13 @@ defineExpose({
             novalidate
             @submit.prevent="handleFormSubmit(runtime)"
         >
+            <FormPresenceBanner
+                v-if="presencePeers.length > 0"
+                :peers="presencePeers"
+                :soft-locked-fields="presenceSoftLockedFields"
+                :active-editors-by-field="presenceActiveEditors"
+            />
+
             <div
                 v-if="remoteTabUpdate"
                 :data-slot="DATA_SLOT.crossTabBanner"
@@ -610,6 +686,13 @@ defineExpose({
         novalidate
         @submit.prevent="handleFormSubmit(runtime)"
     >
+        <FormPresenceBanner
+            v-if="presencePeers.length > 0"
+            :peers="presencePeers"
+            :soft-locked-fields="presenceSoftLockedFields"
+            :active-editors-by-field="presenceActiveEditors"
+        />
+
         <div
             v-if="remoteTabUpdate"
             :data-slot="DATA_SLOT.crossTabBanner"
@@ -995,7 +1078,7 @@ defineExpose({
     </form>
 
     <ConfirmModal
-        v-if="props.schema.mode !== 'view'"
+        v-if="!closedAvailability && !isViewOrComparisonMode"
         :open="pendingConfirmAction !== null"
         :title="pendingConfirmAction?.confirm?.title ?? ''"
         :description="pendingConfirmAction?.confirm?.description ?? ''"
