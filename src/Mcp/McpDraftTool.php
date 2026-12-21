@@ -781,8 +781,8 @@ final class McpDraftTool
                             continue;
                         }
 
-                        $dataSchema = is_array($branchProps) ? ($branchProps[$dataKey] ?? null) : null;
-                        if (is_array($branchProps) && is_array($dataSchema) && is_array($entry['blocks'][$blockType])) {
+                        $dataSchema = $branchProps[$dataKey] ?? null;
+                        if (is_array($dataSchema) && is_array($entry['blocks'][$blockType])) {
                             $this->filterJsonSchemaObject($dataSchema, $entry['blocks'][$blockType]);
                             $branchProps[$dataKey] = $dataSchema;
                             $branch['properties'] = $branchProps;
@@ -791,7 +791,7 @@ final class McpDraftTool
                         $keptBranches[] = $branch;
                     }
 
-                    $propSchema['items']['oneOf'] = array_values($keptBranches);
+                    $propSchema['items']['oneOf'] = $keptBranches;
                 }
             }
 
