@@ -123,4 +123,72 @@ describe('useDirtyGuard', () => {
         expect(unsubscribe).toHaveBeenCalledTimes(1);
         expect(removeSpy).toHaveBeenCalledWith('beforeunload', expect.any(Function));
     });
+
+    it('shares a single router.on("before") listener across multiple dirty guards, confirms at most once, and detaches only when the last guard disposes', () => {
+        let beforeCallback: (() => boolean | void) | null = null;
+        const unsubscribe = vi.fn();
+        const routerOnSpy = vi.spyOn(router, 'on').mockImplementation((event, callback) => {
+            if (event === 'before') {
+                beforeCallback = callback as () => boolean | void;
+            }
+            return unsubscribe;
+        });
+
+        const scopeA = effectScope();
+        const scopeB = effectScope();
+        try {
+            scopeA.run(() =>
+                useDirtyGuard({
+                    enabled: true,
+                    isDirty: true,
+                    message: 'Leave form A?',
+                }),
+            );
+            scopeB.run(() =>
+                useDirtyGuard({
+                    enabled: true,
+                    isDirty: true,
+                    message: 'Leave form B?',
+                }),
+            );
+
+            expect(routerOnSpy).toHaveBeenCalledTimes(1);
+            expect(routerOnSpy).toHaveBeenCalledWith('before', expect.any(Function));
+            expect(beforeCallback).not.toBeNull();
+
+            // Declining prompts once and blocks navigation
+            confirmMock.mockReturnValueOnce(false);
+            expect(beforeCallback!()).toBe(false);
+            expect(confirmMock).toHaveBeenCalledTimes(1);
+            expect(confirmMock).toHaveBeenCalledWith('Leave form A?');
+
+            // Accepting prompts once and allows navigation without prompting for guard B
+            confirmMock.mockClear();
+            confirmMock.mockReturnValueOnce(true);
+            expect(beforeCallback!()).toBeUndefined();
+            expect(confirmMock).toHaveBeenCalledTimes(1);
+            expect(confirmMock).toHaveBeenCalledWith('Leave form A?');
+
+            // Disposing one guard leaves the shared listener active for the remaining guard
+            scopeA.stop();
+            expect(unsubscribe).not.toHaveBeenCalled();
+
+            confirmMock.mockClear();
+            confirmMock.mockReturnValueOnce(false);
+            expect(beforeCallback!()).toBe(false);
+            expect(confirmMock).toHaveBeenCalledTimes(1);
+            expect(confirmMock).toHaveBeenCalledWith('Leave form B?');
+
+            confirmMock.mockReturnValueOnce(true);
+            expect(beforeCallback!()).toBeUndefined();
+            expect(confirmMock).toHaveBeenCalledTimes(2);
+
+            // Disposing the last guard detaches the shared listener
+            scopeB.stop();
+            expect(unsubscribe).toHaveBeenCalledTimes(1);
+        } finally {
+            scopeA.stop();
+            scopeB.stop();
+        }
+    });
 });

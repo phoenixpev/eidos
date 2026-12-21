@@ -340,6 +340,66 @@ function makeAction(overrides: Partial<ActionSchema> = {}): ActionSchema {
     };
 }
 
+type InertiaPostOptions = NonNullable<Parameters<typeof router.post>[2]>;
+type InertiaPage = Parameters<NonNullable<InertiaPostOptions['onSuccess']>>[0];
+type InertiaActiveVisit = Parameters<NonNullable<InertiaPostOptions['onFinish']>>[0];
+
+function makeInertiaPage(overrides: Partial<InertiaPage> = {}): InertiaPage {
+    return {
+        component: 'Test',
+        url: '/profile',
+        version: null,
+        clearHistory: false,
+        encryptHistory: false,
+        props: { errors: {} },
+        flash: {},
+        rememberedState: {},
+        ...overrides,
+    };
+}
+
+function makeInertiaVisit(overrides: Partial<InertiaActiveVisit> = {}): InertiaActiveVisit {
+    const noop = (): void => {};
+    return {
+        method: 'post',
+        data: {},
+        replace: false,
+        preserveScroll: true,
+        preserveState: true,
+        only: [],
+        except: [],
+        headers: {},
+        errorBag: null,
+        forceFormData: false,
+        queryStringArrayFormat: 'brackets',
+        async: false,
+        showProgress: true,
+        prefetch: false,
+        fresh: false,
+        reset: [],
+        preserveUrl: false,
+        invalidateCacheTags: [],
+        viewTransition: false,
+        url: new URL('http://localhost/profile'),
+        completed: true,
+        cancelled: false,
+        interrupted: false,
+        onCancelToken: noop,
+        onBefore: noop,
+        onBeforeUpdate: noop,
+        onStart: noop,
+        onProgress: noop,
+        onFinish: noop,
+        onCancel: noop,
+        onSuccess: noop,
+        onError: noop,
+        onFlash: noop,
+        onPrefetched: noop,
+        onPrefetching: noop,
+        ...overrides,
+    };
+}
+
 function make204(): MockXhrResponse {
     return {
         status: 204,
@@ -496,15 +556,8 @@ describe('useFormBuilder (Gate 1b FE Precognition + ErrorBag + Post-Submit)', ()
 
             // Subsequent submit must not be wedged
             postSpy.mockImplementationOnce((_url, _data, opts) => {
-                opts?.onSuccess?.({
-                    component: 'Test',
-                    url: '/profile',
-                    version: null,
-                    clearHistory: false,
-                    encryptHistory: false,
-                    props: { errors: {} },
-                } as never);
-                opts?.onFinish?.({} as never);
+                opts?.onSuccess?.(makeInertiaPage());
+                opts?.onFinish?.(makeInertiaVisit());
             });
             await form.submit();
             expect(postSpy).toHaveBeenCalledTimes(2);
@@ -583,7 +636,7 @@ describe('useFormBuilder (Gate 1b FE Precognition + ErrorBag + Post-Submit)', ()
             } else {
                 opts?.onError?.({ email: 'Beta submit error' });
             }
-            opts?.onFinish?.({} as never);
+            opts?.onFinish?.(makeInertiaVisit());
         });
 
         const { form: alpha, unmount: unmountAlpha } = mountFormBuilder(
@@ -645,7 +698,7 @@ describe('useFormBuilder (Gate 1b FE Precognition + ErrorBag + Post-Submit)', ()
 
         vi.spyOn(router, 'post').mockImplementation((_url, _data, opts) => {
             opts?.onError?.({});
-            opts?.onFinish?.({} as never);
+            opts?.onFinish?.(makeInertiaVisit());
         });
 
         const { form, unmount } = mountFormBuilder(makeSchema(), {
@@ -672,11 +725,11 @@ describe('useFormBuilder (Gate 1b FE Precognition + ErrorBag + Post-Submit)', ()
             .spyOn(router, 'post')
             .mockImplementationOnce((_url, _data, opts) => {
                 opts?.onError?.({ email: 'Stale submit error' });
-                opts?.onFinish?.({} as never);
+                opts?.onFinish?.(makeInertiaVisit());
             })
             .mockImplementationOnce((_url, _data, opts) => {
                 opts?.onError?.({});
-                opts?.onFinish?.({} as never);
+                opts?.onFinish?.(makeInertiaVisit());
             });
 
         const { form, unmount } = mountFormBuilder(makeSchema(), {
@@ -703,25 +756,22 @@ describe('useFormBuilder (Gate 1b FE Precognition + ErrorBag + Post-Submit)', ()
     it('rotates contextToken from both page.props.flash.formBuilder and top-level page.flash.formBuilder', async () => {
         // Case 1: page.props.flash.formBuilder
         const postSpy = vi.spyOn(router, 'post').mockImplementationOnce((_url, _data, opts) => {
-            opts?.onSuccess?.({
-                component: 'Test',
-                url: '/profile',
-                version: null,
-                clearHistory: false,
-                encryptHistory: false,
-                props: {
-                    errors: {},
-                    flash: {
-                        formBuilder: {
-                            formId: 'profile-form',
-                            postSubmit: 'stay_and_rehydrate',
-                            contextToken: 'ctx_from_props_flash',
-                            initialValues: { email: 'updated@example.com', name: 'Alice 2' },
+            opts?.onSuccess?.(
+                makeInertiaPage({
+                    props: {
+                        errors: {},
+                        flash: {
+                            formBuilder: {
+                                formId: 'profile-form',
+                                postSubmit: 'stay_and_rehydrate',
+                                contextToken: 'ctx_from_props_flash',
+                                initialValues: { email: 'updated@example.com', name: 'Alice 2' },
+                            },
                         },
                     },
-                },
-            } as never);
-            opts?.onFinish?.({} as never);
+                }),
+            );
+            opts?.onFinish?.(makeInertiaVisit());
         });
 
         const { form, unmount } = mountFormBuilder(makeSchema());
@@ -732,22 +782,18 @@ describe('useFormBuilder (Gate 1b FE Precognition + ErrorBag + Post-Submit)', ()
 
         // Case 2: top-level page.flash.formBuilder
         postSpy.mockImplementationOnce((_url, _data, opts) => {
-            opts?.onSuccess?.({
-                component: 'Test',
-                url: '/profile',
-                version: null,
-                clearHistory: false,
-                encryptHistory: false,
-                props: { errors: {} },
-                flash: {
-                    formBuilder: {
-                        formId: 'profile-form',
-                        postSubmit: 'reset_and_stay',
-                        contextToken: 'ctx_from_top_flash',
+            opts?.onSuccess?.(
+                makeInertiaPage({
+                    flash: {
+                        formBuilder: {
+                            formId: 'profile-form',
+                            postSubmit: 'reset_and_stay',
+                            contextToken: 'ctx_from_top_flash',
+                        },
                     },
-                },
-            } as never);
-            opts?.onFinish?.({} as never);
+                }),
+            );
+            opts?.onFinish?.(makeInertiaVisit());
         });
 
         form.setValue('email', 'kept@example.com');
@@ -772,15 +818,8 @@ describe('useFormBuilder (Gate 1b FE Precognition + ErrorBag + Post-Submit)', ()
 
         vi.spyOn(router, 'post').mockImplementation((_url, data, opts) => {
             capturedPayloads.push(data as Record<string, unknown>);
-            opts?.onSuccess?.({
-                component: 'Test',
-                url: '/profile',
-                version: null,
-                clearHistory: false,
-                encryptHistory: false,
-                props: { errors: {} },
-            } as never);
-            opts?.onFinish?.({} as never);
+            opts?.onSuccess?.(makeInertiaPage());
+            opts?.onFinish?.(makeInertiaVisit());
         });
 
         const { form, unmount } = mountFormBuilder(makeSchema(), {
@@ -1254,6 +1293,204 @@ describe('useFormBuilder (Gate 1b FE Precognition + ErrorBag + Post-Submit)', ()
         expect(form.getValue('items.1.group_a.toggle')).toBeNull();
         expect(form.getValue('items.1.group_b.note')).toBeNull();
         expect(form.getValue('items.1.group_b.keep')).toBe('row-1-keep');
+        unmount();
+    });
+
+    it('strips password and excludeFromDrafts fields (including prefixed Groups inside Repeaters) on saveDraft() without mutating values', async () => {
+        const returnedDraft = {
+            id: 'draft_1',
+            label: 'My Draft',
+            version: 1,
+            lastActiveStep: null,
+            updatedAt: '2026-12-21T00:00:00Z',
+            values: { email: 'alice@example.com' },
+        };
+        const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+            new Response(JSON.stringify({ draft: returnedDraft }), {
+                status: 201,
+                headers: { 'content-type': 'application/json' },
+            }),
+        );
+        vi.stubGlobal('fetch', fetchMock);
+
+        const schema = makeSchema({
+            id: 'draft-strip-form',
+            drafts: {
+                enabled: true,
+                activeDraftId: null,
+                endpoint: '/drafts',
+                availableDrafts: [],
+            },
+            initialValues: {
+                email: 'alice@example.com',
+                current_password: 'top-secret-password',
+                tax_id: 'secret-tax-id',
+                credentials: [
+                    {
+                        auth: {
+                            username: 'svc-account',
+                            token: 'repeater-password-secret',
+                            api_key: 'repeater-excluded-key',
+                        },
+                    },
+                ],
+                outer: [
+                    {
+                        meta: {
+                            credentials: [
+                                {
+                                    auth: {
+                                        label: 'Primary Key',
+                                        secret: 'nested-password-secret',
+                                        pin: 'nested-excluded-pin',
+                                    },
+                                },
+                            ],
+                        },
+                    },
+                ],
+            },
+            schema: [
+                makeField({ name: 'email', path: 'email', label: 'Email' }),
+                makeField({
+                    component: 'password',
+                    name: 'current_password',
+                    path: 'current_password',
+                    label: 'Current Password',
+                }),
+                makeField({
+                    name: 'tax_id',
+                    path: 'tax_id',
+                    label: 'Tax ID',
+                    excludeFromDrafts: true,
+                }),
+                makeContainer({
+                    component: 'repeater',
+                    name: 'credentials',
+                    path: 'credentials',
+                    label: 'Credentials',
+                    children: [
+                        makeContainer({
+                            component: 'group',
+                            name: 'auth_group',
+                            path: 'auth',
+                            label: 'Auth',
+                            children: [
+                                makeField({
+                                    name: 'username',
+                                    path: 'auth.username',
+                                    label: 'Username',
+                                }),
+                                makeField({
+                                    component: 'password',
+                                    name: 'token',
+                                    path: 'auth.token',
+                                    label: 'Token',
+                                }),
+                                makeField({
+                                    name: 'api_key',
+                                    path: 'auth.api_key',
+                                    label: 'API Key',
+                                    excludeFromDrafts: true,
+                                }),
+                            ],
+                        }),
+                    ],
+                }),
+                makeContainer({
+                    component: 'repeater',
+                    name: 'outer',
+                    path: 'outer',
+                    label: 'Outer',
+                    children: [
+                        makeContainer({
+                            component: 'group',
+                            name: 'meta_group',
+                            path: 'meta',
+                            label: 'Meta',
+                            children: [
+                                makeContainer({
+                                    component: 'repeater',
+                                    name: 'credentials',
+                                    path: 'meta.credentials',
+                                    label: 'Nested Credentials',
+                                    children: [
+                                        makeContainer({
+                                            component: 'group',
+                                            name: 'nested_auth_group',
+                                            path: 'auth',
+                                            label: 'Nested Auth',
+                                            children: [
+                                                makeField({
+                                                    name: 'label',
+                                                    path: 'auth.label',
+                                                    label: 'Label',
+                                                }),
+                                                makeField({
+                                                    component: 'password',
+                                                    name: 'secret',
+                                                    path: 'auth.secret',
+                                                    label: 'Secret',
+                                                }),
+                                                makeField({
+                                                    name: 'pin',
+                                                    path: 'auth.pin',
+                                                    label: 'PIN',
+                                                    excludeFromDrafts: true,
+                                                }),
+                                            ],
+                                        }),
+                                    ],
+                                }),
+                            ],
+                        }),
+                    ],
+                }),
+            ],
+        });
+
+        const { form, unmount } = mountFormBuilder(schema);
+        const saved = await form.saveDraft('My Draft');
+
+        expect(saved).toEqual(returnedDraft);
+        expect(form.activeDraftId.value).toBe('draft_1');
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+
+        const [url, init] = fetchMock.mock.calls[0]!;
+        expect(url).toBe('/drafts');
+        expect(init?.method).toBe('POST');
+        const headers = new Headers(init?.headers);
+        expect(headers.get('X-Form-Context-Token')).toBe('ctx_initial');
+        expect(headers.get('Content-Type')).toBe('application/json');
+
+        const rawBody = String(init?.body);
+        expect(rawBody).not.toContain('top-secret-password');
+        expect(rawBody).not.toContain('secret-tax-id');
+        expect(rawBody).not.toContain('repeater-password-secret');
+        expect(rawBody).not.toContain('repeater-excluded-key');
+        expect(rawBody).not.toContain('nested-password-secret');
+        expect(rawBody).not.toContain('nested-excluded-pin');
+
+        expect(JSON.parse(rawBody)).toEqual({
+            contextToken: 'ctx_initial',
+            label: 'My Draft',
+            lastActiveStep: null,
+            values: {
+                email: 'alice@example.com',
+                credentials: [{ auth: { username: 'svc-account' } }],
+                outer: [{ meta: { credentials: [{ auth: { label: 'Primary Key' } }] } }],
+            },
+        });
+
+        // In-memory values remain untouched
+        expect(form.getValue('current_password')).toBe('top-secret-password');
+        expect(form.getValue('tax_id')).toBe('secret-tax-id');
+        expect(form.getValue('credentials.0.auth.token')).toBe('repeater-password-secret');
+        expect(form.getValue('credentials.0.auth.api_key')).toBe('repeater-excluded-key');
+        expect(form.getValue('outer.0.meta.credentials.0.auth.secret')).toBe(
+            'nested-password-secret',
+        );
+        expect(form.getValue('outer.0.meta.credentials.0.auth.pin')).toBe('nested-excluded-pin');
         unmount();
     });
 });

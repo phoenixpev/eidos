@@ -2,7 +2,9 @@ import { mount, type VueWrapper } from '@vue/test-utils';
 import { nextTick } from 'vue';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import FileUploadField from '@/components/fields/FileUploadField.vue';
+import ImageUploadField from '@/components/fields/ImageUploadField.vue';
 import MultiSelectField from '@/components/fields/MultiSelectField.vue';
+import SelectField from '@/components/fields/SelectField.vue';
 import TagInputField from '@/components/fields/TagInputField.vue';
 import type { FieldSchema } from '@/types';
 
@@ -257,5 +259,205 @@ describe('Cycle 2 accessibility smoke checks', () => {
         const liveRegion = wrapper.find('[aria-live="polite"]');
         expect(liveRegion.exists()).toBe(true);
         expect(liveRegion.text()).toBe('');
+    });
+
+    it('places aria-required="true" on searchable SelectField combobox input and omits it from the trigger button', async () => {
+        const wrapper = track(
+            mount(SelectField, {
+                attachTo: document.body,
+                props: {
+                    field: makeField({
+                        component: 'select',
+                        name: 'country',
+                        path: 'country',
+                        label: 'Country',
+                        required: true,
+                        props: { searchable: true },
+                        options: [
+                            { value: 'us', label: 'United States' },
+                            { value: 'ca', label: 'Canada' },
+                        ],
+                    }),
+                    modelValue: null,
+                    id: 'fb-country-required',
+                    errors: [],
+                    disabled: false,
+                    readonly: false,
+                    required: true,
+                    loading: false,
+                },
+            }),
+        );
+
+        const trigger = wrapper.get('button#fb-country-required');
+        expect(trigger.element.hasAttribute('aria-required')).toBe(false);
+
+        await trigger.trigger('click');
+        await flush();
+        await flush();
+
+        expect(trigger.element.hasAttribute('aria-required')).toBe(false);
+
+        const comboboxes = document.body.querySelectorAll('[role="combobox"]');
+        expect(comboboxes).toHaveLength(1);
+        expect(comboboxes[0]?.tagName).toBe('INPUT');
+        expect(comboboxes[0]?.getAttribute('aria-required')).toBe('true');
+    });
+
+    it('places aria-required="true" on searchable MultiSelectField combobox input and omits it from the trigger button', async () => {
+        const wrapper = track(
+            mount(MultiSelectField, {
+                attachTo: document.body,
+                props: {
+                    field: makeField({
+                        component: 'multi-select',
+                        name: 'roles',
+                        path: 'roles',
+                        label: 'Roles',
+                        required: true,
+                        props: { searchable: true },
+                        options: [
+                            { value: 'admin', label: 'Admin' },
+                            { value: 'editor', label: 'Editor' },
+                        ],
+                    }),
+                    modelValue: [],
+                    id: 'fb-roles-required',
+                    errors: [],
+                    disabled: false,
+                    readonly: false,
+                    required: true,
+                    loading: false,
+                },
+            }),
+        );
+
+        const trigger = wrapper.get('button#fb-roles-required');
+        expect(trigger.element.hasAttribute('aria-required')).toBe(false);
+
+        await trigger.trigger('click');
+        await flush();
+        await flush();
+
+        expect(trigger.element.hasAttribute('aria-required')).toBe(false);
+
+        const comboboxes = document.body.querySelectorAll('[role="combobox"]');
+        expect(comboboxes).toHaveLength(1);
+        expect(comboboxes[0]?.tagName).toBe('INPUT');
+        expect(comboboxes[0]?.getAttribute('aria-required')).toBe('true');
+    });
+
+    it('labels ImageUploadField avatar mode secondary button with "Upload photo for " when empty and "Change photo for " when populated', async () => {
+        const wrapper = track(
+            mount(ImageUploadField, {
+                props: {
+                    field: makeField({
+                        component: 'image',
+                        name: 'avatar',
+                        path: 'avatar',
+                        label: 'Profile avatar',
+                        props: { avatarMode: true },
+                    }),
+                    modelValue: null,
+                    id: 'fb-avatar-a11y',
+                    errors: [],
+                    disabled: false,
+                    readonly: false,
+                    required: false,
+                    loading: false,
+                },
+            }),
+        );
+
+        const emptySecondaryBtn = wrapper
+            .findAll('button')
+            .find((btn) => btn.text() === 'Upload photo');
+        expect(emptySecondaryBtn).toBeDefined();
+        expect(emptySecondaryBtn!.attributes('aria-label')).toBe('Upload photo for Profile avatar');
+
+        await wrapper.setProps({
+            modelValue: {
+                token: 'tmp_avatar',
+                name: 'avatar.png',
+                size: 2048,
+                mime: 'image/png',
+                previewUrl: 'https://example.com/avatar.png',
+            },
+        });
+        await flush();
+
+        const filledSecondaryBtn = wrapper
+            .findAll('button')
+            .find((btn) => btn.text() === 'Change photo');
+        expect(filledSecondaryBtn).toBeDefined();
+        expect(filledSecondaryBtn!.attributes('aria-label')).toBe('Change photo for Profile avatar');
+    });
+
+    it('closes TagInputField inline suggestions on container focusout to null or outside element while keeping them open for internal focus', async () => {
+        const outsideButton = document.createElement('button');
+        outsideButton.type = 'button';
+        outsideButton.textContent = 'Outside';
+        document.body.appendChild(outsideButton);
+
+        const wrapper = track(
+            mount(TagInputField, {
+                attachTo: document.body,
+                props: {
+                    field: makeField({
+                        component: 'tag-input',
+                        name: 'tags',
+                        path: 'tags',
+                        label: 'Tags',
+                        options: [
+                            { value: 'vue', label: 'Vue' },
+                            { value: 'ts', label: 'TypeScript' },
+                        ],
+                    }),
+                    modelValue: [],
+                    id: 'fb-tags-focusout',
+                    errors: [],
+                    disabled: false,
+                    readonly: false,
+                    required: false,
+                    loading: false,
+                },
+            }),
+        );
+
+        const input = wrapper.get('input[data-slot="field-input"]');
+        await input.trigger('focus');
+        await flush();
+        expect(wrapper.find('[role="listbox"]').exists()).toBe(true);
+        expect(input.attributes('aria-expanded')).toBe('true');
+
+        // Moving focus to another element inside the container keeps suggestions open
+        const firstOption = wrapper.get('[role="option"]');
+        firstOption.element.dispatchEvent(
+            new FocusEvent('focusout', { bubbles: true, relatedTarget: input.element }),
+        );
+        await flush();
+        expect(wrapper.find('[role="listbox"]').exists()).toBe(true);
+        expect(input.attributes('aria-expanded')).toBe('true');
+
+        // Tabbing/focusing out with relatedTarget: null closes suggestions
+        firstOption.element.dispatchEvent(
+            new FocusEvent('focusout', { bubbles: true, relatedTarget: null }),
+        );
+        await flush();
+        expect(wrapper.find('[role="listbox"]').exists()).toBe(false);
+        expect(input.attributes('aria-expanded')).toBe('false');
+
+        // Re-open and move focus to an element outside the container
+        await input.trigger('focus');
+        await flush();
+        expect(wrapper.find('[role="listbox"]').exists()).toBe(true);
+
+        const reopenedOption = wrapper.get('[role="option"]');
+        reopenedOption.element.dispatchEvent(
+            new FocusEvent('focusout', { bubbles: true, relatedTarget: outsideButton }),
+        );
+        await flush();
+        expect(wrapper.find('[role="listbox"]').exists()).toBe(false);
+        expect(input.attributes('aria-expanded')).toBe('false');
     });
 });
