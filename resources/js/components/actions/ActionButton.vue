@@ -37,6 +37,9 @@ const registry = useFormBuilderRegistry();
 const confirmOpen = shallowRef(false);
 
 const stateValues = computed<Record<string, unknown>>(() => runtime?.values ?? {});
+const computedVariables = computed<Record<string, unknown>>(
+    () => runtime?.computedVariables.value ?? {},
+);
 
 const isWizard = computed<boolean>(() =>
     Boolean(runtime && runtime.visibleSteps.value.length > 0),
@@ -61,7 +64,13 @@ const isVisible = computed<boolean>(() => {
             return false;
         }
     }
-    return evaluateCondition(action.conditions.visible, stateValues.value, rowScope, true);
+    return evaluateCondition(
+        action.conditions.visible,
+        stateValues.value,
+        rowScope,
+        true,
+        computedVariables.value,
+    );
 });
 
 watch(isVisible, (visible) => {
@@ -113,7 +122,13 @@ const effectiveDisabled = computed<boolean>(() => {
     if (isStepBoundaryDisabled.value) {
         return true;
     }
-    return evaluateCondition(action.conditions.disabled, stateValues.value, rowScope, false);
+    return evaluateCondition(
+        action.conditions.disabled,
+        stateValues.value,
+        rowScope,
+        false,
+        computedVariables.value,
+    );
 });
 
 const customComponent = computed(() => {

@@ -143,6 +143,12 @@ const runtime = useFormBuilder(() => props.schema, {
             case 'submit-success':
                 emit('submit-success', args[0] as FormBuilderEvents['submit-success'][0]);
                 break;
+            case 'lookup-completed':
+                emit('lookup-completed', args[0] as FormBuilderEvents['lookup-completed'][0]);
+                break;
+            case 'option-created':
+                emit('option-created', args[0] as FormBuilderEvents['option-created'][0]);
+                break;
             case 'submit-error':
                 emit('submit-error', args[0] as FormBuilderEvents['submit-error'][0]);
                 break;

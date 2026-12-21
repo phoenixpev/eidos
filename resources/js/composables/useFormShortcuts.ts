@@ -47,7 +47,13 @@ function isActionVisible(action: ActionSchema, runtime: FormBuilderRuntime): boo
         }
     }
 
-    return evaluateCondition(action.conditions.visible, runtime.values, null, true);
+    return evaluateCondition(
+        action.conditions.visible,
+        runtime.values,
+        null,
+        true,
+        runtime.computedVariables.value,
+    );
 }
 
 function isActionActionable(action: ActionSchema, runtime: FormBuilderRuntime): boolean {
@@ -57,7 +63,15 @@ function isActionActionable(action: ActionSchema, runtime: FormBuilderRuntime): 
     if (!isActionVisible(action, runtime)) {
         return false;
     }
-    if (evaluateCondition(action.conditions.disabled, runtime.values, null, false)) {
+    if (
+        evaluateCondition(
+            action.conditions.disabled,
+            runtime.values,
+            null,
+            false,
+            runtime.computedVariables.value,
+        )
+    ) {
         return false;
     }
     if (isDraftActionType(action.type) && !runtime.schema.value.drafts.enabled) {
