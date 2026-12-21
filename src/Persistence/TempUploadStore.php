@@ -7,6 +7,7 @@ namespace Eidos\Forms\Persistence;
 use Carbon\CarbonImmutable;
 use Eidos\Forms\Events\TempFileUploaded;
 use Eidos\Forms\Exceptions\InvalidUploadTokenException;
+use Eidos\Forms\Support\ImageProcessor;
 use Eidos\Forms\Support\TenantContext;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Container\Container;
@@ -109,6 +110,13 @@ final class TempUploadStore
         ?string $disk = null,
         ?string $directory = null,
         int|string|null $tenantId = null,
+        ?float $aspectRatio = null,
+        ?float $aspectRatioTolerance = null,
+        ?int $resizeMaxWidth = null,
+        ?int $resizeMaxHeight = null,
+        bool $convertToWebp = false,
+        int $webpQuality = 85,
+        bool $stripExif = false,
     ): array {
         if (! $file->isValid()) {
             throw ValidationException::withMessages([
@@ -137,32 +145,6 @@ final class TempUploadStore
             ]);
         }
 
-        [$width, $height] = $this->extractImageDimensions($file, $mime);
-        if ($minDimensions !== null) {
-            $minWidth = max(0, (int) ($minDimensions['width'] ?? 0));
-            $minHeight = max(0, (int) ($minDimensions['height'] ?? 0));
-
-            if ($width === null || $height === null || $width < $minWidth || $height < $minHeight) {
-                throw ValidationException::withMessages([
-                    'file' => ["The image must be at least {$minWidth}x{$minHeight} pixels."],
-                ]);
-            }
-        }
-
-        $normalizedTenantId = TenantContext::normalize($tenantId);
-        $tenantSegment = TenantContext::pathSegment($normalizedTenantId);
-
-        $tempDisk = $disk !== null && $disk !== '' ? $disk : $this->defaultTempDisk();
-        $baseTempDir = $this->normalizeDirectory($directory !== null && $directory !== '' ? $directory : $this->defaultTempDirectory());
-        $tempDir = $tenantSegment !== null ? $this->normalizePath($baseTempDir.'/'.$tenantSegment) : $baseTempDir;
-
-        $uuid = Str::uuid()->toString();
-        $token = 'tmp_'.$uuid;
-        $storageExt = $this->resolveSafeStorageExtension($guessedExtension, $clientExtension);
-        $storedPath = $this->normalizePath($tempDir.'/'.$uuid.($storageExt !== '' ? '.'.$storageExt : ''));
-        $metaPath = $this->normalizePath($tempDir.'/'.$uuid.'.meta.json');
-
-        $storage = Storage::disk($tempDisk);
         $realPath = $file->getRealPath();
         if (! is_string($realPath) || $realPath === '' || ! is_file($realPath)) {
             throw ValidationException::withMessages([
@@ -170,18 +152,88 @@ final class TempUploadStore
             ]);
         }
 
-        $stream = fopen($realPath, 'rb');
-        if ($stream === false) {
-            throw ValidationException::withMessages([
-                'file' => ['Unable to open the uploaded file for storage.'],
-            ]);
+        $storageExt = $this->resolveSafeStorageExtension($guessedExtension, $clientExtension);
+        $processedPath = null;
+
+        if ($minDimensions !== null || $aspectRatio !== null) {
+            $minWidth = $minDimensions !== null && isset($minDimensions['width']) && $minDimensions['width'] > 0
+                ? (int) $minDimensions['width']
+                : null;
+            $minHeight = $minDimensions !== null && isset($minDimensions['height']) && $minDimensions['height'] > 0
+                ? (int) $minDimensions['height']
+                : null;
+            $effectiveTolerance = $aspectRatioTolerance ?? $this->defaultAspectRatioTolerance();
+
+            $validated = $this->imageProcessor()->validateDimensions(
+                filePath: $realPath,
+                minWidth: $minWidth,
+                minHeight: $minHeight,
+                aspectRatio: $aspectRatio,
+                tolerance: $effectiveTolerance,
+            );
+            $width = $validated['width'];
+            $height = $validated['height'];
+        } else {
+            [$width, $height] = $this->extractImageDimensions($file, $mime);
         }
 
+        $shouldProcess = str_starts_with($mime, 'image/')
+            && $mime !== 'image/svg+xml'
+            && ($resizeMaxWidth !== null || $resizeMaxHeight !== null || $convertToWebp || $stripExif);
+
         try {
-            $stored = $storage->writeStream($storedPath, $stream);
+            if ($shouldProcess) {
+                $processed = $this->imageProcessor()->process(
+                    sourcePath: $realPath,
+                    maxWidth: $resizeMaxWidth,
+                    maxHeight: $resizeMaxHeight,
+                    convertToWebp: $convertToWebp,
+                    webpQuality: $webpQuality,
+                    stripExif: $stripExif,
+                );
+
+                if ($processed['transformed']) {
+                    $processedPath = $processed['path'];
+                    $width = $processed['width'];
+                    $height = $processed['height'];
+                    $mime = $processed['mime'];
+                    $size = $processed['size'];
+                    $storageExt = $this->resolveSafeStorageExtension($processed['extension'], $storageExt);
+                }
+            }
+
+            $normalizedTenantId = TenantContext::normalize($tenantId);
+            $tenantSegment = TenantContext::pathSegment($normalizedTenantId);
+
+            $tempDisk = $disk !== null && $disk !== '' ? $disk : $this->defaultTempDisk();
+            $baseTempDir = $this->normalizeDirectory($directory !== null && $directory !== '' ? $directory : $this->defaultTempDirectory());
+            $tempDir = $tenantSegment !== null ? $this->normalizePath($baseTempDir.'/'.$tenantSegment) : $baseTempDir;
+
+            $uuid = Str::uuid()->toString();
+            $token = 'tmp_'.$uuid;
+            $storedPath = $this->normalizePath($tempDir.'/'.$uuid.($storageExt !== '' ? '.'.$storageExt : ''));
+            $metaPath = $this->normalizePath($tempDir.'/'.$uuid.'.meta.json');
+
+            $storage = Storage::disk($tempDisk);
+            $readPath = $processedPath ?? $realPath;
+
+            $stream = fopen($readPath, 'rb');
+            if ($stream === false) {
+                throw ValidationException::withMessages([
+                    'file' => ['Unable to open the uploaded file for storage.'],
+                ]);
+            }
+
+            try {
+                $stored = $storage->writeStream($storedPath, $stream);
+            } finally {
+                if (is_resource($stream)) {
+                    fclose($stream);
+                }
+            }
         } finally {
-            if (is_resource($stream)) {
-                fclose($stream);
+            if ($processedPath !== null && is_file($processedPath)) {
+                @unlink($processedPath);
             }
         }
 
@@ -926,6 +978,22 @@ final class TempUploadStore
         return is_int($minutes) && $minutes > 0 ? $minutes : (is_numeric($minutes) && (int) $minutes > 0 ? (int) $minutes : 30);
     }
 
+    private function defaultAspectRatioTolerance(): float
+    {
+        $tolerance = $this->readConfig('form-builder.uploads.image_aspect_tolerance', 0.02);
+
+        return is_numeric($tolerance) && is_finite((float) $tolerance) && (float) $tolerance >= 0.0
+            ? (float) $tolerance
+            : 0.02;
+    }
+
+    private function imageProcessor(): ImageProcessor
+    {
+        return $this->container->bound(ImageProcessor::class)
+            ? $this->container->make(ImageProcessor::class)
+            : new ImageProcessor;
+    }
+
     private function readConfig(string $key, mixed $default): mixed
     {
         if (! $this->container->bound('config')) {
@@ -970,7 +1038,7 @@ final class TempUploadStore
                 'path' => $path,
                 'form_id' => $formId,
                 'exception' => $exception::class,
-                'error' => $exception->getMessage(),
+                'code' => $exception->getCode(),
             ]);
 
             return false;

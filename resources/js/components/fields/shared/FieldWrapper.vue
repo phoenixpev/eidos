@@ -52,7 +52,9 @@ import type {
     FormBuilderEvents,
     FormBuilderRuntime,
     LabelPosition,
+    ReviewCommentStatus,
 } from '../../../types';
+import FieldReviewBadge from './FieldReviewBadge.vue';
 
 interface VisibleErrorItem {
     message: string;
@@ -144,6 +146,74 @@ const tooltipContentStyle = computed(() => ({ zIndex: 48 + Math.max(0, modalDept
 
 const wrapperEl = useTemplateRef<HTMLElement>('wrapperEl');
 const concretePath = computed(() => resolveFieldModelPath(props.field.path, rowScope.value));
+
+const reviewsEnabled = computed<boolean>(
+    () => runtime?.schema.value.reviews?.enabled === true,
+);
+const canReviewField = computed<boolean>(
+    () => reviewsEnabled.value && runtime?.schema.value.reviews?.canReview === true,
+);
+const fieldReviewComments = computed(() =>
+    reviewsEnabled.value && runtime
+        ? (runtime.getFieldReviews?.(concretePath.value) ?? [])
+        : [],
+);
+const isFieldReviewLocked = computed<boolean>(() =>
+    reviewsEnabled.value && runtime
+        ? (runtime.isFieldLocked?.(concretePath.value) ?? false)
+        : false,
+);
+const showReviewBadge = computed<boolean>(
+    () =>
+        reviewsEnabled.value &&
+        (isFieldReviewLocked.value ||
+            fieldReviewComments.value.length > 0 ||
+            canReviewField.value),
+);
+
+const DEFAULT_REVIEW_STATUS_BODIES: Record<ReviewCommentStatus, string> = {
+    comment: 'Review comment',
+    approved: 'Approved',
+    changes_requested: 'Changes requested',
+    resolved: 'Resolved',
+};
+
+async function handleReviewAddComment(payload: {
+    fieldPath: string;
+    body: string;
+    status: ReviewCommentStatus;
+}): Promise<boolean> {
+    if (!runtime?.submitReviewComment) {
+        return false;
+    }
+    const item = await runtime.submitReviewComment(
+        payload.fieldPath,
+        payload.body,
+        payload.status,
+    );
+    return item !== null;
+}
+
+async function handleReviewUpdateStatus(payload: {
+    fieldPath: string;
+    commentId: string | null;
+    status: ReviewCommentStatus;
+    body?: string;
+}): Promise<boolean> {
+    if (payload.commentId !== null) {
+        if (!runtime?.updateReviewStatus) {
+            return false;
+        }
+        const item = await runtime.updateReviewStatus(payload.commentId, payload.status);
+        return item !== null;
+    }
+    if (!runtime?.submitReviewComment) {
+        return false;
+    }
+    const body = payload.body?.trim() || DEFAULT_REVIEW_STATUS_BODIES[payload.status];
+    const item = await runtime.submitReviewComment(payload.fieldPath, body, payload.status);
+    return item !== null;
+}
 
 const lookupConfig = computed(() => props.field.lookup ?? null);
 const hasLookup = computed(() => Boolean(runtime && lookupConfig.value));
@@ -606,6 +676,10 @@ const showHeaderLabel = computed(
     () => !props.inlineLabel && (Boolean(resolvedLabel.value) || Boolean(slots.label)),
 );
 
+const showInlineReviewRow = computed<boolean>(
+    () => showReviewBadge.value && props.inlineLabel && !props.useFieldset,
+);
+
 const wrapperClasses = computed(() =>
     cn(
         'w-full min-w-0',
@@ -747,7 +821,7 @@ async function handleCopy(): Promise<void> {
                 cn(
                     resolvedLabelPosition === 'hidden'
                         ? 'sr-only'
-                        : cn('mb-1 flex w-full items-center justify-between gap-2 text-start', positionStyles.label),
+                        : cn(positionStyles.label, 'mb-1 flex w-full items-center justify-between gap-2 text-start'),
                 )
             "
         >
@@ -813,7 +887,7 @@ async function handleCopy(): Promise<void> {
                 cn(
                     resolvedLabelPosition === 'hidden'
                         ? 'flex items-center justify-end gap-1'
-                        : cn('flex items-center justify-between gap-2', positionStyles.label),
+                        : cn(positionStyles.label, 'flex items-center justify-between gap-2'),
                 )
             "
         >
@@ -883,9 +957,24 @@ async function handleCopy(): Promise<void> {
             </div>
 
             <div
-                v-if="showTooltipErrors && !inlineLabel"
-                class="inline-flex shrink-0 items-center"
+                v-if="showReviewBadge || (showTooltipErrors && !inlineLabel)"
+                class="inline-flex shrink-0 items-center gap-1.5"
             >
+                <FieldReviewBadge
+                    v-if="showReviewBadge"
+                    :field-path="concretePath"
+                    :field-label="resolvedLabel"
+                    :comments="fieldReviewComments"
+                    :can-review="canReviewField"
+                    :locked="isFieldReviewLocked"
+                    :submit-comment="handleReviewAddComment"
+                    :update-status="handleReviewUpdateStatus"
+                />
+
+                <div
+                    v-if="showTooltipErrors && !inlineLabel"
+                    class="inline-flex shrink-0 items-center"
+                >
                 <PopoverRoot v-if="hasActionableTooltipErrors" v-model:open="errorTooltipOpen">
                     <PopoverTrigger as-child>
                         <button
@@ -1000,7 +1089,23 @@ async function handleCopy(): Promise<void> {
                 <span :id="errorId" role="alert" class="sr-only">
                     {{ visibleErrors.join(' ') }}
                 </span>
+                </div>
             </div>
+        </div>
+
+        <div
+            v-if="showReviewBadge && (useFieldset || (!showHeaderLabel && !inlineLabel))"
+            class="flex items-center justify-end"
+        >
+            <FieldReviewBadge
+                :field-path="concretePath"
+                :field-label="resolvedLabel"
+                :comments="fieldReviewComments"
+                :can-review="canReviewField"
+                :locked="isFieldReviewLocked"
+                :submit-comment="handleReviewAddComment"
+                :update-status="handleReviewUpdateStatus"
+            />
         </div>
 
         <div
@@ -1124,7 +1229,8 @@ async function handleCopy(): Promise<void> {
         </div>
 
         <div :class="cn('flex min-w-0 flex-col gap-1', resolvedLabelPosition === 'left' && !inlineLabel && positionStyles.control)">
-            <div class="min-w-0" @focusout="handleControlFocusOut">
+            <div :class="cn('min-w-0', showInlineReviewRow && 'flex flex-wrap items-start justify-between gap-2 sm:flex-nowrap')">
+                <div :class="cn('min-w-0', showInlineReviewRow && 'flex-auto sm:flex-1')" @focusout="handleControlFocusOut">
                 <div v-if="hasAddonChrome" :class="chromeClasses">
                     <span
                         v-if="resolvedIcon"
@@ -1204,6 +1310,19 @@ async function handleCopy(): Promise<void> {
                     :required="required ? 'true' : undefined"
                     :input-classes="inputClasses"
                     :in-chrome="false"
+                />
+                </div>
+
+                <FieldReviewBadge
+                    v-if="showInlineReviewRow"
+                    class="shrink-0"
+                    :field-path="concretePath"
+                    :field-label="resolvedLabel"
+                    :comments="fieldReviewComments"
+                    :can-review="canReviewField"
+                    :locked="isFieldReviewLocked"
+                    :submit-comment="handleReviewAddComment"
+                    :update-status="handleReviewUpdateStatus"
                 />
             </div>
 

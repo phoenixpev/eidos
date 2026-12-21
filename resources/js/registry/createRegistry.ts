@@ -44,6 +44,7 @@ function registerMap<T>(target: Map<string, T>, entries?: Record<string, T>): vo
 }
 
 export function createRegistry(options: FormBuilderPluginOptions = {}): FormBuilderRegistry {
+    const components = new Map<string, Component>();
     const fields = new Map<string, Component>();
     const display = new Map<string, Component>();
     const layouts = new Map<string, Component>();
@@ -62,6 +63,7 @@ export function createRegistry(options: FormBuilderPluginOptions = {}): FormBuil
     registerMap(layouts, defaultLayoutComponents);
     registerMap(actions, defaultActionComponents);
 
+    registerMap(components, options.components);
     registerMap(fields, options.fields);
     registerMap(display, options.display);
     registerMap(layouts, options.layouts);
@@ -81,6 +83,7 @@ export function createRegistry(options: FormBuilderPluginOptions = {}): FormBuil
     };
 
     const registry: FormBuilderRegistry = {
+        components,
         fields,
         display,
         layouts,
@@ -88,6 +91,10 @@ export function createRegistry(options: FormBuilderPluginOptions = {}): FormBuil
         autosaveDrivers,
         iconResolver,
         theme,
+
+        registerComponent(name, component) {
+            components.set(name, component);
+        },
 
         registerField(name, component) {
             fields.set(name, component);
@@ -107,6 +114,10 @@ export function createRegistry(options: FormBuilderPluginOptions = {}): FormBuil
 
         registerAutosaveDriver(name, driver) {
             autosaveDrivers.set(name, driver);
+        },
+
+        resolveComponent(name) {
+            return components.get(name) ?? null;
         },
 
         resolveField(name) {

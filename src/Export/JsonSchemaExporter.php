@@ -11,6 +11,7 @@ use Eidos\Forms\Casts\EnumCast;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
+use Eidos\Forms\Contracts\ProvidesJsonSchema;
 use Eidos\Forms\Fields\AbstractDisplayElement;
 use Eidos\Forms\Fields\AbstractField;
 use Eidos\Forms\Fields\AbstractOptionField;
@@ -23,6 +24,7 @@ use Eidos\Forms\Fields\DateRangePicker;
 use Eidos\Forms\Fields\DateTimePicker;
 use Eidos\Forms\Fields\FileUpload;
 use Eidos\Forms\Fields\HiddenInput;
+use Eidos\Forms\Fields\MatrixField;
 use Eidos\Forms\Fields\MultiSelect;
 use Eidos\Forms\Fields\NumberInput;
 use Eidos\Forms\Fields\PasswordInput;
@@ -69,6 +71,7 @@ final class JsonSchemaExporter
      * Sensitive/redacted/encrypted fields are omitted by default (OQ #1).
      *
      * @param  list<string>|null  $internalKeys
+     * @param  list<NodeContract>|null  $nodes
      * @return array<string, mixed>
      */
     public function exportJsonSchema(
@@ -76,17 +79,21 @@ final class JsonSchemaExporter
         ?Request $request = null,
         bool $includeSensitive = false,
         ?array $internalKeys = null,
+        ?array $nodes = null,
+        ?int $version = null,
     ): array {
+        $effectiveVersion = $version ?? $form->version();
         $objectSchema = $this->compileFormObjectSchema(
             form: $form,
             request: $request,
             includeSensitive: $includeSensitive,
             internalKeys: $internalKeys ?? self::DEFAULT_INTERNAL_KEYS,
+            nodes: $nodes,
         );
 
         return [
             '$schema' => self::JSON_SCHEMA_DRAFT,
-            '$id' => "urn:eidos:forms:{$form->id()}:v{$form->version()}",
+            '$id' => "urn:eidos:forms:{$form->id()}:v{$effectiveVersion}",
             ...$objectSchema,
         ];
     }
@@ -273,6 +280,7 @@ final class JsonSchemaExporter
 
     /**
      * @param  list<string>  $internalKeys
+     * @param  list<NodeContract>|null  $nodes
      * @return array<string, mixed>
      */
     private function compileFormObjectSchema(
@@ -280,6 +288,7 @@ final class JsonSchemaExporter
         ?Request $request,
         bool $includeSensitive,
         array $internalKeys,
+        ?array $nodes = null,
     ): array {
         $authContext = [
             'user' => $request?->user(),
@@ -292,7 +301,7 @@ final class JsonSchemaExporter
         $required = [];
 
         $this->collectNodes(
-            nodes: $form->resolvedSchema(),
+            nodes: $nodes ?? $form->resolvedSchema(),
             authContext: $authContext,
             includeSensitive: $includeSensitive,
             internalKeys: $internalKeys,
@@ -875,7 +884,7 @@ final class JsonSchemaExporter
         $unconditionallyRequired = $canEdit && ! $isReadonly && ! $isConditional && $isRequired;
         $hasCustomRules = $mapped['hasCustomRules'];
 
-        $schema = $this->buildFieldTypeSchema($field, $mapped['schema']);
+        $schema = $this->buildFieldTypeSchema($field, $mapped['schema'], $authContext, $includeSensitive);
 
         $nullable = $this->shouldBeNullable(
             field: $field,
@@ -1010,10 +1019,39 @@ final class JsonSchemaExporter
 
     /**
      * @param  array<string, mixed>  $mappedSchema
+     * @param  array<string, mixed>  $authContext
      * @return array<string, mixed>
      */
-    private function buildFieldTypeSchema(FieldContract $field, array $mappedSchema): array
-    {
+    private function buildFieldTypeSchema(
+        FieldContract $field,
+        array $mappedSchema,
+        array $authContext = [],
+        bool $includeSensitive = false,
+    ): array {
+        if ($field instanceof MatrixField) {
+            $customSchema = $field->toJsonSchemaPropertyForContext($authContext, $includeSensitive);
+            if (array_key_exists('type', $customSchema)) {
+                unset($mappedSchema['type']);
+            }
+
+            return [...$mappedSchema, ...$customSchema];
+        }
+
+        if ($field instanceof ProvidesJsonSchema) {
+            $customSchema = $field->toJsonSchemaProperty();
+            if (
+                array_key_exists('type', $customSchema)
+                || array_key_exists('oneOf', $customSchema)
+                || array_key_exists('anyOf', $customSchema)
+                || array_key_exists('const', $customSchema)
+                || array_key_exists('enum', $customSchema)
+            ) {
+                unset($mappedSchema['type']);
+            }
+
+            return [...$mappedSchema, ...$customSchema];
+        }
+
         if ($field instanceof TextInput) {
             $schema = $mappedSchema;
             $schema['type'] = 'string';

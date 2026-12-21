@@ -2,8 +2,11 @@
 import { computed, provide } from 'vue';
 import { useOptionalFormRuntime } from '../../composables/context';
 import { cn } from '../../engine/cn';
+import { collectFieldNodes } from '../../engine/path';
 import { resolveGapClass, resolveGridColsClass } from '../../engine/theme';
-import type { FormSchema } from '../../types';
+import type { FormAvailabilityState, FormSchema } from '../../types';
+import FormComparisonView from '../modes/FormComparisonView.vue';
+import FormClosedView from './FormClosedView.vue';
 import FormNode from './FormNode.vue';
 import FormProvider, { FORM_VIEW_MODE_KEY } from './FormProvider.vue';
 
@@ -22,6 +25,28 @@ const activeSchema = computed<FormSchema | null>(
     () => props.schema ?? existingRuntime?.schema.value ?? null,
 );
 
+const closedAvailability = computed<FormAvailabilityState | null>(() =>
+    activeSchema.value?.availability && activeSchema.value.availability.open === false
+        ? activeSchema.value.availability
+        : null,
+);
+
+const isComparisonMode = computed<boolean>(() => activeSchema.value?.mode === 'comparison');
+
+const comparisonLabels = computed<Record<string, string>>(() => {
+    const schema = activeSchema.value;
+    if (!schema || schema.mode !== 'comparison') {
+        return {};
+    }
+    const labels: Record<string, string> = {};
+    for (const field of collectFieldNodes(schema.schema, { includeRepeaters: false })) {
+        if (field.path && field.label) {
+            labels[field.path] = field.label;
+        }
+    }
+    return labels;
+});
+
 const gridClasses = computed(() =>
     cn(
         'grid',
@@ -33,7 +58,28 @@ const gridClasses = computed(() =>
 
 <template>
     <div
-        v-if="existingRuntime"
+        v-if="closedAvailability"
+        :data-mode="isComparisonMode ? 'comparison' : 'view'"
+        data-status="closed"
+        class="space-y-4 print:space-y-3 print:bg-white print:text-black"
+    >
+        <FormClosedView :availability="closedAvailability" />
+    </div>
+
+    <div
+        v-else-if="isComparisonMode && activeSchema"
+        data-mode="comparison"
+        class="space-y-4 print:space-y-3 print:bg-white print:text-black"
+    >
+        <FormComparisonView
+            :original-values="activeSchema.originalValues ?? {}"
+            :proposed-values="activeSchema.proposedValues ?? {}"
+            :labels="comparisonLabels"
+        />
+    </div>
+
+    <div
+        v-else-if="existingRuntime"
         data-mode="view"
         class="space-y-4 print:space-y-3 print:bg-white print:text-black"
     >

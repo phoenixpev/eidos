@@ -3,16 +3,23 @@
 declare(strict_types=1);
 
 use App\Forms\ConditionsAndRemoteForm;
+use App\Forms\CustomExtensibilityForm;
 use App\Forms\DraftsAndAutosaveForm;
 use App\Forms\FreeformProjectForm;
+use App\Forms\GuestIntakeForm;
 use App\Forms\KitchenSinkForm;
 use App\Forms\LocalStorageDraftsForm;
 use App\Forms\ModalProjectForm;
 use App\Forms\OnboardingWizardForm;
+use App\Forms\PluginShowcaseForm;
 use App\Forms\RepeatersForm;
 use App\Forms\SecondaryValidationForm;
 use App\Forms\ValidationModesForm;
 use App\Forms\ViewAndFreeformForm;
+use App\Forms\WorkflowReviewForm;
+use App\Plugins\DemoShowcasePlugin;
+use Eidos\Forms\Support\NullTenantResolver;
+use Eidos\Forms\Support\PennantFeatureFlagResolver;
 
 return [
     'route_prefix' => '_form-builder',
@@ -31,6 +38,10 @@ return [
         RepeatersForm::class,
         ViewAndFreeformForm::class,
         FreeformProjectForm::class,
+        WorkflowReviewForm::class,
+        PluginShowcaseForm::class,
+        CustomExtensibilityForm::class,
+        GuestIntakeForm::class,
     ],
 
     'defaults' => [
@@ -63,6 +74,8 @@ return [
         'driver' => env('FORM_BUILDER_DRAFT_DRIVER', 'database'),
         'ttl_days' => 30,
         'table' => 'form_drafts',
+        'handoff_table' => 'form_draft_handoffs',
+        'handoff_ttl_hours' => 72,
         'purge_on_submit' => true,
     ],
 
@@ -83,6 +96,9 @@ return [
         'max_size_kb' => 10240,
         'prune_after_hours' => 24,
         'preview_ttl_minutes' => 30,
+        'media_adapter' => env('FORM_BUILDER_MEDIA_ADAPTER', 'default'),
+        'image_aspect_tolerance' => 0.02,
+        'spatie_collection' => 'default',
     ],
 
     'security' => [
@@ -91,6 +107,9 @@ return [
         'idempotency_ttl_seconds' => 86400,
         'idempotency_lock_seconds' => 30,
         'idempotency_wait_seconds' => 5,
+        'auto_encrypt_inertia_history' => true,
+        'redact_logs' => true,
+        'encrypt_eloquent_attributes' => false,
         'rate_limits' => [
             'options' => '120,1',
             'validate' => '60,1',
@@ -99,7 +118,18 @@ return [
             'uploads' => '30,1',
             'templates' => '60,1',
             'revisions' => '60,1',
+            'pdf' => '15,1',
+            'telemetry' => '120,1',
+            'guest' => '30,1',
+            'reviews' => '60,1',
+            'mcp' => '60,1',
         ],
+    ],
+
+    'tenancy' => [
+        'resolver' => NullTenantResolver::class,
+        'strict' => false,
+        'allow_stateless_signed_previews' => false,
     ],
 
     'chains' => [
@@ -155,5 +185,128 @@ return [
         'playground_enabled' => (bool) env('FORM_BUILDER_PLAYGROUND_ENABLED', true),
         'environments' => ['local', 'testing'],
         'playground_inertia_component' => 'Playground',
+    ],
+
+    'plugins' => [
+        DemoShowcasePlugin::class,
+    ],
+
+    'schema' => [
+        'driver' => env('FORM_BUILDER_SCHEMA_DRIVER', 'php'),
+        'table' => 'form_schema_definitions',
+        'allow_global_fallback' => true,
+    ],
+
+    'cache' => [
+        'enabled' => (bool) env('FORM_BUILDER_CACHE_SCHEMA', false),
+        'store' => env('FORM_BUILDER_CACHE_STORE'),
+        'ttl' => 3600,
+        'prefix' => 'fb:schema:',
+    ],
+
+    'features' => [
+        'resolver' => PennantFeatureFlagResolver::class,
+        'flags' => [
+            'beta_notes' => (bool) env('DEMO_FEATURE_BETA_NOTES', true),
+        ],
+    ],
+
+    'spam' => [
+        'default' => env('FORM_BUILDER_SPAM_DRIVER', 'null'),
+        'failure_mode' => 'fail_closed',
+        'timeout_seconds' => 5,
+        'connect_timeout_seconds' => 3,
+        'honeypot' => [
+            'field_name' => '_fb_hp_website',
+            'token_field' => '_fb_hp_token',
+            'min_fill_seconds' => 2,
+            'max_age_seconds' => 14400,
+        ],
+        'turnstile' => [
+            'site_key' => env('FORM_BUILDER_TURNSTILE_SITE_KEY'),
+            'secret_key' => env('FORM_BUILDER_TURNSTILE_SECRET_KEY'),
+            'endpoint' => 'https://challenges.cloudflare.com/turnstile/v0/siteverify',
+        ],
+        'hcaptcha' => [
+            'site_key' => env('FORM_BUILDER_HCAPTCHA_SITE_KEY'),
+            'secret_key' => env('FORM_BUILDER_HCAPTCHA_SECRET_KEY'),
+            'endpoint' => 'https://api.hcaptcha.com/siteverify',
+        ],
+        'recaptcha' => [
+            'site_key' => env('FORM_BUILDER_RECAPTCHA_SITE_KEY'),
+            'secret_key' => env('FORM_BUILDER_RECAPTCHA_SECRET_KEY'),
+            'endpoint' => 'https://www.google.com/recaptcha/api/siteverify',
+            'min_score' => 0.5,
+            'version' => 'v3',
+        ],
+    ],
+
+    'pdf' => [
+        'driver' => env('FORM_BUILDER_PDF_DRIVER', 'null'),
+        'paper' => 'a4',
+        'orientation' => 'portrait',
+        'timeout_seconds' => 30,
+        'max_pdf_bytes' => 20_971_520,
+        'dompdf' => [
+            'enable_remote' => false,
+        ],
+        'browsershot' => [
+            'node_binary' => env('FORM_BUILDER_NODE_BINARY'),
+            'npm_binary' => env('FORM_BUILDER_NPM_BINARY'),
+            'chrome_path' => env('FORM_BUILDER_CHROME_PATH'),
+            'no_sandbox' => false,
+        ],
+        'gotenberg' => [
+            'url' => env('FORM_BUILDER_GOTENBERG_URL'),
+            'allow_http' => false,
+            'allow_private_networks' => false,
+            'allowed_ports' => [443, 3000],
+            'allowed_hosts' => [],
+            'blocked_cidrs' => [],
+        ],
+    ],
+
+    'telemetry' => [
+        'driver' => env('FORM_BUILDER_TELEMETRY_DRIVER', 'database'),
+        'table' => 'form_telemetry',
+        'retention_days' => 90,
+    ],
+
+    'availability' => [
+        'table' => 'form_quota_counters',
+    ],
+
+    'compliance' => [
+        'consent_table' => 'form_consent_snapshots',
+        'ip_hash_salt' => env('FORM_BUILDER_CONSENT_SALT'),
+    ],
+
+    'guest' => [
+        'inertia_component' => null,
+        'single_use_store' => null,
+    ],
+
+    'reviews' => [
+        'table' => 'form_review_comments',
+        'lock_approved_on_changes_requested' => true,
+    ],
+
+    'presence' => [
+        'enabled' => false,
+        'channel_prefix' => 'form-builder.presence',
+    ],
+
+    'partial_capture' => [
+        'enabled' => false,
+        'table' => 'form_partial_submissions',
+        'ttl_days' => 14,
+    ],
+
+    'mcp' => [
+        'enabled' => (bool) env('FORM_BUILDER_MCP_ENABLED', false),
+        'middleware' => ['auth'],
+        'max_body_bytes' => 262_144,
+        'server_name' => 'eidos-laravel-forms',
+        'server_version' => '3.0.0',
     ],
 ];

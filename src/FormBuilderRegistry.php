@@ -5,27 +5,42 @@ declare(strict_types=1);
 namespace Eidos\Forms;
 
 use Closure;
+use DateTimeInterface;
 use Eidos\Forms\Actions\AbstractAction;
+use Eidos\Forms\Broadcasting\PresenceChannelAuthorizer;
+use Eidos\Forms\Collaboration\DraftHandoffStore;
 use Eidos\Forms\Contracts\AutosaveDriverContract;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\DestinationDriverContract;
 use Eidos\Forms\Contracts\DraftDriverContract;
+use Eidos\Forms\Contracts\FormPluginContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\OptionProviderContract;
 use Eidos\Forms\Drivers\Autosave\AutosaveManager;
 use Eidos\Forms\Drivers\Destination\DestinationManager;
 use Eidos\Forms\Drivers\Draft\DraftManager;
+use Eidos\Forms\Drivers\Draft\DraftRecord;
+use Eidos\Forms\Drivers\Pdf\PdfManager;
+use Eidos\Forms\Drivers\Schema\SchemaManager;
+use Eidos\Forms\Drivers\Spam\SpamManager;
+use Eidos\Forms\Drivers\Telemetry\TelemetryManager;
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
+use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\Forms\AbstractForm;
+use Eidos\Forms\Persistence\Media\MediaAdapterManager;
+use Eidos\Forms\Plugins\PluginRegistry;
 use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\ContextTokenPayload;
 use Eidos\Forms\Support\TenantContext;
 use Eidos\Forms\Testing\TestableForm;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Container\Container;
+use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Broadcast;
+use Illuminate\Support\Facades\URL;
 use Illuminate\Support\Str;
 
 final class FormBuilderRegistry
@@ -56,9 +71,28 @@ final class FormBuilderRegistry
     /** @var array<string, Closure> */
     private array $destinationDrivers = [];
 
+    /** @var array<string, Closure> */
+    private array $schemaDrivers = [];
+
+    /** @var array<string, Closure> */
+    private array $spamDrivers = [];
+
+    /** @var array<string, Closure> */
+    private array $pdfDrivers = [];
+
+    /** @var array<string, Closure> */
+    private array $telemetryDrivers = [];
+
+    /** @var array<string, Closure> */
+    private array $mediaAdapters = [];
+
+    private ?PluginRegistry $fallbackPluginRegistry = null;
+
     private ?Closure $tenantResolver = null;
 
     private ?Closure $jobTenantInitializer = null;
+
+    private ?Closure $presenceChannelAuthorizer = null;
 
     public function __construct(?Container $container = null)
     {
@@ -297,37 +331,205 @@ final class FormBuilderRegistry
         return $this->destinationDrivers;
     }
 
-    public function draftManager(): DraftManager
+    /**
+     * @param  FormPluginContract|class-string<FormPluginContract>  $plugin
+     */
+    public function plugin(FormPluginContract|string $plugin): self
     {
-        $manager = $this->container->make(DraftManager::class);
+        $plugins = $this->pluginRegistry();
+        $plugins->register($plugin);
 
-        foreach ($this->draftDrivers as $name => $callback) {
+        if ($this->container instanceof Application && $this->container->isBooted()) {
+            $plugins->registerAll($this);
+            $plugins->bootAll($this);
+        }
+
+        return $this;
+    }
+
+    /**
+     * @param  FormPluginContract|class-string<FormPluginContract>  $plugin
+     */
+    public function registerPlugin(FormPluginContract|string $plugin): self
+    {
+        return $this->plugin($plugin);
+    }
+
+    /**
+     * @return array<string, FormPluginContract>
+     */
+    public function getPlugins(): array
+    {
+        return $this->pluginRegistry()->all();
+    }
+
+    public function pluginRegistry(): PluginRegistry
+    {
+        if ($this->container->bound(PluginRegistry::class)) {
+            return $this->container->make(PluginRegistry::class);
+        }
+
+        return $this->fallbackPluginRegistry ??= new PluginRegistry($this->container);
+    }
+
+    public function registerSchemaDriver(string $name, Closure $callback): self
+    {
+        if ($name === '') {
+            throw new \InvalidArgumentException('Schema driver name cannot be empty.');
+        }
+
+        $this->schemaDrivers[$name] = $callback;
+
+        if ($this->container->resolved(SchemaManager::class)) {
+            $manager = $this->container->make(SchemaManager::class);
             $manager->extend($name, $callback);
         }
 
-        return $manager;
+        return $this;
+    }
+
+    public function registerSpamDriver(string $name, Closure $callback): self
+    {
+        if ($name === '') {
+            throw new \InvalidArgumentException('Spam driver name cannot be empty.');
+        }
+
+        $this->spamDrivers[$name] = $callback;
+
+        if ($this->container->resolved(SpamManager::class)) {
+            $manager = $this->container->make(SpamManager::class);
+            $manager->extend($name, $callback);
+        }
+
+        return $this;
+    }
+
+    public function registerPdfDriver(string $name, Closure $callback): self
+    {
+        if ($name === '') {
+            throw new \InvalidArgumentException('PDF driver name cannot be empty.');
+        }
+
+        $this->pdfDrivers[$name] = $callback;
+
+        if ($this->container->resolved(PdfManager::class)) {
+            $manager = $this->container->make(PdfManager::class);
+            $manager->extend($name, $callback);
+        }
+
+        return $this;
+    }
+
+    public function registerTelemetryDriver(string $name, Closure $callback): self
+    {
+        if ($name === '') {
+            throw new \InvalidArgumentException('Telemetry driver name cannot be empty.');
+        }
+
+        $this->telemetryDrivers[$name] = $callback;
+
+        if ($this->container->resolved(TelemetryManager::class)) {
+            $manager = $this->container->make(TelemetryManager::class);
+            $manager->extend($name, $callback);
+        }
+
+        return $this;
+    }
+
+    public function registerMediaAdapter(string $name, Closure $callback): self
+    {
+        if ($name === '') {
+            throw new \InvalidArgumentException('Media adapter name cannot be empty.');
+        }
+
+        $this->mediaAdapters[$name] = $callback;
+
+        if ($this->container->resolved(MediaAdapterManager::class)) {
+            $manager = $this->container->make(MediaAdapterManager::class);
+            $manager->extend($name, $callback);
+        }
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function getSchemaDrivers(): array
+    {
+        return $this->schemaDrivers;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function getSpamDrivers(): array
+    {
+        return $this->spamDrivers;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function getPdfDrivers(): array
+    {
+        return $this->pdfDrivers;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function getTelemetryDrivers(): array
+    {
+        return $this->telemetryDrivers;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function getMediaAdapters(): array
+    {
+        return $this->mediaAdapters;
+    }
+
+    public function mediaAdapterManager(): MediaAdapterManager
+    {
+        return $this->container->make(MediaAdapterManager::class);
+    }
+
+    public function schemaManager(): SchemaManager
+    {
+        return $this->container->make(SchemaManager::class);
+    }
+
+    public function spamManager(): SpamManager
+    {
+        return $this->container->make(SpamManager::class);
+    }
+
+    public function pdfManager(): PdfManager
+    {
+        return $this->container->make(PdfManager::class);
+    }
+
+    public function telemetryManager(): TelemetryManager
+    {
+        return $this->container->make(TelemetryManager::class);
+    }
+
+    public function draftManager(): DraftManager
+    {
+        return $this->container->make(DraftManager::class);
     }
 
     public function autosaveManager(): AutosaveManager
     {
-        $manager = $this->container->make(AutosaveManager::class);
-
-        foreach ($this->autosaveDrivers as $name => $callback) {
-            $manager->extend($name, $callback);
-        }
-
-        return $manager;
+        return $this->container->make(AutosaveManager::class);
     }
 
     public function destinationManager(): DestinationManager
     {
-        $manager = $this->container->make(DestinationManager::class);
-
-        foreach ($this->destinationDrivers as $name => $callback) {
-            $manager->extend($name, $callback);
-        }
-
-        return $manager;
+        return $this->container->make(DestinationManager::class);
     }
 
     public function draftDriver(?string $name = null): DraftDriverContract
@@ -434,6 +636,168 @@ final class FormBuilderRegistry
     }
 
     /**
+     * Issue a signed temporary URL granting guest access to a form that opts in via allowGuestLinks().
+     *
+     * @param  class-string<AbstractForm>  $formClass
+     * @param  array<string, mixed>  $context
+     */
+    public function signedGuestUrl(
+        string $formClass,
+        DateTimeInterface $expires,
+        array $context = [],
+        bool $singleUse = false,
+        ?string $routeName = null,
+    ): string {
+        if (! class_exists($formClass) || ! is_subclass_of($formClass, AbstractForm::class)) {
+            throw new \InvalidArgumentException("Form class [{$formClass}] must extend ".AbstractForm::class.'.');
+        }
+
+        $form = $this->container->make($formClass);
+        if (! $form instanceof AbstractForm) {
+            throw new \InvalidArgumentException("Unable to resolve form class [{$formClass}].");
+        }
+
+        $rawTenant = array_key_exists('tenantId', $context) ? $context['tenantId'] : null;
+        $tenantId = is_int($rawTenant) || is_string($rawTenant)
+            ? $rawTenant
+            : $this->resolveTenantId($this->resolveCurrentRequest());
+
+        $linkId = Str::orderedUuid()->toString();
+        $now = Carbon::now('UTC')->getTimestamp();
+        $expiresAt = Carbon::instance($expires)->setTimezone('UTC')->getTimestamp();
+
+        $token = ContextSigner::issue(new ContextTokenPayload(
+            v: 1,
+            purpose: 'guest',
+            formClass: $formClass,
+            formId: $form->id(),
+            version: $form->version(),
+            subjectType: null,
+            subjectId: null,
+            tenantId: $tenantId,
+            ownerKey: ContextSigner::GUEST_LINK_PREFIX.$linkId,
+            idempotencyKey: (string) Str::uuid(),
+            optimisticLockHash: null,
+            allowedProviders: [],
+            allowedUploads: [],
+            issuedAt: $now,
+            expiresAt: $expiresAt,
+            meta: [
+                'linkId' => $linkId,
+                'singleUse' => $singleUse,
+                'guestContext' => $context,
+            ],
+        ));
+
+        return URL::temporarySignedRoute(
+            $routeName ?? 'form-builder.guest.show',
+            $expires,
+            [
+                'formKey' => $form->id(),
+                'token' => $token,
+            ],
+        );
+    }
+
+    /**
+     * Create a draft handoff token record and return its temporary signed URL.
+     */
+    public function signedDraftHandoffUrl(
+        DraftRecord $draft,
+        DateTimeInterface $expires,
+        ?string $stage = null,
+        ?string $toRole = null,
+        ?string $toOwnerKey = null,
+    ): string {
+        $store = $this->container->make(DraftHandoffStore::class);
+        $created = $store->create(
+            draftId: $draft->id,
+            formKey: $draft->formKey,
+            fromOwnerKey: $draft->ownerKey,
+            expiresAt: $expires,
+            stage: $stage,
+            toOwnerKey: $toOwnerKey,
+            toRole: $toRole,
+            tenantId: $draft->tenantId,
+            subjectId: $draft->subjectId,
+        );
+
+        return URL::temporarySignedRoute(
+            'form-builder.handoff.show',
+            $expires,
+            [
+                'formKey' => $draft->formKey,
+                'token' => $created['token'],
+            ],
+        );
+    }
+
+    /**
+     * Register an authorization callback for form presence channels (and wire Broadcast::channel when available).
+     */
+    public function registerPresenceChannel(?Closure $authorizer = null): void
+    {
+        $this->presenceChannelAuthorizer = $authorizer;
+
+        if (! class_exists(Broadcast::class) || ! $this->container->bound('Illuminate\Contracts\Broadcasting\Factory')) {
+            return;
+        }
+
+        $rawPrefix = 'form-builder.presence';
+        if ($this->container->bound('config')) {
+            $configuredPrefix = $this->container->make('config')->get('form-builder.presence.channel_prefix', 'form-builder.presence');
+            if (is_string($configuredPrefix) && trim($configuredPrefix) !== '') {
+                $rawPrefix = $configuredPrefix;
+            }
+        }
+        $prefix = PresenceChannelAuthorizer::sanitizePrefix($rawPrefix);
+
+        $guard = $this->container->bound(PresenceChannelAuthorizer::class)
+            ? $this->container->make(PresenceChannelAuthorizer::class)
+            : new PresenceChannelAuthorizer;
+
+        $resolveTenant = function (): ?string {
+            try {
+                return $this->resolveTenantContext()->resolveNormalized($this->resolveCurrentRequest(), enforceStrict: false);
+            } catch (InvalidTenantContextException) {
+                return null;
+            }
+        };
+
+        $singleTenantHandler = static function (mixed $user, string $formKey, int|string|null $subjectId = null) use ($authorizer, $guard, $resolveTenant): array|false {
+            if ($resolveTenant() !== null) {
+                return false;
+            }
+
+            return $guard->authorize($user, $formKey, null, null, $authorizer, $subjectId);
+        };
+
+        $tenantHandler = static function (mixed $user, string $tenantHash, string $formKey, int|string|null $subjectId = null) use ($authorizer, $guard, $resolveTenant): array|false {
+            $userTenantId = $resolveTenant();
+            if ($userTenantId === null) {
+                return false;
+            }
+
+            $expectedHash = substr(hash('sha256', $userTenantId), 0, 24);
+            if (! hash_equals($expectedHash, $tenantHash)) {
+                return false;
+            }
+
+            return $guard->authorize($user, $formKey, $userTenantId, $userTenantId, $authorizer, $subjectId);
+        };
+
+        Broadcast::channel("{$prefix}.f.{formKey}", static fn (mixed $user, string $formKey): array|false => $singleTenantHandler($user, $formKey));
+        Broadcast::channel("{$prefix}.f.{formKey}.s.{subjectId}", static fn (mixed $user, string $formKey, string $subjectId): array|false => $singleTenantHandler($user, $formKey, $subjectId));
+        Broadcast::channel("{$prefix}.t.{tenantHash}.f.{formKey}", static fn (mixed $user, string $tenantHash, string $formKey): array|false => $tenantHandler($user, $tenantHash, $formKey));
+        Broadcast::channel("{$prefix}.t.{tenantHash}.f.{formKey}.s.{subjectId}", static fn (mixed $user, string $tenantHash, string $formKey, string $subjectId): array|false => $tenantHandler($user, $tenantHash, $formKey, $subjectId));
+    }
+
+    public function getPresenceChannelAuthorizer(): ?Closure
+    {
+        return $this->presenceChannelAuthorizer;
+    }
+
+    /**
      * @param  class-string<AbstractForm>  $formClass
      */
     public function test(string $formClass): TestableForm
@@ -470,15 +834,25 @@ final class FormBuilderRegistry
 
     private function resolveTenantContext(): TenantContext
     {
+        $activeContainer = IlluminateContainer::getInstance();
+        if ($activeContainer->bound(TenantContext::class)) {
+            return $activeContainer->make(TenantContext::class);
+        }
+
         if ($this->container->bound(TenantContext::class)) {
             return $this->container->make(TenantContext::class);
         }
 
-        return new TenantContext($this->container);
+        return new TenantContext($activeContainer->bound('config') ? $activeContainer : $this->container);
     }
 
     private function resolveCurrentRequest(): ?Request
     {
+        $activeContainer = IlluminateContainer::getInstance();
+        if ($activeContainer->bound('request')) {
+            return $activeContainer->make('request');
+        }
+
         if (! $this->container->bound('request')) {
             return null;
         }

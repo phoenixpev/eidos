@@ -14,6 +14,10 @@ class Checkbox extends AbstractOptionField
 
     protected mixed $uncheckedValue = false;
 
+    protected bool $captureConsentSnapshot = false;
+
+    protected ?string $consentText = null;
+
     public function getComponent(): string
     {
         return 'checkbox';
@@ -47,6 +51,30 @@ class Checkbox extends AbstractOptionField
         return $this;
     }
 
+    public function captureConsentSnapshot(bool $capture = true): static
+    {
+        $this->captureConsentSnapshot = $capture;
+
+        return $this;
+    }
+
+    public function shouldCaptureConsentSnapshot(): bool
+    {
+        return $this->captureConsentSnapshot;
+    }
+
+    public function consentText(?string $text): static
+    {
+        $this->consentText = $text;
+
+        return $this;
+    }
+
+    public function getConsentText(): ?string
+    {
+        return $this->consentText;
+    }
+
     protected function validatesAgainstStaticOptions(): bool
     {
         return false;
@@ -63,6 +91,8 @@ class Checkbox extends AbstractOptionField
             'description' => $this->resolveLocalized($this->description),
             'checkedValue' => $this->checkedValue,
             'uncheckedValue' => $this->uncheckedValue,
+            'captureConsentSnapshot' => $this->captureConsentSnapshot,
+            'consentText' => $this->resolveLocalized($this->consentText),
         ];
     }
 }

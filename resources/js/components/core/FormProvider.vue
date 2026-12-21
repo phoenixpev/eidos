@@ -56,6 +56,7 @@ export function createMergedRegistry(
         },
     });
 
+    for (const [k, v] of parent.components.entries()) merged.components.set(k, v);
     for (const [k, v] of parent.fields.entries()) merged.fields.set(k, v);
     for (const [k, v] of parent.display.entries()) merged.display.set(k, v);
     for (const [k, v] of parent.layouts.entries()) merged.layouts.set(k, v);
@@ -64,6 +65,7 @@ export function createMergedRegistry(
 
     if (overrides.components) {
         for (const [key, comp] of Object.entries(overrides.components)) {
+            merged.registerComponent(key, comp);
             if (DISPLAY_COMPONENT_NAMES.has(key) || parent.display.has(key)) {
                 merged.registerDisplay(key, comp);
             } else {
@@ -95,8 +97,22 @@ export function createMergedRegistry(
     return merged;
 }
 
+export function isSchemaReadOnlyOrClosed(schema: {
+    mode: string;
+    availability?: { open: boolean } | null;
+}): boolean {
+    return (
+        schema.mode === 'view' ||
+        schema.mode === 'comparison' ||
+        schema.availability?.open === false
+    );
+}
+
 export function handleFormSubmit(runtime: FormBuilderRuntime): void {
-    if (runtime.schema.value.mode === 'view' || runtime.pendingConfirmAction.value !== null) {
+    if (
+        isSchemaReadOnlyOrClosed(runtime.schema.value) ||
+        runtime.pendingConfirmAction.value !== null
+    ) {
         return;
     }
 
@@ -145,6 +161,7 @@ import { useFormShortcuts } from '../../composables/useFormShortcuts';
 import { DATA_SLOT, DEFAULT_BASE_HEADING_LEVEL } from '../../registry/constants';
 import type { FormBuilderEvents, FormSchema, FormSubmitMode } from '../../types';
 import ConfirmModal from '../actions/ConfirmModal.vue';
+import FormSpamField from './FormSpamField.vue';
 
 const props = defineProps<{
     schema: FormSchema;
@@ -172,12 +189,11 @@ const mergedRegistry = createMergedRegistry(parentRegistry, {
     theme: props.theme,
 });
 
+const isReadOnlyOrClosed = computed<boolean>(() => isSchemaReadOnlyOrClosed(props.schema));
+
 provideFormBuilderPlugin({ registry: mergedRegistry });
 provide(FORM_SLOTS_KEY, slots);
-provide(
-    FORM_VIEW_MODE_KEY,
-    computed(() => props.schema.mode === 'view'),
-);
+provide(FORM_VIEW_MODE_KEY, isReadOnlyOrClosed);
 
 provideHeadingLevel(
     () => props.baseHeadingLevel ?? props.theme?.baseHeadingLevel ?? DEFAULT_BASE_HEADING_LEVEL,
@@ -236,6 +252,12 @@ const runtime = useFormBuilder(() => props.schema, {
             case 'receipt-shown':
                 emit('receipt-shown', args[0] as FormBuilderEvents['receipt-shown'][0]);
                 break;
+            case 'review-comment':
+                emit('review-comment', args[0] as FormBuilderEvents['review-comment'][0]);
+                break;
+            case 'review-status':
+                emit('review-status', args[0] as FormBuilderEvents['review-status'][0]);
+                break;
         }
     },
 });
@@ -282,6 +304,14 @@ function onFormSubmit(): void {
     handleFormSubmit(runtime);
 }
 
+function handleHoneypotUpdate(value: string): void {
+    runtime.setHoneypotValue?.(value);
+}
+
+function handleCaptchaTokenUpdate(token: string): void {
+    runtime.setCaptchaToken?.(token);
+}
+
 const slotScope = computed(() => ({
     form: runtime,
     state: runtime.formState.value,
@@ -313,8 +343,21 @@ defineExpose({
     >
         <slot v-bind="slotScope" />
 
+        <FormSpamField
+            v-if="!isReadOnlyOrClosed && props.schema.spam"
+            :spam="props.schema.spam"
+            :honeypot-value="runtime.spamState?.honeypotValue ?? ''"
+            :captcha-token="runtime.spamState?.captchaToken ?? ''"
+            @update:honeypot-value="handleHoneypotUpdate"
+            @update:captcha-token="handleCaptchaTokenUpdate"
+        >
+            <template v-if="$slots.captcha" #captcha="captchaScope">
+                <slot name="captcha" v-bind="captchaScope" />
+            </template>
+        </FormSpamField>
+
         <ConfirmModal
-            v-if="props.schema.mode !== 'view'"
+            v-if="!isReadOnlyOrClosed"
             :open="pendingConfirmAction !== null"
             :title="pendingConfirmAction?.confirm?.title ?? ''"
             :description="pendingConfirmAction?.confirm?.description ?? ''"

@@ -34,9 +34,18 @@ use Eidos\Forms\Layouts\Step;
 
 final class OnboardingWizardForm extends AbstractForm
 {
+    private WizardNavigation $navigation = WizardNavigation::Linear;
+
     public function id(): string
     {
         return 'onboarding-wizard-form';
+    }
+
+    public function withNavigation(WizardNavigation $navigation): static
+    {
+        $this->navigation = $navigation;
+
+        return $this;
     }
 
     public function configure(FormConfig $config): void
@@ -44,7 +53,7 @@ final class OnboardingWizardForm extends AbstractForm
         $config
             ->endpoint('/demo/wizard', 'POST')
             ->mode(FormMode::MultiStep)
-            ->wizardNavigation(WizardNavigation::Linear)
+            ->wizardNavigation($this->navigation)
             ->showProgress()
             ->dirtyGuard()
             ->validation(ValidationMode::PerStep, usePrecognition: true)

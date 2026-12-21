@@ -3,9 +3,11 @@
 declare(strict_types=1);
 
 use Carbon\CarbonImmutable;
+use Eidos\Forms\Compliance\ConsentSnapshotRecorder;
 use Eidos\Forms\Exceptions\FormValidationException;
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Facades\FormBuilder;
+use Eidos\Forms\Fields\Checkbox;
 use Eidos\Forms\Fields\TextInput;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
@@ -16,6 +18,10 @@ use Eidos\Forms\Tests\Fixtures\Models\Project;
 use Eidos\Forms\Tests\Fixtures\Models\TestUser;
 use Illuminate\Contracts\Bus\Dispatcher as BusDispatcher;
 use Illuminate\Contracts\Queue\Job as QueueJob;
+use Illuminate\Database\ConnectionInterface;
+use Illuminate\Database\ConnectionResolverInterface;
+use Illuminate\Database\Query\Builder as QueryBuilder;
+use Illuminate\Database\SQLiteConnection;
 use Illuminate\Http\Request;
 use Illuminate\Session\ArraySessionHandler;
 use Illuminate\Session\Store;
@@ -23,6 +29,7 @@ use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Schema;
 
 afterEach(function (): void {
     FormBuilder::resolveTenantUsing(null);
@@ -590,4 +597,356 @@ it('rejects cross-owner idempotency collisions, marks dispatch failures cleanly,
             && $context['max_attempts'] === 1
             && ! str_contains(json_encode($context, JSON_THROW_ON_ERROR), 'Temporary downstream outage');
     });
+});
+
+it('reserves quota atomically on deferred enqueue without double-counting, persists pre-hashed consent IP, and fails closed on FormClosedException/QuotaExceededException', function (): void {
+    Queue::fake();
+    Log::spy();
+
+    $salt = 'deferred_consent_salt_2026';
+    config()->set('form-builder.compliance.ip_hash_salt', $salt);
+    $this->app->forgetInstance(ConsentSnapshotRecorder::class);
+
+    $quotaConsentForm = new class extends AbstractForm
+    {
+        public function id(): string
+        {
+            return 'deferred-quota-consent';
+        }
+
+        public function configure(FormConfig $config): void
+        {
+            $config
+                ->queued(enabled: true, maxAttempts: 3)
+                ->maxSubmissions(1)
+                ->captureConsentSnapshot(true);
+        }
+
+        public function schema(): array
+        {
+            return [
+                TextInput::make('full_name')->required(),
+                Checkbox::make('accepted_terms')
+                    ->label('Terms')
+                    ->consentText('I, {{ full_name }}, agree.')
+                    ->captureConsentSnapshot()
+                    ->required(),
+            ];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return ['ok' => true];
+        }
+    };
+    $user = TestUser::query()->create(['name' => 'Def Quota User', 'email' => 'def-qc@test.local']);
+
+    $token1 = $quotaConsentForm->toInertiaProps(deferredRequestFor($user))['contextToken'];
+    $req1 = deferredRequestFor($user, 'POST', '/submit', [
+        'contextToken' => $token1,
+        'full_name' => 'Ada',
+        'accepted_terms' => true,
+    ], json: true);
+    $req1->server->set('REMOTE_ADDR', '198.51.100.77');
+    $req1->headers->set('User-Agent', 'DeferredAgent/2.0');
+
+    $resp1 = $quotaConsentForm->submit($req1);
+    $subId = (string) $resp1->getData(true)['receipt']['submissionId'];
+
+    // Slot reserved immediately on enqueue (submission_count === 1).
+    expect((int) DB::table('form_quota_counters')->where('form_key', 'deferred-quota-consent')->value('submission_count'))->toBe(1);
+
+    // Raw IP must NOT appear anywhere in decrypted envelope; ipHash matches HMAC-SHA256.
+    $store = app(DeferredSubmissionStore::class);
+    $row = $store->findByIdAndTenant($subId, null);
+    $envelope = $store->decryptPayload($row);
+    expect($envelope['quotaReserved'])->toBeTrue();
+    expect($envelope['ipHash'])->toBe(hash_hmac('sha256', '198.51.100.77', $salt));
+    expect($envelope['userAgent'])->toBe('DeferredAgent/2.0');
+    expect(json_encode($envelope, JSON_THROW_ON_ERROR))->not->toContain('198.51.100.77');
+
+    // Second enqueue hits 409 quota_exceeded and inserts no second deferred row.
+    $token2 = $quotaConsentForm->toInertiaProps(deferredRequestFor($user))['contextToken'];
+    $req2 = deferredRequestFor($user, 'POST', '/submit', [
+        'contextToken' => $token2,
+        'full_name' => 'Grace',
+        'accepted_terms' => true,
+    ], json: true);
+    expect($quotaConsentForm->submit($req2)->getStatusCode())->toBe(409);
+    expect(DB::table('form_deferred_submissions')->where('form_key', 'deferred-quota-consent')->count())->toBe(1);
+
+    // Executing job does NOT double-count quota AND records pre-hashed IP + User-Agent into form_consent_snapshots.
+    (new ProcessDeferredSubmissionJob($subId, null))->handle();
+    expect((int) DB::table('form_quota_counters')->where('form_key', 'deferred-quota-consent')->value('submission_count'))->toBe(1);
+    $consentRow = DB::table('form_consent_snapshots')->where('form_key', 'deferred-quota-consent')->first();
+    expect($consentRow)->not->toBeNull();
+    expect($consentRow->ip_hash)->toBe(hash_hmac('sha256', '198.51.100.77', $salt));
+    expect($consentRow->user_agent)->toBe('DeferredAgent/2.0');
+
+    // Legacy deferred row with quotaReserved=false hitting FormClosedException or QuotaExceededException
+    // fails immediately with no retry and no $job->fail() dead-letter.
+    $quotaRow = $store->createOrFind(
+        tenantId: null,
+        formKey: 'deferred-quota-consent',
+        formClass: $quotaConsentForm::class,
+        formVersion: 1,
+        ownerKey: 'user:'.$user->id,
+        actorType: null,
+        actorId: null,
+        subjectType: null,
+        subjectId: null,
+        actionName: null,
+        idempotencyKey: 'idem-quota-fail-job',
+        status: 'queued',
+        queueConnection: null,
+        queueName: null,
+        scheduledFor: null,
+        maxAttempts: 3,
+        envelope: ['validated' => ['full_name' => 'Late'], 'persistable' => ['full_name' => 'Late'], 'quotaReserved' => false],
+    )['row'];
+
+    $mockJob = Mockery::mock(QueueJob::class);
+    $mockJob->shouldNotReceive('fail');
+    $quotaJob = new ProcessDeferredSubmissionJob((string) $quotaRow->id, null, tries: 3);
+    $quotaJob->setJob($mockJob);
+    $quotaJob->handle();
+
+    $failedQuotaRow = DB::table('form_deferred_submissions')->where('id', $quotaRow->id)->first();
+    expect($failedQuotaRow->status)->toBe('failed');
+    expect($failedQuotaRow->error_message)->toBe('quota_exceeded');
+    expect($store->toStatusArray($failedQuotaRow)['error'])->toBe('This form has reached its maximum number of submissions.');
+
+    $closedForm = new class extends AbstractForm
+    {
+        public function id(): string
+        {
+            return 'deferred-closed-job';
+        }
+
+        public function configure(FormConfig $config): void
+        {
+            $config->queued(enabled: true)->availableBetween(null, CarbonImmutable::now('UTC')->subMinute());
+        }
+
+        public function schema(): array
+        {
+            return [TextInput::make('title')];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return $data;
+        }
+    };
+    $closedRow = $store->createOrFind(
+        tenantId: null,
+        formKey: 'deferred-closed-job',
+        formClass: $closedForm::class,
+        formVersion: 1,
+        ownerKey: 'user:'.$user->id,
+        actorType: null,
+        actorId: null,
+        subjectType: null,
+        subjectId: null,
+        actionName: null,
+        idempotencyKey: 'idem-closed-fail-job',
+        status: 'queued',
+        queueConnection: null,
+        queueName: null,
+        scheduledFor: null,
+        maxAttempts: 3,
+        envelope: ['validated' => ['title' => 'Closed'], 'persistable' => ['title' => 'Closed'], 'quotaReserved' => false],
+    )['row'];
+
+    $mockClosedJob = Mockery::mock(QueueJob::class);
+    $mockClosedJob->shouldNotReceive('fail');
+    $closedJob = new ProcessDeferredSubmissionJob((string) $closedRow->id, null, tries: 3);
+    $closedJob->setJob($mockClosedJob);
+    $closedJob->handle();
+
+    $failedClosedRow = DB::table('form_deferred_submissions')->where('id', $closedRow->id)->first();
+    expect($failedClosedRow->status)->toBe('failed');
+    expect($failedClosedRow->error_message)->toBe('form_closed');
+    expect($store->toStatusArray($failedClosedRow)['error'])->toBe('This form is not currently accepting submissions.');
+});
+
+it('wraps createOrFind() inserts in a SAVEPOINT inside outer transactions and honors non-default connection names', function (): void {
+    Queue::fake();
+
+    // 1. Force a unique-constraint collision on insert inside an outer transaction:
+    //    the nested transaction SAVEPOINT keeps the outer transaction alive and returns created: false.
+    $realConnection = DB::connection();
+    $state = (object) ['firstCalls' => 0];
+    $proxyConnection = new class($realConnection, $state) extends SQLiteConnection
+    {
+        public function __construct(
+            private readonly SQLiteConnection $base,
+            private readonly object $state,
+        ) {
+            parent::__construct($base->getPdo(), $base->getDatabaseName(), $base->getTablePrefix(), $base->getConfig());
+        }
+
+        public function query(): QueryBuilder
+        {
+            return new class($this, $this->getQueryGrammar(), $this->getPostProcessor(), $this->state) extends QueryBuilder
+            {
+                public function __construct(
+                    ConnectionInterface $connection,
+                    $grammar,
+                    $processor,
+                    private readonly object $state,
+                ) {
+                    parent::__construct($connection, $grammar, $processor);
+                }
+
+                public function first($columns = ['*'])
+                {
+                    $this->state->firstCalls++;
+                    // Miss the duplicate call's pre-insert SELECT once to force the INSERT unique-constraint race path.
+                    if ($this->state->firstCalls === 3) {
+                        return null;
+                    }
+
+                    return parent::first($columns);
+                }
+            };
+        }
+    };
+    $proxyResolver = new class($proxyConnection) implements ConnectionResolverInterface
+    {
+        public function __construct(private readonly SQLiteConnection $proxy) {}
+
+        public function connection($name = null): ConnectionInterface
+        {
+            return $this->proxy;
+        }
+
+        public function getDefaultConnection(): string
+        {
+            return 'testing';
+        }
+
+        public function setDefaultConnection($name): void {}
+    };
+
+    $racyStore = new DeferredSubmissionStore($proxyResolver);
+
+    $result = $proxyConnection->transaction(static function () use ($racyStore): array {
+        $initial = $racyStore->createOrFind(
+            tenantId: 'tenant-sp',
+            formKey: 'deferred-queued-form',
+            formClass: DeferredTestQueuedForm::class,
+            formVersion: 1,
+            ownerKey: 'user:1',
+            actorType: null,
+            actorId: null,
+            subjectType: null,
+            subjectId: null,
+            actionName: null,
+            idempotencyKey: 'idem-savepoint-race',
+            status: 'queued',
+            queueConnection: null,
+            queueName: null,
+            scheduledFor: null,
+            maxAttempts: 3,
+            envelope: ['validated' => ['title' => 'First']],
+        );
+
+        $duplicate = $racyStore->createOrFind(
+            tenantId: 'tenant-sp',
+            formKey: 'deferred-queued-form',
+            formClass: DeferredTestQueuedForm::class,
+            formVersion: 1,
+            ownerKey: 'user:1',
+            actorType: null,
+            actorId: null,
+            subjectType: null,
+            subjectId: null,
+            actionName: null,
+            idempotencyKey: 'idem-savepoint-race',
+            status: 'queued',
+            queueConnection: null,
+            queueName: null,
+            scheduledFor: null,
+            maxAttempts: 3,
+            envelope: ['validated' => ['title' => 'Duplicate']],
+        );
+
+        // Subsequent write in the SAME outer transaction proves outer tx was not aborted.
+        Project::query()->create(['title' => 'Outer Tx Survived', 'status' => 'ok']);
+
+        return ['initial' => $initial, 'duplicate' => $duplicate];
+    });
+
+    expect($result['initial']['created'])->toBeTrue();
+    expect($result['duplicate']['created'])->toBeFalse();
+    expect($result['duplicate']['row']->id)->toBe($result['initial']['row']->id);
+    expect($state->firstCalls)->toBe(4);
+    expect(Project::query()->where('title', 'Outer Tx Survived')->exists())->toBeTrue();
+
+    // 2. Non-default connectionName is honored by both DeferredSubmissionStore::createOrFind() and AbstractForm::submit().
+    config()->set('database.connections.deferred_alt', [
+        'driver' => 'sqlite',
+        'database' => ':memory:',
+        'prefix' => '',
+        'foreign_key_constraints' => true,
+    ]);
+    DB::purge('deferred_alt');
+
+    $previousDefault = DB::getDefaultConnection();
+    try {
+        DB::setDefaultConnection('deferred_alt');
+        $migration = require __DIR__.'/../../database/migrations/create_form_deferred_submissions_table.php.stub';
+        $migration->up();
+        Schema::connection('deferred_alt')->create('projects', static function ($table): void {
+            $table->id();
+            $table->string('title');
+            $table->string('status')->default('draft');
+            $table->timestamps();
+        });
+    } finally {
+        DB::setDefaultConnection($previousDefault);
+    }
+
+    $store = app(DeferredSubmissionStore::class);
+    $altRecord = $store->createOrFind(
+        tenantId: null,
+        formKey: 'deferred-queued-form',
+        formClass: DeferredTestQueuedForm::class,
+        formVersion: 1,
+        ownerKey: 'user:alt',
+        actorType: null,
+        actorId: null,
+        subjectType: null,
+        subjectId: null,
+        actionName: null,
+        idempotencyKey: 'idem-alt-conn',
+        status: 'queued',
+        queueConnection: null,
+        queueName: null,
+        scheduledFor: null,
+        maxAttempts: 2,
+        envelope: ['validated' => ['title' => 'Alt Conn']],
+        connectionName: 'deferred_alt',
+    );
+    expect($altRecord['created'])->toBeTrue();
+    expect(DB::connection('deferred_alt')->table('form_deferred_submissions')->where('id', $altRecord['row']->id)->exists())->toBeTrue();
+    expect(DB::connection('testing')->table('form_deferred_submissions')->where('id', $altRecord['row']->id)->exists())->toBeFalse();
+
+    // AbstractForm::submit() passes $this->record?->getConnectionName() to createOrFind().
+    $altProject = new Project;
+    $altProject->setConnection('deferred_alt');
+    $altProject->forceFill(['title' => 'Alt Project', 'status' => 'draft'])->save();
+
+    $user = TestUser::query()->create(['name' => 'Alt User', 'email' => 'alt-conn@test.local']);
+    $form = DeferredTestQueuedForm::make()->forRecord($altProject);
+    $token = $form->toInertiaProps(deferredRequestFor($user))['contextToken'];
+    $resp = $form->submit(deferredRequestFor($user, 'POST', '/submit', [
+        'contextToken' => $token,
+        'title' => 'Alt Form Submission',
+    ], json: true));
+    $altSubId = (string) $resp->getData(true)['receipt']['submissionId'];
+
+    expect(DB::connection('deferred_alt')->table('form_deferred_submissions')->where('id', $altSubId)->exists())->toBeTrue();
+    expect(DB::connection('testing')->table('form_deferred_submissions')->where('id', $altSubId)->exists())->toBeFalse();
 });
