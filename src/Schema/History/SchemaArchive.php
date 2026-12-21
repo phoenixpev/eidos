@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Eidos\Forms\Schema\History;
 
 use Carbon\CarbonImmutable;
-use Closure;
 use Composer\InstalledVersions;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\FieldContract;
@@ -112,7 +111,8 @@ final class SchemaArchive implements SchemaArchiveContract
         $tenantId = $this->resolveTenantId();
         $table = $this->tableName();
 
-        $inserted = $this->connection()->table($table)->insertOrIgnore([
+        $connection = $this->connection();
+        $inserted = $connection->table($table)->insertOrIgnore([
             'schema_hash' => $hash,
             'tenant_id' => $tenantId,
             'form_key' => $form->id(),
@@ -128,17 +128,32 @@ final class SchemaArchive implements SchemaArchiveContract
             'updated_at' => $now->toDateTimeString(),
         ]);
 
-        if ($cache !== null) {
-            $ttl = max(1, $this->readInt('form-builder.schema_history.known_hash_cache_ttl', self::DEFAULT_KNOWN_CACHE_TTL));
-            $cache->put($cacheKey, true, $ttl);
-        }
+        $ttl = $cache !== null
+            ? max(1, $this->readInt('form-builder.schema_history.known_hash_cache_ttl', self::DEFAULT_KNOWN_CACHE_TTL))
+            : null;
+        $formId = $form->id();
+        $formVersion = $compiled['formVersion'];
 
-        if ($inserted > 0) {
-            $this->dispatch(new SchemaVersionArchived(
-                schemaHash: $hash,
-                formKey: $form->id(),
-                formVersion: $compiled['formVersion'],
-            ));
+        $finalize = function () use ($cache, $cacheKey, $ttl, $inserted, $hash, $formId, $formVersion): void {
+            if ($cache !== null && $ttl !== null) {
+                $cache->put($cacheKey, true, $ttl);
+            }
+
+            if ($inserted > 0) {
+                $this->dispatch(new SchemaVersionArchived(
+                    schemaHash: $hash,
+                    formKey: $formId,
+                    formVersion: $formVersion,
+                ));
+            }
+        };
+
+        if ($connection->transactionLevel() > 0) {
+            if ($connection instanceof Connection) {
+                $connection->afterCommit($finalize);
+            }
+        } else {
+            $finalize();
         }
 
         return $hash;
@@ -579,24 +594,35 @@ final class SchemaArchive implements SchemaArchiveContract
      */
     private function extractCanSeeMarker(object $node): bool|array
     {
-        if (! property_exists($node, 'canSeeRule')) {
-            return true;
+        /** @var bool|array{closure: true}|array{ability: string} $marker */
+        $marker = true;
+
+        foreach (['canSeeRule', 'canSee'] as $propertyName) {
+            if (! property_exists($node, $propertyName)) {
+                continue;
+            }
+
+            $property = new ReflectionProperty($node, $propertyName);
+            $rule = $property->isInitialized($node) ? $property->getValue($node) : null;
+
+            if ($rule === false) {
+                return false;
+            }
+
+            if ($rule === true) {
+                continue;
+            }
+
+            if (is_string($rule) && trim($rule) !== '' && $marker === true) {
+                $marker = ['ability' => trim($rule)];
+
+                continue;
+            }
+
+            $marker = ['closure' => true];
         }
 
-        $rule = (new ReflectionProperty($node, 'canSeeRule'))->getValue($node);
-        if ($rule === true || $rule === false) {
-            return $rule;
-        }
-
-        if ($rule instanceof Closure) {
-            return ['closure' => true];
-        }
-
-        if (is_string($rule) && trim($rule) !== '') {
-            return ['ability' => trim($rule)];
-        }
-
-        return ['closure' => true];
+        return $marker;
     }
 
     private function maybeCompress(string $json, int $sizeBytes): string
