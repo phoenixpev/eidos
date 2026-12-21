@@ -1,3 +1,11 @@
+<script lang="ts">
+import { defineAsyncComponent } from 'vue';
+
+const AsyncFormDebugInspector = defineAsyncComponent(
+    () => import('../dev/FormDebugInspector.vue'),
+);
+</script>
+
 <script setup lang="ts">
 import { computed, provide, shallowRef, useSlots, useTemplateRef, watch, type Component } from 'vue';
 import {
@@ -381,6 +389,10 @@ function hasStepContainer(nodes: FormSchema['schema']): boolean {
 }
 
 const hasSteps = computed<boolean>(() => hasStepContainer(props.schema.schema));
+
+const isInspectorActive = computed<boolean>(
+    () => props.schema.dev?.inspectorEnabled === true,
+);
 
 const slotScope = computed(() => ({
     form: runtime,
@@ -863,4 +875,6 @@ defineExpose({
         @confirm="handleConfirmPendingAction"
         @cancel="runtime.cancelPendingAction()"
     />
+
+    <AsyncFormDebugInspector v-if="isInspectorActive" />
 </template>

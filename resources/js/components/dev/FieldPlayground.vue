@@ -1,46 +1,19 @@
 <script lang="ts">
-import type { Density, FieldSchema, ThemePreset } from '../../types';
+import type {
+    Density,
+    PlaygroundFieldEntry,
+    PlaygroundPayload,
+    PlaygroundRegisteredFormSummary,
+    PlaygroundVisualState,
+    ThemePreset,
+} from '../../types';
 
-/**
- * Local standalone contracts mirroring §3.7 playground types until Wave 2D.5a
- * adds them to `resources/js/types/schema.ts`.
- */
-export type PlaygroundVisualState =
-    | 'default'
-    | 'filled'
-    | 'disabled'
-    | 'readonly'
-    | 'loading'
-    | 'warning'
-    | 'error';
-
-export interface PlaygroundFieldEntry {
-    key: string;
-    label: string;
-    className: string;
-    category: 'built_in' | 'custom';
-    isSensitive: boolean;
-    schema: FieldSchema;
-    sampleValue: unknown;
-    states: PlaygroundVisualState[];
-}
-
-export interface PlaygroundRegisteredFormSummary {
-    key: string;
-    id: string;
-    version: number;
-    fieldCount: number;
-    deprecatedCount: number;
-}
-
-export interface PlaygroundPayload {
-    environment: string;
-    themes: ThemePreset[];
-    densities: Density[];
-    states: PlaygroundVisualState[];
-    fields: PlaygroundFieldEntry[];
-    registeredForms: PlaygroundRegisteredFormSummary[];
-}
+export type {
+    PlaygroundFieldEntry,
+    PlaygroundPayload,
+    PlaygroundRegisteredFormSummary,
+    PlaygroundVisualState,
+};
 </script>
 
 <script setup lang="ts">

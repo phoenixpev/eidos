@@ -41,6 +41,15 @@ export {
 } from './engine/http';
 export * from './engine/shortcuts';
 export * from './engine/csvImport';
+export {
+    REDACTED_MASK,
+    collectRedactedPaths,
+    isEncryptedEnvelope,
+    isPathRedacted,
+    redactValues,
+    type EncryptedEnvelope,
+    type FormSchemaWithDev,
+} from './engine/redact';
 
 // Autosave drivers
 export * from './drivers';
@@ -73,6 +82,18 @@ export {
     useFormHistory,
     type UseFormHistoryOptions,
 } from './composables/useFormHistory';
+export {
+    DEFAULT_VIRTUAL_ESTIMATE_SIZE,
+    DEFAULT_VIRTUAL_OVERSCAN,
+    DEFAULT_VIRTUAL_THRESHOLD,
+    registerVirtualizer,
+    useVirtualOptions,
+    type UseVirtualOptionsParams,
+    type UseVirtualOptionsReturn,
+    type UseVirtualizerFn,
+    type VirtualItemSlice,
+    type VirtualizerLike,
+} from './composables/useVirtualOptions';
 
 // Plugin
 export { createFormBuilder, createFormBuilderContext } from './plugin';
@@ -94,6 +115,11 @@ export { default as FormView } from './components/core/FormView.vue';
 export { default as AutosaveBanner } from './components/core/AutosaveBanner.vue';
 export { default as AutosaveStatus } from './components/core/AutosaveStatus.vue';
 export { default as FormErrorSummary } from './components/core/FormErrorSummary.vue';
+export {
+    default as FormSkeleton,
+    type FormSkeletonProps,
+    type SkeletonNodeHint,
+} from './components/core/FormSkeleton.vue';
 export { default as FormReceiptView } from './components/core/FormReceiptView.vue';
 export { default as FormFieldInline } from './components/core/FormFieldInline.vue';
 export { default as FormOutlineSidebar } from './components/core/FormOutlineSidebar.vue';

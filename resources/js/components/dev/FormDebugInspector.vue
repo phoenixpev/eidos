@@ -1,39 +1,15 @@
 <script lang="ts">
-import type { Ref } from 'vue';
-import type { FormDevConfig, FormSchemaWithDev } from '../../engine/redact';
-import type { FormBuilderRuntime } from '../../types';
+import type { FormSchemaWithDev } from '../../engine/redact';
+import type {
+    FormBuilderRuntime,
+    FormDebugLogEntry,
+    FormDebugLogKind,
+    FormDevConfig,
+} from '../../types';
 
-export type { FormDevConfig, FormSchemaWithDev };
+export type { FormDebugLogEntry, FormDebugLogKind, FormDevConfig, FormSchemaWithDev };
 
-/**
- * Local standalone contracts mirroring §3.7 `FormDebugLogKind` / `FormDebugLogEntry`
- * until Wave 2D.5a adds them to `resources/js/types/runtime.ts`.
- */
-export type FormDebugLogKind =
-    | 'precognition'
-    | 'options'
-    | 'lookup'
-    | 'draft'
-    | 'autosave'
-    | 'submit'
-    | 'autofill';
-
-export interface FormDebugLogEntry {
-    id: number;
-    timestamp: string;
-    kind: FormDebugLogKind;
-    url: string;
-    status: number | null;
-    durationMs: number;
-    paths: string[];
-    ok: boolean;
-    errorCount: number;
-}
-
-export type FormBuilderRuntimeWithDebug = FormBuilderRuntime & {
-    debugLog?: Readonly<Ref<readonly FormDebugLogEntry[]>>;
-    clearDebugLog?: () => void;
-};
+export type FormBuilderRuntimeWithDebug = FormBuilderRuntime;
 
 export type InspectorTabId =
     | 'state'
@@ -77,10 +53,11 @@ import {
     isPathRedacted,
     redactValues,
 } from '../../engine/redact';
-import { REPEATER_COMPONENTS } from '../../registry/constants';
+import { DATA_SLOT, REPEATER_COMPONENTS } from '../../registry/constants';
 import type {
     ConditionAst,
     FieldSchema,
+    FormSchema,
     RepeaterRowScope,
     SchemaNode,
 } from '../../types';
@@ -156,7 +133,7 @@ const props = withDefaults(
     },
 );
 
-const injectedRuntime = useOptionalFormRuntime() as FormBuilderRuntimeWithDebug | null;
+const injectedRuntime = useOptionalFormRuntime();
 const baseId = useId();
 const panelId = computed(() => `${baseId}-panel`);
 
@@ -190,12 +167,12 @@ onBeforeUnmount(() => {
     autofillController = null;
 });
 
-const activeRuntime = computed<FormBuilderRuntimeWithDebug | null>(
+const activeRuntime = computed<FormBuilderRuntime | null>(
     () => props.runtime ?? injectedRuntime,
 );
 
-const schemaWithDev = computed<FormSchemaWithDev | null>(
-    () => (activeRuntime.value?.schema.value as FormSchemaWithDev | undefined) ?? null,
+const schemaWithDev = computed<FormSchema | null>(
+    () => activeRuntime.value?.schema.value ?? null,
 );
 
 const isEnabled = computed<boolean>(
@@ -909,7 +886,7 @@ async function handleAutofill(): Promise<void> {
         <button
             ref="toggleBtn"
             type="button"
-            data-slot="debug-inspector-toggle"
+            :data-slot="DATA_SLOT.debugInspectorToggle"
             :aria-expanded="isOpen"
             :aria-controls="panelId"
             class="fb-touch-target fixed bottom-4 end-4 z-30 inline-flex items-center gap-2 rounded-full border border-fb-border bg-fb-foreground px-3.5 py-2 text-xs font-semibold text-fb-surface shadow-lg motion-safe:transition-colors hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring focus-visible:ring-offset-2"
@@ -936,7 +913,7 @@ async function handleAutofill(): Promise<void> {
             v-if="isOpen"
             :id="panelId"
             ref="panelEl"
-            data-slot="debug-inspector-panel"
+            :data-slot="DATA_SLOT.debugInspectorPanel"
             role="region"
             aria-label="Form Debug Inspector"
             tabindex="-1"
@@ -975,7 +952,7 @@ async function handleAutofill(): Promise<void> {
 
             <!-- Autofill Toolbar -->
             <div
-                data-slot="inspector-autofill"
+                :data-slot="DATA_SLOT.inspectorAutofill"
                 class="flex flex-wrap items-center gap-2 border-b border-fb-border-subtle bg-fb-surface px-3 py-2"
             >
                 <label class="flex items-center gap-1.5 text-[11px] text-fb-muted">

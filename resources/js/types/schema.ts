@@ -614,6 +614,49 @@ export interface FormDraftsConfig {
     availableDrafts: DraftSummary[];
 }
 
+export interface FormDevConfig {
+    inspectorEnabled: boolean;
+    redactedPaths: string[];
+    fakeDataEndpoint: string | null;
+}
+
+export type PlaygroundVisualState =
+    | 'default'
+    | 'filled'
+    | 'disabled'
+    | 'readonly'
+    | 'loading'
+    | 'warning'
+    | 'error';
+
+export interface PlaygroundFieldEntry {
+    key: string;
+    label: string;
+    className: string;
+    category: 'built_in' | 'custom';
+    isSensitive: boolean;
+    schema: FieldSchema;
+    sampleValue: unknown;
+    states: PlaygroundVisualState[];
+}
+
+export interface PlaygroundRegisteredFormSummary {
+    key: string;
+    id: string;
+    version: number;
+    fieldCount: number;
+    deprecatedCount: number;
+}
+
+export interface PlaygroundPayload {
+    environment: string;
+    themes: ThemePreset[];
+    densities: Density[];
+    states: PlaygroundVisualState[];
+    fields: PlaygroundFieldEntry[];
+    registeredForms: PlaygroundRegisteredFormSummary[];
+}
+
 export interface FormEndpointConfig {
     url: string;
     method: HttpMethod;
@@ -638,6 +681,7 @@ export interface FormSchema {
     computedVariables?: ComputedVariableSchema[];
     templates?: FormTemplatesConfig;
     revisions?: FormRevisionsConfig;
+    dev?: FormDevConfig | null;
 }
 
 export type DeferredSubmissionStatus =

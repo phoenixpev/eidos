@@ -51,6 +51,7 @@ import {
     resolveFieldModelPath,
     setByPathMutable,
 } from '../engine/path';
+import { REDACTED_MASK } from '../engine/redact';
 import {
     pruneStepHistory,
     resolveNextStepTransition,
@@ -74,6 +75,7 @@ import type {
     FormBuilderEventEmitter,
     FormBuilderEvents,
     FormBuilderRuntime,
+    FormDebugLogEntry,
     FormFlashPayload,
     FormPayloadTransformer,
     FormReceiptPayload,
@@ -1002,7 +1004,83 @@ export function useFormBuilder(
     let isCascading = false;
     let disposed = false;
 
+    const MAX_DEBUG_LOG_ENTRIES = 50;
+    const debugLogEntries = shallowRef<readonly FormDebugLogEntry[]>([]);
+    let nextDebugLogId = 1;
+
+    function isDebugInspectorEnabled(): boolean {
+        return schema.value.dev?.inspectorEnabled === true;
+    }
+
+    function getNowMs(): number {
+        return typeof performance !== 'undefined' ? performance.now() : Date.now();
+    }
+
+    function scrubDebugUrl(rawUrl: string): string {
+        const token = contextToken.value;
+        if (!token || token.length < 4 || !rawUrl.includes(token)) {
+            return rawUrl;
+        }
+        return rawUrl.split(token).join(REDACTED_MASK);
+    }
+
+    function recordDebugLog(entry: Omit<FormDebugLogEntry, 'id' | 'timestamp'>): void {
+        if (disposed || !isDebugInspectorEnabled()) {
+            return;
+        }
+        const nextEntry: FormDebugLogEntry = {
+            id: nextDebugLogId++,
+            timestamp: new Date().toISOString(),
+            kind: entry.kind,
+            url: scrubDebugUrl(entry.url),
+            status: entry.status,
+            durationMs: Math.max(0, Math.round(entry.durationMs)),
+            paths: entry.paths.slice(0, 50),
+            ok: entry.ok,
+            errorCount: entry.errorCount,
+        };
+        debugLogEntries.value = [nextEntry, ...debugLogEntries.value].slice(
+            0,
+            MAX_DEBUG_LOG_ENTRIES,
+        );
+    }
+
+    function clearDebugLog(): void {
+        debugLogEntries.value = [];
+    }
+
     const emitEvent: FormBuilderEventEmitter = (event, ...args) => {
+        if (isDebugInspectorEnabled()) {
+            if (event === 'remote-loaded') {
+                const payload = args[0] as FormBuilderEvents['remote-loaded'][0];
+                const remoteEndpoint =
+                    fieldIndexMap.value.get(payload.path)?.remote?.endpoint ??
+                    `options:${payload.path}`;
+                recordDebugLog({
+                    kind: 'options',
+                    url: `${remoteEndpoint}?page=${payload.page}`,
+                    status: 200,
+                    durationMs: 0,
+                    paths: [payload.path],
+                    ok: true,
+                    errorCount: 0,
+                });
+            } else if (event === 'lookup-completed') {
+                const payload = args[0] as FormBuilderEvents['lookup-completed'][0];
+                const lookupEndpoint =
+                    fieldIndexMap.value.get(payload.path)?.lookup?.endpoint ??
+                    `lookup:${payload.path}`;
+                recordDebugLog({
+                    kind: 'lookup',
+                    url: lookupEndpoint,
+                    status: 200,
+                    durationMs: 0,
+                    paths: [payload.path, ...payload.appliedFields],
+                    ok: payload.found,
+                    errorCount: payload.found ? 0 : 1,
+                });
+            }
+        }
         options.onEvent?.(event, ...args);
     };
 
@@ -1215,6 +1293,23 @@ export function useFormBuilder(
             }
         },
         onStatusChange: (payload) => {
+            if (
+                payload.status === 'saved' ||
+                payload.status === 'error' ||
+                payload.status === 'offline'
+            ) {
+                recordDebugLog({
+                    kind: 'autosave',
+                    url:
+                        schema.value.autosave.endpoint ??
+                        `autosave:${schema.value.autosave.driver}`,
+                    status: payload.status === 'saved' ? 200 : null,
+                    durationMs: 0,
+                    paths: [],
+                    ok: payload.status === 'saved',
+                    errorCount: payload.status === 'saved' ? 0 : 1,
+                });
+            }
             emitEvent('autosave-status', payload);
         },
     });
@@ -2578,10 +2673,21 @@ export function useFormBuilder(
             };
             pendingValidateResolvers.add(finish);
 
+            const startedAt = isDebugInspectorEnabled() ? getNowMs() : 0;
+
             const config: PrecognitionValidateOptions = {
                 only: targetPaths,
                 headers,
                 onPrecognitionSuccess: (response) => {
+                    recordDebugLog({
+                        kind: 'precognition',
+                        url: schema.value.validation.endpoint,
+                        status: response?.status ?? 200,
+                        durationMs: getNowMs() - startedAt,
+                        paths: targetPaths,
+                        ok: true,
+                        errorCount: 0,
+                    });
                     // Clear stale local errors for validated fields and descendants on success
                     const nextLocal = { ...localErrors.value };
                     for (const key of Object.keys(nextLocal)) {
@@ -2609,6 +2715,18 @@ export function useFormBuilder(
                     const rawErrors =
                         rawData && isPlainObject(rawData.errors) ? rawData.errors : {};
                     const responseErrors = normalizeErrorsMap(rawErrors);
+                    recordDebugLog({
+                        kind: 'precognition',
+                        url: schema.value.validation.endpoint,
+                        status: response?.status ?? 422,
+                        durationMs: getNowMs() - startedAt,
+                        paths: targetPaths,
+                        ok: false,
+                        errorCount: Object.values(responseErrors).reduce(
+                            (sum, list) => sum + list.length,
+                            0,
+                        ),
+                    });
                     const nextLocal = { ...localErrors.value };
                     for (const key of Object.keys(nextLocal)) {
                         if (targetPaths.some((path) => isDescendantPath(key, path))) {
@@ -2630,6 +2748,15 @@ export function useFormBuilder(
                 },
                 onForbidden: () => {
                     passed = false;
+                    recordDebugLog({
+                        kind: 'precognition',
+                        url: schema.value.validation.endpoint,
+                        status: 403,
+                        durationMs: getNowMs() - startedAt,
+                        paths: targetPaths,
+                        ok: false,
+                        errorCount: 1,
+                    });
                     emitEvent('submit-error', {
                         formId: schema.value.id,
                         errors: errors.value,
@@ -2638,6 +2765,15 @@ export function useFormBuilder(
                 },
                 onUnauthorized: () => {
                     passed = false;
+                    recordDebugLog({
+                        kind: 'precognition',
+                        url: schema.value.validation.endpoint,
+                        status: 401,
+                        durationMs: getNowMs() - startedAt,
+                        paths: targetPaths,
+                        ok: false,
+                        errorCount: 1,
+                    });
                     emitEvent('submit-error', {
                         formId: schema.value.id,
                         errors: errors.value,
@@ -2654,6 +2790,15 @@ export function useFormBuilder(
             try {
                 precogForm.validate(config);
             } catch {
+                recordDebugLog({
+                    kind: 'precognition',
+                    url: schema.value.validation.endpoint,
+                    status: null,
+                    durationMs: getNowMs() - startedAt,
+                    paths: targetPaths,
+                    ok: false,
+                    errorCount: 1,
+                });
                 finish(false);
             }
         });
@@ -2796,6 +2941,7 @@ export function useFormBuilder(
         const controller = new AbortController();
         pendingSubmitAborts.add(controller);
         submitting.value = true;
+        const startedAt = isDebugInspectorEnabled() ? getNowMs() : 0;
 
         try {
             const upperMethod = method.toUpperCase() as
@@ -2814,6 +2960,16 @@ export function useFormBuilder(
             if (disposed) {
                 return;
             }
+
+            recordDebugLog({
+                kind: 'submit',
+                url: targetUrl,
+                status: 200,
+                durationMs: getNowMs() - startedAt,
+                paths: Object.keys(values),
+                ok: true,
+                errorCount: 0,
+            });
 
             const payload = isPlainObject(response) ? response : {};
             if (payload.formId !== undefined && payload.formId !== schema.value.id) {
@@ -2910,6 +3066,19 @@ export function useFormBuilder(
                     if (suppressWarningsError) {
                         delete normalized._warnings;
                     }
+                    recordDebugLog({
+                        kind: 'submit',
+                        url: targetUrl,
+                        status: 422,
+                        durationMs: getNowMs() - startedAt,
+                        paths: Object.keys(normalized),
+                        ok: false,
+                        errorCount:
+                            Object.values(normalized).reduce(
+                                (sum, list) => sum + list.length,
+                                0,
+                            ) || 1,
+                    });
                     if (Object.keys(normalized).length > 0 || suppressWarningsError) {
                         setErrors(normalized);
                     }
@@ -2929,6 +3098,15 @@ export function useFormBuilder(
                     }
                     return;
                 }
+                recordDebugLog({
+                    kind: 'submit',
+                    url: targetUrl,
+                    status: err.status,
+                    durationMs: getNowMs() - startedAt,
+                    paths: [],
+                    ok: false,
+                    errorCount: 1,
+                });
                 emitEvent('submit-error', {
                     formId: schema.value.id,
                     errors: errors.value,
@@ -2936,6 +3114,15 @@ export function useFormBuilder(
                 });
                 return;
             }
+            recordDebugLog({
+                kind: 'submit',
+                url: targetUrl,
+                status: null,
+                durationMs: getNowMs() - startedAt,
+                paths: [],
+                ok: false,
+                errorCount: 1,
+            });
             emitEvent('submit-error', {
                 formId: schema.value.id,
                 errors: errors.value,
@@ -3001,6 +3188,7 @@ export function useFormBuilder(
 
             pendingSubmitSettles.add(finishSubmit);
             submitting.value = true;
+            const startedAt = isDebugInspectorEnabled() ? getNowMs() : 0;
 
             const callbacks: InertiaSubmitCallbacks = {
                 errorBag: schema.value.errorBag,
@@ -3021,6 +3209,15 @@ export function useFormBuilder(
                     started = true;
                 },
                 onSuccess: (page) => {
+                    recordDebugLog({
+                        kind: 'submit',
+                        url: targetUrl,
+                        status: 200,
+                        durationMs: getNowMs() - startedAt,
+                        paths: Object.keys(values),
+                        ok: true,
+                        errorCount: 0,
+                    });
                     const flash = readFlashPayload(page, schema.value.id);
                     const behavior = flash?.postSubmit ?? defaultPostSubmit;
                     applyPostSubmit(behavior, action, page);
@@ -3030,6 +3227,15 @@ export function useFormBuilder(
                     // When another form's errorBag has errors while ours is empty, Inertia invokes
                     // onError({}) instead of onSuccess(). Treat empty error map as non-error.
                     if (Object.keys(rawErrors).length === 0) {
+                        recordDebugLog({
+                            kind: 'submit',
+                            url: targetUrl,
+                            status: 200,
+                            durationMs: getNowMs() - startedAt,
+                            paths: [],
+                            ok: true,
+                            errorCount: 0,
+                        });
                         localErrors.value = {};
                         const flash = readFlashPayload(undefined, schema.value.id);
                         if (flash) {
@@ -3039,6 +3245,18 @@ export function useFormBuilder(
                     }
 
                     const normalized = normalizeErrorsMap(rawErrors);
+                    recordDebugLog({
+                        kind: 'submit',
+                        url: targetUrl,
+                        status: 422,
+                        durationMs: getNowMs() - startedAt,
+                        paths: Object.keys(normalized),
+                        ok: false,
+                        errorCount: Object.values(normalized).reduce(
+                            (sum, list) => sum + list.length,
+                            0,
+                        ),
+                    });
                     const flash = readFlashPayload(undefined, schema.value.id);
                     if (flash && hasRawFeedbackFields(flash)) {
                         const feedback = normalizePrecognitionFeedback(flash);
@@ -3293,6 +3511,7 @@ export function useFormBuilder(
             return availableDrafts.value;
         }
 
+        const startedAt = isDebugInspectorEnabled() ? getNowMs() : 0;
         try {
             const response = await withDraftAbort((signal) =>
                 formFetch<{ data: DraftSummary[] }>(endpoint, {
@@ -3301,9 +3520,29 @@ export function useFormBuilder(
                     signal,
                 }),
             );
+            recordDebugLog({
+                kind: 'draft',
+                url: endpoint,
+                status: 200,
+                durationMs: getNowMs() - startedAt,
+                paths: [],
+                ok: true,
+                errorCount: 0,
+            });
             availableDrafts.value = Array.isArray(response?.data) ? response.data : [];
             return availableDrafts.value;
-        } catch {
+        } catch (err) {
+            if (!isAbortError(err)) {
+                recordDebugLog({
+                    kind: 'draft',
+                    url: endpoint,
+                    status: err instanceof FormHttpError ? err.status : null,
+                    durationMs: getNowMs() - startedAt,
+                    paths: [],
+                    ok: false,
+                    errorCount: 1,
+                });
+            }
             return availableDrafts.value;
         }
     }
@@ -3315,6 +3554,7 @@ export function useFormBuilder(
         }
 
         savingDraft.value = true;
+        const startedAt = isDebugInspectorEnabled() ? getNowMs() : 0;
         try {
             const response = await withDraftAbort((signal) =>
                 formFetch<{ draft: DraftRecord }>(endpoint, {
@@ -3330,6 +3570,15 @@ export function useFormBuilder(
                     },
                 }),
             );
+            recordDebugLog({
+                kind: 'draft',
+                url: endpoint,
+                status: 200,
+                durationMs: getNowMs() - startedAt,
+                paths: [],
+                ok: true,
+                errorCount: 0,
+            });
 
             const draft = response?.draft ?? null;
             if (draft) {
@@ -3357,6 +3606,17 @@ export function useFormBuilder(
             }
             return draft;
         } catch (err) {
+            if (!isAbortError(err)) {
+                recordDebugLog({
+                    kind: 'draft',
+                    url: endpoint,
+                    status: err instanceof FormHttpError ? err.status : null,
+                    durationMs: getNowMs() - startedAt,
+                    paths: [],
+                    ok: false,
+                    errorCount: 1,
+                });
+            }
             if (err instanceof FormHttpError) {
                 emitEvent('submit-error', {
                     formId: schema.value.id,
@@ -3377,10 +3637,12 @@ export function useFormBuilder(
         }
 
         const seq = ++loadDraftSeq;
+        const draftUrl = `${endpoint}/${encodeURIComponent(draftId)}`;
+        const startedAt = isDebugInspectorEnabled() ? getNowMs() : 0;
         savingDraft.value = true;
         try {
             const response = await withDraftAbort((signal) =>
-                formFetch<{ draft: DraftRecord }>(`${endpoint}/${encodeURIComponent(draftId)}`, {
+                formFetch<{ draft: DraftRecord }>(draftUrl, {
                     method: 'GET',
                     contextToken: contextToken.value,
                     signal,
@@ -3389,6 +3651,15 @@ export function useFormBuilder(
             if (disposed || seq !== loadDraftSeq) {
                 return null;
             }
+            recordDebugLog({
+                kind: 'draft',
+                url: draftUrl,
+                status: 200,
+                durationMs: getNowMs() - startedAt,
+                paths: [],
+                ok: true,
+                errorCount: 0,
+            });
             const draft = response?.draft ?? null;
             if (draft) {
                 activeDraftId.value = draft.id;
@@ -3409,7 +3680,18 @@ export function useFormBuilder(
                 history.clear(values);
             }
             return draft;
-        } catch {
+        } catch (err) {
+            if (!disposed && seq === loadDraftSeq && !isAbortError(err)) {
+                recordDebugLog({
+                    kind: 'draft',
+                    url: draftUrl,
+                    status: err instanceof FormHttpError ? err.status : null,
+                    durationMs: getNowMs() - startedAt,
+                    paths: [],
+                    ok: false,
+                    errorCount: 1,
+                });
+            }
             return null;
         } finally {
             if (!disposed && seq === loadDraftSeq) {
@@ -3424,9 +3706,11 @@ export function useFormBuilder(
             return false;
         }
 
+        const draftUrl = `${endpoint}/${encodeURIComponent(draftId)}`;
+        const startedAt = isDebugInspectorEnabled() ? getNowMs() : 0;
         try {
             await withDraftAbort((signal) =>
-                formFetch<void>(`${endpoint}/${encodeURIComponent(draftId)}`, {
+                formFetch<void>(draftUrl, {
                     method: 'DELETE',
                     contextToken: contextToken.value,
                     signal,
@@ -3435,12 +3719,32 @@ export function useFormBuilder(
                     },
                 }),
             );
+            recordDebugLog({
+                kind: 'draft',
+                url: draftUrl,
+                status: 200,
+                durationMs: getNowMs() - startedAt,
+                paths: [],
+                ok: true,
+                errorCount: 0,
+            });
             availableDrafts.value = availableDrafts.value.filter((item) => item.id !== draftId);
             if (activeDraftId.value === draftId) {
                 activeDraftId.value = null;
             }
             return true;
-        } catch {
+        } catch (err) {
+            if (!isAbortError(err)) {
+                recordDebugLog({
+                    kind: 'draft',
+                    url: draftUrl,
+                    status: err instanceof FormHttpError ? err.status : null,
+                    durationMs: getNowMs() - startedAt,
+                    paths: [],
+                    ok: false,
+                    errorCount: 1,
+                });
+            }
             return false;
         }
     }
@@ -3746,5 +4050,7 @@ export function useFormBuilder(
         executeAction,
         bypassDirtyGuard: dirtyGuard.bypass,
         snapshotValues: () => cloneValue(values) as DeepReadonly<Record<string, unknown>>,
+        debugLog: computed<readonly FormDebugLogEntry[]>(() => debugLogEntries.value),
+        clearDebugLog,
     };
 }
