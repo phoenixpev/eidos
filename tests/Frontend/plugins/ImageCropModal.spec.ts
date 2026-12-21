@@ -3,9 +3,13 @@ import { nextTick } from 'vue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     ImageCropModal,
+    MAX_EXPORT_DIMENSION,
+    MAX_EXPORT_PIXELS,
     buildCroppedFilename,
     clampCropPan,
+    clampExportDimensions,
     computeCropRect,
+    cropperPluginComponents,
     getRotatedDimensions,
     resolveCropOutputType,
 } from '@/plugins/cropper';
@@ -197,6 +201,27 @@ describe('cropper geometry helpers', () => {
         expect(buildCroppedFilename('.hidden', 'image/jpeg')).toBe('.hidden.jpg');
         expect(buildCroppedFilename('   ', 'image/png')).toBe('cropped-image.png');
     });
+
+    it('caps export dimensions at MAX_EXPORT_DIMENSION and MAX_EXPORT_PIXELS while preserving aspect ratio and exports cropperPluginComponents', () => {
+        expect(cropperPluginComponents).toEqual({ 'image-crop-modal': ImageCropModal });
+
+        const oversized = clampExportDimensions(8000, 6000);
+        expect(oversized).toEqual({ outputWidth: 4096, outputHeight: 3072 });
+        expect(oversized.outputWidth * oversized.outputHeight).toBeLessThanOrEqual(MAX_EXPORT_PIXELS);
+
+        const squareOversized = clampExportDimensions(5000, 5000);
+        expect(squareOversized).toEqual({ outputWidth: 4000, outputHeight: 4000 });
+        expect(squareOversized.outputWidth).toBeLessThanOrEqual(MAX_EXPORT_DIMENSION);
+        expect(squareOversized.outputWidth * squareOversized.outputHeight).toBe(MAX_EXPORT_PIXELS);
+
+        const rect = computeCropRect({
+            naturalWidth: 6000,
+            naturalHeight: 6000,
+            aspectRatio: 1,
+        });
+        expect(rect.outputWidth).toBe(4000);
+        expect(rect.outputHeight).toBe(4000);
+    });
 });
 
 describe('ImageCropModal', () => {
@@ -208,7 +233,10 @@ describe('ImageCropModal', () => {
     let mockCtx: ReturnType<typeof createMockCanvasContext>;
     let getContextSpy: { mockRestore: () => void };
     let toBlobSpy: ReturnType<typeof vi.fn>;
-    let capturedExportCanvas: { width: number; height: number; mime?: string } | null;
+    let exportCapture: {
+        canvas: { width: number; height: number; mime?: string } | null;
+        element: HTMLCanvasElement | null;
+    };
 
     function track<T extends VueWrapper>(wrapper: T): T {
         wrappers.push(wrapper);
@@ -246,7 +274,7 @@ describe('ImageCropModal', () => {
         });
 
         mockCtx = createMockCanvasContext();
-        capturedExportCanvas = null;
+        exportCapture = { canvas: null, element: null };
         getContextSpy = vi
             .spyOn(HTMLCanvasElement.prototype, 'getContext')
             .mockImplementation((() => mockCtx) as unknown as HTMLCanvasElement['getContext']);
@@ -255,7 +283,8 @@ describe('ImageCropModal', () => {
             callback: BlobCallback,
             type?: string,
         ) {
-            capturedExportCanvas = {
+            exportCapture.element = this;
+            exportCapture.canvas = {
                 width: this.width,
                 height: this.height,
                 mime: type,
@@ -428,7 +457,7 @@ describe('ImageCropModal', () => {
         await flush();
 
         expect(toBlobSpy).toHaveBeenCalledTimes(1);
-        expect(capturedExportCanvas).toEqual({
+        expect(exportCapture.canvas).toEqual({
             width: 1600,
             height: 900,
             mime: 'image/webp',
@@ -605,5 +634,154 @@ describe('ImageCropModal', () => {
         expect(alert?.textContent).toContain('Failed to load the selected image');
         const applyBtn = findButtonByText('Apply crop');
         expect(applyBtn?.disabled).toBe(true);
+    });
+
+    it('caps oversized export canvas dimensions and clears canvas backing store after toBlob', async () => {
+        imageController.nextWidth = 8000;
+        imageController.nextHeight = 6000;
+
+        const file = new File(['huge'], 'huge-photo.png', { type: 'image/png' });
+        track(
+            mount(ImageCropModal, {
+                attachTo: document.body,
+                props: {
+                    open: true,
+                    file,
+                    aspectRatio: 4 / 3,
+                },
+            }),
+        );
+        await flush();
+
+        expect(document.body.textContent).toContain('Output: 4096 × 3072 px');
+
+        findButtonByText('Apply crop')?.click();
+        await flush();
+
+        expect(exportCapture.canvas).toEqual({
+            width: 4096,
+            height: 3072,
+            mime: 'image/png',
+        });
+        expect(exportCapture.canvas?.width).toBeLessThanOrEqual(MAX_EXPORT_DIMENSION);
+        expect((exportCapture.canvas?.width ?? 0) * (exportCapture.canvas?.height ?? 0)).toBeLessThanOrEqual(
+            MAX_EXPORT_PIXELS,
+        );
+        expect(exportCapture.element?.width).toBe(0);
+        expect(exportCapture.element?.height).toBe(0);
+    });
+
+    it('restores focus to crop viewport after clicking Reset', async () => {
+        const file = new File(['raw'], 'focus-reset.png', { type: 'image/png' });
+        track(
+            mount(ImageCropModal, {
+                attachTo: document.body,
+                props: {
+                    open: true,
+                    file,
+                    aspectRatio: 16 / 9,
+                },
+            }),
+        );
+        await flush();
+
+        const rotateRight = document.body.querySelector(
+            'button[aria-label="Rotate right 90 degrees"]',
+        ) as HTMLButtonElement;
+        rotateRight.click();
+        await flush();
+
+        const resetBtn = findButtonByText('Reset')!;
+        expect(resetBtn.disabled).toBe(false);
+        resetBtn.focus();
+        resetBtn.click();
+        await flush();
+
+        const viewport = document.body.querySelector('[data-slot="image-crop-viewport"]') as HTMLElement;
+        expect(document.activeElement).toBe(viewport);
+    });
+
+    it('caches drag bounding rect on pointerdown, coalesces pointermove redraws via rAF, and cancels rAF on unmount', async () => {
+        const rafQueue = new Map<number, FrameRequestCallback>();
+        let nextRafId = 1;
+        const rafSpy = vi
+            .spyOn(globalThis, 'requestAnimationFrame')
+            .mockImplementation((cb: FrameRequestCallback) => {
+                const id = nextRafId++;
+                rafQueue.set(id, cb);
+                return id;
+            });
+        const cancelRafSpy = vi
+            .spyOn(globalThis, 'cancelAnimationFrame')
+            .mockImplementation((id: number) => {
+                rafQueue.delete(id);
+            });
+
+        const file = new File(['raw'], 'raf-drag.png', { type: 'image/png' });
+        const wrapper = mount(ImageCropModal, {
+            attachTo: document.body,
+            props: {
+                open: true,
+                file,
+                aspectRatio: 16 / 9,
+            },
+        });
+        await flush();
+
+        const viewport = document.body.querySelector('[data-slot="image-crop-viewport"]') as HTMLElement;
+        const rectSpy = vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue({
+            x: 0,
+            y: 0,
+            width: 400,
+            height: 225,
+            top: 0,
+            left: 0,
+            right: 400,
+            bottom: 225,
+            toJSON: () => ({}),
+        });
+
+        mockCtx.translate.mockClear();
+        rafSpy.mockClear();
+        cancelRafSpy.mockClear();
+
+        viewport.dispatchEvent(
+            new PointerEvent('pointerdown', {
+                pointerId: 7,
+                pointerType: 'mouse',
+                button: 0,
+                clientX: 200,
+                clientY: 100,
+                bubbles: true,
+            }),
+        );
+        viewport.dispatchEvent(
+            new PointerEvent('pointermove', { pointerId: 7, pointerType: 'mouse', clientX: 200, clientY: 110, bubbles: true }),
+        );
+        viewport.dispatchEvent(
+            new PointerEvent('pointermove', { pointerId: 7, pointerType: 'mouse', clientX: 200, clientY: 115, bubbles: true }),
+        );
+        viewport.dispatchEvent(
+            new PointerEvent('pointermove', { pointerId: 7, pointerType: 'mouse', clientX: 200, clientY: 120, bubbles: true }),
+        );
+
+        expect(rectSpy).toHaveBeenCalledTimes(1);
+        expect(rafSpy).toHaveBeenCalledTimes(1);
+        expect(mockCtx.translate).not.toHaveBeenCalled();
+
+        const pendingCallbacks = Array.from(rafQueue.values());
+        rafQueue.clear();
+        for (const cb of pendingCallbacks) {
+            cb(16);
+        }
+        expect(mockCtx.translate).toHaveBeenCalledWith(0, 80);
+
+        viewport.dispatchEvent(
+            new PointerEvent('pointermove', { pointerId: 7, pointerType: 'mouse', clientX: 200, clientY: 125, bubbles: true }),
+        );
+        expect(rafQueue.size).toBe(1);
+        wrapper.unmount();
+        expect(cancelRafSpy).toHaveBeenCalledTimes(1);
+        expect(rafQueue.size).toBe(0);
     });
 });
