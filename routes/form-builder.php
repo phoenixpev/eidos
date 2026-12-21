@@ -8,6 +8,7 @@ use Eidos\Forms\Http\Controllers\DraftController;
 use Eidos\Forms\Http\Controllers\DraftHandoffController;
 use Eidos\Forms\Http\Controllers\GuestFormController;
 use Eidos\Forms\Http\Controllers\LookupController;
+use Eidos\Forms\Http\Controllers\McpController;
 use Eidos\Forms\Http\Controllers\OptionsController;
 use Eidos\Forms\Http\Controllers\PartialSubmissionController;
 use Eidos\Forms\Http\Controllers\PdfExportController;
@@ -32,6 +33,20 @@ Route::prefix(is_string($prefix) ? $prefix : '_form-builder')
     ->middleware(is_array($middleware) ? $middleware : ['web'])
     ->name('form-builder.')
     ->group(static function (): void {
+        if (config('form-builder.mcp.enabled') === true) {
+            $mcpMiddleware = config('form-builder.mcp.middleware', ['auth']);
+            $resolvedMcpMiddleware = is_array($mcpMiddleware)
+                ? array_values($mcpMiddleware)
+                : (is_string($mcpMiddleware) && trim($mcpMiddleware) !== '' ? [trim($mcpMiddleware)] : ['auth']);
+
+            Route::post('/mcp', McpController::class)
+                ->middleware([
+                    ...$resolvedMcpMiddleware,
+                    FormRateLimiter::class.':mcp',
+                ])
+                ->name('mcp');
+        }
+
         // Static-prefixed signed routes registered before wildcard /{formKey}/... routes.
         Route::get('/guest/{formKey}/{token}', [GuestFormController::class, 'show'])
             ->middleware([

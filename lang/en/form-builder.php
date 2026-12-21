@@ -104,6 +104,16 @@ return [
         'review_forbidden' => 'You are not allowed to review this form.',
         'review_not_found' => 'The requested review comment could not be found.',
         'partial_capture_disabled' => 'Partial submission capture is not enabled for this form.',
+        'mcp_disabled' => 'The MCP server endpoint is not enabled.',
+        'mcp_unauthenticated' => 'Authentication is required to access the MCP endpoint.',
+        'mcp_payload_too_large' => 'The MCP request body exceeds the maximum allowed size.',
+        'mcp_parse_error' => 'Invalid JSON payload.',
+        'mcp_invalid_request' => 'Invalid JSON-RPC 2.0 request.',
+        'mcp_method_not_found' => 'The requested MCP method was not found.',
+        'mcp_invalid_params' => 'Invalid parameters for the requested MCP tool.',
+        'mcp_form_not_exposed' => 'The requested form is not found or not exposed to MCP.',
+        'mcp_field_not_queryable' => 'Options cannot be queried for the requested field.',
+        'mcp_internal_error' => 'An internal error occurred while processing the MCP request.',
     ],
 
     'deferred_errors' => [

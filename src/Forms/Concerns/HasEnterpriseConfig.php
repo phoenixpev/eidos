@@ -8,6 +8,7 @@ use Closure;
 use DateTimeImmutable;
 use DateTimeInterface;
 use Eidos\Forms\Forms\Config\AvailabilityConfig;
+use Eidos\Forms\Forms\Config\McpConfig;
 use Eidos\Forms\Forms\Config\PartialCaptureConfig;
 use Eidos\Forms\Forms\Config\SpamConfig;
 use Illuminate\Container\Container as IlluminateContainer;
@@ -56,6 +57,8 @@ trait HasEnterpriseConfig
     protected bool $presenceSoftLock = true;
 
     protected ?PartialCaptureConfig $partialCaptureConfig = null;
+
+    protected ?McpConfig $mcpConfig = null;
 
     /**
      * @param  string|array<array-key, string>  $drivers
@@ -358,6 +361,31 @@ trait HasEnterpriseConfig
     public function getPartialCaptureConfig(): ?PartialCaptureConfig
     {
         return $this->partialCaptureConfig;
+    }
+
+    public function exposeToMcp(bool $enabled = true, ?string $description = null): static
+    {
+        $this->mcpConfig = new McpConfig(
+            enabled: $enabled,
+            description: $description,
+        );
+
+        return $this;
+    }
+
+    public function isExposedToMcp(): bool
+    {
+        return $this->mcpConfig !== null && $this->mcpConfig->enabled;
+    }
+
+    public function getMcpDescription(): ?string
+    {
+        return $this->mcpConfig?->description;
+    }
+
+    public function getMcpConfig(): McpConfig
+    {
+        return $this->mcpConfig ?? new McpConfig;
     }
 
     private function readEnterpriseConfigBool(string $key, bool $default): bool
