@@ -6,6 +6,7 @@ import {
     provideHeadingLevel,
     useFormBuilderRegistry,
 } from '../../composables/context';
+import { useFieldSpotlight } from '../../composables/useFieldSpotlight';
 import { useFormBuilder } from '../../composables/useFormBuilder';
 import { useFormShortcuts } from '../../composables/useFormShortcuts';
 import { cn } from '../../engine/cn';
@@ -19,17 +20,23 @@ import { DATA_SLOT, DEFAULT_BASE_HEADING_LEVEL } from '../../registry/constants'
 import type {
     Density,
     FormBuilderEvents,
+    FormOutlineSidebarConfig,
     FormSchema,
     ThemeConfig,
     ThemePreset,
 } from '../../types';
 import ActionArea from '../actions/ActionArea.vue';
 import ConfirmModal from '../actions/ConfirmModal.vue';
+import FormBulkEdit from '../modes/FormBulkEdit.vue';
+import FormConversational from '../modes/FormConversational.vue';
+import FormFilterBar from '../modes/FormFilterBar.vue';
+import FormSplitPreview from '../modes/FormSplitPreview.vue';
 import AutosaveBanner from './AutosaveBanner.vue';
 import AutosaveStatus from './AutosaveStatus.vue';
 import FormErrorSummary from './FormErrorSummary.vue';
 import FormModal from './FormModal.vue';
 import FormNode from './FormNode.vue';
+import FormOutlineSidebar from './FormOutlineSidebar.vue';
 import {
     FORM_SLOTS_KEY,
     FORM_VIEW_MODE_KEY,
@@ -53,6 +60,7 @@ const props = withDefaults(
         title?: string;
         description?: string;
         referenceUpdatedAt?: string | null;
+        recordIds?: (string | number)[];
     }>(),
     {
         components: undefined,
@@ -66,6 +74,7 @@ const props = withDefaults(
         title: undefined,
         description: undefined,
         referenceUpdatedAt: null,
+        recordIds: () => [],
     },
 );
 
@@ -128,6 +137,9 @@ const runtime = useFormBuilder(() => props.schema, {
             case 'step-change':
                 emit('step-change', args[0] as FormBuilderEvents['step-change'][0]);
                 break;
+            case 'step-early-end':
+                emit('step-early-end', args[0] as FormBuilderEvents['step-early-end'][0]);
+                break;
             case 'validation-failed':
                 emit('validation-failed', args[0] as FormBuilderEvents['validation-failed'][0]);
                 break;
@@ -172,6 +184,11 @@ const formEl = useTemplateRef<HTMLFormElement>('formEl');
 useFormShortcuts({
     target: formEl,
     runtime,
+});
+
+useFieldSpotlight({
+    runtime,
+    root: formEl,
 });
 
 const pendingConfirmAction = computed(() => runtime.pendingConfirmAction.value);
@@ -243,6 +260,64 @@ const isCustomActions = computed(() => actionPosition.value === 'custom');
 const isModalMode = computed<boolean>(
     () => props.schema.mode === 'modal' || props.schema.mode === 'slide_over',
 );
+
+const isSplitPreview = computed<boolean>(
+    () => props.schema.ui.layout === 'split_preview',
+);
+
+const splitPreviewConfig = computed(() => props.schema.ui.splitPreview);
+
+const outlineSidebarConfig = computed<FormOutlineSidebarConfig>(() => {
+    const raw = props.schema.ui.outlineSidebar;
+    if (typeof raw === 'boolean') {
+        return { enabled: raw, position: 'right' };
+    }
+    if (raw && typeof raw === 'object') {
+        return {
+            enabled: raw.enabled === true,
+            position: raw.position === 'left' ? 'left' : 'right',
+        };
+    }
+    return { enabled: false, position: 'right' };
+});
+
+function hasVisibleSection(nodes: FormSchema['schema']): boolean {
+    for (const node of nodes) {
+        if (node.nodeType !== 'container') {
+            continue;
+        }
+        if (
+            node.component === 'repeater' ||
+            node.component === 'table_repeater' ||
+            node.component === 'block_builder' ||
+            node.component === 'step'
+        ) {
+            continue;
+        }
+        if (node.component === 'section') {
+            if (runtime.getContainerState(node).visible) {
+                return true;
+            }
+            continue;
+        }
+        if (runtime.getContainerState(node).visible && hasVisibleSection(node.children)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+const showOutlineSidebar = computed<boolean>(
+    () =>
+        props.schema.mode === 'single_page' &&
+        outlineSidebarConfig.value.enabled &&
+        !isSplitPreview.value &&
+        hasVisibleSection(props.schema.schema),
+);
+
+const filterConfig = computed(() => props.schema.ui.filter);
+const conversationalConfig = computed(() => props.schema.ui.conversational);
+const hasPreviewSlot = computed<boolean>(() => Boolean(slots.preview));
 
 function hasStepContainer(nodes: FormSchema['schema']): boolean {
     for (const node of nodes) {
@@ -346,6 +421,24 @@ defineExpose({
         </form>
     </FormModal>
 
+    <div
+        v-else-if="props.schema.mode === 'filter'"
+        :data-form-id="props.schema.id"
+        :data-form-state="runtime.formState.value"
+        :data-slot="DATA_SLOT.formRoot"
+        :data-theme="effectivePreset"
+        :data-density="effectiveDensity"
+        :class="rootClasses"
+    >
+        <FormFilterBar
+            :debounce-ms="filterConfig?.debounceMs"
+            :sync-query="filterConfig?.syncQuery"
+            :only="filterConfig?.only"
+            :preserve-scroll="filterConfig?.preserveScroll"
+            :auto-submit="filterConfig?.autoSubmit"
+        />
+    </div>
+
     <form
         v-else
         ref="formEl"
@@ -358,9 +451,7 @@ defineExpose({
         novalidate
         @submit.prevent="handleFormSubmit(runtime)"
     >
-        <slot v-if="props.schema.mode === 'freeform'" v-bind="slotScope" />
-
-        <template v-else>
+        <template v-if="props.schema.mode === 'bulk_edit'">
             <AutosaveBanner />
 
             <FormErrorSummary />
@@ -371,15 +462,7 @@ defineExpose({
                 :sticky="false"
             />
 
-            <FormWizard v-if="props.schema.mode === 'multi_step'" />
-
-            <div v-else :class="gridClasses">
-                <FormNode
-                    v-for="node in props.schema.schema"
-                    :key="node.path || node.name"
-                    :node="node"
-                />
-            </div>
+            <FormBulkEdit :record-ids="props.recordIds" />
 
             <slot v-if="isCustomActions" name="actions" v-bind="slotScope" />
 
@@ -388,8 +471,219 @@ defineExpose({
                 :actions="props.schema.actions"
                 :sticky="actionPosition === 'footer_sticky'"
             />
+        </template>
 
-            <AutosaveStatus />
+        <template v-else-if="props.schema.mode === 'conversational'">
+            <FormSplitPreview
+                v-if="isSplitPreview"
+                :ratio="splitPreviewConfig?.ratio"
+                :preview-position="splitPreviewConfig?.previewPosition"
+                :sticky="splitPreviewConfig?.sticky"
+            >
+                <div :class="DENSITY_CLASSES[effectiveDensity].formGap">
+                    <AutosaveBanner />
+                    <FormErrorSummary />
+                    <FormConversational
+                        :show-progress="props.schema.ui.showProgress"
+                        :show-question-numbers="conversationalConfig?.showQuestionNumbers"
+                        :allow-keyboard-enter="conversationalConfig?.allowKeyboardEnter"
+                    />
+                    <slot v-if="isCustomActions" name="actions" v-bind="slotScope" />
+                    <AutosaveStatus />
+                </div>
+                <template v-if="hasPreviewSlot" #preview="previewScope">
+                    <slot name="preview" v-bind="previewScope" />
+                </template>
+            </FormSplitPreview>
+            <template v-else>
+                <AutosaveBanner />
+                <FormErrorSummary />
+                <FormConversational
+                    :show-progress="props.schema.ui.showProgress"
+                    :show-question-numbers="conversationalConfig?.showQuestionNumbers"
+                    :allow-keyboard-enter="conversationalConfig?.allowKeyboardEnter"
+                />
+                <slot v-if="isCustomActions" name="actions" v-bind="slotScope" />
+                <AutosaveStatus />
+            </template>
+        </template>
+
+        <template v-else-if="props.schema.mode === 'freeform'">
+            <FormSplitPreview
+                v-if="isSplitPreview"
+                :ratio="splitPreviewConfig?.ratio"
+                :preview-position="splitPreviewConfig?.previewPosition"
+                :sticky="splitPreviewConfig?.sticky"
+            >
+                <slot v-bind="slotScope" />
+                <template v-if="hasPreviewSlot" #preview="previewScope">
+                    <slot name="preview" v-bind="previewScope" />
+                </template>
+            </FormSplitPreview>
+            <slot v-else v-bind="slotScope" />
+        </template>
+
+        <template v-else-if="props.schema.mode === 'multi_step'">
+            <FormSplitPreview
+                v-if="isSplitPreview"
+                :ratio="splitPreviewConfig?.ratio"
+                :preview-position="splitPreviewConfig?.previewPosition"
+                :sticky="splitPreviewConfig?.sticky"
+            >
+                <div :class="DENSITY_CLASSES[effectiveDensity].formGap">
+                    <AutosaveBanner />
+                    <FormErrorSummary />
+                    <ActionArea
+                        v-if="showHeaderActions"
+                        :actions="props.schema.actions"
+                        :sticky="false"
+                    />
+                    <FormWizard />
+                    <slot v-if="isCustomActions" name="actions" v-bind="slotScope" />
+                    <ActionArea
+                        v-if="showFooterActions"
+                        :actions="props.schema.actions"
+                        :sticky="actionPosition === 'footer_sticky'"
+                    />
+                    <AutosaveStatus />
+                </div>
+                <template v-if="hasPreviewSlot" #preview="previewScope">
+                    <slot name="preview" v-bind="previewScope" />
+                </template>
+            </FormSplitPreview>
+            <template v-else>
+                <AutosaveBanner />
+                <FormErrorSummary />
+                <ActionArea
+                    v-if="showHeaderActions"
+                    :actions="props.schema.actions"
+                    :sticky="false"
+                />
+                <FormWizard />
+                <slot v-if="isCustomActions" name="actions" v-bind="slotScope" />
+                <ActionArea
+                    v-if="showFooterActions"
+                    :actions="props.schema.actions"
+                    :sticky="actionPosition === 'footer_sticky'"
+                />
+                <AutosaveStatus />
+            </template>
+        </template>
+
+        <template v-else>
+            <FormSplitPreview
+                v-if="isSplitPreview"
+                :ratio="splitPreviewConfig?.ratio"
+                :preview-position="splitPreviewConfig?.previewPosition"
+                :sticky="splitPreviewConfig?.sticky"
+            >
+                <div :class="DENSITY_CLASSES[effectiveDensity].formGap">
+                    <AutosaveBanner />
+                    <FormErrorSummary />
+                    <ActionArea
+                        v-if="showHeaderActions"
+                        :actions="props.schema.actions"
+                        :sticky="false"
+                    />
+                    <div :class="gridClasses">
+                        <FormNode
+                            v-for="node in props.schema.schema"
+                            :key="node.path || node.name"
+                            :node="node"
+                        />
+                    </div>
+                    <slot v-if="isCustomActions" name="actions" v-bind="slotScope" />
+                    <ActionArea
+                        v-if="showFooterActions"
+                        :actions="props.schema.actions"
+                        :sticky="actionPosition === 'footer_sticky'"
+                    />
+                    <AutosaveStatus />
+                </div>
+                <template v-if="hasPreviewSlot" #preview="previewScope">
+                    <slot name="preview" v-bind="previewScope" />
+                </template>
+            </FormSplitPreview>
+
+            <div
+                v-else-if="showOutlineSidebar"
+                class="grid grid-cols-1 items-start gap-6 lg:grid-cols-12"
+            >
+                <aside
+                    v-if="outlineSidebarConfig.position === 'left'"
+                    class="w-full lg:sticky lg:top-6 lg:col-span-3"
+                >
+                    <FormOutlineSidebar :position="outlineSidebarConfig.position" />
+                </aside>
+
+                <div
+                    :class="
+                        cn(
+                            'min-w-0 lg:col-span-9',
+                            DENSITY_CLASSES[effectiveDensity].formGap,
+                        )
+                    "
+                >
+                    <AutosaveBanner />
+                    <FormErrorSummary />
+                    <ActionArea
+                        v-if="showHeaderActions"
+                        :actions="props.schema.actions"
+                        :sticky="false"
+                    />
+                    <div :class="gridClasses">
+                        <FormNode
+                            v-for="node in props.schema.schema"
+                            :key="node.path || node.name"
+                            :node="node"
+                        />
+                    </div>
+                    <slot v-if="isCustomActions" name="actions" v-bind="slotScope" />
+                    <ActionArea
+                        v-if="showFooterActions"
+                        :actions="props.schema.actions"
+                        :sticky="actionPosition === 'footer_sticky'"
+                    />
+                    <AutosaveStatus />
+                </div>
+
+                <aside
+                    v-if="outlineSidebarConfig.position !== 'left'"
+                    class="w-full lg:sticky lg:top-6 lg:col-span-3"
+                >
+                    <FormOutlineSidebar :position="outlineSidebarConfig.position" />
+                </aside>
+            </div>
+
+            <template v-else>
+                <AutosaveBanner />
+
+                <FormErrorSummary />
+
+                <ActionArea
+                    v-if="showHeaderActions"
+                    :actions="props.schema.actions"
+                    :sticky="false"
+                />
+
+                <div :class="gridClasses">
+                    <FormNode
+                        v-for="node in props.schema.schema"
+                        :key="node.path || node.name"
+                        :node="node"
+                    />
+                </div>
+
+                <slot v-if="isCustomActions" name="actions" v-bind="slotScope" />
+
+                <ActionArea
+                    v-if="showFooterActions"
+                    :actions="props.schema.actions"
+                    :sticky="actionPosition === 'footer_sticky'"
+                />
+
+                <AutosaveStatus />
+            </template>
         </template>
     </form>
 

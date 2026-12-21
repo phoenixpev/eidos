@@ -2,11 +2,13 @@ import type {
     ActionAlign,
     ActionVariant,
     BreakpointKey,
+    CollapseBreakpoint,
     Density,
     LabelPosition,
     ModalSize,
     ResponsiveSpan,
     SlideOverSide,
+    SplitPreviewRatio,
     ThemePreset,
 } from '../types';
 
@@ -317,6 +319,35 @@ export const MODAL_SIZE_CLASSES: Record<ModalSize, string> = {
 export const SLIDE_OVER_SIDE_CLASSES: Record<SlideOverSide, string> = {
     left: 'inset-y-0 start-0 border-e',
     right: 'inset-y-0 end-0 border-s',
+};
+
+export const BREAKPOINT_MAX_WIDTH_PX: Record<CollapseBreakpoint, number> = {
+    sm: 639,
+    md: 767,
+    lg: 1023,
+    xl: 1279,
+};
+
+export const SPLIT_PREVIEW_RATIO_CLASSES: Record<
+    SplitPreviewRatio,
+    { form: string; preview: string }
+> = {
+    '40/60': {
+        form: 'lg:col-span-5',
+        preview: 'lg:col-span-7',
+    },
+    '50/50': {
+        form: 'lg:col-span-6',
+        preview: 'lg:col-span-6',
+    },
+    '60/40': {
+        form: 'lg:col-span-7',
+        preview: 'lg:col-span-5',
+    },
+    '65/35': {
+        form: 'lg:col-span-8',
+        preview: 'lg:col-span-4',
+    },
 };
 
 const BREAKPOINT_ORDER: readonly BreakpointKey[] = ['default', 'sm', 'md', 'lg', 'xl'];

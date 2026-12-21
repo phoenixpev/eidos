@@ -239,6 +239,8 @@ export function useFormShortcuts(options: UseFormShortcutsOptions): void {
             if (
                 !hasAnySubmitAction &&
                 schema.endpoint.url &&
+                schema.mode !== 'filter' &&
+                schema.mode !== 'conversational' &&
                 (schema.mode === 'freeform' || items.length === 0)
             ) {
                 event.preventDefault();
@@ -256,7 +258,7 @@ export function useFormShortcuts(options: UseFormShortcutsOptions): void {
 
         // 3. Form-level save-draft shortcut — preventDefault() ONLY when drafts.enabled === true
         if (shortcuts.saveDraft && matchesShortcut(event, shortcuts.saveDraft, isMac)) {
-            if (!schema.drafts.enabled) {
+            if (!schema.drafts.enabled || schema.mode === 'filter') {
                 return;
             }
 

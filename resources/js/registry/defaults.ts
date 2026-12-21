@@ -25,6 +25,7 @@ import TextareaField from '../components/fields/TextareaField.vue';
 import TextField from '../components/fields/TextField.vue';
 import TimePickerField from '../components/fields/TimePickerField.vue';
 import ToggleField from '../components/fields/ToggleField.vue';
+import BlockBuilderLayout from '../components/layouts/BlockBuilderLayout.vue';
 import ColumnsLayout from '../components/layouts/ColumnsLayout.vue';
 import FieldsetLayout from '../components/layouts/FieldsetLayout.vue';
 import FlexLayout from '../components/layouts/FlexLayout.vue';
@@ -80,6 +81,7 @@ export const defaultLayoutComponents: Record<string, Component> = {
     get step() { return StepLayout; },
     get repeater() { return RepeaterLayout; },
     get table_repeater() { return TableRepeaterLayout; },
+    get block_builder() { return BlockBuilderLayout; },
 };
 
 // Built-in action types render natively in ActionButton.vue; registering ActionButton here would recurse.
