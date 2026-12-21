@@ -2,6 +2,7 @@
 import {
     computed,
     effectScope,
+    nextTick,
     onBeforeUnmount,
     ref,
     shallowRef,
@@ -54,12 +55,15 @@ interface DisplayUploadItem {
     itemState: UploadItemState;
     message: string | null;
     retrying: boolean;
+    showRetry: boolean;
     previewUrl: string | null;
 }
 
-const SUBMIT_BUTTON_SELECTOR = 'button[type="submit"], input[type="submit"]';
+const SUBMIT_BUTTON_SELECTOR =
+    'button[type="submit"], button:not([type]), input[type="submit"]';
 const PENDING_UPLOAD_SELECTOR =
     '[data-slot="upload-item"][data-state="uploading"], [data-slot="upload-item"][data-state="processing"], [data-slot="upload-item"][data-state="scanning"]';
+const ENCODED_TOKEN_PLACEHOLDER_RE = /%7btoken%7d/gi;
 
 function parseScanConfig(raw: unknown): FileFieldScanSchema | null {
     if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
@@ -119,8 +123,9 @@ function resolveTokenEndpoint(
         if (trimmed.includes('{token}')) {
             return trimmed.replaceAll('{token}', encodedToken);
         }
-        if (trimmed.includes('%7Btoken%7D')) {
-            return trimmed.replaceAll('%7Btoken%7D', encodedToken);
+        const replacedEncoded = trimmed.replace(ENCODED_TOKEN_PLACEHOLDER_RE, encodedToken);
+        if (replacedEncoded !== trimmed) {
+            return replacedEncoded;
         }
         const withoutTrailingSlash = trimmed.replace(/\/+$/, '');
         return `${withoutTrailingSlash}/${encodedToken}/${fallbackSuffix}`;
@@ -139,7 +144,9 @@ function isBlockedUploadPayload(
     return (
         status === 'infected' ||
         status === 'quarantined' ||
-        (status === 'uploaded' && scan?.status === 'infected')
+        status === 'rejected' ||
+        (status === 'uploaded' &&
+            (scan?.status === 'infected' || scan?.status === 'unscannable'))
     );
 }
 
@@ -189,6 +196,7 @@ const scanRegistryVersion = shallowRef(0);
 const managedScanEntries = new Map<string, ManagedScanEntry>();
 let pendingCounter = 0;
 let singleUploadSeq = 0;
+let multiUploadSeq = 0;
 let isUnmounted = false;
 let activeSingleUploadController: AbortController | null = null;
 let attachedForm: HTMLFormElement | null = null;
@@ -317,6 +325,7 @@ function acquirePendingFormGuard(): void {
 onBeforeUnmount(() => {
     isUnmounted = true;
     singleUploadSeq += 1;
+    multiUploadSeq += 1;
     activeSingleUploadController = null;
     for (const item of pendingUploads.value) {
         item.controller.abort();
@@ -431,6 +440,7 @@ const displayItems = computed<DisplayUploadItem[]>(() => {
               null)
             : (item.scan?.message ?? null);
         const retrying = managed ? managed.controller.rescanning.value : false;
+        const showRetry = managed ? !managed.controller.rescanBlocked.value : true;
         const previewUrl =
             itemState !== 'ready'
                 ? null
@@ -444,6 +454,7 @@ const displayItems = computed<DisplayUploadItem[]>(() => {
             itemState,
             message,
             retrying,
+            showRetry,
             previewUrl,
         };
     });
@@ -756,11 +767,13 @@ async function processFiles(fileList: FileList | File[]): Promise<void> {
         const result = await uploadSingleFile(firstFile, (controller) => {
             activeSingleUploadController = controller;
         });
-        if (!result) {
+        if (isUnmounted || seq !== singleUploadSeq) {
+            if (result) {
+                void deleteTempUploadBestEffort(result.token);
+            }
             return;
         }
-        if (isUnmounted || seq !== singleUploadSeq) {
-            void deleteTempUploadBestEffort(result.token);
+        if (!result) {
             return;
         }
         const previous = items.value[0];
@@ -783,13 +796,17 @@ async function processFiles(fileList: FileList | File[]): Promise<void> {
             if (previous?.token && previous.token !== result.token) {
                 disposeScanEntry(previous.token);
             }
-            if (shouldManageScanEntry(result)) {
-                ensureScanEntry(result);
-            }
         }
         commitList([result]);
         if (previous?.token && previous.token !== result.token && uploadEndpoint.value) {
             void deleteTempUploadBestEffort(previous.token);
+        }
+        await nextTick();
+        if (isUnmounted || seq !== singleUploadSeq) {
+            return;
+        }
+        if (scanningEnabled.value && shouldManageScanEntry(result)) {
+            ensureScanEntry(result);
         }
         return;
     }
@@ -809,34 +826,44 @@ async function processFiles(fileList: FileList | File[]): Promise<void> {
         selected = incoming;
     }
 
-    const uploaded: UploadedFilePayload[] = [];
+    const seq = ++multiUploadSeq;
+    const isStale = (): boolean => isUnmounted || seq !== multiUploadSeq;
     for (const file of selected) {
-        if (isUnmounted) {
+        if (isStale()) {
+            return;
+        }
+        if (maxFiles.value !== null && items.value.length >= maxFiles.value) {
+            uploadError.value = `Maximum of ${maxFiles.value} files reached.`;
             return;
         }
         const res = await uploadSingleFile(file);
+        if (isUnmounted || isStale()) {
+            if (res) {
+                void deleteTempUploadBestEffort(res.token);
+            }
+            return;
+        }
         if (!res) {
             continue;
         }
-        if (isUnmounted) {
+        if (maxFiles.value !== null && items.value.length >= maxFiles.value) {
             void deleteTempUploadBestEffort(res.token);
+            uploadError.value = `Maximum of ${maxFiles.value} files reached.`;
             return;
         }
         if (scanningEnabled.value && isBlockedUploadPayload(res.status, res.scan)) {
             retainBlockedItem(res);
             continue;
         }
+        commitList([...items.value, res]);
+        await nextTick();
+        if (isUnmounted || isStale()) {
+            return;
+        }
         if (scanningEnabled.value && shouldManageScanEntry(res)) {
             ensureScanEntry(res);
         }
-        uploaded.push(res);
     }
-
-    if (uploaded.length === 0) {
-        return;
-    }
-
-    commitList([...items.value, ...uploaded]);
 }
 
 async function deleteTempUploadBestEffort(token: string): Promise<void> {
@@ -910,7 +937,7 @@ function retryItem(token: string): void {
         return;
     }
     const managed = managedScanEntries.get(token) ?? ensureScanEntry(existing);
-    if (!managed) {
+    if (!managed || managed.controller.rescanBlocked.value) {
         return;
     }
     void managed.controller.rescan();
@@ -925,6 +952,24 @@ function removeDisplayItem(token: string): void {
     if (!inModel && !inRetained) {
         return;
     }
+
+    const root = rootEl.value;
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const itemsBefore = root
+        ? Array.from(root.querySelectorAll<HTMLElement>('[data-slot="upload-item"]'))
+        : [];
+    const removedIndex = itemsBefore.findIndex(
+        (el) => el.getAttribute('data-form-upload') === token,
+    );
+    const removedEl = removedIndex >= 0 ? (itemsBefore[removedIndex] ?? null) : null;
+    const shouldRestoreFocus =
+        removedEl !== null && activeEl instanceof Node && removedEl.contains(activeEl);
+    const fallbackNeighborToken = shouldRestoreFocus
+        ? (itemsBefore[removedIndex + 1]?.getAttribute('data-form-upload') ??
+              itemsBefore[removedIndex - 1]?.getAttribute('data-form-upload') ??
+              null)
+        : null;
+
     disposeScanEntry(token);
     if (inRetained) {
         retainedItems.value = retainedItems.value.filter((entry) => entry.token !== token);
@@ -933,6 +978,38 @@ function removeDisplayItem(token: string): void {
         commitList(items.value.filter((entry) => entry.token !== token));
     }
     void deleteTempUploadBestEffort(token);
+
+    if (shouldRestoreFocus) {
+        void nextTick(() => {
+            if (isUnmounted) {
+                return;
+            }
+            const currentRoot = rootEl.value;
+            if (!currentRoot) {
+                return;
+            }
+            if (fallbackNeighborToken) {
+                const neighbor = Array.from(
+                    currentRoot.querySelectorAll<HTMLElement>('[data-slot="upload-item"]'),
+                ).find((el) => el.getAttribute('data-form-upload') === fallbackNeighborToken);
+                if (neighbor) {
+                    const focusable = neighbor.querySelector<HTMLElement>(
+                        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+                    );
+                    if (focusable) {
+                        focusable.focus();
+                        return;
+                    }
+                    if (!neighbor.hasAttribute('tabindex')) {
+                        neighbor.setAttribute('tabindex', '-1');
+                    }
+                    neighbor.focus();
+                    return;
+                }
+            }
+            currentRoot.querySelector<HTMLElement>('[data-slot="field-input"]')?.focus();
+        });
+    }
 }
 
 function removeItem(index: number): void {
@@ -1120,7 +1197,7 @@ function mergeDescribedBy(base: string | undefined): string | undefined {
                             data-state="uploading"
                             :data-form-upload="pending.id"
                             tabindex="-1"
-                            class="border-fb-border bg-fb-surface-muted/40 focus-visible:ring-fb-ring flex flex-col gap-2 rounded-[var(--radius-fb-input)] border px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2"
+                            class="border-fb-border bg-fb-surface-muted/40 focus:ring-fb-ring scroll-mt-6 scroll-mb-20 flex flex-col gap-2 rounded-[var(--radius-fb-input)] border px-3 py-2 text-sm focus:ring-2 focus-visible:outline-none"
                         >
                             <div class="flex items-center gap-2.5">
                                 <span class="min-w-0 flex-1 truncate text-start">{{ pending.name }}</span>
@@ -1144,7 +1221,7 @@ function mergeDescribedBy(base: string | undefined): string | undefined {
                             :data-state="entry.itemState"
                             :data-form-upload="entry.item.token"
                             :tabindex="isPendingItemState(entry.itemState) ? -1 : undefined"
-                            class="border-fb-border bg-fb-surface focus-visible:ring-fb-ring flex flex-col gap-2 rounded-[var(--radius-fb-input)] border px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2"
+                            class="border-fb-border bg-fb-surface focus:ring-fb-ring scroll-mt-6 scroll-mb-20 flex flex-col gap-2 rounded-[var(--radius-fb-input)] border px-3 py-2 text-sm focus:ring-2 focus-visible:outline-none"
                         >
                             <div class="flex items-center gap-2.5">
                                 <svg
@@ -1214,6 +1291,7 @@ function mergeDescribedBy(base: string | undefined): string | undefined {
                                 :file-name="entry.item.name"
                                 :message="entry.message"
                                 :retrying="entry.retrying"
+                                :show-retry="entry.showRetry"
                                 :disabled="isControlDisabled"
                                 @retry="retryItem(entry.item.token)"
                                 @remove="removeDisplayItem(entry.item.token)"

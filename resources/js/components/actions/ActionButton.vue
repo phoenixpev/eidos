@@ -172,7 +172,7 @@ const buttonClasses = computed<string>(() =>
     cn(
         'inline-flex items-center justify-center gap-2 rounded-[var(--radius-fb-input)] px-4 py-2 text-sm font-medium fb-touch-target',
         'motion-safe:transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2',
-        'disabled:cursor-not-allowed disabled:opacity-50',
+        'disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50',
         ACTION_VARIANT_CLASSES[action.variant] ?? ACTION_VARIANT_CLASSES.secondary,
     ),
 );

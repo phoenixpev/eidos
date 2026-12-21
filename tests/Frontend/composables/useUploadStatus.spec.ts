@@ -12,11 +12,16 @@ import {
     type TempUploadWireStatus,
 } from '@/composables/useUploadStatus';
 
-function makeJsonResponse(body: unknown, status = 200): Response {
+function makeJsonResponse(
+    body: unknown,
+    status = 200,
+    extraHeaders: Record<string, string> = {},
+): Response {
     return new Response(JSON.stringify(body), {
         status,
         headers: {
             'content-type': 'application/json',
+            ...extraHeaders,
         },
     });
 }
@@ -97,6 +102,9 @@ describe('useUploadStatus', () => {
         expect(deriveUploadItemState('promoted', { status: 'clean' })).toBe('ready');
         expect(deriveUploadItemState('infected', { status: 'infected' })).toBe('infected');
         expect(deriveUploadItemState('quarantined', { status: 'infected' })).toBe('infected');
+        expect(deriveUploadItemState('quarantined', null)).toBe('infected');
+        // Oversize quarantined files must map to polite 'rejected', not assertive malware 'infected'.
+        expect(deriveUploadItemState('quarantined', { status: 'unscannable' })).toBe('rejected');
         expect(deriveUploadItemState('scan_failed', { status: 'error' })).toBe('scan_failed');
         expect(deriveUploadItemState('rejected', { status: 'unscannable' })).toBe('rejected');
         expect(deriveUploadItemState('expired', null)).toBe('error');
@@ -619,6 +627,365 @@ describe('useUploadStatus', () => {
         await vi.advanceTimersByTimeAsync(10_000);
         expect(fetchMock).toHaveBeenCalledTimes(2);
 
+        scope.stop();
+    });
+
+    it('runs one grace poll on visibility resume past timeout and accepts clean or times out if still scanning', async () => {
+        fetchMock
+            .mockResolvedValueOnce(makeJsonResponse(makeStatusResponse('scanning')))
+            .mockResolvedValueOnce(makeJsonResponse(makeStatusResponse('clean')));
+
+        const cleanScope = effectScope();
+        const cleanState = cleanScope.run(() =>
+            useUploadStatus({
+                statusEndpoint: '/_form-builder/demo/uploads/temp/tmp_vis_clean/status',
+                initialStatus: 'scanning',
+                pollInitialMs: 1000,
+                pollMaxMs: 5000,
+                timeoutSeconds: 10,
+            }),
+        );
+        if (!cleanState) {
+            throw new Error('Expected composable state');
+        }
+
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+
+        setVisibilityState('hidden');
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(cleanState.timedOut.value).toBe(false);
+
+        setVisibilityState('visible');
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        await flushPromises();
+
+        expect(cleanState.status.value).toBe('clean');
+        expect(cleanState.itemState.value).toBe('ready');
+        expect(cleanState.timedOut.value).toBe(false);
+        expect(cleanState.polling.value).toBe(false);
+        cleanScope.stop();
+
+        // Still scanning on resume past timeout -> transitions cleanly to timedOut.
+        fetchMock.mockReset();
+        fetchMock
+            .mockResolvedValueOnce(makeJsonResponse(makeStatusResponse('scanning')))
+            .mockResolvedValueOnce(makeJsonResponse(makeStatusResponse('scanning')));
+
+        const timeoutScope = effectScope();
+        const timeoutState = timeoutScope.run(() =>
+            useUploadStatus({
+                statusEndpoint: '/_form-builder/demo/uploads/temp/tmp_vis_timeout/status',
+                initialStatus: 'scanning',
+                pollInitialMs: 1000,
+                pollMaxMs: 5000,
+                timeoutSeconds: 10,
+            }),
+        );
+        if (!timeoutState) {
+            throw new Error('Expected composable state');
+        }
+
+        await vi.advanceTimersByTimeAsync(1000);
+        setVisibilityState('hidden');
+        await vi.advanceTimersByTimeAsync(20_000);
+        setVisibilityState('visible');
+        await flushPromises();
+
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(timeoutState.timedOut.value).toBe(true);
+        expect(timeoutState.status.value).toBe('scan_failed');
+        expect(timeoutState.error.value).toBe(DEFAULT_SCAN_TIMEOUT_MESSAGE);
+        expect(timeoutState.rescanBlocked.value).toBe(false);
+        expect(timeoutState.polling.value).toBe(false);
+        timeoutScope.stop();
+    });
+
+    it('polls status first when retrying after client timeout: accepts clean, resumes scanning, or posts rescan only on scan_failed', async () => {
+        // Branch 1: timedOut -> Retry -> pollOnce returns clean (no POST /rescan).
+        fetchMock.mockResolvedValueOnce(makeJsonResponse(makeStatusResponse('clean')));
+        const cleanScope = effectScope();
+        const cleanState = cleanScope.run(() =>
+            useUploadStatus({
+                statusEndpoint: '/_form-builder/demo/uploads/temp/tmp_to_clean/status',
+                rescanEndpoint: '/_form-builder/demo/uploads/temp/tmp_to_clean/rescan',
+                initialStatus: 'scanning',
+                pollInitialMs: 1000,
+                pollMaxMs: 5000,
+                timeoutSeconds: 1,
+            }),
+        );
+        if (!cleanState) {
+            throw new Error('Expected composable state');
+        }
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(cleanState.timedOut.value).toBe(true);
+        expect(cleanState.rescanBlocked.value).toBe(false);
+
+        const cleanOk = await cleanState.rescan();
+        expect(cleanOk).toBe(true);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(fetchMock.mock.calls[0]?.[1]?.method).toBe('GET');
+        expect(cleanState.status.value).toBe('clean');
+        expect(cleanState.itemState.value).toBe('ready');
+        expect(cleanState.timedOut.value).toBe(false);
+        cleanScope.stop();
+
+        // Branch 2: timedOut -> Retry -> pollOnce returns scanning -> resumes polling without POST /rescan.
+        fetchMock.mockReset();
+        fetchMock
+            .mockResolvedValueOnce(makeJsonResponse(makeStatusResponse('scanning')))
+            .mockResolvedValueOnce(makeJsonResponse(makeStatusResponse('scanning')))
+            .mockResolvedValueOnce(makeJsonResponse(makeStatusResponse('clean')));
+        const resumeScope = effectScope();
+        const resumeState = resumeScope.run(() =>
+            useUploadStatus({
+                statusEndpoint: '/_form-builder/demo/uploads/temp/tmp_to_scan/status',
+                rescanEndpoint: '/_form-builder/demo/uploads/temp/tmp_to_scan/rescan',
+                initialStatus: 'scanning',
+                pollInitialMs: 1000,
+                pollMaxMs: 5000,
+                timeoutSeconds: 2,
+            }),
+        );
+        if (!resumeState) {
+            throw new Error('Expected composable state');
+        }
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(resumeState.timedOut.value).toBe(true);
+
+        const resumeOk = await resumeState.rescan();
+        expect(resumeOk).toBe(true);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(fetchMock.mock.calls[1]?.[1]?.method).toBe('GET');
+        expect(resumeState.timedOut.value).toBe(false);
+        expect(resumeState.polling.value).toBe(true);
+        // start() resets the 2s window so the resumed +1000ms poll fires automatically.
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(fetchMock).toHaveBeenCalledTimes(3);
+        expect(fetchMock.mock.calls[2]?.[1]?.method).toBe('GET');
+        expect(resumeState.status.value).toBe('clean');
+        expect(resumeState.polling.value).toBe(false);
+        resumeScope.stop();
+
+        // Branch 3: timedOut -> Retry -> pollOnce confirms scan_failed -> POST /rescan 202 -> resumes.
+        fetchMock.mockReset();
+        fetchMock
+            .mockResolvedValueOnce(makeJsonResponse(makeStatusResponse('scan_failed')))
+            .mockResolvedValueOnce(makeJsonResponse({ status: 'scanning' }, 202));
+        const failScope = effectScope();
+        const failState = failScope.run(() =>
+            useUploadStatus({
+                statusEndpoint: '/_form-builder/demo/uploads/temp/tmp_to_fail/status',
+                rescanEndpoint: '/_form-builder/demo/uploads/temp/tmp_to_fail/rescan',
+                initialStatus: 'scanning',
+                pollInitialMs: 1000,
+                pollMaxMs: 5000,
+                timeoutSeconds: 1,
+            }),
+        );
+        if (!failState) {
+            throw new Error('Expected composable state');
+        }
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(failState.timedOut.value).toBe(true);
+
+        const failOk = await failState.rescan();
+        expect(failOk).toBe(true);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(fetchMock.mock.calls[0]?.[1]?.method).toBe('GET');
+        expect(fetchMock.mock.calls[1]?.[1]?.method).toBe('POST');
+        expect(failState.status.value).toBe('scanning');
+        expect(failState.timedOut.value).toBe(false);
+        expect(failState.polling.value).toBe(true);
+        failScope.stop();
+    });
+
+    it('sets rescanBlocked on 409 rescan_not_allowed, dedups concurrent rescan() calls, and resets rescanning on dispose()', async () => {
+        let resolveRescan!: (res: Response) => void;
+        fetchMock.mockImplementationOnce(
+            () =>
+                new Promise<Response>((resolve) => {
+                    resolveRescan = resolve;
+                }),
+        );
+
+        const scope = effectScope();
+        const state = scope.run(() =>
+            useUploadStatus({
+                statusEndpoint: '/_form-builder/demo/uploads/temp/tmp_dedup/status',
+                rescanEndpoint: '/_form-builder/demo/uploads/temp/tmp_dedup/rescan',
+                initialStatus: 'scan_failed',
+                initialScan: { status: 'error', message: 'Temporary outage' },
+            }),
+        );
+        if (!state) {
+            throw new Error('Expected composable state');
+        }
+
+        const first = state.rescan();
+        const second = state.rescan();
+        expect(state.rescanning.value).toBe(true);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+
+        resolveRescan(
+            makeJsonResponse({ code: 'rescan_not_allowed', message: 'No retries left.' }, 409),
+        );
+        const [r1, r2] = await Promise.all([first, second]);
+        expect(r1).toBe(false);
+        expect(r2).toBe(false);
+        expect(state.rescanning.value).toBe(false);
+        expect(state.rescanBlocked.value).toBe(true);
+        expect(state.error.value).toBe('No retries left.');
+        scope.stop();
+
+        // Dispose while rescan is in flight must unconditionally reset rescanning = false.
+        fetchMock.mockReset();
+        fetchMock.mockImplementationOnce(() => new Promise<Response>(() => {}));
+        const disposeScope = effectScope();
+        const disposeState = disposeScope.run(() =>
+            useUploadStatus({
+                statusEndpoint: '/_form-builder/demo/uploads/temp/tmp_dispose_rescan/status',
+                rescanEndpoint: '/_form-builder/demo/uploads/temp/tmp_dispose_rescan/rescan',
+                initialStatus: 'scan_failed',
+            }),
+        );
+        if (!disposeState) {
+            throw new Error('Expected composable state');
+        }
+        void disposeState.rescan();
+        expect(disposeState.rescanning.value).toBe(true);
+        disposeScope.stop();
+        expect(disposeState.rescanning.value).toBe(false);
+    });
+
+    it('retries polling and surfaces rescan errors on internal AbortError when own signal is not aborted', async () => {
+        const abortErr = new DOMException('Internal request timed out', 'AbortError');
+        fetchMock
+            .mockRejectedValueOnce(abortErr)
+            .mockResolvedValueOnce(makeJsonResponse(makeStatusResponse('clean')));
+
+        const scope = effectScope();
+        const state = scope.run(() =>
+            useUploadStatus({
+                statusEndpoint: '/_form-builder/demo/uploads/temp/tmp_int_abort/status',
+                rescanEndpoint: '/_form-builder/demo/uploads/temp/tmp_int_abort/rescan',
+                initialStatus: 'scanning',
+                pollInitialMs: 1000,
+                pollMaxMs: 5000,
+                timeoutSeconds: 30,
+            }),
+        );
+        if (!state) {
+            throw new Error('Expected composable state');
+        }
+
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(state.polling.value).toBe(true);
+        expect(state.error.value).toBe('Internal request timed out');
+
+        await vi.advanceTimersByTimeAsync(2000);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(state.status.value).toBe('clean');
+        expect(state.error.value).toBeNull();
+        scope.stop();
+
+        // Rescan internal AbortError surfaces instead of being swallowed.
+        fetchMock.mockReset();
+        fetchMock.mockRejectedValueOnce(abortErr);
+        const rescanScope = effectScope();
+        const rescanState = rescanScope.run(() =>
+            useUploadStatus({
+                statusEndpoint: '/_form-builder/demo/uploads/temp/tmp_rescan_abort/status',
+                rescanEndpoint: '/_form-builder/demo/uploads/temp/tmp_rescan_abort/rescan',
+                initialStatus: 'scan_failed',
+            }),
+        );
+        if (!rescanState) {
+            throw new Error('Expected composable state');
+        }
+        const ok = await rescanState.rescan();
+        expect(ok).toBe(false);
+        expect(rescanState.rescanning.value).toBe(false);
+        expect(rescanState.error.value).toBe('Internal request timed out');
+        rescanScope.stop();
+    });
+
+    it('stops polling immediately on 403 responses', async () => {
+        fetchMock.mockResolvedValueOnce(makeJsonResponse({ message: 'Forbidden.' }, 403));
+
+        const scope = effectScope();
+        const state = scope.run(() =>
+            useUploadStatus({
+                statusEndpoint: '/_form-builder/demo/uploads/temp/tmp_403/status',
+                initialStatus: 'scanning',
+                pollInitialMs: 1000,
+                pollMaxMs: 5000,
+            }),
+        );
+        if (!state) {
+            throw new Error('Expected composable state');
+        }
+
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(state.polling.value).toBe(false);
+        expect(state.status.value).toBe('scan_failed');
+        expect(state.itemState.value).toBe('scan_failed');
+        expect(state.error.value).toBe('Forbidden.');
+
+        await vi.advanceTimersByTimeAsync(20_000);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        scope.stop();
+    });
+
+    it('honors HTTP Retry-After header (seconds and HTTP-date) on 429 and 503 responses', async () => {
+        // 429 with numeric Retry-After: 8 (8000ms > pollMaxMs 5000ms)
+        const httpDate503 = new Date(Date.now() + 1000 + 8000 + 5000).toUTCString();
+        fetchMock
+            .mockResolvedValueOnce(
+                makeJsonResponse({ message: 'Rate limited.' }, 429, { 'Retry-After': '8' }),
+            )
+            .mockResolvedValueOnce(
+                makeJsonResponse({ message: 'Service busy.' }, 503, { 'Retry-After': httpDate503 }),
+            )
+            .mockResolvedValueOnce(makeJsonResponse(makeStatusResponse('clean')));
+
+        const scope = effectScope();
+        const state = scope.run(() =>
+            useUploadStatus({
+                statusEndpoint: '/_form-builder/demo/uploads/temp/tmp_429/status',
+                initialStatus: 'scanning',
+                pollInitialMs: 1000,
+                pollMaxMs: 5000,
+                timeoutSeconds: 60,
+            }),
+        );
+        if (!state) {
+            throw new Error('Expected composable state');
+        }
+
+        // First poll at +1000ms returns 429 with Retry-After: 8
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+
+        // Must wait 8000ms (not normal 2000ms backoff).
+        await vi.advanceTimersByTimeAsync(7999);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+
+        // Second poll at +9000ms returns 503 with HTTP-date +5000ms -> polls at +14000ms.
+        await vi.advanceTimersByTimeAsync(4999);
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(fetchMock).toHaveBeenCalledTimes(3);
+
+        expect(state.status.value).toBe('clean');
+        expect(state.itemState.value).toBe('ready');
         scope.stop();
     });
 });
