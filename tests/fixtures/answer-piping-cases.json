@@ -1,0 +1,571 @@
+{
+    "version": 1,
+    "description": "Canonical shared PHP/TS Answer Piping parity fixture consumed by AnswerPiper.php and interpolate.ts (Sub-Epic 2D.1). frames is ordered outermost-to-innermost row objects excluding root state.",
+    "cases": [
+        {
+            "name": "returns plain template without placeholders untouched",
+            "template": "No placeholders here.",
+            "state": {
+                "name": "Alice"
+            },
+            "frames": [],
+            "variables": [],
+            "redactedPaths": [],
+            "expected": "No placeholders here."
+        },
+        {
+            "name": "interpolates basic root field",
+            "template": "Hello, {{ name }}!",
+            "state": {
+                "name": "Alice"
+            },
+            "frames": [],
+            "variables": [],
+            "redactedPaths": [],
+            "expected": "Hello, Alice!"
+        },
+        {
+            "name": "interpolates nested dot path and indexed array path",
+            "template": "{{ billing.city }} - {{ items.0.title }}",
+            "state": {
+                "billing": {
+                    "city": "Berlin"
+                },
+                "items": [
+                    {
+                        "title": "Widget"
+                    }
+                ]
+            },
+            "frames": [],
+            "variables": [],
+            "redactedPaths": [],
+            "expected": "Berlin - Widget"
+        },
+        {
+            "name": "resolves missing and null fields to empty string",
+            "template": "[{{ missing }}][{{ empty_val }}]",
+            "state": {
+                "empty_val": null
+            },
+            "frames": [],
+            "variables": [],
+            "redactedPaths": [],
+            "expected": "[][]"
+        },
+        {
+            "name": "resolves relative current repeater frame path $.title",
+            "template": "Item: {{ $.title }}",
+            "state": {
+                "title": "Root Title"
+            },
+            "frames": [
+                {
+                    "title": "Row Title"
+                }
+            ],
+            "variables": [],
+            "redactedPaths": [],
+            "expected": "Item: Row Title"
+        },
+        {
+            "name": "resolves parent ../ and grandparent ../../ frame paths",
+            "template": "{{ $.sub }} / {{ ../currency }} / {{ ../../company }}",
+            "state": {
+                "company": "Acme Ltd",
+                "currency": "USD"
+            },
+            "frames": [
+                {
+                    "currency": "EUR",
+                    "sub": "Outer"
+                },
+                {
+                    "sub": "Inner"
+                }
+            ],
+            "variables": [],
+            "redactedPaths": [],
+            "expected": "Inner / EUR / Acme Ltd"
+        },
+        {
+            "name": "resolves computed variable $estimated_total",
+            "template": "Total: {{ $estimated_total | currency:USD }}",
+            "state": [],
+            "frames": [],
+            "variables": {
+                "estimated_total": 249.5
+            },
+            "redactedPaths": [],
+            "expected": "Total: $249.50"
+        },
+        {
+            "name": "missing computed variable resolves to empty string or fallback",
+            "template": "{{ $missing_var | fallback:\"TBD\" }}",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "redactedPaths": [],
+            "expected": "TBD"
+        },
+        {
+            "name": "fallback applies to null, empty string, whitespace, and empty array",
+            "template": "{{ a | fallback:\"A\" }}|{{ b | fallback:\"B\" }}|{{ c | fallback:\"C\" }}|{{ d | fallback:\"D\" }}",
+            "state": {
+                "a": null,
+                "b": "",
+                "c": "   ",
+                "d": []
+            },
+            "frames": [],
+            "variables": [],
+            "redactedPaths": [],
+            "expected": "A|B|C|D"
+        },
+        {
+            "name": "default alias supports single quotes and escaped quotes/backslashes",
+            "template": "{{ missing | default:'It\\'s \\\\ \"ok\"' }}",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "redactedPaths": [],
+            "expected": "It's \\ \"ok\""
+        },
+        {
+            "name": "fallback preserves 0, false, and string 0",
+            "template": "{{ n | fallback:\"X\" }}|{{ b | fallback:\"Y\" }}|{{ s | fallback:\"Z\" }}",
+            "state": {
+                "n": 0,
+                "b": false,
+                "s": "0"
+            },
+            "frames": [],
+            "variables": [],
+            "redactedPaths": [],
+            "expected": "0|false|0"
+        },
+        {
+            "name": "applies upper, lower, and trim filters including UTF-8",
+            "template": "{{ name | trim | upper }} / {{ name | trim | lower }}",
+            "state": {
+                "name": "  Café Résumé  "
+            },
+            "frames": [],
+            "variables": [],
+            "redactedPaths": [],
+            "expected": "CAFÉ RÉSUMÉ / café résumé"
+        },
+        {
+            "name": "applies title filter to UTF-8 whitespace-delimited words",
+            "template": "{{ name | title }}",
+            "state": {
+                "name": "jANE dOE café"
+            },
+            "frames": [],
+            "variables": [],
+            "redactedPaths": [],
+            "expected": "Jane Doe Café"
+        },
+        {
+            "name": "chains filters left to right",
+            "template": "{{ blank | trim | fallback:\"guest user\" | title | upper }}",
+            "state": {
+                "blank": "   "
+            },
+            "frames": [],
+            "variables": [],
+            "redactedPaths": [],
+            "expected": "GUEST USER"
+        },
+        {
+            "name": "ignores unknown filters without throwing",
+            "template": "{{ name | nonexistent | upper | also_unknown:\"x\" }}",
+            "state": {
+                "name": "acme"
+            },
+            "frames": [],
+            "variables": [],
+            "redactedPaths": [],
+            "expected": "ACME"
+        },
+        {
+            "name": "trim collapses whitespace-only string to empty string",
+            "template": "[{{ ws | trim }}]",
+            "state": {
+                "ws": "   "
+            },
+            "frames": [],
+            "variables": [],
+            "redactedPaths": [],
+            "expected": "[]"
+        },
+        {
+            "name": "formats number with default 0 decimals and thousands separator",
+            "template": "{{ amount | number }}",
+            "state": {
+                "amount": 1234.6
+            },
+            "frames": [],
+            "variables": [],
+            "redactedPaths": [],
+            "expected": "1,235"
+        },
+        {
+            "name": "formats number with decimals and half-away-from-zero rounding",
+            "template": "{{ a | number:2 }} | {{ b | number:2 }} | {{ c | number:0 }} | {{ d | number:2 }}",
+            "state": {
+                "a": 1234.5,
+                "b": 1.005,
+                "c": -1.5,
+                "d": -0.001
+            },
+            "frames": [],
+            "variables": [],
+            "redactedPaths": [],
+            "expected": "1,234.50 | 1.01 | -2 | 0.00"
+        },
+        {
+            "name": "clamps number decimals to 0..6 range",
+            "template": "{{ n | number:9 }} | {{ n | number:-2 }}",
+            "state": {
+                "n": 12.3456789
+            },
+            "frames": [],
+            "variables": [],
+            "redactedPaths": [],
+            "expected": "12.345679 | 12"
+        },
+        {
+            "name": "number accepts numeric string and leaves non-numeric unchanged",
+            "template": "{{ good | number:2 }} | {{ sci | number:2 }} | {{ bad | number:2 }}",
+            "state": {
+                "good": "1234.5",
+                "sci": "1e5",
+                "bad": "N/A"
+            },
+            "frames": [],
+            "variables": [],
+            "redactedPaths": [],
+            "expected": "1,234.50 | 1e5 | N/A"
+        },
+        {
+            "name": "formats default USD currency and negative sign before prefix",
+            "template": "{{ pos | currency }} | {{ neg | currency }} | {{ tiny | currency:USD }}",
+            "state": {
+                "pos": 1234.5,
+                "neg": -1234.5,
+                "tiny": -0.001
+            },
+            "frames": [],
+            "variables": [],
+            "redactedPaths": [],
+            "expected": "$1,234.50 | -$1,234.50 | $0.00"
+        },
+        {
+            "name": "formats built-in GBP, EUR, CAD, AUD, CHF, and INR currency prefixes",
+            "template": "{{ n | currency:GBP }} | {{ n | currency:EUR }} | {{ n | currency:CAD }} | {{ n | currency:AUD }} | {{ n | currency:CHF }} | {{ n | currency:INR }}",
+            "state": {
+                "n": 99.9
+            },
+            "frames": [],
+            "variables": [],
+            "redactedPaths": [],
+            "expected": "£99.90 | €99.90 | CA$99.90 | A$99.90 | CHF 99.90 | ₹99.90"
+        },
+        {
+            "name": "formats zero-decimal JPY and KRW currencies including negative",
+            "template": "{{ j | currency:JPY }} | {{ nj | currency:JPY }} | {{ k | currency:KRW }}",
+            "state": {
+                "j": 1234.6,
+                "nj": -1500,
+                "k": 50000
+            },
+            "frames": [],
+            "variables": [],
+            "redactedPaths": [],
+            "expected": "¥1,235 | -¥1,500 | ₩50,000"
+        },
+        {
+            "name": "formats unknown 3-letter ISO currency code with code prefix and 2 decimals",
+            "template": "{{ pos | currency:sek }} | {{ neg | currency:SEK }}",
+            "state": {
+                "pos": 1234.5,
+                "neg": -1234.5
+            },
+            "frames": [],
+            "variables": [],
+            "redactedPaths": [],
+            "expected": "SEK 1,234.50 | -SEK 1,234.50"
+        },
+        {
+            "name": "currency leaves non-numeric values unchanged",
+            "template": "{{ text | currency:USD }}",
+            "state": {
+                "text": "Custom Quote"
+            },
+            "frames": [],
+            "variables": [],
+            "redactedPaths": [],
+            "expected": "Custom Quote"
+        },
+        {
+            "name": "formats ISO date and ISO datetime prefix with default and custom formats",
+            "template": "{{ d | date }} | {{ dt | date:DD/MM/YYYY }} | {{ d | date:MMM DD, YYYY }}",
+            "state": {
+                "d": "2026-12-21",
+                "dt": "2026-01-05T14:30:00Z"
+            },
+            "frames": [],
+            "variables": [],
+            "redactedPaths": [],
+            "expected": "2026-12-21 | 05/01/2026 | Dec 21, 2026"
+        },
+        {
+            "name": "date accepts valid leap day and leaves invalid Gregorian dates unchanged",
+            "template": "{{ leap | date:DD/MM/YYYY }} | {{ bad1 | date:DD/MM/YYYY }} | {{ bad2 | date:DD/MM/YYYY }} | {{ bad3 | date:MMM DD, YYYY }}",
+            "state": {
+                "leap": "2024-02-29",
+                "bad1": "2026-02-29",
+                "bad2": "2026-02-30",
+                "bad3": "2026-13-01"
+            },
+            "frames": [],
+            "variables": [],
+            "redactedPaths": [],
+            "expected": "29/02/2024 | 2026-02-29 | 2026-02-30 | 2026-13-01"
+        },
+        {
+            "name": "join uses default comma-space and custom quoted separator",
+            "template": "{{ tags | join }} | {{ tags | join:\"; \" }} | {{ mixed | join:\" / \" }}",
+            "state": {
+                "tags": [
+                    "alpha",
+                    "beta",
+                    "gamma"
+                ],
+                "mixed": [
+                    {
+                        "label": "One"
+                    },
+                    {
+                        "name": "Two"
+                    },
+                    "Three",
+                    null
+                ]
+            },
+            "frames": [],
+            "variables": [],
+            "redactedPaths": [],
+            "expected": "alpha, beta, gamma | alpha; beta; gamma | One / Two / Three"
+        },
+        {
+            "name": "count returns array length, 0 for empty/null, and 1 for non-empty scalars or objects",
+            "template": "{{ list | count }}|{{ emptyList | count }}|{{ nilVal | count }}|{{ ws | count }}|{{ zero | count }}|{{ flag | count }}|{{ word | count }}|{{ range | count }}",
+            "state": {
+                "list": [
+                    "a",
+                    "b",
+                    "c"
+                ],
+                "emptyList": [],
+                "nilVal": null,
+                "ws": "  ",
+                "zero": 0,
+                "flag": false,
+                "word": "hi",
+                "range": {
+                    "start": "2026-01-01",
+                    "end": "2026-01-02"
+                }
+            },
+            "frames": [],
+            "variables": [],
+            "redactedPaths": [],
+            "expected": "3|0|0|0|1|1|1|1"
+        },
+        {
+            "name": "coerces booleans, zero, and mixed arrays cleanly",
+            "template": "{{ t }}|{{ f }}|{{ nz }}|{{ mixed }}",
+            "state": {
+                "t": true,
+                "f": false,
+                "nz": 0,
+                "mixed": [
+                    "raw",
+                    42,
+                    {
+                        "label": "VIP"
+                    },
+                    {
+                        "name": "spec.pdf",
+                        "token": "tok_1"
+                    }
+                ]
+            },
+            "frames": [],
+            "variables": [],
+            "redactedPaths": [],
+            "expected": "true|false|0|raw, 42, VIP, spec.pdf"
+        },
+        {
+            "name": "coerces DateRangeValue with en-dash separator",
+            "template": "Trip: {{ dates }}",
+            "state": {
+                "dates": {
+                    "start": "2026-06-01",
+                    "end": "2026-06-14"
+                }
+            },
+            "frames": [],
+            "variables": [],
+            "redactedPaths": [],
+            "expected": "Trip: 2026-06-01 – 2026-06-14"
+        },
+        {
+            "name": "coerces UploadedFilePayload to filename only",
+            "template": "Attachment: {{ resume }}",
+            "state": {
+                "resume": {
+                    "token": "tok_abc123",
+                    "name": "alice-resume.pdf",
+                    "size": 10240,
+                    "mime": "application/pdf"
+                }
+            },
+            "frames": [],
+            "variables": [],
+            "redactedPaths": [],
+            "expected": "Attachment: alice-resume.pdf"
+        },
+        {
+            "name": "coerces label object to label and arbitrary object to empty string",
+            "template": "[{{ opt }}][{{ unknown }}]",
+            "state": {
+                "opt": {
+                    "value": "ent",
+                    "label": "Enterprise"
+                },
+                "unknown": {
+                    "foo": "bar"
+                }
+            },
+            "frames": [],
+            "variables": [],
+            "redactedPaths": [],
+            "expected": "[Enterprise][]"
+        },
+        {
+            "name": "supports escape sequence \\{{ while still interpolating later placeholders",
+            "template": "Literal \\{{ name }} vs real {{ name }}",
+            "state": {
+                "name": "Alice"
+            },
+            "frames": [],
+            "variables": [],
+            "redactedPaths": [],
+            "expected": "Literal {{ name }} vs real Alice"
+        },
+        {
+            "name": "is strictly single-pass and never re-interpolates substituted template syntax",
+            "template": "Note: {{ note }}",
+            "state": {
+                "note": "{{ secret }}",
+                "secret": "TOP_SECRET"
+            },
+            "frames": [],
+            "variables": [],
+            "redactedPaths": [],
+            "expected": "Note: {{ secret }}"
+        },
+        {
+            "name": "returns XSS payload verbatim as plain text without stripping",
+            "template": "Preview: {{ bio }}",
+            "state": {
+                "bio": "<img src=x onerror=alert(1)>"
+            },
+            "frames": [],
+            "variables": [],
+            "redactedPaths": [],
+            "expected": "Preview: <img src=x onerror=alert(1)>"
+        },
+        {
+            "name": "masks redactedPaths root, nested, and variable targets before fallback",
+            "template": "[{{ password }}]|[{{ password | fallback:\"(hidden)\" }}]|[{{ billing.ssn }}]|[{{ $secret_var | fallback:\"redacted\" }}]",
+            "state": {
+                "password": "s3cr3t",
+                "billing": {
+                    "ssn": "999-00-1111"
+                }
+            },
+            "frames": [],
+            "variables": {
+                "secret_var": "internal-key"
+            },
+            "redactedPaths": [
+                "password",
+                "billing.ssn",
+                "$secret_var"
+            ],
+            "expected": "[]|[(hidden)]|[]|[redacted]"
+        },
+        {
+            "name": "blocks prototype-pollution segments and triggers fallback",
+            "template": "{{ __proto__.polluted | fallback:\"safe\" }}|{{ constructor.name | fallback:\"ok\" }}",
+            "state": {
+                "__proto__": {
+                    "polluted": "bad"
+                },
+                "constructor": {
+                    "name": "bad"
+                }
+            },
+            "frames": [],
+            "variables": [],
+            "redactedPaths": [],
+            "expected": "safe|ok"
+        },
+        {
+            "name": "handles quoted pipe and closing braces inside fallback argument",
+            "template": "{{ missing | fallback:\"a | b }} c\" }}",
+            "state": [],
+            "frames": [],
+            "variables": [],
+            "redactedPaths": [],
+            "expected": "a | b }} c"
+        },
+        {
+            "name": "leaves unclosed and empty placeholders literal",
+            "template": "Empty {{ }} and unclosed {{ name",
+            "state": {
+                "name": "Alice"
+            },
+            "frames": [],
+            "variables": [],
+            "redactedPaths": [],
+            "expected": "Empty {{ }} and unclosed {{ name"
+        },
+        {
+            "name": "returns template longer than 8192 characters untouched",
+            "template": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa{{ name }}",
+            "state": {
+                "name": "Alice"
+            },
+            "frames": [],
+            "variables": [],
+            "redactedPaths": [],
+            "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa{{ name }}"
+        },
+        {
+            "name": "replaces at most 64 placeholders and leaves placeholder 65+ literal",
+            "template": "{{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }} {{ x }}",
+            "state": {
+                "x": "v"
+            },
+            "frames": [],
+            "variables": [],
+            "redactedPaths": [],
+            "expected": "v v v v v v v v v v v v v v v v v v v v v v v v v v v v v v v v v v v v v v v v v v v v v v v v v v v v v v v v v v v v v v v v {{ x }} {{ x }}"
+        }
+    ]
+}
