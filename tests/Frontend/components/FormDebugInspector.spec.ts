@@ -8,7 +8,13 @@ import FormDebugInspector, {
 } from '@/components/dev/FormDebugInspector.vue';
 import { FormHttpError } from '@/engine/http';
 import { getByPath, setByPathMutable } from '@/engine/path';
-import type { ActionableErrorPayload, ContainerSchema, FieldSchema } from '@/types';
+import type {
+    ActionableErrorPayload,
+    ContainerSchema,
+    CrossTabMessage,
+    FieldSchema,
+    FormReceiptPayload,
+} from '@/types';
 
 const SECRET_CONTEXT_TOKEN = 'ctx_super_secret_token_never_render';
 
@@ -302,6 +308,22 @@ function createMockRuntime(
             clear: vi.fn(async () => {}),
             cancelPending: vi.fn(),
         },
+        receipt: computed<FormReceiptPayload | null>(() => null),
+        clearReceipt: vi.fn(),
+        history: {
+            canUndo: computed(() => false),
+            canRedo: computed(() => false),
+            undoCount: computed(() => 0),
+            redoCount: computed(() => 0),
+            undo: vi.fn(() => false),
+            redo: vi.fn(() => false),
+            record: vi.fn(),
+            recordImmediate: vi.fn(),
+            clear: vi.fn(),
+        },
+        remoteTabUpdate: computed<CrossTabMessage | null>(() => null),
+        applyRemoteTabUpdate: vi.fn(),
+        dismissRemoteTabUpdate: vi.fn(),
         emitEvent: vi.fn(),
         getValue: (path: string) => getByPath(values, path),
         setValue,
