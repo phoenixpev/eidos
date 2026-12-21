@@ -49,6 +49,11 @@ import type {
     StepRuntimeState,
     StepStatus,
 } from '../types';
+import {
+    clearSubmitActionReloaded,
+    markSubmitActionReloaded,
+} from './internal/formModalSync';
+import { stripExcludedPaths } from './internal/stripExcludedPaths';
 import { useAutosave } from './useAutosave';
 import { useConditions } from './useConditions';
 import { useDirtyGuard } from './useDirtyGuard';
@@ -81,12 +86,6 @@ interface PrecognitionValidateOptions {
 type InertiaScalar = Blob | File | Date | string | number | boolean | null | undefined;
 // Keep InertiaFormData non-recursive so Inertia's FormDataType<T> never hits TS2589.
 type InertiaFormData = Record<string, InertiaScalar>;
-
-const activeReloadFormIds = new Set<string>();
-
-export function didSubmitActionReload(formId: string): boolean {
-    return activeReloadFormIds.has(formId);
-}
 
 interface InertiaSubmitCallbacks {
     errorBag?: string;
@@ -249,13 +248,17 @@ function collectVisibleFieldPaths(
     return paths;
 }
 
-function collectExcludedAutosavePaths(nodes: SchemaNode[], prefix = ''): string[] {
+function collectExcludedPaths(
+    nodes: SchemaNode[],
+    predicate: (field: FieldSchema) => boolean,
+    prefix = '',
+): string[] {
     const excluded: string[] = [];
 
     const walk = (list: SchemaNode[], currentPrefix: string): void => {
         for (const node of list) {
             if (node.nodeType === 'field') {
-                if (node.excludeFromAutosave === true) {
+                if (predicate(node)) {
                     if (currentPrefix) {
                         const rel = node.path.startsWith('$.')
                             ? node.path.slice(2)
@@ -489,7 +492,17 @@ export function useFormBuilder(
     });
 
     const excludeFromAutosavePaths = computed<string[]>(() => {
-        return collectExcludedAutosavePaths(schema.value.schema);
+        return collectExcludedPaths(
+            schema.value.schema,
+            (field) => field.excludeFromAutosave === true,
+        );
+    });
+
+    const excludeFromDraftPaths = computed<string[]>(() => {
+        return collectExcludedPaths(
+            schema.value.schema,
+            (field) => field.excludeFromDrafts === true || field.component === 'password',
+        );
     });
 
     const autosave = useAutosave({
@@ -961,7 +974,7 @@ export function useFormBuilder(
         }
 
         if (didReload) {
-            activeReloadFormIds.add(schema.value.id);
+            markSubmitActionReloaded(schema.value.id);
         }
         try {
             emitEvent('submit-success', {
@@ -970,7 +983,7 @@ export function useFormBuilder(
             });
         } finally {
             if (didReload) {
-                activeReloadFormIds.delete(schema.value.id);
+                clearSubmitActionReloaded(schema.value.id);
             }
         }
     }
@@ -1164,7 +1177,7 @@ export function useFormBuilder(
                         ...(activeDraftId.value ? { draftId: activeDraftId.value } : {}),
                         ...(label !== undefined ? { label } : {}),
                         lastActiveStep: activeStep.value,
-                        values: cloneValue(values),
+                        values: stripExcludedPaths(values, excludeFromDraftPaths.value),
                     },
                 }),
             );

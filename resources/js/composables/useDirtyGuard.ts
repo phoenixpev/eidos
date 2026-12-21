@@ -10,6 +10,66 @@ export interface UseDirtyGuardOptions {
 
 const DEFAULT_MESSAGE = 'You have unsaved changes. Are you sure you want to leave?';
 
+type DirtyGuardBeforeEvent = {
+    detail?: {
+        visit?: {
+            method?: string;
+        };
+    };
+};
+
+interface ActiveGuardEntry {
+    shouldBlock: () => boolean;
+    shouldBypassNonGet: () => boolean;
+    getMessage: () => string;
+}
+
+const activeGuards = new Set<ActiveGuardEntry>();
+let removeSharedRouterListener: VoidFunction | null = null;
+let registeredRouterOn: typeof router.on | null = null;
+
+function handleSharedBefore(event?: DirtyGuardBeforeEvent): boolean | void {
+    const method = event?.detail?.visit?.method?.toLowerCase();
+    const isNonGet = Boolean(method && method !== 'get');
+
+    for (const guard of activeGuards) {
+        if (isNonGet && guard.shouldBypassNonGet()) {
+            continue;
+        }
+        if (!guard.shouldBlock()) {
+            continue;
+        }
+        if (typeof window !== 'undefined' && !window.confirm(guard.getMessage())) {
+            return false;
+        }
+        return;
+    }
+}
+
+function attachSharedRouterListener(): void {
+    if (typeof router?.on !== 'function') {
+        return;
+    }
+    if (removeSharedRouterListener && registeredRouterOn === router.on) {
+        return;
+    }
+    if (removeSharedRouterListener) {
+        removeSharedRouterListener();
+        removeSharedRouterListener = null;
+        registeredRouterOn = null;
+    }
+    registeredRouterOn = router.on;
+    removeSharedRouterListener = router.on('before', handleSharedBefore);
+}
+
+function detachSharedRouterListener(): void {
+    if (removeSharedRouterListener) {
+        removeSharedRouterListener();
+        removeSharedRouterListener = null;
+    }
+    registeredRouterOn = null;
+}
+
 export function useDirtyGuard(options: UseDirtyGuardOptions) {
     const bypassed = shallowRef(false);
 
@@ -53,34 +113,25 @@ export function useDirtyGuard(options: UseDirtyGuardOptions) {
         event.returnValue = '';
     };
 
-    let removeRouterListener: VoidFunction | null = null;
+    const guardEntry: ActiveGuardEntry = {
+        shouldBlock,
+        shouldBypassNonGet: () => Boolean(options.shouldBypass?.()),
+        getMessage,
+    };
 
     if (typeof window !== 'undefined') {
         window.addEventListener('beforeunload', handleBeforeUnload);
-    }
-
-    if (typeof router?.on === 'function') {
-        removeRouterListener = router.on('before', (event) => {
-            const method = event?.detail?.visit?.method?.toLowerCase();
-            if (method && method !== 'get' && options.shouldBypass?.()) {
-                return;
-            }
-            if (!shouldBlock()) {
-                return;
-            }
-            if (typeof window !== 'undefined' && !window.confirm(getMessage())) {
-                return false;
-            }
-        });
+        activeGuards.add(guardEntry);
+        attachSharedRouterListener();
     }
 
     function stop(): void {
         if (typeof window !== 'undefined') {
             window.removeEventListener('beforeunload', handleBeforeUnload);
         }
-        if (removeRouterListener) {
-            removeRouterListener();
-            removeRouterListener = null;
+        activeGuards.delete(guardEntry);
+        if (activeGuards.size === 0) {
+            detachSharedRouterListener();
         }
     }
 
