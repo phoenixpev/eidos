@@ -8,7 +8,9 @@ use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Enums\ClearWhenHidden;
+use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Repeater;
+use Eidos\Forms\Layouts\Step;
 use Eidos\Forms\Support\PathResolver;
 
 /**
@@ -29,6 +31,11 @@ final class HiddenStateCleaner
     public const CONTEXT_VARIABLES_KEY = '__variables';
 
     private const MAX_CASCADE_PASSES = 10;
+
+    public function __construct(
+        private readonly ConditionEvaluator $conditionEvaluator = new ConditionEvaluator,
+        private readonly StepBranchEvaluator $stepBranchEvaluator = new StepBranchEvaluator,
+    ) {}
 
     /**
      * Clean submitted/live state against authorization, visibility, and clearWhenHidden rules.
@@ -137,6 +144,14 @@ final class HiddenStateCleaner
             $snapshot = $cleaned;
             /** @var list<string> $passHiddenPaths */
             $passHiddenPaths = [];
+            /** @var array<string, true> $skippedSteps */
+            $skippedSteps = [];
+            if ($enforceVisibility) {
+                $branchResult = $this->stepBranchEvaluator->evaluate($nodes, $snapshot, $context, $variables);
+                foreach ($branchResult['skippedSteps'] as $stepName) {
+                    $skippedSteps[$stepName] = true;
+                }
+            }
 
             $this->walkNodes(
                 nodes: $nodes,
@@ -153,6 +168,7 @@ final class HiddenStateCleaner
                 currentPrefix: null,
                 variables: $variables,
                 enforceVisibility: $enforceVisibility,
+                skippedSteps: $skippedSteps,
             );
 
             if ($passHiddenPaths !== []) {
@@ -179,6 +195,7 @@ final class HiddenStateCleaner
      * @param  array<string, mixed>  $context
      * @param  list<array<string, mixed>>  $frames
      * @param  array<string, mixed>  $variables
+     * @param  array<string, true>  $skippedSteps
      */
     private function walkNodes(
         array $nodes,
@@ -195,6 +212,7 @@ final class HiddenStateCleaner
         ?string $currentPrefix,
         array $variables = [],
         bool $enforceVisibility = true,
+        array $skippedSteps = [],
     ): void {
         $evalContext = $context;
         if ($frames !== []) {
@@ -222,6 +240,7 @@ final class HiddenStateCleaner
                     currentPrefix: $currentPrefix,
                     variables: $variables,
                     enforceVisibility: $enforceVisibility,
+                    skippedSteps: $skippedSteps,
                 );
 
                 continue;
@@ -256,6 +275,7 @@ final class HiddenStateCleaner
      * @param  array<string, mixed>  $evalContext
      * @param  list<array<string, mixed>>  $frames
      * @param  array<string, mixed>  $variables
+     * @param  array<string, true>  $skippedSteps
      */
     private function walkContainer(
         ContainerContract $container,
@@ -273,13 +293,16 @@ final class HiddenStateCleaner
         ?string $currentPrefix,
         array $variables = [],
         bool $enforceVisibility = true,
+        array $skippedSteps = [],
     ): void {
         $canSee = ! $ancestorCannotSee && $this->nodeCanBeSeen($container, $context);
         $canEdit = ! $ancestorCannotEdit && $this->nodeCanBeEdited($container, $context);
-        $isHidden = $enforceVisibility && ($ancestorHidden || ! $container->isVisible($snapshot, $evalContext));
+        $isSkippedStep = $enforceVisibility && $container instanceof Step && isset($skippedSteps[$container->getName()]);
+        $isHidden = $enforceVisibility && ($ancestorHidden || $isSkippedStep || ! $container->isVisible($snapshot, $evalContext));
         $isRepeater = $this->isRepeater($container);
+        $isBlockBuilder = $container instanceof BlockBuilder;
 
-        $ownSegment = $isRepeater
+        $ownSegment = ($isRepeater || $isBlockBuilder)
             ? $container->getName()
             : $container->getPrefix();
 
@@ -296,6 +319,85 @@ final class HiddenStateCleaner
         } elseif (! $canEdit && $containerPath !== null) {
             $this->restoreOrForget($cleaned, $originalState, $containerPath);
             $hiddenPaths[] = $containerPath;
+        }
+
+        if ($container instanceof BlockBuilder && $containerPath !== null) {
+            if (! $canSee || ! $canEdit) {
+                return;
+            }
+
+            if ($isHidden) {
+                $policy = $this->containerClearPolicy($container);
+                if ($this->shouldClear($policy, $ancestorHidden, $isSubmit)) {
+                    PathResolver::forget($cleaned, $containerPath);
+                    $hiddenPaths[] = $containerPath;
+
+                    return;
+                }
+            }
+
+            $rows = PathResolver::get($snapshot, $containerPath);
+            if (! is_array($rows)) {
+                return;
+            }
+
+            $typeKey = $container->getTypeKey();
+            $dataKey = $container->getDataKey();
+
+            foreach ($rows as $index => $row) {
+                if (! is_array($row)) {
+                    continue;
+                }
+
+                $blockType = $row[$typeKey] ?? null;
+                if (! is_string($blockType)) {
+                    continue;
+                }
+
+                $block = $container->getBlock($blockType);
+                if ($block === null) {
+                    continue;
+                }
+
+                if (! $block->canBeSeen($context)) {
+                    if (array_key_exists($dataKey, $row) && $row[$dataKey] !== []) {
+                        PathResolver::set($cleaned, "{$containerPath}.{$index}.{$dataKey}", []);
+                        $hiddenPaths[] = "{$containerPath}.{$index}.{$dataKey}";
+                    }
+
+                    continue;
+                }
+
+                $visibleCondition = $block->getVisibleCondition();
+                $blockHidden = $isHidden || (
+                    $enforceVisibility
+                    && $visibleCondition !== null
+                    && ! $this->conditionEvaluator->evaluate($visibleCondition, $snapshot, $frames, $variables)
+                );
+                $rawItemData = $row[$dataKey] ?? [];
+                /** @var array<string, mixed> $itemData */
+                $itemData = is_array($rawItemData) ? $rawItemData : [];
+
+                $this->walkNodes(
+                    nodes: $block->getSchema(),
+                    snapshot: $snapshot,
+                    cleaned: $cleaned,
+                    hiddenPaths: $hiddenPaths,
+                    originalState: $originalState,
+                    context: $context,
+                    isSubmit: $isSubmit,
+                    ancestorCannotSee: false,
+                    ancestorCannotEdit: false,
+                    ancestorHidden: $blockHidden,
+                    frames: [...$frames, $itemData],
+                    currentPrefix: "{$containerPath}.{$index}.{$dataKey}",
+                    variables: $variables,
+                    enforceVisibility: $enforceVisibility,
+                    skippedSteps: [],
+                );
+            }
+
+            return;
         }
 
         if ($isRepeater && $containerPath !== null) {
@@ -343,6 +445,7 @@ final class HiddenStateCleaner
                     currentPrefix: "{$containerPath}.{$index}",
                     variables: $variables,
                     enforceVisibility: $enforceVisibility,
+                    skippedSteps: [],
                 );
             }
 
@@ -374,6 +477,7 @@ final class HiddenStateCleaner
             currentPrefix: $nextPrefix,
             variables: $variables,
             enforceVisibility: $enforceVisibility,
+            skippedSteps: $skippedSteps,
         );
     }
 

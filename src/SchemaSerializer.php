@@ -30,6 +30,7 @@ use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
 use Eidos\Forms\Formulas\FormulaParser;
 use Eidos\Forms\Layouts\AbstractContainer;
+use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Persistence\OptimisticLockGuard;
@@ -94,7 +95,7 @@ final class SchemaSerializer
             'request' => $request,
         ];
 
-        $nodes = $form->schema();
+        $nodes = $form->resolvedSchema();
         $computedVariables = $this->serializeComputedVariables($config);
 
         // Draft list + optional active draft hydration.
@@ -176,8 +177,13 @@ final class SchemaSerializer
             modelData: $modelData,
             displayPrefix: null,
             trackingPrefix: null,
+            uploadTrackingPrefix: null,
             unauthorizedPrefix: null,
+            recordUnauthorized: true,
             repeaterPath: null,
+            repeaterDataKey: null,
+            repeaterTypeKey: null,
+            repeaterBlockType: null,
             repeaterFramePrefixes: [],
             ancestorCannotSee: false,
             ancestorCannotEdit: false,
@@ -192,6 +198,8 @@ final class SchemaSerializer
             issuedAt: $now,
             ttlMinutes: $ttlMinutes,
         );
+
+        $serializedSchema = $this->pruneStepJumpTargets($serializedSchema);
 
         if ($unauthorizedPaths !== []) {
             /** @var array<string, mixed> $cleanedInitialValues */
@@ -273,6 +281,12 @@ final class SchemaSerializer
                 'errorDisplay' => $config->getErrorDisplay(),
                 'modal' => $config->getModal(),
                 'shortcuts' => $config->getShortcuts(),
+                'layout' => $config->getLayout()->value,
+                'splitPreview' => $config->getSplitPreview(),
+                'outlineSidebar' => $config->getOutlineSidebar(),
+                'filter' => $config->getFilter(),
+                'bulkEdit' => $config->getBulkEdit(),
+                'conversational' => $config->getConversational(),
             ],
             'validation' => [
                 'mode' => $config->getValidationMode()->value,
@@ -319,7 +333,7 @@ final class SchemaSerializer
             'request' => $request,
         ];
 
-        $this->stripUnauthorizedValuesFromNodes($form->schema(), $authContext, $values);
+        $this->stripUnauthorizedValuesFromNodes($form->resolvedSchema(), $authContext, $values);
     }
 
     /**
@@ -331,7 +345,7 @@ final class SchemaSerializer
     public function extractDefaults(AbstractForm $form, array $context = []): array
     {
         $defaults = [];
-        $this->collectDefaults($form->schema(), $context, null, $defaults);
+        $this->collectDefaults($form->resolvedSchema(), $context, null, $defaults);
 
         return $defaults;
     }
@@ -345,7 +359,7 @@ final class SchemaSerializer
     public function hydrateRecordState(AbstractForm $form, Model $record, array $context = []): array
     {
         $state = [];
-        $this->collectModelValues($form->schema(), $record, $context, null, $state);
+        $this->collectModelValues($form->resolvedSchema(), $record, $context, null, $state);
 
         return $state;
     }
@@ -379,8 +393,13 @@ final class SchemaSerializer
         array $modelData,
         ?string $displayPrefix,
         ?string $trackingPrefix,
+        ?string $uploadTrackingPrefix,
         ?string $unauthorizedPrefix,
+        bool $recordUnauthorized,
         ?string $repeaterPath,
+        ?string $repeaterDataKey,
+        ?string $repeaterTypeKey,
+        ?string $repeaterBlockType,
         array $repeaterFramePrefixes,
         bool $ancestorCannotSee,
         bool $ancestorCannotEdit,
@@ -401,18 +420,128 @@ final class SchemaSerializer
             $canSee = ! $ancestorCannotSee && $this->nodeCanBeSeen($node, $authContext);
 
             if (! $canSee) {
-                $this->recordUnauthorizedPaths($node, $unauthorizedPrefix, $unauthorizedPaths);
+                if ($recordUnauthorized) {
+                    $this->recordUnauthorizedPaths($node, $unauthorizedPrefix, $unauthorizedPaths);
+                }
 
                 continue;
             }
 
             if ($node instanceof ContainerContract) {
                 $containerCanEdit = ! $ancestorCannotEdit && $this->nodeCanBeEdited($node, $authContext);
+
+                if ($node instanceof BlockBuilder) {
+                    $containerDisplayPath = $this->joinPath($displayPrefix, $node->getName());
+                    $containerTrackingPath = $this->joinPath($trackingPrefix, $node->getName());
+                    $containerUploadTrackingPrefix = $this->joinPath($uploadTrackingPrefix, $node->getName()).'.'.$node->getDataKey();
+                    $typeKey = $node->getTypeKey();
+                    $dataKey = $node->getDataKey();
+
+                    $allowedBlocks = [];
+                    foreach ($node->getBlocks() as $block) {
+                        if ($block->canBeSeen($authContext)) {
+                            $allowedBlocks[$block->getType()] = $block;
+                        }
+                    }
+
+                    $existingItems = PathResolver::get($initialValues, $containerTrackingPath);
+                    if (is_array($existingItems)) {
+                        $filteredItems = [];
+                        foreach ($existingItems as $item) {
+                            if (! is_array($item)) {
+                                continue;
+                            }
+
+                            $itemType = $item[$typeKey] ?? null;
+                            if (! is_string($itemType) || ! isset($allowedBlocks[$itemType])) {
+                                continue;
+                            }
+
+                            $filteredItems[] = $item;
+                        }
+
+                        PathResolver::set($initialValues, $containerTrackingPath, array_values($filteredItems));
+                    }
+
+                    $serializedBlocks = [];
+                    foreach ($allowedBlocks as $blockType => $block) {
+                        $blockTrackingPrefix = "{$containerTrackingPath}.{$blockType}.{$dataKey}";
+                        $blockChildren = $this->serializeNodes(
+                            nodes: $block->getSchema(),
+                            authContext: $authContext,
+                            config: $config,
+                            formId: $formId,
+                            routePrefix: $routePrefix,
+                            ownerKey: $ownerKey,
+                            subjectId: $subjectId,
+                            tenantId: $tenantId,
+                            initialValues: $initialValues,
+                            modelData: $modelData,
+                            displayPrefix: null,
+                            trackingPrefix: $blockTrackingPrefix,
+                            uploadTrackingPrefix: $containerUploadTrackingPrefix,
+                            unauthorizedPrefix: null,
+                            recordUnauthorized: false,
+                            repeaterPath: $containerTrackingPath,
+                            repeaterDataKey: $dataKey,
+                            repeaterTypeKey: $typeKey,
+                            repeaterBlockType: $blockType,
+                            repeaterFramePrefixes: [...$repeaterFramePrefixes, $containerTrackingPath],
+                            ancestorCannotSee: false,
+                            ancestorCannotEdit: ! $containerCanEdit,
+                            allowedProviders: $allowedProviders,
+                            allowedUploads: $allowedUploads,
+                            allowedLookups: $allowedLookups,
+                            allowedCreateForms: $allowedCreateForms,
+                            fieldEditability: $fieldEditability,
+                            readOnlyValues: $readOnlyValues,
+                            deprecatedFields: $deprecatedFields,
+                            unauthorizedPaths: $unauthorizedPaths,
+                            issuedAt: $issuedAt,
+                            ttlMinutes: $ttlMinutes,
+                        );
+
+                        $serializedBlocks[] = [
+                            'type' => $block->getType(),
+                            'label' => $block->getLabel(),
+                            'description' => $block->getDescription(),
+                            'icon' => $block->getIcon(),
+                            'maxInstances' => $block->getMaxInstances(),
+                            'conditions' => [
+                                'visible' => $block->getVisibleCondition()?->toArray(),
+                            ],
+                            'children' => $blockChildren,
+                        ];
+                    }
+
+                    $containerContext = [
+                        ...$authContext,
+                        'path' => $containerDisplayPath,
+                        'formId' => $formId,
+                        'routePrefix' => $routePrefix,
+                    ];
+
+                    $serializedContainer = $node->toArray($containerContext, []);
+                    $serializedContainer['path'] = $containerDisplayPath;
+                    if (! isset($serializedContainer['props']) || ! is_array($serializedContainer['props'])) {
+                        $serializedContainer['props'] = [];
+                    }
+                    $serializedContainer['props']['blocks'] = $serializedBlocks;
+                    if (! $containerCanEdit) {
+                        $serializedContainer['readonly'] = true;
+                    }
+
+                    $serialized[] = $this->normalizeEmptyProps($serializedContainer);
+
+                    continue;
+                }
+
                 $isRepeater = $node instanceof Repeater;
 
                 if ($isRepeater) {
                     $containerDisplayPath = $this->joinPath($displayPrefix, $node->getName());
                     $containerTrackingPath = $this->joinPath($trackingPrefix, $node->getName());
+                    $containerUploadTrackingPath = $this->joinPath($uploadTrackingPrefix, $node->getName());
                     $containerUnauthorizedPrefix = $this->joinPath($unauthorizedPrefix, $node->getName()).'.*';
 
                     $children = $this->serializeNodes(
@@ -428,8 +557,13 @@ final class SchemaSerializer
                         modelData: $modelData,
                         displayPrefix: null,
                         trackingPrefix: $containerTrackingPath,
+                        uploadTrackingPrefix: $containerUploadTrackingPath,
                         unauthorizedPrefix: $containerUnauthorizedPrefix,
+                        recordUnauthorized: $recordUnauthorized,
                         repeaterPath: $containerTrackingPath,
+                        repeaterDataKey: null,
+                        repeaterTypeKey: null,
+                        repeaterBlockType: null,
                         repeaterFramePrefixes: [...$repeaterFramePrefixes, $containerTrackingPath],
                         ancestorCannotSee: false,
                         ancestorCannotEdit: ! $containerCanEdit,
@@ -471,6 +605,9 @@ final class SchemaSerializer
                 $nextTrackingPrefix = $groupPrefix !== null && $groupPrefix !== ''
                     ? $this->joinPath($trackingPrefix, $groupPrefix)
                     : $trackingPrefix;
+                $nextUploadTrackingPrefix = $groupPrefix !== null && $groupPrefix !== ''
+                    ? $this->joinPath($uploadTrackingPrefix, $groupPrefix)
+                    : $uploadTrackingPrefix;
                 $nextUnauthorizedPrefix = $groupPrefix !== null && $groupPrefix !== ''
                     ? $this->joinPath($unauthorizedPrefix, $groupPrefix)
                     : $unauthorizedPrefix;
@@ -488,8 +625,13 @@ final class SchemaSerializer
                     modelData: $modelData,
                     displayPrefix: $nextDisplayPrefix,
                     trackingPrefix: $nextTrackingPrefix,
+                    uploadTrackingPrefix: $nextUploadTrackingPrefix,
                     unauthorizedPrefix: $nextUnauthorizedPrefix,
+                    recordUnauthorized: $recordUnauthorized,
                     repeaterPath: $repeaterPath,
+                    repeaterDataKey: $repeaterDataKey,
+                    repeaterTypeKey: $repeaterTypeKey,
+                    repeaterBlockType: $repeaterBlockType,
                     repeaterFramePrefixes: $repeaterFramePrefixes,
                     ancestorCannotSee: false,
                     ancestorCannotEdit: ! $containerCanEdit,
@@ -563,7 +705,14 @@ final class SchemaSerializer
                     $fieldContext['remoteEndpoint'] = "/{$routePrefix}/{$formId}/fields/{$trackingPath}/options";
 
                     $selectedValues = $repeaterPath !== null
-                        ? $this->collectRepeaterFieldValues($initialValues, $repeaterPath, $displayPath)
+                        ? $this->collectRepeaterFieldValues(
+                            initialValues: $initialValues,
+                            repeaterPath: $repeaterPath,
+                            fieldName: $displayPath,
+                            repeaterDataKey: $repeaterDataKey,
+                            repeaterTypeKey: $repeaterTypeKey,
+                            repeaterBlockType: $repeaterBlockType,
+                        )
                         : $this->normalizeOptionValues(PathResolver::get($initialValues, $trackingPath));
 
                     if ($selectedValues !== []) {
@@ -588,9 +737,10 @@ final class SchemaSerializer
                 }
 
                 if ($node instanceof FileUpload) {
+                    $uploadTrackingPath = $this->joinPath($uploadTrackingPrefix, $node->getName());
                     $fieldContext['uploadEndpoint'] = "/{$routePrefix}/{$formId}/uploads/temp";
-                    if ($fieldCanEdit && ! in_array($trackingPath, $allowedUploads, true)) {
-                        $allowedUploads[] = $trackingPath;
+                    if ($fieldCanEdit && ! in_array($uploadTrackingPath, $allowedUploads, true)) {
+                        $allowedUploads[] = $uploadTrackingPath;
                     }
                 }
 
@@ -675,6 +825,15 @@ final class SchemaSerializer
                 continue;
             }
 
+            if ($node instanceof BlockBuilder) {
+                $path = $this->joinPath($prefix, $node->getName());
+                if (! PathResolver::exists($defaults, $path)) {
+                    PathResolver::set($defaults, $path, []);
+                }
+
+                continue;
+            }
+
             if ($node instanceof Repeater) {
                 $path = $this->joinPath($prefix, $node->getName());
                 if (! PathResolver::exists($defaults, $path)) {
@@ -722,6 +881,51 @@ final class SchemaSerializer
     ): void {
         foreach ($nodes as $node) {
             if (! $this->nodeCanBeSeen($node, $context)) {
+                continue;
+            }
+
+            if ($node instanceof BlockBuilder) {
+                $path = $this->joinPath($prefix, $node->getName());
+                $attribute = $this->readAttribute($source, $node->getName());
+                if (! $attribute['exists'] || ! is_array($attribute['value'])) {
+                    continue;
+                }
+
+                $typeKey = $node->getTypeKey();
+                $dataKey = $node->getDataKey();
+                $hydratedItems = [];
+                foreach ($attribute['value'] as $item) {
+                    if (! is_array($item)) {
+                        continue;
+                    }
+
+                    $blockType = $item[$typeKey] ?? null;
+                    if (! is_string($blockType)) {
+                        continue;
+                    }
+
+                    $block = $node->getBlock($blockType);
+                    if ($block === null || ! $block->canBeSeen($context)) {
+                        continue;
+                    }
+
+                    $rawData = $item[$dataKey] ?? [];
+                    if (! is_array($rawData)) {
+                        $rawData = [];
+                    }
+
+                    /** @var array<string, mixed> $rawData */
+                    $hydratedData = [];
+                    $this->collectModelValues($block->getSchema(), $rawData, $context, null, $hydratedData);
+
+                    $hydratedItems[] = [
+                        $typeKey => $blockType,
+                        $dataKey => $hydratedData,
+                    ];
+                }
+
+                PathResolver::set($state, $path, $hydratedItems);
+
                 continue;
             }
 
@@ -975,6 +1179,12 @@ final class SchemaSerializer
      */
     private function recordUnauthorizedPaths(NodeContract $node, ?string $trackingPrefix, array &$unauthorizedPaths): void
     {
+        if ($node instanceof BlockBuilder) {
+            $unauthorizedPaths[] = $this->joinPath($trackingPrefix, $node->getName());
+
+            return;
+        }
+
         if ($node instanceof Repeater) {
             $unauthorizedPaths[] = $this->joinPath($trackingPrefix, $node->getName());
 
@@ -1096,6 +1306,11 @@ final class SchemaSerializer
                 continue;
             }
 
+            if ($node instanceof BlockBuilder) {
+                // Visible BlockBuilder items are stripped per block type by stripUnauthorizedRepeaterChildValues().
+                continue;
+            }
+
             if ($node instanceof Repeater) {
                 // Visible repeater rows are stripped recursively by stripUnauthorizedRepeaterChildValues().
                 continue;
@@ -1125,6 +1340,60 @@ final class SchemaSerializer
     ): void {
         foreach ($nodes as $node) {
             if (! $this->nodeCanBeSeen($node, $authContext)) {
+                continue;
+            }
+
+            if ($node instanceof BlockBuilder) {
+                $containerPath = $this->joinPath($prefix, $node->getName());
+                $items = PathResolver::get($data, $containerPath);
+                if (! is_array($items)) {
+                    continue;
+                }
+
+                $typeKey = $node->getTypeKey();
+                $dataKey = $node->getDataKey();
+                $allowedBlocks = [];
+                $unauthorizedByType = [];
+                foreach ($node->getBlocks() as $block) {
+                    if (! $block->canBeSeen($authContext)) {
+                        continue;
+                    }
+
+                    $blockType = $block->getType();
+                    $allowedBlocks[$blockType] = $block;
+                    $blockUnauthorized = [];
+                    $this->collectUnauthorizedNodePaths($block->getSchema(), $authContext, null, $blockUnauthorized);
+                    $unauthorizedByType[$blockType] = $blockUnauthorized;
+                }
+
+                $filteredItems = [];
+                foreach ($items as $item) {
+                    if (! is_array($item)) {
+                        continue;
+                    }
+
+                    $itemType = $item[$typeKey] ?? null;
+                    if (! is_string($itemType) || ! isset($allowedBlocks[$itemType])) {
+                        continue;
+                    }
+
+                    $rawItemData = $item[$dataKey] ?? [];
+                    /** @var array<string, mixed> $itemData */
+                    $itemData = is_array($rawItemData) ? $rawItemData : [];
+
+                    $childUnauthorized = $unauthorizedByType[$itemType];
+                    if ($childUnauthorized !== []) {
+                        /** @var array<string, mixed> $itemData */
+                        $itemData = PathResolver::forgetAtPaths($itemData, $childUnauthorized);
+                    }
+
+                    $this->stripUnauthorizedRepeaterChildValues($allowedBlocks[$itemType]->getSchema(), $authContext, $itemData, null);
+                    $item[$dataKey] = $itemData;
+                    $filteredItems[] = $item;
+                }
+
+                PathResolver::set($data, $containerPath, array_values($filteredItems));
+
                 continue;
             }
 
@@ -1329,8 +1598,14 @@ final class SchemaSerializer
      * @param  array<string, mixed>  $initialValues
      * @return list<int|string>
      */
-    private function collectRepeaterFieldValues(array $initialValues, ?string $repeaterPath, string $fieldName): array
-    {
+    private function collectRepeaterFieldValues(
+        array $initialValues,
+        ?string $repeaterPath,
+        string $fieldName,
+        ?string $repeaterDataKey = null,
+        ?string $repeaterTypeKey = null,
+        ?string $repeaterBlockType = null,
+    ): array {
         if ($repeaterPath === null || $repeaterPath === '') {
             return [];
         }
@@ -1346,7 +1621,22 @@ final class SchemaSerializer
                 continue;
             }
 
-            foreach ($this->normalizeOptionValues(PathResolver::get($row, $fieldName)) as $val) {
+            if ($repeaterDataKey !== null) {
+                if ($repeaterTypeKey !== null && $repeaterBlockType !== null && ($row[$repeaterTypeKey] ?? null) !== $repeaterBlockType) {
+                    continue;
+                }
+
+                $targetRow = $row[$repeaterDataKey] ?? null;
+                if (! is_array($targetRow)) {
+                    continue;
+                }
+
+                $raw = PathResolver::get($targetRow, $fieldName);
+            } else {
+                $raw = PathResolver::get($row, $fieldName);
+            }
+
+            foreach ($this->normalizeOptionValues($raw) as $val) {
                 if (! in_array($val, $values, true)) {
                     $values[] = $val;
                 }
@@ -1797,6 +2087,23 @@ final class SchemaSerializer
             if ($node instanceof ContainerContract) {
                 $cannotEdit = $ancestorCannotEdit || ! $this->nodeCanBeEdited($node, $authContext);
 
+                if ($node instanceof BlockBuilder) {
+                    $containerPath = $this->joinPath($trackingPrefix, $node->getName());
+                    $dataKey = $node->getDataKey();
+                    foreach ($node->getBlocks() as $block) {
+                        $this->collectFieldEditability(
+                            nodes: $block->getSchema(),
+                            authContext: $authContext,
+                            trackingPrefix: "{$containerPath}.{$block->getType()}.{$dataKey}",
+                            ancestorCannotSee: $cannotSee || ! $block->canBeSeen($authContext),
+                            ancestorCannotEdit: $cannotEdit,
+                            editability: $editability,
+                        );
+                    }
+
+                    continue;
+                }
+
                 if ($node instanceof Repeater) {
                     $containerPath = $this->joinPath($trackingPrefix, $node->getName());
                     $this->collectFieldEditability(
@@ -1837,6 +2144,120 @@ final class SchemaSerializer
                 }
             }
         }
+    }
+
+    /**
+     * Prune Step jump rules targeting steps omitted from the serialized schema (e.g. canSee(false)).
+     *
+     * @param  list<array<string, mixed>>  $nodes
+     * @return list<array<string, mixed>>
+     */
+    private function pruneStepJumpTargets(array $nodes): array
+    {
+        /** @var array<string, true> $visibleStepNames */
+        $visibleStepNames = [];
+        $this->collectSerializedStepNames($nodes, $visibleStepNames);
+
+        if ($visibleStepNames === []) {
+            return $nodes;
+        }
+
+        return $this->filterSerializedStepJumpRules($nodes, $visibleStepNames);
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $nodes
+     * @param  array<string, true>  $visibleStepNames
+     */
+    private function collectSerializedStepNames(array $nodes, array &$visibleStepNames): void
+    {
+        foreach ($nodes as $node) {
+            if (($node['nodeType'] ?? null) !== 'container') {
+                continue;
+            }
+
+            $component = $node['component'] ?? null;
+            if ($component === 'repeater' || $component === 'table_repeater' || $component === 'block_builder') {
+                continue;
+            }
+
+            if ($component === 'step') {
+                $name = $node['name'] ?? null;
+                if (is_string($name) && $name !== '') {
+                    $visibleStepNames[$name] = true;
+                }
+
+                continue;
+            }
+
+            $children = $node['children'] ?? null;
+            if (is_array($children)) {
+                /** @var list<array<string, mixed>> $children */
+                $this->collectSerializedStepNames($children, $visibleStepNames);
+            }
+        }
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $nodes
+     * @param  array<string, true>  $visibleStepNames
+     * @return list<array<string, mixed>>
+     */
+    private function filterSerializedStepJumpRules(array $nodes, array $visibleStepNames): array
+    {
+        $filtered = [];
+
+        foreach ($nodes as $node) {
+            if (($node['nodeType'] ?? null) === 'container') {
+                $component = $node['component'] ?? null;
+
+                if ($component === 'step') {
+                    if (
+                        isset($node['props'])
+                        && is_array($node['props'])
+                        && isset($node['props']['jumpRules'])
+                        && is_array($node['props']['jumpRules'])
+                    ) {
+                        $keptRules = [];
+                        foreach ($node['props']['jumpRules'] as $rule) {
+                            if (! is_array($rule)) {
+                                continue;
+                            }
+
+                            $ruleType = $rule['type'] ?? null;
+                            if ($ruleType === 'end_early') {
+                                $keptRules[] = $rule;
+
+                                continue;
+                            }
+
+                            if ($ruleType === 'jump') {
+                                $target = $rule['target'] ?? null;
+                                if (is_string($target) && isset($visibleStepNames[$target])) {
+                                    $keptRules[] = $rule;
+                                }
+                            }
+                        }
+
+                        $node['props']['jumpRules'] = array_values($keptRules);
+                    }
+                } elseif (
+                    $component !== 'repeater'
+                    && $component !== 'table_repeater'
+                    && $component !== 'block_builder'
+                    && isset($node['children'])
+                    && is_array($node['children'])
+                ) {
+                    /** @var list<array<string, mixed>> $children */
+                    $children = $node['children'];
+                    $node['children'] = $this->filterSerializedStepJumpRules($children, $visibleStepNames);
+                }
+            }
+
+            $filtered[] = $node;
+        }
+
+        return $filtered;
     }
 
     private function resolveFieldLocalizedString(AbstractField $field, string $value): string

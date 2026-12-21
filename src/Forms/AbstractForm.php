@@ -7,6 +7,7 @@ namespace Eidos\Forms\Forms;
 use Carbon\CarbonImmutable;
 use Eidos\Forms\Actions\AbstractAction;
 use Eidos\Forms\Actions\ActionArea;
+use Eidos\Forms\Conditions\StepBranchEvaluator;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
@@ -16,15 +17,25 @@ use Eidos\Forms\Drivers\Autosave\AutosaveKey;
 use Eidos\Forms\Drivers\Autosave\AutosaveManager;
 use Eidos\Forms\Drivers\Draft\DraftKey;
 use Eidos\Forms\Drivers\Draft\DraftManager;
+use Eidos\Forms\Enums\FormMode;
 use Eidos\Forms\Enums\PostSubmitBehavior;
 use Eidos\Forms\Events\FormSubmitted;
+use Eidos\Forms\Exceptions\FormBuilderException;
 use Eidos\Forms\Exceptions\FormValidationException;
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Exceptions\OptimisticLockException;
 use Eidos\Forms\Export\JsonSchemaExporter;
 use Eidos\Forms\Fields\AbstractField;
+use Eidos\Forms\Fields\CheckboxGroup;
+use Eidos\Forms\Fields\Combobox;
 use Eidos\Forms\Fields\DateRangePicker;
 use Eidos\Forms\Fields\FileUpload;
+use Eidos\Forms\Fields\MultiSelect;
+use Eidos\Forms\Fields\TagInput;
+use Eidos\Forms\Formulas\FormulaAst;
+use Eidos\Forms\Formulas\FormulaEvaluator;
+use Eidos\Forms\Formulas\FormulaParser;
+use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Persistence\DtoHydrator;
@@ -40,6 +51,7 @@ use Eidos\Forms\Support\FieldEncryption;
 use Eidos\Forms\Support\IdHelper;
 use Eidos\Forms\Support\PathResolver;
 use Eidos\Forms\Support\Redactor;
+use Eidos\Forms\Support\SchemaPatcher;
 use Eidos\Forms\Support\TenantContext;
 use Eidos\Forms\Testing\TestableForm;
 use Eidos\Forms\Validation\ActionableError;
@@ -60,12 +72,18 @@ use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use ReflectionClass;
 use stdClass;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 
 abstract class AbstractForm
 {
     public const INTERNAL_KEYS = ['contextToken', '_contextToken', '_action', '_method', '_token', 'acknowledged_warnings'];
 
     private const CLIENT_ONLY_AUTOSAVE_DRIVERS = ['local_storage', 'session_storage', 'null'];
+
+    private const MAX_BULK_RECORDS = 1000;
+
+    /** @var list<string> */
+    private const FORBIDDEN_PATH_SEGMENTS = ['__proto__', 'constructor', 'prototype'];
 
     protected int $version = 1;
 
@@ -74,6 +92,17 @@ abstract class AbstractForm
     protected ?string $draftId = null;
 
     private ?FormConfig $resolvedConfig = null;
+
+    private ?string $earlyEndOutcome = null;
+
+    /** @var list<int|string> */
+    private array $bulkRecordIds = [];
+
+    /** @var array<string, 'unchanged'|'set'|'clear'> */
+    private array $bulkModes = [];
+
+    /** @var array<string, mixed>|null */
+    private ?array $lastValidatedData = null;
 
     /** @var array<string, list<string>> */
     private array $externalErrors = [];
@@ -133,6 +162,59 @@ abstract class AbstractForm
      * @return list<NodeContract>
      */
     abstract public function schema(): array;
+
+    /**
+     * Optionally mutate a deep-cloned schema tree via SchemaPatcher without mutating base definitions.
+     */
+    protected function patchSchema(SchemaPatcher $patch): void {}
+
+    /**
+     * Resolve the form schema after applying patchSchema() and FormConfig::mergeSchema().
+     *
+     * @return list<NodeContract>
+     */
+    final public function resolvedSchema(): array
+    {
+        $patcher = SchemaPatcher::make($this->schema());
+        $this->patchSchema($patcher);
+
+        foreach ($this->getConfig()->getMergedSchemas() as $merge) {
+            $patcher->append($merge['nodes'], $merge['into']);
+        }
+
+        return $patcher->apply();
+    }
+
+    public function getEarlyEndOutcome(): ?string
+    {
+        return $this->earlyEndOutcome;
+    }
+
+    /**
+     * @return list<int|string>
+     */
+    public function getBulkRecordIds(): array
+    {
+        return $this->bulkRecordIds;
+    }
+
+    /**
+     * @return array<string, 'unchanged'|'set'|'clear'>
+     */
+    public function getBulkModes(): array
+    {
+        return $this->bulkModes;
+    }
+
+    /**
+     * @internal
+     *
+     * @return array<string, mixed>|null
+     */
+    public function getLastValidatedData(): ?array
+    {
+        return $this->lastValidatedData;
+    }
 
     public function actions(): ActionArea
     {
@@ -465,7 +547,7 @@ abstract class AbstractForm
         }
 
         $hydrated = [];
-        $this->hydrateKnownNodes($this->schema(), $data, $data, null, $hydrated);
+        $this->hydrateKnownNodes($this->resolvedSchema(), $data, $data, null, $hydrated);
 
         return $hydrated;
     }
@@ -480,7 +562,7 @@ abstract class AbstractForm
     public function extractPersistableData(array $validated, array $state): array
     {
         $persistable = [];
-        $this->extractNodes($this->schema(), $validated, $state, null, $persistable);
+        $this->extractNodes($this->resolvedSchema(), $validated, $state, null, $persistable);
 
         return $persistable;
     }
@@ -539,8 +621,59 @@ abstract class AbstractForm
     {
         $container = $this->resolveContainer();
         $config = $this->getConfig();
-        $input = $this->extractRequestPayload($request);
-        $input = $this->beforeValidate($input);
+        $nodes = $this->resolvedSchema();
+        $rawInput = $this->extractRequestPayload($request);
+        $input = $rawInput;
+
+        if ($config->getMode() === FormMode::BulkEdit) {
+            $bulkConfig = $config->getBulkEdit();
+            $rawModes = $rawInput[$bulkConfig['modesKey']] ?? null;
+            unset($input[$bulkConfig['recordIdsKey']], $input[$bulkConfig['modesKey']]);
+
+            if (is_array($rawModes)) {
+                $authContext = [
+                    'user' => $request->user(),
+                    'record' => $this->record,
+                    'form' => $this,
+                    'request' => $request,
+                ];
+                $editableMap = [];
+                $this->collectBulkEditableFields($nodes, $authContext, null, false, false, false, false, $editableMap);
+
+                $bulkInput = [];
+                $activeKeys = [];
+                $clearedPaths = [];
+                foreach ($rawModes as $fieldPath => $mode) {
+                    if (! is_string($fieldPath) || ! isset($editableMap[$fieldPath])) {
+                        continue;
+                    }
+
+                    if ($mode === 'clear') {
+                        $activeKeys[] = $fieldPath;
+                        $clearedPaths[$fieldPath] = $editableMap[$fieldPath]['multi'] ? [] : null;
+                        PathResolver::set($bulkInput, $fieldPath, $clearedPaths[$fieldPath]);
+                    } elseif ($mode === 'set') {
+                        $activeKeys[] = $fieldPath;
+                        if (PathResolver::exists($input, $fieldPath)) {
+                            PathResolver::set($bulkInput, $fieldPath, PathResolver::get($input, $fieldPath));
+                        }
+                    }
+                }
+
+                $input = $this->beforeValidate($bulkInput);
+                foreach ($clearedPaths as $clearedPath => $clearedValue) {
+                    PathResolver::set($input, $clearedPath, $clearedValue);
+                }
+
+                if ($onlyKeys === null && $activeKeys !== []) {
+                    $onlyKeys = $activeKeys;
+                }
+            } else {
+                $input = $this->beforeValidate($input);
+            }
+        } else {
+            $input = $this->beforeValidate($input);
+        }
 
         if ($onlyKeys === null && $request->hasHeader('Precognition-Validate-Only')) {
             $header = (string) $request->header('Precognition-Validate-Only', '');
@@ -581,7 +714,7 @@ abstract class AbstractForm
         $validator = $container->make(FormValidator::class);
 
         return $validator->validate(
-            nodes: $this->schema(),
+            nodes: $nodes,
             data: $input,
             formId: $this->id(),
             formMessages: $this->messages(),
@@ -655,6 +788,16 @@ abstract class AbstractForm
             throw ValidationException::withMessages([
                 '_conflict' => [$this->optimisticLockMessage($container, $exception)],
             ])->errorBag($this->errorBag());
+        } catch (FormBuilderException $exception) {
+            if ($exception->statusCode === 403 && $exception->errorCode === 'forbidden_inline_field') {
+                if ($request->expectsJson() && ! $request->header('X-Inertia')) {
+                    return new JsonResponse($exception->toArray(), 403);
+                }
+
+                throw new HttpException(403, $exception->getMessage(), $exception);
+            }
+
+            throw $exception;
         }
 
         if ($liveResponse !== null) {
@@ -678,6 +821,12 @@ abstract class AbstractForm
         ?AbstractAction $matchedAction,
     ): array {
         $this->clearExternalErrors();
+        $this->earlyEndOutcome = null;
+        $this->bulkRecordIds = [];
+        $this->bulkModes = [];
+        $this->lastValidatedData = null;
+
+        $nodes = $this->resolvedSchema();
 
         $authContext = [
             'user' => $request->user(),
@@ -690,12 +839,69 @@ abstract class AbstractForm
         $expectsPlainJson = $request->expectsJson() && ! $request->header('X-Inertia');
 
         $rawInput = $this->extractRequestPayload($request);
-        $input = $this->beforeValidate($rawInput);
 
         $serializer = $this->resolveSerializer($container);
         $originalState = $this->record !== null
             ? $serializer->hydrateRecordState($this, $this->record, $authContext)
             : [];
+
+        /** @var list<string>|null $onlyKeys */
+        $onlyKeys = null;
+        /** @var array<string, array{multi: bool, mappedKeys: array{start: string, end: string}|null}>|null $bulkEditableMap */
+        $bulkEditableMap = null;
+        /** @var array{mappedKeys: array{start: string, end: string}|null}|null $inlineTarget */
+        $inlineTarget = null;
+        $inlineField = null;
+
+        if ($request->hasHeader('X-Form-Inline-Field')) {
+            $rawInlineField = $request->header('X-Form-Inline-Field');
+            $candidate = is_string($rawInlineField) ? trim($rawInlineField) : '';
+
+            if (
+                $config->getMode() === FormMode::BulkEdit
+                || ! $this->isValidFieldPath($candidate)
+            ) {
+                throw new FormBuilderException(
+                    $this->translatedError($container, 'form-builder::form-builder.errors.forbidden_inline_field', [], 'You are not allowed to modify this field.'),
+                    'forbidden_inline_field',
+                    403,
+                );
+            }
+
+            $inlineTarget = $this->resolveInlineEditableTarget($nodes, $candidate, $authContext, $originalState, $rawInput);
+            if ($inlineTarget === null) {
+                throw new FormBuilderException(
+                    $this->translatedError($container, 'form-builder::form-builder.errors.forbidden_inline_field', [], 'You are not allowed to modify this field.'),
+                    'forbidden_inline_field',
+                    403,
+                );
+            }
+
+            $inlineField = $candidate;
+            $onlyKeys = [$inlineField];
+
+            $validationInput = $originalState;
+            if (PathResolver::exists($rawInput, $inlineField)) {
+                PathResolver::set($validationInput, $inlineField, PathResolver::get($rawInput, $inlineField));
+            } else {
+                PathResolver::forget($validationInput, $inlineField);
+            }
+
+            $input = $this->beforeValidate($validationInput);
+        } elseif ($config->getMode() === FormMode::BulkEdit) {
+            $bulkPrepared = $this->prepareBulkEditSubmission($container, $config, $nodes, $rawInput, $authContext, $expectsPlainJson);
+            $this->bulkRecordIds = $bulkPrepared['recordIds'];
+            $this->bulkModes = $bulkPrepared['modes'];
+            $onlyKeys = $bulkPrepared['activeKeys'];
+            $bulkEditableMap = $bulkPrepared['editableMap'];
+
+            $input = $this->beforeValidate($bulkPrepared['input']);
+            foreach ($bulkPrepared['clearedPaths'] as $clearedPath => $clearedValue) {
+                PathResolver::set($input, $clearedPath, $clearedValue);
+            }
+        } else {
+            $input = $this->beforeValidate($rawInput);
+        }
 
         $rawKey = $this->record?->getKey();
         $subjectId = is_int($rawKey) || is_string($rawKey) ? $rawKey : null;
@@ -713,19 +919,21 @@ abstract class AbstractForm
 
         $validator = $container->make(FormValidator::class);
 
+        $today = CarbonImmutable::now($config->getTimezone())->toDateString();
+
         $validation = $validator->validate(
-            nodes: $this->schema(),
+            nodes: $nodes,
             data: $input,
             formId: $this->id(),
             formMessages: $this->messages(),
             originalState: $originalState,
             context: $authContext,
-            onlyKeys: null,
+            onlyKeys: $onlyKeys,
             bailByDefault: $config->bailsByDefault(),
             optionContext: $optionContext,
             isSubmit: true,
             computedVariables: $config->getComputedVariables(),
-            today: CarbonImmutable::now($config->getTimezone())->toDateString(),
+            today: $today,
             formSoftRules: $this->softRules(),
             formSoftMessages: $this->softMessages(),
             formActionableMessages: $this->actionableMessages(),
@@ -768,12 +976,25 @@ abstract class AbstractForm
         }
 
         $validated = $validation['data'];
+        $this->lastValidatedData = $validated;
+
+        if (StepBranchEvaluator::hasStepJumpRules($nodes)) {
+            $branchVariables = $this->evaluateComputedVariablesForBranching($container, $config, $validated, $today);
+            $branchResult = (new StepBranchEvaluator)->evaluate($nodes, $validated, $authContext, $branchVariables);
+            $this->earlyEndOutcome = $branchResult['earlyEndOutcome'];
+        }
+
         $persistable = $this->extractPersistableData($validated, $validated);
+        if ($inlineField !== null && $inlineTarget !== null) {
+            $persistable = $this->filterPersistableToInlineField($persistable, $inlineField, $inlineTarget['mappedKeys']);
+        } elseif ($bulkEditableMap !== null && $onlyKeys !== null) {
+            $persistable = $this->filterPersistableToPaths($persistable, $onlyKeys, $bulkEditableMap);
+        }
         $persistable = $this->beforeSave($persistable);
 
         $transactions = $container->make(FormTransactionManager::class);
 
-        $result = $transactions->run(function () use ($container, $config, $payload, $transactions, $authContext, &$persistable, $validated, $validation, $expectsPlainJson): mixed {
+        $result = $transactions->run(function () use ($container, $config, $payload, $transactions, $authContext, $nodes, &$persistable, $validated, $validation, $expectsPlainJson): mixed {
             if ($this->record !== null && $this->record->exists && $config->usesOptimisticLock()) {
                 $guard = $container->make(OptimisticLockGuard::class);
 
@@ -784,14 +1005,14 @@ abstract class AbstractForm
                 );
             }
 
-            $this->promoteUploads($container, $persistable, $payload, $transactions);
+            $this->promoteUploads($container, $persistable, $payload, $transactions, $nodes);
 
             $dtoClass = $config->getDtoClass();
             if ($dtoClass !== null) {
                 $hydrator = $container->make(DtoHydrator::class);
 
                 if ($this->record !== null) {
-                    $this->persistRecord($container, $persistable, $validated, $authContext);
+                    $this->persistRecord($container, $persistable, $validated, $authContext, $nodes);
                 }
 
                 $dto = $hydrator->hydrate($dtoClass, $persistable);
@@ -799,7 +1020,7 @@ abstract class AbstractForm
                 $handled = $this->handle($dto);
             } else {
                 if ($this->record !== null) {
-                    $this->persistRecord($container, $persistable, $validated, $authContext);
+                    $this->persistRecord($container, $persistable, $validated, $authContext, $nodes);
                 }
 
                 $handled = $this->handle($persistable);
@@ -865,9 +1086,15 @@ abstract class AbstractForm
      * @param  array<string, mixed>  $persistable
      * @param  array<string, mixed>  $validated
      * @param  array<string, mixed>  $authContext
+     * @param  list<NodeContract>|null  $nodes
      */
-    private function persistRecord(Container $container, array $persistable, array $validated, array $authContext = []): void
-    {
+    private function persistRecord(
+        Container $container,
+        array $persistable,
+        array $validated,
+        array $authContext = [],
+        ?array $nodes = null,
+    ): void {
         if ($this->record === null) {
             return;
         }
@@ -877,7 +1104,7 @@ abstract class AbstractForm
         $this->record = $persister->persist(
             record: $this->record,
             data: $persistable,
-            schema: $this->schema(),
+            schema: $nodes ?? $this->resolvedSchema(),
             state: $validated,
             context: $authContext,
         );
@@ -885,12 +1112,14 @@ abstract class AbstractForm
 
     /**
      * @param  array<string, mixed>  $persistable
+     * @param  list<NodeContract>|null  $nodes
      */
     private function promoteUploads(
         Container $container,
         array &$persistable,
         ContextTokenPayload $payload,
         FormTransactionManager $transactions,
+        ?array $nodes = null,
     ): void {
         if ($payload->allowedUploads === []) {
             return;
@@ -902,7 +1131,7 @@ abstract class AbstractForm
 
         $uploadStore = $container->make(TempUploadStore::class);
 
-        $this->promoteNodeUploads($this->schema(), $persistable, $payload, $uploadStore, $transactions, null, null);
+        $this->promoteNodeUploads($nodes ?? $this->resolvedSchema(), $persistable, $payload, $uploadStore, $transactions, null, null);
     }
 
     /**
@@ -919,6 +1148,47 @@ abstract class AbstractForm
         ?string $trackingPrefix,
     ): void {
         foreach ($nodes as $node) {
+            if ($node instanceof BlockBuilder) {
+                $containerPath = $this->joinPath($dataPrefix, $node->getName());
+                $containerTracking = $this->joinPath($trackingPrefix, $node->getName()).'.'.$node->getDataKey();
+                $items = PathResolver::get($data, $containerPath);
+                if (! is_array($items)) {
+                    continue;
+                }
+
+                $typeKey = $node->getTypeKey();
+                $dataKey = $node->getDataKey();
+                foreach ($items as $index => $item) {
+                    if (! is_array($item)) {
+                        continue;
+                    }
+
+                    $blockType = $item[$typeKey] ?? null;
+                    if (! is_string($blockType)) {
+                        continue;
+                    }
+
+                    $block = $node->getBlock($blockType);
+                    if ($block === null) {
+                        continue;
+                    }
+
+                    $itemData = $item[$dataKey] ?? null;
+                    if (! is_array($itemData)) {
+                        continue;
+                    }
+
+                    /** @var array<string, mixed> $itemData */
+                    $this->promoteNodeUploads($block->getSchema(), $itemData, $payload, $uploadStore, $transactions, null, $containerTracking);
+                    $item[$dataKey] = $itemData;
+                    $items[$index] = $item;
+                }
+
+                PathResolver::set($data, $containerPath, $items);
+
+                continue;
+            }
+
             if ($node instanceof Repeater) {
                 $containerPath = $this->joinPath($dataPrefix, $node->getName());
                 $containerTracking = $this->joinPath($trackingPrefix, $node->getName());
@@ -1411,6 +1681,48 @@ abstract class AbstractForm
         array &$hydrated,
     ): void {
         foreach ($nodes as $node) {
+            if ($node instanceof BlockBuilder) {
+                $path = $this->joinPath($prefix, $node->getName());
+                $resolved = $this->readWithAliasFallback($source, $rootSource, $prefix, $node->getName(), []);
+                if (! $resolved['exists'] || ! is_array($resolved['value'])) {
+                    continue;
+                }
+
+                $typeKey = $node->getTypeKey();
+                $dataKey = $node->getDataKey();
+                $items = [];
+                foreach ($resolved['value'] as $item) {
+                    if (! is_array($item)) {
+                        continue;
+                    }
+
+                    $blockType = $item[$typeKey] ?? null;
+                    if (! is_string($blockType)) {
+                        continue;
+                    }
+
+                    $block = $node->getBlock($blockType);
+                    if ($block === null) {
+                        continue;
+                    }
+
+                    $rawData = $item[$dataKey] ?? [];
+                    /** @var array<string, mixed> $rawData */
+                    $rawData = is_array($rawData) ? $rawData : [];
+                    $hydratedData = [];
+                    $this->hydrateKnownNodes($block->getSchema(), $rawData, $rootSource, null, $hydratedData);
+
+                    $items[] = [
+                        $typeKey => $blockType,
+                        $dataKey => $hydratedData,
+                    ];
+                }
+
+                PathResolver::set($hydrated, $path, $items);
+
+                continue;
+            }
+
             if ($node instanceof Repeater) {
                 $path = $this->joinPath($prefix, $node->getName());
                 $resolved = $this->readWithAliasFallback($source, $rootSource, $prefix, $node->getName(), []);
@@ -1523,6 +1835,52 @@ abstract class AbstractForm
         array &$persistable,
     ): void {
         foreach ($nodes as $node) {
+            if ($node instanceof BlockBuilder) {
+                $containerPath = $this->joinPath($prefix, $node->getName());
+                if (! PathResolver::exists($validated, $containerPath)) {
+                    continue;
+                }
+
+                $items = PathResolver::get($validated, $containerPath);
+                if (! is_array($items)) {
+                    continue;
+                }
+
+                $typeKey = $node->getTypeKey();
+                $dataKey = $node->getDataKey();
+                $extractedItems = [];
+                foreach ($items as $item) {
+                    if (! is_array($item)) {
+                        continue;
+                    }
+
+                    $blockType = $item[$typeKey] ?? null;
+                    if (! is_string($blockType)) {
+                        continue;
+                    }
+
+                    $block = $node->getBlock($blockType);
+                    if ($block === null) {
+                        continue;
+                    }
+
+                    $rawData = $item[$dataKey] ?? [];
+                    /** @var array<string, mixed> $rawData */
+                    $rawData = is_array($rawData) ? $rawData : [];
+                    $extractedData = [];
+                    $this->extractNodes($block->getSchema(), $rawData, $state, null, $extractedData);
+
+                    $extractedItems[] = [
+                        $typeKey => $blockType,
+                        $dataKey => $extractedData,
+                    ];
+                }
+
+                PathResolver::set($persistable, $containerPath, $extractedItems);
+
+                continue;
+            }
+
             if ($node instanceof Repeater) {
                 $containerPath = $this->joinPath($prefix, $node->getName());
                 if (! PathResolver::exists($validated, $containerPath)) {
@@ -1621,7 +1979,7 @@ abstract class AbstractForm
     private function collectSecurityPaths(callable $predicate): array
     {
         $paths = [];
-        $this->walkSecurityPaths($this->schema(), null, $predicate, $paths);
+        $this->walkSecurityPaths($this->resolvedSchema(), null, $predicate, $paths);
 
         return array_values(array_unique($paths));
     }
@@ -1634,6 +1992,15 @@ abstract class AbstractForm
     private function walkSecurityPaths(array $nodes, ?string $prefix, callable $predicate, array &$paths): void
     {
         foreach ($nodes as $node) {
+            if ($node instanceof BlockBuilder) {
+                $nextPrefix = $this->joinPath($prefix, $node->getName()).'.*.'.$node->getDataKey();
+                foreach ($node->getBlocks() as $block) {
+                    $this->walkSecurityPaths($block->getSchema(), $nextPrefix, $predicate, $paths);
+                }
+
+                continue;
+            }
+
             if ($node instanceof Repeater) {
                 $nextPrefix = $this->joinPath($prefix, $node->getName()).'.*';
                 $this->walkSecurityPaths([...$node->getChildren(), ...$node->getPivotSchema()], $nextPrefix, $predicate, $paths);
@@ -1656,6 +2023,579 @@ abstract class AbstractForm
                 $paths[] = $this->joinPath($prefix, $node->getName());
             }
         }
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $rawInput
+     * @param  array<string, mixed>  $authContext
+     * @return array{
+     *     recordIds: list<int|string>,
+     *     modes: array<string, 'unchanged'|'set'|'clear'>,
+     *     activeKeys: list<string>,
+     *     input: array<string, mixed>,
+     *     clearedPaths: array<string, mixed>,
+     *     editableMap: array<string, array{multi: bool, mappedKeys: array{start: string, end: string}|null}>,
+     * }
+     */
+    private function prepareBulkEditSubmission(
+        Container $container,
+        FormConfig $config,
+        array $nodes,
+        array $rawInput,
+        array $authContext,
+        bool $expectsPlainJson,
+    ): array {
+        $bulkConfig = $config->getBulkEdit();
+        $recordIdsKey = $bulkConfig['recordIdsKey'];
+        $modesKey = $bulkConfig['modesKey'];
+
+        /** @var array<string, list<string>> $errors */
+        $errors = [];
+
+        $rawRecordIds = $rawInput[$recordIdsKey] ?? null;
+        /** @var list<int|string> $recordIds */
+        $recordIds = [];
+        if (! is_array($rawRecordIds) || $rawRecordIds === []) {
+            $errors[$recordIdsKey][] = $this->translatedError(
+                $container,
+                'form-builder::form-builder.errors.bulk_no_records',
+                [],
+                'Select at least one record to update.',
+            );
+        } elseif (count($rawRecordIds) > self::MAX_BULK_RECORDS) {
+            $errors[$recordIdsKey][] = $this->translatedError(
+                $container,
+                'form-builder::form-builder.errors.bulk_too_many_records',
+                ['max' => (string) self::MAX_BULK_RECORDS],
+                'You can update at most '.self::MAX_BULK_RECORDS.' records at a time.',
+            );
+        } else {
+            /** @var array<string, true> $seenIds */
+            $seenIds = [];
+            foreach ($rawRecordIds as $rawId) {
+                if (! is_int($rawId) && (! is_string($rawId) || trim($rawId) === '')) {
+                    $errors[$recordIdsKey][] = $this->translatedError(
+                        $container,
+                        'form-builder::form-builder.errors.bulk_invalid_record_id',
+                        [],
+                        'One or more selected record identifiers are invalid.',
+                    );
+
+                    break;
+                }
+
+                $dedupeKey = (is_int($rawId) ? 'i:' : 's:').$rawId;
+                if (! isset($seenIds[$dedupeKey])) {
+                    $seenIds[$dedupeKey] = true;
+                    $recordIds[] = $rawId;
+                }
+            }
+        }
+
+        /** @var array<string, array{multi: bool, mappedKeys: array{start: string, end: string}|null}> $editableMap */
+        $editableMap = [];
+        $this->collectBulkEditableFields($nodes, $authContext, null, false, false, false, false, $editableMap);
+
+        $rawModes = $rawInput[$modesKey] ?? null;
+        /** @var array<string, 'unchanged'|'set'|'clear'> $modes */
+        $modes = [];
+        /** @var list<string> $activeKeys */
+        $activeKeys = [];
+
+        if (is_array($rawModes)) {
+            foreach ($rawModes as $fieldPath => $mode) {
+                if (! is_string($fieldPath) || ! $this->isValidFieldPath($fieldPath) || ! isset($editableMap[$fieldPath])) {
+                    $safeField = is_string($fieldPath) ? $fieldPath : get_debug_type($fieldPath);
+                    $errors["{$modesKey}.{$safeField}"][] = $this->translatedError(
+                        $container,
+                        'form-builder::form-builder.errors.bulk_invalid_field',
+                        ['field' => $safeField],
+                        "You are not allowed to bulk edit field {$safeField}.",
+                    );
+
+                    continue;
+                }
+
+                if ($mode !== 'unchanged' && $mode !== 'set' && $mode !== 'clear') {
+                    $errors["{$modesKey}.{$fieldPath}"][] = $this->translatedError(
+                        $container,
+                        'form-builder::form-builder.errors.bulk_invalid_mode',
+                        ['field' => $fieldPath],
+                        "Invalid bulk edit mode for field {$fieldPath}.",
+                    );
+
+                    continue;
+                }
+
+                $modes[$fieldPath] = $mode;
+                if ($mode === 'set' || $mode === 'clear') {
+                    $activeKeys[] = $fieldPath;
+                }
+            }
+        }
+
+        if ($activeKeys === []) {
+            $errors['_bulk'][] = $this->translatedError(
+                $container,
+                'form-builder::form-builder.errors.bulk_no_fields',
+                [],
+                'Choose at least one field to update or clear.',
+            );
+        }
+
+        if ($errors !== []) {
+            throw FormValidationException::fromFeedback(
+                errors: $errors,
+                errorBag: $this->errorBag(),
+                asJsonResponse: $expectsPlainJson,
+                formId: $this->id(),
+            );
+        }
+
+        $bulkInput = [];
+        $clearedPaths = [];
+        foreach ($activeKeys as $activePath) {
+            if ($modes[$activePath] === 'clear') {
+                $clearedValue = $editableMap[$activePath]['multi'] ? [] : null;
+                $clearedPaths[$activePath] = $clearedValue;
+                PathResolver::set($bulkInput, $activePath, $clearedValue);
+            } elseif (PathResolver::exists($rawInput, $activePath)) {
+                PathResolver::set($bulkInput, $activePath, PathResolver::get($rawInput, $activePath));
+            }
+        }
+
+        return [
+            'recordIds' => $recordIds,
+            'modes' => $modes,
+            'activeKeys' => $activeKeys,
+            'input' => $bulkInput,
+            'clearedPaths' => $clearedPaths,
+            'editableMap' => $editableMap,
+        ];
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $authContext
+     * @param  array<string, array{multi: bool, mappedKeys: array{start: string, end: string}|null}>  $editableMap
+     */
+    private function collectBulkEditableFields(
+        array $nodes,
+        array $authContext,
+        ?string $prefix,
+        bool $ancestorCannotSee,
+        bool $ancestorCannotEdit,
+        bool $ancestorReadonly,
+        bool $ancestorDisabled,
+        array &$editableMap,
+    ): void {
+        foreach ($nodes as $node) {
+            $cannotSee = $ancestorCannotSee || (method_exists($node, 'canBeSeen') && $node->canBeSeen($authContext) === false);
+            $cannotEdit = $ancestorCannotEdit || (method_exists($node, 'canBeEdited') && $node->canBeEdited($authContext) === false);
+            $isReadonly = $ancestorReadonly || (method_exists($node, 'isReadonly') && $node->isReadonly() === true);
+            $isDisabled = $ancestorDisabled || (method_exists($node, 'isDisabled') && $node->isDisabled() === true);
+
+            if ($node instanceof Repeater || $node instanceof BlockBuilder) {
+                if (! $cannotSee && ! $cannotEdit && ! $isReadonly && ! $isDisabled) {
+                    $path = $this->joinPath($prefix, $node->getName());
+                    if ($path !== '') {
+                        $editableMap[$path] = [
+                            'multi' => true,
+                            'mappedKeys' => null,
+                        ];
+                    }
+                }
+
+                continue;
+            }
+
+            if ($node instanceof ContainerContract) {
+                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
+                    ? $this->joinPath($prefix, $groupPrefix)
+                    : $prefix;
+
+                $this->collectBulkEditableFields(
+                    nodes: $node->getChildren(),
+                    authContext: $authContext,
+                    prefix: $nextPrefix,
+                    ancestorCannotSee: $cannotSee,
+                    ancestorCannotEdit: $cannotEdit,
+                    ancestorReadonly: $isReadonly,
+                    ancestorDisabled: $isDisabled,
+                    editableMap: $editableMap,
+                );
+
+                continue;
+            }
+
+            if (! $node instanceof FieldContract) {
+                continue;
+            }
+
+            if ($node instanceof AbstractField && $node->getFormula() !== null) {
+                continue;
+            }
+
+            if ($cannotSee || $cannotEdit || $isReadonly || $isDisabled) {
+                continue;
+            }
+
+            $path = $this->joinPath($prefix, $node->getName());
+            if ($path === '') {
+                continue;
+            }
+
+            $editableMap[$path] = [
+                'multi' => $this->isMultiValueField($node),
+                'mappedKeys' => $node instanceof DateRangePicker ? $node->getMappedKeys() : null,
+            ];
+        }
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $authContext
+     * @param  array<string, mixed>  $originalState
+     * @param  array<string, mixed>  $rawInput
+     * @return array{mappedKeys: array{start: string, end: string}|null}|null
+     */
+    private function resolveInlineEditableTarget(
+        array $nodes,
+        string $targetPath,
+        array $authContext,
+        array $originalState,
+        array $rawInput,
+        ?string $prefix = null,
+        bool $ancestorCannotSee = false,
+        bool $ancestorCannotEdit = false,
+        bool $ancestorReadonly = false,
+        bool $ancestorDisabled = false,
+    ): ?array {
+        foreach ($nodes as $node) {
+            $cannotSee = $ancestorCannotSee || (method_exists($node, 'canBeSeen') && $node->canBeSeen($authContext) === false);
+            $cannotEdit = $ancestorCannotEdit || (method_exists($node, 'canBeEdited') && $node->canBeEdited($authContext) === false);
+            $isReadonly = $ancestorReadonly || (method_exists($node, 'isReadonly') && $node->isReadonly() === true);
+            $isDisabled = $ancestorDisabled || (method_exists($node, 'isDisabled') && $node->isDisabled() === true);
+
+            if ($node instanceof BlockBuilder) {
+                $containerPath = $this->joinPath($prefix, $node->getName());
+                $dataKey = $node->getDataKey();
+                $pattern = '/^'.preg_quote($containerPath, '/').'\.(\d+)\.'.preg_quote($dataKey, '/').'\./';
+                if (preg_match($pattern, $targetPath, $matches) === 1) {
+                    if ($cannotSee || $cannotEdit || $isReadonly || $isDisabled) {
+                        return null;
+                    }
+
+                    $itemIndex = $matches[1];
+                    $itemSource = $this->record !== null ? $originalState : $rawInput;
+                    $item = PathResolver::get($itemSource, "{$containerPath}.{$itemIndex}");
+                    if (! is_array($item)) {
+                        return null;
+                    }
+
+                    $blockType = $item[$node->getTypeKey()] ?? null;
+                    if (! is_string($blockType)) {
+                        return null;
+                    }
+
+                    $block = $node->getBlock($blockType);
+                    if ($block === null || ! $block->canBeSeen($authContext)) {
+                        return null;
+                    }
+
+                    return $this->resolveInlineEditableTarget(
+                        nodes: $block->getSchema(),
+                        targetPath: $targetPath,
+                        authContext: $authContext,
+                        originalState: $originalState,
+                        rawInput: $rawInput,
+                        prefix: "{$containerPath}.{$itemIndex}.{$dataKey}",
+                        ancestorCannotSee: false,
+                        ancestorCannotEdit: false,
+                        ancestorReadonly: false,
+                        ancestorDisabled: false,
+                    );
+                }
+
+                continue;
+            }
+
+            if ($node instanceof Repeater) {
+                $containerPath = $this->joinPath($prefix, $node->getName());
+                $pattern = '/^'.preg_quote($containerPath, '/').'\.(\d+)\./';
+                if (preg_match($pattern, $targetPath, $matches) === 1) {
+                    if ($cannotSee || $cannotEdit || $isReadonly || $isDisabled) {
+                        return null;
+                    }
+
+                    $rowIndex = $matches[1];
+
+                    return $this->resolveInlineEditableTarget(
+                        nodes: [...$node->getChildren(), ...$node->getPivotSchema()],
+                        targetPath: $targetPath,
+                        authContext: $authContext,
+                        originalState: $originalState,
+                        rawInput: $rawInput,
+                        prefix: "{$containerPath}.{$rowIndex}",
+                        ancestorCannotSee: false,
+                        ancestorCannotEdit: false,
+                        ancestorReadonly: false,
+                        ancestorDisabled: false,
+                    );
+                }
+
+                continue;
+            }
+
+            if ($node instanceof ContainerContract) {
+                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
+                    ? $this->joinPath($prefix, $groupPrefix)
+                    : $prefix;
+
+                $found = $this->resolveInlineEditableTarget(
+                    nodes: $node->getChildren(),
+                    targetPath: $targetPath,
+                    authContext: $authContext,
+                    originalState: $originalState,
+                    rawInput: $rawInput,
+                    prefix: $nextPrefix,
+                    ancestorCannotSee: $cannotSee,
+                    ancestorCannotEdit: $cannotEdit,
+                    ancestorReadonly: $isReadonly,
+                    ancestorDisabled: $isDisabled,
+                );
+
+                if ($found !== null) {
+                    return $found;
+                }
+
+                continue;
+            }
+
+            if (! $node instanceof FieldContract) {
+                continue;
+            }
+
+            $fieldPath = $this->joinPath($prefix, $node->getName());
+            if ($fieldPath !== $targetPath) {
+                continue;
+            }
+
+            if (
+                $cannotSee
+                || $cannotEdit
+                || $isReadonly
+                || $isDisabled
+                || ($node instanceof AbstractField && $node->getFormula() !== null)
+            ) {
+                return null;
+            }
+
+            return [
+                'mappedKeys' => $node instanceof DateRangePicker ? $node->getMappedKeys() : null,
+            ];
+        }
+
+        return null;
+    }
+
+    /**
+     * @param  array<string, mixed>  $persistable
+     * @param  array{start: string, end: string}|null  $mappedKeys
+     * @return array<string, mixed>
+     */
+    private function filterPersistableToInlineField(array $persistable, string $fieldPath, ?array $mappedKeys): array
+    {
+        $filtered = [];
+
+        if ($mappedKeys !== null) {
+            $dotPos = strrpos($fieldPath, '.');
+            $parentPrefix = $dotPos !== false ? substr($fieldPath, 0, $dotPos) : null;
+            foreach ([$mappedKeys['start'], $mappedKeys['end']] as $mappedKey) {
+                $mappedPath = $this->joinPath($parentPrefix, $mappedKey);
+                if (PathResolver::exists($persistable, $mappedPath)) {
+                    PathResolver::set($filtered, $mappedPath, PathResolver::get($persistable, $mappedPath));
+                }
+            }
+
+            return $filtered;
+        }
+
+        if (PathResolver::exists($persistable, $fieldPath)) {
+            PathResolver::set($filtered, $fieldPath, PathResolver::get($persistable, $fieldPath));
+        }
+
+        return $filtered;
+    }
+
+    /**
+     * @param  array<string, mixed>  $persistable
+     * @param  list<string>  $activeKeys
+     * @param  array<string, array{multi: bool, mappedKeys: array{start: string, end: string}|null}>  $editableMap
+     * @return array<string, mixed>
+     */
+    private function filterPersistableToPaths(array $persistable, array $activeKeys, array $editableMap): array
+    {
+        $filtered = [];
+
+        foreach ($activeKeys as $activeKey) {
+            $mappedKeys = $editableMap[$activeKey]['mappedKeys'] ?? null;
+            if ($mappedKeys !== null) {
+                $dotPos = strrpos($activeKey, '.');
+                $parentPrefix = $dotPos !== false ? substr($activeKey, 0, $dotPos) : null;
+                foreach ([$mappedKeys['start'], $mappedKeys['end']] as $mappedKey) {
+                    $mappedPath = $this->joinPath($parentPrefix, $mappedKey);
+                    if (PathResolver::exists($persistable, $mappedPath)) {
+                        PathResolver::set($filtered, $mappedPath, PathResolver::get($persistable, $mappedPath));
+                    }
+                }
+
+                continue;
+            }
+
+            if (PathResolver::exists($persistable, $activeKey)) {
+                PathResolver::set($filtered, $activeKey, PathResolver::get($persistable, $activeKey));
+            }
+        }
+
+        return $filtered;
+    }
+
+    private function isMultiValueField(FieldContract $field): bool
+    {
+        return $field instanceof MultiSelect
+            || $field instanceof CheckboxGroup
+            || $field instanceof TagInput
+            || ($field instanceof Combobox && $field->isMultiple())
+            || ($field instanceof FileUpload && $field->isMultiple());
+    }
+
+    private function isValidFieldPath(string $path): bool
+    {
+        if ($path === '' || strlen($path) > 256 || preg_match('/[\x00-\x1F\x7F]/', $path) === 1) {
+            return false;
+        }
+
+        foreach (explode('.', $path) as $segment) {
+            if ($segment === '' || in_array($segment, self::FORBIDDEN_PATH_SEGMENTS, true)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * @param  array<string, mixed>  $state
+     * @return array<string, mixed>
+     */
+    private function evaluateComputedVariablesForBranching(
+        Container $container,
+        FormConfig $config,
+        array $state,
+        string $today,
+    ): array {
+        $rawVariables = $config->getComputedVariables();
+        if ($rawVariables === []) {
+            return [];
+        }
+
+        $parser = $container->bound(FormulaParser::class)
+            ? $container->make(FormulaParser::class)
+            : new FormulaParser;
+        $evaluator = $container->bound(FormulaEvaluator::class)
+            ? $container->make(FormulaEvaluator::class)
+            : new FormulaEvaluator($parser);
+
+        /** @var array<string, array{name: string, ast: FormulaAst, variables: list<string>}> $parsed */
+        $parsed = [];
+        foreach ($rawVariables as $name => $expression) {
+            $ast = $parser->parse($expression);
+            $parsed[$name] = [
+                'name' => $name,
+                'ast' => $ast,
+                'variables' => $ast->getDependencies()['variables'],
+            ];
+        }
+
+        /** @var array<string, 0|1|2> $visitState */
+        $visitState = [];
+        /** @var list<array{name: string, ast: FormulaAst}> $sorted */
+        $sorted = [];
+
+        foreach (array_keys($parsed) as $name) {
+            $this->visitBranchingVariable($name, $parsed, $visitState, $sorted);
+        }
+
+        /** @var array<string, mixed> $variables */
+        $variables = [];
+        foreach ($sorted as $entry) {
+            $variables[$entry['name']] = $evaluator->evaluate(
+                formula: $entry['ast'],
+                state: $state,
+                frames: [],
+                variables: $variables,
+                today: $today,
+            );
+        }
+
+        return $variables;
+    }
+
+    /**
+     * @param  array<string, array{name: string, ast: FormulaAst, variables: list<string>}>  $parsed
+     * @param  array<string, 0|1|2>  $visitState
+     * @param  list<array{name: string, ast: FormulaAst}>  $sorted
+     */
+    private function visitBranchingVariable(
+        string $name,
+        array $parsed,
+        array &$visitState,
+        array &$sorted,
+    ): void {
+        $status = $visitState[$name] ?? 0;
+        if ($status !== 0) {
+            return;
+        }
+
+        $visitState[$name] = 1;
+        foreach ($parsed[$name]['variables'] as $dependency) {
+            if (isset($parsed[$dependency])) {
+                $this->visitBranchingVariable($dependency, $parsed, $visitState, $sorted);
+            }
+        }
+
+        $visitState[$name] = 2;
+        $sorted[] = [
+            'name' => $parsed[$name]['name'],
+            'ast' => $parsed[$name]['ast'],
+        ];
+    }
+
+    /**
+     * @param  array<string, string>  $replace
+     */
+    private function translatedError(Container $container, string $key, array $replace, string $fallback): string
+    {
+        if ($container->bound('translator')) {
+            $translator = $container->make('translator');
+            if ($translator->has($key)) {
+                $translated = $translator->get($key, $replace);
+                if (is_string($translated)) {
+                    return $translated;
+                }
+            }
+        }
+
+        $formatted = $fallback;
+        foreach ($replace as $name => $value) {
+            $formatted = str_replace(":{$name}", $value, $formatted);
+        }
+
+        return $formatted;
     }
 
     /**
