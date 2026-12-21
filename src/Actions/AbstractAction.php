@@ -9,6 +9,7 @@ use Eidos\Forms\Conditions\Condition;
 use Eidos\Forms\Conditions\ConditionEvaluator;
 use Eidos\Forms\Conditions\HiddenStateCleaner;
 use Eidos\Forms\Enums\PostSubmitBehavior;
+use Eidos\Forms\Support\ShortcutValidator;
 use InvalidArgumentException;
 
 abstract class AbstractAction
@@ -37,6 +38,8 @@ abstract class AbstractAction
     protected ?ConfirmDialog $confirm = null;
 
     protected ?string $url = null;
+
+    protected ?string $shortcut = null;
 
     protected ?PostSubmitBehavior $postSubmit = null;
 
@@ -95,6 +98,11 @@ abstract class AbstractAction
     public function getUrl(): ?string
     {
         return $this->url;
+    }
+
+    public function getShortcut(): ?string
+    {
+        return $this->shortcut;
     }
 
     public function getPostSubmit(): ?PostSubmitBehavior
@@ -282,6 +290,20 @@ abstract class AbstractAction
         return $this;
     }
 
+    public function shortcut(?string $combo): static
+    {
+        if ($combo === null) {
+            $this->shortcut = null;
+
+            return $this;
+        }
+
+        ShortcutValidator::assertValid($combo);
+        $this->shortcut = ShortcutValidator::normalize($combo);
+
+        return $this;
+    }
+
     /**
      * @param  array<string, mixed>  $context
      * @return array<string, mixed>
@@ -302,6 +324,7 @@ abstract class AbstractAction
             ],
             'confirm' => $this->confirm?->toArray(),
             'url' => $this->url,
+            'shortcut' => $this->shortcut,
             'postSubmit' => $this->postSubmit?->value,
             'preserveFields' => $this->preserveFields,
             'reloadOnly' => $this->reloadOnly,
