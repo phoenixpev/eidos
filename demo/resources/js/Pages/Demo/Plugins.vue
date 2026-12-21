@@ -6,7 +6,7 @@ import {
 } from '@eidos/laravel-forms';
 import { Head } from '@inertiajs/vue3';
 import { Check, Copy } from '@lucide/vue';
-import { computed, onBeforeUnmount, onMounted, shallowRef, useTemplateRef } from 'vue';
+import { computed, onBeforeUnmount, shallowRef, useTemplateRef } from 'vue';
 import DemoLayout from '../../Layouts/DemoLayout.vue';
 
 defineOptions({ layout: DemoLayout });
@@ -33,7 +33,6 @@ const formRef = useTemplateRef<InstanceType<typeof FormRenderer>>('formRef');
 
 const previewMode = shallowRef<'submitted' | 'live'>('submitted');
 const submittedJson = shallowRef<string | null>(null);
-const liveJson = shallowRef<string>(formatJsonSafely(props.form.initialValues));
 const submittedAt = shallowRef<string | null>(null);
 const submitStatus = shallowRef<'idle' | 'success' | 'error'>('idle');
 const submitErrorCount = shallowRef<number>(0);
@@ -54,10 +53,6 @@ function captureCurrentJson(): string {
     return formatJsonSafely(snapshot);
 }
 
-onMounted(() => {
-    liveJson.value = captureCurrentJson();
-});
-
 onBeforeUnmount(() => {
     isUnmounted = true;
     if (copyResetTimer !== null) {
@@ -66,14 +61,14 @@ onBeforeUnmount(() => {
     }
 });
 
-const displayedJson = computed<string | null>(() =>
-    previewMode.value === 'live' ? liveJson.value : submittedJson.value,
-);
-
-function selectLivePreview(): void {
-    previewMode.value = 'live';
-    liveJson.value = captureCurrentJson();
-}
+// Read runtime.values only while on the Live tab so Submitted avoids eager JSON.stringify.
+const displayedJson = computed<string | null>(() => {
+    if (previewMode.value !== 'live') {
+        return submittedJson.value;
+    }
+    const values = formRef.value?.runtime.values ?? props.form.initialValues;
+    return formatJsonSafely(values);
+});
 
 const copyButtonLabel = computed<string>(() => {
     if (copyState.value === 'copied') {
@@ -85,14 +80,18 @@ const copyButtonLabel = computed<string>(() => {
     return 'Copy JSON';
 });
 
-function handleFieldChange(): void {
-    liveJson.value = captureCurrentJson();
-}
+const copyButtonAriaLabel = computed<string>(() => {
+    if (copyState.value === 'copied') {
+        return 'Copied JSON preview';
+    }
+    if (copyState.value === 'error') {
+        return 'Copy failed — retry JSON preview';
+    }
+    return 'Copy JSON preview';
+});
 
 function handleSubmitSuccess(): void {
-    const json = captureCurrentJson();
-    liveJson.value = json;
-    submittedJson.value = json;
+    submittedJson.value = captureCurrentJson();
     submittedAt.value = new Date().toLocaleTimeString();
     submitStatus.value = 'success';
     submitErrorCount.value = 0;
@@ -153,7 +152,7 @@ async function copyPreviewJson(): Promise<void> {
     copyResetTimer = setTimeout(() => {
         copyState.value = 'idle';
         copyResetTimer = null;
-    }, 2000);
+    }, ok ? 2000 : 5000);
 }
 </script>
 
@@ -204,7 +203,7 @@ async function copyPreviewJson(): Promise<void> {
                 <FormRenderer
                     ref="formRef"
                     :schema="props.form"
-                    @field-change="handleFieldChange"
+                    :base-heading-level="3"
                     @submit-success="handleSubmitSuccess"
                     @submit-error="handleSubmitError"
                 />
@@ -249,7 +248,7 @@ async function copyPreviewJson(): Promise<void> {
                                     ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-slate-100'
                                     : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
                             "
-                            @click="selectLivePreview"
+                            @click="previewMode = 'live'"
                         >
                             Live
                         </button>
@@ -267,12 +266,18 @@ async function copyPreviewJson(): Promise<void> {
 
                 <p
                     v-else-if="submitStatus === 'success' && submittedAt"
-                    role="status"
-                    aria-live="polite"
                     class="text-xs text-fb-success"
                 >
                     Submitted at {{ submittedAt }}.
                 </p>
+
+                <span class="sr-only" role="status" aria-live="polite" aria-atomic="true">
+                    {{ submitStatus === 'success' && submittedAt ? `Submitted at ${submittedAt}.` : '' }}
+                </span>
+
+                <span class="sr-only" role="status" aria-live="polite" aria-atomic="true">
+                    {{ copyState === 'copied' ? 'JSON copied to clipboard.' : copyState === 'error' ? 'Failed to copy JSON.' : '' }}
+                </span>
 
                 <div v-if="displayedJson" class="space-y-2">
                     <div class="flex items-center justify-between gap-2">
@@ -281,7 +286,7 @@ async function copyPreviewJson(): Promise<void> {
                         </span>
                         <button
                             type="button"
-                            :aria-label="copyState === 'copied' ? 'JSON copied' : 'Copy JSON preview'"
+                            :aria-label="copyButtonAriaLabel"
                             class="fb-touch-target inline-flex items-center gap-1.5 rounded-[var(--radius-fb-input)] border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-800 motion-safe:transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
                             @click="copyPreviewJson"
                         >
@@ -292,7 +297,10 @@ async function copyPreviewJson(): Promise<void> {
                     </div>
 
                     <pre
-                        class="max-h-[36rem] overflow-auto rounded-[var(--radius-fb-input)] border border-slate-200 bg-slate-50 p-3 font-mono text-xs whitespace-pre-wrap break-words text-slate-800 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-200"
+                        tabindex="0"
+                        role="region"
+                        aria-label="Form JSON payload preview"
+                        class="max-h-[36rem] overflow-auto rounded-[var(--radius-fb-input)] border border-slate-200 bg-slate-50 p-3 font-mono text-xs whitespace-pre-wrap break-words text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-200"
                     >{{ displayedJson }}</pre>
                 </div>
 

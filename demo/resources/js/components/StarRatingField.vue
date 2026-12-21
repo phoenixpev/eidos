@@ -208,7 +208,6 @@ function handleGroupFocusOut(event: FocusEvent): void {
                     :aria-readonly="readonly ? 'true' : undefined"
                     :aria-disabled="disabled ? 'true' : undefined"
                     :aria-busy="loading ? 'true' : undefined"
-                    data-slot="field-input"
                     class="inline-flex flex-wrap items-center gap-1"
                     @mouseleave="hoveredValue = null"
                 >
@@ -218,6 +217,7 @@ function handleGroupFocusOut(event: FocusEvent): void {
                         :ref="(el) => setButtonRef(star, el)"
                         type="button"
                         role="radio"
+                        data-slot="field-input"
                         :disabled="disabled"
                         :tabindex="disabled ? undefined : activeTabStopValue === star ? 0 : -1"
                         :aria-checked="currentValue === star ? 'true' : 'false'"
