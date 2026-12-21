@@ -335,7 +335,72 @@ beforeEach(function (): void {
     PluginArchConfiguredPlugin::$events = [];
 });
 
+/**
+ * Replace the booted frozen PluginRegistry singleton for unit-style FormBuilder::plugin() tests
+ * without weakening production freeze() semantics.
+ */
+function pluginArchResetRegistry(Application $app): PluginRegistry
+{
+    $registry = new PluginRegistry($app);
+    $app->instance(PluginRegistry::class, $registry);
+
+    return $registry;
+}
+
+function pluginArchCreateUnbootedApp(): Application
+{
+    $app = new Application(dirname(__DIR__, 2));
+    $app->instance('env', 'testing');
+    $app->instance('config', new Repository([
+        'cache' => [
+            'default' => 'array',
+            'stores' => [
+                'array' => ['driver' => 'array'],
+            ],
+        ],
+    ]));
+    $app->register(EventServiceProvider::class);
+    $app->register(FilesystemServiceProvider::class);
+    $app->register(RoutingServiceProvider::class);
+    $app->register(TranslationServiceProvider::class);
+    $app->register(CacheServiceProvider::class);
+    $app->register(FormBuilderServiceProvider::class);
+
+    return $app;
+}
+
+it('freezes the booted PluginRegistry and rejects late mutations with LogicException', function (): void {
+    $pluginRegistry = app(PluginRegistry::class);
+
+    expect($pluginRegistry->isFrozen())->toBeTrue();
+    expect(static fn () => FormBuilder::plugin(new PluginArchFullExtensionPlugin))
+        ->toThrow(LogicException::class);
+    expect(static fn () => FormBuilder::plugin(PluginArchClassStringPlugin::class))
+        ->toThrow(LogicException::class);
+    expect(static fn () => $pluginRegistry->register(new PluginArchFullExtensionPlugin))
+        ->toThrow(LogicException::class);
+    expect(PluginArchFullExtensionPlugin::$events)->toBe([]);
+    expect(PluginArchClassStringPlugin::$registerCount)->toBe(0);
+    expect(PluginArchClassStringPlugin::$bootCount)->toBe(0);
+
+    $fresh = new PluginRegistry($this->app);
+    $queued = new PluginArchConfiguredPlugin;
+    expect($fresh->isFrozen())->toBeFalse();
+    $fresh->register($queued);
+    $fresh->freeze();
+    expect($fresh->isFrozen())->toBeTrue();
+
+    expect(static fn () => $fresh->register(new PluginArchConfiguredPlugin))
+        ->toThrow(LogicException::class);
+    expect(static fn () => $fresh->registerAll(app(FormBuilderRegistry::class)))
+        ->toThrow(LogicException::class);
+    expect(static fn () => $fresh->bootAll(app(FormBuilderRegistry::class)))
+        ->toThrow(LogicException::class);
+    expect(PluginArchConfiguredPlugin::$events)->toBe([]);
+});
+
 it('invokes register() and boot() once in order for a plugin instance registered via FormBuilder::plugin()', function (): void {
+    pluginArchResetRegistry($this->app);
     $plugin = new PluginArchFullExtensionPlugin;
 
     FormBuilder::plugin($plugin);
@@ -347,6 +412,7 @@ it('invokes register() and boot() once in order for a plugin instance registered
 });
 
 it('supports registering a plugin by class-string and resolves dependencies from the container', function (): void {
+    pluginArchResetRegistry($this->app);
     FormBuilder::plugin(PluginArchClassStringPlugin::class);
 
     expect(PluginArchClassStringPlugin::$registerCount)->toBe(1);
@@ -357,6 +423,7 @@ it('supports registering a plugin by class-string and resolves dependencies from
 });
 
 it('is idempotent when the exact same plugin class is registered multiple times via instance or class-string', function (): void {
+    pluginArchResetRegistry($this->app);
     FormBuilder::plugin(new PluginArchFullExtensionPlugin);
     FormBuilder::plugin(new PluginArchFullExtensionPlugin);
     FormBuilder::plugin(PluginArchFullExtensionPlugin::class);
@@ -372,6 +439,7 @@ it('is idempotent when the exact same plugin class is registered multiple times 
 });
 
 it('throws InvalidArgumentException when a conflicting plugin class registers an existing plugin ID', function (): void {
+    pluginArchResetRegistry($this->app);
     FormBuilder::plugin(new PluginArchConflictAlphaPlugin);
 
     expect(static fn () => FormBuilder::plugin(new PluginArchConflictBetaPlugin))
@@ -379,6 +447,8 @@ it('throws InvalidArgumentException when a conflicting plugin class registers an
 });
 
 it('rejects invalid plugin class strings', function (string $invalidClass): void {
+    pluginArchResetRegistry($this->app);
+
     expect(static fn () => FormBuilder::plugin($invalidClass))
         ->toThrow(InvalidArgumentException::class);
 })->with([
@@ -388,6 +458,8 @@ it('rejects invalid plugin class strings', function (string $invalidClass): void
 ]);
 
 it('rejects plugin IDs that are empty or contain control characters', function (FormPluginContract $plugin): void {
+    pluginArchResetRegistry($this->app);
+
     expect(static fn () => FormBuilder::plugin($plugin))
         ->toThrow(InvalidArgumentException::class);
 })->with([
@@ -396,6 +468,7 @@ it('rejects plugin IDs that are empty or contain control characters', function (
 ]);
 
 it('registers and resolves custom field, layout, schema driver, spam driver, pdf driver, and telemetry driver', function (): void {
+    pluginArchResetRegistry($this->app);
     FormBuilder::plugin(new PluginArchFullExtensionPlugin);
 
     expect(FormBuilder::getFields()['plugin-custom-text'] ?? null)->toBe(PluginArchCustomField::class);
@@ -445,6 +518,7 @@ it('registers and resolves custom field, layout, schema driver, spam driver, pdf
 });
 
 it('forwards plugin-registered drivers even when managers were resolved before plugin registration', function (): void {
+    pluginArchResetRegistry($this->app);
     $schemaManager = app(SchemaManager::class);
     $spamManager = app(SpamManager::class);
     $pdfManager = app(PdfManager::class);
@@ -459,13 +533,24 @@ it('forwards plugin-registered drivers even when managers were resolved before p
 });
 
 it('registers and boots plugins listed in config(form-builder.plugins) via PluginRegistry and FormBuilderServiceProvider', function (): void {
-    config()->set('form-builder.plugins', [PluginArchConfiguredPlugin::class]);
+    $previousFacadeApp = Facade::getFacadeApplication();
+    $freshApp = pluginArchCreateUnbootedApp();
+    $freshApp->make('config')->set('form-builder.plugins', [PluginArchConfiguredPlugin::class]);
 
-    (new FormBuilderServiceProvider($this->app))->boot();
+    try {
+        Facade::clearResolvedInstances();
+        Facade::setFacadeApplication($freshApp);
+        $freshApp->boot();
 
-    expect(PluginArchConfiguredPlugin::$events)->toBe(['register', 'boot']);
-    expect(app(PluginRegistry::class)->has('plugin-arch-configured'))->toBeTrue();
-    expect(FormBuilder::schemaManager()->driver('configured-schema'))->toBeInstanceOf(PluginArchSchemaDriver::class);
+        expect(PluginArchConfiguredPlugin::$events)->toBe(['register', 'boot']);
+        expect($freshApp->make(PluginRegistry::class)->has('plugin-arch-configured'))->toBeTrue();
+        expect($freshApp->make(PluginRegistry::class)->isFrozen())->toBeTrue();
+        expect(FormBuilder::schemaManager()->driver('configured-schema'))->toBeInstanceOf(PluginArchSchemaDriver::class);
+        expect(static fn () => FormBuilder::plugin(new PluginArchFullExtensionPlugin))->toThrow(LogicException::class);
+    } finally {
+        Facade::clearResolvedInstances();
+        Facade::setFacadeApplication($previousFacadeApp);
+    }
 });
 
 it('boots late plugins registered during AppServiceProvider::boot() and supports transitive plugin registration', function (): void {
@@ -518,22 +603,7 @@ it('boots late plugins registered during AppServiceProvider::boot() and supports
 
     // Simulate unbooted app registering a plugin before $app->booted() fires.
     $previousFacadeApp = Facade::getFacadeApplication();
-    $freshApp = new Application(dirname(__DIR__, 2));
-    $freshApp->instance('env', 'testing');
-    $freshApp->instance('config', new Repository([
-        'cache' => [
-            'default' => 'array',
-            'stores' => [
-                'array' => ['driver' => 'array'],
-            ],
-        ],
-    ]));
-    $freshApp->register(EventServiceProvider::class);
-    $freshApp->register(FilesystemServiceProvider::class);
-    $freshApp->register(RoutingServiceProvider::class);
-    $freshApp->register(TranslationServiceProvider::class);
-    $freshApp->register(CacheServiceProvider::class);
-    $freshApp->register(FormBuilderServiceProvider::class);
+    $freshApp = pluginArchCreateUnbootedApp();
     $freshApp->make(FormBuilderRegistry::class)->plugin($parentPlugin);
     expect($events)->toBe([]);
 
@@ -547,9 +617,14 @@ it('boots late plugins registered during AppServiceProvider::boot() and supports
     }
 
     expect($events)->toBe(['parent:register', 'child:register', 'parent:boot', 'child:boot']);
+    expect($freshApp->make(PluginRegistry::class)->isFrozen())->toBeTrue();
+    expect(static fn () => $freshApp->make(FormBuilderRegistry::class)->plugin(new PluginArchFullExtensionPlugin))
+        ->toThrow(LogicException::class);
 });
 
 it('hydrates custom draft, autosave, and destination drivers registered by a plugin when resolved from the container', function (): void {
+    pluginArchResetRegistry($this->app);
+
     $customDraftDriver = new class implements DraftDriverContract
     {
         public function save(DraftKey $key, DraftPayload $payload): DraftRecord
@@ -572,6 +647,11 @@ it('hydrates custom draft, autosave, and destination drivers registered by a plu
 
         public function delete(DraftKey $key, ?string $draftId = null): void {}
 
+        public function deleteForOwner(string $ownerKey, ?string $tenantId = null): int
+        {
+            return 0;
+        }
+
         public function pruneExpired(): int
         {
             return 0;
@@ -591,6 +671,11 @@ it('hydrates custom draft, autosave, and destination drivers registered by a plu
         }
 
         public function delete(AutosaveKey $key): void {}
+
+        public function deleteForOwner(string $ownerKey, ?string $tenantId = null): int
+        {
+            return 0;
+        }
 
         public function pruneExpired(): int
         {
@@ -671,22 +756,7 @@ it('boots a plugin registered by a downstream ServiceProvider::boot() after Form
     };
 
     $previousFacadeApp = Facade::getFacadeApplication();
-    $freshApp = new Application(dirname(__DIR__, 2));
-    $freshApp->instance('env', 'testing');
-    $freshApp->instance('config', new Repository([
-        'cache' => [
-            'default' => 'array',
-            'stores' => [
-                'array' => ['driver' => 'array'],
-            ],
-        ],
-    ]));
-    $freshApp->register(EventServiceProvider::class);
-    $freshApp->register(FilesystemServiceProvider::class);
-    $freshApp->register(RoutingServiceProvider::class);
-    $freshApp->register(TranslationServiceProvider::class);
-    $freshApp->register(CacheServiceProvider::class);
-    $freshApp->register(FormBuilderServiceProvider::class);
+    $freshApp = pluginArchCreateUnbootedApp();
 
     $downstreamProvider = new class($freshApp, $downstreamPlugin) extends ServiceProvider
     {
@@ -712,4 +782,7 @@ it('boots a plugin registered by a downstream ServiceProvider::boot() after Form
     }
 
     expect($events)->toBe(['downstream:register', 'downstream:boot']);
+    expect($freshApp->make(PluginRegistry::class)->isFrozen())->toBeTrue();
+    expect(static fn () => $freshApp->make(FormBuilderRegistry::class)->plugin(new PluginArchFullExtensionPlugin))
+        ->toThrow(LogicException::class);
 });
