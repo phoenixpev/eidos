@@ -505,6 +505,12 @@ function handlePaste(event: ClipboardEvent): void {
     if (event.target instanceof HTMLInputElement && event.target.type === 'file') {
         return;
     }
+    if (
+        event.target instanceof HTMLTextAreaElement ||
+        (event.target instanceof HTMLElement && event.target.isContentEditable)
+    ) {
+        return;
+    }
     const text = event.clipboardData?.getData('text/plain') ?? '';
     if (!text || (!text.includes('\t') && !text.includes('\n') && !text.includes('\r'))) {
         return;

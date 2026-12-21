@@ -62,6 +62,7 @@ import { useFormBuilderRegistry } from '../../composables/context';
 import { cn } from '../../engine/cn';
 import { FormHttpError, formFetch, isAbortError, isSafeActionUrl } from '../../engine/http';
 import { ACTION_VARIANT_CLASSES } from '../../engine/theme';
+import { sanitizeSameOriginUrl } from '../../engine/urlSafety';
 
 const props = defineProps<{
     receipt: FormReceiptPayload;
@@ -223,11 +224,7 @@ function stopPolling(): void {
 }
 
 function getSafeStatusEndpoint(): string | null {
-    const endpoint = props.receipt.statusEndpoint;
-    if (!endpoint || !isSafeActionUrl(endpoint)) {
-        return null;
-    }
-    return endpoint;
+    return sanitizeSameOriginUrl(props.receipt.statusEndpoint);
 }
 
 function emitStatusIfChanged(next: DeferredSubmissionStatus): void {
