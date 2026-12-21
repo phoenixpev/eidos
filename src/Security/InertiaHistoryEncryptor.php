@@ -7,6 +7,7 @@ namespace Eidos\Forms\Security;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
+use Eidos\Forms\Fields\MatrixField;
 use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Repeater;
 use Illuminate\Container\Container as IlluminateContainer;
@@ -115,6 +116,10 @@ final class InertiaHistoryEncryptor
             }
 
             if ($node instanceof Repeater && $this->hasSensitiveNodes($node->getPivotSchema(), $context)) {
+                return true;
+            }
+
+            if ($node instanceof MatrixField && $this->hasSensitiveNodes($node->getExpandableDetailSchema(), $context)) {
                 return true;
             }
 

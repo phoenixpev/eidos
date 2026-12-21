@@ -20,6 +20,13 @@ class RankingField extends AbstractOptionField implements ProvidesFakeData, Prov
         return 'ranking';
     }
 
+    /**
+     * Store the tie preference flag.
+     *
+     * Note: server-side validation and JSON Schema currently enforce a strict
+     * duplicate-free ordered list; tie-group payloads are not yet supported,
+     * so serialized component props always emit `allowTies: false`.
+     */
     public function allowTies(bool $allow = true): static
     {
         $this->allowTies = $allow;
@@ -192,7 +199,7 @@ class RankingField extends AbstractOptionField implements ProvidesFakeData, Prov
     protected function getComponentProps(array $context = []): array
     {
         return [
-            'allowTies' => $this->allowTies,
+            'allowTies' => false,
         ];
     }
 }

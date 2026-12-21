@@ -1038,7 +1038,7 @@ final class TempUploadStore
                 'path' => $path,
                 'form_id' => $formId,
                 'exception' => $exception::class,
-                'error' => $exception->getMessage(),
+                'code' => $exception->getCode(),
             ]);
 
             return false;

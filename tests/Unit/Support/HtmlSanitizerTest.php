@@ -96,7 +96,7 @@ it('strips unsafe link href schemes and orphaned target=_blank', function (strin
     $sanitizer = new HtmlSanitizer;
 
     expect($sanitizer->sanitize('<a href="'.$href.'" target="_blank">Click</a>'))
-        ->toBe('<a>Click</a>');
+        ->toBe('Click');
 })->with([
     'javascript' => ['javascript:alert(1)'],
     'mixed case javascript' => ['JaVaScRiPt:alert(1)'],
@@ -151,7 +151,7 @@ it('preserves mention span attributes and restricts class strictly to fb-mention
         ->toBe('<span class="fb-mention" data-mention-id="user-42" data-mention-label="Alice">@Alice</span>');
 
     expect($sanitizer->sanitize('<span class="evil other">Plain</span>'))
-        ->toBe('<span>Plain</span>');
+        ->toBe('Plain');
 });
 
 it('intersects caller allowedTags with master allowlist and never widens it', function (): void {
@@ -269,4 +269,95 @@ it('strips raw HTML in markdown while preserving code blocks, inline code, block
         ->not->toContain('<div class="x">')
         ->not->toContain('hidden')
         ->not->toContain('<javascript:');
+});
+
+it('handles CommonMark backtick fences and sanitizeMarkdownHtml safely', function (): void {
+    $sanitizer = new HtmlSanitizer;
+
+    $fenced = implode("\n", [
+        '````html',
+        '```',
+        '<script>inside4()</script>',
+        '```',
+        '   ````',
+        '',
+        '~~~html',
+        '```',
+        '<iframe src="https://evil.test"></iframe>',
+        '~~~',
+        '',
+        '<script>outside()</script>',
+    ]);
+
+    $stripped = $sanitizer->stripHtmlForMarkdown($fenced);
+    expect($stripped)
+        ->toContain('<script>inside4()</script>')
+        ->toContain('<iframe src="https://evil.test"></iframe>')
+        ->not->toContain('<script>outside()</script>');
+
+    $permissiveInput = implode("\n", [
+        '<p onclick="evil()"><strong>Safe</strong> <a href="https://example.com" target="_blank">Link</a> <a href="javascript:alert(1)">Bad</a></p>',
+        '<script>alert(1)</script>',
+        'Inline `<script>keep()</script>` stays.',
+        '```html',
+        '<script>fenced()</script>',
+        '```',
+    ]);
+
+    $permissiveClean = $sanitizer->sanitizeMarkdownHtml($permissiveInput);
+    expect($permissiveClean)
+        ->toContain('<p><strong>Safe</strong>')
+        ->toContain('href="https://example.com"')
+        ->toContain('rel="noopener noreferrer"')
+        ->toContain('Bad')
+        ->not->toContain('onclick=')
+        ->not->toContain('javascript:')
+        ->not->toContain('<script>alert(1)</script>')
+        ->toContain('Inline `<script>keep()</script>` stays.')
+        ->toContain('<script>fenced()</script>');
+});
+
+it('enforces input size, URL length, data-image length, userinfo, and backslash URL restrictions', function (): void {
+    $sanitizer = new HtmlSanitizer;
+
+    expect(static fn () => $sanitizer->sanitize(str_repeat('a', 2_000_001)))
+        ->toThrow(InvalidArgumentException::class);
+
+    $longUrl = 'https://example.com/'.str_repeat('a', 2048);
+    expect($sanitizer->sanitize('<a href="'.$longUrl.'">Too long</a>'))->toBe('Too long');
+    expect($sanitizer->sanitize('<img src="'.$longUrl.'" alt="long">'))->toBe('');
+
+    $oversizedDataImage = 'data:image/png;base64,'.str_repeat('A', 2_000_000);
+    expect(static fn () => $sanitizer->sanitize('<img src="'.$oversizedDataImage.'" alt="huge">'))
+        ->toThrow(InvalidArgumentException::class);
+
+    expect($sanitizer->sanitize('<a href="https://user:pass@example.com/path">Creds</a>'))->toBe('Creds');
+    expect($sanitizer->sanitize('<a href="https://example.com\evil">Backslash</a>'))->toBe('Backslash');
+    expect($sanitizer->sanitize('<img src="https://user:pass@example.com/a.png" alt="bad">'))->toBe('');
+    expect($sanitizer->sanitize('<img src="https://example.com\a.png" alt="bad">'))->toBe('');
+});
+
+it('rejects empty and zero-stroke signature SVGs and permits oklch colors', function (): void {
+    $sanitizer = new HtmlSanitizer;
+
+    $blankSvgs = [
+        'empty root' => '<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+        'empty path d' => '<svg xmlns="http://www.w3.org/2000/svg"><path d="   "/></svg>',
+        'zero radius circle' => '<svg xmlns="http://www.w3.org/2000/svg"><circle cx="5" cy="5" r="0"/></svg>',
+        'zero width rect' => '<svg xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="0" height="10"/></svg>',
+        'empty polyline' => '<svg xmlns="http://www.w3.org/2000/svg"><polyline points="   "/></svg>',
+    ];
+
+    foreach ($blankSvgs as $svg) {
+        expect(static fn () => $sanitizer->sanitizeSignatureSvg($svg))
+            ->toThrow(InvalidArgumentException::class);
+    }
+
+    $oklchSvg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50"><path d="M0 0 L10 10" fill="none" stroke="oklch(0.62 0.21 260)"/><path d="M10 10 L20 20" stroke="oklch(0.62 0.21 260 / 0.5)"/></svg>';
+    expect($sanitizer->sanitizeSignatureSvg($oklchSvg))
+        ->toContain('stroke="oklch(0.62 0.21 260)"')
+        ->toContain('stroke="oklch(0.62 0.21 260 / 0.5)"');
+
+    expect($sanitizer->sanitize('<p>Text<img src="https://example.com/a.png" alt="no"></p>', ['p']))
+        ->toBe('<p>Text</p>');
 });

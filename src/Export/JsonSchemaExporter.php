@@ -24,6 +24,7 @@ use Eidos\Forms\Fields\DateRangePicker;
 use Eidos\Forms\Fields\DateTimePicker;
 use Eidos\Forms\Fields\FileUpload;
 use Eidos\Forms\Fields\HiddenInput;
+use Eidos\Forms\Fields\MatrixField;
 use Eidos\Forms\Fields\MultiSelect;
 use Eidos\Forms\Fields\NumberInput;
 use Eidos\Forms\Fields\PasswordInput;
@@ -878,6 +879,10 @@ final class JsonSchemaExporter
 
         $schema = $this->buildFieldTypeSchema($field, $mapped['schema']);
 
+        if ($field instanceof MatrixField && $field->getExpandableDetailSchema() !== []) {
+            $schema = $this->filterMatrixDetailJsonSchema($field, $schema, $authContext, $includeSensitive);
+        }
+
         $nullable = $this->shouldBeNullable(
             field: $field,
             mappedNullable: $mapped['nullable'],
@@ -1007,6 +1012,57 @@ final class JsonSchemaExporter
         }
 
         return 'string';
+    }
+
+    /**
+     * @param  array<string, mixed>  $schema
+     * @param  array<string, mixed>  $authContext
+     * @return array<string, mixed>
+     */
+    private function filterMatrixDetailJsonSchema(
+        MatrixField $field,
+        array $schema,
+        array $authContext,
+        bool $includeSensitive,
+    ): array {
+        if (! isset($schema['items']) || ! is_array($schema['items'])) {
+            return $schema;
+        }
+
+        $items = $schema['items'];
+        $properties = $items['properties'] ?? null;
+        if (! is_array($properties)) {
+            return $schema;
+        }
+
+        $required = isset($items['required']) && is_array($items['required'])
+            ? array_values(array_filter($items['required'], 'is_string'))
+            : [];
+
+        foreach ($field->getExpandableDetailSchema() as $detailField) {
+            $detailName = $detailField->getName();
+            $isSensitive = $detailField->isSensitive() || $detailField->isRedacted() || $detailField->isEncrypted();
+            if ($this->nodeCanBeSeen($detailField, $authContext) && ($includeSensitive || ! $isSensitive)) {
+                continue;
+            }
+
+            unset($properties[$detailName]);
+            $required = array_values(array_filter(
+                $required,
+                static fn (string $req): bool => $req !== $detailName,
+            ));
+        }
+
+        $items['properties'] = $properties === [] ? new stdClass : $properties;
+        if ($required === []) {
+            unset($items['required']);
+        } else {
+            $items['required'] = $required;
+        }
+
+        $schema['items'] = $items;
+
+        return $schema;
     }
 
     /**

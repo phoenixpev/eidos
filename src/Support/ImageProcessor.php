@@ -463,7 +463,6 @@ final class ImageProcessor
             return false;
         }
 
-        $marker = "\x00\x21\xF9\x04";
         $chunkSize = 65_536;
         $maxScanBytes = 4_194_304;
         $bytesRead = 0;
@@ -480,12 +479,22 @@ final class ImageProcessor
 
                 $bytesRead += strlen($chunk);
                 $buffer = $overlap.$chunk;
-                $count += substr_count($buffer, $marker);
-                if ($count >= 2) {
-                    return true;
+                $atEnd = feof($handle) || $bytesRead >= $maxScanBytes;
+                $scanLimit = $atEnd ? strlen($buffer) : max(0, strlen($buffer) - 9);
+
+                $matches = [];
+                if (preg_match_all('/\x21\xF9\x04.{4}\x00[\x2C\x21]/s', $buffer, $matches, PREG_OFFSET_CAPTURE) > 0) {
+                    foreach ($matches[0] as $match) {
+                        if ($match[1] < $scanLimit) {
+                            $count++;
+                            if ($count >= 2) {
+                                return true;
+                            }
+                        }
+                    }
                 }
 
-                $overlap = strlen($buffer) >= 3 ? substr($buffer, -3) : $buffer;
+                $overlap = substr($buffer, $scanLimit);
             }
         } finally {
             fclose($handle);

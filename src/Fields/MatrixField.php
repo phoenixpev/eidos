@@ -121,6 +121,25 @@ class MatrixField extends AbstractField implements ProvidesFakeData, ProvidesJso
     }
 
     /**
+     * @return list<FieldContract>
+     */
+    public function getExpandableDetailSchema(): array
+    {
+        return $this->expandableDetailSchema;
+    }
+
+    /**
+     * @param  array<FieldContract>  $fields
+     */
+    public function withExpandableDetailSchema(array $fields): static
+    {
+        $clone = clone $this;
+        $clone->expandableDetailSchema = array_values($fields);
+
+        return $clone;
+    }
+
+    /**
      * @return list<string|callable>
      */
     public function getSanitizers(): array
@@ -288,8 +307,22 @@ class MatrixField extends AbstractField implements ProvidesFakeData, ProvidesJso
             $properties[$key] = $this->columnToJsonSchema($column, $isRequired);
         }
 
+        /** @var array<string, true> $omittedDetailNames */
+        $omittedDetailNames = [];
+
         foreach ($this->expandableDetailSchema as $detailField) {
             $detailName = $detailField->getName();
+
+            if (
+                (method_exists($detailField, 'canBeSeen') && $detailField->canBeSeen([]) === false)
+                || $detailField->isSensitive()
+                || $detailField->isRedacted()
+                || $detailField->isEncrypted()
+            ) {
+                $omittedDetailNames[$detailName] = true;
+
+                continue;
+            }
 
             if ($detailField instanceof ProvidesJsonSchema) {
                 $properties[$detailName] = $detailField->toJsonSchemaProperty();
@@ -302,10 +335,18 @@ class MatrixField extends AbstractField implements ProvidesFakeData, ProvidesJso
             }
         }
 
+        if ($this->columns !== []) {
+            foreach (self::ALLOWED_ROW_META_KEYS as $metaKey) {
+                if (! array_key_exists($metaKey, $properties) && ! isset($omittedDetailNames[$metaKey])) {
+                    $properties[$metaKey] = ['type' => ['string', 'null']];
+                }
+            }
+        }
+
         $itemSchema = [
             'type' => 'object',
             'properties' => $properties === [] ? new stdClass : $properties,
-            'additionalProperties' => true,
+            'additionalProperties' => $this->columns === [],
         ];
 
         if ($required !== []) {
@@ -479,10 +520,14 @@ class MatrixField extends AbstractField implements ProvidesFakeData, ProvidesJso
         $detailContext = $context;
         unset($detailContext['path']);
 
-        $serializedDetails = array_map(
-            static fn (FieldContract $field): array => $field->toArray($detailContext),
-            $this->expandableDetailSchema,
-        );
+        $serializedDetails = [];
+        foreach ($this->expandableDetailSchema as $field) {
+            if (method_exists($field, 'canBeSeen') && $field->canBeSeen($detailContext) === false) {
+                continue;
+            }
+
+            $serializedDetails[] = $field->toArray($detailContext);
+        }
 
         return [
             'columns' => $this->columns,

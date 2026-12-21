@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Eidos\Forms\Contracts\FeatureFlagResolverContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Export\JsonSchemaExporter;
 use Eidos\Forms\Fields\ColorPicker;
@@ -18,6 +19,9 @@ use Eidos\Forms\Fields\TextInput;
 use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
+use Eidos\Forms\SchemaSerializer;
+use Eidos\Forms\Security\InertiaHistoryEncryptor;
+use Eidos\Forms\Support\FeatureFlagGate;
 use Eidos\Forms\Support\FormLinter;
 use Eidos\Forms\Support\ScopeHash;
 use Eidos\Forms\Testing\FakeDataGenerator;
@@ -965,7 +969,7 @@ it('validates MarkdownEditor maxLength and strips raw HTML outside code fences w
 
     $permissive = MarkdownEditor::make('md')->allowHtml(true);
     $raw = '<p>Raw HTML</p><script>stay()</script>';
-    expect(tier2ValidateNodes([$permissive], ['md' => $raw])['data']['md'])->toBe($raw);
+    expect(tier2ValidateNodes([$permissive], ['md' => $raw])['data']['md'])->toBe('<p>Raw HTML</p>');
 });
 
 it('validates SignatureField PNG magic bytes, 512 KB cap, forged SVG vectors, valid SVG sanitization, and requireTypedName', function (): void {
@@ -1016,8 +1020,8 @@ it('validates SignatureField PNG magic bytes, 512 KB cap, forged SVG vectors, va
     $decodedCleanSvg = base64_decode(substr((string) $dehydrated['dataUrl'], strlen('data:image/svg+xml;base64,')), true);
     expect($decodedCleanSvg)->toBeString()
         ->and($decodedCleanSvg)->toContain('<path d="M10 40 L90 20 L180 50"')
-        ->and($decodedCleanSvg)->not->toContain('role=')
-        ->and($decodedCleanSvg)->not->toContain('aria-label=');
+        ->and($decodedCleanSvg)->toContain('role="img"')
+        ->and($decodedCleanSvg)->toContain('aria-label="Sign"');
 
     // requireTypedName enforcement and optional metadata typing.
     $typedSig = SignatureField::make('sig')->outputFormat('png')->requireTypedName();
@@ -1300,4 +1304,237 @@ it('throws ValidationException on submit when forged SignatureField SVG is suppl
 
     expect(static fn () => Tier2PluginKitchenSinkForm::make()->submit($req))
         ->toThrow(ValidationException::class);
+});
+
+it('enforces MatrixField expandableDetailSchema authorization, security, feature flags, JSON Schema, and shouldSave rules', function (): void {
+    $sharedMatrix = MatrixField::make('matrix')
+        ->label('Matrix')
+        ->columns([
+            ['key' => 'title', 'label' => 'Title', 'type' => 'text', 'required' => true],
+        ])
+        ->expandableDetailSchema([
+            TextInput::make('public_note')->label('Public Note'),
+            TextInput::make('hidden_secret')->label('Hidden Secret')->canSee(false),
+            TextInput::make('readonly_note')->label('Readonly Note')->canEdit(false),
+            TextInput::make('sensitive_pin')->label('Sensitive PIN')->sensitive(),
+            TextInput::make('redacted_token')->label('Redacted Token')->redacted(),
+            TextInput::make('encrypted_ssn')->label('Encrypted SSN')->encrypted(),
+            TextInput::make('pro_note')->label('Pro Note')->whenFeature('pro'),
+            TextInput::make('ephemeral_note')->label('Ephemeral Note')->dehydrated(false),
+        ]);
+
+    $form = new class($sharedMatrix) extends AbstractForm
+    {
+        public function __construct(private readonly MatrixField $matrix) {}
+
+        public function id(): string
+        {
+            return 'matrix-detail-security-form';
+        }
+
+        public function configure(FormConfig $config): void
+        {
+            $config->endpoint('/matrix-detail-security-form', 'POST');
+        }
+
+        public function schema(): array
+        {
+            return [$this->matrix];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return $data;
+        }
+    };
+
+    // JSON Schema omits hidden and sensitive/redacted/encrypted detail fields, includes row meta keys, and closes additionalProperties when columns are declared.
+    $jsonSchema = $sharedMatrix->toJsonSchemaProperty();
+    $itemProps = $jsonSchema['items']['properties'];
+    expect($jsonSchema['items']['additionalProperties'])->toBeFalse()
+        ->and($itemProps)->toHaveKeys(['title', 'public_note', 'key', '_rowKey', 'label'])
+        ->and($itemProps)->not->toHaveKeys(['hidden_secret', 'sensitive_pin', 'redacted_token', 'encrypted_ssn']);
+
+    // Column-less matrix keeps additionalProperties open.
+    $openMatrix = MatrixField::make('open_matrix');
+    expect($openMatrix->toJsonSchemaProperty()['items']['additionalProperties'])->toBeTrue();
+
+    // JsonSchemaExporter honors authContext-dependent canSee closures on detail fields.
+    $closureMatrix = MatrixField::make('closure_matrix')
+        ->columns([['key' => 'title', 'label' => 'Title', 'type' => 'text']])
+        ->expandableDetailSchema([
+            TextInput::make('admin_only')->canSee(static fn (array $ctx): bool => ($ctx['role'] ?? null) === 'admin'),
+        ]);
+    $exporter = app(JsonSchemaExporter::class);
+    $closureForm = new class($closureMatrix) extends AbstractForm
+    {
+        public function __construct(private readonly MatrixField $matrix) {}
+
+        public function id(): string
+        {
+            return 'matrix-closure-form';
+        }
+
+        public function schema(): array
+        {
+            return [$this->matrix];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return $data;
+        }
+    };
+    $exportedDefault = $exporter->exportJsonSchema($closureForm, request: null, includeSensitive: false);
+    expect($exportedDefault['properties']['closure_matrix']['items']['properties'])->not->toHaveKey('admin_only');
+
+    // Serialized props omit canSee(false) detail fields.
+    $matrixUser = TestUser::query()->create(['name' => 'Matrix User', 'email' => 'matrix-sec@test.local']);
+    $props = $form->toInertiaProps(tier2RequestFor($matrixUser, '/matrix-detail-security-form', 'matrix-sec'));
+    $serializedMatrix = $props['schema'][0];
+    $detailNames = array_column($serializedMatrix['props']['expandableDetailSchema'], 'name');
+    expect($detailNames)->toContain('public_note', 'readonly_note')
+        ->and($detailNames)->not->toContain('hidden_secret');
+
+    // Security paths include detail fields for sensitive, redacted, and encrypted checks.
+    expect($form->getSensitivePaths())->toBe(['matrix.*.sensitive_pin'])
+        ->and($form->getEncryptedPaths())->toBe(['matrix.*.encrypted_ssn'])
+        ->and($form->getRedactedPaths())->toBe(['matrix.*.sensitive_pin', 'matrix.*.redacted_token', 'matrix.*.encrypted_ssn']);
+
+    // InertiaHistoryEncryptor detects sensitive detail fields inside MatrixField.
+    expect((new InertiaHistoryEncryptor)->hasSensitiveNodes([$sharedMatrix]))->toBeTrue();
+
+    // Feature-flag pruning clones MatrixField immutably without mutating the original instance.
+    $serializer = app(SchemaSerializer::class);
+    $pruned = $serializer->resolveEffectiveSchema($form);
+    expect($sharedMatrix->getExpandableDetailSchema())->toHaveCount(8)
+        ->and($pruned)->toBeArray();
+
+    $mockGate = new FeatureFlagGate(new class implements FeatureFlagResolverContract
+    {
+        public function active(string $feature, mixed $scope = null): bool
+        {
+            return false;
+        }
+    });
+    $originalDetailCount = count($sharedMatrix->getExpandableDetailSchema());
+    $pruner = new ReflectionMethod($serializer, 'pruneFeatureGatedNodes');
+    $prunedPaths = [];
+    $prunedNodes = $pruner->invokeArgs($serializer, [[$sharedMatrix], $mockGate, null, null, &$prunedPaths, true]);
+    expect($prunedNodes[0])->toBeInstanceOf(MatrixField::class)
+        ->and($prunedNodes[0])->not->toBe($sharedMatrix)
+        ->and($sharedMatrix->getExpandableDetailSchema())->toHaveCount($originalDetailCount)
+        ->and(array_map(static fn ($f): string => $f->getName(), $prunedNodes[0]->getExpandableDetailSchema()))->not->toContain('pro_note')
+        ->and($prunedPaths)->toContain('matrix.*.pro_note');
+
+    // Strip feature-gated detail values inside matrix rows.
+    $stripper = new ReflectionMethod($serializer, 'stripPrunedFeatureValues');
+    $matrixValues = ['matrix' => [['title' => 'Row A', 'public_note' => 'keep', 'pro_note' => 'drop']]];
+    $stripper->invokeArgs($serializer, [[$sharedMatrix], $mockGate, null, &$matrixValues, null]);
+    expect($matrixValues['matrix'][0])->toHaveKey('public_note', 'keep')
+        ->and($matrixValues['matrix'][0])->not->toHaveKey('pro_note');
+
+    // Strip unauthorized/readonly detail fields on submit and omit shouldSave(false) from extractPersistableData().
+    $validation = app(FormValidator::class)->validate(
+        nodes: [$sharedMatrix],
+        data: [
+            'matrix' => [[
+                'title' => 'Row A',
+                'public_note' => 'Visible',
+                'hidden_secret' => 'forged-hidden',
+                'readonly_note' => 'forged-readonly',
+                'ephemeral_note' => 'drop-me',
+            ]],
+        ],
+        originalState: [
+            'matrix' => [[
+                'title' => 'Row A',
+                'readonly_note' => 'original-readonly',
+            ]],
+        ],
+        formId: 'matrix-detail-security-form',
+    );
+    expect($validation['valid'])->toBeTrue()
+        ->and($validation['data']['matrix'][0])->not->toHaveKey('hidden_secret')
+        ->and($validation['data']['matrix'][0]['readonly_note'])->toBe('original-readonly');
+
+    $persistable = $form->extractPersistableData($validation['data'], $validation['data'], [$sharedMatrix]);
+    expect($persistable['matrix'][0])->not->toHaveKey('ephemeral_note')
+        ->and($persistable['matrix'][0]['public_note'])->toBe('Visible');
+});
+
+it('rejects extra keys and forbidden keys in KeyValue rows and blank or zero-stroke SVGs in SignatureField', function (): void {
+    $kv = KeyValue::make('headers');
+    expect(tier2ValidateNodes([$kv], ['headers' => [['key' => 'X-Test', 'value' => 'ok', 'extra' => 'bad']]])['valid'])->toBeFalse()
+        ->and(tier2ValidateNodes([$kv], ['headers' => [['key' => '__proto__', 'value' => 'pollute']]])['valid'])->toBeFalse()
+        ->and(tier2ValidateNodes([$kv], ['headers' => [['key' => 'constructor', 'value' => 'pollute']]])['valid'])->toBeFalse()
+        ->and(tier2ValidateNodes([$kv], ['headers' => [['key' => 'prototype', 'value' => 'pollute']]])['valid'])->toBeFalse();
+
+    $svgField = SignatureField::make('sig')->outputFormat('svg');
+    foreach ([
+        '<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+        '<svg xmlns="http://www.w3.org/2000/svg"><path d="   "/></svg>',
+        '<svg xmlns="http://www.w3.org/2000/svg"><circle cx="10" cy="10" r="0"/></svg>',
+        '<svg xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="0" height="5"/></svg>',
+    ] as $blankSvg) {
+        expect(tier2ValidateNodes([$svgField], ['sig' => tier2SignaturePayload('svg', tier2SvgDataUrl($blankSvg))])['valid'])->toBeFalse();
+    }
+});
+
+it('omits RichText mentionsEndpoint when non-editable, avoids protocol-relative URLs for empty routePrefix, and keeps RankingField allowTies wire-safe', function (): void {
+    $user = TestUser::query()->create(['name' => 'RO Mentions User', 'email' => 'ro-mentions@test.local', 'role' => 'user']);
+    $props = Tier2PluginMentionsForm::make()->toInertiaProps(tier2RequestFor($user, '/tier2-plugin-mentions-form', 'ro-mentions'));
+    $schema = collect($props['schema'])->keyBy('name');
+
+    expect($schema['locked_body']['props']['mentions']['endpoint'])->toBe('')
+        ->and($schema['body']['props']['mentions']['endpoint'])->toBe('/_form-builder/tier2-plugin-mentions-form/fields/body.__mentions/options');
+
+    // Empty routePrefix produces single-slash URLs (never protocol-relative "//...").
+    $emptyPrefixForm = new class extends AbstractForm
+    {
+        public function id(): string
+        {
+            return 'empty-prefix-form';
+        }
+
+        public function configure(FormConfig $config): void
+        {
+            $config->endpoint('/empty-prefix-form', 'POST')
+                ->templates(true)
+                ->revisions(true);
+        }
+
+        public function schema(): array
+        {
+            return [
+                RichText::make('body')->mentions(FakeUserProvider::class),
+            ];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return $data;
+        }
+    };
+
+    $serializer = app(SchemaSerializer::class);
+    $serialized = $serializer->serialize($emptyPrefixForm);
+    $routeUrl = new ReflectionMethod($serializer, 'routeUrl');
+    expect($routeUrl->invoke($serializer, '', 'empty-prefix-form/autosave'))->toBe('/empty-prefix-form/autosave')
+        ->and($routeUrl->invoke($serializer, '/', 'empty-prefix-form/drafts'))->toBe('/empty-prefix-form/drafts')
+        ->and($serialized['autosave']['endpoint'])->not->toStartWith('//');
+
+    // RankingField::allowTies() stays consistent with duplicate-free validation and wire contract.
+    $ranking = RankingField::make('rank')->options(['a' => 'A', 'b' => 'B'])->allowTies(true);
+    expect($ranking->allowsTies())->toBeTrue()
+        ->and($ranking->toArray()['props']['allowTies'])->toBeFalse()
+        ->and(tier2ValidateNodes([$ranking], ['rank' => ['a', 'a']])['valid'])->toBeFalse();
+});
+
+it('strips RichText img tags when allowImages(false) is set', function (): void {
+    $field = RichText::make('body')->allowImages(false);
+    $result = tier2ValidateNodes([$field], ['body' => '<p>Hello<img src="https://example.com/pic.png" alt="pic"></p>']);
+
+    expect($result['valid'])->toBeTrue()
+        ->and($result['data']['body'])->toBe('<p>Hello</p>');
 });
