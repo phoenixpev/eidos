@@ -283,8 +283,6 @@ function onFormSubmit(): void {
     handleFormSubmit(runtime);
 }
 
-const hasCaptchaSlot = computed<boolean>(() => Boolean(slots.captcha));
-
 function handleHoneypotUpdate(value: string): void {
     runtime.setHoneypotValue?.(value);
 }
@@ -332,7 +330,7 @@ defineExpose({
             @update:honeypot-value="handleHoneypotUpdate"
             @update:captcha-token="handleCaptchaTokenUpdate"
         >
-            <template v-if="hasCaptchaSlot" #captcha="captchaScope">
+            <template v-if="$slots.captcha" #captcha="captchaScope">
                 <slot name="captcha" v-bind="captchaScope" />
             </template>
         </FormSpamField>

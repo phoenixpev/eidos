@@ -377,7 +377,6 @@ const showOutlineSidebar = computed<boolean>(
 const filterConfig = computed(() => props.schema.ui.filter);
 const conversationalConfig = computed(() => props.schema.ui.conversational);
 const hasPreviewSlot = computed<boolean>(() => Boolean(slots.preview));
-const hasCaptchaSlot = computed<boolean>(() => Boolean(slots.captcha));
 
 function handleHoneypotUpdate(value: string): void {
     runtime.setHoneypotValue?.(value);
@@ -550,7 +549,7 @@ defineExpose({
                 @update:honeypot-value="handleHoneypotUpdate"
                 @update:captcha-token="handleCaptchaTokenUpdate"
             >
-                <template v-if="hasCaptchaSlot" #captcha="captchaScope">
+                <template v-if="$slots.captcha" #captcha="captchaScope">
                     <slot name="captcha" v-bind="captchaScope" />
                 </template>
             </FormSpamField>
@@ -668,6 +667,19 @@ defineExpose({
 
             <FormBulkEdit :record-ids="props.recordIds" />
 
+            <FormSpamField
+                v-if="props.schema.spam"
+                :spam="props.schema.spam"
+                :honeypot-value="runtime.spamState?.honeypotValue ?? ''"
+                :captcha-token="runtime.spamState?.captchaToken ?? ''"
+                @update:honeypot-value="handleHoneypotUpdate"
+                @update:captcha-token="handleCaptchaTokenUpdate"
+            >
+                <template v-if="$slots.captcha" #captcha="captchaScope">
+                    <slot name="captcha" v-bind="captchaScope" />
+                </template>
+            </FormSpamField>
+
             <slot v-if="isCustomActions" name="actions" v-bind="slotScope" />
         </template>
 
@@ -686,6 +698,18 @@ defineExpose({
                         :show-question-numbers="conversationalConfig?.showQuestionNumbers"
                         :allow-keyboard-enter="conversationalConfig?.allowKeyboardEnter"
                     />
+                    <FormSpamField
+                        v-if="props.schema.spam"
+                        :spam="props.schema.spam"
+                        :honeypot-value="runtime.spamState?.honeypotValue ?? ''"
+                        :captcha-token="runtime.spamState?.captchaToken ?? ''"
+                        @update:honeypot-value="handleHoneypotUpdate"
+                        @update:captcha-token="handleCaptchaTokenUpdate"
+                    >
+                        <template v-if="$slots.captcha" #captcha="captchaScope">
+                            <slot name="captcha" v-bind="captchaScope" />
+                        </template>
+                    </FormSpamField>
                     <slot v-if="isCustomActions" name="actions" v-bind="slotScope" />
                     <AutosaveStatus />
                 </div>
@@ -701,6 +725,18 @@ defineExpose({
                     :show-question-numbers="conversationalConfig?.showQuestionNumbers"
                     :allow-keyboard-enter="conversationalConfig?.allowKeyboardEnter"
                 />
+                <FormSpamField
+                    v-if="props.schema.spam"
+                    :spam="props.schema.spam"
+                    :honeypot-value="runtime.spamState?.honeypotValue ?? ''"
+                    :captcha-token="runtime.spamState?.captchaToken ?? ''"
+                    @update:honeypot-value="handleHoneypotUpdate"
+                    @update:captcha-token="handleCaptchaTokenUpdate"
+                >
+                    <template v-if="$slots.captcha" #captcha="captchaScope">
+                        <slot name="captcha" v-bind="captchaScope" />
+                    </template>
+                </FormSpamField>
                 <slot v-if="isCustomActions" name="actions" v-bind="slotScope" />
                 <AutosaveStatus />
             </template>
@@ -719,6 +755,18 @@ defineExpose({
                 </template>
             </FormSplitPreview>
             <slot v-else v-bind="slotScope" />
+            <FormSpamField
+                v-if="props.schema.spam"
+                :spam="props.schema.spam"
+                :honeypot-value="runtime.spamState?.honeypotValue ?? ''"
+                :captcha-token="runtime.spamState?.captchaToken ?? ''"
+                @update:honeypot-value="handleHoneypotUpdate"
+                @update:captcha-token="handleCaptchaTokenUpdate"
+            >
+                <template v-if="$slots.captcha" #captcha="captchaScope">
+                    <slot name="captcha" v-bind="captchaScope" />
+                </template>
+            </FormSpamField>
         </template>
 
         <template v-else-if="props.schema.mode === 'multi_step'">
@@ -738,6 +786,18 @@ defineExpose({
                     />
                     <FormWizard />
                     <slot v-if="isCustomActions" name="actions" v-bind="slotScope" />
+                    <FormSpamField
+                        v-if="props.schema.spam"
+                        :spam="props.schema.spam"
+                        :honeypot-value="runtime.spamState?.honeypotValue ?? ''"
+                        :captcha-token="runtime.spamState?.captchaToken ?? ''"
+                        @update:honeypot-value="handleHoneypotUpdate"
+                        @update:captcha-token="handleCaptchaTokenUpdate"
+                    >
+                        <template v-if="$slots.captcha" #captcha="captchaScope">
+                            <slot name="captcha" v-bind="captchaScope" />
+                        </template>
+                    </FormSpamField>
                     <ActionArea
                         v-if="showFooterActions"
                         :actions="props.schema.actions"
@@ -759,6 +819,18 @@ defineExpose({
                 />
                 <FormWizard />
                 <slot v-if="isCustomActions" name="actions" v-bind="slotScope" />
+                <FormSpamField
+                    v-if="props.schema.spam"
+                    :spam="props.schema.spam"
+                    :honeypot-value="runtime.spamState?.honeypotValue ?? ''"
+                    :captcha-token="runtime.spamState?.captchaToken ?? ''"
+                    @update:honeypot-value="handleHoneypotUpdate"
+                    @update:captcha-token="handleCaptchaTokenUpdate"
+                >
+                    <template v-if="$slots.captcha" #captcha="captchaScope">
+                        <slot name="captcha" v-bind="captchaScope" />
+                    </template>
+                </FormSpamField>
                 <ActionArea
                     v-if="showFooterActions"
                     :actions="props.schema.actions"
@@ -791,6 +863,18 @@ defineExpose({
                         />
                     </div>
                     <slot v-if="isCustomActions" name="actions" v-bind="slotScope" />
+                    <FormSpamField
+                        v-if="props.schema.spam"
+                        :spam="props.schema.spam"
+                        :honeypot-value="runtime.spamState?.honeypotValue ?? ''"
+                        :captcha-token="runtime.spamState?.captchaToken ?? ''"
+                        @update:honeypot-value="handleHoneypotUpdate"
+                        @update:captcha-token="handleCaptchaTokenUpdate"
+                    >
+                        <template v-if="$slots.captcha" #captcha="captchaScope">
+                            <slot name="captcha" v-bind="captchaScope" />
+                        </template>
+                    </FormSpamField>
                     <ActionArea
                         v-if="showFooterActions"
                         :actions="props.schema.actions"
@@ -837,6 +921,18 @@ defineExpose({
                         />
                     </div>
                     <slot v-if="isCustomActions" name="actions" v-bind="slotScope" />
+                    <FormSpamField
+                        v-if="props.schema.spam"
+                        :spam="props.schema.spam"
+                        :honeypot-value="runtime.spamState?.honeypotValue ?? ''"
+                        :captcha-token="runtime.spamState?.captchaToken ?? ''"
+                        @update:honeypot-value="handleHoneypotUpdate"
+                        @update:captcha-token="handleCaptchaTokenUpdate"
+                    >
+                        <template v-if="$slots.captcha" #captcha="captchaScope">
+                            <slot name="captcha" v-bind="captchaScope" />
+                        </template>
+                    </FormSpamField>
                     <ActionArea
                         v-if="showFooterActions"
                         :actions="props.schema.actions"
@@ -874,6 +970,19 @@ defineExpose({
 
                 <slot v-if="isCustomActions" name="actions" v-bind="slotScope" />
 
+                <FormSpamField
+                    v-if="props.schema.spam"
+                    :spam="props.schema.spam"
+                    :honeypot-value="runtime.spamState?.honeypotValue ?? ''"
+                    :captcha-token="runtime.spamState?.captchaToken ?? ''"
+                    @update:honeypot-value="handleHoneypotUpdate"
+                    @update:captcha-token="handleCaptchaTokenUpdate"
+                >
+                    <template v-if="$slots.captcha" #captcha="captchaScope">
+                        <slot name="captcha" v-bind="captchaScope" />
+                    </template>
+                </FormSpamField>
+
                 <ActionArea
                     v-if="showFooterActions"
                     :actions="props.schema.actions"
@@ -883,19 +992,6 @@ defineExpose({
                 <AutosaveStatus />
             </template>
         </template>
-
-        <FormSpamField
-            v-if="props.schema.spam"
-            :spam="props.schema.spam"
-            :honeypot-value="runtime.spamState?.honeypotValue ?? ''"
-            :captcha-token="runtime.spamState?.captchaToken ?? ''"
-            @update:honeypot-value="handleHoneypotUpdate"
-            @update:captcha-token="handleCaptchaTokenUpdate"
-        >
-            <template v-if="hasCaptchaSlot" #captcha="captchaScope">
-                <slot name="captcha" v-bind="captchaScope" />
-            </template>
-        </FormSpamField>
     </form>
 
     <ConfirmModal

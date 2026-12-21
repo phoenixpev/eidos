@@ -8,11 +8,26 @@ import type {
     TelemetryEventType,
 } from '../types';
 
+const MAX_DURATION_MS = 86_400_000;
+const MAX_BATCH_SIZE = 25;
+const TELEMETRY_TIMEOUT_MS = 4000;
+
 export interface UseFormTelemetryOptions {
     config: MaybeRefOrGetter<FormTelemetryConfig | null | undefined>;
     formId: MaybeRefOrGetter<string>;
     getContextToken?: () => string | null | undefined;
     enabled?: MaybeRefOrGetter<boolean>;
+}
+
+export interface UseFormTelemetryReturn extends FormTelemetryController {
+    flush: (options?: { keepalive?: boolean }) => void;
+}
+
+interface QueuedBatch {
+    endpoint: string;
+    contextToken: string | undefined;
+    formId: string;
+    events: TelemetryEventPayload[];
 }
 
 function buildPayload(
@@ -42,24 +57,21 @@ function buildPayload(
         Number.isFinite(extras.durationMs) &&
         extras.durationMs >= 0
     ) {
-        payload.duration_ms = Math.round(extras.durationMs);
+        payload.duration_ms = Math.min(MAX_DURATION_MS, Math.max(0, Math.round(extras.durationMs)));
     }
 
     return payload;
 }
 
-export function useFormTelemetry(options: UseFormTelemetryOptions): FormTelemetryController {
+export function useFormTelemetry(options: UseFormTelemetryOptions): UseFormTelemetryReturn {
     const viewedFormIds = new Set<string>();
     let disposed = false;
+    let permanentlyClosed = false;
+    let flushScheduled = false;
+    let pendingBatch: QueuedBatch | null = null;
 
-    if (getCurrentScope()) {
-        onScopeDispose(() => {
-            disposed = true;
-        });
-    }
-
-    function resolveEndpoint(): string | null {
-        if (disposed || typeof window === 'undefined') {
+    function resolveEndpoint(allowAfterDispose = false): string | null {
+        if (permanentlyClosed || (disposed && !allowAfterDispose) || typeof window === 'undefined') {
             return null;
         }
         const explicitEnabled = toValue(options.enabled);
@@ -73,35 +85,131 @@ export function useFormTelemetry(options: UseFormTelemetryOptions): FormTelemetr
         return sanitizeSameOriginUrl(config.endpoint);
     }
 
-    function sendEvent(payload: TelemetryEventPayload): boolean {
-        const endpoint = resolveEndpoint();
-        if (!endpoint) {
-            return false;
-        }
-
-        let contextToken: string | undefined;
+    function resolveContextToken(): string | undefined {
         try {
             const rawToken = options.getContextToken?.();
             if (typeof rawToken === 'string' && rawToken.length > 0) {
-                contextToken = rawToken;
+                return rawToken;
             }
         } catch {
-            contextToken = undefined;
+            // Swallow token getter errors so telemetry never interrupts form UX.
         }
+        return undefined;
+    }
 
+    function sendBatch(
+        endpoint: string,
+        contextToken: string | undefined,
+        events: TelemetryEventPayload[],
+        keepalive: boolean,
+    ): void {
+        if (events.length === 0) {
+            return;
+        }
         try {
             void formFetch<void>(endpoint, {
                 method: 'POST',
                 contextToken,
-                body: payload,
+                body: { events },
+                timeoutMs: TELEMETRY_TIMEOUT_MS,
+                ...(keepalive ? { keepalive: true } : {}),
             }).catch(() => {
                 // Telemetry is strictly non-blocking; swallow network/HTTP errors silently.
             });
-            return true;
         } catch {
             // Swallow synchronous fetch errors so telemetry never interrupts form UX.
+        }
+    }
+
+    function flush(flushOptions?: { keepalive?: boolean }): void {
+        flushScheduled = false;
+        if (!pendingBatch || pendingBatch.events.length === 0) {
+            pendingBatch = null;
+            return;
+        }
+        const batch = pendingBatch;
+        pendingBatch = null;
+        const keepalive = flushOptions?.keepalive ?? true;
+        for (let i = 0; i < batch.events.length; i += MAX_BATCH_SIZE) {
+            sendBatch(
+                batch.endpoint,
+                batch.contextToken,
+                batch.events.slice(i, i + MAX_BATCH_SIZE),
+                keepalive,
+            );
+        }
+    }
+
+    function enqueue(payload: TelemetryEventPayload, allowAfterDispose = false): boolean {
+        const endpoint = resolveEndpoint(allowAfterDispose);
+        if (!endpoint) {
             return false;
         }
+        const contextToken = resolveContextToken();
+        const formId = toValue(options.formId);
+
+        if (disposed && allowAfterDispose) {
+            sendBatch(endpoint, contextToken, [payload], true);
+            return true;
+        }
+
+        if (
+            pendingBatch &&
+            (pendingBatch.endpoint !== endpoint ||
+                pendingBatch.contextToken !== contextToken ||
+                pendingBatch.formId !== formId)
+        ) {
+            flush({ keepalive: false });
+        }
+
+        if (!pendingBatch) {
+            pendingBatch = {
+                endpoint,
+                contextToken,
+                formId,
+                events: [],
+            };
+        }
+
+        pendingBatch.events.push(payload);
+
+        if (pendingBatch.events.length >= MAX_BATCH_SIZE) {
+            flush({ keepalive: false });
+            return true;
+        }
+
+        if (!flushScheduled) {
+            flushScheduled = true;
+            queueMicrotask(() => {
+                if (flushScheduled) {
+                    flush({ keepalive: false });
+                }
+            });
+        }
+
+        return true;
+    }
+
+    const onPageHide = (): void => {
+        flush({ keepalive: true });
+    };
+
+    if (getCurrentScope()) {
+        if (typeof window !== 'undefined') {
+            window.addEventListener('pagehide', onPageHide);
+        }
+        onScopeDispose(() => {
+            if (typeof window !== 'undefined') {
+                window.removeEventListener('pagehide', onPageHide);
+            }
+            flush({ keepalive: true });
+            disposed = true;
+            // Allow sibling onScopeDispose hooks (Vue runs them FIFO) in the same turn
+            // to emit step_dropped before closing permanently.
+            queueMicrotask(() => {
+                permanentlyClosed = true;
+            });
+        });
     }
 
     function trackFormViewed(): void {
@@ -109,25 +217,29 @@ export function useFormTelemetry(options: UseFormTelemetryOptions): FormTelemetr
         if (viewedFormIds.has(formId)) {
             return;
         }
-        if (sendEvent(buildPayload('form_viewed'))) {
+        if (enqueue(buildPayload('form_viewed'))) {
             viewedFormIds.add(formId);
         }
     }
 
     function trackStepCompleted(stepName: string, durationMs?: number): void {
-        sendEvent(buildPayload('step_completed', { stepName, durationMs }));
+        enqueue(buildPayload('step_completed', { stepName, durationMs }));
     }
 
     function trackStepDropped(stepName: string): void {
-        sendEvent(buildPayload('step_dropped', { stepName }));
+        enqueue(buildPayload('step_dropped', { stepName }), true);
     }
 
     function trackValidationFailed(fieldPath: string, ruleName?: string): void {
-        sendEvent(buildPayload('validation_failed', { fieldPath, ruleName }));
+        enqueue(buildPayload('validation_failed', { fieldPath, ruleName }));
     }
 
+    /**
+     * Client opt-in helper for custom backends. The built-in FormTelemetryController
+     * records `form_submitted` server-side on commit and rejects client-forged submissions.
+     */
     function trackFormSubmitted(durationMs?: number): void {
-        sendEvent(buildPayload('form_submitted', { durationMs }));
+        enqueue(buildPayload('form_submitted', { durationMs }));
     }
 
     return {
@@ -136,5 +248,6 @@ export function useFormTelemetry(options: UseFormTelemetryOptions): FormTelemetr
         trackStepDropped,
         trackValidationFailed,
         trackFormSubmitted,
+        flush,
     };
 }
