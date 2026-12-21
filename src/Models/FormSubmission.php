@@ -250,15 +250,24 @@ final class FormSubmission extends Model
         $payload = $rawPayload;
 
         if ($this->form_class === null || $this->form_class === '') {
-            return $payload;
-        }
+            $container = IlluminateContainer::getInstance();
+            if (! $container->bound(FormBuilderRegistry::class)) {
+                return [];
+            }
 
-        if (! class_exists($this->form_class) || ! is_subclass_of($this->form_class, AbstractForm::class)) {
+            $registry = $container->make(FormBuilderRegistry::class);
+            if ($this->form_key === '' || ! $registry->hasForm($this->form_key)) {
+                return [];
+            }
+
+            $form = $registry->resolve($this->form_key);
+        } elseif (! class_exists($this->form_class) || ! is_subclass_of($this->form_class, AbstractForm::class)) {
             // Fail closed when the form definition containing canSee policies is missing.
             return [];
+        } else {
+            $form = $this->form();
         }
 
-        $form = $this->form();
         $authContext = [
             'user' => $viewer,
             'record' => null,
@@ -386,7 +395,11 @@ final class FormSubmission extends Model
             if ($node instanceof BlockBuilder) {
                 $containerPath = CapabilityAllowlistCollector::joinPath($prefix, $node->getName());
                 if ($cannotSee) {
-                    PathResolver::forget($values, $containerPath);
+                    if (str_contains($containerPath, '*')) {
+                        $values = PathResolver::forgetAtPaths($values, [$containerPath]);
+                    } else {
+                        PathResolver::forget($values, $containerPath);
+                    }
 
                     continue;
                 }
@@ -443,18 +456,39 @@ final class FormSubmission extends Model
             if ($node instanceof Repeater) {
                 $containerPath = CapabilityAllowlistCollector::joinPath($prefix, $node->getName());
                 if ($cannotSee) {
-                    PathResolver::forget($values, $containerPath);
+                    if (str_contains($containerPath, '*')) {
+                        $values = PathResolver::forgetAtPaths($values, [$containerPath]);
+                    } else {
+                        PathResolver::forget($values, $containerPath);
+                    }
 
                     continue;
                 }
 
-                $this->pruneUnauthorizedValues(
-                    nodes: [...$node->getChildren(), ...$node->getPivotSchema()],
-                    authContext: $authContext,
-                    values: $values,
-                    prefix: "{$containerPath}.*",
-                    ancestorCannotSee: false,
-                );
+                $rows = PathResolver::get($values, $containerPath);
+                if (! is_array($rows)) {
+                    continue;
+                }
+
+                $repeaterChildren = [...$node->getChildren(), ...$node->getPivotSchema()];
+
+                foreach ($rows as $rowIndex => $row) {
+                    if (! is_array($row)) {
+                        continue;
+                    }
+
+                    /** @var array<string, mixed> $row */
+                    $this->pruneUnauthorizedValues(
+                        nodes: $repeaterChildren,
+                        authContext: $authContext,
+                        values: $row,
+                        prefix: null,
+                        ancestorCannotSee: false,
+                    );
+                    $rows[$rowIndex] = $row;
+                }
+
+                PathResolver::set($values, $containerPath, $rows);
 
                 continue;
             }
