@@ -122,6 +122,7 @@ return [
             'telemetry' => '120,1',
             'guest' => '30,1',
             'reviews' => '60,1',
+            'mcp' => '60,1',
         ],
     ],
 
@@ -303,5 +304,9 @@ return [
 
     'mcp' => [
         'enabled' => (bool) env('FORM_BUILDER_MCP_ENABLED', false),
+        'middleware' => ['auth'],
+        'max_body_bytes' => 262_144,
+        'server_name' => 'eidos-laravel-forms',
+        'server_version' => '3.0.0',
     ],
 ];
