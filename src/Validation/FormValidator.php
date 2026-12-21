@@ -277,7 +277,7 @@ final class FormValidator
                 continue;
             }
 
-            $failedRules = array_values(array_map('strval', array_keys($failedRulesMap[$path] ?? [])));
+            $failedRules = array_map('strval', array_keys($failedRulesMap[$path] ?? []));
             if ($failedRules === []) {
                 continue;
             }
@@ -444,9 +444,7 @@ final class FormValidator
 
                 foreach ($hookPositive as $path => $message) {
                     if (
-                        ! is_string($path)
-                        || ! is_string($message)
-                        || trim($message) === ''
+                        trim($message) === ''
                         || ! $this->matchesOnlyKeys($path, $onlyKeys)
                         || ! $this->isFeedbackPathAllowed($path, $allSchemaPaths, $allowedPaths)
                     ) {
@@ -458,9 +456,7 @@ final class FormValidator
 
                 foreach ($hookInfo as $path => $message) {
                     if (
-                        ! is_string($path)
-                        || ! is_string($message)
-                        || trim($message) === ''
+                        trim($message) === ''
                         || ! $this->matchesOnlyKeys($path, $onlyKeys)
                         || ! $this->isFeedbackPathAllowed($path, $allSchemaPaths, $allowedPaths)
                     ) {
