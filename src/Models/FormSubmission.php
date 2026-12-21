@@ -150,11 +150,11 @@ final class FormSubmission extends Model
 
     protected static function booted(): void
     {
-        static::addGlobalScope('non_transient', static function (Builder $builder): void {
+        self::addGlobalScope('non_transient', static function (Builder $builder): void {
             $builder->where($builder->getModel()->qualifyColumn('transient'), false);
         });
 
-        static::addGlobalScope('tenant', static function (Builder $builder): void {
+        self::addGlobalScope('tenant', static function (Builder $builder): void {
             $container = IlluminateContainer::getInstance();
             $tenantContext = $container->bound(TenantContext::class)
                 ? $container->make(TenantContext::class)
@@ -185,7 +185,7 @@ final class FormSubmission extends Model
             }
         }
 
-        return $this->table;
+        return is_string($this->table) && $this->table !== '' ? $this->table : 'form_submissions';
     }
 
     /**

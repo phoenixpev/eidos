@@ -21,7 +21,7 @@ final readonly class ScanResult
         public ?string $engineVersion = null,
         public ?string $reason = null,
     ) {
-        $this->signatures = array_values($signatures);
+        $this->signatures = $signatures;
     }
 
     public static function clean(?string $engine = null, ?string $engineVersion = null): self

@@ -42,7 +42,7 @@ final class ClamAvFileScanner implements FileScannerContract
         return $this->client->health();
     }
 
-    public function maxScanBytes(): ?int
+    public function maxScanBytes(): int
     {
         return $this->client->streamMaxLength();
     }
