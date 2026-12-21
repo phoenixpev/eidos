@@ -817,13 +817,28 @@ final class TempUploadStore
                     ? ScanStatus::Skipped->value
                     : 'pending',
             ],
-            TempUploadStatus::Infected, TempUploadStatus::Quarantined => [
+            TempUploadStatus::Infected => [
                 'status' => ScanStatus::Infected->value,
                 'message' => $this->translatedUploadMessage(
                     'form-builder::form-builder.upload.infected',
                     'This file was blocked because a threat was detected.',
                 ),
             ],
+            TempUploadStatus::Quarantined => $record->scan_status === ScanStatus::Unscannable->value
+                ? [
+                    'status' => ScanStatus::Unscannable->value,
+                    'message' => $this->translatedUploadMessage(
+                        'form-builder::form-builder.upload.scan_failed',
+                        'This file could not be checked for viruses. Please retry the check or upload again.',
+                    ),
+                ]
+                : [
+                    'status' => ScanStatus::Infected->value,
+                    'message' => $this->translatedUploadMessage(
+                        'form-builder::form-builder.upload.infected',
+                        'This file was blocked because a threat was detected.',
+                    ),
+                ],
             TempUploadStatus::ScanFailed => [
                 'status' => ScanStatus::Error->value,
                 'message' => $this->translatedUploadMessage(

@@ -30,11 +30,12 @@ final class ClamdClient
         int $chunkBytes = 65_536,
         private readonly int $streamMaxLength = 104_857_600,
     ) {
+        $hasControlChars = preg_match('/[\x00-\x1f\x7f]/', $socket) === 1;
         $normalizedSocket = trim($socket);
         if (
-            $normalizedSocket === ''
-            || preg_match('/^(unix|tcp):\/\/.+$/', $normalizedSocket) !== 1
-            || preg_match('/[\x00-\x1f\x7f]/', $normalizedSocket) === 1
+            $hasControlChars
+            || $normalizedSocket === ''
+            || preg_match('/\A(unix|tcp):\/\/.+\z/', $normalizedSocket) !== 1
         ) {
             throw new InvalidArgumentException('Clamd socket must be a valid unix:// or tcp:// URI.');
         }

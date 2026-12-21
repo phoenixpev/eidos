@@ -82,7 +82,7 @@ final class FormSubmissionFactory extends Factory
 
     public function completed(): static
     {
-        return $this->state(static fn (): array => [
+        return $this->state(fn (): array => [
             'processing_status' => 'completed',
             'processed_at' => CarbonImmutable::now('UTC'),
         ]);
@@ -90,7 +90,7 @@ final class FormSubmissionFactory extends Factory
 
     public function processing(): static
     {
-        return $this->state(static fn (): array => [
+        return $this->state(fn (): array => [
             'processing_status' => 'processing',
             'processed_at' => null,
         ]);
@@ -98,7 +98,7 @@ final class FormSubmissionFactory extends Factory
 
     public function pending(?CarbonImmutable $releaseAt = null): static
     {
-        return $this->state(static fn (): array => [
+        return $this->state(fn (): array => [
             'processing_status' => 'pending',
             'release_at' => $releaseAt ?? CarbonImmutable::now('UTC')->addSeconds(10),
             'processed_at' => null,
@@ -107,7 +107,7 @@ final class FormSubmissionFactory extends Factory
 
     public function queued(): static
     {
-        return $this->state(static fn (): array => [
+        return $this->state(fn (): array => [
             'processing_status' => 'queued',
             'processed_at' => null,
         ]);
@@ -115,7 +115,7 @@ final class FormSubmissionFactory extends Factory
 
     public function failed(): static
     {
-        return $this->state(static fn (): array => [
+        return $this->state(fn (): array => [
             'processing_status' => 'failed',
             'processed_at' => null,
         ]);
@@ -123,7 +123,7 @@ final class FormSubmissionFactory extends Factory
 
     public function cancelled(): static
     {
-        return $this->state(static fn (): array => [
+        return $this->state(fn (): array => [
             'processing_status' => 'cancelled',
             'idempotency_key' => null,
             'payload' => null,
@@ -133,14 +133,14 @@ final class FormSubmissionFactory extends Factory
 
     public function transient(): static
     {
-        return $this->state(static fn (): array => [
+        return $this->state(fn (): array => [
             'transient' => true,
         ]);
     }
 
     public function forForm(string $formKey, ?string $formClass = null, int $version = 1): static
     {
-        return $this->state(static fn (): array => [
+        return $this->state(fn (): array => [
             'form_key' => $formKey,
             'form_class' => $formClass,
             'form_version' => $version,
@@ -151,14 +151,14 @@ final class FormSubmissionFactory extends Factory
     {
         $normalized = TenantContext::normalize($tenantId);
 
-        return $this->state(static fn (): array => [
+        return $this->state(fn (): array => [
             'tenant_id' => $normalized,
         ]);
     }
 
     public function withReference(string $reference): static
     {
-        return $this->state(static fn (): array => [
+        return $this->state(fn (): array => [
             'reference' => strtoupper(trim($reference)),
         ]);
     }
@@ -168,7 +168,7 @@ final class FormSubmissionFactory extends Factory
      */
     public function withPayload(?array $payload): static
     {
-        return $this->state(static fn (): array => [
+        return $this->state(fn (): array => [
             'payload' => $payload,
         ]);
     }
@@ -178,7 +178,7 @@ final class FormSubmissionFactory extends Factory
      */
     public function withIndexData(?array $indexData, ?string $searchText = null): static
     {
-        return $this->state(static fn (): array => [
+        return $this->state(fn (): array => [
             'index_data' => $indexData,
             'search_text' => $searchText,
         ]);
@@ -186,7 +186,7 @@ final class FormSubmissionFactory extends Factory
 
     public function withStatus(string $status): static
     {
-        return $this->state(static fn (): array => [
+        return $this->state(fn (): array => [
             'status' => $status,
         ]);
     }
@@ -197,7 +197,7 @@ final class FormSubmissionFactory extends Factory
         $blindIndexKey = KeyDerivation::deriveKey(KeyDerivation::INFO_BLIND_INDEX);
         $hash = hash_hmac('sha256', 'type:guest_email:'.Str::lower($normalized), $blindIndexKey);
 
-        return $this->state(static fn (): array => [
+        return $this->state(fn (): array => [
             'guest_email' => $normalized,
             'guest_email_hash' => $hash,
         ]);
@@ -205,7 +205,7 @@ final class FormSubmissionFactory extends Factory
 
     public function anonymised(): static
     {
-        return $this->state(static fn (): array => [
+        return $this->state(fn (): array => [
             'payload' => null,
             'display_snapshot' => null,
             'guest_email' => null,
