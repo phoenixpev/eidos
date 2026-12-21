@@ -805,7 +805,7 @@ Expose selected forms to AI agents through a Model Context Protocol (MCP) JSON-R
 | `mcp.enabled` | `(bool) env('FORM_BUILDER_MCP_ENABLED', false)` | Register and enable `POST /_form-builder/mcp` |
 | `mcp.middleware` | `['auth']` | Middleware applied to MCP (decoupled from `form-builder.middleware` / `web`) |
 | `mcp.max_body_bytes` | `262_144` | Max JSON-RPC request body size in bytes (256 KB) |
-| `mcp.server_name` / `server_version` | `'eidos-laravel-forms'` / `'3.0.0'` | Server identity returned in MCP `initialize` and `form-builder:mcp-manifest` |
+| `mcp.server_name` / `server_version` | `'eidos-laravel-forms'` / `'0.3.0'` | Server identity returned in MCP `initialize` and `form-builder:mcp-manifest` |
 
 Transactional rollback cleanup for promoted uploads is always active in `FormTransactionManager` — there is no `uploads.transactional_cleanup` toggle. If a database transaction rolls back after promoting temporary files, every tracked target file is deleted automatically; if it commits, the temporary file and sidecar are deleted in `afterCommit()`.
 
@@ -936,7 +936,7 @@ it('validates steps, checks visibility, and submits cleanly', function (): void 
 
 Playwright E2E tests live in `e2e/*.spec.ts` (11 specs: `compliance-availability-mcp.spec.ts`, `dx-inspector-and-playground.spec.ts`, `encrypted-drafts.spec.ts`, `modals-lazy-token.spec.ts`, `plugins-tier2.spec.ts`, `precognition.spec.ts`, `repeaters-focus.spec.ts`, `select-remote-a11y.spec.ts`, `shortcuts.spec.ts`, `wizard-confirm.spec.ts`, and `workflows-collaboration.spec.ts`).
 
-- **Verified baseline (v3.0):** `1,429` Pest tests passed (`2` skipped on Windows), `974` Vitest tests across `57` files, `30` Chromium Playwright E2E tests, alongside `composer validate --strict`, Pint, PHPStan Level 8, `vue-tsc`, and production library/demo builds.
+- **Verified baseline (v0.3.0):** `1,430` Pest tests passed (`2` skipped on Windows), `975` Vitest tests across `57` files, `30` Chromium Playwright E2E tests, alongside `composer validate --strict`, Pint, PHPStan Level 8, `vue-tsc`, and production library/demo builds.
 - Before running `pnpm run test:e2e` (or `pnpm run test:e2e:ui`), build the demo frontend once with `pnpm --dir demo run build`.
 - `playwright.config.ts` launches `scripts/e2e-setup.mjs` and serves `demo/` on `http://127.0.0.1:8099` (configurable via `E2E_PORT` / `E2E_DB_PATH`) backed by an isolated `demo/database/e2e.sqlite` database. `scripts/e2e-setup.mjs` runs `migrate:fresh --seed` on `e2e.sqlite` and refuses to modify `demo/database/database.sqlite`.
 - GitHub Actions (`.github/workflows/ci.yml`) runs PHP `8.4` backend checks (`composer validate --strict`, `composer audit`, Pint, PHPStan, Pest), frontend checks (`pnpm audit`, `vue-tsc`, Vitest, library build), demo frontend checks (`vue-tsc`, build), and Chromium E2E (`e2e`) on every push and PR. A cross-browser matrix (`e2e-cross-browser`: Chromium, Firefox, WebKit) runs weekly on Mondays at 04:00 UTC and on demand via `workflow_dispatch` (`cross_browser: true`).
