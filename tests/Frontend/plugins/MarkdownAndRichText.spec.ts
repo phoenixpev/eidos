@@ -54,6 +54,19 @@ function makeField(overrides: Partial<FieldSchema> = {}): FieldSchema {
 function makeMinimalRuntime(token = 'tok_test_mentions'): FormBuilderRuntime {
     return {
         contextToken: ref(token),
+        schema: ref({
+            ui: {
+                theme: 'default',
+                density: 'comfortable',
+                labelPosition: 'top',
+                errorDisplay: { strategy: 'all', placement: 'inline' },
+            },
+        }),
+        interpolate: (text: string | null | undefined) => text ?? '',
+        getWarnings: () => [],
+        getPositiveFeedback: () => null,
+        getInfoFeedback: () => null,
+        getActionableErrors: () => [],
     } as unknown as FormBuilderRuntime;
 }
 

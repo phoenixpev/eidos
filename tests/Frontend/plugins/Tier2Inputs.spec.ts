@@ -147,6 +147,7 @@ describe('Tier 2 plugin inputs subpath', () => {
                     },
                 }),
             );
+            await flush();
 
             const thumb = wrapper.get('[role="slider"]');
             expect(thumb.attributes('id')).toBe('fb-volume');
@@ -217,6 +218,7 @@ describe('Tier 2 plugin inputs subpath', () => {
                     },
                 }),
             );
+            await flush();
 
             const thumbs = wrapper.findAll('[role="slider"]');
             expect(thumbs).toHaveLength(2);
@@ -258,6 +260,7 @@ describe('Tier 2 plugin inputs subpath', () => {
                     },
                 }),
             );
+            await flush();
 
             const roThumb = readonlyWrapper.get('[role="slider"]');
             expect(roThumb.attributes('aria-readonly')).toBe('true');
@@ -284,6 +287,7 @@ describe('Tier 2 plugin inputs subpath', () => {
                     },
                 }),
             );
+            await flush();
 
             const disThumb = disabledWrapper.get('[role="slider"]');
             expect(disThumb.attributes('aria-disabled')).toBe('true');
