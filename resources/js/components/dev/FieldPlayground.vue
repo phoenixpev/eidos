@@ -17,7 +17,7 @@ export type {
 </script>
 
 <script setup lang="ts">
-import { computed, reactive, shallowRef, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, reactive, shallowRef, useTemplateRef, watch } from 'vue';
 import {
     provideFormBuilderPlugin,
     useFormBuilderRegistry,
@@ -118,6 +118,12 @@ const scopedRegistry: FormBuilderRegistry = {
 provideFormBuilderPlugin({ registry: scopedRegistry });
 
 const localValues = reactive<Record<string, unknown>>({});
+const searchInputEl = useTemplateRef<HTMLInputElement>('searchInputEl');
+let isUnmounted = false;
+
+onBeforeUnmount(() => {
+    isUnmounted = true;
+});
 
 function cellKey(entryKey: string, state: PlaygroundVisualState): string {
     return `${entryKey}::${state}`;
@@ -205,6 +211,12 @@ function resetFilters(): void {
     searchQuery.value = '';
     selectedCategory.value = 'all';
     selectedState.value = 'all';
+    void nextTick(() => {
+        if (isUnmounted) {
+            return;
+        }
+        searchInputEl.value?.focus();
+    });
 }
 
 const previewSurfaceClasses = computed<string>(() =>
@@ -227,6 +239,7 @@ const previewSurfaceClasses = computed<string>(() =>
                 <label class="flex min-w-[14rem] flex-1 flex-col gap-1 text-xs font-medium text-fb-muted">
                     <span>Search fields</span>
                     <input
+                        ref="searchInputEl"
                         v-model="searchQuery"
                         type="search"
                         placeholder="Filter by key, label, or class…"
@@ -469,11 +482,11 @@ const previewSurfaceClasses = computed<string>(() =>
                 <table class="w-full border-collapse text-start text-xs">
                     <thead class="border-b border-fb-border-subtle text-fb-muted">
                         <tr>
-                            <th class="px-2.5 py-2 text-start font-semibold">Key</th>
-                            <th class="px-2.5 py-2 text-start font-semibold">ID</th>
-                            <th class="px-2.5 py-2 text-start font-semibold">Version</th>
-                            <th class="px-2.5 py-2 text-start font-semibold">Fields</th>
-                            <th class="px-2.5 py-2 text-start font-semibold">Deprecated</th>
+                            <th scope="col" class="px-2.5 py-2 text-start font-semibold">Key</th>
+                            <th scope="col" class="px-2.5 py-2 text-start font-semibold">ID</th>
+                            <th scope="col" class="px-2.5 py-2 text-start font-semibold">Version</th>
+                            <th scope="col" class="px-2.5 py-2 text-start font-semibold">Fields</th>
+                            <th scope="col" class="px-2.5 py-2 text-start font-semibold">Deprecated</th>
                         </tr>
                     </thead>
                     <tbody class="divide-y divide-fb-border-subtle">
