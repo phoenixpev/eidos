@@ -5,8 +5,6 @@ declare(strict_types=1);
 namespace Eidos\Forms\Validation;
 
 use Illuminate\Container\Container as IlluminateContainer;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
-use Illuminate\Http\Request;
 use InvalidArgumentException;
 use Stringable;
 
@@ -263,7 +261,7 @@ final class ActionableError implements Stringable
 
         if ($container->bound('request')) {
             $request = $container->make('request');
-            if ($request instanceof Request && $request->getHost() !== '') {
+            if ($request->getHost() !== '') {
                 $requestOrigin = self::normalizeOrigin($request->getSchemeAndHttpHost());
                 if ($requestOrigin !== null) {
                     $origins[] = $requestOrigin;
@@ -273,13 +271,11 @@ final class ActionableError implements Stringable
 
         if ($container->bound('config')) {
             $config = $container->make('config');
-            if ($config instanceof ConfigRepository) {
-                $appUrl = $config->get('app.url');
-                if (is_string($appUrl) && $appUrl !== '') {
-                    $appOrigin = self::normalizeOrigin($appUrl);
-                    if ($appOrigin !== null && ! in_array($appOrigin, $origins, true)) {
-                        $origins[] = $appOrigin;
-                    }
+            $appUrl = $config->get('app.url');
+            if (is_string($appUrl) && $appUrl !== '') {
+                $appOrigin = self::normalizeOrigin($appUrl);
+                if ($appOrigin !== null && ! in_array($appOrigin, $origins, true)) {
+                    $origins[] = $appOrigin;
                 }
             }
         }
