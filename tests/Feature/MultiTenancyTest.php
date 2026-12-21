@@ -341,7 +341,7 @@ it('threads tenantId through schemaToken, SchemaSerializer, OptionContext, valid
         ->withHeader('X-Form-Context-Token', $formToken)
         ->postJson('/_form-builder/mt-options/fields/item_id/options', ['selected' => ['a-1']])
         ->assertOk()
-        ->assertJsonPath('items.0.value', 'a-1')
+        ->assertJsonPath('data.0.value', 'a-1')
         ->assertJsonPath('selected.0.label', 'Label tenant-a:a-1');
 
     expect(MultiTenancyOptionProvider::$calls)->not->toBeEmpty();
