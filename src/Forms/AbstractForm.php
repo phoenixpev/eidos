@@ -905,6 +905,9 @@ abstract class AbstractForm
         if ($handoffStage !== null) {
             $authContext['stage'] = $handoffStage;
         }
+        if ($verifiedToken !== null && isset($verifiedToken->meta['guestContext']) && is_array($verifiedToken->meta['guestContext'])) {
+            $authContext['guestContext'] = $verifiedToken->meta['guestContext'];
+        }
 
         $effective = $serializer->resolveEffectiveSchema($this, $request, $authContext);
         $config = $effective['config'];
@@ -1198,6 +1201,9 @@ abstract class AbstractForm
         $handoffStage = $this->extractHandoffStage($payload);
         if ($handoffStage !== null) {
             $authContext['stage'] = $handoffStage;
+        }
+        if (isset($payload->meta['guestContext']) && is_array($payload->meta['guestContext'])) {
+            $authContext['guestContext'] = $payload->meta['guestContext'];
         }
 
         $serializer = $this->resolveSerializer($container);
@@ -1777,6 +1783,7 @@ abstract class AbstractForm
                 scheduledFor: $scheduledFor,
                 maxAttempts: $config->getDeferredMaxAttempts(),
                 envelope: $envelope,
+                connectionName: $this->record?->getConnectionName(),
             );
 
             if ($record['created'] && $hasAvailability) {

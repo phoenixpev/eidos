@@ -30,6 +30,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
+use InvalidArgumentException;
 use stdClass;
 
 final class ReviewCommentController
@@ -326,13 +327,20 @@ final class ReviewCommentController
             }
         }
 
-        $updated = $this->reviews->updateStatus(
-            id: $commentId,
-            formKey: $context->formId,
-            status: $status,
-            actorKey: $context->ownerKey,
-            tenantId: $context->tenantId,
-        );
+        try {
+            $updated = $this->reviews->updateStatus(
+                id: $commentId,
+                formKey: $context->formId,
+                status: $status,
+                actorKey: $context->ownerKey,
+                tenantId: $context->tenantId,
+            );
+        } catch (InvalidArgumentException) {
+            return new JsonResponse([
+                'message' => 'The requested review status transition is not allowed.',
+                'errors' => ['status' => ['The requested review status transition is not allowed.']],
+            ], 422);
+        }
 
         if (! $updated instanceof ReviewCommentRecord) {
             return $this->commentNotFoundResponse();
@@ -596,6 +604,9 @@ final class ReviewCommentController
             : null;
         if ($handoffStage !== null) {
             $authContext['stage'] = $handoffStage;
+        }
+        if (isset($context->meta['guestContext']) && is_array($context->meta['guestContext'])) {
+            $authContext['guestContext'] = $context->meta['guestContext'];
         }
 
         return $authContext;

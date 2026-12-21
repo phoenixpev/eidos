@@ -147,36 +147,31 @@ final class AvailabilityGuard
         $connection = $this->connection($connectionName);
         $nowString = $now->format('Y-m-d H:i:s');
 
-        $updated = $connection->table($this->table)
-            ->where('scope_hash', $scope['hash'])
-            ->where('submission_count', '<', $maxSubmissions)
-            ->update([
-                'submission_count' => $connection->raw('submission_count + 1'),
-                'max_submissions' => $maxSubmissions,
-                'updated_at' => $nowString,
-            ]);
-
-        if ($updated > 0) {
-            $currentCount = $this->readSubmissionCount($connection, $scope['hash']);
-            $remaining = max(0, $maxSubmissions - ($currentCount ?? $maxSubmissions));
-
-            return $this->buildState(
-                open: true,
-                status: AvailabilityState::STATUS_OPEN,
-                config: $config,
-                remaining: $remaining,
-            );
+        $hotState = $this->incrementAndBuildState($connection, $scope['hash'], $config, $maxSubmissions, $nowString);
+        if ($hotState !== null) {
+            return $hotState;
         }
 
-        // Locking read avoids stale MVCC snapshots under MySQL REPEATABLE READ when another tx inserted the counter row.
-        $existingCount = $this->readSubmissionCount($connection, $scope['hash'], lockForUpdate: true);
+        // Non-locking read avoids MySQL REPEATABLE READ gap-lock collisions on brand-new scope_hash rows.
+        $existingCount = $this->readSubmissionCount($connection, $scope['hash']);
         if ($existingCount !== null) {
-            throw new QuotaExceededException($this->buildState(
-                open: false,
-                status: AvailabilityState::STATUS_QUOTA_REACHED,
+            if ($existingCount >= $maxSubmissions) {
+                throw new QuotaExceededException($this->buildState(
+                    open: false,
+                    status: AvailabilityState::STATUS_QUOTA_REACHED,
+                    config: $config,
+                    remaining: 0,
+                ));
+            }
+
+            return $this->retryConditionalIncrementOrFail(
+                connection: $connection,
+                scopeHash: $scope['hash'],
+                normalizedFormKey: $normalizedFormKey,
                 config: $config,
-                remaining: 0,
-            ));
+                maxSubmissions: $maxSubmissions,
+                nowString: $nowString,
+            );
         }
 
         $row = [
@@ -215,8 +210,25 @@ final class AvailabilityGuard
         }
 
         // Concurrent insert won the cold-row race; retry the conditional UPDATE once.
-        $retried = $connection->table($this->table)
-            ->where('scope_hash', $scope['hash'])
+        return $this->retryConditionalIncrementOrFail(
+            connection: $connection,
+            scopeHash: $scope['hash'],
+            normalizedFormKey: $normalizedFormKey,
+            config: $config,
+            maxSubmissions: $maxSubmissions,
+            nowString: $nowString,
+        );
+    }
+
+    private function incrementAndBuildState(
+        ConnectionInterface $connection,
+        string $scopeHash,
+        AvailabilityConfig $config,
+        int $maxSubmissions,
+        string $nowString,
+    ): ?AvailabilityState {
+        $updated = $connection->table($this->table)
+            ->where('scope_hash', $scopeHash)
             ->where('submission_count', '<', $maxSubmissions)
             ->update([
                 'submission_count' => $connection->raw('submission_count + 1'),
@@ -224,23 +236,11 @@ final class AvailabilityGuard
                 'updated_at' => $nowString,
             ]);
 
-        if ($retried === 0) {
-            $afterRaceCount = $this->readSubmissionCount($connection, $scope['hash'], lockForUpdate: true);
-            if ($afterRaceCount === null) {
-                throw new RuntimeException(
-                    "Failed to initialize quota counter row in [{$this->table}] for form [{$normalizedFormKey}].",
-                );
-            }
-
-            throw new QuotaExceededException($this->buildState(
-                open: false,
-                status: AvailabilityState::STATUS_QUOTA_REACHED,
-                config: $config,
-                remaining: 0,
-            ));
+        if ($updated === 0) {
+            return null;
         }
 
-        $currentCount = $this->readSubmissionCount($connection, $scope['hash']);
+        $currentCount = $this->readSubmissionCount($connection, $scopeHash);
         $remaining = max(0, $maxSubmissions - ($currentCount ?? $maxSubmissions));
 
         return $this->buildState(
@@ -249,6 +249,34 @@ final class AvailabilityGuard
             config: $config,
             remaining: $remaining,
         );
+    }
+
+    private function retryConditionalIncrementOrFail(
+        ConnectionInterface $connection,
+        string $scopeHash,
+        string $normalizedFormKey,
+        AvailabilityConfig $config,
+        int $maxSubmissions,
+        string $nowString,
+    ): AvailabilityState {
+        $retriedState = $this->incrementAndBuildState($connection, $scopeHash, $config, $maxSubmissions, $nowString);
+        if ($retriedState !== null) {
+            return $retriedState;
+        }
+
+        $afterRaceCount = $this->readSubmissionCount($connection, $scopeHash, lockForUpdate: true);
+        if ($afterRaceCount === null) {
+            throw new RuntimeException(
+                "Failed to initialize quota counter row in [{$this->table}] for form [{$normalizedFormKey}].",
+            );
+        }
+
+        throw new QuotaExceededException($this->buildState(
+            open: false,
+            status: AvailabilityState::STATUS_QUOTA_REACHED,
+            config: $config,
+            remaining: 0,
+        ));
     }
 
     private function evaluateAt(

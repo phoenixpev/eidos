@@ -15,7 +15,12 @@ use Eidos\Forms\Forms\Config\AvailabilityConfig;
 use Eidos\Forms\Forms\FormConfig;
 use Eidos\Forms\Persistence\FormTransactionManager;
 use Eidos\Forms\SchemaSerializer;
+use Eidos\Forms\Support\ScopeHash;
 use Eidos\Forms\Tests\Fixtures\Models\TestUser;
+use Illuminate\Database\ConnectionInterface;
+use Illuminate\Database\ConnectionResolverInterface;
+use Illuminate\Database\Query\Builder as QueryBuilder;
+use Illuminate\Database\SQLiteConnection;
 use Illuminate\Http\Request;
 use Illuminate\Session\ArraySessionHandler;
 use Illuminate\Session\Store;
@@ -731,4 +736,190 @@ it('short-circuits maxSubmissions(0) for per_user with null actorKey to 409 and 
     expect(static fn () => $guard->reserveSlot('update-first-hot', $hotConfig, connectionName: null))
         ->toThrow(QuotaExceededException::class);
     expect((int) DB::table('form_quota_counters')->where('form_key', 'update-first-hot')->value('submission_count'))->toBe(3);
+});
+
+it('retries conditional UPDATE on cold-row concurrency race when existingCount is below maxSubmissions and avoids pre-insert lockForUpdate', function (): void {
+    $realConnection = DB::connection();
+    $config = (new AvailabilityConfig)->withMaxSubmissions(10, AvailabilityConfig::SCOPE_GLOBAL);
+
+    $makeProxyResolver = static function (
+        SQLiteConnection $base,
+        Closure $onUpdate,
+        Closure $onValue,
+    ): ConnectionResolverInterface {
+        $state = (object) [
+            'updateCalls' => 0,
+            'lockCalls' => 0,
+        ];
+
+        $proxyConnection = new class($base, $state, $onUpdate, $onValue) extends SQLiteConnection
+        {
+            public function __construct(
+                private readonly SQLiteConnection $base,
+                private readonly object $state,
+                private readonly Closure $onUpdate,
+                private readonly Closure $onValue,
+            ) {
+                parent::__construct($base->getPdo(), $base->getDatabaseName(), $base->getTablePrefix(), $base->getConfig());
+            }
+
+            public function query(): QueryBuilder
+            {
+                return new class($this, $this->getQueryGrammar(), $this->getPostProcessor(), $this->state, $this->onUpdate, $this->onValue) extends QueryBuilder
+                {
+                    public function __construct(
+                        ConnectionInterface $connection,
+                        $grammar,
+                        $processor,
+                        private readonly object $state,
+                        private readonly Closure $onUpdate,
+                        private readonly Closure $onValue,
+                    ) {
+                        parent::__construct($connection, $grammar, $processor);
+                    }
+
+                    public function lockForUpdate()
+                    {
+                        $this->state->lockCalls++;
+
+                        return parent::lockForUpdate();
+                    }
+
+                    public function update(array $values): int
+                    {
+                        $this->state->updateCalls++;
+                        $override = ($this->onUpdate)($this->state->updateCalls, $values);
+                        if (is_int($override)) {
+                            return $override;
+                        }
+
+                        return parent::update($values);
+                    }
+
+                    public function value($column)
+                    {
+                        ($this->onValue)($this->state->lockCalls, (string) $column);
+
+                        return parent::value($column);
+                    }
+                };
+            }
+        };
+
+        return new class($proxyConnection, $state) implements ConnectionResolverInterface
+        {
+            public function __construct(
+                public readonly SQLiteConnection $proxy,
+                public readonly object $state,
+            ) {}
+
+            public function connection($name = null): ConnectionInterface
+            {
+                return $this->proxy;
+            }
+
+            public function getDefaultConnection(): string
+            {
+                return 'testing';
+            }
+
+            public function setDefaultConnection($name): void {}
+        };
+    };
+
+    // 1. Cold-row race: initial UPDATE sees 0 rows, concurrent tx commits submission_count = 1 (< 10),
+    //    non-locking SELECT sees 1, retry conditional UPDATE increments 1 -> 2 and returns remaining = 8.
+    $raceScopeHash = ScopeHash::make(null, 'cold-race-retry', 'quota:'.AvailabilityConfig::SCOPE_GLOBAL, null);
+    $raceInserted = false;
+    $lockCallsAtPreRead = null;
+    $resolver = $makeProxyResolver(
+        $realConnection,
+        onUpdate: static function (int $call): ?int {
+            return $call === 1 ? 0 : null;
+        },
+        onValue: static function (int $lockCalls) use ($realConnection, $raceScopeHash, &$raceInserted, &$lockCallsAtPreRead): void {
+            if (! $raceInserted) {
+                $raceInserted = true;
+                $lockCallsAtPreRead = $lockCalls;
+                $realConnection->table('form_quota_counters')->insert([
+                    'id' => '00000000-0000-4000-8000-000000000101',
+                    'scope_hash' => $raceScopeHash,
+                    'tenant_id' => null,
+                    'form_key' => 'cold-race-retry',
+                    'quota_scope' => AvailabilityConfig::SCOPE_GLOBAL,
+                    'actor_key' => null,
+                    'submission_count' => 1,
+                    'max_submissions' => 10,
+                    'created_at' => '2026-12-21 12:00:00',
+                    'updated_at' => '2026-12-21 12:00:00',
+                ]);
+            }
+        },
+    );
+
+    $guard = new AvailabilityGuard($resolver);
+    $state = $guard->reserveSlot('cold-race-retry', $config);
+    expect($state->open)->toBeTrue();
+    expect($state->remaining)->toBe(8);
+    expect($lockCallsAtPreRead)->toBe(0);
+    expect($resolver->state->lockCalls)->toBe(0);
+    expect($resolver->state->updateCalls)->toBe(2);
+    expect((int) $realConnection->table('form_quota_counters')->where('scope_hash', $raceScopeHash)->value('submission_count'))->toBe(2);
+
+    // 2. Existing count >= maxSubmissions fast-rejects with QuotaExceededException without lockForUpdate.
+    $fullScopeHash = ScopeHash::make(null, 'cold-race-full', 'quota:'.AvailabilityConfig::SCOPE_GLOBAL, null);
+    $realConnection->table('form_quota_counters')->insert([
+        'id' => '00000000-0000-4000-8000-000000000102',
+        'scope_hash' => $fullScopeHash,
+        'tenant_id' => null,
+        'form_key' => 'cold-race-full',
+        'quota_scope' => AvailabilityConfig::SCOPE_GLOBAL,
+        'actor_key' => null,
+        'submission_count' => 10,
+        'max_submissions' => 10,
+        'created_at' => '2026-12-21 12:00:00',
+        'updated_at' => '2026-12-21 12:00:00',
+    ]);
+    $fullResolver = $makeProxyResolver(
+        $realConnection,
+        onUpdate: static fn (): ?int => null,
+        onValue: static function (): void {},
+    );
+    expect(static fn () => (new AvailabilityGuard($fullResolver))->reserveSlot('cold-race-full', $config))
+        ->toThrow(QuotaExceededException::class);
+    expect($fullResolver->state->lockCalls)->toBe(0);
+
+    // 3. Post-retry failure path (existingCount < max, then retry UPDATE hits 0 because concurrent tx filled quota)
+    //    uses lockForUpdate: true strictly on the post-retry failure read and throws QuotaExceededException.
+    $exhaustedScopeHash = ScopeHash::make(null, 'cold-race-exhaust', 'quota:'.AvailabilityConfig::SCOPE_GLOBAL, null);
+    $realConnection->table('form_quota_counters')->insert([
+        'id' => '00000000-0000-4000-8000-000000000103',
+        'scope_hash' => $exhaustedScopeHash,
+        'tenant_id' => null,
+        'form_key' => 'cold-race-exhaust',
+        'quota_scope' => AvailabilityConfig::SCOPE_GLOBAL,
+        'actor_key' => null,
+        'submission_count' => 1,
+        'max_submissions' => 10,
+        'created_at' => '2026-12-21 12:00:00',
+        'updated_at' => '2026-12-21 12:00:00',
+    ]);
+    $exhaustResolver = $makeProxyResolver(
+        $realConnection,
+        onUpdate: static function (int $call) use ($realConnection, $exhaustedScopeHash): ?int {
+            if ($call === 1) {
+                return 0;
+            }
+            $realConnection->table('form_quota_counters')
+                ->where('scope_hash', $exhaustedScopeHash)
+                ->update(['submission_count' => 10]);
+
+            return 0;
+        },
+        onValue: static function (): void {},
+    );
+    expect(static fn () => (new AvailabilityGuard($exhaustResolver))->reserveSlot('cold-race-exhaust', $config))
+        ->toThrow(QuotaExceededException::class);
+    expect($exhaustResolver->state->updateCalls)->toBe(2);
+    expect($exhaustResolver->state->lockCalls)->toBe(1);
 });

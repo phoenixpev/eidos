@@ -93,9 +93,10 @@ final class DeferredSubmissionStore
         ?CarbonImmutable $scheduledFor,
         int $maxAttempts,
         array $envelope,
+        ?string $connectionName = null,
     ): array {
         $idempotencyHash = self::computeIdempotencyHash($tenantId, $formKey, $idempotencyKey);
-        $connection = $this->connection();
+        $connection = $this->connection($connectionName);
 
         $existing = $connection->table($this->table)
             ->where('idempotency_hash', $idempotencyHash)
@@ -153,7 +154,10 @@ final class DeferredSubmissionStore
         ];
 
         try {
-            $connection->table($this->table)->insert($insertRow);
+            // Nested transaction emits a SAVEPOINT on PostgreSQL so a duplicate-key error cannot abort the outer transaction (SQLSTATE 25P02).
+            $connection->transaction(function () use ($connection, $insertRow): void {
+                $connection->table($this->table)->insert($insertRow);
+            });
         } catch (QueryException $exception) {
             if (! $this->isUniqueConstraintViolation($exception)) {
                 throw $exception;
@@ -462,8 +466,8 @@ final class DeferredSubmissionStore
         return null;
     }
 
-    private function connection(): ConnectionInterface
+    private function connection(?string $connectionName = null): ConnectionInterface
     {
-        return $this->db->connection();
+        return $this->db->connection($connectionName);
     }
 }

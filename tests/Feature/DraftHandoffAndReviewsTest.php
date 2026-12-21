@@ -14,16 +14,23 @@ use Eidos\Forms\Fields\PasswordInput;
 use Eidos\Forms\Fields\TextInput;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
+use Eidos\Forms\Http\Middleware\RunFormMiddleware;
 use Eidos\Forms\Support\NullTenantResolver;
 use Eidos\Forms\Tests\Fixtures\Models\Project;
 use Eidos\Forms\Tests\Fixtures\Models\TestUser;
 use Eidos\Forms\Tests\Fixtures\Support\CustomTestMiddleware;
+use Illuminate\Database\ConnectionInterface;
+use Illuminate\Database\ConnectionResolverInterface;
+use Illuminate\Database\Query\Builder as QueryBuilder;
+use Illuminate\Database\SQLiteConnection;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Session\ArraySessionHandler;
 use Illuminate\Session\Store;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\URL;
+use Symfony\Component\HttpFoundation\Response;
 
 final class HandoffReviewHeaderTenantResolver implements TenantResolverContract
 {
@@ -78,6 +85,21 @@ final class HandoffEnabledTestForm extends AbstractForm
     public function handle(mixed $data): mixed
     {
         return $data;
+    }
+}
+
+final class HandoffBlockingTestMiddleware
+{
+    public static int $hits = 0;
+
+    public static mixed $sawForm = null;
+
+    public function handle(Request $request, Closure $next): Response
+    {
+        self::$hits++;
+        self::$sawForm = $request->attributes->get(RunFormMiddleware::FORM_ATTRIBUTE);
+
+        return new JsonResponse(['error' => 'blocked_by_middleware'], 403);
     }
 }
 
@@ -1556,4 +1578,294 @@ it('closes Gate 3C review contract, IDOR, filtering, updatedAt ordering, compari
     )->toInertiaProps(hrRequestFor($owner));
     expect($cmpProps['originalValues'])->toBe(['title' => 'Old']);
     expect($cmpProps['proposedValues'])->toBe(['title' => 'New']);
+});
+
+it('decouples anonymous handoffs from allowGuestLinks and executes form middleware before access checks and draft decryption', function (): void {
+    $owner = TestUser::query()->create(['name' => 'Owner', 'email' => 'ho-decouple@test.local', 'role' => 'user']);
+
+    // 1. allowGuestLinks(true) + handoff(true) (default allowAnonymous: false) still rejects recipient-less handoffs (422)
+    //    and unauthenticated GET (403).
+    $guestOnlyForm = new class extends AbstractForm
+    {
+        public function id(): string
+        {
+            return 'handoff-guest-decoupled';
+        }
+
+        public function configure(FormConfig $config): void
+        {
+            $config
+                ->endpoint('/handoff-guest-decoupled', 'POST')
+                ->drafts(enabled: true, driver: 'database', ttlDays: 30)
+                ->allowGuestLinks(true)
+                ->handoff(enabled: true, stages: ['review']);
+        }
+
+        public function schema(): array
+        {
+            return [TextInput::make('title')->required()];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return $data;
+        }
+    };
+    FormBuilder::register($guestOnlyForm::class);
+
+    $ownerToken = $guestOnlyForm->toInertiaProps(hrRequestFor($owner))['contextToken'];
+    $draftId = (string) $this->actingAs($owner)
+        ->withHeader('X-Form-Context-Token', $ownerToken)
+        ->postJson('/_form-builder/handoff-guest-decoupled/drafts', ['values' => ['title' => 'Needs Recipient']])
+        ->assertCreated()
+        ->json('draft.id');
+
+    $this->actingAs($owner)
+        ->withHeader('X-Form-Context-Token', $ownerToken)
+        ->postJson("/_form-builder/handoff-guest-decoupled/drafts/{$draftId}/handoff", ['stage' => 'review'])
+        ->assertStatus(422)
+        ->assertJsonValidationErrors(['toOwnerKey']);
+
+    $createdRestricted = app(DraftHandoffStore::class)->create(
+        draftId: $draftId,
+        formKey: 'handoff-guest-decoupled',
+        fromOwnerKey: 'user:'.$owner->id,
+        expiresAt: CarbonImmutable::now('UTC')->addHours(2),
+        stage: 'review',
+    );
+    $restrictedUrl = URL::temporarySignedRoute(
+        'form-builder.handoff.show',
+        CarbonImmutable::now('UTC')->addHours(2),
+        ['formKey' => 'handoff-guest-decoupled', 'token' => $createdRestricted['token']],
+    );
+
+    $this->app['auth']->forgetGuards();
+    $this->withoutHeader('X-Form-Context-Token')
+        ->getJson($restrictedUrl)
+        ->assertForbidden()
+        ->assertJsonPath('error', 'handoff_forbidden');
+
+    // 2. allowGuestLinks(false) + handoff(..., allowAnonymous: true) allows recipient-less creation (201) and unauthenticated GET (200).
+    $anonHandoffForm = new class extends AbstractForm
+    {
+        public function id(): string
+        {
+            return 'handoff-anon-allowed';
+        }
+
+        public function configure(FormConfig $config): void
+        {
+            $config
+                ->endpoint('/handoff-anon-allowed', 'POST')
+                ->drafts(enabled: true, driver: 'database', ttlDays: 30)
+                ->allowGuestLinks(false)
+                ->handoff(enabled: true, stages: ['review'], allowAnonymous: true);
+        }
+
+        public function schema(): array
+        {
+            return [TextInput::make('title')->required()];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return $data;
+        }
+    };
+    FormBuilder::register($anonHandoffForm::class);
+
+    $anonOwnerToken = $anonHandoffForm->toInertiaProps(hrRequestFor($owner))['contextToken'];
+    $anonDraftId = (string) $this->actingAs($owner)
+        ->withHeader('X-Form-Context-Token', $anonOwnerToken)
+        ->postJson('/_form-builder/handoff-anon-allowed/drafts', ['values' => ['title' => 'Open Review']])
+        ->assertCreated()
+        ->json('draft.id');
+
+    $anonCreate = $this->actingAs($owner)
+        ->withHeader('X-Form-Context-Token', $anonOwnerToken)
+        ->postJson("/_form-builder/handoff-anon-allowed/drafts/{$anonDraftId}/handoff", ['stage' => 'review'])
+        ->assertCreated();
+    $anonUrl = (string) $anonCreate->json('url');
+
+    $this->app['auth']->forgetGuards();
+    $anonShow = $this->withoutHeader('X-Form-Context-Token')
+        ->getJson($anonUrl)
+        ->assertOk()
+        ->assertHeader('Referrer-Policy', 'no-referrer')
+        ->assertJsonPath('initialValues.title', 'Open Review');
+    expect((string) $anonShow->headers->get('Cache-Control'))->toContain('no-store');
+
+    // 3. Form middleware executes BEFORE resolveEffectiveSchema(), $request->user(), verifyAccess(), and draft decryption,
+    //    receives RunFormMiddleware::FORM_ATTRIBUTE, and SECURITY_HEADERS are re-applied on its response.
+    $blockingClass = HandoffBlockingTestMiddleware::class;
+
+    $mwForm = new class($blockingClass) extends AbstractForm
+    {
+        public static int $canSeeHits = 0;
+
+        public static int $decryptHits = 0;
+
+        public function __construct(private readonly string $mwClass = '') {}
+
+        public function id(): string
+        {
+            return 'handoff-mw-order-test';
+        }
+
+        public function configure(FormConfig $config): void
+        {
+            $config
+                ->endpoint('/handoff-mw-order-test', 'POST')
+                ->drafts(enabled: true, driver: 'database', ttlDays: 30)
+                ->handoff(enabled: true, stages: ['review'], allowAnonymous: true);
+        }
+
+        public function middleware(): array
+        {
+            return $this->mwClass !== '' ? [$this->mwClass] : [];
+        }
+
+        public function schema(): array
+        {
+            return [
+                TextInput::make('title')
+                    ->canSee(static function (): bool {
+                        self::$canSeeHits++;
+
+                        return true;
+                    }),
+            ];
+        }
+
+        public function hydrateDraftPayload(array $payload, int $draftVersion, ?string $encryptionContext = null): array
+        {
+            self::$decryptHits++;
+
+            return parent::hydrateDraftPayload($payload, $draftVersion, $encryptionContext);
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return $data;
+        }
+    };
+    $mwFormClass = $mwForm::class;
+    $this->app->bind($mwFormClass, static fn () => new $mwFormClass($blockingClass));
+    FormBuilder::register($mwFormClass);
+
+    $mwUrl = URL::temporarySignedRoute(
+        'form-builder.handoff.show',
+        CarbonImmutable::now('UTC')->addHours(2),
+        ['formKey' => 'handoff-mw-order-test', 'token' => 'ignored-before-middleware'],
+    );
+
+    HandoffBlockingTestMiddleware::$hits = 0;
+    HandoffBlockingTestMiddleware::$sawForm = null;
+    $mwForm::$canSeeHits = 0;
+    $mwForm::$decryptHits = 0;
+
+    $blockedResp = $this->withoutHeader('X-Form-Context-Token')
+        ->getJson($mwUrl)
+        ->assertForbidden()
+        ->assertJsonPath('error', 'blocked_by_middleware')
+        ->assertHeader('Referrer-Policy', 'no-referrer');
+    expect((string) $blockedResp->headers->get('Cache-Control'))->toContain('no-store');
+    expect(HandoffBlockingTestMiddleware::$hits)->toBe(1);
+    expect(HandoffBlockingTestMiddleware::$sawForm)->toBeInstanceOf($mwFormClass);
+    expect($mwForm::$canSeeHits)->toBe(0);
+    expect($mwForm::$decryptHits)->toBe(0);
+});
+
+it('returns static 422 when ReviewCommentStore::updateStatus() rejects a concurrent status transition race', function (): void {
+    $reviewer = TestUser::query()->create(['name' => 'Race Reviewer', 'email' => 'race-rv@test.local', 'role' => 'reviewer']);
+    $project = Project::query()->create(['title' => 'Race Project', 'status' => 'draft']);
+    $token = ReviewsEnabledTestForm::make()->forRecord($project)->toInertiaProps(hrRequestFor($reviewer))['contextToken'];
+
+    $commentId = (string) $this->actingAs($reviewer)
+        ->withHeader('X-Form-Context-Token', $token)
+        ->postJson('/_form-builder/reviews-enabled-test/reviews', [
+            'targetType' => 'record',
+            'targetId' => (string) $project->id,
+            'fieldPath' => 'title',
+            'body' => 'Approved initially',
+            'status' => 'approved',
+        ])
+        ->assertCreated()
+        ->json('comment.id');
+
+    $realConnection = DB::connection();
+    $flipped = false;
+    $proxyConnection = new class($realConnection, $commentId, $flipped) extends SQLiteConnection
+    {
+        public function __construct(
+            private readonly SQLiteConnection $base,
+            private readonly string $commentId,
+            private bool &$flipped,
+        ) {
+            parent::__construct($base->getPdo(), $base->getDatabaseName(), $base->getTablePrefix(), $base->getConfig());
+        }
+
+        public function query(): QueryBuilder
+        {
+            return new class($this, $this->getQueryGrammar(), $this->getPostProcessor(), $this->base, $this->commentId, $this->flipped) extends QueryBuilder
+            {
+                public function __construct(
+                    ConnectionInterface $connection,
+                    $grammar,
+                    $processor,
+                    private readonly SQLiteConnection $base,
+                    private readonly string $commentId,
+                    private bool &$flipped,
+                ) {
+                    parent::__construct($connection, $grammar, $processor);
+                }
+
+                public function lockForUpdate()
+                {
+                    if (! $this->flipped) {
+                        $this->flipped = true;
+                        $this->base->table('form_review_comments')
+                            ->where('id', $this->commentId)
+                            ->update(['status' => 'comment']);
+                    }
+
+                    return parent::lockForUpdate();
+                }
+            };
+        }
+    };
+    $proxyResolver = new class($proxyConnection) implements ConnectionResolverInterface
+    {
+        public function __construct(private readonly SQLiteConnection $proxy) {}
+
+        public function connection($name = null): ConnectionInterface
+        {
+            return $this->proxy;
+        }
+
+        public function getDefaultConnection(): string
+        {
+            return 'testing';
+        }
+
+        public function setDefaultConnection($name): void {}
+    };
+
+    $this->app->instance(
+        ReviewCommentStore::class,
+        new ReviewCommentStore($proxyResolver),
+    );
+
+    // Pre-check sees 'approved' (changes_requested is valid), then lockForUpdate flips DB to 'comment'
+    // so updateStatus() throws InvalidArgumentException; controller returns static 422 without leaking details.
+    $resp = $this->actingAs($reviewer)
+        ->withHeader('X-Form-Context-Token', $token)
+        ->patchJson("/_form-builder/reviews-enabled-test/reviews/{$commentId}", [
+            'status' => 'changes_requested',
+        ])
+        ->assertStatus(422)
+        ->assertJsonValidationErrors(['status'])
+        ->assertJsonPath('message', 'The requested review status transition is not allowed.');
+
+    expect($resp->getContent())->not->toContain('from [comment]');
 });

@@ -865,6 +865,18 @@ it('strips unauthorized and sensitive/redacted fields in partial capture, enforc
         ->assertStatus(413)
         ->assertJsonPath('error', 'payload_too_large');
 
+    // Post-encryption >256KB payload (passes raw size check, exceeds MAX_PAYLOAD_BYTES after encrypting ssn) returns 413.
+    $nearCapPlaintext = str_repeat('x', 200_000);
+    expect(strlen(json_encode(['values' => ['ssn' => $nearCapPlaintext]], JSON_THROW_ON_ERROR)))
+        ->toBeLessThan(PartialSubmissionStore::MAX_PAYLOAD_BYTES);
+    $this->actingAs($user)
+        ->withHeader('X-Form-Context-Token', $token)
+        ->postJson('/_form-builder/partial-auth-cap-test/partial', [
+            'values' => ['ssn' => $nearCapPlaintext],
+        ])
+        ->assertStatus(413)
+        ->assertJsonPath('error', 'payload_too_large');
+
     // PresenceChannelAuthorizer::sanitizePrefix() is public static and cleans invalid chars.
     expect(PresenceChannelAuthorizer::sanitizePrefix('bad prefix///name!!'))->toBe('bad-prefix-name');
     expect(PresenceChannelAuthorizer::sanitizePrefix('...bad..prefix...'))->toBe('bad.prefix');

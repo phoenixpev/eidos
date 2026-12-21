@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Carbon\CarbonImmutable;
 use Eidos\Forms\Contracts\TenantResolverContract;
+use Eidos\Forms\Exceptions\FormValidationException;
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Facades\FormBuilder;
 use Eidos\Forms\Fields\TextInput;
@@ -689,4 +690,114 @@ it('revokes consumed single-use guest tokens on auxiliary endpoints, rejects dis
         ->postJson('/__test-guest-disabled-submit', ['note' => 'Nope'])
         ->assertForbidden()
         ->assertJsonPath('error', 'guest_link_disabled');
+});
+
+it('round-trips guestContext inside minted contextToken across /validate and submit()', function (): void {
+    $now = CarbonImmutable::parse('2026-12-21 12:00:00 UTC');
+    Carbon::setTestNow($now);
+    CarbonImmutable::setTestNow($now);
+
+    $form = new class extends AbstractForm
+    {
+        public function id(): string
+        {
+            return 'guest-context-roundtrip';
+        }
+
+        public function configure(FormConfig $config): void
+        {
+            $config->endpoint('/__test-guest-ctx-submit', 'POST')->allowGuestLinks(true);
+        }
+
+        public function schema(): array
+        {
+            return [
+                TextInput::make('name')->required(),
+                TextInput::make('vip_code')
+                    ->required()
+                    ->canSee(static fn (array $ctx): bool => ($ctx['guestContext']['tier'] ?? null) === 'vip'),
+                TextInput::make('vip_perk')
+                    ->canEdit(static fn (array $ctx): bool => ($ctx['guestContext']['tier'] ?? null) === 'vip'),
+            ];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return $data;
+        }
+    };
+    $formClass = $form::class;
+    FormBuilder::register($formClass);
+
+    $sessionCookie = (string) config('session.cookie', 'laravel_session');
+    $sessionId = 'guestCtxRoundTripSess0000000000000000001';
+    $this->withCredentials()->withCookie($sessionCookie, $sessionId);
+    $this->app['session']->driver()->setId($sessionId);
+    $this->app['session']->driver()->start();
+
+    $vipUrl = FormBuilder::signedGuestUrl($formClass, $now->addMinutes(15), context: ['tier' => 'vip']);
+    $vipShow = $this->getJson($vipUrl)->assertOk();
+    $vipToken = (string) $vipShow->json('contextToken');
+
+    $verifyReq = Request::create('/__test-guest-ctx-submit', 'POST');
+    $verifyReq->setLaravelSession($this->app['session']->driver());
+    $verifiedVip = ContextSigner::verify($vipToken, $verifyReq, 'guest-context-roundtrip', false);
+    expect($verifiedVip->meta['guestContext'] ?? null)->toBe(['tier' => 'vip']);
+
+    // /validate enforces guestContext-gated required field.
+    $this->withHeader('X-Form-Context-Token', $vipToken)
+        ->postJson('/_form-builder/guest-context-roundtrip/validate', [
+            'name' => 'VIP Guest',
+        ])
+        ->assertStatus(422)
+        ->assertJsonValidationErrors(['vip_code']);
+
+    $this->withHeader('X-Form-Context-Token', $vipToken)
+        ->postJson('/_form-builder/guest-context-roundtrip/validate', [
+            'name' => 'VIP Guest',
+            'vip_code' => 'GOLD-99',
+            'vip_perk' => 'Lounge Access',
+        ])
+        ->assertNoContent();
+
+    // submit() enforces guestContext-gated required field.
+    $missingVipSubmit = Request::create('/__test-guest-ctx-submit', 'POST', ['name' => 'VIP Guest']);
+    $missingVipSubmit->headers->set('X-Form-Context-Token', $vipToken);
+    $missingVipSubmit->setLaravelSession($this->app['session']->driver());
+    expect(static fn () => (new $formClass)->submit($missingVipSubmit))
+        ->toThrow(FormValidationException::class);
+
+    $validVipSubmit = Request::create('/__test-guest-ctx-submit', 'POST', [
+        'name' => 'VIP Guest',
+        'vip_code' => 'GOLD-99',
+        'vip_perk' => 'Lounge Access',
+    ]);
+    $validVipSubmit->headers->set('X-Form-Context-Token', $vipToken);
+    $validVipSubmit->setLaravelSession($this->app['session']->driver());
+    expect((new $formClass)->submit($validVipSubmit))->toBe([
+        'name' => 'VIP Guest',
+        'vip_code' => 'GOLD-99',
+        'vip_perk' => 'Lounge Access',
+    ]);
+
+    // Standard (non-VIP) guestContext hides vip_code and makes vip_perk read-only across /validate and submit().
+    $stdUrl = FormBuilder::signedGuestUrl($formClass, $now->addMinutes(15), context: ['tier' => 'standard']);
+    $stdToken = (string) $this->withoutHeader('X-Form-Context-Token')->getJson($stdUrl)->assertOk()->json('contextToken');
+
+    $this->withHeader('X-Form-Context-Token', $stdToken)
+        ->postJson('/_form-builder/guest-context-roundtrip/validate', [
+            'name' => 'Standard Guest',
+        ])
+        ->assertNoContent();
+
+    $stdSubmit = Request::create('/__test-guest-ctx-submit', 'POST', [
+        'name' => 'Standard Guest',
+        'vip_code' => 'SPOOFED',
+        'vip_perk' => 'SPOOFED',
+    ]);
+    $stdSubmit->headers->set('X-Form-Context-Token', $stdToken);
+    $stdSubmit->setLaravelSession($this->app['session']->driver());
+    expect((new $formClass)->submit($stdSubmit))->toBe([
+        'name' => 'Standard Guest',
+    ]);
 });

@@ -40,6 +40,8 @@ trait HasEnterpriseConfig
 
     protected bool $handoffEnabled = false;
 
+    protected bool $allowAnonymousHandoffs = false;
+
     /** @var list<string> */
     protected array $handoffStages = [];
 
@@ -241,9 +243,10 @@ trait HasEnterpriseConfig
     /**
      * @param  list<string>  $stages
      */
-    public function handoff(bool $enabled = true, array $stages = []): static
+    public function handoff(bool $enabled = true, array $stages = [], bool $allowAnonymous = false): static
     {
         $this->handoffEnabled = $enabled;
+        $this->allowAnonymousHandoffs = $allowAnonymous;
 
         $normalized = [];
         foreach ($stages as $stage) {
@@ -260,6 +263,11 @@ trait HasEnterpriseConfig
     public function handoffEnabled(): bool
     {
         return $this->handoffEnabled;
+    }
+
+    public function allowsAnonymousHandoffs(): bool
+    {
+        return $this->allowAnonymousHandoffs;
     }
 
     /**
