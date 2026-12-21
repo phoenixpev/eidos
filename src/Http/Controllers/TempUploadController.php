@@ -14,6 +14,7 @@ use Eidos\Forms\Fields\ImageUpload;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Http\Middleware\RunFormMiddleware;
 use Eidos\Forms\Http\Middleware\VerifyFormContextToken;
+use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Persistence\TempUploadStore;
@@ -96,7 +97,7 @@ final class TempUploadController
             ], 422);
         }
 
-        $uploadField = $this->findUploadField($form->schema(), $matchedFieldPath, null);
+        $uploadField = $this->findUploadField($form->resolvedSchema(), $matchedFieldPath, null);
         if (! $uploadField instanceof FileUpload) {
             return new JsonResponse([
                 'error' => 'forbidden_upload_field',
@@ -227,6 +228,18 @@ final class TempUploadController
     private function findUploadField(array $nodes, string $targetPath, ?string $prefix): ?FileUpload
     {
         foreach ($nodes as $node) {
+            if ($node instanceof BlockBuilder) {
+                $nextPrefix = $this->joinPath($prefix, $node->getName()).'.'.$node->getDataKey();
+                foreach ($node->getBlocks() as $block) {
+                    $found = $this->findUploadField($block->getSchema(), $targetPath, $nextPrefix);
+                    if ($found !== null) {
+                        return $found;
+                    }
+                }
+
+                continue;
+            }
+
             if ($node instanceof Repeater) {
                 $nextPrefix = $this->joinPath($prefix, $node->getName());
                 $found = $this->findUploadField([...$node->getChildren(), ...$node->getPivotSchema()], $targetPath, $nextPrefix);

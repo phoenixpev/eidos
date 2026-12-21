@@ -95,4 +95,9 @@ return [
         'save_draft' => 'Mod+S',
         'escape' => 'auto', // 'auto' | 'cancel' | false
     ],
+
+    'chains' => [
+        'store' => null, // Laravel cache store name (null = app default store)
+        'ttl_minutes' => 120,
+    ],
 ];
