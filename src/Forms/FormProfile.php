@@ -11,6 +11,7 @@ use Eidos\Forms\Enums\ErrorDisplayStrategy;
 use Eidos\Forms\Enums\ErrorPlacement;
 use Eidos\Forms\Enums\FormMode;
 use Eidos\Forms\Enums\LabelPosition;
+use Eidos\Forms\Enums\SoftValidationMode;
 use Eidos\Forms\Enums\ThemePreset;
 use Eidos\Forms\Enums\ValidationMode;
 use Eidos\Forms\Enums\WizardNavigation;
@@ -31,6 +32,8 @@ final class FormProfile
     protected ?int $validationDebounceMs = null;
 
     protected ?bool $bailByDefault = null;
+
+    protected ?SoftValidationMode $softValidationMode = null;
 
     /** @var array{enabled: bool, driver: string|null, ttlDays: int|null, purgeOnSubmit: bool|null}|null */
     protected ?array $drafts = null;
@@ -111,6 +114,7 @@ final class FormProfile
         ?bool $usePrecognition = null,
         ?int $debounceMs = null,
         ?bool $bailByDefault = null,
+        SoftValidationMode|string|null $softMode = null,
     ): static {
         $this->validationMode = $mode;
 
@@ -125,6 +129,17 @@ final class FormProfile
         if ($bailByDefault !== null) {
             $this->bailByDefault = $bailByDefault;
         }
+
+        if ($softMode !== null) {
+            $this->softValidationMode($softMode);
+        }
+
+        return $this;
+    }
+
+    public function softValidationMode(SoftValidationMode|string $mode): static
+    {
+        $this->softValidationMode = is_string($mode) ? SoftValidationMode::from($mode) : $mode;
 
         return $this;
     }
@@ -378,6 +393,7 @@ final class FormProfile
                 usePrecognition: $this->usePrecognition,
                 debounceMs: $this->validationDebounceMs,
                 bailByDefault: $this->bailByDefault,
+                softMode: $this->softValidationMode,
             );
         } else {
             if ($this->usePrecognition !== null) {
@@ -390,6 +406,10 @@ final class FormProfile
 
             if ($this->bailByDefault !== null) {
                 $config->bailByDefault($this->bailByDefault);
+            }
+
+            if ($this->softValidationMode !== null) {
+                $config->softValidationMode($this->softValidationMode);
             }
         }
 
@@ -508,6 +528,11 @@ final class FormProfile
     public function getBailByDefault(): ?bool
     {
         return $this->bailByDefault;
+    }
+
+    public function getSoftValidationMode(): ?SoftValidationMode
+    {
+        return $this->softValidationMode;
     }
 
     /**

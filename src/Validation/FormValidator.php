@@ -4,11 +4,14 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Validation;
 
+use Closure;
 use Eidos\Forms\Conditions\HiddenStateCleaner;
 use Eidos\Forms\Contracts\ContainerContract;
+use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\OptionProviderContract;
 use Eidos\Forms\DataProviders\OptionContext;
+use Eidos\Forms\Enums\SoftValidationMode;
 use Eidos\Forms\Exceptions\FormulaException;
 use Eidos\Forms\Fields\AbstractField;
 use Eidos\Forms\Formulas\FormulaAst;
@@ -21,6 +24,8 @@ use Eidos\Forms\Support\Sanitizer;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Validation\Factory as ValidatorFactory;
+use Illuminate\Support\Str;
+use Illuminate\Validation\Validator as IlluminateValidator;
 
 final class FormValidator
 {
@@ -32,6 +37,7 @@ final class FormValidator
         private readonly ?Container $container = null,
         private readonly ?FormulaParser $formulaParser = null,
         private readonly ?FormulaEvaluator $formulaEvaluator = null,
+        private readonly ?SoftValidator $softValidator = null,
     ) {}
 
     /**
@@ -44,7 +50,21 @@ final class FormValidator
      * @param  array<string, mixed>  $context
      * @param  list<string>|null  $onlyKeys  Field or container paths (null validates all).
      * @param  array<string, string>  $computedVariables  Map of variable name (without `$`) => formula expression.
-     * @return array{data: array<string, mixed>, errors: array<string, list<string>>, valid: bool}
+     * @param  array<string, string|list<mixed>>  $formSoftRules
+     * @param  array<string, string>  $formSoftMessages
+     * @param  array<string, ActionableError|Closure>  $formActionableMessages
+     * @param  (Closure(array<string, mixed>, list<string>|null, array<string, list<string>>): array{positive?: array<string, string>, info?: array<string, string>})|null  $feedbackResolver
+     * @return array{
+     *     data: array<string, mixed>,
+     *     errors: array<string, list<string>>,
+     *     valid: bool,
+     *     warnings: array<string, list<string>>,
+     *     requiredWarnings: list<string>,
+     *     warningModes: array<string, string>,
+     *     positive: array<string, string>,
+     *     info: array<string, string>,
+     *     actionableErrors: array<string, list<array{message: string, action: array{label: string, url: string|null, method: string, event: string|null, external: bool}|null}>>,
+     * }
      */
     public function validate(
         array $nodes,
@@ -59,6 +79,11 @@ final class FormValidator
         bool $isSubmit = true,
         array $computedVariables = [],
         ?string $today = null,
+        array $formSoftRules = [],
+        array $formSoftMessages = [],
+        array $formActionableMessages = [],
+        SoftValidationMode $softValidationMode = SoftValidationMode::Informational,
+        ?Closure $feedbackResolver = null,
     ): array {
         $hasFormulas = $computedVariables !== [] || $this->hasFormulaFields($nodes);
         /** @var array<string, mixed> $variables */
@@ -100,6 +125,9 @@ final class FormValidator
             context: $context,
             bailByDefault: $bailByDefault,
             variables: $variables,
+            formSoftRules: $formSoftRules,
+            formSoftMessages: $formSoftMessages,
+            formActionableMessages: $formActionableMessages,
         );
 
         $sanitized = $this->sanitizer->sanitizePayload($cleaned, $compiled['sanitizers']);
@@ -132,6 +160,9 @@ final class FormValidator
                     context: $context,
                     bailByDefault: $bailByDefault,
                     variables: $variables,
+                    formSoftRules: $formSoftRules,
+                    formSoftMessages: $formSoftMessages,
+                    formActionableMessages: $formActionableMessages,
                 );
                 $sanitized = $this->sanitizer->sanitizePayload($cleaned, $compiled['sanitizers']);
 
@@ -163,6 +194,17 @@ final class FormValidator
             }
         }
 
+        /** @var array<string, array<string, mixed>> $failedRulesMap */
+        $failedRulesMap = $validator instanceof IlluminateValidator ? $validator->failed() : [];
+
+        $actionableErrors = $this->resolveActionableErrors(
+            failedRulesMap: $failedRulesMap,
+            actionableMessages: $compiled['actionableMessages'],
+            compiledMessages: $compiled['messages'],
+            sanitized: $sanitized,
+            errors: $errors,
+        );
+
         $this->validateRemoteOptions(
             remoteProviders: $compiled['remoteProviders'],
             sanitized: $sanitized,
@@ -172,11 +214,350 @@ final class FormValidator
             errors: $errors,
         );
 
+        $softResult = $this->resolveSoftValidator()->validate(
+            softRules: $compiled['softRules'],
+            softMessages: $compiled['softMessages'],
+            attributes: $compiled['attributes'],
+            data: $sanitized,
+            defaultMode: $softValidationMode,
+            fieldModes: $compiled['softModes'],
+            onlyKeys: $onlyKeys,
+            hardErrors: $errors,
+        );
+
+        $feedback = $this->collectFeedback(
+            nodes: $nodes,
+            fields: $compiled['fields'],
+            containers: $compiled['containers'],
+            sanitized: $sanitized,
+            onlyKeys: $onlyKeys,
+            errors: $errors,
+            warnings: $softResult['warnings'],
+            feedbackResolver: $feedbackResolver,
+        );
+
         return [
             'data' => $sanitized,
             'errors' => $errors,
             'valid' => $errors === [],
+            'warnings' => $softResult['warnings'],
+            'requiredWarnings' => $softResult['requiredWarnings'],
+            'warningModes' => $softResult['warningModes'],
+            'positive' => $feedback['positive'],
+            'info' => $feedback['info'],
+            'actionableErrors' => $actionableErrors,
         ];
+    }
+
+    /**
+     * @param  array<string, array<string, mixed>>  $failedRulesMap
+     * @param  array<string, array<string, ActionableError|Closure>>  $actionableMessages
+     * @param  array<string, string>  $compiledMessages
+     * @param  array<string, mixed>  $sanitized
+     * @param  array<string, list<string>>  $errors
+     * @return array<string, list<array{message: string, action: array{label: string, url: string|null, method: string, event: string|null, external: bool}|null}>>
+     */
+    private function resolveActionableErrors(
+        array $failedRulesMap,
+        array $actionableMessages,
+        array $compiledMessages,
+        array $sanitized,
+        array &$errors,
+    ): array {
+        if ($actionableMessages === [] || $errors === []) {
+            return [];
+        }
+
+        /** @var array<string, list<array{message: string, action: array{label: string, url: string|null, method: string, event: string|null, external: bool}|null}>> $resolved */
+        $resolved = [];
+
+        foreach ($errors as $path => $fieldMessages) {
+            $entries = $actionableMessages[$path] ?? null;
+            if ($entries === null || $entries === []) {
+                continue;
+            }
+
+            $failedRules = array_values(array_map('strval', array_keys($failedRulesMap[$path] ?? [])));
+            if ($failedRules === []) {
+                continue;
+            }
+
+            $aligned = count($failedRules) === count($fieldMessages);
+
+            foreach ($failedRules as $index => $failedRule) {
+                $match = $this->findActionableMessage($entries, $failedRule);
+                if ($match === null) {
+                    continue;
+                }
+
+                $entry = $match['entry'];
+                $matchedKey = $match['key'];
+                $hasExplicitMessage = isset($compiledMessages["{$path}.{$matchedKey}"])
+                    || isset($compiledMessages["{$path}.{$failedRule}"]);
+
+                if ($entry instanceof Closure) {
+                    $value = PathResolver::get($sanitized, $path);
+                    $actionable = $entry($value, $sanitized);
+                    if (! $actionable instanceof ActionableError) {
+                        continue;
+                    }
+
+                    if ($aligned && ! $hasExplicitMessage) {
+                        $errors[$path][$index] = $actionable->getMessage();
+                    }
+
+                    if (! $actionable->hasAction()) {
+                        continue;
+                    }
+
+                    $payload = $actionable->toArray();
+                    if ($aligned && $hasExplicitMessage) {
+                        $payload['message'] = $errors[$path][$index];
+                    }
+
+                    $resolved[$path][] = $payload;
+
+                    continue;
+                }
+
+                if (! $entry->hasAction()) {
+                    continue;
+                }
+
+                $payload = $entry->toArray();
+                if ($aligned) {
+                    $payload['message'] = $errors[$path][$index];
+                }
+
+                $resolved[$path][] = $payload;
+            }
+        }
+
+        return $resolved;
+    }
+
+    /**
+     * @param  array<string, ActionableError|Closure>  $entries
+     * @return array{key: string, entry: ActionableError|Closure}|null
+     */
+    private function findActionableMessage(array $entries, string $failedRule): ?array
+    {
+        $candidates = [
+            $failedRule,
+            strtolower($failedRule),
+            Str::snake($failedRule),
+        ];
+
+        foreach ($candidates as $candidate) {
+            if (array_key_exists($candidate, $entries)) {
+                return [
+                    'key' => $candidate,
+                    'entry' => $entries[$candidate],
+                ];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Collect field-level and form-level positive/info feedback with strict error/warning suppression.
+     *
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, FieldContract>  $fields
+     * @param  list<string>  $containers
+     * @param  array<string, mixed>  $sanitized
+     * @param  list<string>|null  $onlyKeys
+     * @param  array<string, list<string>>  $errors
+     * @param  array<string, list<string>>  $warnings
+     * @param  (Closure(array<string, mixed>, list<string>|null, array<string, list<string>>): array{positive?: array<string, string>, info?: array<string, string>})|null  $feedbackResolver
+     * @return array{positive: array<string, string>, info: array<string, string>}
+     */
+    private function collectFeedback(
+        array $nodes,
+        array $fields,
+        array $containers,
+        array $sanitized,
+        ?array $onlyKeys,
+        array $errors,
+        array $warnings,
+        ?Closure $feedbackResolver,
+    ): array {
+        /** @var array<string, string> $positive */
+        $positive = [];
+        /** @var array<string, string> $info */
+        $info = [];
+
+        foreach ($fields as $path => $field) {
+            if (! $this->matchesOnlyKeys($path, $onlyKeys)) {
+                continue;
+            }
+
+            if (isset($errors[$path]) && $errors[$path] !== []) {
+                continue;
+            }
+
+            $value = PathResolver::get($sanitized, $path);
+            $hasValue = $value !== null && $value !== '' && $value !== [];
+
+            if (! (isset($warnings[$path]) && $warnings[$path] !== []) && method_exists($field, 'getPositiveMessage')) {
+                $declaredPositive = $field->getPositiveMessage();
+                $resolvedPositive = $declaredPositive instanceof Closure
+                    ? $declaredPositive($value, $sanitized)
+                    : ($hasValue ? $declaredPositive : null);
+
+                if (is_string($resolvedPositive) && trim($resolvedPositive) !== '') {
+                    $positive[$path] = $resolvedPositive;
+                }
+            }
+
+            if (method_exists($field, 'getInfoMessage')) {
+                $declaredInfo = $field->getInfoMessage();
+                $resolvedInfo = $declaredInfo instanceof Closure
+                    ? $declaredInfo($value, $sanitized)
+                    : ($hasValue ? $declaredInfo : null);
+
+                if (is_string($resolvedInfo) && trim($resolvedInfo) !== '') {
+                    $info[$path] = $resolvedInfo;
+                }
+            }
+        }
+
+        if ($feedbackResolver !== null) {
+            $hookFeedback = $feedbackResolver($sanitized, $onlyKeys, $errors);
+            $hookPositive = is_array($hookFeedback['positive'] ?? null) ? $hookFeedback['positive'] : [];
+            $hookInfo = is_array($hookFeedback['info'] ?? null) ? $hookFeedback['info'] : [];
+
+            if ($hookPositive !== [] || $hookInfo !== []) {
+                /** @var array<string, true> $allSchemaPaths */
+                $allSchemaPaths = [];
+                $this->collectAllSchemaPaths($nodes, null, $allSchemaPaths);
+
+                /** @var array<string, true> $allowedPaths */
+                $allowedPaths = [];
+                foreach (array_keys($fields) as $fieldPath) {
+                    $allowedPaths[$fieldPath] = true;
+                }
+                foreach ($containers as $containerPath) {
+                    $allowedPaths[$containerPath] = true;
+                }
+
+                foreach ($hookPositive as $path => $message) {
+                    if (
+                        ! is_string($path)
+                        || ! is_string($message)
+                        || trim($message) === ''
+                        || ! $this->matchesOnlyKeys($path, $onlyKeys)
+                        || ! $this->isFeedbackPathAllowed($path, $allSchemaPaths, $allowedPaths)
+                    ) {
+                        continue;
+                    }
+
+                    $positive[$path] = $message;
+                }
+
+                foreach ($hookInfo as $path => $message) {
+                    if (
+                        ! is_string($path)
+                        || ! is_string($message)
+                        || trim($message) === ''
+                        || ! $this->matchesOnlyKeys($path, $onlyKeys)
+                        || ! $this->isFeedbackPathAllowed($path, $allSchemaPaths, $allowedPaths)
+                    ) {
+                        continue;
+                    }
+
+                    $info[$path] = $message;
+                }
+            }
+        }
+
+        foreach (array_keys($positive) as $path) {
+            if (
+                (isset($errors[$path]) && $errors[$path] !== [])
+                || (isset($warnings[$path]) && $warnings[$path] !== [])
+            ) {
+                unset($positive[$path]);
+            }
+        }
+
+        foreach (array_keys($info) as $path) {
+            if (isset($errors[$path]) && $errors[$path] !== []) {
+                unset($info[$path]);
+            }
+        }
+
+        return [
+            'positive' => $positive,
+            'info' => $info,
+        ];
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, true>  $allPaths
+     */
+    private function collectAllSchemaPaths(array $nodes, ?string $currentPrefix, array &$allPaths): void
+    {
+        foreach ($nodes as $node) {
+            if ($node instanceof ContainerContract) {
+                $isRepeater = method_exists($node, 'getComponent')
+                    && in_array($node->getComponent(), ['repeater', 'table_repeater'], true);
+                $ownSegment = $isRepeater ? $node->getName() : $node->getPrefix();
+
+                $containerPath = null;
+                if ($ownSegment !== null && $ownSegment !== '') {
+                    $containerPath = $this->joinPath($currentPrefix, $ownSegment);
+                    $allPaths[$containerPath] = true;
+                } elseif ($node->getName() !== '') {
+                    $allPaths[$node->getName()] = true;
+                }
+
+                if ($isRepeater && $containerPath !== null) {
+                    $repeaterNodes = $node instanceof Repeater
+                        ? [...$node->getChildren(), ...$node->getPivotSchema()]
+                        : $node->getChildren();
+                    $this->collectAllSchemaPaths($repeaterNodes, "{$containerPath}.*", $allPaths);
+
+                    continue;
+                }
+
+                $this->collectAllSchemaPaths($node->getChildren(), $containerPath ?? $currentPrefix, $allPaths);
+
+                continue;
+            }
+
+            if ($node instanceof FieldContract) {
+                $path = $currentPrefix !== null && $currentPrefix !== ''
+                    ? "{$currentPrefix}.".$node->getName()
+                    : ($node->getPath() !== '' ? $node->getPath() : $node->getName());
+                if ($path !== '') {
+                    $allPaths[$path] = true;
+                }
+            }
+        }
+    }
+
+    /**
+     * @param  array<string, true>  $allSchemaPaths
+     * @param  array<string, true>  $allowedPaths
+     */
+    private function isFeedbackPathAllowed(string $path, array $allSchemaPaths, array $allowedPaths): bool
+    {
+        if ($path === '_form' || isset($allowedPaths[$path])) {
+            return true;
+        }
+
+        if (isset($allSchemaPaths[$path])) {
+            return false;
+        }
+
+        $wildcard = preg_replace('/\.\d+(?=\.|$)/', '.*', $path);
+        if (is_string($wildcard) && $wildcard !== $path && isset($allSchemaPaths[$wildcard])) {
+            return false;
+        }
+
+        return true;
     }
 
     /**
@@ -938,6 +1319,18 @@ final class FormValidator
         }
 
         return new FormulaEvaluator($parser);
+    }
+
+    private function resolveSoftValidator(): SoftValidator
+    {
+        if ($this->softValidator !== null) {
+            return $this->softValidator;
+        }
+
+        return new SoftValidator(
+            validatorFactory: $this->validatorFactory,
+            container: $this->container,
+        );
     }
 
     private function resolveValidatorFactory(): ValidatorFactory
