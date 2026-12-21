@@ -405,8 +405,7 @@ it('fails before writing any files on --all json-schema filename collisions and 
             '--format' => 'json-schema',
             '--output' => $outDir,
         ])
-            ->expectsOutputToContain('order.form')
-            ->expectsOutputToContain('order-form')
+            ->expectsOutputToContain('forms [order.form] and [order-form]')
             ->assertExitCode(1);
 
         expect(File::exists($outDir))->toBeFalse();
@@ -417,8 +416,7 @@ it('fails before writing any files on --all json-schema filename collisions and 
             '--all' => true,
             '--format' => 'json-schema',
         ])
-            ->expectsOutputToContain('order-form')
-            ->expectsOutputToContain('Order-Form')
+            ->expectsOutputToContain('forms [order-form] and [Order-Form]')
             ->assertExitCode(1);
     } finally {
         File::deleteDirectory($tempDir);
