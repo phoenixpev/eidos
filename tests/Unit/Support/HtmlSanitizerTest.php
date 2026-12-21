@@ -444,3 +444,115 @@ it('sanitizes 30k repeated unclosed and paired tags in linear time without ampli
     expect($sanitizer->sanitizeMarkdownHtml(str_repeat('<b>', 2_000)))
         ->toBe(str_repeat('<b></b>', 2_000));
 });
+
+it('prevents backtick-desync XSS and preserves code spans inside paired tags', function (): void {
+    $sanitizer = new HtmlSanitizer;
+
+    $desync = '<b>hello `</b>` <script>alert(1)</script> `foo`';
+    expect($sanitizer->sanitizeMarkdownHtml($desync))
+        ->toBe('<b></b>hello `</b>`  `foo`')
+        ->not->toContain('<script')
+        ->not->toContain('alert(1)');
+    expect($sanitizer->stripHtmlForMarkdown($desync))
+        ->toBe('hello `</b>`  `foo`')
+        ->not->toContain('<script')
+        ->not->toContain('alert(1)');
+
+    $desyncP = '<p>`</p>`<script>alert(1)</script>';
+    expect($sanitizer->sanitizeMarkdownHtml($desyncP))
+        ->toBe('<p></p>`</p>`')
+        ->not->toContain('<script')
+        ->not->toContain('alert(1)');
+    expect($sanitizer->stripHtmlForMarkdown($desyncP))
+        ->toBe('`</p>`')
+        ->not->toContain('<script')
+        ->not->toContain('alert(1)');
+
+    $scriptInCode = 'Do not use `<script>` here. <b>Important</b>';
+    expect($sanitizer->sanitizeMarkdownHtml($scriptInCode))->toBe($scriptInCode);
+    expect($sanitizer->stripHtmlForMarkdown($scriptInCode))->toBe('Do not use `<script>` here. Important');
+
+    $nestedCodeInTag = '<b>outer `<b>` inner</b>';
+    expect($sanitizer->sanitizeMarkdownHtml($nestedCodeInTag))->toBe($nestedCodeInTag);
+    expect($sanitizer->stripHtmlForMarkdown($nestedCodeInTag))->toBe('outer `<b>` inner');
+
+    expect($sanitizer->sanitizeMarkdownHtml('<`<script>alert(1)</script>`'))
+        ->toBe('<`<script>alert(1)</script>`');
+    expect($sanitizer->sanitizeMarkdownHtml('<<<script>alert(1)</script>'))
+        ->toBe('<<');
+});
+
+it('strips HTML5 non-alphanumeric tag names while preserving CommonMark email autolinks', function (): void {
+    $sanitizer = new HtmlSanitizer;
+
+    $vectors = [
+        '<a_b tabindex="0" autofocus onfocus="alert(1)">',
+        '<a.b tabindex="0" autofocus onfocus="alert(1)">',
+        '<a@b tabindex="0" autofocus onfocus="alert(1)">',
+        '<a+b tabindex="0" autofocus onfocus="alert(1)">',
+        '<a$b tabindex="0" autofocus onfocus="alert(1)">',
+        '<svg:script>alert(1)</svg:script>',
+    ];
+
+    foreach ($vectors as $vector) {
+        expect($sanitizer->stripHtmlForMarkdown($vector))->toBe('');
+        expect($sanitizer->sanitizeMarkdownHtml($vector))->toBe('');
+    }
+
+    expect($sanitizer->stripHtmlForMarkdown('<alice@example.com>'))->toBe('<alice@example.com>');
+    expect($sanitizer->sanitizeMarkdownHtml('<alice@example.com>'))->toBe('<alice@example.com>');
+    expect($sanitizer->stripHtmlForMarkdown('x < 5 and y > 2'))->toBe('x < 5 and y > 2');
+    expect($sanitizer->sanitizeMarkdownHtml('x < 5 and y > 2'))->toBe('x < 5 and y > 2');
+});
+
+it('guards against PCRE2 reqchar, distinct backtick, and deep nesting DoS vectors', function (): void {
+    $sanitizer = new HtmlSanitizer;
+
+    $ltA = str_repeat('<a', 200_000);
+    $t0 = hrtime(true);
+    expect($sanitizer->sanitizeMarkdownHtml($ltA))->toBe($ltA);
+    expect((hrtime(true) - $t0) / 1_000_000_000)->toBeLessThan(2.0);
+
+    $t1 = hrtime(true);
+    expect($sanitizer->stripHtmlForMarkdown($ltA))->toBe($ltA);
+    expect((hrtime(true) - $t1) / 1_000_000_000)->toBeLessThan(2.0);
+
+    $ltOnly = str_repeat('<', 1_900_000);
+    $t2 = hrtime(true);
+    expect($sanitizer->sanitizeMarkdownHtml($ltOnly))->toBe($ltOnly);
+    expect((hrtime(true) - $t2) / 1_000_000_000)->toBeLessThan(2.0);
+
+    $ticks = '';
+    for ($i = 1; $i <= 200; $i++) {
+        $ticks .= str_repeat('`', $i).' ';
+    }
+    $tickPayload = $ticks.str_repeat('a', 1_000_000).'<b>safe</b>';
+    $t3 = hrtime(true);
+    expect($sanitizer->sanitizeMarkdownHtml($tickPayload))->toEndWith('<b>safe</b>');
+    expect((hrtime(true) - $t3) / 1_000_000_000)->toBeLessThan(2.0);
+
+    $deepNested = str_repeat('<div>', 10_000).'x'.str_repeat('</div>', 10_000);
+    $t4 = hrtime(true);
+    $deepOutput = $sanitizer->sanitizeMarkdownHtml($deepNested);
+    expect((hrtime(true) - $t4) / 1_000_000_000)->toBeLessThan(2.0)
+        ->and($deepOutput)->not->toContain('<div>')
+        ->and($deepOutput)->toContain('&lt;div>');
+
+    $t5 = hrtime(true);
+    expect(static fn () => $sanitizer->sanitize(str_repeat('<div>', 10_000)))
+        ->toThrow(InvalidArgumentException::class);
+    expect((hrtime(true) - $t5) / 1_000_000_000)->toBeLessThan(2.0);
+
+    expect(HtmlSanitizer::exceedsMaxNestingDepth(str_repeat('<div>', 256).'x'.str_repeat('</div>', 256)))->toBeFalse()
+        ->and(HtmlSanitizer::exceedsMaxNestingDepth(str_repeat('<div>', 257).'x'.str_repeat('</div>', 257)))->toBeTrue()
+        ->and(HtmlSanitizer::exceedsMaxNestingDepth(str_repeat('<br>', 300)))->toBeFalse()
+        ->and(HtmlSanitizer::exceedsMaxNestingDepth(str_repeat('<div/>', 300)))->toBeFalse()
+        ->and(HtmlSanitizer::exceedsMaxNestingDepth('<!--'.str_repeat('<div>', 300).'-->'))->toBeFalse();
+});
+
+it('falls back to per-fragment sanitization when batch isolation fails on benign small markdown', function (): void {
+    $sanitizer = new HtmlSanitizer;
+
+    expect($sanitizer->sanitizeMarkdownHtml("<table>Hello\n\n<b>World</b>"))
+        ->toBe("Hello\n\n<b>World</b>");
+});

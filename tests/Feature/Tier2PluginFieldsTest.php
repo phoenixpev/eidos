@@ -1588,6 +1588,50 @@ it('returns 422 validation errors instead of 500 for oversized RichText and Mark
     }
 });
 
+it('returns 422 validation errors instead of 500 for deeply nested RichText HTML', function (): void {
+    $form = new class extends AbstractForm
+    {
+        public function id(): string
+        {
+            return 'deep-rich-text-form';
+        }
+
+        public function configure(FormConfig $config): void
+        {
+            $config->endpoint('/deep-rich-text-form', 'POST');
+        }
+
+        public function schema(): array
+        {
+            return [
+                RichText::make('body')->required(),
+            ];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return $data;
+        }
+    };
+
+    $user = TestUser::query()->create(['name' => 'Deep HTML User', 'email' => 'deep-html@test.local']);
+    $token = (string) $form->toInertiaProps(tier2RequestFor($user, '/deep-rich-text-form', 'deep'))['contextToken'];
+
+    $req = Request::create('/deep-rich-text-form', 'POST', [
+        'body' => str_repeat('<div>', 500).'x'.str_repeat('</div>', 500),
+    ]);
+    $req->headers->set('X-Form-Context-Token', $token);
+    $req->setUserResolver(static fn (): TestUser => $user);
+
+    try {
+        $form->submit($req);
+        $this->fail('Expected ValidationException for deeply nested RichText payload.');
+    } catch (ValidationException $exception) {
+        expect($exception->status)->toBe(422)
+            ->and($exception->errors())->toHaveKey('body');
+    }
+});
+
 it('exports authorized and writeOnly sensitive MatrixField detail fields in JSON Schema and skips hidden required detail validation', function (): void {
     $matrix = MatrixField::make('matrix')
         ->columns([

@@ -2435,12 +2435,17 @@ abstract class AbstractForm
             $segments = explode('.', $absolutePath, 2);
             $rootKey = $segments[0];
             $relativePath = $segments[1];
-            if ($rootKey === '' || $relativePath === '' || ! $this->isPersistableRootContainer($nodes, $rootKey, $authContext)) {
+            $containerType = $this->resolvePersistableRootContainerType($nodes, $rootKey, $authContext);
+            if ($rootKey === '' || $relativePath === '' || $containerType === null) {
                 continue;
             }
 
             if (! array_key_exists($rootKey, $nestedAttributes)) {
                 $existing = $this->record->getAttribute($rootKey);
+                if ($existing === null && $containerType === 'group') {
+                    $existing = [];
+                }
+
                 if (! is_array($existing)) {
                     continue;
                 }
@@ -2521,8 +2526,9 @@ abstract class AbstractForm
     /**
      * @param  list<NodeContract>  $nodes
      * @param  array<string, mixed>  $authContext
+     * @return 'group'|'collection'|null
      */
-    private function isPersistableRootContainer(array $nodes, string $rootKey, array $authContext): bool
+    private function resolvePersistableRootContainerType(array $nodes, string $rootKey, array $authContext): ?string
     {
         foreach ($nodes as $node) {
             if (
@@ -2534,7 +2540,7 @@ abstract class AbstractForm
 
             if ($node instanceof Repeater) {
                 if ($node->getRelationship() === null && $node->getName() === $rootKey) {
-                    return true;
+                    return 'collection';
                 }
 
                 continue;
@@ -2542,7 +2548,7 @@ abstract class AbstractForm
 
             if ($node instanceof BlockBuilder) {
                 if ($node->getName() === $rootKey) {
-                    return true;
+                    return 'collection';
                 }
 
                 continue;
@@ -2556,25 +2562,29 @@ abstract class AbstractForm
                 $prefix = $node->getPrefix();
                 if ($prefix !== null && $prefix !== '') {
                     if ($prefix === $rootKey) {
-                        return true;
+                        return 'group';
                     }
 
                     continue;
                 }
 
-                if ($this->isPersistableRootContainer($node->getChildren(), $rootKey, $authContext)) {
-                    return true;
+                $nestedType = $this->resolvePersistableRootContainerType($node->getChildren(), $rootKey, $authContext);
+                if ($nestedType !== null) {
+                    return $nestedType;
                 }
 
                 continue;
             }
 
-            if ($node instanceof ContainerContract && $this->isPersistableRootContainer($node->getChildren(), $rootKey, $authContext)) {
-                return true;
+            if ($node instanceof ContainerContract) {
+                $nestedType = $this->resolvePersistableRootContainerType($node->getChildren(), $rootKey, $authContext);
+                if ($nestedType !== null) {
+                    return $nestedType;
+                }
             }
         }
 
-        return false;
+        return null;
     }
 
     /**
