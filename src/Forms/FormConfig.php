@@ -14,6 +14,7 @@ use Eidos\Forms\Enums\LabelPosition;
 use Eidos\Forms\Enums\ThemePreset;
 use Eidos\Forms\Enums\ValidationMode;
 use Eidos\Forms\Enums\WizardNavigation;
+use Eidos\Forms\Formulas\FormulaAst;
 use Eidos\Forms\Support\ShortcutValidator;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
@@ -735,7 +736,10 @@ final class FormConfig
     public function computedVariable(string $name, string $formula): static
     {
         $normalized = str_starts_with($name, '$') ? substr($name, 1) : $name;
-        if (preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $normalized) !== 1) {
+        if (
+            preg_match('/^[A-Za-z_][A-Za-z0-9_]*\z/', $normalized) !== 1
+            || in_array($normalized, FormulaAst::FORBIDDEN_PATH_SEGMENTS, true)
+        ) {
             throw new \InvalidArgumentException("Invalid computed variable name [{$name}].");
         }
 

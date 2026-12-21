@@ -1644,12 +1644,12 @@ final class SchemaSerializer
                 continue;
             }
 
-            $normalizedTarget = preg_replace('/\.\d+\./', '.', $resolvedTarget) ?? $resolvedTarget;
-            if (array_key_exists($resolvedTarget, $fieldEditability) && $fieldEditability[$resolvedTarget] === false) {
-                continue;
-            }
+            $normalizedTarget = preg_replace('/\.\d+(?=\.)/', '', $resolvedTarget) ?? $resolvedTarget;
+            $isEditable = array_key_exists($resolvedTarget, $fieldEditability)
+                ? $fieldEditability[$resolvedTarget] === true
+                : (array_key_exists($normalizedTarget, $fieldEditability) && $fieldEditability[$normalizedTarget] === true);
 
-            if (array_key_exists($normalizedTarget, $fieldEditability) && $fieldEditability[$normalizedTarget] === false) {
+            if (! $isEditable) {
                 continue;
             }
 

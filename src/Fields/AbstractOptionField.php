@@ -302,11 +302,21 @@ abstract class AbstractOptionField extends AbstractField
             $normalizedModalMode = $candidateMode;
         }
 
+        $normalizedPrefillField = null;
+        if ($prefillField !== null) {
+            $normalizedPrefillField = $this->validateSafeFieldPath(
+                $prefillField,
+                'createOptionForm prefillField',
+                allowVariable: false,
+                allowRelative: false,
+            );
+        }
+
         $this->createOptionForm = [
             'formClass' => $formClass,
             'buttonLabel' => $buttonLabel,
             'modalTitle' => $modalTitle,
-            'prefillField' => $prefillField,
+            'prefillField' => $normalizedPrefillField,
             'modalSize' => $normalizedModalSize,
             'modalMode' => $normalizedModalMode,
         ];

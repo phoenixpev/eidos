@@ -256,6 +256,11 @@ abstract class AbstractField implements FieldContract
 
         $label = $this->getLabel();
 
+        $props = $this->getComponentProps($context);
+        if ($this->isSensitive() || $this->isRedacted() || $this->isEncrypted()) {
+            $props['sensitive'] = true;
+        }
+
         $schema = [
             'nodeType' => 'field',
             'component' => $this->getComponent(),
@@ -287,7 +292,7 @@ abstract class AbstractField implements FieldContract
             'deprecated' => $this->getDeprecated(),
             'conditions' => $this->serializeConditions(),
             'overrides' => $this->serializeOverrides(),
-            'props' => $this->getComponentProps($context),
+            'props' => $props,
             'options' => $this->serializeOptions(),
             'remote' => $this->getRemoteConfig($context),
         ];
@@ -363,21 +368,31 @@ abstract class AbstractField implements FieldContract
         return true;
     }
 
-    private function validateSafeFieldPath(string $path, string $label, bool $allowVariable = false): string
-    {
+    protected function validateSafeFieldPath(
+        string $path,
+        string $label,
+        bool $allowVariable = false,
+        bool $allowRelative = true,
+    ): string {
         $trimmed = trim($path);
         if ($trimmed === '') {
             throw new \InvalidArgumentException("Field [{$this->name}] {$label} path must be a non-empty string.");
         }
 
-        if ($allowVariable && preg_match('/^\$[A-Za-z_][A-Za-z0-9_]*$/', $trimmed) === 1) {
+        if ($allowVariable && preg_match('/^\$[A-Za-z_][A-Za-z0-9_]*\z/', $trimmed) === 1) {
             return $trimmed;
         }
 
         $remainder = $trimmed;
         if (str_starts_with($remainder, '$.')) {
+            if (! $allowRelative) {
+                throw new \InvalidArgumentException("Field [{$this->name}] {$label} path [{$path}] cannot be relative.");
+            }
             $remainder = substr($remainder, 2);
-        } else {
+        } elseif (str_starts_with($remainder, '../')) {
+            if (! $allowRelative) {
+                throw new \InvalidArgumentException("Field [{$this->name}] {$label} path [{$path}] cannot be relative.");
+            }
             while (str_starts_with($remainder, '../')) {
                 $remainder = substr($remainder, 3);
             }
@@ -391,7 +406,7 @@ abstract class AbstractField implements FieldContract
             if (
                 $segment === ''
                 || in_array($segment, self::FORBIDDEN_PATH_SEGMENTS, true)
-                || preg_match('/^[A-Za-z0-9_-]+$/', $segment) !== 1
+                || preg_match('/^[A-Za-z0-9_-]+\z/', $segment) !== 1
             ) {
                 throw new \InvalidArgumentException("Field [{$this->name}] {$label} path [{$path}] contains an invalid or forbidden segment [{$segment}].");
             }

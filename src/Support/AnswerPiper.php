@@ -47,6 +47,7 @@ final class AnswerPiper
      * @param  list<array<string, mixed>>  $frames
      * @param  array<string, mixed>  $variables
      * @param  list<string>  $redactedPaths
+     * @param  list<string>  $framePrefixes  Outermost-to-innermost row prefixes (e.g. `['items.0']`).
      */
     public static function interpolate(
         string $template,
@@ -54,6 +55,7 @@ final class AnswerPiper
         array $frames = [],
         array $variables = [],
         array $redactedPaths = [],
+        array $framePrefixes = [],
     ): string {
         if ($template === '' || ! str_contains($template, '{{')) {
             return $template;
@@ -96,7 +98,7 @@ final class AnswerPiper
             $rawToken = substr($template, $openPos, ($closePos + 2) - $openPos);
             $inner = trim(substr($template, $openPos + 2, $closePos - ($openPos + 2)));
 
-            $evaluated = self::evaluateExpression($inner, $state, $frames, $variables, $redactedLookup);
+            $evaluated = self::evaluateExpression($inner, $state, $frames, $variables, $redactedLookup, $framePrefixes);
             if ($evaluated === null) {
                 $output .= $rawToken;
             } else {
@@ -121,6 +123,7 @@ final class AnswerPiper
      * @param  list<array<string, mixed>>  $frames
      * @param  array<string, mixed>  $variables
      * @param  list<string>  $redactedPaths
+     * @param  list<string>  $framePrefixes  Outermost-to-innermost row prefixes (e.g. `['items.0']`).
      */
     public static function interpolateHtml(
         string $template,
@@ -128,9 +131,10 @@ final class AnswerPiper
         array $frames = [],
         array $variables = [],
         array $redactedPaths = [],
+        array $framePrefixes = [],
     ): string {
         return htmlspecialchars(
-            self::interpolate($template, $state, $frames, $variables, $redactedPaths),
+            self::interpolate($template, $state, $frames, $variables, $redactedPaths, $framePrefixes),
             ENT_QUOTES | ENT_SUBSTITUTE,
             'UTF-8',
         );
@@ -143,6 +147,7 @@ final class AnswerPiper
      * @param  list<array<string, mixed>>  $frames
      * @param  array<string, mixed>  $variables
      * @param  array<string, true>  $redactedLookup
+     * @param  list<string>  $framePrefixes
      */
     private static function evaluateExpression(
         string $inner,
@@ -150,6 +155,7 @@ final class AnswerPiper
         array $frames,
         array $variables,
         array $redactedLookup,
+        array $framePrefixes,
     ): ?string {
         if ($inner === '') {
             return null;
@@ -162,7 +168,7 @@ final class AnswerPiper
             return null;
         }
 
-        $value = self::resolveTarget($target, $state, $frames, $variables, $redactedLookup);
+        $value = self::resolveTarget($target, $state, $frames, $variables, $redactedLookup, $framePrefixes);
 
         $count = count($segments);
         for ($i = 1; $i < $count; $i++) {
@@ -364,6 +370,7 @@ final class AnswerPiper
      * @param  list<array<string, mixed>>  $frames
      * @param  array<string, mixed>  $variables
      * @param  array<string, true>  $redactedLookup
+     * @param  list<string>  $framePrefixes
      */
     private static function resolveTarget(
         string $target,
@@ -371,8 +378,9 @@ final class AnswerPiper
         array $frames,
         array $variables,
         array $redactedLookup,
+        array $framePrefixes,
     ): mixed {
-        if (self::isRedacted($target, $frames, $redactedLookup)) {
+        if (self::isRedacted($target, $frames, $redactedLookup, $framePrefixes)) {
             return null;
         }
 
@@ -390,9 +398,14 @@ final class AnswerPiper
     /**
      * @param  list<array<string, mixed>>  $frames
      * @param  array<string, true>  $redactedLookup
+     * @param  list<string>  $framePrefixes
      */
-    private static function isRedacted(string $target, array $frames, array $redactedLookup): bool
-    {
+    private static function isRedacted(
+        string $target,
+        array $frames,
+        array $redactedLookup,
+        array $framePrefixes,
+    ): bool {
         if ($redactedLookup === []) {
             return false;
         }
@@ -407,22 +420,66 @@ final class AnswerPiper
         }
 
         $rootPath = self::resolveRootPath($target, count($frames));
-        if ($rootPath === null) {
-            return false;
-        }
-
-        if (isset($redactedLookup[$rootPath])) {
+        if ($rootPath !== null && self::matchesRedactedPath($rootPath, $redactedLookup)) {
             return true;
         }
 
-        $collapsed = preg_replace('/\.\d+(?=\.)/', '', $rootPath);
+        if (! str_starts_with($target, '$.') && ! str_starts_with($target, '../')) {
+            return false;
+        }
+
+        if ($framePrefixes !== []) {
+            $resolved = PathResolver::resolveAbsolutePath($target, $framePrefixes);
+
+            return $resolved !== null && self::matchesRedactedPath($resolved, $redactedLookup);
+        }
+
+        if ($frames !== [] && $rootPath === null) {
+            $relativeRemainder = self::stripRelativePrefix($target);
+            if ($relativeRemainder !== '') {
+                $suffix = '.'.$relativeRemainder;
+                foreach (array_keys($redactedLookup) as $redactedPath) {
+                    if (str_ends_with($redactedPath, $suffix)) {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param  array<string, true>  $redactedLookup
+     */
+    private static function matchesRedactedPath(string $path, array $redactedLookup): bool
+    {
+        if (isset($redactedLookup[$path])) {
+            return true;
+        }
+
+        $collapsed = preg_replace('/\.\d+(?=\.)/', '', $path);
         if (is_string($collapsed) && isset($redactedLookup[$collapsed])) {
             return true;
         }
 
-        $wildcard = preg_replace('/(?<=\.)\d+(?=\.|$)/', '*', $rootPath);
+        $wildcard = preg_replace('/(?<=\.)\d+(?=\.|$)/', '*', $path);
 
         return is_string($wildcard) && isset($redactedLookup[$wildcard]);
+    }
+
+    private static function stripRelativePrefix(string $target): string
+    {
+        if (str_starts_with($target, '$.')) {
+            return substr($target, 2);
+        }
+
+        $remainder = $target;
+        while (str_starts_with($remainder, '../')) {
+            $remainder = substr($remainder, 3);
+        }
+
+        return $remainder;
     }
 
     private static function resolveRootPath(string $target, int $frameDepth): ?string
@@ -448,16 +505,7 @@ final class AnswerPiper
 
     private static function hasForbiddenSegment(string $target): bool
     {
-        $path = $target;
-        if (str_starts_with($path, '$.')) {
-            $path = substr($path, 2);
-        } else {
-            while (str_starts_with($path, '../')) {
-                $path = substr($path, 3);
-            }
-        }
-
-        foreach (explode('.', $path) as $segment) {
+        foreach (explode('.', self::stripRelativePrefix($target)) as $segment) {
             if (in_array($segment, self::FORBIDDEN_SEGMENTS, true)) {
                 return true;
             }
