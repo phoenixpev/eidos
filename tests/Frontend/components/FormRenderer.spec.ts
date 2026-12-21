@@ -2,8 +2,10 @@ import { router } from '@inertiajs/vue3';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { h, nextTick } from 'vue';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import ActionButton from '@/components/actions/ActionButton.vue';
+import FormProvider from '@/components/core/FormProvider.vue';
 import FormRenderer from '@/components/core/FormRenderer.vue';
-import type { FieldSchema, FormMode, FormSchema } from '@/types';
+import type { ActionSchema, FieldSchema, FormMode, FormSchema } from '@/types';
 
 function makeField(overrides: Partial<FieldSchema> = {}): FieldSchema {
     return {
@@ -546,5 +548,177 @@ describe('FormRenderer', () => {
         ]);
 
         vi.unstubAllGlobals();
+    });
+
+    it('emits trigger from a confirmed CustomAction ActionButton inside FormProvider and guards view mode aria-keyshortcuts', async () => {
+        const customAction: ActionSchema = {
+            type: 'custom',
+            name: 'archive',
+            label: 'Archive',
+            loadingLabel: 'Archiving...',
+            variant: 'destructive',
+            icon: null,
+            disabled: false,
+            shortcut: 'Alt+X',
+            conditions: { visible: null, disabled: null },
+            confirm: {
+                title: 'Archive record?',
+                description: 'This moves the record to archives.',
+                confirmLabel: 'Confirm Archive',
+                cancelLabel: 'Keep active',
+                destructive: true,
+            },
+            url: null,
+            postSubmit: null,
+            preserveFields: [],
+            reloadOnly: [],
+        };
+
+        const onTrigger = vi.fn();
+        const wrapper = track(
+            mount(FormProvider, {
+                attachTo: document.body,
+                props: {
+                    schema: makeSchema('single_page', {
+                        actions: {
+                            position: 'footer',
+                            align: 'end',
+                            items: [customAction],
+                        },
+                    }),
+                },
+                slots: {
+                    default: () => h(ActionButton, { action: customAction, onTrigger }),
+                },
+            }),
+        );
+        await flush();
+
+        const btn = wrapper.get('button[data-form-action="archive"]');
+        expect(btn.attributes('aria-keyshortcuts')).toBe('Alt+X');
+
+        // First click opens ConfirmModal without emitting trigger
+        await btn.trigger('click');
+        await flush();
+        expect(onTrigger).not.toHaveBeenCalled();
+        expect(document.body.textContent).toContain('Archive record?');
+
+        // Cancelling clears pending callback without emitting trigger
+        const cancelBtn = Array.from(document.body.querySelectorAll('button')).find(
+            (el) => el.textContent?.trim() === 'Keep active',
+        );
+        cancelBtn?.click();
+        await flush();
+        expect(onTrigger).not.toHaveBeenCalled();
+        expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(0);
+
+        // Re-open and confirm -> trigger emits exactly once with the ActionSchema
+        await btn.trigger('click');
+        await flush();
+        const confirmBtn = Array.from(document.body.querySelectorAll('button')).find(
+            (el) => el.textContent?.trim() === 'Confirm Archive',
+        );
+        confirmBtn?.click();
+        await flushPromises();
+        await nextTick();
+        expect(onTrigger).toHaveBeenCalledTimes(1);
+        expect(onTrigger).toHaveBeenCalledWith(customAction);
+        expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(0);
+
+        // In view mode, aria-keyshortcuts is omitted and clicking does not emit trigger or open ConfirmModal
+        const onViewTrigger = vi.fn();
+        const viewWrapper = track(
+            mount(FormProvider, {
+                attachTo: document.body,
+                props: {
+                    schema: makeSchema('view', {
+                        actions: {
+                            position: 'footer',
+                            align: 'end',
+                            items: [customAction],
+                        },
+                    }),
+                },
+                slots: {
+                    default: () =>
+                        h(ActionButton, { action: customAction, onTrigger: onViewTrigger }),
+                },
+            }),
+        );
+        await flush();
+
+        const viewBtn = viewWrapper.get('button[data-form-action="archive"]');
+        expect(viewBtn.attributes('aria-keyshortcuts')).toBeUndefined();
+        await viewBtn.trigger('click');
+        await flush();
+        expect(onViewTrigger).not.toHaveBeenCalled();
+        expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(0);
+    });
+
+    it('routes implicit bare-Enter form submit through the primary visible submit action confirm guard', async () => {
+        const postSpy = vi.spyOn(router, 'post').mockImplementation((_url, _data, opts) => {
+            opts?.onSuccess?.({
+                component: 'Test',
+                url: '/submit',
+                version: null,
+                clearHistory: false,
+                encryptHistory: false,
+                props: { errors: {} },
+            } as never);
+            opts?.onFinish?.({} as never);
+        });
+
+        const base = makeSchema('single_page');
+        const wrapper = track(
+            mount(FormRenderer, {
+                attachTo: document.body,
+                props: {
+                    schema: makeSchema('single_page', {
+                        actions: {
+                            ...base.actions,
+                            items: [
+                                {
+                                    ...base.actions.items[0]!,
+                                    name: 'save_draft_submit',
+                                    label: 'Save Only',
+                                    variant: 'secondary',
+                                    confirm: null,
+                                },
+                                {
+                                    ...base.actions.items[0]!,
+                                    name: 'publish',
+                                    label: 'Publish',
+                                    variant: 'primary',
+                                    confirm: {
+                                        title: 'Confirm Publish',
+                                        description: 'Publish this single-field form?',
+                                        confirmLabel: 'Yes, publish',
+                                        cancelLabel: 'Cancel',
+                                        destructive: false,
+                                    },
+                                },
+                            ],
+                        },
+                    }),
+                },
+            }),
+        );
+        await flush();
+
+        // Implicit form submit (as triggered by bare Enter on a single-input form) opens ConfirmModal
+        await wrapper.get('form').trigger('submit');
+        await flush();
+        expect(postSpy).not.toHaveBeenCalled();
+        expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+        expect(document.body.textContent).toContain('Confirm Publish');
+
+        const confirmBtn = Array.from(document.body.querySelectorAll('button')).find(
+            (el) => el.textContent?.trim() === 'Yes, publish',
+        );
+        confirmBtn?.click();
+        await flushPromises();
+        await nextTick();
+        expect(postSpy).toHaveBeenCalledTimes(1);
+        expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(0);
     });
 });

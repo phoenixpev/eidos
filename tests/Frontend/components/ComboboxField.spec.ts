@@ -229,4 +229,56 @@ describe('ComboboxField', () => {
         await wrapper.get('button[aria-label="Remove Alice Ray"]').trigger('click');
         expect(wrapper.emitted('update:modelValue')?.[0]).toEqual([[]]);
     });
+
+    it('closes popup and calls preventDefault on Escape only while open', async () => {
+        const wrapper = track(
+            mount(ComboboxField, {
+                attachTo: document.body,
+                props: {
+                    field: makeComboboxField({
+                        remote: null,
+                        options: [
+                            { value: 'a', label: 'Alpha' },
+                            { value: 'b', label: 'Beta' },
+                        ],
+                    }),
+                    modelValue: null,
+                    id: 'fb-tasks-escape',
+                    errors: [],
+                    disabled: false,
+                    readonly: false,
+                    required: false,
+                    loading: false,
+                },
+            }),
+        );
+
+        const input = wrapper.get('input#fb-tasks-escape').element;
+
+        // Open popup first
+        await wrapper.get('button[aria-label="Toggle options"]').trigger('click');
+        await flush();
+        expect(document.body.querySelector('[role="listbox"]')).not.toBeNull();
+
+        // First Escape closes the popup and calls preventDefault before bubbling to <form>
+        const firstEscape = new KeyboardEvent('keydown', {
+            key: 'Escape',
+            bubbles: true,
+            cancelable: true,
+        });
+        input.dispatchEvent(firstEscape);
+        await flush();
+        expect(firstEscape.defaultPrevented).toBe(true);
+        expect(document.body.querySelector('[role="listbox"]')).toBeNull();
+
+        // Second Escape while already closed leaves defaultPrevented false for <form>/FormModal
+        const secondEscape = new KeyboardEvent('keydown', {
+            key: 'Escape',
+            bubbles: true,
+            cancelable: true,
+        });
+        input.dispatchEvent(secondEscape);
+        await flush();
+        expect(secondEscape.defaultPrevented).toBe(false);
+    });
 });

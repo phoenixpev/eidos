@@ -19,6 +19,7 @@ const SPECIAL_KEY_ALIASES: Record<string, string> = {
     backspace: 'Backspace',
     delete: 'Delete',
     del: 'Delete',
+    insert: 'Insert',
     arrowup: 'ArrowUp',
     up: 'ArrowUp',
     arrowdown: 'ArrowDown',
@@ -52,10 +53,27 @@ const MAC_KEY_DISPLAY: Record<string, string> = {
 const STANDARD_KEY_DISPLAY: Record<string, string> = {
     Escape: 'Esc',
     ' ': 'Space',
+    '+': 'Plus',
 };
 
+const CONTROL_CHAR_PATTERN = /[\x00-\x1F\x7F]/;
 const FUNCTION_KEY_PATTERN = /^f([1-9]|1[0-2])$/i;
 const SINGLE_LETTER_PATTERN = /^[a-z]$/i;
+
+const RESERVED_WITH_PRIMARY_MOD = new Set(['W', 'T', 'N', 'Q', 'R', 'L', 'Tab']);
+const RESERVED_WITH_PRIMARY_MOD_AND_SHIFT = new Set(['W', 'T', 'N', 'Q', 'R', 'Tab']);
+
+const MODIFIER_TOKENS = new Set([
+    'mod',
+    'ctrl',
+    'control',
+    'meta',
+    'cmd',
+    'command',
+    'alt',
+    'option',
+    'shift',
+]);
 
 function normalizeKeyToken(token: string): string | null {
     const trimmed = token.trim();
@@ -94,19 +112,6 @@ function tokenizeCombo(combo: string): string[] | null {
         return null;
     }
 
-    if (trimmed === '+') {
-        return ['+'];
-    }
-
-    if (trimmed.endsWith('++')) {
-        const prefix = trimmed.slice(0, -2);
-        const prefixParts = prefix.split('+').map((part) => part.trim());
-        if (prefixParts.some((part) => part.length === 0)) {
-            return null;
-        }
-        return [...prefixParts, '+'];
-    }
-
     const parts = trimmed.split('+').map((part) => part.trim());
     if (parts.some((part) => part.length === 0)) {
         return null;
@@ -114,9 +119,43 @@ function tokenizeCombo(combo: string): string[] | null {
     return parts;
 }
 
+function isBrowserReserved(
+    mod: boolean,
+    ctrl: boolean,
+    meta: boolean,
+    alt: boolean,
+    shift: boolean,
+    key: string,
+): boolean {
+    const hasPrimaryModifier = mod || ctrl || meta;
+    const canonicalKey = SINGLE_LETTER_PATTERN.test(key) ? key.toUpperCase() : key;
+
+    if (hasPrimaryModifier && !alt) {
+        if (!shift && RESERVED_WITH_PRIMARY_MOD.has(canonicalKey)) {
+            return true;
+        }
+        if (shift && RESERVED_WITH_PRIMARY_MOD_AND_SHIFT.has(canonicalKey)) {
+            return true;
+        }
+    }
+
+    if (mod && alt && !shift && canonicalKey === 'W') {
+        return true;
+    }
+
+    if (alt && !hasPrimaryModifier && (canonicalKey === 'Tab' || canonicalKey === 'F4')) {
+        return true;
+    }
+
+    return false;
+}
+
 function formatKeyForAria(key: string): string {
     if (key === ' ') {
         return 'Space';
+    }
+    if (key === '+') {
+        return 'Plus';
     }
     if (SINGLE_LETTER_PATTERN.test(key)) {
         return key.toUpperCase();
@@ -134,7 +173,7 @@ export function detectIsMac(): boolean {
 }
 
 export function parseShortcut(combo: string): ParsedShortcut | null {
-    if (typeof combo !== 'string') {
+    if (typeof combo !== 'string' || CONTROL_CHAR_PATTERN.test(combo)) {
         return null;
     }
 
@@ -143,50 +182,56 @@ export function parseShortcut(combo: string): ParsedShortcut | null {
         return null;
     }
 
+    const rawKey = tokens[tokens.length - 1];
+    if (!rawKey || MODIFIER_TOKENS.has(rawKey.toLowerCase())) {
+        return null;
+    }
+
     let mod = false;
     let ctrl = false;
     let meta = false;
     let alt = false;
     let shift = false;
-    let key: string | null = null;
 
-    for (const token of tokens) {
+    for (const token of tokens.slice(0, -1)) {
         const lower = token.toLowerCase();
         switch (lower) {
             case 'mod':
+                if (mod) return null;
                 mod = true;
                 break;
             case 'ctrl':
             case 'control':
+                if (ctrl) return null;
                 ctrl = true;
                 break;
             case 'meta':
             case 'cmd':
             case 'command':
+                if (meta) return null;
                 meta = true;
                 break;
             case 'alt':
             case 'option':
+                if (alt) return null;
                 alt = true;
                 break;
             case 'shift':
+                if (shift) return null;
                 shift = true;
                 break;
-            default: {
-                if (key !== null) {
-                    return null;
-                }
-                const normalized = normalizeKeyToken(token);
-                if (!normalized) {
-                    return null;
-                }
-                key = normalized;
-                break;
-            }
+            default:
+                // Reject unknown modifiers and modifier-after-key (e.g. "S+Mod", "Mod+A+B")
+                return null;
         }
     }
 
-    if (key === null) {
+    if (mod && (ctrl || meta)) {
+        return null;
+    }
+
+    const key = normalizeKeyToken(rawKey);
+    if (!key) {
         return null;
     }
 
@@ -194,6 +239,10 @@ export function parseShortcut(combo: string): ParsedShortcut | null {
     // unless accompanied by a primary modifier or explicitly allowlisted (Escape, F1-F12).
     const hasPrimaryModifier = mod || ctrl || meta || alt;
     if (!hasPrimaryModifier && !isAllowlistedBareKey(key)) {
+        return null;
+    }
+
+    if (isBrowserReserved(mod, ctrl, meta, alt, shift, key)) {
         return null;
     }
 
