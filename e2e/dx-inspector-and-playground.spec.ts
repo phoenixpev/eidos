@@ -84,7 +84,7 @@ function trackBrowserErrors(page: Page): { pageErrors: string[]; consoleErrors: 
 
 function diffRow(diffPanel: Locator, fieldPath: string): Locator {
     return diffPanel.getByRole('row').filter({
-        has: diffPanel.getByRole('cell', { name: fieldPath, exact: true }),
+        has: diffPanel.page().getByRole('cell', { name: fieldPath, exact: true }),
     });
 }
 
