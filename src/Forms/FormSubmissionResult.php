@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Forms;
 
+use Eidos\Forms\DataProviders\OptionItem;
 use Eidos\Forms\Enums\PostSubmitBehavior;
 
 final readonly class FormSubmissionResult
@@ -19,6 +20,7 @@ final readonly class FormSubmissionResult
         public ?string $contextToken = null,
         public ?string $message = null,
         public array $reloadOnly = [],
+        public ?OptionItem $createdOption = null,
     ) {}
 
     public static function redirect(mixed $response, ?string $message = null): self
@@ -88,6 +90,24 @@ final readonly class FormSubmissionResult
     }
 
     /**
+     * @param  list<string>  $reloadOnly
+     */
+    public static function createdOption(
+        OptionItem $option,
+        ?string $message = null,
+        array $reloadOnly = [],
+        mixed $response = null,
+    ): self {
+        return new self(
+            postSubmit: PostSubmitBehavior::CloseAndRefreshParent,
+            response: $response,
+            message: $message,
+            reloadOnly: $reloadOnly,
+            createdOption: $option,
+        );
+    }
+
+    /**
      * @return array{
      *     formId: string,
      *     postSubmit: string,
@@ -95,6 +115,14 @@ final readonly class FormSubmissionResult
      *     contextToken: string|null,
      *     message: string|null,
      *     reloadOnly: list<string>,
+     *     createdOption: array{
+     *         value: string|int,
+     *         label: string,
+     *         description?: string,
+     *         group?: string,
+     *         disabled?: bool,
+     *         meta?: array<string, mixed>,
+     *     }|null,
      * }
      */
     public function toFlashPayload(string $formId): array
@@ -106,6 +134,7 @@ final readonly class FormSubmissionResult
             'contextToken' => $this->contextToken,
             'message' => $this->message,
             'reloadOnly' => $this->reloadOnly,
+            'createdOption' => $this->createdOption?->toArray(),
         ];
     }
 }

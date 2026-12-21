@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Support;
 
+use Eidos\Forms\Contracts\LookupProviderContract;
 use Eidos\Forms\Contracts\OptionProviderContract;
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
+use Eidos\Forms\Forms\AbstractForm;
 
 final readonly class ContextTokenPayload
 {
@@ -13,6 +15,8 @@ final readonly class ContextTokenPayload
      * @param  array<string, class-string<OptionProviderContract>>  $allowedProviders
      * @param  list<string>  $allowedUploads
      * @param  array<string, mixed>  $meta
+     * @param  array<string, array{provider: class-string<LookupProviderContract>, mapsTo: list<string>}>  $allowedLookups
+     * @param  array<string, class-string<AbstractForm>>  $allowedCreateForms
      */
     public function __construct(
         public int $v,
@@ -31,6 +35,8 @@ final readonly class ContextTokenPayload
         public int $issuedAt,
         public int $expiresAt,
         public array $meta = [],
+        public array $allowedLookups = [],
+        public array $allowedCreateForms = [],
     ) {}
 
     /**
@@ -51,6 +57,8 @@ final readonly class ContextTokenPayload
      *     issuedAt: int,
      *     expiresAt: int,
      *     meta: array<string, mixed>,
+     *     allowedLookups: array<string, array{provider: class-string<LookupProviderContract>, mapsTo: list<string>}>,
+     *     allowedCreateForms: array<string, class-string<AbstractForm>>,
      * }
      */
     public function toArray(): array
@@ -72,6 +80,8 @@ final readonly class ContextTokenPayload
             'issuedAt' => $this->issuedAt,
             'expiresAt' => $this->expiresAt,
             'meta' => $this->meta,
+            'allowedLookups' => $this->allowedLookups,
+            'allowedCreateForms' => $this->allowedCreateForms,
         ];
     }
 
@@ -137,6 +147,54 @@ final readonly class ContextTokenPayload
             $meta[$metaKey] = $metaValue;
         }
 
+        $allowedLookups = [];
+        $rawLookups = array_key_exists('allowedLookups', $data) ? $data['allowedLookups'] : [];
+        if (! is_array($rawLookups)) {
+            throw new InvalidContextTokenException('Malformed allowedLookups claim in form context token.');
+        }
+
+        foreach ($rawLookups as $fieldPath => $entry) {
+            if (! is_string($fieldPath) || $fieldPath === '' || ! is_array($entry)) {
+                throw new InvalidContextTokenException('Invalid lookup claim in form context token.');
+            }
+
+            $providerClass = $entry['provider'] ?? null;
+            if (! is_string($providerClass) || ! class_exists($providerClass) || ! is_a($providerClass, LookupProviderContract::class, true)) {
+                throw new InvalidContextTokenException('Invalid lookup provider claim in form context token.');
+            }
+
+            $rawMapsTo = $entry['mapsTo'] ?? null;
+            if (! is_array($rawMapsTo) || ! array_is_list($rawMapsTo)) {
+                throw new InvalidContextTokenException('Invalid lookup mapsTo claim in form context token.');
+            }
+
+            $mapsTo = [];
+            foreach ($rawMapsTo as $targetPath) {
+                if (! is_string($targetPath) || $targetPath === '') {
+                    throw new InvalidContextTokenException('Invalid lookup mapsTo target in form context token.');
+                }
+                $mapsTo[] = $targetPath;
+            }
+
+            $allowedLookups[$fieldPath] = [
+                'provider' => $providerClass,
+                'mapsTo' => $mapsTo,
+            ];
+        }
+
+        $allowedCreateForms = [];
+        $rawCreateForms = array_key_exists('allowedCreateForms', $data) ? $data['allowedCreateForms'] : [];
+        if (! is_array($rawCreateForms)) {
+            throw new InvalidContextTokenException('Malformed allowedCreateForms claim in form context token.');
+        }
+
+        foreach ($rawCreateForms as $fieldPath => $formClassClaim) {
+            if (! is_string($fieldPath) || $fieldPath === '' || ! is_string($formClassClaim) || ! class_exists($formClassClaim) || ! is_subclass_of($formClassClaim, AbstractForm::class)) {
+                throw new InvalidContextTokenException('Invalid create option form claim in form context token.');
+            }
+            $allowedCreateForms[$fieldPath] = $formClassClaim;
+        }
+
         return new self(
             v: 1,
             purpose: $purpose,
@@ -154,6 +212,8 @@ final readonly class ContextTokenPayload
             issuedAt: $issuedAt,
             expiresAt: $expiresAt,
             meta: $meta,
+            allowedLookups: $allowedLookups,
+            allowedCreateForms: $allowedCreateForms,
         );
     }
 
