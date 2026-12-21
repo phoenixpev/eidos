@@ -20,6 +20,7 @@ use App\Forms\ValidationModesForm;
 use App\Forms\ViewAndFreeformForm;
 use App\Forms\WorkflowReviewForm;
 use App\Models\DemoProject;
+use Eidos\Forms\Contracts\FeatureFlagResolverContract;
 use Eidos\Forms\Drivers\Telemetry\DatabaseTelemetryDriver;
 use Eidos\Forms\Enums\FormMode;
 use Eidos\Forms\Enums\ValidationMode;
@@ -27,9 +28,11 @@ use Eidos\Forms\Facades\FormBuilder;
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Inertia\Inertia;
 use Inertia\Response;
+use Throwable;
 
 final class DemoController
 {
@@ -325,45 +328,11 @@ final class DemoController
             singleUse: true,
         );
 
-        $sampleReviewComments = [
-            'budget_amount' => [
-                [
-                    'id' => 'sample-comment-budget-1',
-                    'fieldPath' => 'budget_amount',
-                    'authorName' => 'Finance Reviewer',
-                    'status' => 'changes_requested',
-                    'body' => 'Please break down the $25,000 delta before final approval.',
-                    'createdAt' => '2026-12-20T09:15:00+00:00',
-                    'resolvedAt' => null,
-                ],
-            ],
-            'department' => [
-                [
-                    'id' => 'sample-comment-dept-1',
-                    'fieldPath' => 'department',
-                    'authorName' => 'Operations Lead',
-                    'status' => 'approved',
-                    'body' => 'Owning department confirmed and locked while budget revisions are pending.',
-                    'createdAt' => '2026-12-20T09:30:00+00:00',
-                    'resolvedAt' => null,
-                ],
-            ],
-        ];
-
-        $sampleReviewLocks = [
-            'lockedFields' => ['department'],
-            'flaggedFields' => ['budget_amount'],
-        ];
-
         return Inertia::render('Demo/Workflows', [
             'reviewForm' => $reviewForm->toInertiaProps($request),
             'comparisonForm' => $comparisonForm->toInertiaProps($request),
             'guestForm' => GuestIntakeForm::make()->toInertiaProps($request),
             'guestUrl' => $guestUrl,
-            'guestExpiresAt' => $guestExpiresAt->toIso8601String(),
-            'guestSingleUse' => true,
-            'sampleReviewComments' => $sampleReviewComments,
-            'sampleReviewLocks' => $sampleReviewLocks,
         ]);
     }
 
@@ -386,27 +355,14 @@ final class DemoController
 
     public function extensibility(Request $request): Response
     {
-        $configuredFlags = config('form-builder.features.flags', []);
-        $betaNotesEnabled = is_array($configuredFlags) && ($configuredFlags['beta_notes'] ?? false) === true;
-        if ($request->query->has('beta_notes')) {
-            $betaNotesEnabled = $request->boolean('beta_notes');
-        }
-
+        $tenantId = FormBuilder::resolveTenantId($request);
+        $featureScope = $request->user() ?? $tenantId;
         $featureFlags = [
-            'beta_notes' => $betaNotesEnabled,
+            'beta_notes' => app(FeatureFlagResolverContract::class)->active('beta_notes', $featureScope),
         ];
 
-        $previousBetaNotes = config('form-builder.features.flags.beta_notes');
-        config(['form-builder.features.flags.beta_notes' => $betaNotesEnabled]);
-
-        try {
-            $form = CustomExtensibilityForm::make();
-            $formProps = $form->toInertiaProps($request);
-        } finally {
-            config(['form-builder.features.flags.beta_notes' => $previousBetaNotes]);
-        }
-
-        $tenantId = FormBuilder::resolveTenantId($request);
+        $form = CustomExtensibilityForm::make();
+        $formProps = $form->toInertiaProps($request);
 
         return Inertia::render('Demo/Extensibility', [
             'form' => $formProps,
@@ -452,19 +408,28 @@ final class DemoController
             'topValidationFailures' => [],
         ];
 
-        $table = config('form-builder.telemetry.table', 'form_telemetry');
-        $tableName = is_string($table) && $table !== '' ? $table : 'form_telemetry';
+        try {
+            $table = config('form-builder.telemetry.table', 'form_telemetry');
+            $tableName = is_string($table) && $table !== '' ? $table : 'form_telemetry';
 
-        if (! Schema::hasTable($tableName)) {
+            if (! Schema::hasTable($tableName)) {
+                return $empty;
+            }
+
+            $driver = FormBuilder::telemetryManager()->driver('database');
+            if (! $driver instanceof DatabaseTelemetryDriver) {
+                return $empty;
+            }
+
+            return $driver->summarize($formKey, $tenantId);
+        } catch (Throwable $exception) {
+            Log::warning('Failed to load demo telemetry summary.', [
+                'form_key' => $formKey,
+                'exception' => $exception::class,
+            ]);
+
             return $empty;
         }
-
-        $driver = FormBuilder::telemetryManager()->driver('database');
-        if (! $driver instanceof DatabaseTelemetryDriver) {
-            return $empty;
-        }
-
-        return $driver->summarize($formKey, $tenantId);
     }
 
     private function findSampleProject(): ?DemoProject

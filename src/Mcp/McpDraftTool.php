@@ -7,7 +7,6 @@ namespace Eidos\Forms\Mcp;
 use Carbon\CarbonImmutable;
 use DateTimeInterface;
 use Eidos\Forms\Conditions\HiddenStateCleaner;
-use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\DraftDriverContract;
 use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
@@ -19,15 +18,11 @@ use Eidos\Forms\Drivers\Draft\DraftManager;
 use Eidos\Forms\Drivers\Draft\DraftPayload;
 use Eidos\Forms\Exceptions\FormBuilderException;
 use Eidos\Forms\Export\JsonSchemaExporter;
-use Eidos\Forms\Fields\AbstractDisplayElement;
 use Eidos\Forms\Fields\AbstractField;
 use Eidos\Forms\Fields\AbstractOptionField;
 use Eidos\Forms\Fields\PasswordInput;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
-use Eidos\Forms\Layouts\BlockBuilder;
-use Eidos\Forms\Layouts\Group;
-use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\SchemaSerializer;
 use Eidos\Forms\Security\SpamGuard;
 use Eidos\Forms\Support\ContextSigner;
@@ -39,7 +34,6 @@ use Eidos\Forms\Validation\FormValidator;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Http\Request;
-use stdClass;
 
 /**
  * Draft-only MCP tool executor.
@@ -59,9 +53,6 @@ use stdClass;
  */
 final class McpDraftTool
 {
-    /** @var list<string> */
-    private const FORBIDDEN_PATH_SEGMENTS = ['__proto__', 'constructor', 'prototype'];
-
     public function __construct(
         private readonly McpToolRegistry $toolRegistry,
         private readonly SchemaSerializer $serializer,
@@ -72,6 +63,7 @@ final class McpDraftTool
         private readonly TenantContext $tenantContext,
         private readonly SpamGuard $spamGuard,
         private readonly Container $container,
+        private readonly McpSchemaInspector $inspector = new McpSchemaInspector,
     ) {}
 
     /**
@@ -126,19 +118,15 @@ final class McpDraftTool
         $authContext = $resolved['authContext'];
         $effective = $resolved['effective'];
 
-        $jsonSchema = $this->exporter->exportJsonSchema($form, $request, includeSensitive: false);
-        $allowedTree = [];
-        $this->collectAllowedNodeTree($effective['nodes'], $authContext, $allowedTree);
-        $this->filterJsonSchemaObject($jsonSchema, $allowedTree);
-
-        $fields = [];
-        $this->collectVisibleFieldMetadata(
+        $jsonSchema = $this->exporter->exportJsonSchema(
+            form: $form,
+            request: $request,
+            includeSensitive: false,
             nodes: $effective['nodes'],
-            authContext: $authContext,
-            prefix: null,
-            ancestorCannotEdit: false,
-            fields: $fields,
+            version: $effective['version'],
         );
+
+        $fields = $this->inspector->collectVisibleFieldMetadata($effective['nodes'], $authContext);
 
         return [
             'formKey' => $resolved['formKey'],
@@ -185,14 +173,7 @@ final class McpDraftTool
         $effective = $resolved['effective'];
 
         $normalizedTarget = $this->normalizeFieldPathOrFail($fieldPath);
-        $match = $this->findFieldForOptions(
-            nodes: $effective['nodes'],
-            targetPath: $normalizedTarget,
-            authContext: $authContext,
-            prefix: null,
-            ancestorCannotSee: false,
-            ancestorCannotEdit: false,
-        );
+        $match = $this->inspector->findFieldForOptions($effective['nodes'], $normalizedTarget, $authContext);
 
         if ($match === null) {
             throw $this->mcpException(
@@ -244,11 +225,15 @@ final class McpDraftTool
             );
         }
 
-        $sanitizedDependencies = $dependencies;
+        $internalKeys = $this->internalAndSpamKeys($effective['config']);
+        $sanitizedDependencies = $this->inspector->stripInternalKeysAndMarkers($dependencies, $internalKeys);
         $this->serializer->stripUnauthorizedValuesWithEffective($effective, $authContext, $sanitizedDependencies);
-        $allowedTree = [];
-        $this->collectAllowedNodeTree($effective['nodes'], $authContext, $allowedTree);
-        $sanitizedDependencies = $this->filterDataByAllowedTree($sanitizedDependencies, $allowedTree);
+        $allowedTree = $this->inspector->collectAllowedNodeTree($effective['nodes'], $authContext);
+        $sanitizedDependencies = $this->inspector->filterDataByAllowedTree(
+            $sanitizedDependencies,
+            $allowedTree,
+            dropInvalidBlockRows: true,
+        );
 
         $user = $request->user();
         $ownerKey = $this->resolveAuthenticatedOwnerKey($request);
@@ -310,7 +295,7 @@ final class McpDraftTool
         $subjectId = is_int($rawSubjectKey) || is_string($rawSubjectKey) ? $rawSubjectKey : null;
 
         $internalKeys = $this->internalAndSpamKeys($config);
-        $input = $this->stripInternalKeysAndMarkers($values, $internalKeys);
+        $input = $this->inspector->stripInternalKeysAndMarkers($values, $internalKeys);
 
         $this->serializer->stripUnauthorizedValuesWithEffective($effective, $authContext, $input);
         $input = $this->cleaner->clean(
@@ -321,9 +306,8 @@ final class McpDraftTool
             isSubmit: true,
         );
 
-        $allowedTree = [];
-        $this->collectAllowedNodeTree($nodes, $authContext, $allowedTree);
-        $input = $this->filterDataByAllowedTree($input, $allowedTree);
+        $allowedTree = $this->inspector->collectAllowedNodeTree($nodes, $authContext);
+        $input = $this->inspector->filterDataByAllowedTree($input, $allowedTree);
 
         $user = $request->user();
         $optionContext = new OptionContext(
@@ -363,8 +347,8 @@ final class McpDraftTool
             ];
         }
 
-        $draftValues = $this->stripInternalKeysAndMarkers($validation['data'], $internalKeys);
-        $draftValues = $this->filterDataByAllowedTree($draftValues, $allowedTree);
+        $draftValues = $this->inspector->stripInternalKeysAndMarkers($validation['data'], $internalKeys);
+        $draftValues = $this->inspector->filterDataByAllowedTree($draftValues, $allowedTree);
 
         $excludedPaths = $this->serializer->collectSecurityPathsFromNodes(
             $effective['rawNodes'],
@@ -494,30 +478,6 @@ final class McpDraftTool
         ]));
     }
 
-    /**
-     * @param  array<string, mixed>  $values
-     * @param  list<string>  $internalKeys
-     * @return array<string, mixed>
-     */
-    private function stripInternalKeysAndMarkers(array $values, array $internalKeys): array
-    {
-        $withoutInternal = PathResolver::forgetAtPaths($values, $internalKeys);
-        $stripped = FieldEncryption::stripMarkers($withoutInternal);
-        if (! is_array($stripped)) {
-            return [];
-        }
-
-        /** @var array<string, mixed> $result */
-        $result = [];
-        foreach ($stripped as $key => $value) {
-            if (is_string($key)) {
-                $result[$key] = $value;
-            }
-        }
-
-        return $result;
-    }
-
     private function normalizeFieldPathOrFail(string $fieldPath): string
     {
         if (preg_match('/[\x00-\x1F\x7F]/', $fieldPath) === 1) {
@@ -540,7 +500,7 @@ final class McpDraftTool
         }
 
         foreach (explode('.', $trimmed) as $segment) {
-            if ($segment === '' || in_array($segment, self::FORBIDDEN_PATH_SEGMENTS, true)) {
+            if ($segment === '' || in_array($segment, McpSchemaInspector::FORBIDDEN_PATH_SEGMENTS, true)) {
                 throw $this->mcpException(
                     'mcp_invalid_params',
                     'form-builder::form-builder.errors.mcp_invalid_params',
@@ -555,653 +515,15 @@ final class McpDraftTool
         return is_string($normalized) ? $normalized : $trimmed;
     }
 
-    /**
-     * Build a recursive allowlist map strictly from effective, visible nodes.
-     *
-     * @param  list<NodeContract>  $nodes
-     * @param  array<string, mixed>  $authContext
-     * @param  array<string, mixed>  $tree
-     */
-    private function collectAllowedNodeTree(array $nodes, array $authContext, array &$tree): void
-    {
-        foreach ($nodes as $node) {
-            if ($node instanceof AbstractDisplayElement) {
-                continue;
-            }
-
-            if (! $this->nodeCanBeSeen($node, $authContext)) {
-                continue;
-            }
-
-            if ($node instanceof BlockBuilder) {
-                $name = $node->getName();
-                if ($name === '' || in_array($name, AbstractForm::INTERNAL_KEYS, true)) {
-                    continue;
-                }
-
-                /** @var array<string, array<string, mixed>> $blocks */
-                $blocks = [];
-                foreach ($node->getBlocks() as $block) {
-                    if (! $block->canBeSeen($authContext)) {
-                        continue;
-                    }
-
-                    $blockTree = [];
-                    $this->collectAllowedNodeTree($block->getSchema(), $authContext, $blockTree);
-                    $blocks[$block->getType()] = $blockTree;
-                }
-
-                $tree[$name] = [
-                    'kind' => 'block_builder',
-                    'typeKey' => $node->getTypeKey(),
-                    'dataKey' => $node->getDataKey(),
-                    'blocks' => $blocks,
-                ];
-
-                continue;
-            }
-
-            if ($node instanceof Repeater) {
-                $name = $node->getName();
-                if ($name === '' || in_array($name, AbstractForm::INTERNAL_KEYS, true)) {
-                    continue;
-                }
-
-                $childrenTree = [];
-                $this->collectAllowedNodeTree(
-                    [...$node->getChildren(), ...$node->getPivotSchema()],
-                    $authContext,
-                    $childrenTree,
-                );
-
-                $tree[$name] = [
-                    'kind' => 'repeater',
-                    'children' => $childrenTree,
-                ];
-
-                continue;
-            }
-
-            if ($node instanceof ContainerContract) {
-                $prefix = $node instanceof Group ? $node->getPrefix() : null;
-                if ($prefix !== null && $prefix !== '') {
-                    $segments = array_values(array_filter(
-                        explode('.', $prefix),
-                        static fn (string $segment): bool => $segment !== '',
-                    ));
-                    if ($segments === [] || $this->containsInternalSegment($segments)) {
-                        continue;
-                    }
-
-                    $childTree = [];
-                    $this->collectAllowedNodeTree($node->getChildren(), $authContext, $childTree);
-                    $this->mergePrefixedObjectTree($tree, $segments, $childTree);
-
-                    continue;
-                }
-
-                $this->collectAllowedNodeTree($node->getChildren(), $authContext, $tree);
-
-                continue;
-            }
-
-            if ($node instanceof FieldContract) {
-                $name = $node->getName();
-                if ($name === '' || in_array($name, AbstractForm::INTERNAL_KEYS, true)) {
-                    continue;
-                }
-
-                $tree[$name] = ['kind' => 'field'];
-            }
-        }
-    }
-
-    /**
-     * @param  array<string, mixed>  $target
-     * @param  list<string>  $segments
-     * @param  array<string, mixed>  $children
-     */
-    private function mergePrefixedObjectTree(array &$target, array $segments, array $children): void
-    {
-        $segment = array_shift($segments);
-        if ($segment === null || $segment === '') {
-            return;
-        }
-
-        $existing = $target[$segment] ?? null;
-        /** @var array<string, mixed> $existingChildren */
-        $existingChildren = is_array($existing) && ($existing['kind'] ?? null) === 'object' && is_array($existing['children'] ?? null)
-            ? $existing['children']
-            : [];
-
-        if ($segments !== []) {
-            $this->mergePrefixedObjectTree($existingChildren, $segments, $children);
-        } else {
-            $existingChildren = $this->mergeAllowedMaps($existingChildren, $children);
-        }
-
-        $target[$segment] = [
-            'kind' => 'object',
-            'children' => $existingChildren,
-        ];
-    }
-
-    /**
-     * @param  array<string, mixed>  $base
-     * @param  array<string, mixed>  $overlay
-     * @return array<string, mixed>
-     */
-    private function mergeAllowedMaps(array $base, array $overlay): array
-    {
-        foreach ($overlay as $key => $entry) {
-            if (
-                isset($base[$key])
-                && is_array($base[$key])
-                && is_array($entry)
-                && ($base[$key]['kind'] ?? null) === 'object'
-                && ($entry['kind'] ?? null) === 'object'
-                && is_array($base[$key]['children'] ?? null)
-                && is_array($entry['children'] ?? null)
-            ) {
-                $base[$key] = [
-                    'kind' => 'object',
-                    'children' => $this->mergeAllowedMaps($base[$key]['children'], $entry['children']),
-                ];
-
-                continue;
-            }
-
-            $base[$key] = $entry;
-        }
-
-        return $base;
-    }
-
-    /**
-     * Intersect an exported JSON Schema object in place against the effective visible node allowlist.
-     *
-     * @param  array<string, mixed>  $schemaObject
-     * @param  array<string, mixed>  $allowedChildren
-     */
-    private function filterJsonSchemaObject(array &$schemaObject, array $allowedChildren): void
-    {
-        $rawProperties = $schemaObject['properties'] ?? null;
-        if (! is_array($rawProperties)) {
-            if (isset($schemaObject['required'])) {
-                unset($schemaObject['required']);
-            }
-
-            return;
-        }
-
-        /** @var array<string, mixed> $keptProperties */
-        $keptProperties = [];
-        foreach ($rawProperties as $propKey => $propSchema) {
-            if (! is_string($propKey) || ! array_key_exists($propKey, $allowedChildren)) {
-                continue;
-            }
-
-            $entry = $allowedChildren[$propKey];
-            if (! is_array($entry) || ! is_array($propSchema)) {
-                continue;
-            }
-
-            $kind = $entry['kind'] ?? null;
-            if ($kind === 'object' && is_array($entry['children'] ?? null)) {
-                $this->filterJsonSchemaObject($propSchema, $entry['children']);
-                $nestedProperties = $propSchema['properties'] ?? null;
-                if ($nestedProperties instanceof stdClass || (is_array($nestedProperties) && $nestedProperties === [])) {
-                    continue;
-                }
-            } elseif ($kind === 'repeater' && is_array($entry['children'] ?? null)) {
-                if (isset($propSchema['items']) && is_array($propSchema['items'])) {
-                    $itemsSchema = $propSchema['items'];
-                    $this->filterJsonSchemaObject($itemsSchema, $entry['children']);
-                    $propSchema['items'] = $itemsSchema;
-                }
-            } elseif ($kind === 'block_builder' && is_array($entry['blocks'] ?? null)) {
-                $typeKey = is_string($entry['typeKey'] ?? null) ? $entry['typeKey'] : 'type';
-                $dataKey = is_string($entry['dataKey'] ?? null) ? $entry['dataKey'] : 'data';
-                if (
-                    isset($propSchema['items'])
-                    && is_array($propSchema['items'])
-                    && isset($propSchema['items']['oneOf'])
-                    && is_array($propSchema['items']['oneOf'])
-                ) {
-                    $keptBranches = [];
-                    foreach ($propSchema['items']['oneOf'] as $branch) {
-                        if (! is_array($branch)) {
-                            continue;
-                        }
-
-                        $branchProps = $branch['properties'] ?? null;
-                        $typeSchema = is_array($branchProps) ? ($branchProps[$typeKey] ?? null) : null;
-                        $blockType = is_array($typeSchema) ? ($typeSchema['const'] ?? null) : null;
-                        if (! is_string($blockType) || ! array_key_exists($blockType, $entry['blocks'])) {
-                            continue;
-                        }
-
-                        $dataSchema = $branchProps[$dataKey] ?? null;
-                        if (is_array($dataSchema) && is_array($entry['blocks'][$blockType])) {
-                            $this->filterJsonSchemaObject($dataSchema, $entry['blocks'][$blockType]);
-                            $branchProps[$dataKey] = $dataSchema;
-                            $branch['properties'] = $branchProps;
-                        }
-
-                        $keptBranches[] = $branch;
-                    }
-
-                    $propSchema['items']['oneOf'] = $keptBranches;
-                }
-            }
-
-            $keptProperties[$propKey] = $propSchema;
-        }
-
-        $schemaObject['properties'] = $keptProperties === [] ? new stdClass : $keptProperties;
-
-        if (isset($schemaObject['required']) && is_array($schemaObject['required'])) {
-            $filteredRequired = array_values(array_filter(
-                $schemaObject['required'],
-                static fn (mixed $key): bool => is_string($key) && array_key_exists($key, $keptProperties),
-            ));
-
-            if ($filteredRequired === []) {
-                unset($schemaObject['required']);
-            } else {
-                $schemaObject['required'] = $filteredRequired;
-            }
-        }
-    }
-
-    /**
-     * Strip undeclared top-level and nested object/repeater/block keys while preserving invalid scalar shapes for validation.
-     *
-     * @param  array<string, mixed>  $data
-     * @param  array<string, mixed>  $allowedTree
-     * @return array<string, mixed>
-     */
-    private function filterDataByAllowedTree(array $data, array $allowedTree): array
-    {
-        /** @var array<string, mixed> $filtered */
-        $filtered = [];
-
-        foreach ($data as $key => $value) {
-            if (! array_key_exists($key, $allowedTree)) {
-                continue;
-            }
-
-            $entry = $allowedTree[$key];
-            if (! is_array($entry)) {
-                continue;
-            }
-
-            $kind = $entry['kind'] ?? null;
-            if ($kind === 'object' && is_array($value) && is_array($entry['children'] ?? null)) {
-                /** @var array<string, mixed> $nested */
-                $nested = $this->onlyStringKeys($value);
-                $filtered[$key] = $this->filterDataByAllowedTree($nested, $entry['children']);
-
-                continue;
-            }
-
-            if ($kind === 'repeater' && is_array($value) && is_array($entry['children'] ?? null)) {
-                $rows = [];
-                foreach ($value as $rowKey => $row) {
-                    if (is_array($row)) {
-                        /** @var array<string, mixed> $rowMap */
-                        $rowMap = $this->onlyStringKeys($row);
-                        $rows[$rowKey] = $this->filterDataByAllowedTree($rowMap, $entry['children']);
-                    } else {
-                        $rows[$rowKey] = $row;
-                    }
-                }
-                $filtered[$key] = $rows;
-
-                continue;
-            }
-
-            if ($kind === 'block_builder' && is_array($value) && is_array($entry['blocks'] ?? null)) {
-                $typeKey = is_string($entry['typeKey'] ?? null) ? $entry['typeKey'] : 'type';
-                $dataKey = is_string($entry['dataKey'] ?? null) ? $entry['dataKey'] : 'data';
-                $rows = [];
-                foreach ($value as $rowKey => $row) {
-                    if (! is_array($row)) {
-                        $rows[$rowKey] = $row;
-
-                        continue;
-                    }
-
-                    $blockType = $row[$typeKey] ?? null;
-                    if (! is_string($blockType) || ! array_key_exists($blockType, $entry['blocks'])) {
-                        $rows[$rowKey] = $row;
-
-                        continue;
-                    }
-
-                    $cleanRow = [$typeKey => $blockType];
-                    $rawItemData = $row[$dataKey] ?? null;
-                    if (is_array($rawItemData) && is_array($entry['blocks'][$blockType])) {
-                        /** @var array<string, mixed> $itemDataMap */
-                        $itemDataMap = $this->onlyStringKeys($rawItemData);
-                        $cleanRow[$dataKey] = $this->filterDataByAllowedTree($itemDataMap, $entry['blocks'][$blockType]);
-                    } elseif (array_key_exists($dataKey, $row)) {
-                        $cleanRow[$dataKey] = $rawItemData;
-                    }
-
-                    $rows[$rowKey] = $cleanRow;
-                }
-                $filtered[$key] = $rows;
-
-                continue;
-            }
-
-            $filtered[$key] = $value;
-        }
-
-        return $filtered;
-    }
-
-    /**
-     * @param  list<NodeContract>  $nodes
-     * @param  array<string, mixed>  $authContext
-     * @param  list<array{
-     *     path: string,
-     *     label: string,
-     *     hint: string|null,
-     *     component: string,
-     *     required: bool,
-     *     readOnly: bool,
-     *     hasRemoteOptions: bool,
-     *     dependsOn: list<string>,
-     * }>  $fields
-     */
-    private function collectVisibleFieldMetadata(
-        array $nodes,
-        array $authContext,
-        ?string $prefix,
-        bool $ancestorCannotEdit,
-        array &$fields,
-    ): void {
-        foreach ($nodes as $node) {
-            if ($node instanceof AbstractDisplayElement) {
-                continue;
-            }
-
-            if (! $this->nodeCanBeSeen($node, $authContext)) {
-                continue;
-            }
-
-            if ($node instanceof BlockBuilder) {
-                $name = $node->getName();
-                if ($name === '' || in_array($name, AbstractForm::INTERNAL_KEYS, true)) {
-                    continue;
-                }
-
-                $canEdit = ! $ancestorCannotEdit && $this->nodeCanBeEdited($node, $authContext) && ! $node->isReadonly();
-                $blockPrefix = $this->joinPath($prefix, $name).'.*.'.$node->getDataKey();
-
-                foreach ($node->getBlocks() as $block) {
-                    if (! $block->canBeSeen($authContext)) {
-                        continue;
-                    }
-
-                    $this->collectVisibleFieldMetadata(
-                        nodes: $block->getSchema(),
-                        authContext: $authContext,
-                        prefix: $blockPrefix,
-                        ancestorCannotEdit: ! $canEdit,
-                        fields: $fields,
-                    );
-                }
-
-                continue;
-            }
-
-            if ($node instanceof Repeater) {
-                $name = $node->getName();
-                if ($name === '' || in_array($name, AbstractForm::INTERNAL_KEYS, true)) {
-                    continue;
-                }
-
-                $canEdit = ! $ancestorCannotEdit && $this->nodeCanBeEdited($node, $authContext) && ! $node->isReadonly();
-                $repeaterPrefix = $this->joinPath($prefix, $name).'.*';
-
-                $this->collectVisibleFieldMetadata(
-                    nodes: [...$node->getChildren(), ...$node->getPivotSchema()],
-                    authContext: $authContext,
-                    prefix: $repeaterPrefix,
-                    ancestorCannotEdit: ! $canEdit,
-                    fields: $fields,
-                );
-
-                continue;
-            }
-
-            if ($node instanceof ContainerContract) {
-                $canEdit = ! $ancestorCannotEdit && $this->nodeCanBeEdited($node, $authContext);
-                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
-                $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
-                    ? $this->joinPath($prefix, $groupPrefix)
-                    : $prefix;
-
-                $this->collectVisibleFieldMetadata(
-                    nodes: $node->getChildren(),
-                    authContext: $authContext,
-                    prefix: $nextPrefix,
-                    ancestorCannotEdit: ! $canEdit,
-                    fields: $fields,
-                );
-
-                continue;
-            }
-
-            if ($node instanceof FieldContract) {
-                $name = $node->getName();
-                if ($name === '' || in_array($name, AbstractForm::INTERNAL_KEYS, true)) {
-                    continue;
-                }
-
-                if ($node->isSensitive() || $node->isRedacted() || $node->isEncrypted()) {
-                    continue;
-                }
-
-                $path = $this->joinPath($prefix, $name);
-                $isReadonly = $ancestorCannotEdit
-                    || ! $this->nodeCanBeEdited($node, $authContext)
-                    || ($node instanceof AbstractField && ($node->isReadonly() || $node->isDisabled()));
-
-                $fields[] = [
-                    'path' => $path,
-                    'label' => $node instanceof AbstractField ? $node->getLabel() : $name,
-                    'hint' => $node instanceof AbstractField ? $node->getHint() : null,
-                    'component' => $node->getComponent(),
-                    'required' => $this->isFieldRequired($node),
-                    'readOnly' => $isReadonly,
-                    'hasRemoteOptions' => $node instanceof AbstractOptionField && $node->getOptionProvider() !== null,
-                    'dependsOn' => $node instanceof AbstractOptionField ? $node->getDependsOn() : [],
-                ];
-            }
-        }
-    }
-
-    /**
-     * @param  list<NodeContract>  $nodes
-     * @param  array<string, mixed>  $authContext
-     * @return array{field: FieldContract, path: string, canSee: bool, canEdit: bool}|null
-     */
-    private function findFieldForOptions(
-        array $nodes,
-        string $targetPath,
-        array $authContext,
-        ?string $prefix,
-        bool $ancestorCannotSee,
-        bool $ancestorCannotEdit,
-    ): ?array {
-        foreach ($nodes as $node) {
-            if ($node instanceof AbstractDisplayElement) {
-                continue;
-            }
-
-            $nodeCanSee = ! $ancestorCannotSee && $this->nodeCanBeSeen($node, $authContext);
-            $nodeCanEdit = ! $ancestorCannotEdit && $this->nodeCanBeEdited($node, $authContext);
-
-            if ($node instanceof BlockBuilder) {
-                $blockPrefix = $this->joinPath($prefix, $node->getName()).'.*.'.$node->getDataKey();
-                $blockCanEdit = $nodeCanEdit && ! $node->isReadonly();
-                foreach ($node->getBlocks() as $block) {
-                    $found = $this->findFieldForOptions(
-                        nodes: $block->getSchema(),
-                        targetPath: $targetPath,
-                        authContext: $authContext,
-                        prefix: $blockPrefix,
-                        ancestorCannotSee: ! $nodeCanSee || ! $block->canBeSeen($authContext),
-                        ancestorCannotEdit: ! $blockCanEdit,
-                    );
-                    if ($found !== null) {
-                        return $found;
-                    }
-                }
-
-                continue;
-            }
-
-            if ($node instanceof Repeater) {
-                $repeaterPrefix = $this->joinPath($prefix, $node->getName()).'.*';
-                $repeaterCanEdit = $nodeCanEdit && ! $node->isReadonly();
-                $found = $this->findFieldForOptions(
-                    nodes: [...$node->getChildren(), ...$node->getPivotSchema()],
-                    targetPath: $targetPath,
-                    authContext: $authContext,
-                    prefix: $repeaterPrefix,
-                    ancestorCannotSee: ! $nodeCanSee,
-                    ancestorCannotEdit: ! $repeaterCanEdit,
-                );
-                if ($found !== null) {
-                    return $found;
-                }
-
-                continue;
-            }
-
-            if ($node instanceof ContainerContract) {
-                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
-                $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
-                    ? $this->joinPath($prefix, $groupPrefix)
-                    : $prefix;
-
-                $found = $this->findFieldForOptions(
-                    nodes: $node->getChildren(),
-                    targetPath: $targetPath,
-                    authContext: $authContext,
-                    prefix: $nextPrefix,
-                    ancestorCannotSee: ! $nodeCanSee,
-                    ancestorCannotEdit: ! $nodeCanEdit,
-                );
-                if ($found !== null) {
-                    return $found;
-                }
-
-                continue;
-            }
-
-            if ($node instanceof FieldContract) {
-                $path = $this->joinPath($prefix, $node->getName());
-                if ($path === $targetPath) {
-                    return [
-                        'field' => $node,
-                        'path' => $path,
-                        'canSee' => $nodeCanSee,
-                        'canEdit' => $nodeCanEdit,
-                    ];
-                }
-            }
-        }
-
-        return null;
-    }
-
-    private function isFieldRequired(FieldContract $field): bool
-    {
-        foreach ($field->getRules([]) as $rule) {
-            if (is_string($rule) && strtolower(trim($rule)) === 'required') {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /**
-     * @param  list<string>  $segments
-     */
-    private function containsInternalSegment(array $segments): bool
-    {
-        foreach ($segments as $segment) {
-            if (in_array($segment, AbstractForm::INTERNAL_KEYS, true)) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /**
-     * @param  array<int|string, mixed>  $data
-     * @return array<string, mixed>
-     */
-    private function onlyStringKeys(array $data): array
-    {
-        /** @var array<string, mixed> $result */
-        $result = [];
-        foreach ($data as $key => $value) {
-            if (is_string($key)) {
-                $result[$key] = $value;
-            }
-        }
-
-        return $result;
-    }
-
-    private function joinPath(?string $prefix, string $segment): string
-    {
-        if ($prefix === null || $prefix === '') {
-            return $segment;
-        }
-
-        return "{$prefix}.{$segment}";
-    }
-
-    /**
-     * @param  array<string, mixed>  $context
-     */
-    private function nodeCanBeSeen(NodeContract $node, array $context): bool
-    {
-        if (method_exists($node, 'canBeSeen')) {
-            return $node->canBeSeen($context) !== false;
-        }
-
-        return true;
-    }
-
-    /**
-     * @param  array<string, mixed>  $context
-     */
-    private function nodeCanBeEdited(NodeContract $node, array $context): bool
-    {
-        if (method_exists($node, 'canBeEdited')) {
-            return $node->canBeEdited($context) !== false;
-        }
-
-        return true;
-    }
-
     private function mcpException(string $errorCode, string $translationKey, string $fallback, int $statusCode): FormBuilderException
     {
         $translated = trans($translationKey);
+        $message = is_string($translated) && $translated !== '' && $translated !== $translationKey
+            ? $translated
+            : $fallback;
 
         return new FormBuilderException(
-            message: is_string($translated) ? $translated : $fallback,
+            message: $message,
             errorCode: $errorCode,
             statusCode: $statusCode,
         );

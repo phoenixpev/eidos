@@ -564,6 +564,7 @@ final class FormBuilderServiceProvider extends ServiceProvider
             static fn (Application $app): McpToolRegistry => new McpToolRegistry(
                 registry: $app->make(FormBuilderRegistry::class),
                 serializer: $app->make(SchemaSerializer::class),
+                container: $app,
             ),
         );
 
