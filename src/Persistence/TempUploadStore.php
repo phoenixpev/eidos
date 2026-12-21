@@ -10,6 +10,7 @@ use Eidos\Forms\Enums\ScanStatus;
 use Eidos\Forms\Enums\TempUploadStatus;
 use Eidos\Forms\Events\TempFileUploaded;
 use Eidos\Forms\Exceptions\InvalidUploadTokenException;
+use Eidos\Forms\Exceptions\UploadScanBlockedException;
 use Eidos\Forms\Forms\Config\FileScanningConfig;
 use Eidos\Forms\Models\TempUpload;
 use Eidos\Forms\Scanning\FileScannerManager;
@@ -299,12 +300,63 @@ final class TempUploadStore
         $requireClean = $scanSettings !== null ? $scanSettings['require_clean'] : $this->defaultRequireClean($scanConfig, $scanOverrides);
 
         $ledger = $this->getLedger();
+        $ledgerUnavailable = $ledger === null || ! $ledger->isAvailable();
         $status = TempUploadStatus::Uploaded->value;
         /** @var array{status: string, message?: string} $scanState */
         $scanState = ['status' => ScanStatus::Skipped->value];
         $previewUrl = $scanningEnabled ? null : $this->buildPreviewUrl($formId, $token, $tenantSegment);
 
-        if ($ledger !== null && $ledger->isAvailable()) {
+        if ($scanningEnabled && ($ledgerUnavailable || $scanCoordinator === null)) {
+            $reason = $ledgerUnavailable ? 'ledger_unavailable' : 'scanner_coordinator_unavailable';
+            self::logWarning(
+                $ledgerUnavailable
+                    ? 'File scanning is enabled but the form_temp_uploads ledger table is not migrated.'
+                    : 'File scanning is enabled but the scan coordinator is unavailable.',
+                [
+                    'form_id' => $formId,
+                    'form_key' => $formId,
+                    'tenant_id' => $normalizedTenantId,
+                    'field_path' => $fieldPath,
+                    'reason' => $reason,
+                ],
+            );
+
+            $scanState = [
+                'status' => ScanStatus::Error->value,
+                'message' => $this->translatedUploadMessage(
+                    'form-builder::form-builder.upload.scan_failed',
+                    'This file could not be checked for viruses. Please retry the check or upload again.',
+                ),
+            ];
+            $previewUrl = null;
+
+            if ($requireClean) {
+                self::safeDelete($storage, $storedPath, $tempDisk, $formId);
+                self::safeDelete($storage, $metaPath, $tempDisk, $formId);
+
+                return [
+                    'token' => $token,
+                    'name' => $originalName,
+                    'originalName' => $originalName,
+                    'size' => $size,
+                    'mime' => $mime,
+                    'width' => $width,
+                    'height' => $height,
+                    'disk' => $tempDisk,
+                    'storedPath' => $storedPath,
+                    'fieldPath' => $fieldPath,
+                    'formId' => $formId,
+                    'ownerKey' => $ownerKey,
+                    'createdAt' => $createdAt,
+                    'previewUrl' => null,
+                    'checksumSha256' => $checksumSha256,
+                    'status' => TempUploadStatus::ScanFailed->value,
+                    'scan' => $scanState,
+                ];
+            }
+        }
+
+        if ($ledger !== null && ! $ledgerUnavailable) {
             $clientMime = $this->detectClientMime($file);
             $metaPayload = ($width !== null || $height !== null)
                 ? ['width' => $width, 'height' => $height]
@@ -350,29 +402,7 @@ final class TempUploadStore
                     : null;
             } elseif ($scanningEnabled) {
                 $status = $record->status->value;
-                $scanState = [
-                    'status' => ScanStatus::Error->value,
-                    'message' => $this->translatedUploadMessage(
-                        'form-builder::form-builder.upload.scan_failed',
-                        'This file could not be checked for viruses. Please retry the check or upload again.',
-                    ),
-                ];
-                $previewUrl = null;
             }
-        } elseif ($scanningEnabled) {
-            self::logWarning('File scanning is enabled but the form_temp_uploads ledger table is not migrated.', [
-                'form_id' => $formId,
-                'field_path' => $fieldPath,
-                'reason' => 'ledger_unavailable',
-            ]);
-            $scanState = [
-                'status' => ScanStatus::Error->value,
-                'message' => $this->translatedUploadMessage(
-                    'form-builder::form-builder.upload.scan_failed',
-                    'This file could not be checked for viruses. Please retry the check or upload again.',
-                ),
-            ];
-            $previewUrl = null;
         }
 
         $eventTenantId = $normalizedTenantId !== null
@@ -828,8 +858,8 @@ final class TempUploadStore
                 ? [
                     'status' => ScanStatus::Unscannable->value,
                     'message' => $this->translatedUploadMessage(
-                        'form-builder::form-builder.upload.scan_failed',
-                        'This file could not be checked for viruses. Please retry the check or upload again.',
+                        'form-builder::form-builder.upload.unscannable',
+                        'This file cannot be checked for viruses. Please upload a different file.',
                     ),
                 ]
                 : [
@@ -846,15 +876,21 @@ final class TempUploadStore
                     'This file could not be checked for viruses. Please retry the check or upload again.',
                 ),
             ],
-            TempUploadStatus::Rejected => [
-                'status' => $record->scan_status === ScanStatus::Unscannable->value
-                    ? ScanStatus::Unscannable->value
-                    : ScanStatus::Error->value,
-                'message' => $this->translatedUploadMessage(
-                    'form-builder::form-builder.upload.scan_failed',
-                    'This file could not be checked for viruses. Please retry the check or upload again.',
-                ),
-            ],
+            TempUploadStatus::Rejected => $record->scan_status === ScanStatus::Unscannable->value
+                ? [
+                    'status' => ScanStatus::Unscannable->value,
+                    'message' => $this->translatedUploadMessage(
+                        'form-builder::form-builder.upload.unscannable',
+                        'This file cannot be checked for viruses. Please upload a different file.',
+                    ),
+                ]
+                : [
+                    'status' => ScanStatus::Error->value,
+                    'message' => $this->translatedUploadMessage(
+                        'form-builder::form-builder.upload.rejected',
+                        'This file was rejected and cannot be uploaded. Please choose a different file.',
+                    ),
+                ],
             TempUploadStatus::Promoted => [
                 'status' => $record->scan_status ?? ScanStatus::Clean->value,
             ],
@@ -886,6 +922,33 @@ final class TempUploadStore
             && $record->scan_status === ScanStatus::Skipped->value;
     }
 
+    /**
+     * Resolve effective scanning enabled/require_clean flags from global config, form config, and field overrides.
+     *
+     * @param  array<string, mixed>|null  $scanOverrides
+     * @return array{enabled: bool, require_clean: bool}
+     */
+    public function resolveEffectiveScanFlags(?FileScanningConfig $scanConfig = null, ?array $scanOverrides = null): array
+    {
+        $coordinator = $this->getScanCoordinator();
+        if ($coordinator !== null) {
+            $settings = $coordinator->resolveSettings($scanConfig, $scanOverrides);
+
+            return [
+                'enabled' => $settings['enabled'],
+                'require_clean' => $settings['require_clean'],
+            ];
+        }
+
+        return [
+            'enabled' => $this->defaultScanningEnabled($scanConfig, $scanOverrides),
+            'require_clean' => $this->defaultRequireClean($scanConfig, $scanOverrides),
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>|null  $scanOverrides
+     */
     public function promote(
         string $token,
         string $ownerKey,
@@ -895,6 +958,8 @@ final class TempUploadStore
         ?string $directory,
         FormTransactionManager $transactions,
         int|string|null $tenantId = null,
+        ?FileScanningConfig $scanConfig = null,
+        ?array $scanOverrides = null,
     ): string {
         $uuid = $this->extractUuid($token);
         $metadata = $this->find($token, $ownerKey, $formId, $tenantId);
@@ -903,12 +968,25 @@ final class TempUploadStore
             throw new InvalidUploadTokenException('The upload token does not match the target field.');
         }
 
+        $scanFlags = $this->resolveEffectiveScanFlags($scanConfig, $scanOverrides);
+        $scanningEnabled = $scanFlags['enabled'];
+        $requireClean = $scanFlags['require_clean'];
+
         $ledger = $this->getLedger();
+        $ledgerAvailable = $ledger !== null && $ledger->isAvailable();
+
+        if ($scanningEnabled && $requireClean && ! $ledgerAvailable) {
+            throw UploadScanBlockedException::failed($fieldPath, null, 'ledger_unavailable');
+        }
+
         $ledgerRecord = null;
-        if ($ledger !== null && $ledger->isAvailable()) {
+        if ($ledger !== null && $ledgerAvailable) {
             $ledgerRecord = $this->findRecord($token, $ownerKey, $formId, $fieldPath, $tenantId);
             $scanCoordinator = $this->getScanCoordinator();
-            $scanningEnabled = $scanCoordinator !== null && $scanCoordinator->isEnabled();
+
+            if ($scanningEnabled && $requireClean && $scanCoordinator === null) {
+                throw UploadScanBlockedException::failed($fieldPath, $ledgerRecord?->id, 'scanner_coordinator_unavailable');
+            }
 
             if ($ledgerRecord === null && $scanningEnabled) {
                 throw new InvalidUploadTokenException('The requested upload could not be found.');
@@ -920,10 +998,15 @@ final class TempUploadStore
                     || ($ledgerRecord->status === TempUploadStatus::Uploaded && $ledgerRecord->scan_status === 'pending');
 
                 if ($mustGate) {
-                    $overrides = (! $scanningEnabled && $ledgerRecord->status === TempUploadStatus::Uploaded && $ledgerRecord->scan_status === 'pending')
-                        ? ['enabled' => true]
-                        : null;
-                    $ledgerRecord = $scanCoordinator->assertPromotable($ledgerRecord, $fieldPath, overrides: $overrides);
+                    $effectiveOverrides = (! $scanningEnabled && $ledgerRecord->status === TempUploadStatus::Uploaded && $ledgerRecord->scan_status === 'pending')
+                        ? [...($scanOverrides ?? []), 'enabled' => true]
+                        : $scanOverrides;
+                    $ledgerRecord = $scanCoordinator->assertPromotable(
+                        $ledgerRecord,
+                        $fieldPath,
+                        config: $scanConfig,
+                        overrides: $effectiveOverrides,
+                    );
                 }
             }
         }
@@ -1164,6 +1247,26 @@ final class TempUploadStore
         }
 
         /** @var array<string, mixed> $decoded */
+        $cutoff = CarbonImmutable::now('UTC')->subHours(max(1, $this->defaultPruneAfterHours()))->getTimestamp();
+        $createdAt = $decoded['createdAt'] ?? null;
+        if (is_string($createdAt) && $createdAt !== '') {
+            try {
+                $createdTimestamp = CarbonImmutable::parse($createdAt, 'UTC')->getTimestamp();
+            } catch (\Throwable) {
+                throw new InvalidUploadTokenException('The requested upload metadata is invalid.');
+            }
+        } else {
+            try {
+                $createdTimestamp = $storage->lastModified($metaPath);
+            } catch (\Throwable) {
+                throw new InvalidUploadTokenException('The requested upload could not be found.');
+            }
+        }
+
+        if ($createdTimestamp <= $cutoff) {
+            throw new InvalidUploadTokenException('The requested upload could not be found.');
+        }
+
         $storedPath = is_string($decoded['storedPath'] ?? null) ? $this->normalizePath($decoded['storedPath']) : '';
         if (
             $storedPath === ''

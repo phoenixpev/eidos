@@ -37,13 +37,16 @@ use Eidos\Forms\Drivers\Telemetry\TelemetryManager;
 use Eidos\Forms\Enums\FormMode;
 use Eidos\Forms\Enums\PostSubmitBehavior;
 use Eidos\Forms\Enums\TelemetryEventType;
+use Eidos\Forms\Enums\TempUploadStatus;
 use Eidos\Forms\Events\FormSubmitted;
 use Eidos\Forms\Exceptions\FormBuilderException;
 use Eidos\Forms\Exceptions\FormClosedException;
 use Eidos\Forms\Exceptions\FormValidationException;
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
+use Eidos\Forms\Exceptions\InvalidUploadTokenException;
 use Eidos\Forms\Exceptions\OptimisticLockException;
 use Eidos\Forms\Exceptions\QuotaExceededException;
+use Eidos\Forms\Exceptions\UploadScanBlockedException;
 use Eidos\Forms\Export\FormHtmlRenderer;
 use Eidos\Forms\Export\JsonSchemaExporter;
 use Eidos\Forms\Fields\AbstractField;
@@ -56,6 +59,7 @@ use Eidos\Forms\Fields\MultiSelect;
 use Eidos\Forms\Fields\PasswordInput;
 use Eidos\Forms\Fields\TagInput;
 use Eidos\Forms\FormBuilderRegistry;
+use Eidos\Forms\Forms\Config\FileScanningConfig;
 use Eidos\Forms\Formulas\FormulaAst;
 use Eidos\Forms\Formulas\FormulaEvaluator;
 use Eidos\Forms\Formulas\FormulaParser;
@@ -65,6 +69,7 @@ use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Models\FormSubmission;
+use Eidos\Forms\Models\TempUpload;
 use Eidos\Forms\Persistence\DeferredSubmissionStore;
 use Eidos\Forms\Persistence\DtoHydrator;
 use Eidos\Forms\Persistence\EloquentPersister;
@@ -75,6 +80,7 @@ use Eidos\Forms\Persistence\MediaPromotionCoordinator;
 use Eidos\Forms\Persistence\OptimisticLockGuard;
 use Eidos\Forms\Persistence\PartialSubmissionStore;
 use Eidos\Forms\Persistence\RevisionStore;
+use Eidos\Forms\Persistence\TempUploadStore;
 use Eidos\Forms\Pipelines\SubmissionContext;
 use Eidos\Forms\Pipelines\SubmissionPipeline;
 use Eidos\Forms\Schema\History\SchemaArchive;
@@ -2017,6 +2023,10 @@ abstract class AbstractForm
         $this->lastStoredSubmission = null;
         $submissionStore = null;
         $storedSubmission = null;
+        $scanConfig = $config->getFileScanningConfig();
+
+        // Wait for pending upload scans before opening the DB transaction to avoid holding locks / stale snapshots.
+        $this->preflightUploadScans($container, $scanConfig, $payload, $nodes, $persistable);
 
         try {
             $result = $transactions->run(function () use (
@@ -2045,6 +2055,7 @@ abstract class AbstractForm
                 $quotaReserved,
                 $rawNodes,
                 $source,
+                $scanConfig,
                 &$submissionStore,
                 &$storedSubmission,
             ): mixed {
@@ -2085,7 +2096,7 @@ abstract class AbstractForm
                 /** @var list<array{absolutePath: string, trackingPath: string, field: FileUpload, value: mixed}> $deferredUploads */
                 $deferredUploads = [];
 
-                $this->promoteUploads($container, $persistable, $payload, $transactions, $nodes, $shouldDeferModelBound, $deferredUploads);
+                $this->promoteUploads($container, $persistable, $payload, $transactions, $nodes, $shouldDeferModelBound, $deferredUploads, $scanConfig);
 
                 $submissionConfig = $config->getSubmissionConfig();
                 $shouldStoreSubmission = $submissionConfig !== null
@@ -2138,6 +2149,7 @@ abstract class AbstractForm
                     $inlineDestinations,
                     $hasEloquentDestination,
                     $actionName,
+                    $scanConfig,
                 ): mixed {
                     if (($dtoClass === null || $deferredUploads !== []) && is_array($ctx->data)) {
                         /** @var array<string, mixed> $updatedData */
@@ -2152,7 +2164,7 @@ abstract class AbstractForm
                         $ctx->record = $this->record;
 
                         if ($deferredUploads !== []) {
-                            $promotedEntries = $this->promoteDeferredUploads($container, $persistable, $payload, $transactions, $deferredUploads);
+                            $promotedEntries = $this->promoteDeferredUploads($container, $persistable, $payload, $transactions, $deferredUploads, $scanConfig);
                             $this->persistDeferredUploadChanges($container, $promotedEntries, $validated, $authContext, $nodes);
                             $deferredUploads = [];
                             $didPromoteDeferred = true;
@@ -2183,7 +2195,7 @@ abstract class AbstractForm
                             }
 
                             if ($deferredUploads !== [] && $this->record !== null && $this->record->exists) {
-                                $promotedEntries = $this->promoteDeferredUploads($container, $persistable, $payload, $transactions, $deferredUploads);
+                                $promotedEntries = $this->promoteDeferredUploads($container, $persistable, $payload, $transactions, $deferredUploads, $scanConfig);
                                 $this->persistDeferredUploadChanges($container, $promotedEntries, $validated, $authContext, $nodes);
                                 $deferredUploads = [];
                                 $didPromoteDeferred = true;
@@ -2194,7 +2206,7 @@ abstract class AbstractForm
                         }
 
                         if ($deferredUploads !== []) {
-                            $promotedEntries = $this->promoteDeferredUploads($container, $persistable, $payload, $transactions, $deferredUploads);
+                            $promotedEntries = $this->promoteDeferredUploads($container, $persistable, $payload, $transactions, $deferredUploads, $scanConfig);
                             $this->persistDeferredUploadChanges($container, $promotedEntries, $validated, $authContext, $nodes);
                             $deferredUploads = [];
                             $didPromoteDeferred = true;
@@ -2236,82 +2248,79 @@ abstract class AbstractForm
                     actionName: $actionName,
                 );
 
-                try {
-                    if ($pipelineRunner !== null && $pipelineTransactional) {
-                        $handled = $pipelineRunner->run($submissionContext, $pipelineSteps, $destination);
-                    } else {
-                        $handled = $destination($submissionContext);
-                    }
+                if ($pipelineRunner !== null && $pipelineTransactional) {
+                    $handled = $pipelineRunner->run($submissionContext, $pipelineSteps, $destination);
+                } else {
+                    $handled = $destination($submissionContext);
+                }
 
-                    if ($this->hasExternalErrors()) {
-                        $external = $this->getExternalErrors();
-                        $this->clearExternalErrors();
+                if ($this->hasExternalErrors()) {
+                    $external = $this->getExternalErrors();
+                    $this->clearExternalErrors();
 
-                        throw FormValidationException::fromFeedback(
-                            errors: $external['errors'],
-                            errorBag: $this->errorBag(),
-                            warnings: $warnings,
-                            requiredWarnings: [],
-                            warningsRequireAcknowledgement: false,
-                            positive: $positive,
-                            info: $info,
-                            actionableErrors: $external['actionableErrors'],
-                            asJsonResponse: $expectsPlainJson,
-                            formId: $this->id(),
+                    throw FormValidationException::fromFeedback(
+                        errors: $external['errors'],
+                        errorBag: $this->errorBag(),
+                        warnings: $warnings,
+                        requiredWarnings: [],
+                        warningsRequireAcknowledgement: false,
+                        positive: $positive,
+                        info: $info,
+                        actionableErrors: $external['actionableErrors'],
+                        asJsonResponse: $expectsPlainJson,
+                        formId: $this->id(),
+                    );
+                }
+
+                if ($config->capturesConsentSnapshot() && $container->bound(ConsentSnapshotRecorder::class)) {
+                    $recorder = $container->make(ConsentSnapshotRecorder::class);
+                    $redactedPaths = $this->resolveSerializer($container)->collectSecurityPathsFromNodes(
+                        $rawNodes ?? $nodes,
+                        static fn (FieldContract $field): bool => $field instanceof PasswordInput
+                            || $field->isRedacted()
+                            || $field->isEncrypted()
+                            || $field->isSensitive(),
+                    );
+                    $consents = $recorder->collectConsents(
+                        nodes: $nodes,
+                        submittedValues: $validated,
+                        interpolationData: $validated,
+                        authContext: $authContext,
+                        redactedPaths: $redactedPaths,
+                    );
+
+                    if ($consents !== []) {
+                        $rawSubjectId = $this->record?->getKey();
+                        $consentSubjectId = is_int($rawSubjectId) || is_string($rawSubjectId)
+                            ? $rawSubjectId
+                            : $payload->subjectId;
+
+                        $recorder->record(
+                            tenantId: $payload->tenantId,
+                            formKey: $this->id(),
+                            formClass: static::class,
+                            formVersion: $payload->version,
+                            subjectType: $this->record !== null ? $this->record::class : $payload->subjectType,
+                            subjectId: $consentSubjectId,
+                            ownerKey: $payload->ownerKey,
+                            idempotencyKey: $payload->idempotencyKey,
+                            ipAddress: $ipAddress,
+                            userAgent: $userAgent,
+                            consents: $consents,
+                            connectionName: $this->record?->getConnectionName(),
+                            preHashedIp: $preHashedIp,
                         );
                     }
+                }
 
-                    if ($config->capturesConsentSnapshot() && $container->bound(ConsentSnapshotRecorder::class)) {
-                        $recorder = $container->make(ConsentSnapshotRecorder::class);
-                        $redactedPaths = $this->resolveSerializer($container)->collectSecurityPathsFromNodes(
-                            $rawNodes ?? $nodes,
-                            static fn (FieldContract $field): bool => $field instanceof PasswordInput
-                                || $field->isRedacted()
-                                || $field->isEncrypted()
-                                || $field->isSensitive(),
-                        );
-                        $consents = $recorder->collectConsents(
-                            nodes: $nodes,
-                            submittedValues: $validated,
-                            interpolationData: $validated,
-                            authContext: $authContext,
-                            redactedPaths: $redactedPaths,
-                        );
-
-                        if ($consents !== []) {
-                            $rawSubjectId = $this->record?->getKey();
-                            $consentSubjectId = is_int($rawSubjectId) || is_string($rawSubjectId)
-                                ? $rawSubjectId
-                                : $payload->subjectId;
-
-                            $recorder->record(
-                                tenantId: $payload->tenantId,
-                                formKey: $this->id(),
-                                formClass: static::class,
-                                formVersion: $payload->version,
-                                subjectType: $this->record !== null ? $this->record::class : $payload->subjectType,
-                                subjectId: $consentSubjectId,
-                                ownerKey: $payload->ownerKey,
-                                idempotencyKey: $payload->idempotencyKey,
-                                ipAddress: $ipAddress,
-                                userAgent: $userAgent,
-                                consents: $consents,
-                                connectionName: $this->record?->getConnectionName(),
-                                preHashedIp: $preHashedIp,
-                            );
-                        }
-                    }
-
-                    if ($storedSubmission !== null && $submissionStore !== null) {
-                        $storedSubmission = $submissionStore->markCompleted($storedSubmission, dispatchEvent: true);
-                        $this->lastStoredSubmission = $storedSubmission;
-                    }
-                } catch (\Throwable $exception) {
-                    if ($storedSubmission !== null && $submissionStore !== null) {
-                        $submissionStore->markFailed($storedSubmission, $exception, dispatchEvent: true);
-                    }
-
-                    throw $exception;
+                if ($storedSubmission !== null && $submissionStore !== null) {
+                    $storedSubmission = $submissionStore->markCompleted(
+                        $storedSubmission,
+                        dispatchEvent: true,
+                        subject: $this->record,
+                        payload: $persistable,
+                    );
+                    $this->lastStoredSubmission = $storedSubmission;
                 }
 
                 return $handled;
@@ -2319,6 +2328,13 @@ abstract class AbstractForm
         } catch (\Throwable $exception) {
             $this->record = $previousRecord;
             if ($storedSubmission !== null && $submissionStore !== null) {
+                // Defer markFailed until after rollback with persist: false so PostgreSQL 25P02 never masks $exception.
+                try {
+                    $submissionStore->markFailed($storedSubmission, $exception, dispatchEvent: true, persist: false);
+                } catch (\Throwable) {
+                    // Event listener failure must never mask the original submission exception.
+                }
+
                 $submissionStore->forgetLastRecorded($this->id());
                 $this->lastStoredSubmission = null;
             }
@@ -2772,6 +2788,257 @@ abstract class AbstractForm
     }
 
     /**
+     * Preflight upload scan readiness outside the database transaction using a single aggregate deadline.
+     *
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $persistable
+     */
+    private function preflightUploadScans(
+        Container $container,
+        ?FileScanningConfig $scanConfig,
+        ContextTokenPayload $payload,
+        array $nodes,
+        array $persistable,
+    ): void {
+        if ($payload->allowedUploads === [] || ! $this->containsTempUploadToken($persistable)) {
+            return;
+        }
+
+        $tempUploads = $container->bound(TempUploadStore::class)
+            ? $container->make(TempUploadStore::class)
+            : new TempUploadStore($container);
+        $ledger = $tempUploads->getLedger();
+        $ledgerAvailable = $ledger !== null && $ledger->isAvailable();
+
+        /** @var list<array{upload: TempUpload, fieldPath: string, config?: ?FileScanningConfig, overrides?: ?array<string, mixed>}> $items */
+        $items = [];
+        /** @var array{fieldPath: string, uploadId: string}|null $requiredCoordinatorTarget */
+        $requiredCoordinatorTarget = null;
+
+        $this->collectPendingUploadScans(
+            nodes: $nodes,
+            data: $persistable,
+            payload: $payload,
+            tempUploads: $tempUploads,
+            ledgerAvailable: $ledgerAvailable,
+            scanConfig: $scanConfig,
+            dataPrefix: null,
+            trackingPrefix: null,
+            items: $items,
+            requiredCoordinatorTarget: $requiredCoordinatorTarget,
+        );
+
+        if ($items === []) {
+            return;
+        }
+
+        $scanCoordinator = $tempUploads->getScanCoordinator();
+        if ($scanCoordinator === null) {
+            if ($requiredCoordinatorTarget !== null) {
+                throw UploadScanBlockedException::failed(
+                    $requiredCoordinatorTarget['fieldPath'],
+                    $requiredCoordinatorTarget['uploadId'],
+                    'scanner_coordinator_unavailable',
+                );
+            }
+
+            return;
+        }
+
+        $scanCoordinator->preflightPromotable($items);
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $data
+     * @param  list<array{upload: TempUpload, fieldPath: string, config?: ?FileScanningConfig, overrides?: ?array<string, mixed>}>  $items
+     * @param  array{fieldPath: string, uploadId: string}|null  $requiredCoordinatorTarget
+     */
+    private function collectPendingUploadScans(
+        array $nodes,
+        array $data,
+        ContextTokenPayload $payload,
+        TempUploadStore $tempUploads,
+        bool $ledgerAvailable,
+        ?FileScanningConfig $scanConfig,
+        ?string $dataPrefix,
+        ?string $trackingPrefix,
+        array &$items,
+        ?array &$requiredCoordinatorTarget,
+    ): void {
+        foreach ($nodes as $node) {
+            if ($node instanceof BlockBuilder) {
+                $containerPath = $this->joinPath($dataPrefix, $node->getName());
+                $containerTracking = $this->joinPath($trackingPrefix, $node->getName());
+                $entries = PathResolver::get($data, $containerPath);
+                if (! is_array($entries)) {
+                    continue;
+                }
+
+                $typeKey = $node->getTypeKey();
+                $dataKey = $node->getDataKey();
+                foreach ($entries as $entry) {
+                    if (! is_array($entry)) {
+                        continue;
+                    }
+
+                    $blockType = $entry[$typeKey] ?? null;
+                    if (! is_string($blockType)) {
+                        continue;
+                    }
+
+                    $block = $node->getBlock($blockType);
+                    if ($block === null) {
+                        continue;
+                    }
+
+                    $itemData = $entry[$dataKey] ?? null;
+                    if (! is_array($itemData)) {
+                        continue;
+                    }
+
+                    /** @var array<string, mixed> $itemData */
+                    $this->collectPendingUploadScans(
+                        nodes: $block->getSchema(),
+                        data: $itemData,
+                        payload: $payload,
+                        tempUploads: $tempUploads,
+                        ledgerAvailable: $ledgerAvailable,
+                        scanConfig: $scanConfig,
+                        dataPrefix: null,
+                        trackingPrefix: "{$containerTracking}.{$blockType}.{$dataKey}",
+                        items: $items,
+                        requiredCoordinatorTarget: $requiredCoordinatorTarget,
+                    );
+                }
+
+                continue;
+            }
+
+            if ($node instanceof Repeater) {
+                $containerPath = $this->joinPath($dataPrefix, $node->getName());
+                $containerTracking = $this->joinPath($trackingPrefix, $node->getName());
+                $rows = PathResolver::get($data, $containerPath);
+                if (! is_array($rows)) {
+                    continue;
+                }
+
+                foreach ($rows as $row) {
+                    if (! is_array($row)) {
+                        continue;
+                    }
+
+                    /** @var array<string, mixed> $row */
+                    $this->collectPendingUploadScans(
+                        nodes: [...$node->getChildren(), ...$node->getPivotSchema()],
+                        data: $row,
+                        payload: $payload,
+                        tempUploads: $tempUploads,
+                        ledgerAvailable: $ledgerAvailable,
+                        scanConfig: $scanConfig,
+                        dataPrefix: null,
+                        trackingPrefix: $containerTracking,
+                        items: $items,
+                        requiredCoordinatorTarget: $requiredCoordinatorTarget,
+                    );
+                }
+
+                continue;
+            }
+
+            if ($node instanceof ContainerContract) {
+                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                $nextDataPrefix = $groupPrefix !== null && $groupPrefix !== ''
+                    ? $this->joinPath($dataPrefix, $groupPrefix)
+                    : $dataPrefix;
+                $nextTrackingPrefix = $groupPrefix !== null && $groupPrefix !== ''
+                    ? $this->joinPath($trackingPrefix, $groupPrefix)
+                    : $trackingPrefix;
+
+                $this->collectPendingUploadScans(
+                    nodes: $node->getChildren(),
+                    data: $data,
+                    payload: $payload,
+                    tempUploads: $tempUploads,
+                    ledgerAvailable: $ledgerAvailable,
+                    scanConfig: $scanConfig,
+                    dataPrefix: $nextDataPrefix,
+                    trackingPrefix: $nextTrackingPrefix,
+                    items: $items,
+                    requiredCoordinatorTarget: $requiredCoordinatorTarget,
+                );
+
+                continue;
+            }
+
+            if (! $node instanceof FileUpload) {
+                continue;
+            }
+
+            $dataPath = $this->joinPath($dataPrefix, $node->getName());
+            $trackingPath = $this->joinPath($trackingPrefix, $node->getName());
+
+            if (! in_array($trackingPath, $payload->allowedUploads, true) || ! PathResolver::exists($data, $dataPath)) {
+                continue;
+            }
+
+            $tokens = $this->extractTempTokensFromValue(PathResolver::get($data, $dataPath), $node);
+            if ($tokens === []) {
+                continue;
+            }
+
+            $scanOverrides = $node->getScanOverrides();
+            $scanFlags = $tempUploads->resolveEffectiveScanFlags($scanConfig, $scanOverrides);
+
+            if (! $ledgerAvailable) {
+                if ($scanFlags['enabled'] && $scanFlags['require_clean']) {
+                    throw UploadScanBlockedException::failed($trackingPath, null, 'ledger_unavailable');
+                }
+
+                continue;
+            }
+
+            foreach ($tokens as $token) {
+                $record = $tempUploads->findRecord($token, $payload->ownerKey, $this->id(), $trackingPath, $payload->tenantId);
+                if ($record === null) {
+                    if ($scanFlags['enabled']) {
+                        throw new InvalidUploadTokenException('The requested upload could not be found.');
+                    }
+
+                    continue;
+                }
+
+                $isPendingUploaded = $record->status === TempUploadStatus::Uploaded && $record->scan_status === 'pending';
+                if (
+                    ! $scanFlags['enabled']
+                    && in_array($record->status, [TempUploadStatus::Uploaded, TempUploadStatus::Clean], true)
+                    && ! $isPendingUploaded
+                ) {
+                    continue;
+                }
+
+                $effectiveOverrides = (! $scanFlags['enabled'] && $isPendingUploaded)
+                    ? [...$scanOverrides, 'enabled' => true]
+                    : $scanOverrides;
+
+                if ($scanFlags['enabled'] && $scanFlags['require_clean'] && $requiredCoordinatorTarget === null) {
+                    $requiredCoordinatorTarget = [
+                        'fieldPath' => $trackingPath,
+                        'uploadId' => $record->id,
+                    ];
+                }
+
+                $items[] = [
+                    'upload' => $record,
+                    'fieldPath' => $trackingPath,
+                    'config' => $scanConfig,
+                    'overrides' => $effectiveOverrides,
+                ];
+            }
+        }
+    }
+
+    /**
      * @param  array<string, mixed>  $persistable
      * @param  list<NodeContract>|null  $nodes
      * @param  list<array{absolutePath: string, trackingPath: string, field: FileUpload, value: mixed}>  $deferredUploads
@@ -2784,6 +3051,7 @@ abstract class AbstractForm
         ?array $nodes = null,
         bool $deferModelBound = false,
         array &$deferredUploads = [],
+        ?FileScanningConfig $scanConfig = null,
     ): void {
         if ($payload->allowedUploads === []) {
             return;
@@ -2806,6 +3074,7 @@ abstract class AbstractForm
             absolutePrefix: null,
             deferModelBound: $deferModelBound,
             deferredUploads: $deferredUploads,
+            scanConfig: $scanConfig,
         );
     }
 
@@ -2820,6 +3089,7 @@ abstract class AbstractForm
         ContextTokenPayload $payload,
         FormTransactionManager $transactions,
         array $deferredUploads,
+        ?FileScanningConfig $scanConfig = null,
     ): array {
         if ($this->record === null || ! $this->record->exists) {
             throw new FormBuilderException(
@@ -2840,6 +3110,7 @@ abstract class AbstractForm
                 payload: $payload,
                 coordinator: $coordinator,
                 transactions: $transactions,
+                scanConfig: $scanConfig,
             );
             PathResolver::set($persistable, $entry['absolutePath'], $promoted);
             $promotedEntries[] = [
@@ -3064,6 +3335,7 @@ abstract class AbstractForm
         ?string $absolutePrefix,
         bool $deferModelBound,
         array &$deferredUploads,
+        ?FileScanningConfig $scanConfig = null,
     ): void {
         foreach ($nodes as $node) {
             if ($node instanceof BlockBuilder) {
@@ -3111,6 +3383,7 @@ abstract class AbstractForm
                         absolutePrefix: $blockAbsolutePrefix,
                         deferModelBound: $deferModelBound,
                         deferredUploads: $deferredUploads,
+                        scanConfig: $scanConfig,
                     );
                     $item[$dataKey] = $itemData;
                     $items[$index] = $item;
@@ -3148,6 +3421,7 @@ abstract class AbstractForm
                         absolutePrefix: $rowAbsolutePrefix,
                         deferModelBound: $deferModelBound,
                         deferredUploads: $deferredUploads,
+                        scanConfig: $scanConfig,
                     );
                     $rows[$index] = $row;
                 }
@@ -3180,6 +3454,7 @@ abstract class AbstractForm
                     absolutePrefix: $nextAbsolutePrefix,
                     deferModelBound: $deferModelBound,
                     deferredUploads: $deferredUploads,
+                    scanConfig: $scanConfig,
                 );
 
                 continue;
@@ -3227,7 +3502,7 @@ abstract class AbstractForm
                 continue;
             }
 
-            $promoted = $this->promoteUploadValue($value, $node, $trackingPath, $payload, $coordinator, $transactions);
+            $promoted = $this->promoteUploadValue($value, $node, $trackingPath, $payload, $coordinator, $transactions, $scanConfig);
             PathResolver::set($data, $dataPath, $promoted);
         }
     }
@@ -3239,7 +3514,9 @@ abstract class AbstractForm
         ContextTokenPayload $payload,
         MediaPromotionCoordinator $coordinator,
         FormTransactionManager $transactions,
+        ?FileScanningConfig $scanConfig = null,
     ): mixed {
+        $scanOverrides = $field->getScanOverrides();
         $token = $this->extractTempToken($value);
         if ($token !== null) {
             return $coordinator->promote(
@@ -3254,6 +3531,8 @@ abstract class AbstractForm
                 model: $this->record,
                 adapter: $field->getMediaAdapter(),
                 collection: $field->getMediaCollection(),
+                scanConfig: $scanConfig,
+                scanOverrides: $scanOverrides,
             )->storagePath();
         }
 
@@ -3289,6 +3568,8 @@ abstract class AbstractForm
                     model: $this->record,
                     adapter: $field->getMediaAdapter(),
                     collection: $field->getMediaCollection(),
+                    scanConfig: $scanConfig,
+                    scanOverrides: $scanOverrides,
                 );
 
                 $refIndex = 0;
@@ -3304,6 +3585,31 @@ abstract class AbstractForm
         }
 
         return $value;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function extractTempTokensFromValue(mixed $value, FileUpload $field): array
+    {
+        $token = $this->extractTempToken($value);
+        if ($token !== null) {
+            return [$token];
+        }
+
+        if (! $field->isMultiple() || ! is_array($value)) {
+            return [];
+        }
+
+        $tokens = [];
+        foreach ($value as $entry) {
+            $entryToken = $this->extractTempToken($entry);
+            if ($entryToken !== null) {
+                $tokens[] = $entryToken;
+            }
+        }
+
+        return $tokens;
     }
 
     private function isModelBoundAdapter(MediaPromotionCoordinator $coordinator, FileUpload $field): bool

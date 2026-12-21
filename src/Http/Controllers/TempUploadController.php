@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Http\Controllers;
 
-use Carbon\CarbonImmutable;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Enums\ScanStatus;
@@ -26,6 +25,7 @@ use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Models\TempUpload;
 use Eidos\Forms\Persistence\TempUploadStore;
 use Eidos\Forms\SchemaSerializer;
+use Eidos\Forms\Support\CapabilityAllowlistCollector;
 use Eidos\Forms\Support\ContextTokenPayload;
 use Eidos\Forms\Support\FormErrorCode;
 use Eidos\Forms\Support\TenantContext;
@@ -34,9 +34,7 @@ use Illuminate\Contracts\Validation\Factory as ValidatorFactory;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
-use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Facades\Storage;
-use Illuminate\Support\Facades\URL;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
@@ -91,13 +89,7 @@ final class TempUploadController
         }
 
         if ($matchedFieldPath === null) {
-            return new JsonResponse([
-                'error' => 'forbidden_upload_field',
-                'message' => $this->translatedMessage(
-                    'form-builder::form-builder.errors.forbidden_upload_field',
-                    'You are not allowed to upload files for this field.',
-                ),
-            ], 403);
+            return $this->forbiddenUploadFieldResponse();
         }
 
         $uploadedFile = $request->file('file');
@@ -125,13 +117,7 @@ final class TempUploadController
 
         $uploadField = $this->findUploadField($effective['nodes'], $matchedFieldPath, null, $authContext);
         if (! $uploadField instanceof FileUpload) {
-            return new JsonResponse([
-                'error' => 'forbidden_upload_field',
-                'message' => $this->translatedMessage(
-                    'form-builder::form-builder.errors.forbidden_upload_field',
-                    'You are not allowed to upload files for this field.',
-                ),
-            ], 403);
+            return $this->forbiddenUploadFieldResponse();
         }
 
         $stored = $this->uploads->store(
@@ -175,21 +161,38 @@ final class TempUploadController
         }
 
         [$context, $form] = $resolved;
-        $normalizedTenantId = TenantContext::normalize($context->tenantId);
-        $tenantSegment = TenantContext::pathSegment($normalizedTenantId);
 
         if (! $this->uploads->isLedgerAvailable()) {
             try {
-                $this->uploads->find($token, $context->ownerKey, $formKey, $context->tenantId);
+                $meta = $this->uploads->find($token, $context->ownerKey, $formKey, $context->tenantId);
             } catch (InvalidUploadTokenException) {
                 return $this->notFoundResponse();
+            }
+
+            $metaFieldPath = is_string($meta['fieldPath'] ?? null) ? $meta['fieldPath'] : '';
+            [$scanConfig, $scanOverrides] = $this->resolveFieldScanSettings($request, $form, $context, $metaFieldPath);
+            $scanFlags = $this->uploads->resolveEffectiveScanFlags($scanConfig, $scanOverrides);
+
+            if ($scanFlags['enabled'] && $scanFlags['require_clean']) {
+                return new JsonResponse([
+                    'token' => $token,
+                    'status' => TempUploadStatus::ScanFailed->value,
+                    'scan' => [
+                        'status' => ScanStatus::Error->value,
+                        'message' => $this->translatedMessage(
+                            'form-builder::form-builder.upload.scan_failed',
+                            'This file could not be checked for viruses. Please retry the check or upload again.',
+                        ),
+                    ],
+                    'previewUrl' => null,
+                ], 200);
             }
 
             return new JsonResponse([
                 'token' => $token,
                 'status' => TempUploadStatus::Uploaded->value,
                 'scan' => ['status' => ScanStatus::Skipped->value],
-                'previewUrl' => $this->buildPreviewUrl($formKey, $token, $tenantSegment),
+                'previewUrl' => $this->uploads->previewUrlFor($formKey, $token, $context->tenantId),
             ], 200);
         }
 
@@ -198,14 +201,16 @@ final class TempUploadController
             return $this->notFoundResponse();
         }
 
-        [$scanConfig, $scanOverrides] = $this->resolveFieldScanSettings($request, $form, $context, $record->field_path);
-        $canPreview = $this->isRecordPreviewable($record, $scanConfig, $scanOverrides);
+        $canPreview = $this->isRecordPreviewable(
+            $record,
+            fn (): array => $this->resolveFieldScanSettings($request, $form, $context, $record->field_path),
+        );
 
         return new JsonResponse([
             'token' => $token,
             'status' => $record->status->value,
             'scan' => $this->uploads->formatScanState($record),
-            'previewUrl' => $canPreview ? $this->buildPreviewUrl($formKey, $token, $tenantSegment) : null,
+            'previewUrl' => $canPreview ? $this->uploads->previewUrlFor($formKey, $token, $context->tenantId) : null,
         ], 200);
     }
 
@@ -223,12 +228,19 @@ final class TempUploadController
             return $this->notFoundResponse();
         }
 
+        if (! in_array($record->field_path, $context->allowedUploads, true)) {
+            return $this->forbiddenUploadFieldResponse();
+        }
+
+        [$scanConfig, $scanOverrides, $uploadField] = $this->resolveFieldScanSettings($request, $form, $context, $record->field_path);
+        if (! $uploadField instanceof FileUpload) {
+            return $this->forbiddenUploadFieldResponse();
+        }
+
         $scanCoordinator = $this->uploads->getScanCoordinator();
         if ($scanCoordinator === null) {
             return $this->rescanNotAllowedResponse();
         }
-
-        [$scanConfig, $scanOverrides] = $this->resolveFieldScanSettings($request, $form, $context, $record->field_path);
 
         try {
             $scanCoordinator->requestRescan($record, $scanConfig, $scanOverrides);
@@ -260,8 +272,9 @@ final class TempUploadController
 
         $rawTs = $request->query('ts');
         $tenantSegment = is_string($rawTs) && $rawTs !== '' ? $rawTs : null;
+        $ledgerAvailable = $this->uploads->isLedgerAvailable();
 
-        if ($this->uploads->isLedgerAvailable()) {
+        if ($ledgerAvailable) {
             $record = $this->uploads->findRecordForPreview(
                 token: $token,
                 formId: $formKey,
@@ -274,8 +287,10 @@ final class TempUploadController
                 return $this->notFoundResponse();
             }
 
-            [$scanConfig, $scanOverrides] = $this->resolveRawScanSettingsForFormKey($formKey, $record->field_path);
-            if (! $this->isRecordPreviewable($record, $scanConfig, $scanOverrides)) {
+            if (! $this->isRecordPreviewable(
+                $record,
+                fn (): array => $this->resolveRawScanSettingsForFormKey($formKey, $record->field_path),
+            )) {
                 return $this->notFoundResponse();
             }
         }
@@ -290,6 +305,15 @@ final class TempUploadController
             );
         } catch (InvalidUploadTokenException) {
             return $this->notFoundResponse();
+        }
+
+        if (! $ledgerAvailable) {
+            $metaFieldPath = is_string($meta['fieldPath'] ?? null) ? $meta['fieldPath'] : '';
+            [$scanConfig, $scanOverrides] = $this->resolveRawScanSettingsForFormKey($formKey, $metaFieldPath);
+            $scanFlags = $this->uploads->resolveEffectiveScanFlags($scanConfig, $scanOverrides);
+            if ($scanFlags['enabled'] && $scanFlags['require_clean']) {
+                return $this->notFoundResponse();
+            }
         }
 
         $disk = is_string($meta['disk'] ?? null) && $meta['disk'] !== '' ? $meta['disk'] : 'local';
@@ -362,12 +386,12 @@ final class TempUploadController
     private function findUploadField(array $nodes, string $targetPath, ?string $prefix, array $authContext): ?FileUpload
     {
         foreach ($nodes as $node) {
-            if (! $this->nodeCanBeSeen($node, $authContext) || ! $this->nodeCanBeEdited($node, $authContext)) {
+            if (! CapabilityAllowlistCollector::nodeCanBeSeen($node, $authContext) || ! CapabilityAllowlistCollector::nodeCanBeEdited($node, $authContext)) {
                 continue;
             }
 
             if ($node instanceof BlockBuilder) {
-                $containerPrefix = $this->joinPath($prefix, $node->getName());
+                $containerPrefix = CapabilityAllowlistCollector::joinPath($prefix, $node->getName());
                 $dataKey = $node->getDataKey();
                 foreach ($node->getBlocks() as $block) {
                     if (! $block->canBeSeen($authContext)) {
@@ -385,7 +409,7 @@ final class TempUploadController
             }
 
             if ($node instanceof Repeater) {
-                $nextPrefix = $this->joinPath($prefix, $node->getName());
+                $nextPrefix = CapabilityAllowlistCollector::joinPath($prefix, $node->getName());
                 $found = $this->findUploadField([...$node->getChildren(), ...$node->getPivotSchema()], $targetPath, $nextPrefix, $authContext);
                 if ($found !== null) {
                     return $found;
@@ -397,7 +421,7 @@ final class TempUploadController
             if ($node instanceof ContainerContract) {
                 $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
                 $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
-                    ? $this->joinPath($prefix, $groupPrefix)
+                    ? CapabilityAllowlistCollector::joinPath($prefix, $groupPrefix)
                     : $prefix;
 
                 $found = $this->findUploadField($node->getChildren(), $targetPath, $nextPrefix, $authContext);
@@ -409,7 +433,7 @@ final class TempUploadController
             }
 
             if ($node instanceof FileUpload) {
-                $path = $this->joinPath($prefix, $node->getName());
+                $path = CapabilityAllowlistCollector::joinPath($prefix, $node->getName());
                 if ($path === $targetPath) {
                     return $node;
                 }
@@ -417,39 +441,6 @@ final class TempUploadController
         }
 
         return null;
-    }
-
-    /**
-     * @param  array<string, mixed>  $context
-     */
-    private function nodeCanBeSeen(NodeContract $node, array $context): bool
-    {
-        if (method_exists($node, 'canBeSeen')) {
-            return $node->canBeSeen($context) !== false;
-        }
-
-        return true;
-    }
-
-    /**
-     * @param  array<string, mixed>  $context
-     */
-    private function nodeCanBeEdited(NodeContract $node, array $context): bool
-    {
-        if (method_exists($node, 'canBeEdited')) {
-            return $node->canBeEdited($context) !== false;
-        }
-
-        return true;
-    }
-
-    private function joinPath(?string $prefix, string $segment): string
-    {
-        if ($prefix === null || $prefix === '') {
-            return $segment;
-        }
-
-        return $segment === '' ? $prefix : "{$prefix}.{$segment}";
     }
 
     private function sanitizeDownloadFilename(string $name): string
@@ -484,10 +475,23 @@ final class TempUploadController
         return [$context, $form];
     }
 
+    private function forbiddenUploadFieldResponse(): JsonResponse
+    {
+        return new JsonResponse([
+            'error' => 'forbidden_upload_field',
+            'code' => 'forbidden_upload_field',
+            'message' => $this->translatedMessage(
+                'form-builder::form-builder.errors.forbidden_upload_field',
+                'You are not allowed to upload files for this field.',
+            ),
+        ], 403);
+    }
+
     private function invalidContextResponse(): JsonResponse
     {
         return new JsonResponse([
             'error' => InvalidContextTokenException::ERROR_CODE,
+            'code' => InvalidContextTokenException::ERROR_CODE,
             'message' => 'The form context token is invalid or has expired.',
         ], InvalidContextTokenException::STATUS_CODE);
     }
@@ -496,6 +500,7 @@ final class TempUploadController
     {
         return new JsonResponse([
             'error' => InvalidTenantContextException::ERROR_CODE,
+            'code' => InvalidTenantContextException::ERROR_CODE,
             'message' => $this->translatedMessage(
                 'form-builder::form-builder.errors.invalid_tenant_context',
                 'A valid tenant context is required for this form.',
@@ -507,6 +512,7 @@ final class TempUploadController
     {
         return new JsonResponse([
             'error' => InvalidUploadTokenException::ERROR_CODE,
+            'code' => InvalidUploadTokenException::ERROR_CODE,
             'message' => $this->translatedMessage(
                 'form-builder::form-builder.errors.upload_not_found',
                 'The requested upload could not be found.',
@@ -515,7 +521,7 @@ final class TempUploadController
     }
 
     /**
-     * @return array{0: FileScanningConfig|null, 1: array<string, bool|string>}
+     * @return array{0: FileScanningConfig|null, 1: array<string, bool|string>, 2: FileUpload|null}
      */
     private function resolveFieldScanSettings(
         Request $request,
@@ -543,6 +549,7 @@ final class TempUploadController
         return [
             $effective['config']->getFileScanningConfig(),
             $uploadField instanceof FileUpload ? $uploadField->getScanOverrides() : [],
+            $uploadField,
         ];
     }
 
@@ -576,7 +583,7 @@ final class TempUploadController
     {
         foreach ($nodes as $node) {
             if ($node instanceof BlockBuilder) {
-                $containerPrefix = $this->joinPath($prefix, $node->getName());
+                $containerPrefix = CapabilityAllowlistCollector::joinPath($prefix, $node->getName());
                 $dataKey = $node->getDataKey();
                 foreach ($node->getBlocks() as $block) {
                     $blockPrefix = "{$containerPrefix}.{$block->getType()}.{$dataKey}";
@@ -590,7 +597,7 @@ final class TempUploadController
             }
 
             if ($node instanceof Repeater) {
-                $nextPrefix = $this->joinPath($prefix, $node->getName());
+                $nextPrefix = CapabilityAllowlistCollector::joinPath($prefix, $node->getName());
                 $found = $this->findRawUploadField([...$node->getChildren(), ...$node->getPivotSchema()], $targetPath, $nextPrefix);
                 if ($found !== null) {
                     return $found;
@@ -602,7 +609,7 @@ final class TempUploadController
             if ($node instanceof ContainerContract) {
                 $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
                 $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
-                    ? $this->joinPath($prefix, $groupPrefix)
+                    ? CapabilityAllowlistCollector::joinPath($prefix, $groupPrefix)
                     : $prefix;
 
                 $found = $this->findRawUploadField($node->getChildren(), $targetPath, $nextPrefix);
@@ -613,7 +620,7 @@ final class TempUploadController
                 continue;
             }
 
-            if ($node instanceof FileUpload && $this->joinPath($prefix, $node->getName()) === $targetPath) {
+            if ($node instanceof FileUpload && CapabilityAllowlistCollector::joinPath($prefix, $node->getName()) === $targetPath) {
                 return $node;
             }
         }
@@ -622,13 +629,10 @@ final class TempUploadController
     }
 
     /**
-     * @param  array<string, bool|string>  $scanOverrides
+     * @param  callable(): array{0: FileScanningConfig|null, 1: array<string, bool|string>}  $scanSettingsResolver
      */
-    private function isRecordPreviewable(
-        TempUpload $record,
-        ?FileScanningConfig $scanConfig,
-        array $scanOverrides,
-    ): bool {
+    private function isRecordPreviewable(TempUpload $record, callable $scanSettingsResolver): bool
+    {
         if ($record->status === TempUploadStatus::Clean) {
             return true;
         }
@@ -637,53 +641,10 @@ final class TempUploadController
             return false;
         }
 
-        $scanningEnabled = array_key_exists('enabled', $scanOverrides)
-            ? (bool) $scanOverrides['enabled']
-            : ($scanConfig !== null && $scanConfig->enabled !== null
-                ? $scanConfig->enabled
-                : (bool) $this->readConfigValue('form-builder.file_scanning.enabled', false));
+        [$scanConfig, $scanOverrides] = $scanSettingsResolver();
+        $scanFlags = $this->uploads->resolveEffectiveScanFlags($scanConfig, $scanOverrides);
 
-        $requireClean = $scanConfig !== null && $scanConfig->requireClean !== null
-            ? $scanConfig->requireClean
-            : (bool) $this->readConfigValue('form-builder.file_scanning.require_clean', true);
-
-        return ! $scanningEnabled || ! $requireClean;
-    }
-
-    private function buildPreviewUrl(string $formId, string $token, ?string $tenantSegment = null): ?string
-    {
-        try {
-            if (! Route::has('form-builder.uploads.preview')) {
-                return null;
-            }
-
-            $rawTtl = $this->readConfigValue('form-builder.uploads.preview_ttl_minutes', 30);
-            $ttlMinutes = is_int($rawTtl) && $rawTtl > 0
-                ? $rawTtl
-                : (is_numeric($rawTtl) && (int) $rawTtl > 0 ? (int) $rawTtl : 30);
-
-            $parameters = ['formKey' => $formId, 'token' => $token];
-            if ($tenantSegment !== null && $tenantSegment !== '') {
-                $parameters['ts'] = $tenantSegment;
-            }
-
-            return URL::temporarySignedRoute(
-                'form-builder.uploads.preview',
-                CarbonImmutable::now('UTC')->addMinutes($ttlMinutes),
-                $parameters,
-            );
-        } catch (\Throwable) {
-            return null;
-        }
-    }
-
-    private function readConfigValue(string $key, mixed $default): mixed
-    {
-        if (! $this->container->bound('config')) {
-            return $default;
-        }
-
-        return $this->container->make('config')->get($key, $default);
+        return $this->uploads->canIssuePreview($record, $scanFlags['enabled'] && $scanFlags['require_clean']);
     }
 
     private function rescanNotAllowedResponse(?string $fallback = null): JsonResponse

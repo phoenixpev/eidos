@@ -99,7 +99,7 @@ return [
             'clamav' => [
                 'socket' => env('FORM_BUILDER_CLAMAV_SOCKET', 'unix:///var/run/clamav/clamd.ctl'),
                 'connect_timeout_seconds' => 2,
-                'read_timeout_seconds' => 60,
+                'read_timeout_seconds' => 25,
                 'chunk_bytes' => 65536,
                 'stream_max_length' => 104857600,
             ],
