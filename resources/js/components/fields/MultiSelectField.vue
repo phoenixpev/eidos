@@ -399,7 +399,7 @@ const activeOptionId = computed<string | undefined>(() => {
                             v-if="!isControlDisabled"
                             type="button"
                             :aria-label="`Remove ${item.label}`"
-                            class="text-fb-muted hover:text-fb-foreground focus-visible:ring-fb-ring inline-flex size-4 shrink-0 items-center justify-center rounded-sm focus-visible:outline-none focus-visible:ring-2"
+                            class="fb-touch-target text-fb-muted hover:text-fb-foreground focus-visible:ring-fb-ring inline-flex shrink-0 items-center justify-center rounded-sm focus-visible:outline-none focus-visible:ring-2"
                             @click="removeValue(item.value)"
                         >
                             <svg

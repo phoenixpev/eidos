@@ -272,7 +272,7 @@ const singleModelValue = computed<string | number | undefined>(() => {
                             v-if="!isControlDisabled"
                             type="button"
                             :aria-label="`Remove ${item.label}`"
-                            class="text-fb-muted hover:text-fb-foreground focus-visible:ring-fb-ring inline-flex size-4 shrink-0 items-center justify-center rounded-sm focus-visible:outline-none focus-visible:ring-2"
+                            class="fb-touch-target text-fb-muted hover:text-fb-foreground focus-visible:ring-fb-ring inline-flex shrink-0 items-center justify-center rounded-sm focus-visible:outline-none focus-visible:ring-2"
                             @click="removeChip(item.value)"
                         >
                             <svg
@@ -314,7 +314,7 @@ const singleModelValue = computed<string | number | undefined>(() => {
                             :aria-invalid="invalid"
                             :aria-required="ariaRequired"
                             data-slot="field-input"
-                            :class="cn(inputClasses, isClearable ? 'pe-16' : 'pe-9')"
+                            :class="cn(inputClasses, isClearable ? 'pe-16 [@media(pointer:coarse)]:pe-24' : 'pe-9 [@media(pointer:coarse)]:pe-14')"
                             @input="handleSearchInput"
                             @blur="emit('blur', $event)"
                             @focus="emit('focus', $event)"
@@ -434,7 +434,7 @@ const singleModelValue = computed<string | number | undefined>(() => {
                             :aria-invalid="invalid"
                             :aria-required="ariaRequired"
                             data-slot="field-input"
-                            :class="cn(inputClasses, isClearable ? 'pe-16' : 'pe-9')"
+                            :class="cn(inputClasses, isClearable ? 'pe-16 [@media(pointer:coarse)]:pe-24' : 'pe-9 [@media(pointer:coarse)]:pe-14')"
                             @input="handleSearchInput"
                             @blur="emit('blur', $event)"
                             @focus="emit('focus', $event)"

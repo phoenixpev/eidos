@@ -43,7 +43,11 @@ const open = shallowRef(false);
 const localSearch = shallowRef('');
 const activeIndex = shallowRef(0);
 const searchInputRef = useTemplateRef<HTMLInputElement>('searchInput');
+const triggerRef = useTemplateRef<HTMLButtonElement>('triggerEl');
+const listboxRef = useTemplateRef<HTMLElement>('listboxEl');
+const footerContainerRef = useTemplateRef<HTMLElement>('footerContainerEl');
 let focusRafId: number | null = null;
+let isUnmounted = false;
 
 function cancelFocusRaf(): void {
     if (focusRafId !== null && typeof cancelAnimationFrame === 'function') {
@@ -52,7 +56,10 @@ function cancelFocusRaf(): void {
     }
 }
 
-onBeforeUnmount(cancelFocusRaf);
+onBeforeUnmount(() => {
+    isUnmounted = true;
+    cancelFocusRaf();
+});
 
 const isRemote = computed(() => props.field.remote !== null);
 const isNative = computed(() => !isRemote.value && props.field.props.native === true);
@@ -61,6 +68,7 @@ const isSearchable = computed(() =>
         ? props.field.remote?.searchable !== false
         : props.field.props.searchable === true,
 );
+const usePopover = computed(() => isSearchable.value || isRemote.value);
 const isClearable = computed(() => props.field.props.clearable === true);
 const optionTemplate = computed(() => props.field.remote?.optionTemplate ?? 'simple');
 
@@ -292,9 +300,40 @@ const activeOptionId = computed<string | undefined>(() => {
     return opt && !opt.disabled ? optionId(idx) : undefined;
 });
 
+function findFirstEnabledIndexFrom(startIndex: number): number {
+    for (let i = Math.max(0, startIndex); i < flatDisplayOptions.value.length; i += 1) {
+        const opt = flatDisplayOptions.value[i];
+        if (opt && !opt.disabled) {
+            return i;
+        }
+    }
+    return -1;
+}
+
 function findFirstEnabledIndex(): number {
-    const idx = flatDisplayOptions.value.findIndex((opt) => !opt.disabled);
+    const idx = findFirstEnabledIndexFrom(0);
     return idx >= 0 ? idx : 0;
+}
+
+function findLastEnabledIndex(): number {
+    for (let i = flatDisplayOptions.value.length - 1; i >= 0; i -= 1) {
+        const opt = flatDisplayOptions.value[i];
+        if (opt && !opt.disabled) {
+            return i;
+        }
+    }
+    return Math.max(0, flatDisplayOptions.value.length - 1);
+}
+
+function findPreferredIndex(): number {
+    const selectedIdx = flatDisplayOptions.value.findIndex(
+        (opt) =>
+            props.modelValue !== null &&
+            props.modelValue !== undefined &&
+            opt.value === props.modelValue &&
+            !opt.disabled,
+    );
+    return selectedIdx >= 0 ? selectedIdx : findFirstEnabledIndex();
 }
 
 function stepEnabledIndex(start: number, delta: 1 | -1): number {
@@ -324,12 +363,49 @@ function scrollActiveOptionIntoView(): void {
     });
 }
 
-function selectSearchableOption(opt: OptionItem): void {
+function focusActiveOption(): void {
+    void nextTick(() => {
+        if (isUnmounted || typeof document === 'undefined' || flatDisplayOptions.value.length === 0) {
+            return;
+        }
+        const idx = Math.min(Math.max(activeIndex.value, 0), flatDisplayOptions.value.length - 1);
+        const el = document.getElementById(optionId(idx));
+        el?.focus();
+        if (el && typeof el.scrollIntoView === 'function') {
+            el.scrollIntoView({ block: 'nearest' });
+        }
+    });
+}
+
+function focusFooterButton(): void {
+    void nextTick(() => {
+        if (isUnmounted) {
+            return;
+        }
+        const btn = footerContainerRef.value?.querySelector<HTMLButtonElement>(
+            'button:not([disabled])',
+        );
+        btn?.focus();
+    });
+}
+
+function selectPopoverOption(opt: OptionItem): void {
     if (isControlDisabled.value || opt.disabled) {
         return;
     }
     handleSelectUpdate(toItemValue(opt.value));
     open.value = false;
+    if (!isSearchable.value) {
+        void nextTick(() => {
+            if (isUnmounted) {
+                return;
+            }
+            const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+            if (!activeEl || activeEl === document.body) {
+                triggerRef.value?.focus();
+            }
+        });
+    }
 }
 
 function handleSearchInput(event: Event): void {
@@ -373,11 +449,89 @@ function handleSearchKeydown(event: KeyboardEvent): void {
         event.preventDefault();
         const opt = flatDisplayOptions.value[activeIndex.value];
         if (opt && !opt.disabled) {
-            selectSearchableOption(opt);
+            selectPopoverOption(opt);
         }
         return;
     }
     event.stopPropagation();
+}
+
+function handleListboxKeydown(event: KeyboardEvent): void {
+    if (isSearchable.value) {
+        return;
+    }
+    const count = flatDisplayOptions.value.length;
+    if (count === 0) {
+        return;
+    }
+    if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        activeIndex.value = stepEnabledIndex(activeIndex.value, 1);
+        focusActiveOption();
+    } else if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        activeIndex.value = stepEnabledIndex(activeIndex.value, -1);
+        focusActiveOption();
+    } else if (event.key === 'Home') {
+        event.preventDefault();
+        activeIndex.value = findFirstEnabledIndex();
+        focusActiveOption();
+    } else if (event.key === 'End') {
+        event.preventDefault();
+        activeIndex.value = findLastEnabledIndex();
+        focusActiveOption();
+    } else if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        const opt = flatDisplayOptions.value[activeIndex.value];
+        if (opt && !opt.disabled) {
+            selectPopoverOption(opt);
+        }
+    }
+}
+
+function handlePopoverOpenAutoFocus(event: Event): void {
+    if (isSearchable.value) {
+        return;
+    }
+    event.preventDefault();
+    if (flatDisplayOptions.value.length > 0) {
+        activeIndex.value = findPreferredIndex();
+        focusActiveOption();
+    } else if (remote.error.value) {
+        focusFooterButton();
+    }
+}
+
+async function handleLoadMore(): Promise<void> {
+    if (isSearchable.value) {
+        await remote.loadMore();
+        return;
+    }
+    const hadMore = remote.hasMore.value;
+    const prevCount = flatDisplayOptions.value.length;
+    await remote.loadMore();
+    if (!hadMore || isUnmounted) {
+        return;
+    }
+    await nextTick();
+    if (isUnmounted || !open.value || isSearchable.value) {
+        return;
+    }
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const focusIsInsideOrLost =
+        !activeEl ||
+        activeEl === document.body ||
+        (footerContainerRef.value?.contains(activeEl) ?? false);
+    if (!focusIsInsideOrLost) {
+        return;
+    }
+    if (remote.error.value) {
+        focusFooterButton();
+    } else if (!remote.hasMore.value && flatDisplayOptions.value.length > 0) {
+        const firstNewEnabled = findFirstEnabledIndexFrom(prevCount);
+        activeIndex.value = firstNewEnabled >= 0 ? firstNewEnabled : findLastEnabledIndex();
+        focusActiveOption();
+    }
 }
 
 watch(flatDisplayOptions, (list) => {
@@ -391,28 +545,65 @@ watch(flatDisplayOptions, (list) => {
     }
 });
 
+watch(
+    () => remote.loading.value,
+    (isLoading, wasLoading) => {
+        if (isUnmounted || !wasLoading || isLoading || !open.value || isSearchable.value) {
+            return;
+        }
+        void nextTick(() => {
+            if (isUnmounted || !open.value || isSearchable.value) {
+                return;
+            }
+            const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+            if (activeEl && footerContainerRef.value?.contains(activeEl)) {
+                return;
+            }
+            const focusIsInsideOrLost =
+                !activeEl ||
+                activeEl === document.body ||
+                activeEl === triggerRef.value ||
+                (listboxRef.value?.parentElement?.contains(activeEl) ?? false);
+            if (!focusIsInsideOrLost) {
+                return;
+            }
+            if (remote.error.value && flatDisplayOptions.value.length === 0) {
+                focusFooterButton();
+            } else if (flatDisplayOptions.value.length > 0) {
+                activeIndex.value = findPreferredIndex();
+                focusActiveOption();
+            }
+        });
+    },
+);
+
 watch(open, (isOpen) => {
     cancelFocusRaf();
     if (isOpen) {
         if (isRemote.value && !remote.isWaiting.value && !remote.hasLoaded.value) {
             void remote.fetchOptions({ targetPage: 1 });
         }
-        if (isSearchable.value) {
-            const selectedIdx = flatDisplayOptions.value.findIndex(
-                (opt) =>
-                    props.modelValue !== null &&
-                    props.modelValue !== undefined &&
-                    opt.value === props.modelValue &&
-                    !opt.disabled,
-            );
-            activeIndex.value = selectedIdx >= 0 ? selectedIdx : findFirstEnabledIndex();
+        if (usePopover.value) {
+            activeIndex.value = findPreferredIndex();
+            const focusInitialTarget = (): void => {
+                if (isUnmounted || !open.value) {
+                    return;
+                }
+                if (isSearchable.value) {
+                    searchInputRef.value?.focus();
+                } else if (flatDisplayOptions.value.length > 0) {
+                    focusActiveOption();
+                } else if (remote.error.value) {
+                    focusFooterButton();
+                }
+            };
             if (typeof requestAnimationFrame === 'function') {
                 focusRafId = requestAnimationFrame(() => {
                     focusRafId = null;
-                    searchInputRef.value?.focus();
+                    focusInitialTarget();
                 });
             } else {
-                void nextTick(() => searchInputRef.value?.focus());
+                void nextTick(focusInitialTarget);
             }
         }
     } else {
@@ -472,18 +663,21 @@ watch(
                 </option>
             </select>
 
-            <div v-else-if="isSearchable" :class="selectShellClasses">
+            <div v-else-if="usePopover" :class="selectShellClasses">
                 <PopoverRoot v-model:open="open">
                     <PopoverTrigger as-child>
                         <button
                             :id="id"
+                            ref="triggerEl"
                             type="button"
+                            :role="isSearchable ? undefined : 'combobox'"
                             :disabled="isControlDisabled"
                             :aria-expanded="open"
                             :aria-controls="open ? listboxId : undefined"
-                            aria-haspopup="dialog"
+                            :aria-haspopup="isSearchable ? 'dialog' : 'listbox'"
                             :aria-describedby="describedBy"
                             :aria-invalid="invalid"
+                            :aria-required="isSearchable ? undefined : ariaRequired"
                             data-slot="field-input"
                             :class="
                                 cn(
@@ -548,8 +742,9 @@ watch(
                             align="start"
                             :side-offset="4"
                             class="border-fb-border bg-fb-surface text-fb-foreground z-50 w-[var(--reka-popover-trigger-width)] min-w-56 overflow-hidden rounded-[var(--radius-fb-card)] border shadow-md"
+                            @open-auto-focus="handlePopoverOpenAutoFocus"
                         >
-                            <div class="border-fb-border border-b p-2">
+                            <div v-if="isSearchable" class="border-fb-border border-b p-2">
                                 <input
                                     ref="searchInput"
                                     type="search"
@@ -570,9 +765,11 @@ watch(
 
                             <div
                                 :id="listboxId"
+                                ref="listboxEl"
                                 role="listbox"
                                 :aria-label="field.label"
                                 class="max-h-60 overflow-y-auto p-1"
+                                @keydown="handleListboxKeydown"
                             >
                                 <template
                                     v-for="(group, groupIdx) in indexedGroupedOptions"
@@ -596,7 +793,7 @@ watch(
                                             :key="toItemValue(entry.option.value)"
                                             type="button"
                                             role="option"
-                                            tabindex="-1"
+                                            :tabindex="isSearchable ? -1 : entry.index === activeIndex ? 0 : -1"
                                             :aria-selected="props.modelValue === entry.option.value"
                                             :disabled="entry.option.disabled"
                                             :class="
@@ -606,9 +803,9 @@ watch(
                                                     props.modelValue === entry.option.value && 'text-fb-primary',
                                                 )
                                             "
-                                            @mouseenter="activeIndex = entry.index"
-                                            @mousedown.prevent
-                                            @click="selectSearchableOption(entry.option)"
+                                            @mouseenter="!entry.option.disabled && (activeIndex = entry.index)"
+                                            @mousedown="isSearchable && $event.preventDefault()"
+                                            @click="selectPopoverOption(entry.option)"
                                         >
                                             <span class="min-w-0 flex-1">
                                                 <slot
@@ -650,7 +847,7 @@ watch(
                                             :key="toItemValue(entry.option.value)"
                                             type="button"
                                             role="option"
-                                            tabindex="-1"
+                                            :tabindex="isSearchable ? -1 : entry.index === activeIndex ? 0 : -1"
                                             :aria-selected="props.modelValue === entry.option.value"
                                             :disabled="entry.option.disabled"
                                             :class="
@@ -660,9 +857,9 @@ watch(
                                                     props.modelValue === entry.option.value && 'text-fb-primary',
                                                 )
                                             "
-                                            @mouseenter="activeIndex = entry.index"
-                                            @mousedown.prevent
-                                            @click="selectSearchableOption(entry.option)"
+                                            @mouseenter="!entry.option.disabled && (activeIndex = entry.index)"
+                                            @mousedown="isSearchable && $event.preventDefault()"
+                                            @click="selectPopoverOption(entry.option)"
                                         >
                                             <span class="min-w-0 flex-1">
                                                 <slot
@@ -699,20 +896,21 @@ watch(
                                 </template>
                             </div>
 
-                            <RemoteOptionsFooter
-                                v-if="isRemote"
-                                :loading="remote.loading.value"
-                                :loading-more="remote.loadingMore.value"
-                                :error="remote.error.value"
-                                :has-more="remote.hasMore.value"
-                                :empty="flatDisplayOptions.length === 0"
-                                :count="flatDisplayOptions.length"
-                                :is-waiting="remote.isWaiting.value"
-                                :waiting-placeholder="remote.waitingPlaceholder.value"
-                                :has-loaded="remote.hasLoaded.value"
-                                @retry="remote.retry"
-                                @load-more="remote.loadMore"
-                            />
+                            <div v-if="isRemote" ref="footerContainerEl">
+                                <RemoteOptionsFooter
+                                    :loading="remote.loading.value"
+                                    :loading-more="remote.loadingMore.value"
+                                    :error="remote.error.value"
+                                    :has-more="remote.hasMore.value"
+                                    :empty="flatDisplayOptions.length === 0"
+                                    :count="flatDisplayOptions.length"
+                                    :is-waiting="remote.isWaiting.value"
+                                    :waiting-placeholder="remote.waitingPlaceholder.value"
+                                    :has-loaded="remote.hasLoaded.value"
+                                    @retry="remote.retry"
+                                    @load-more="handleLoadMore"
+                                />
+                            </div>
                             <p
                                 v-else-if="flatDisplayOptions.length === 0"
                                 class="text-fb-muted px-3 py-2.5 text-center text-xs"
@@ -726,7 +924,7 @@ watch(
                 <button
                     v-if="canClear"
                     type="button"
-                    class="text-fb-muted hover:text-fb-foreground focus-visible:ring-fb-ring me-1 inline-flex size-6 shrink-0 items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2"
+                    class="fb-touch-target text-fb-muted hover:text-fb-foreground focus-visible:ring-fb-ring me-1 inline-flex shrink-0 items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2"
                     aria-label="Clear selection"
                     @click.stop="handleClear"
                 >
@@ -793,7 +991,7 @@ watch(
                         </SelectValue>
                         <SelectIcon aria-hidden="true" class="text-fb-muted shrink-0">
                             <svg
-                                v-if="loading || remote.loading.value"
+                                v-if="loading"
                                 class="size-4 motion-safe:animate-spin"
                                 viewBox="0 0 24 24"
                                 fill="none"
@@ -877,22 +1075,8 @@ watch(
                                 </SelectGroup>
                             </SelectViewport>
 
-                            <RemoteOptionsFooter
-                                v-if="isRemote"
-                                :loading="remote.loading.value"
-                                :loading-more="remote.loadingMore.value"
-                                :error="remote.error.value"
-                                :has-more="remote.hasMore.value"
-                                :empty="allOptions.length === 0"
-                                :count="allOptions.length"
-                                :is-waiting="remote.isWaiting.value"
-                                :waiting-placeholder="remote.waitingPlaceholder.value"
-                                :has-loaded="remote.hasLoaded.value"
-                                @retry="remote.retry"
-                                @load-more="remote.loadMore"
-                            />
                             <p
-                                v-else-if="allOptions.length === 0"
+                                v-if="allOptions.length === 0"
                                 class="text-fb-muted px-3 py-2.5 text-center text-xs"
                             >
                                 No options found.
@@ -904,7 +1088,7 @@ watch(
                 <button
                     v-if="canClear"
                     type="button"
-                    class="text-fb-muted hover:text-fb-foreground focus-visible:ring-fb-ring me-1 inline-flex size-6 shrink-0 items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2"
+                    class="fb-touch-target text-fb-muted hover:text-fb-foreground focus-visible:ring-fb-ring me-1 inline-flex shrink-0 items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2"
                     aria-label="Clear selection"
                     @click.stop="handleClear"
                 >
