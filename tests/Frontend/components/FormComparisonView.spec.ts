@@ -961,6 +961,221 @@ describe('FieldReviewBadge', () => {
 
         expect(submitReviewComment).toHaveBeenCalledWith('choice', 'Approved', 'approved');
     });
+
+    it('keeps flex and gap-2 (not overridden by block) on top label headers in both div and fieldset modes', () => {
+        const baseField: FieldSchema = {
+            nodeType: 'field',
+            component: 'text',
+            name: 'full_name',
+            path: 'full_name',
+            label: 'Full name',
+            placeholder: null,
+            hint: null,
+            tooltip: null,
+            prefix: null,
+            suffix: null,
+            icon: null,
+            copyable: false,
+            columnSpan: { default: 12 },
+            columnStart: null,
+            labelPosition: 'top',
+            wrapperClass: null,
+            inputClass: null,
+            default: null,
+            required: false,
+            disabled: false,
+            readonly: false,
+            clearWhenHidden: null,
+            validateOn: null,
+            validationDebounceMs: null,
+            errorDisplay: null,
+            inputMask: null,
+            unmaskOnSubmit: true,
+            deprecated: null,
+            conditions: {
+                visible: null,
+                disabled: null,
+                readonly: null,
+                required: null,
+                fetch: null,
+            },
+            overrides: [],
+            props: {},
+            options: [],
+            remote: null,
+        };
+
+        const divWrapper = track(
+            mount(FieldWrapper, {
+                props: { field: baseField, id: 'full-name-id' },
+            }),
+        );
+        const headerDiv = divWrapper.element.firstElementChild;
+        expect(headerDiv?.tagName).toBe('DIV');
+        expect(headerDiv?.querySelector('[data-slot="field-label"]')).not.toBeNull();
+        expect(headerDiv?.classList.contains('flex')).toBe(true);
+        expect(headerDiv?.classList.contains('gap-2')).toBe(true);
+        expect(headerDiv?.classList.contains('block')).toBe(false);
+
+        const fieldsetWrapper = track(
+            mount(FieldWrapper, {
+                props: { field: baseField, id: 'full-name-fs-id', useFieldset: true },
+            }),
+        );
+        const legend = fieldsetWrapper.get('legend[data-slot="field-label"]');
+        expect(legend.classes()).toContain('flex');
+        expect(legend.classes()).toContain('gap-2');
+        expect(legend.classes()).not.toContain('block');
+    });
+
+    it('renders FieldReviewBadge beside the control row instead of detached above when inlineLabel is true', () => {
+        const field: FieldSchema = {
+            nodeType: 'field',
+            component: 'checkbox',
+            name: 'accept_terms',
+            path: 'accept_terms',
+            label: 'Accept terms',
+            placeholder: null,
+            hint: null,
+            tooltip: null,
+            prefix: null,
+            suffix: null,
+            icon: null,
+            copyable: false,
+            columnSpan: { default: 12 },
+            columnStart: null,
+            labelPosition: null,
+            wrapperClass: null,
+            inputClass: null,
+            default: null,
+            required: false,
+            disabled: false,
+            readonly: false,
+            clearWhenHidden: null,
+            validateOn: null,
+            validationDebounceMs: null,
+            errorDisplay: null,
+            inputMask: null,
+            unmaskOnSubmit: true,
+            deprecated: null,
+            conditions: {
+                visible: null,
+                disabled: null,
+                readonly: null,
+                required: null,
+                fetch: null,
+            },
+            overrides: [],
+            props: {},
+            options: [],
+            remote: null,
+        };
+        const schema: FormSchema = {
+            id: 'inline-review',
+            version: 1,
+            contextToken: 'ctx-test',
+            errorBag: 'inline-review',
+            mode: 'single_page',
+            endpoint: { url: '/forms/demo', method: 'POST' },
+            ui: {
+                theme: 'default',
+                density: 'comfortable',
+                columns: 12,
+                gap: 4,
+                labelPosition: 'top',
+                showProgress: true,
+                dirtyGuard: false,
+                clearWhenHidden: 'on_submit',
+                timezone: 'UTC',
+                wizardNavigation: 'free',
+                errorDisplay: { strategy: 'first', placement: 'inline' },
+                modal: { size: 'lg', side: 'right', hideTitle: false },
+            },
+            validation: {
+                mode: 'on_submit',
+                usePrecognition: false,
+                endpoint: '',
+                debounceMs: 350,
+            },
+            autosave: {
+                enabled: false,
+                driver: 'null',
+                debounceMs: 1500,
+                endpoint: null,
+                ttlHours: 72,
+                pendingRestore: null,
+            },
+            drafts: {
+                enabled: false,
+                activeDraftId: null,
+                endpoint: null,
+                availableDrafts: [],
+            },
+            initialValues: {},
+            readOnlyValues: {},
+            deprecatedFields: {},
+            schema: [field],
+            actions: { position: 'footer', align: 'end', items: [] },
+            reviews: {
+                enabled: true,
+                canReview: true,
+                endpoint: '/_forms/reviews',
+                lockApprovedOnChangesRequested: true,
+                lockedFields: [],
+                flaggedFields: [],
+            },
+        };
+        const runtimeStub = {
+            schema: computed(() => schema),
+            interpolate: (text: string) => text,
+            getValue: () => false,
+            getWarnings: () => [],
+            getPositiveFeedback: () => null,
+            getInfoFeedback: () => null,
+            getActionableErrors: () => [],
+            isTouchedByUser: () => false,
+            getFieldReviews: () => [],
+            isFieldLocked: () => false,
+            submitReviewComment: vi.fn(async () => null),
+            updateReviewStatus: vi.fn(async () => null),
+            emitEvent: vi.fn(),
+            reviewComments: ref({}),
+        } as unknown as FormBuilderRuntime;
+
+        const Host = defineComponent({
+            setup() {
+                provideFormRuntime(runtimeStub);
+                return () =>
+                    h(
+                        FieldWrapper,
+                        { field, id: 'accept-terms-id', inlineLabel: true },
+                        {
+                            default: ({ id }) =>
+                                h('input', {
+                                    id,
+                                    type: 'checkbox',
+                                    'data-test': 'inline-control',
+                                }),
+                        },
+                    );
+            },
+        });
+
+        const wrapper = track(mount(Host));
+        const badges = wrapper.findAll('[data-slot="field-review-badge"]');
+        expect(badges).toHaveLength(1);
+
+        const badge = badges[0]!;
+        const controlSlotWrapper = wrapper.get('[data-test="inline-control"]').element.parentElement;
+        const controlRow = controlSlotWrapper?.parentElement;
+        expect(controlRow).not.toBeNull();
+        expect(controlRow?.classList.contains('flex')).toBe(true);
+        expect(controlRow?.classList.contains('gap-2')).toBe(true);
+        expect(controlSlotWrapper?.classList.contains('flex-1')).toBe(true);
+        expect(controlSlotWrapper?.nextElementSibling).toBe(badge.element);
+        expect(badge.element.parentElement).toBe(controlRow);
+        expect(badge.classes()).toContain('shrink-0');
+    });
 });
 
 describe('FormPresenceBanner', () => {
