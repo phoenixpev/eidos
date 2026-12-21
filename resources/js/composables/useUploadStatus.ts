@@ -13,7 +13,6 @@ import {
     CONTEXT_TOKEN_HEADER,
     FormHttpError,
     formFetch,
-    isAbortError,
 } from '../engine/http';
 import { sanitizeSameOriginUrl } from '../engine/urlSafety';
 
@@ -24,6 +23,18 @@ export const DEFAULT_POLL_MAX_MS = 5000;
 export const DEFAULT_POLL_TIMEOUT_SECONDS = 300;
 export const DEFAULT_SCAN_TIMEOUT_MESSAGE = 'Still checking. Try again later.';
 export const DEFAULT_RESCAN_NOT_ALLOWED_MESSAGE = 'This file cannot be rescanned.';
+const MAX_RETRY_AFTER_MS = 60_000;
+const MAX_POLL_JITTER_MS = 500;
+const NATIVE_DATE_NOW = Date.now;
+const NATIVE_SET_TIMEOUT = globalThis.setTimeout;
+
+function isUsingRealClock(customNow: (() => number) | undefined): boolean {
+    return (
+        customNow === undefined &&
+        Date.now === NATIVE_DATE_NOW &&
+        globalThis.setTimeout === NATIVE_SET_TIMEOUT
+    );
+}
 
 export type TempUploadWireStatus =
     | 'processing'
@@ -117,6 +128,7 @@ export interface UseUploadStatusReturn {
     polling: Readonly<Ref<boolean>>;
     paused: Readonly<Ref<boolean>>;
     rescanning: Readonly<Ref<boolean>>;
+    rescanBlocked: Readonly<Ref<boolean>>;
     timedOut: Readonly<Ref<boolean>>;
     error: Readonly<Ref<string | null>>;
     start: () => void;
@@ -254,8 +266,9 @@ export function deriveUploadItemState(
         case 'promoted':
             return 'ready';
         case 'infected':
-        case 'quarantined':
             return 'infected';
+        case 'quarantined':
+            return scan?.status === 'unscannable' ? 'rejected' : 'infected';
         case 'scan_failed':
             return 'scan_failed';
         case 'rejected':
@@ -306,6 +319,7 @@ export function useUploadStatus(options: UseUploadStatusOptions): UseUploadStatu
     const polling = shallowRef(false);
     const paused = shallowRef(false);
     const rescanning = shallowRef(false);
+    const rescanBlocked = shallowRef(false);
     const timedOut = shallowRef(false);
     const error = shallowRef<string | null>(null);
     const endpointInvalid = shallowRef(false);
@@ -363,9 +377,7 @@ export function useUploadStatus(options: UseUploadStatusOptions): UseUploadStatu
         if (controller !== null) {
             controller.abort();
         }
-        if (!disposed) {
-            rescanning.value = false;
-        }
+        rescanning.value = false;
     }
 
     function detachVisibilityListener(): void {
@@ -411,7 +423,7 @@ export function useUploadStatus(options: UseUploadStatusOptions): UseUploadStatu
         return remainingMs;
     }
 
-    function scheduleNextPoll(): void {
+    function scheduleNextPoll(retryAfterMs?: number): void {
         if (disposed || !active || paused.value || isTerminal.value || timedOut.value) {
             return;
         }
@@ -421,10 +433,24 @@ export function useUploadStatus(options: UseUploadStatusOptions): UseUploadStatu
             handleTimeout();
             return;
         }
-        const delayMs = currentDelayMs;
+        const baseDelayMs =
+            retryAfterMs !== undefined && Number.isFinite(retryAfterMs)
+                ? Math.min(Math.max(retryAfterMs, initialMs), MAX_RETRY_AFTER_MS)
+                : currentDelayMs;
         // Avoid scheduling a redundant poll right at or past the overall timeout boundary.
-        if (delayMs >= remainingMs) {
+        if (baseDelayMs >= remainingMs) {
             return;
+        }
+        let delayMs = baseDelayMs;
+        if (isUsingRealClock(options.now)) {
+            const maxJitterMs = Math.min(
+                Math.round(baseDelayMs * 0.1),
+                MAX_POLL_JITTER_MS,
+                Math.max(0, remainingMs - baseDelayMs - 1),
+            );
+            if (maxJitterMs > 0) {
+                delayMs = baseDelayMs + Math.round(Math.random() * maxJitterMs);
+            }
         }
         currentDelayMs = Math.min(currentDelayMs * 2, maxMs);
         pollTimerId = setTimeout(() => {
@@ -449,8 +475,27 @@ export function useUploadStatus(options: UseUploadStatusOptions): UseUploadStatu
             return;
         }
         paused.value = false;
-        const remainingMs = armTimeoutTimer();
-        if (remainingMs <= 0 || disposed || !active) {
+        const remainingMs = timeoutMs - (getNow() - startedAtMs);
+        if (remainingMs <= 0) {
+            clearPollTimer();
+            clearTimeoutTimer();
+            polling.value = true;
+            void executePoll().then(() => {
+                if (
+                    !disposed &&
+                    active &&
+                    !paused.value &&
+                    !isTerminal.value &&
+                    !timedOut.value &&
+                    timeoutMs - (getNow() - startedAtMs) <= 0
+                ) {
+                    handleTimeout();
+                }
+            });
+            return;
+        }
+        armTimeoutTimer();
+        if (disposed || !active) {
             return;
         }
         polling.value = true;
@@ -545,6 +590,9 @@ export function useUploadStatus(options: UseUploadStatusOptions): UseUploadStatu
 
                 error.value = null;
                 timedOut.value = false;
+                if (normalized.status !== 'scan_failed') {
+                    rescanBlocked.value = false;
+                }
                 status.value = normalized.status;
                 scan.value = normalized.scan;
                 previewUrl.value = normalized.previewUrl;
@@ -563,8 +611,7 @@ export function useUploadStatus(options: UseUploadStatusOptions): UseUploadStatu
                 if (
                     disposed ||
                     controller.signal.aborted ||
-                    pollAbortController !== controller ||
-                    isAbortError(err)
+                    pollAbortController !== controller
                 ) {
                     return false;
                 }
@@ -614,8 +661,14 @@ export function useUploadStatus(options: UseUploadStatusOptions): UseUploadStatu
                         ? err.message
                         : 'Unable to check upload status.';
 
+                const retryAfterMs =
+                    err instanceof FormHttpError &&
+                    (err.status === 429 || err.status === 503)
+                        ? err.retryAfterMs
+                        : undefined;
+
                 if (active && !paused.value && !timedOut.value) {
-                    scheduleNextPoll();
+                    scheduleNextPoll(retryAfterMs);
                 }
 
                 return false;
@@ -680,10 +733,13 @@ export function useUploadStatus(options: UseUploadStatusOptions): UseUploadStatu
             return inFlightRescan;
         }
 
-        const endpoint = sanitizeSameOriginUrl(toValue(options.rescanEndpoint));
-        if (!endpoint) {
-            error.value = 'Invalid rescan endpoint.';
-            return Promise.resolve(false);
+        const wasTimedOut = timedOut.value;
+        if (!wasTimedOut) {
+            const initialEndpoint = sanitizeSameOriginUrl(toValue(options.rescanEndpoint));
+            if (!initialEndpoint) {
+                error.value = 'Invalid rescan endpoint.';
+                return Promise.resolve(false);
+            }
         }
 
         rescanning.value = true;
@@ -694,6 +750,36 @@ export function useUploadStatus(options: UseUploadStatusOptions): UseUploadStatu
 
         const task = (async (): Promise<boolean> => {
             try {
+                if (wasTimedOut) {
+                    const polled = await pollOnce();
+                    if (
+                        disposed ||
+                        controller.signal.aborted ||
+                        rescanAbortController !== controller
+                    ) {
+                        return false;
+                    }
+                    if (!polled) {
+                        return false;
+                    }
+                    if (!isTerminal.value) {
+                        timedOut.value = false;
+                        rescanBlocked.value = false;
+                        start();
+                        return true;
+                    }
+                    if (itemState.value !== 'scan_failed') {
+                        rescanBlocked.value = false;
+                        return true;
+                    }
+                }
+
+                const endpoint = sanitizeSameOriginUrl(toValue(options.rescanEndpoint));
+                if (!endpoint) {
+                    error.value = 'Invalid rescan endpoint.';
+                    return false;
+                }
+
                 const raw = await formFetch<unknown>(endpoint, {
                     method: 'POST',
                     contextToken: toValue(options.contextToken) ?? null,
@@ -722,6 +808,7 @@ export function useUploadStatus(options: UseUploadStatusOptions): UseUploadStatu
                 paused.value = false;
                 endpointInvalid.value = false;
                 timedOut.value = false;
+                rescanBlocked.value = false;
                 error.value = null;
                 status.value = nextStatus;
                 scan.value = nextScan;
@@ -737,12 +824,18 @@ export function useUploadStatus(options: UseUploadStatusOptions): UseUploadStatu
                 if (
                     disposed ||
                     controller.signal.aborted ||
-                    rescanAbortController !== controller ||
-                    isAbortError(err)
+                    rescanAbortController !== controller
                 ) {
                     return false;
                 }
 
+                if (
+                    err instanceof FormHttpError &&
+                    err.status === 409 &&
+                    err.code === 'rescan_not_allowed'
+                ) {
+                    rescanBlocked.value = true;
+                }
                 error.value = extractRescanErrorMessage(err);
                 return false;
             } finally {
@@ -777,6 +870,7 @@ export function useUploadStatus(options: UseUploadStatusOptions): UseUploadStatu
         polling: readonly(polling),
         paused: readonly(paused),
         rescanning: readonly(rescanning),
+        rescanBlocked: readonly(rescanBlocked),
         timedOut: readonly(timedOut),
         error: readonly(error),
         start,
