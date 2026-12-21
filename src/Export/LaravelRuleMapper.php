@@ -45,12 +45,12 @@ final class LaravelRuleMapper
     /** @var list<string> */
     private const PCRE_ONLY_ESCAPES = [
         'A', 'Z', 'z', 'G', 'K', 'Q', 'E', 'X', 'R', 'h', 'H', 'v',
-        'p', 'P', 'g', 'k', 'C', 'N', 'O',
+        'p', 'P', 'g', 'k', 'C', 'N', 'O', 'o',
     ];
 
     /** @var list<string> */
     private const PCRE_ONLY_CHAR_CLASS_ESCAPES = [
-        'p', 'P', 'h', 'H', 'v', 'Q', 'E', 'R', 'X',
+        'p', 'P', 'h', 'H', 'v', 'Q', 'E', 'R', 'X', 'o',
     ];
 
     /**
@@ -159,28 +159,39 @@ final class LaravelRuleMapper
 
         $parsed = $this->parseDelimitedPattern($pcrePattern);
         if ($parsed !== null) {
-            if ($parsed['modifiers'] !== '' && $parsed['modifiers'] !== 'u') {
-                return null;
-            }
-
-            if (@preg_match($pcrePattern, '') === false) {
-                return null;
-            }
-
-            $body = $parsed['body'];
-        } else {
-            if (! $this->isValidRawPattern($pcrePattern)) {
-                return null;
-            }
-
-            $body = $pcrePattern;
+            return $this->translateParsedRegex($pcrePattern, $parsed);
         }
 
+        if (strlen($pcrePattern) > self::MAX_REGEX_LENGTH || ! $this->isSafeEcma262Body($pcrePattern)) {
+            return null;
+        }
+
+        if (! $this->isValidRawPattern($pcrePattern)) {
+            return null;
+        }
+
+        return $pcrePattern;
+    }
+
+    /**
+     * @param  array{body: string, modifiers: string}  $parsed
+     */
+    private function translateParsedRegex(string $pcrePattern, array $parsed): ?string
+    {
+        if ($parsed['modifiers'] !== '' && $parsed['modifiers'] !== 'u') {
+            return null;
+        }
+
+        $body = $parsed['body'];
         if ($body === '' || strlen($body) > self::MAX_REGEX_LENGTH) {
             return null;
         }
 
         if (! $this->isSafeEcma262Body($body)) {
+            return null;
+        }
+
+        if (@preg_match($pcrePattern, '') === false) {
             return null;
         }
 
@@ -347,7 +358,14 @@ final class LaravelRuleMapper
             return;
         }
 
-        if (in_array($format, [DateTimeInterface::ATOM, 'c', 'Y-m-d\TH:i:sP', 'Y-m-d\TH:i:sp', 'Y-m-d\TH:i:s\Z', 'Y-m-d\TH:i'], true)) {
+        if ($format === 'Y-m-d\TH:i') {
+            $state['format'] = null;
+            $this->setPattern($state, '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$');
+
+            return;
+        }
+
+        if (in_array($format, [DateTimeInterface::ATOM, 'c', 'Y-m-d\TH:i:sP', 'Y-m-d\TH:i:sp', 'Y-m-d\TH:i:s\Z'], true)) {
             $state['format'] = 'date-time';
 
             return;
@@ -469,7 +487,14 @@ final class LaravelRuleMapper
             return;
         }
 
-        $ecma = $this->translateRegexToEcma262($param);
+        $parsed = $this->parseDelimitedPattern($param);
+        if ($parsed === null) {
+            $state['hasCustomRules'] = true;
+
+            return;
+        }
+
+        $ecma = $this->translateParsedRegex($param, $parsed);
         if ($ecma === null) {
             $state['hasCustomRules'] = true;
 
@@ -758,6 +783,9 @@ final class LaravelRuleMapper
             if ($state['max'] !== null) {
                 $schema['maxLength'] = max(0, (int) $state['max']);
             }
+            if ($state['gt'] !== null || $state['lt'] !== null || $state['multipleOf'] !== null || $state['uniqueItems']) {
+                $state['hasCustomRules'] = true;
+            }
         } elseif ($effectiveType === 'integer' || $effectiveType === 'number') {
             if ($state['min'] !== null) {
                 $schema['minimum'] = $state['min'];
@@ -774,6 +802,9 @@ final class LaravelRuleMapper
             if ($state['multipleOf'] !== null) {
                 $schema['multipleOf'] = $state['multipleOf'];
             }
+            if ($state['uniqueItems']) {
+                $state['hasCustomRules'] = true;
+            }
         } elseif ($effectiveType === 'array') {
             if ($state['min'] !== null) {
                 $schema['minItems'] = max(0, (int) $state['min']);
@@ -784,8 +815,25 @@ final class LaravelRuleMapper
             if ($state['uniqueItems']) {
                 $schema['uniqueItems'] = true;
             }
-        } elseif ($effectiveType === null && $state['multipleOf'] !== null) {
-            $schema['multipleOf'] = $state['multipleOf'];
+            if ($state['gt'] !== null || $state['lt'] !== null || $state['multipleOf'] !== null) {
+                $state['hasCustomRules'] = true;
+            }
+        } elseif ($effectiveType === null) {
+            if ($state['multipleOf'] !== null) {
+                $schema['multipleOf'] = $state['multipleOf'];
+            }
+            if ($state['min'] !== null || $state['max'] !== null || $state['gt'] !== null || $state['lt'] !== null || $state['uniqueItems']) {
+                $state['hasCustomRules'] = true;
+            }
+        } elseif (
+            $state['min'] !== null
+            || $state['max'] !== null
+            || $state['gt'] !== null
+            || $state['lt'] !== null
+            || $state['multipleOf'] !== null
+            || $state['uniqueItems']
+        ) {
+            $state['hasCustomRules'] = true;
         }
 
         return $schema;
@@ -864,11 +912,13 @@ final class LaravelRuleMapper
         }
 
         $open = $pattern[0];
-        if ($open === '{') {
-            $close = '}';
-        } elseif (in_array($open, self::SYMMETRIC_DELIMITERS, true)) {
-            $close = $open;
-        } else {
+        $close = match (true) {
+            $open === '{' => '}',
+            $open === '<' => '>',
+            in_array($open, self::SYMMETRIC_DELIMITERS, true) => $open,
+            default => null,
+        };
+        if ($close === null) {
             return null;
         }
 
@@ -898,6 +948,8 @@ final class LaravelRuleMapper
         $length = strlen($pattern);
         $paired = $open !== $close;
         $depth = $paired ? 1 : 0;
+        $inCharClass = false;
+        $classStart = -1;
 
         for ($i = 1; $i < $length; $i++) {
             $ch = $pattern[$i];
@@ -907,10 +959,30 @@ final class LaravelRuleMapper
                 continue;
             }
 
-            if ($paired && $ch === $open) {
-                $depth++;
+            if ($paired) {
+                if ($inCharClass) {
+                    $isLeadingClose = $i === $classStart + 1
+                        || ($i === $classStart + 2 && $pattern[$classStart + 1] === '^');
 
-                continue;
+                    if ($ch === ']' && ! $isLeadingClose) {
+                        $inCharClass = false;
+                    }
+
+                    continue;
+                }
+
+                if ($ch === '[') {
+                    $inCharClass = true;
+                    $classStart = $i;
+
+                    continue;
+                }
+
+                if ($ch === $open) {
+                    $depth++;
+
+                    continue;
+                }
             }
 
             if ($ch === $close) {
