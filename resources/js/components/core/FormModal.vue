@@ -571,6 +571,7 @@ defineExpose({
                         :original-values="activeSchema.originalValues ?? {}"
                         :proposed-values="activeSchema.proposedValues ?? {}"
                         :labels="comparisonLabels"
+                        :base-heading-level="props.baseHeadingLevel ?? headingLevel"
                     />
 
                     <FormProvider
