@@ -92,7 +92,7 @@ final class MultiTenancyOptionProvider implements OptionProviderContract
             default => [new OptionItem('global-1', 'Global Option')],
         };
 
-        return new OptionCollection($items, false, 1, 20, count($items));
+        return new OptionCollection(items: $items, currentPage: 1, perPage: 20, hasMore: false, total: count($items));
     }
 
     public function resolveSelected(array $values, OptionContext $context): array

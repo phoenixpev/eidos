@@ -8,7 +8,6 @@ use Eidos\Forms\Contracts\TenantResolverContract;
 use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\FormBuilderRegistry;
 use Illuminate\Container\Container as IlluminateContainer;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Http\Request;
 
@@ -45,10 +44,8 @@ final class TenantContext
             $raw = $callback($request);
         } else {
             $resolver = $this->resolveContractResolver();
-            if ($resolver !== null) {
-                $configured = ! ($resolver instanceof NullTenantResolver);
-                $raw = $resolver->resolve($request);
-            }
+            $configured = ! ($resolver instanceof NullTenantResolver);
+            $raw = $resolver->resolve($request);
         }
 
         if ($raw !== null && ! is_int($raw) && ! is_string($raw)) {
@@ -161,7 +158,7 @@ final class TenantContext
         return $this->container->make(FormBuilderRegistry::class)->getTenantResolverCallback();
     }
 
-    private function resolveContractResolver(): ?TenantResolverContract
+    private function resolveContractResolver(): TenantResolverContract
     {
         if ($this->container->bound(TenantResolverContract::class)) {
             return $this->container->make(TenantResolverContract::class);
@@ -190,9 +187,7 @@ final class TenantContext
             return null;
         }
 
-        $request = $this->container->make('request');
-
-        return $request instanceof Request ? $request : null;
+        return $this->container->make('request');
     }
 
     private function readConfig(string $key, mixed $default): mixed
@@ -201,9 +196,7 @@ final class TenantContext
             return $default;
         }
 
-        $config = $this->container->make('config');
-
-        return $config instanceof ConfigRepository ? $config->get($key, $default) : $default;
+        return $this->container->make('config')->get($key, $default);
     }
 
     private static function resolveAppKey(): string
