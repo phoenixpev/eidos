@@ -5,30 +5,19 @@ declare(strict_types=1);
 namespace Eidos\Forms\Http\Controllers;
 
 use Carbon\CarbonImmutable;
-use Eidos\Forms\Contracts\ContainerContract;
-use Eidos\Forms\Contracts\FieldContract;
-use Eidos\Forms\Contracts\LookupProviderContract;
 use Eidos\Forms\Contracts\NodeContract;
-use Eidos\Forms\Contracts\OptionProviderContract;
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Exceptions\InvalidTenantContextException;
-use Eidos\Forms\Fields\AbstractField;
-use Eidos\Forms\Fields\AbstractOptionField;
-use Eidos\Forms\Fields\FileUpload;
-use Eidos\Forms\Fields\RichText;
 use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
 use Eidos\Forms\Http\Middleware\RunFormMiddleware;
-use Eidos\Forms\Layouts\BlockBuilder;
-use Eidos\Forms\Layouts\Group;
-use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\SchemaSerializer;
+use Eidos\Forms\Support\CapabilityAllowlistCollector;
 use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\ContextTokenPayload;
 use Eidos\Forms\Support\FeatureFlagGate;
 use Eidos\Forms\Support\FormErrorCode;
-use Eidos\Forms\Support\PathResolver;
 use Eidos\Forms\Support\TenantContext;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Container\Container;
@@ -157,11 +146,11 @@ final class ContextRefreshController
             }
 
             $effective = $this->resolveEffective($serializer, $form, $req, $payload, $effective);
-            $allowlists = $this->collectAllowlists(
+            $allowlists = CapabilityAllowlistCollector::collect(
                 $effective['nodes'],
                 $this->buildAuthContext($form, $req, $payload),
             );
-            $hashes = $serializer->computeHashes($form, $req, preResolvedEffective: $effective);
+            $schemaHash = $serializer->computeSchemaHash($form, $req, preResolvedEffective: $effective);
 
             $newToken = ContextSigner::issue(new ContextTokenPayload(
                 v: 1,
@@ -183,7 +172,7 @@ final class ContextRefreshController
                 allowedLookups: $allowlists['allowedLookups'],
                 allowedCreateForms: $allowlists['allowedCreateForms'],
                 tokenId: $payload->tokenId,
-                schemaHash: $hashes['schemaHash'],
+                schemaHash: $schemaHash,
                 tz: $payload->tz,
                 submissionId: $payload->submissionId,
                 editGrant: $payload->editGrant,
@@ -201,7 +190,7 @@ final class ContextRefreshController
             return new JsonResponse([
                 'contextToken' => $newToken,
                 'expiresAt' => $expiresAt,
-                'schemaHash' => $hashes['schemaHash'],
+                'schemaHash' => $schemaHash,
             ], Response::HTTP_OK, $headers);
         };
 
@@ -331,360 +320,6 @@ final class ContextRefreshController
         }
 
         return $authContext;
-    }
-
-    /**
-     * Recompute capability allowlists from effective schema nodes without serialization side effects.
-     * Mirrors SchemaSerializer::serializeNodes() visibility and editability rules.
-     *
-     * @param  list<NodeContract>  $nodes
-     * @param  array<string, mixed>  $authContext
-     * @return array{
-     *     allowedProviders: array<string, class-string<OptionProviderContract>>,
-     *     allowedUploads: list<string>,
-     *     allowedLookups: array<string, array{provider: class-string<LookupProviderContract>, mapsTo: list<string>}>,
-     *     allowedCreateForms: array<string, class-string<AbstractForm>>,
-     * }
-     */
-    private function collectAllowlists(array $nodes, array $authContext): array
-    {
-        /** @var array<string, bool> $fieldEditability */
-        $fieldEditability = [];
-        $this->collectFieldEditability(
-            nodes: $nodes,
-            authContext: $authContext,
-            trackingPrefix: null,
-            ancestorCannotSee: false,
-            ancestorCannotEdit: false,
-            editability: $fieldEditability,
-        );
-
-        /** @var array<string, class-string<OptionProviderContract>> $allowedProviders */
-        $allowedProviders = [];
-        /** @var list<string> $allowedUploads */
-        $allowedUploads = [];
-        /** @var array<string, array{provider: class-string<LookupProviderContract>, mapsTo: list<string>}> $allowedLookups */
-        $allowedLookups = [];
-        /** @var array<string, class-string<AbstractForm>> $allowedCreateForms */
-        $allowedCreateForms = [];
-
-        $this->walkAllowlists(
-            nodes: $nodes,
-            authContext: $authContext,
-            trackingPrefix: null,
-            uploadTrackingPrefix: null,
-            repeaterFramePrefixes: [],
-            ancestorCannotEdit: false,
-            fieldEditability: $fieldEditability,
-            allowedProviders: $allowedProviders,
-            allowedUploads: $allowedUploads,
-            allowedLookups: $allowedLookups,
-            allowedCreateForms: $allowedCreateForms,
-        );
-
-        return [
-            'allowedProviders' => $allowedProviders,
-            'allowedUploads' => $allowedUploads,
-            'allowedLookups' => $allowedLookups,
-            'allowedCreateForms' => $allowedCreateForms,
-        ];
-    }
-
-    /**
-     * @param  list<NodeContract>  $nodes
-     * @param  array<string, mixed>  $authContext
-     * @param  array<string, bool>  $editability
-     */
-    private function collectFieldEditability(
-        array $nodes,
-        array $authContext,
-        ?string $trackingPrefix,
-        bool $ancestorCannotSee,
-        bool $ancestorCannotEdit,
-        array &$editability,
-    ): void {
-        foreach ($nodes as $node) {
-            $cannotSee = $ancestorCannotSee || ! $this->nodeCanBeSeen($node, $authContext);
-
-            if ($node instanceof ContainerContract) {
-                $cannotEdit = $ancestorCannotEdit || ! $this->nodeCanBeEdited($node, $authContext);
-
-                if ($node instanceof BlockBuilder) {
-                    $containerPath = $this->joinPath($trackingPrefix, $node->getName());
-                    $dataKey = $node->getDataKey();
-                    foreach ($node->getBlocks() as $block) {
-                        $this->collectFieldEditability(
-                            nodes: $block->getSchema(),
-                            authContext: $authContext,
-                            trackingPrefix: "{$containerPath}.{$block->getType()}.{$dataKey}",
-                            ancestorCannotSee: $cannotSee || ! $block->canBeSeen($authContext),
-                            ancestorCannotEdit: $cannotEdit,
-                            editability: $editability,
-                        );
-                    }
-
-                    continue;
-                }
-
-                if ($node instanceof Repeater) {
-                    $containerPath = $this->joinPath($trackingPrefix, $node->getName());
-                    $this->collectFieldEditability(
-                        nodes: [...$node->getChildren(), ...$node->getPivotSchema()],
-                        authContext: $authContext,
-                        trackingPrefix: $containerPath,
-                        ancestorCannotSee: $cannotSee,
-                        ancestorCannotEdit: $cannotEdit,
-                        editability: $editability,
-                    );
-
-                    continue;
-                }
-
-                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
-                $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
-                    ? $this->joinPath($trackingPrefix, $groupPrefix)
-                    : $trackingPrefix;
-
-                $this->collectFieldEditability(
-                    nodes: $node->getChildren(),
-                    authContext: $authContext,
-                    trackingPrefix: $nextPrefix,
-                    ancestorCannotSee: $cannotSee,
-                    ancestorCannotEdit: $cannotEdit,
-                    editability: $editability,
-                );
-
-                continue;
-            }
-
-            if ($node instanceof FieldContract) {
-                $cannotEdit = $ancestorCannotEdit || ! $this->nodeCanBeEdited($node, $authContext);
-                $path = $this->joinPath($trackingPrefix, $node->getName());
-                if ($path !== '') {
-                    $allowed = ! $cannotSee && ! $cannotEdit;
-                    $editability[$path] = ($editability[$path] ?? true) && $allowed;
-                }
-            }
-        }
-    }
-
-    /**
-     * @param  list<NodeContract>  $nodes
-     * @param  array<string, mixed>  $authContext
-     * @param  list<string>  $repeaterFramePrefixes
-     * @param  array<string, bool>  $fieldEditability
-     * @param  array<string, class-string<OptionProviderContract>>  $allowedProviders
-     * @param  list<string>  $allowedUploads
-     * @param  array<string, array{provider: class-string<LookupProviderContract>, mapsTo: list<string>}>  $allowedLookups
-     * @param  array<string, class-string<AbstractForm>>  $allowedCreateForms
-     */
-    private function walkAllowlists(
-        array $nodes,
-        array $authContext,
-        ?string $trackingPrefix,
-        ?string $uploadTrackingPrefix,
-        array $repeaterFramePrefixes,
-        bool $ancestorCannotEdit,
-        array $fieldEditability,
-        array &$allowedProviders,
-        array &$allowedUploads,
-        array &$allowedLookups,
-        array &$allowedCreateForms,
-    ): void {
-        foreach ($nodes as $node) {
-            if (! $this->nodeCanBeSeen($node, $authContext)) {
-                continue;
-            }
-
-            if ($node instanceof ContainerContract) {
-                $containerCanEdit = ! $ancestorCannotEdit && $this->nodeCanBeEdited($node, $authContext);
-
-                if ($node instanceof BlockBuilder) {
-                    $containerTrackingPath = $this->joinPath($trackingPrefix, $node->getName());
-                    $containerUploadTrackingPath = $this->joinPath($uploadTrackingPrefix, $node->getName());
-                    $dataKey = $node->getDataKey();
-
-                    foreach ($node->getBlocks() as $block) {
-                        if (! $block->canBeSeen($authContext)) {
-                            continue;
-                        }
-
-                        $blockType = $block->getType();
-                        $this->walkAllowlists(
-                            nodes: $block->getSchema(),
-                            authContext: $authContext,
-                            trackingPrefix: "{$containerTrackingPath}.{$blockType}.{$dataKey}",
-                            uploadTrackingPrefix: "{$containerUploadTrackingPath}.{$blockType}.{$dataKey}",
-                            repeaterFramePrefixes: [...$repeaterFramePrefixes, $containerTrackingPath],
-                            ancestorCannotEdit: ! $containerCanEdit,
-                            fieldEditability: $fieldEditability,
-                            allowedProviders: $allowedProviders,
-                            allowedUploads: $allowedUploads,
-                            allowedLookups: $allowedLookups,
-                            allowedCreateForms: $allowedCreateForms,
-                        );
-                    }
-
-                    continue;
-                }
-
-                if ($node instanceof Repeater) {
-                    $containerTrackingPath = $this->joinPath($trackingPrefix, $node->getName());
-                    $containerUploadTrackingPath = $this->joinPath($uploadTrackingPrefix, $node->getName());
-
-                    $this->walkAllowlists(
-                        nodes: [...$node->getChildren(), ...$node->getPivotSchema()],
-                        authContext: $authContext,
-                        trackingPrefix: $containerTrackingPath,
-                        uploadTrackingPrefix: $containerUploadTrackingPath,
-                        repeaterFramePrefixes: [...$repeaterFramePrefixes, $containerTrackingPath],
-                        ancestorCannotEdit: ! $containerCanEdit,
-                        fieldEditability: $fieldEditability,
-                        allowedProviders: $allowedProviders,
-                        allowedUploads: $allowedUploads,
-                        allowedLookups: $allowedLookups,
-                        allowedCreateForms: $allowedCreateForms,
-                    );
-
-                    continue;
-                }
-
-                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
-                $nextTrackingPrefix = $groupPrefix !== null && $groupPrefix !== ''
-                    ? $this->joinPath($trackingPrefix, $groupPrefix)
-                    : $trackingPrefix;
-                $nextUploadTrackingPrefix = $groupPrefix !== null && $groupPrefix !== ''
-                    ? $this->joinPath($uploadTrackingPrefix, $groupPrefix)
-                    : $uploadTrackingPrefix;
-
-                $this->walkAllowlists(
-                    nodes: $node->getChildren(),
-                    authContext: $authContext,
-                    trackingPrefix: $nextTrackingPrefix,
-                    uploadTrackingPrefix: $nextUploadTrackingPrefix,
-                    repeaterFramePrefixes: $repeaterFramePrefixes,
-                    ancestorCannotEdit: ! $containerCanEdit,
-                    fieldEditability: $fieldEditability,
-                    allowedProviders: $allowedProviders,
-                    allowedUploads: $allowedUploads,
-                    allowedLookups: $allowedLookups,
-                    allowedCreateForms: $allowedCreateForms,
-                );
-
-                continue;
-            }
-
-            if (! $node instanceof FieldContract) {
-                continue;
-            }
-
-            $fieldCanEdit = ! $ancestorCannotEdit && $this->nodeCanBeEdited($node, $authContext);
-            if (! $fieldCanEdit) {
-                continue;
-            }
-
-            $trackingPath = $this->joinPath($trackingPrefix, $node->getName());
-
-            if ($node instanceof AbstractOptionField) {
-                $provider = $node->getOptionProvider();
-                if ($provider !== null) {
-                    $allowedProviders[$trackingPath] = $provider instanceof OptionProviderContract ? $provider::class : $provider;
-                }
-            }
-
-            if ($node instanceof RichText) {
-                $mentionsProvider = $node->getMentionsProvider();
-                if ($mentionsProvider !== null) {
-                    $mentionsProviderClass = $mentionsProvider instanceof OptionProviderContract
-                        ? $mentionsProvider::class
-                        : $mentionsProvider;
-
-                    if (class_exists($mentionsProviderClass) && is_a($mentionsProviderClass, OptionProviderContract::class, true)) {
-                        $allowedProviders["{$trackingPath}.__mentions"] = $mentionsProviderClass;
-                    }
-                }
-            }
-
-            if ($node instanceof FileUpload) {
-                $uploadTrackingPath = $this->joinPath($uploadTrackingPrefix, $node->getName());
-                if (! in_array($uploadTrackingPath, $allowedUploads, true)) {
-                    $allowedUploads[] = $uploadTrackingPath;
-                }
-            }
-
-            if ($node instanceof AbstractField) {
-                $lookup = $node->getLookup();
-                if ($lookup !== null) {
-                    $prunedMapsTo = [];
-                    foreach ($lookup['mapsTo'] as $target) {
-                        $resolvedTarget = PathResolver::resolveAbsolutePath($target, $repeaterFramePrefixes);
-                        if ($resolvedTarget === null) {
-                            continue;
-                        }
-
-                        $normalizedTarget = preg_replace('/\.\d+(?=\.)/', '', $resolvedTarget) ?? $resolvedTarget;
-                        $isEditable = array_key_exists($resolvedTarget, $fieldEditability)
-                            ? $fieldEditability[$resolvedTarget] === true
-                            : (array_key_exists($normalizedTarget, $fieldEditability) && $fieldEditability[$normalizedTarget] === true);
-
-                        if ($isEditable) {
-                            $prunedMapsTo[] = $target;
-                        }
-                    }
-
-                    if ($prunedMapsTo !== []) {
-                        $provider = $lookup['provider'];
-                        $allowedLookups[$trackingPath] = [
-                            'provider' => $provider instanceof LookupProviderContract ? $provider::class : $provider,
-                            'mapsTo' => $prunedMapsTo,
-                        ];
-                    }
-                }
-            }
-
-            if ($node instanceof AbstractOptionField) {
-                $createOptionForm = $node->getCreateOptionForm();
-                if ($createOptionForm !== null) {
-                    $childFormClass = $createOptionForm['formClass'];
-                    if (class_exists($childFormClass) && is_subclass_of($childFormClass, AbstractForm::class)) {
-                        $allowedCreateForms[$trackingPath] = $childFormClass;
-                    }
-                }
-            }
-        }
-    }
-
-    /**
-     * @param  array<string, mixed>  $context
-     */
-    private function nodeCanBeSeen(NodeContract $node, array $context): bool
-    {
-        if (method_exists($node, 'canBeSeen')) {
-            return $node->canBeSeen($context) !== false;
-        }
-
-        return true;
-    }
-
-    /**
-     * @param  array<string, mixed>  $context
-     */
-    private function nodeCanBeEdited(NodeContract $node, array $context): bool
-    {
-        if (method_exists($node, 'canBeEdited')) {
-            return $node->canBeEdited($context) !== false;
-        }
-
-        return true;
-    }
-
-    private function joinPath(?string $prefix, string $name): string
-    {
-        if ($prefix === null || $prefix === '') {
-            return $name;
-        }
-
-        return "{$prefix}.{$name}";
     }
 
     private function refreshGraceMinutes(): int
