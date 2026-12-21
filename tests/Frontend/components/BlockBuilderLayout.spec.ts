@@ -1,6 +1,6 @@
 import { mount, type VueWrapper } from '@vue/test-utils';
 import { nextTick } from 'vue';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import FormNode from '@/components/core/FormNode.vue';
 import FormProvider from '@/components/core/FormProvider.vue';
 import FormView from '@/components/core/FormView.vue';
@@ -218,8 +218,14 @@ describe('BlockBuilderLayout', () => {
 
         expect(mounted.get('[data-slot="block-builder"]').text()).toContain('No blocks added yet.');
 
-        // Open Add block popover
+        // Open Add block popover (reka-ui PopoverContent loads asynchronously on first open)
         await mounted.get('button[data-repeater-action="add"]').trigger('click');
+        await vi.waitFor(
+            () => {
+                expect(document.body.querySelector('[data-block-option="hero"]')).not.toBeNull();
+            },
+            { timeout: 3000 },
+        );
         await flush();
 
         const heroOption = document.body.querySelector<HTMLButtonElement>('[data-block-option="hero"]');
@@ -248,6 +254,12 @@ describe('BlockBuilderLayout', () => {
         expect(cloneBtn.attributes('disabled')).toBeDefined();
 
         await mounted.get('button[data-repeater-action="add"]').trigger('click');
+        await vi.waitFor(
+            () => {
+                expect(document.body.querySelector('[data-block-option="hero"]')).not.toBeNull();
+            },
+            { timeout: 3000 },
+        );
         await flush();
         const heroOptionAfter =
             document.body.querySelector<HTMLButtonElement>('[data-block-option="hero"]');
@@ -385,7 +397,9 @@ describe('BlockBuilderLayout', () => {
         expect(mountedView.find('button[data-repeater-action="add"]').exists()).toBe(false);
         expect(mountedView.find('button[data-repeater-action="remove"]').exists()).toBe(false);
         expect(mountedView.find('button[data-repeater-action="move-up"]').exists()).toBe(false);
-        expect(mountedView.text()).toContain('Read Only Hero');
+        const readOnlyHeading = mountedView.get<HTMLInputElement>('input[name="content.0.data.heading"]');
+        expect(readOnlyHeading.attributes('readonly')).toBeDefined();
+        expect(readOnlyHeading.element.value).toBe('Read Only Hero');
     });
 
     it('elevates picker popover z-index inside nested FormModal depth', async () => {
@@ -401,6 +415,12 @@ describe('BlockBuilderLayout', () => {
         await document.body
             .querySelector<HTMLButtonElement>('button[data-repeater-action="add"]')
             ?.click();
+        await vi.waitFor(
+            () => {
+                expect(document.body.querySelector('[role="menu"]')).not.toBeNull();
+            },
+            { timeout: 3000 },
+        );
         await flush();
 
         const menu = document.body.querySelector<HTMLElement>('[role="menu"]');

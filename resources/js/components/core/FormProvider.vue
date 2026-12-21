@@ -194,6 +194,9 @@ const runtime = useFormBuilder(() => props.schema, {
             case 'step-change':
                 emit('step-change', args[0] as FormBuilderEvents['step-change'][0]);
                 break;
+            case 'step-early-end':
+                emit('step-early-end', args[0] as FormBuilderEvents['step-early-end'][0]);
+                break;
             case 'validation-failed':
                 emit('validation-failed', args[0] as FormBuilderEvents['validation-failed'][0]);
                 break;

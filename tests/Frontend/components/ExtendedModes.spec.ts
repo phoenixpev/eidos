@@ -548,7 +548,9 @@ describe('Extended Modes & Core Components (2D.3)', () => {
 
     describe('FormBulkEdit', () => {
         it('supports unchanged/set/clear modes, disables clear on required fields, transforms payload, and cleans up on unmount', async () => {
-            const postSpy = vi.spyOn(router, 'post').mockImplementation(() => {});
+            const postSpy = vi.spyOn(router, 'post').mockImplementation((_url, _data, opts) => {
+                opts?.onFinish?.({} as never);
+            });
             const schema = makeSchema(
                 'bulk_edit',
                 [
