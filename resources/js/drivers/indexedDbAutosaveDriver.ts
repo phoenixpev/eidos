@@ -6,23 +6,14 @@ import type {
     AutosaveStoredEntry,
 } from '../types';
 
-export interface AutosaveDriverContextWithSubject extends AutosaveDriverContext {
-    subjectKey?: string | null;
-}
+export type AutosaveDriverContextWithSubject = AutosaveDriverContext;
 
 export interface IndexedDbAutosaveDriverOptions {
     dbName?: string;
     storeName?: string;
 }
 
-export interface IndexedDbAutosaveDriver extends AutosaveDriver {
-    save(
-        entry: AutosaveStoredEntry,
-        ctx: AutosaveDriverContextWithSubject,
-    ): Promise<AutosaveSaveResult | null>;
-    load(ctx: AutosaveDriverContextWithSubject): Promise<AutosaveStoredEntry | null>;
-    clear(ctx: AutosaveDriverContextWithSubject): Promise<void>;
-}
+export type IndexedDbAutosaveDriver = AutosaveDriver;
 
 interface StoredIndexedDbRecord extends AutosaveStoredEntry {
     key: string;

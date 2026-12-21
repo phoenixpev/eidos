@@ -5,22 +5,12 @@ import {
     shallowRef,
     toValue,
     watch,
-    type ComputedRef,
     type MaybeRefOrGetter,
 } from 'vue';
 import { cloneValue, deepEqual } from '../engine/path';
+import type { FormHistoryController } from '../types';
 
-export interface FormHistoryController {
-    canUndo: ComputedRef<boolean>;
-    canRedo: ComputedRef<boolean>;
-    undoCount: ComputedRef<number>;
-    redoCount: ComputedRef<number>;
-    undo: () => boolean;
-    redo: () => boolean;
-    record: () => void;
-    recordImmediate: () => void;
-    clear: (baseline?: Record<string, unknown>) => void;
-}
+export type { FormHistoryController };
 
 export interface UseFormHistoryOptions {
     getSnapshot: () => Record<string, unknown>;

@@ -566,6 +566,8 @@ defineExpose({
                         @option-created="emit('option-created', $event)"
                         @submit-error="emit('submit-error', $event)"
                         @shortcut-triggered="emit('shortcut-triggered', $event)"
+                        @cross-tab-update="emit('cross-tab-update', $event)"
+                        @receipt-shown="emit('receipt-shown', $event)"
                     >
                         <div :class="cn(DENSITY_CLASSES[innerDensity].formGap)">
                             <AutosaveBanner />
