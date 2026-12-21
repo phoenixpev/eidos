@@ -685,6 +685,7 @@ export function useFormBuilder(
             schema.value.schema,
             values,
             schema.value.ui.clearWhenHidden,
+            computedVariablesRef.value,
         );
         snapshot.contextToken = contextToken.value;
         if (activeActionName.value) {
@@ -1351,6 +1352,7 @@ export function useFormBuilder(
             const toClear = collectHiddenFieldsToClear(schema.value.schema, values, {
                 formDefault: schema.value.ui.clearWhenHidden,
                 phase: 'live',
+                variables: computedVariablesRef.value,
             });
 
             let changed = false;

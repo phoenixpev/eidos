@@ -1,9 +1,12 @@
 import { mount, type VueWrapper } from '@vue/test-utils';
-import { nextTick } from 'vue';
+import { h, nextTick } from 'vue';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import FormField from '@/components/core/FormField.vue';
+import { FORM_MODAL_DEPTH_KEY } from '@/components/core/FormModal.vue';
+import FormProvider from '@/components/core/FormProvider.vue';
 import SelectField from '@/components/fields/SelectField.vue';
 import { EMPTY_SELECT_SENTINEL } from '@/registry/constants';
-import type { FieldSchema } from '@/types';
+import type { CreateOptionFormConfig, FieldSchema, FormSchema } from '@/types';
 
 function makeSelectField(overrides: Partial<FieldSchema> = {}): FieldSchema {
     return {
@@ -59,6 +62,232 @@ async function flush(): Promise<void> {
     await nextTick();
     await Promise.resolve();
     await nextTick();
+}
+
+function makeCreateOptionConfig(
+    overrides: Partial<CreateOptionFormConfig> = {},
+): CreateOptionFormConfig {
+    return {
+        formId: 'create-client-form',
+        endpoint: '/_form-builder/create-client-form/schema',
+        schemaToken: 'tok_schema_client',
+        buttonLabel: '+ Create new',
+        modalTitle: 'Create new Client',
+        prefillField: 'name',
+        modalSize: 'lg',
+        modalMode: 'modal',
+        ...overrides,
+    };
+}
+
+function makeChildClientSchema(overrides: Partial<FormSchema> = {}): FormSchema {
+    return {
+        id: 'create-client-form',
+        version: 1,
+        contextToken: 'tok_child_form',
+        errorBag: 'create-client-form',
+        mode: 'modal',
+        endpoint: { url: '/clients', method: 'POST' },
+        ui: {
+            theme: 'default',
+            density: 'comfortable',
+            columns: 12,
+            gap: 4,
+            labelPosition: 'top',
+            showProgress: false,
+            dirtyGuard: true,
+            clearWhenHidden: 'on_submit',
+            timezone: 'UTC',
+            wizardNavigation: 'linear',
+            errorDisplay: { strategy: 'first', placement: 'inline' },
+            modal: { size: 'lg', side: 'right', hideTitle: false },
+        },
+        validation: {
+            mode: 'on_submit',
+            usePrecognition: false,
+            endpoint: '',
+            debounceMs: 350,
+        },
+        autosave: {
+            enabled: false,
+            driver: 'null',
+            debounceMs: 1500,
+            endpoint: null,
+            ttlHours: 72,
+            pendingRestore: null,
+        },
+        drafts: {
+            enabled: false,
+            activeDraftId: null,
+            endpoint: null,
+            availableDrafts: [],
+        },
+        initialValues: { name: '', notes: 'Default note' },
+        readOnlyValues: {},
+        deprecatedFields: {},
+        schema: [
+            {
+                nodeType: 'field',
+                component: 'text',
+                name: 'name',
+                path: 'name',
+                label: 'Client Name',
+                placeholder: null,
+                hint: null,
+                tooltip: null,
+                prefix: null,
+                suffix: null,
+                icon: null,
+                copyable: false,
+                columnSpan: { default: 12 },
+                columnStart: null,
+                labelPosition: null,
+                wrapperClass: null,
+                inputClass: null,
+                default: null,
+                required: true,
+                disabled: false,
+                readonly: false,
+                clearWhenHidden: null,
+                validateOn: null,
+                validationDebounceMs: null,
+                errorDisplay: null,
+                inputMask: null,
+                unmaskOnSubmit: true,
+                deprecated: null,
+                conditions: {
+                    visible: null,
+                    disabled: null,
+                    readonly: null,
+                    required: null,
+                    fetch: null,
+                },
+                overrides: [],
+                props: {},
+                options: [],
+                remote: null,
+            },
+        ],
+        actions: {
+            position: 'footer',
+            align: 'end',
+            items: [
+                {
+                    type: 'submit',
+                    name: 'submit',
+                    label: 'Create Client',
+                    loadingLabel: 'Creating...',
+                    variant: 'primary',
+                    icon: null,
+                    disabled: false,
+                    conditions: { visible: null, disabled: null },
+                    confirm: null,
+                    url: null,
+                    postSubmit: 'close_and_refresh_parent',
+                    preserveFields: [],
+                    reloadOnly: [],
+                },
+            ],
+        },
+        ...overrides,
+    };
+}
+
+function makeParentOrderSchema(clientField: FieldSchema): FormSchema {
+    return {
+        id: 'order-form',
+        version: 1,
+        contextToken: 'tok_parent_form',
+        errorBag: 'order-form',
+        mode: 'single_page',
+        endpoint: { url: '/orders', method: 'POST' },
+        ui: {
+            theme: 'default',
+            density: 'comfortable',
+            columns: 12,
+            gap: 4,
+            labelPosition: 'top',
+            showProgress: false,
+            dirtyGuard: true,
+            clearWhenHidden: 'on_submit',
+            timezone: 'UTC',
+            wizardNavigation: 'linear',
+            errorDisplay: { strategy: 'first', placement: 'inline' },
+            modal: { size: 'lg', side: 'right', hideTitle: false },
+        },
+        validation: {
+            mode: 'on_submit',
+            usePrecognition: false,
+            endpoint: '',
+            debounceMs: 350,
+        },
+        autosave: {
+            enabled: false,
+            driver: 'null',
+            debounceMs: 1500,
+            endpoint: null,
+            ttlHours: 72,
+            pendingRestore: null,
+        },
+        drafts: {
+            enabled: false,
+            activeDraftId: null,
+            endpoint: null,
+            availableDrafts: [],
+        },
+        initialValues: { title: 'Initial Order', client_id: null },
+        readOnlyValues: {},
+        deprecatedFields: {},
+        schema: [
+            {
+                nodeType: 'field',
+                component: 'text',
+                name: 'title',
+                path: 'title',
+                label: 'Order Title',
+                placeholder: null,
+                hint: null,
+                tooltip: null,
+                prefix: null,
+                suffix: null,
+                icon: null,
+                copyable: false,
+                columnSpan: { default: 12 },
+                columnStart: null,
+                labelPosition: null,
+                wrapperClass: null,
+                inputClass: null,
+                default: null,
+                required: false,
+                disabled: false,
+                readonly: false,
+                clearWhenHidden: null,
+                validateOn: null,
+                validationDebounceMs: null,
+                errorDisplay: null,
+                inputMask: null,
+                unmaskOnSubmit: true,
+                deprecated: null,
+                conditions: {
+                    visible: null,
+                    disabled: null,
+                    readonly: null,
+                    required: null,
+                    fetch: null,
+                },
+                overrides: [],
+                props: {},
+                options: [],
+                remote: null,
+            },
+            clientField,
+        ],
+        actions: {
+            position: 'footer',
+            align: 'end',
+            items: [],
+        },
+    };
 }
 
 describe('SelectField', () => {
@@ -683,5 +912,408 @@ describe('SelectField', () => {
             },
             { timeout: 3000 },
         );
+    });
+
+    it('renders + Create new button strictly outside role="listbox" on static non-searchable SelectField', async () => {
+        const wrapper = track(
+            mount(SelectField, {
+                attachTo: document.body,
+                props: {
+                    field: makeSelectField({
+                        name: 'client_id',
+                        path: 'client_id',
+                        label: 'Client',
+                        options: [{ value: 1, label: 'Existing Client' }],
+                        props: { searchable: false, clearable: true },
+                        createOptionForm: makeCreateOptionConfig(),
+                    }),
+                    modelValue: null,
+                    id: 'fb-order-client',
+                    errors: [],
+                    disabled: false,
+                    readonly: false,
+                    required: false,
+                    loading: false,
+                },
+            }),
+        );
+
+        expect(wrapper.findComponent({ name: 'PopoverRoot' }).exists()).toBe(true);
+        expect(wrapper.findComponent({ name: 'SelectRoot' }).exists()).toBe(false);
+
+        await wrapper.get('#fb-order-client').trigger('click');
+
+        await vi.waitFor(() => {
+            expect(document.body.querySelector('[role="listbox"]')).not.toBeNull();
+        });
+
+        const listbox = document.body.querySelector('[role="listbox"]') as HTMLElement;
+        const createBtn = document.body.querySelector(
+            '[data-slot="create-option-button"]',
+        ) as HTMLButtonElement | null;
+        expect(createBtn).not.toBeNull();
+        expect(createBtn?.textContent?.trim()).toBe('+ Create new');
+        expect(createBtn?.classList.contains('fb-touch-target')).toBe(true);
+        expect(createBtn?.querySelector('svg')).toBeNull();
+        expect(listbox.contains(createBtn)).toBe(false);
+    });
+
+    it('prefills nested JSON FormModal from search query, injects and selects createdOption, emits option-created, and restores focus', async () => {
+        const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+            const url = typeof input === 'string' ? input : input.toString();
+            if (url === '/_form-builder/create-client-form/schema') {
+                return new Response(JSON.stringify(makeChildClientSchema()), {
+                    status: 200,
+                    headers: { 'content-type': 'application/json' },
+                });
+            }
+            if (url === '/clients') {
+                expect(init?.method).toBe('POST');
+                return new Response(
+                    JSON.stringify({
+                        status: 'ok',
+                        formId: 'create-client-form',
+                        postSubmit: 'close_and_refresh_parent',
+                        initialValues: {},
+                        contextToken: 'tok_child_rotated',
+                        message: 'Client created.',
+                        reloadOnly: [],
+                        createdOption: { value: 42, label: 'Acme Corp' },
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/json' } },
+                );
+            }
+            throw new Error(`Unexpected fetch URL: ${url}`);
+        });
+        vi.stubGlobal('fetch', fetchMock);
+
+        const clientField = makeSelectField({
+            name: 'client_id',
+            path: 'client_id',
+            label: 'Client',
+            options: [{ value: 1, label: 'Globex' }],
+            props: { searchable: true, clearable: true },
+            createOptionForm: makeCreateOptionConfig(),
+        });
+
+        const providerWrapper = track(
+            mount(FormProvider, {
+                attachTo: document.body,
+                props: {
+                    schema: makeParentOrderSchema(clientField),
+                },
+                slots: {
+                    default: () => [
+                        h(FormField, { name: 'title' }),
+                        h(FormField, { name: 'client_id' }),
+                    ],
+                },
+            }),
+        );
+
+        const trigger = providerWrapper.get('#fb-order-form-client_id');
+        await trigger.trigger('click');
+        await vi.waitFor(() => {
+            expect(document.body.querySelector('input[role="combobox"]')).not.toBeNull();
+        });
+
+        const searchInput = document.body.querySelector(
+            'input[role="combobox"]',
+        ) as HTMLInputElement;
+        searchInput.value = 'Acme Corp';
+        searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+        await flush();
+
+        const createBtn = document.body.querySelector(
+            '[data-slot="create-option-button"]',
+        ) as HTMLButtonElement;
+        createBtn.click();
+
+        await vi.waitFor(
+            () => {
+                expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
+                expect(document.body.querySelector('input[name="name"]')).not.toBeNull();
+            },
+            { timeout: 3000 },
+        );
+
+        const schemaHeaders = new Headers(fetchMock.mock.calls[0]?.[1]?.headers);
+        expect(schemaHeaders.get('X-Form-Context-Token')).toBe('tok_schema_client');
+
+        const childNameInput = document.body.querySelector('input[name="name"]') as HTMLInputElement;
+        expect(childNameInput.value).toBe('Acme Corp');
+
+        const childForm = document.body.querySelector(
+            'form[data-form-id="create-client-form"]',
+        ) as HTMLFormElement;
+        childForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+
+        await vi.waitFor(
+            () => {
+                expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+            },
+            { timeout: 3000 },
+        );
+        await flush();
+
+        const submitCall = fetchMock.mock.calls.find(([url]) => String(url) === '/clients');
+        expect(submitCall).toBeDefined();
+        const submitHeaders = new Headers(submitCall?.[1]?.headers);
+        expect(submitHeaders.get('Accept')).toBe('application/json');
+        expect(submitHeaders.get('X-Inertia')).toBeNull();
+        expect(submitHeaders.get('X-Form-Context-Token')).toBe('tok_child_form');
+        expect(JSON.parse(String(submitCall?.[1]?.body))).toMatchObject({
+            name: 'Acme Corp',
+            notes: 'Default note',
+            contextToken: 'tok_child_form',
+        });
+
+        expect(providerWrapper.vm.runtime.getValue('client_id')).toBe(42);
+        expect(providerWrapper.vm.runtime.getValue('title')).toBe('Initial Order');
+        expect(trigger.text()).toContain('Acme Corp');
+        expect(providerWrapper.emitted('option-created')?.[0]).toEqual([
+            {
+                path: 'client_id',
+                option: { value: 42, label: 'Acme Corp' },
+            },
+        ]);
+
+        await vi.waitFor(() => {
+            expect(document.activeElement).toBe(trigger.element);
+        });
+
+        // Re-opening shows the newly created option inside the listbox
+        await trigger.trigger('click');
+        await vi.waitFor(() => {
+            const listbox = document.body.querySelector('[role="listbox"]');
+            expect(listbox?.textContent).toContain('Acme Corp');
+        });
+    });
+
+    it('keeps 422 validation errors strictly inside nested modal without touching parent values, errors, or dirty state', async () => {
+        const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+            const url = typeof input === 'string' ? input : input.toString();
+            if (url === '/_form-builder/create-client-form/schema') {
+                return new Response(JSON.stringify(makeChildClientSchema()), {
+                    status: 200,
+                    headers: { 'content-type': 'application/json' },
+                });
+            }
+            if (url === '/clients') {
+                return new Response(
+                    JSON.stringify({
+                        message: 'Validation failed',
+                        errors: { name: ['The client name is required.'] },
+                    }),
+                    { status: 422, headers: { 'content-type': 'application/json' } },
+                );
+            }
+            throw new Error(`Unexpected fetch URL: ${url}`);
+        });
+        vi.stubGlobal('fetch', fetchMock);
+
+        const clientField = makeSelectField({
+            name: 'client_id',
+            path: 'client_id',
+            label: 'Client',
+            options: [{ value: 1, label: 'Globex' }],
+            props: { searchable: false, clearable: true },
+            createOptionForm: makeCreateOptionConfig(),
+        });
+
+        const providerWrapper = track(
+            mount(FormProvider, {
+                attachTo: document.body,
+                props: {
+                    schema: makeParentOrderSchema(clientField),
+                },
+                slots: {
+                    default: () => [
+                        h(FormField, { name: 'title' }),
+                        h(FormField, { name: 'client_id' }),
+                    ],
+                },
+            }),
+        );
+
+        // Dirty parent form first
+        const titleInput = providerWrapper.get('input[name="title"]');
+        await titleInput.setValue('Edited Parent Order');
+        await flush();
+
+        await providerWrapper.get('#fb-order-form-client_id').trigger('click');
+        await vi.waitFor(() => {
+            expect(document.body.querySelector('[data-slot="create-option-button"]')).not.toBeNull();
+        });
+        (
+            document.body.querySelector('[data-slot="create-option-button"]') as HTMLButtonElement
+        ).click();
+
+        await vi.waitFor(
+            () => {
+                expect(
+                    document.body.querySelector('form[data-form-id="create-client-form"]'),
+                ).not.toBeNull();
+            },
+            { timeout: 3000 },
+        );
+
+        const childForm = document.body.querySelector(
+            'form[data-form-id="create-client-form"]',
+        ) as HTMLFormElement;
+        childForm.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+
+        await vi.waitFor(
+            () => {
+                const dialog = document.body.querySelector('[role="dialog"]');
+                expect(dialog).not.toBeNull();
+                expect(dialog?.textContent).toContain('The client name is required.');
+            },
+            { timeout: 3000 },
+        );
+
+        expect(providerWrapper.vm.runtime.getValue('title')).toBe('Edited Parent Order');
+        expect(providerWrapper.vm.runtime.getValue('client_id')).toBeNull();
+        expect(providerWrapper.vm.runtime.isDirty.value).toBe(true);
+        expect(providerWrapper.vm.runtime.errors.value).toEqual({});
+        expect(providerWrapper.emitted('option-created')).toBeUndefined();
+    });
+
+    it('hides + Create new when modal nesting depth reaches 3 and keeps it visible at depth 2', async () => {
+        const deepWrapper = track(
+            mount(SelectField, {
+                attachTo: document.body,
+                global: {
+                    provide: {
+                        [FORM_MODAL_DEPTH_KEY as symbol]: 3,
+                    },
+                },
+                props: {
+                    field: makeSelectField({
+                        options: [{ value: 1, label: 'One' }],
+                        props: { searchable: true },
+                        createOptionForm: makeCreateOptionConfig(),
+                    }),
+                    modelValue: null,
+                    id: 'fb-depth-3',
+                    errors: [],
+                    disabled: false,
+                    readonly: false,
+                    required: false,
+                    loading: false,
+                },
+            }),
+        );
+
+        await deepWrapper.get('#fb-depth-3').trigger('click');
+        await vi.waitFor(() => {
+            expect(document.body.querySelector('[role="listbox"]')).not.toBeNull();
+        });
+        expect(document.body.querySelector('[data-slot="create-option-button"]')).toBeNull();
+        deepWrapper.unmount();
+
+        const allowedWrapper = track(
+            mount(SelectField, {
+                attachTo: document.body,
+                global: {
+                    provide: {
+                        [FORM_MODAL_DEPTH_KEY as symbol]: 2,
+                    },
+                },
+                props: {
+                    field: makeSelectField({
+                        options: [{ value: 1, label: 'One' }],
+                        props: { searchable: true },
+                        createOptionForm: makeCreateOptionConfig(),
+                    }),
+                    modelValue: null,
+                    id: 'fb-depth-2',
+                    errors: [],
+                    disabled: false,
+                    readonly: false,
+                    required: false,
+                    loading: false,
+                },
+            }),
+        );
+
+        await allowedWrapper.get('#fb-depth-2').trigger('click');
+        await vi.waitFor(() => {
+            expect(document.body.querySelector('[role="listbox"]')).not.toBeNull();
+        });
+        expect(document.body.querySelector('[data-slot="create-option-button"]')).not.toBeNull();
+    });
+
+    it('hides + Create new when createOptionForm is null, disabled, or readonly (canEdit false)', async () => {
+        const nullConfigWrapper = track(
+            mount(SelectField, {
+                attachTo: document.body,
+                props: {
+                    field: makeSelectField({
+                        options: [{ value: 1, label: 'One' }],
+                        props: { searchable: true },
+                        createOptionForm: null,
+                    }),
+                    modelValue: null,
+                    id: 'fb-no-create',
+                    errors: [],
+                    disabled: false,
+                    readonly: false,
+                    required: false,
+                    loading: false,
+                },
+            }),
+        );
+        await nullConfigWrapper.get('#fb-no-create').trigger('click');
+        await vi.waitFor(() => {
+            expect(document.body.querySelector('[role="listbox"]')).not.toBeNull();
+        });
+        expect(document.body.querySelector('[data-slot="create-option-button"]')).toBeNull();
+        nullConfigWrapper.unmount();
+
+        const disabledWrapper = track(
+            mount(SelectField, {
+                attachTo: document.body,
+                props: {
+                    field: makeSelectField({
+                        options: [{ value: 1, label: 'One' }],
+                        props: { searchable: false },
+                        createOptionForm: makeCreateOptionConfig(),
+                    }),
+                    modelValue: null,
+                    id: 'fb-disabled-create',
+                    errors: [],
+                    disabled: true,
+                    readonly: false,
+                    required: false,
+                    loading: false,
+                },
+            }),
+        );
+        expect(disabledWrapper.findComponent({ name: 'SelectRoot' }).exists()).toBe(true);
+        expect(disabledWrapper.find('[data-slot="create-option-button"]').exists()).toBe(false);
+        disabledWrapper.unmount();
+
+        const readonlyWrapper = track(
+            mount(SelectField, {
+                attachTo: document.body,
+                props: {
+                    field: makeSelectField({
+                        options: [{ value: 1, label: 'One' }],
+                        props: { searchable: false },
+                        createOptionForm: makeCreateOptionConfig(),
+                    }),
+                    modelValue: null,
+                    id: 'fb-readonly-create',
+                    errors: [],
+                    disabled: false,
+                    readonly: true,
+                    required: false,
+                    loading: false,
+                },
+            }),
+        );
+        expect(readonlyWrapper.findComponent({ name: 'SelectRoot' }).exists()).toBe(true);
+        expect(readonlyWrapper.find('[data-slot="create-option-button"]').exists()).toBe(false);
     });
 });

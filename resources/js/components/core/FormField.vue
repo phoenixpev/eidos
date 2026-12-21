@@ -11,6 +11,7 @@ import {
 import {
     useFormBuilderRegistry,
     useFormRuntime,
+    useRepeaterRow,
 } from '../../composables/context';
 import { useField } from '../../composables/useField';
 import { DATA_SLOT } from '../../registry/constants';
@@ -97,8 +98,13 @@ const props = withDefaults(
 
 const runtime = useFormRuntime();
 const registry = useFormBuilderRegistry();
+const injectedRowScope = useRepeaterRow();
 const localSlots = useSlots();
 const providedSlots = inject<Slots>(FORM_SLOTS_KEY, {});
+
+const effectiveRowScope = computed<RepeaterRowScope | null>(() =>
+    props.rowScope !== undefined ? (props.rowScope ?? null) : injectedRowScope.value,
+);
 
 function findFieldByName(nodes: SchemaNode[], target: string): FieldSchema | null {
     for (const node of nodes) {
@@ -139,11 +145,18 @@ const fieldCtrl = useField<unknown>(
 const effectiveField = computed<FieldSchema>(() => {
     const base = resolvedField.value ?? FALLBACK_FIELD;
     const eff = fieldCtrl.effective.value;
+    // Interpolate placeholder once here (rendered directly by input components);
+    // label/hint/tooltip/prefix/suffix stay raw so FieldWrapper interpolates them
+    // strictly once with zero risk of double-interpolation template injection.
+    const placeholder =
+        eff.placeholder !== null
+            ? runtime.interpolate(eff.placeholder, effectiveRowScope.value)
+            : null;
     return {
         ...base,
         path: fieldCtrl.path.value,
         label: eff.label,
-        placeholder: eff.placeholder,
+        placeholder,
         hint: eff.hint,
         tooltip: eff.tooltip,
         prefix: eff.prefix,

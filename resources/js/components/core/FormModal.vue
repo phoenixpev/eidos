@@ -1,3 +1,10 @@
+<script lang="ts">
+import type { InjectionKey } from 'vue';
+
+export const FORM_MODAL_DEPTH_KEY: InjectionKey<number> = Symbol('eidos:form-builder:modal-depth');
+export const MAX_MODAL_NESTING_DEPTH = 3;
+</script>
+
 <script setup lang="ts">
 import { router } from '@inertiajs/vue3';
 import {
@@ -9,7 +16,7 @@ import {
     DialogTitle,
     VisuallyHidden,
 } from 'reka-ui';
-import { computed, ref, useSlots, watch, type Component } from 'vue';
+import { computed, inject, provide, ref, useSlots, watch, type Component } from 'vue';
 import {
     useFormBuilderRegistry,
     useHeadingLevel,
@@ -18,6 +25,7 @@ import {
 import { didSubmitActionReload } from '../../composables/internal/formModalSync';
 import { useFormModal, type LazySchemaRequest } from '../../composables/useFormModal';
 import { cn } from '../../engine/cn';
+import { cloneValue, isPlainObject, isSafeKey, setByPathMutable } from '../../engine/path';
 import {
     ACTION_VARIANT_CLASSES,
     DENSITY_CLASSES,
@@ -30,7 +38,9 @@ import { DATA_SLOT } from '../../registry/constants';
 import type {
     FormBuilderEvents,
     FormSchema,
+    FormSubmitMode,
     ModalSize,
+    OptionItem,
     PostSubmitBehavior,
     SlideOverSide,
     ThemeConfig,
@@ -66,6 +76,8 @@ const props = withDefaults(
         theme?: Partial<ThemeConfig>;
         baseHeadingLevel?: number;
         referenceUpdatedAt?: string | null;
+        submitMode?: FormSubmitMode;
+        initialValueOverrides?: Record<string, unknown>;
     }>(),
     {
         open: undefined,
@@ -87,6 +99,8 @@ const props = withDefaults(
         theme: undefined,
         baseHeadingLevel: undefined,
         referenceUpdatedAt: null,
+        submitMode: undefined,
+        initialValueOverrides: undefined,
     },
 );
 
@@ -102,6 +116,9 @@ const registry = useFormBuilderRegistry();
 const headingLevel = useHeadingLevel();
 const ancestorRuntime = useOptionalFormRuntime();
 const providerRef = ref<InstanceType<typeof FormProvider> | null>(null);
+
+const parentModalDepth = inject(FORM_MODAL_DEPTH_KEY, 0);
+provide(FORM_MODAL_DEPTH_KEY, parentModalDepth + 1);
 
 const hasDefaultSlot = computed<boolean>(() => Boolean(slots.default));
 
@@ -129,10 +146,27 @@ const activeSchema = computed<FormSchema | null>(() => {
     if (hasDefaultSlot.value) {
         return props.schema ?? ancestorRuntime?.schema.value ?? null;
     }
-    if (props.schema) {
-        return props.schema;
+    const base = props.schema ?? modalCtrl.schema.value;
+    if (!base) {
+        return null;
     }
-    return modalCtrl.schema.value;
+    const overrides = props.initialValueOverrides;
+    if (!overrides || Object.keys(overrides).length === 0) {
+        return base;
+    }
+    const mergedInitialValues = isPlainObject(base.initialValues)
+        ? cloneValue(base.initialValues)
+        : {};
+    for (const [key, val] of Object.entries(overrides)) {
+        if (!key || key.split('.').some((segment) => !isSafeKey(segment))) {
+            continue;
+        }
+        setByPathMutable(mergedInitialValues, key, cloneValue(val));
+    }
+    return {
+        ...base,
+        initialValues: mergedInitialValues,
+    };
 });
 
 // Track dirty state from either ancestor runtime (wrapper mode) or inner FormProvider (standalone mode)
@@ -322,12 +356,21 @@ function handleDiscardConfirmed(): void {
     forceClose();
 }
 
-function handleSubmitSuccess(payload: { formId: string; postSubmit: PostSubmitBehavior }): void {
+function handleSubmitSuccess(payload: {
+    formId: string;
+    postSubmit: PostSubmitBehavior;
+    createdOption?: OptionItem | null;
+}): void {
     const alreadyReloaded = didSubmitActionReload(payload.formId);
     emit('submit-success', payload);
     if (payload.postSubmit === 'close_and_refresh_parent') {
         forceClose();
-        if (!alreadyReloaded && props.reloadOnly.length > 0 && typeof router?.reload === 'function') {
+        if (
+            props.submitMode !== 'json' &&
+            !alreadyReloaded &&
+            props.reloadOnly.length > 0 &&
+            typeof router?.reload === 'function'
+        ) {
             router.reload({ only: props.reloadOnly });
         }
     }
@@ -486,6 +529,7 @@ defineExpose({
                         :theme="props.theme"
                         :base-heading-level="props.baseHeadingLevel ?? headingLevel"
                         :reference-updated-at="props.referenceUpdatedAt"
+                        :submit-mode="props.submitMode"
                         @field-change="emit('field-change', $event)"
                         @step-change="emit('step-change', $event)"
                         @validation-failed="emit('validation-failed', $event)"
@@ -493,6 +537,8 @@ defineExpose({
                         @autosave-status="emit('autosave-status', $event)"
                         @remote-loaded="emit('remote-loaded', $event)"
                         @submit-success="handleSubmitSuccess"
+                        @lookup-completed="emit('lookup-completed', $event)"
+                        @option-created="emit('option-created', $event)"
                         @submit-error="emit('submit-error', $event)"
                         @shortcut-triggered="emit('shortcut-triggered', $event)"
                     >
