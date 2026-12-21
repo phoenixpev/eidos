@@ -169,8 +169,8 @@ final class SchemaSerializer
         $computedVariables = $blueprint !== null
             ? $blueprint->computedVariables
             : $this->serializeComputedVariables($config);
-        $compiledFormulaAsts = $blueprint !== null ? $blueprint->formulaAsts : null;
         $hashes = $this->resolveHashesFromEffective($rawNodes, $computedVariables, $blueprint);
+        $compiledFormulaAsts = $hashes['formulaAsts'];
 
         // Draft list + optional active draft hydration.
         $availableDrafts = [];
@@ -2813,13 +2813,71 @@ final class SchemaSerializer
             ? $blueprint->computedVariables
             : $this->serializeComputedVariables($effective['config']);
 
-        return $this->resolveHashesFromEffective($effective['rawNodes'], $computedVariables, $blueprint);
+        $hashes = $this->resolveHashesFromEffective($effective['rawNodes'], $computedVariables, $blueprint);
+
+        return [
+            'schemaHash' => $hashes['schemaHash'],
+            'structureHash' => $hashes['structureHash'],
+        ];
+    }
+
+    /**
+     * Fast path returning only the deterministic canonical schemaHash without computing structureHash.
+     *
+     * @param  array{
+     *     rawNodes: list<NodeContract>,
+     *     nodes: list<NodeContract>,
+     *     config: FormConfig,
+     *     version: int,
+     *     driverFingerprint: string,
+     *     prunedPaths: list<string>,
+     *     featureGate: FeatureFlagGate|null,
+     *     featureScope: mixed,
+     * }|null  $preResolvedEffective
+     */
+    public function computeSchemaHash(AbstractForm $form, ?Request $request = null, ?array $preResolvedEffective = null): string
+    {
+        $effective = $preResolvedEffective ?? $this->resolveEffectiveSchema($form, $request, [
+            'user' => $request?->user(),
+            'record' => $form->getRecord(),
+            'form' => $form,
+            'request' => $request,
+        ]);
+
+        $blueprint = $this->resolveCompiledBlueprint(
+            $form,
+            $effective['config'],
+            $effective['rawNodes'],
+            $effective['version'],
+            $effective['driverFingerprint'],
+        );
+        if ($blueprint !== null) {
+            return $blueprint->schemaHash;
+        }
+
+        $computedVariables = $this->serializeComputedVariables($effective['config']);
+        /** @var array<string, array{expression: string, ast: array<string, mixed>, dependencies: array{fields: list<string>, variables: list<string>}}> $formulaAsts */
+        $formulaAsts = [];
+        /** @var array<string, array<string, mixed>> $conditionAsts */
+        $conditionAsts = [];
+        $staticNodes = $this->compileStaticNodes($effective['rawNodes'], null, $formulaAsts, $conditionAsts);
+
+        return SchemaHasher::hashCanonical(
+            nodes: $staticNodes,
+            computedVariables: $computedVariables,
+            formulaAsts: $formulaAsts,
+            conditionAsts: $conditionAsts,
+        );
     }
 
     /**
      * @param  list<NodeContract>  $rawNodes
      * @param  list<array{name: string, expression: string, ast: array<string, mixed>, dependencies: array{fields: list<string>, variables: list<string>}}>  $computedVariables
-     * @return array{schemaHash: string, structureHash: string}
+     * @return array{
+     *     schemaHash: string,
+     *     structureHash: string,
+     *     formulaAsts: array<string, array{expression: string, ast: array<string, mixed>, dependencies: array{fields: list<string>, variables: list<string>}}>,
+     * }
      */
     private function resolveHashesFromEffective(
         array $rawNodes,
@@ -2829,7 +2887,8 @@ final class SchemaSerializer
         if ($blueprint !== null) {
             return [
                 'schemaHash' => $blueprint->schemaHash,
-                'structureHash' => SchemaHasher::hashStructure($blueprint->nodes),
+                'structureHash' => $blueprint->structureHash,
+                'formulaAsts' => $blueprint->formulaAsts,
             ];
         }
 
@@ -2847,6 +2906,7 @@ final class SchemaSerializer
                 conditionAsts: $conditionAsts,
             ),
             'structureHash' => SchemaHasher::hashStructure($staticNodes),
+            'formulaAsts' => $formulaAsts,
         ];
     }
 
@@ -3170,6 +3230,7 @@ final class SchemaSerializer
                         formulaAsts: $formulaAsts,
                         conditionAsts: $conditionAsts,
                     ),
+                    structureHash: SchemaHasher::hashStructure($staticNodes),
                 );
             },
             forceEnabled: $forceEnabled,
@@ -3306,12 +3367,25 @@ final class SchemaSerializer
                     }
                 }
 
-                $compiled[] = [
+                $compiledNode = [
                     'nodeType' => 'field',
                     'component' => $node->getComponent(),
                     'name' => $node->getName(),
                     'path' => $fieldPath,
                 ];
+
+                if ($node instanceof MatrixField && $node->getExpandableDetailSchema() !== []) {
+                    $compiledNode['props'] = [
+                        'expandableDetailSchema' => $this->compileStaticNodes(
+                            $node->getExpandableDetailSchema(),
+                            $fieldPath,
+                            $formulaAsts,
+                            $conditionAsts,
+                        ),
+                    ];
+                }
+
+                $compiled[] = $compiledNode;
             }
         }
 

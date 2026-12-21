@@ -2,10 +2,14 @@
 
 declare(strict_types=1);
 
+use Eidos\Forms\Caching\CompiledSchemaBlueprint;
+use Eidos\Forms\Conditions\Condition;
+use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\HasColor;
 use Eidos\Forms\Contracts\HasDescription;
 use Eidos\Forms\Contracts\HasIcon;
 use Eidos\Forms\Contracts\HasLabel;
+use Eidos\Forms\Contracts\NormalizesWireValue;
 use Eidos\Forms\Contracts\OptionProviderContract;
 use Eidos\Forms\DataProviders\EloquentOptionProvider;
 use Eidos\Forms\DataProviders\EnumOptionProvider;
@@ -25,20 +29,29 @@ use Eidos\Forms\Drivers\Draft\DraftKey;
 use Eidos\Forms\Drivers\Draft\DraftPayload;
 use Eidos\Forms\Drivers\Draft\NullDraftDriver;
 use Eidos\Forms\Drivers\Draft\SessionDraftDriver;
+use Eidos\Forms\Drivers\Schema\DatabaseSchemaDriver;
+use Eidos\Forms\Drivers\Support\CacheOwnerIndex;
 use Eidos\Forms\Events\FormSubmitted;
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
+use Eidos\Forms\Exceptions\InvalidTenantContextException;
+use Eidos\Forms\Export\JsonSchemaExporter;
 use Eidos\Forms\Fields\AbstractOptionField;
 use Eidos\Forms\Fields\CheckboxGroup;
 use Eidos\Forms\Fields\Combobox;
+use Eidos\Forms\Fields\MatrixField;
 use Eidos\Forms\Fields\MultiSelect;
 use Eidos\Forms\Fields\RadioGroup;
 use Eidos\Forms\Fields\Select;
 use Eidos\Forms\Fields\TextInput;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Http\Controllers\OptionsController;
+use Eidos\Forms\SchemaSerializer;
+use Eidos\Forms\Support\SchemaHasher;
 use Eidos\Forms\Tests\Fixtures\Models\Tag;
 use Eidos\Forms\Tests\Fixtures\Models\TestUser;
 use Eidos\Forms\Validation\FormValidator;
+use Illuminate\Cache\ArrayStore;
+use Illuminate\Cache\Repository as CacheRepository;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
@@ -796,4 +809,417 @@ it('produces deterministic normalized snapshots in TestableForm::assertSchemaMat
     } finally {
         drvOptDeleteDir($tempDir);
     }
+});
+
+final class DrvOptNormalizingTextInput extends TextInput implements NormalizesWireValue
+{
+    public static int $calls = 0;
+
+    public function normalizeWireValue(mixed $value): mixed
+    {
+        self::$calls++;
+
+        return is_string($value) ? strtolower(trim($value)) : $value;
+    }
+}
+
+final class DrvOptAllowOtherSchemaForm extends AbstractForm
+{
+    public function id(): string
+    {
+        return 'drv-opt-allow-other-schema';
+    }
+
+    public function schema(): array
+    {
+        return [
+            Select::make('single_plan')
+                ->options(['free' => 'Free', 'pro' => 'Pro'])
+                ->allowOther('custom_plan'),
+            Combobox::make('combo_single')
+                ->options(['a' => 'A', 'b' => 'B'])
+                ->allowOther(),
+            Combobox::make('combo_multi')
+                ->multiple()
+                ->options(['x' => 'X', 'y' => 'Y'])
+                ->allowOther('other_combo'),
+            MultiSelect::make('multi_extras')
+                ->options(['s1' => 'S1', 's2' => 'S2'])
+                ->allowOther(),
+        ];
+    }
+
+    public function handle(mixed $data): mixed
+    {
+        return $data;
+    }
+}
+
+final class DrvOptMatrixHashForm extends AbstractForm
+{
+    /** @param list<FieldContract> $detailFields */
+    public function __construct(
+        private readonly array $detailFields,
+    ) {}
+
+    public function id(): string
+    {
+        return 'drv-opt-matrix-hash';
+    }
+
+    public function schema(): array
+    {
+        return [
+            MatrixField::make('scores')
+                ->columns([['key' => 'rating', 'type' => 'number']])
+                ->expandableDetailSchema($this->detailFields),
+        ];
+    }
+
+    public function handle(mixed $data): mixed
+    {
+        return $data;
+    }
+}
+
+it('enforces typed matching, canonical int PK validation, and qualified default valueColumn in EloquentOptionProvider', function (): void {
+    $tagNumericSlug = Tag::query()->create(['name' => 'Numeric Slug', 'slug' => '123']);
+    $ctx = new OptionContext;
+
+    // String valueColumn: '123' matches, int 123 must NEVER match string '123'.
+    $slugProvider = new EloquentOptionProvider(Tag::class, 'name', 'slug');
+    expect($slugProvider->validateValues(['123'], $ctx))->toBeTrue();
+    expect($slugProvider->validateValues([123], $ctx))->toBeFalse();
+    expect($slugProvider->resolveSelected(['123'], $ctx))->toHaveCount(1);
+    expect($slugProvider->resolveSelected([123], $ctx))->toBe([]);
+
+    // Default valueColumn (null) qualifies PK and normalizes canonical int-strings -> int.
+    $pkProvider = new EloquentOptionProvider(Tag::class, 'name');
+    $pkStr = (string) $tagNumericSlug->id;
+    expect($pkProvider->validateValues([$pkStr], $ctx))->toBeTrue();
+    expect($pkProvider->validateValues([$tagNumericSlug->id], $ctx))->toBeTrue();
+    expect(array_map(
+        static fn (OptionItem $item): int|string => $item->value,
+        $pkProvider->resolveSelected([$pkStr, $tagNumericSlug->id, 'abc', '0'.$pkStr], $ctx),
+    ))->toBe([$tagNumericSlug->id]);
+
+    // Invalid int PK inputs short-circuit before hitting SQL (avoiding pgsql SQLSTATE 22P02 / 42883).
+    DB::flushQueryLog();
+    DB::enableQueryLog();
+    try {
+        expect($pkProvider->validateValues(['abc'], $ctx))->toBeFalse();
+        expect($pkProvider->validateValues(['01'], $ctx))->toBeFalse();
+        expect($pkProvider->resolveSelected(['abc', '1abc'], $ctx))->toBe([]);
+        expect(DB::getQueryLog())->toBe([]);
+    } finally {
+        DB::disableQueryLog();
+        DB::flushQueryLog();
+    }
+
+    // Default qualified key prevents ambiguous `id` column when scope adds a JOIN.
+    $joinedProvider = new EloquentOptionProvider(
+        modelClass: Tag::class,
+        labelColumn: 'tags.name',
+        scope: static function (Builder $builder): void {
+            $builder->join('tags as other_tags', 'other_tags.id', '=', 'tags.id');
+        },
+    );
+    expect($joinedProvider->validateValues([$tagNumericSlug->id], $ctx))->toBeTrue();
+    expect($joinedProvider->resolveSelected([$tagNumericSlug->id], $ctx))->toHaveCount(1);
+
+    // Non-pgsql LIKE search uses ESCAPE '!' and rejects newline-injected column identifiers (\z anchor).
+    DB::flushQueryLog();
+    DB::enableQueryLog();
+    try {
+        $pkProvider->search(new OptionQuery(search: '100%_!'));
+        $queries = DB::getQueryLog();
+        expect($queries)->not->toBe([]);
+        expect($queries[0]['query'])->toContain("ESCAPE '!'");
+        expect($queries[0]['bindings'])->toBe(['%100!%!_!!%']);
+    } finally {
+        DB::disableQueryLog();
+        DB::flushQueryLog();
+    }
+
+    expect(static fn () => new EloquentOptionProvider(Tag::class, "name\n"))->toThrow(InvalidArgumentException::class);
+    expect((new EnumOptionProvider(DrvOptIntEnum::class))->validateValues(["1\n"], $ctx))->toBeFalse();
+});
+
+it('normalizes wire values after cleanAuthorized and before HiddenStateCleaner, including MatrixField expandable details', function (): void {
+    DrvOptNormalizingTextInput::$calls = 0;
+    $validator = app(FormValidator::class);
+
+    $trigger = DrvOptNormalizingTextInput::make('mode');
+    $secret = DrvOptNormalizingTextInput::make('secret')->canSee(false);
+    $detail = DrvOptNormalizingTextInput::make('note');
+    $matrix = MatrixField::make('scores')
+        ->columns([['key' => 'rating', 'type' => 'number']])
+        ->expandableDetailSchema([$detail]);
+    $conditional = TextInput::make('details')
+        ->visibleWhen(Condition::equals('mode', 'advanced'));
+
+    $result = $validator->validate(
+        nodes: [$trigger, $secret, $matrix, $conditional],
+        data: [
+            'mode' => '  ADVANCED  ',
+            'secret' => 'SHOULD-BE-STRIPPED',
+            'details' => 'keep me',
+            'scores' => [
+                ['rating' => 5, 'note' => '  HI THERE  '],
+            ],
+        ],
+        formId: 'drv-opt-wire-norm',
+    );
+
+    expect($result['valid'])->toBeTrue();
+    expect($result['data']['mode'])->toBe('advanced');
+    // Conditional field stays visible because HiddenStateCleaner saw the canonical normalized value.
+    expect($result['data']['details'])->toBe('keep me');
+    // Unauthorized field was stripped before wire normalization.
+    expect(array_key_exists('secret', $result['data']))->toBeFalse();
+    // Matrix expandable detail field was normalized per row.
+    expect($result['data']['scores'][0]['note'])->toBe('hi there');
+    // Normalized exactly once for mode + once for detail (not secret, not repeated on clean()).
+    expect(DrvOptNormalizingTextInput::$calls)->toBe(2);
+});
+
+it('allows custom values on multi-select Combobox with allowCustom and allowOther, and rejects non-scalars under exclusiveOptions', function (): void {
+    $validator = app(FormValidator::class);
+
+    $customMulti = Combobox::make('labels')
+        ->multiple()
+        ->allowCustom()
+        ->options(['alpha' => 'Alpha', 'beta' => 'Beta'])
+        ->allowOther();
+
+    $strictMulti = Combobox::make('strict_labels')
+        ->multiple()
+        ->options(['alpha' => 'Alpha', 'beta' => 'Beta'])
+        ->allowOther();
+
+    $exclusiveOnly = CheckboxGroup::make('choices')
+        ->options(['a' => 'A', 'none' => 'None'])
+        ->exclusiveOptions(['none']);
+
+    // Custom multi Combobox accepts free-form custom entries, static options, sentinel, and { value, other }.
+    $okCustom = $validator->validate(
+        [$customMulti],
+        ['labels' => ['alpha', 'freeform_tag', ['value' => '__other__', 'other' => 'Custom Note']]],
+        'combo-custom-ok',
+    );
+    expect($okCustom['valid'])->toBeTrue();
+
+    // Non-custom multi Combobox with allowOther still enforces static allowlist.
+    $badStrict = $validator->validate(
+        [$strictMulti],
+        ['strict_labels' => ['alpha', 'freeform_tag']],
+        'combo-strict-bad',
+    );
+    expect($badStrict['valid'])->toBeFalse();
+
+    // exclusiveOptions without allowOther rejects non-list arrays and non-scalar items.
+    $badNonList = $validator->validate([$exclusiveOnly], ['choices' => ['k' => 'a']], 'excl-nonlist');
+    expect($badNonList['valid'])->toBeFalse();
+
+    $badNonScalar = $validator->validate([$exclusiveOnly], ['choices' => ['none', ['nested' => true]]], 'excl-nonscalar');
+    expect($badNonScalar['valid'])->toBeFalse();
+
+    $badBool = $validator->validate([$exclusiveOnly], ['choices' => ['none', true]], 'excl-bool');
+    expect($badBool['valid'])->toBeFalse();
+});
+
+it('emits oneOf allowOther schemas in JsonSchemaExporter for single, combobox, and multi option fields', function (): void {
+    $schema = app(JsonSchemaExporter::class)->exportJsonSchema(DrvOptAllowOtherSchemaForm::make());
+    $props = $schema['properties'];
+
+    $expectedObjectBranch = static fn (string $sentinel): array => [
+        'type' => 'object',
+        'additionalProperties' => false,
+        'required' => ['value'],
+        'properties' => [
+            'value' => ['const' => $sentinel],
+            'other' => ['type' => 'string'],
+        ],
+    ];
+
+    expect($props['single_plan']['oneOf'])->toBe([
+        ['type' => 'string', 'enum' => ['free', 'pro']],
+        ['const' => 'custom_plan'],
+        $expectedObjectBranch('custom_plan'),
+        ['type' => 'null'],
+    ]);
+
+    expect($props['combo_single']['oneOf'])->toBe([
+        ['type' => 'string', 'enum' => ['a', 'b']],
+        ['const' => '__other__'],
+        $expectedObjectBranch('__other__'),
+        ['type' => 'null'],
+    ]);
+
+    expect($props['combo_multi']['items']['oneOf'])->toBe([
+        ['type' => 'string', 'enum' => ['x', 'y']],
+        ['const' => 'other_combo'],
+        $expectedObjectBranch('other_combo'),
+    ]);
+
+    expect($props['multi_extras']['items']['oneOf'])->toBe([
+        ['type' => 'string', 'enum' => ['s1', 's2']],
+        ['const' => '__other__'],
+        $expectedObjectBranch('__other__'),
+    ]);
+});
+
+it('guards SchemaHasher MAX_DEPTH, hashes MatrixField expandableDetailSchema, and persists structureHash on CompiledSchemaBlueprint', function (): void {
+    $deep = 'leaf';
+    for ($i = 0; $i < SchemaHasher::MAX_DEPTH + 1; $i++) {
+        $deep = ['child' => $deep];
+    }
+    expect(static fn () => SchemaHasher::hashCanonical([$deep]))->toThrow(InvalidArgumentException::class);
+
+    $deepNodes = [['component' => 'text', 'name' => 'leaf']];
+    for ($i = 0; $i < SchemaHasher::MAX_DEPTH + 1; $i++) {
+        $deepNodes = [['component' => 'section', 'name' => "s{$i}", 'children' => $deepNodes]];
+    }
+    expect(static fn () => SchemaHasher::hashStructure($deepNodes))->toThrow(InvalidArgumentException::class);
+
+    // MatrixField expandableDetailSchema changes structureHash both via SchemaHasher and SchemaSerializer.
+    $matrixA = [
+        ['component' => 'matrix', 'name' => 'scores', 'props' => ['expandableDetailSchema' => [['component' => 'text', 'name' => 'note']]]],
+    ];
+    $matrixB = [
+        ['component' => 'matrix', 'name' => 'scores', 'props' => ['expandableDetailSchema' => [['component' => 'number', 'name' => 'weight']]]],
+    ];
+    expect(SchemaHasher::hashStructure($matrixA))->not->toBe(SchemaHasher::hashStructure($matrixB));
+
+    $serializer = app(SchemaSerializer::class);
+    $formA = new DrvOptMatrixHashForm([TextInput::make('note')]);
+    $formB = new DrvOptMatrixHashForm([TextInput::make('other_note')]);
+    $hashesA = $serializer->computeHashes($formA);
+    $hashesB = $serializer->computeHashes($formB);
+    expect($hashesA['structureHash'])->not->toBe($hashesB['structureHash']);
+    expect($serializer->computeSchemaHash($formA))->toBe($hashesA['schemaHash']);
+
+    // DatabaseSchemaDriver::save() with configOverrides matches SchemaHasher explicit parameter.
+    $definition = [['component' => 'text', 'name' => 'title']];
+    $overrides = ['mode' => 'wizard'];
+    $saved = (new DatabaseSchemaDriver(DB::connection()))->save('drv-opt-ov', $definition, configOverrides: $overrides);
+    expect($saved['schema_hash'])->toBe(SchemaHasher::hashCanonical($definition, configOverrides: $overrides));
+
+    // CompiledSchemaBlueprint persists structureHash and stays backwards-compatible when omitted in fromArray().
+    $bp = new CompiledSchemaBlueprint(
+        nodes: $definition,
+        computedVariables: [],
+        formulaAsts: [],
+        conditionAsts: [],
+        driverFingerprint: 'fp-1',
+        formClass: DrvOptLocaleForm::class,
+        formKey: 'drv-opt-locale-form',
+        version: 1,
+        locale: 'en',
+        schemaHash: SchemaHasher::hashCanonical($definition),
+    );
+    expect($bp->structureHash)->toBe(SchemaHasher::hashStructure($definition));
+    expect(CompiledSchemaBlueprint::fromArray($bp->toArray())?->structureHash)->toBe($bp->structureHash);
+    $legacyArray = $bp->toArray();
+    unset($legacyArray['structureHash']);
+    expect(CompiledSchemaBlueprint::fromArray($legacyArray)?->structureHash)->toBe($bp->structureHash);
+    expect(CompiledSchemaBlueprint::fromArray([...$bp->toArray(), 'structureHash' => '']))->toBeNull();
+});
+
+it('invalidates cache entries after index eviction via CacheOwnerIndex erasure marker and normalizes tenantId', function (): void {
+    $this->travelTo(now()->startOfSecond());
+
+    $draftCache = new CacheRepository(new ArrayStore);
+    $draftDriver = new CacheDraftDriver($draftCache, 30, $this->app);
+    $draftKey = new DraftKey('evict-form', 'user:evict', null, 'tenant-a');
+    $draftDriver->save($draftKey, new DraftPayload(['secret' => 'draft-before']));
+
+    // Simulate LRU eviction of the owner index key while the draft bucket survives.
+    $draftIndexKey = 'fb:drafts:owner:'.hash('sha256', json_encode(['tenant-a', 'user:evict'], JSON_THROW_ON_ERROR));
+    $draftCache->forget($draftIndexKey);
+
+    expect($draftDriver->deleteForOwner('user:evict', ' tenant-a '))->toBe(0);
+    expect($draftDriver->find($draftKey))->toBeNull();
+    expect($draftCache->has($draftKey->cacheKey()))->toBeFalse();
+
+    // Saving again in the exact same frozen timestamp must remain readable.
+    $draftDriver->save($draftKey, new DraftPayload(['secret' => 'draft-after']));
+    expect($draftDriver->find($draftKey)?->payload)->toBe(['secret' => 'draft-after']);
+
+    // Autosave driver behaves identically on simulated index eviction.
+    $autosaveCache = new CacheRepository(new ArrayStore);
+    $autosaveDriver = new CacheAutosaveDriver($autosaveCache, 72, $this->app);
+    $autoKey = new AutosaveKey('evict-form', 'user:evict', null, null);
+    $autosaveDriver->save($autoKey, new AutosavePayload(['secret' => 'auto-before']));
+
+    $autoIndexKey = 'fb:autosave:owner:'.hash('sha256', json_encode([null, 'user:evict'], JSON_THROW_ON_ERROR));
+    $autosaveCache->forget($autoIndexKey);
+
+    expect($autosaveDriver->deleteForOwner('user:evict', '   '))->toBe(0);
+    expect($autosaveDriver->find($autoKey))->toBeNull();
+    expect($autosaveCache->has($autoKey->cacheKey()))->toBeFalse();
+
+    $autosaveDriver->save($autoKey, new AutosavePayload(['secret' => 'auto-after']));
+    expect($autosaveDriver->find($autoKey)?->payload)->toBe(['secret' => 'auto-after']);
+
+    // Invalid tenantId rejected across normalized deleteForOwner implementations.
+    expect(static fn () => $draftDriver->deleteForOwner('user:evict', '../bad'))->toThrow(InvalidTenantContextException::class);
+    expect(static fn () => $autosaveDriver->deleteForOwner('user:evict', '../bad'))->toThrow(InvalidTenantContextException::class);
+    expect(static fn () => (new DatabaseDraftDriver(DB::connection()))->deleteForOwner('user:evict', '../bad'))->toThrow(InvalidTenantContextException::class);
+    expect(static fn () => (new DatabaseAutosaveDriver(DB::connection()))->deleteForOwner('user:evict', '../bad'))->toThrow(InvalidTenantContextException::class);
+    $session = new Store('test', new ArraySessionHandler(120), 'sess_norm_err');
+    $session->start();
+    expect(static fn () => (new SessionDraftDriver($session))->deleteForOwner('user:evict', '../bad'))->toThrow(InvalidTenantContextException::class);
+
+    // track() skips rewriting indexKey when existing remaining TTL is already sufficient.
+    $writeCountingStore = new class extends ArrayStore
+    {
+        public int $indexWrites = 0;
+
+        public function put($key, $value, $seconds): bool
+        {
+            if (is_string($key) && str_starts_with($key, 'fb:ttl:owner:') && ! str_contains($key, ':erased:')) {
+                $this->indexWrites++;
+            }
+
+            return parent::put($key, $value, $seconds);
+        }
+    };
+    $ttlRepo = new CacheRepository($writeCountingStore);
+    $ttlIndex = new CacheOwnerIndex($ttlRepo, 'fb:ttl:owner:', 3600);
+    $now = Carbon\CarbonImmutable::now('UTC');
+    $ttlIndex->track('owner:ttl', null, 'fb:ttl:item:1', 3600, $now);
+    $ttlIndex->track('owner:ttl', null, 'fb:ttl:item:1', 3600, $now);
+    $ttlIndex->track('owner:ttl', null, 'fb:ttl:item:1', 1800, $now);
+    expect($writeCountingStore->indexWrites)->toBe(1);
+    $ttlIndex->track('owner:ttl', null, 'fb:ttl:item:1', 7200, $now);
+    expect($writeCountingStore->indexWrites)->toBe(2);
+
+    // Chunked getMultiple() deletes >100 tracked keys cleanly in CacheOwnerIndex.
+    $chunkStore = new class extends ArrayStore
+    {
+        /** @var list<int> */
+        public array $chunkSizes = [];
+
+        public function many(array $keys): array
+        {
+            $this->chunkSizes[] = count($keys);
+
+            return parent::many($keys);
+        }
+    };
+    $chunkRepo = new CacheRepository($chunkStore);
+    $chunkIndex = new CacheOwnerIndex($chunkRepo, 'fb:test:owner:', 3600);
+    for ($i = 0; $i < 105; $i++) {
+        $k = "fb:test:item:{$i}";
+        $chunkRepo->put($k, ['v' => $i], 3600);
+        $chunkIndex->track('owner:chunk', null, $k, 3600, $now);
+    }
+    $removed = $chunkIndex->deleteForOwner('owner:chunk', null, static function (string $key) use ($chunkRepo): int {
+        $chunkRepo->forget($key);
+
+        return 1;
+    });
+    expect($removed)->toBe(105);
+    expect($chunkStore->chunkSizes)->toBe([100, 5]);
 });

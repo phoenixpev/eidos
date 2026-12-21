@@ -132,7 +132,7 @@ final readonly class EnumOptionProvider implements OptionProviderContract
             if (
                 is_int($case->value)
                 && is_string($value)
-                && preg_match('/^-?\d+$/', $value) === 1
+                && preg_match('/^-?\d+\z/', $value) === 1
                 && (string) (int) $value === $value
                 && (int) $value === $case->value
             ) {

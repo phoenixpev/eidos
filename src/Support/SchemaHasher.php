@@ -4,8 +4,12 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Support;
 
+use InvalidArgumentException;
+
 final class SchemaHasher
 {
+    public const MAX_DEPTH = 64;
+
     private const JSON_FLAGS = JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR;
 
     /**
@@ -15,13 +19,20 @@ final class SchemaHasher
      * @param  list<array<string, mixed>>  $computedVariables
      * @param  array<string, array<string, mixed>>  $formulaAsts
      * @param  array<string, array<string, mixed>>  $conditionAsts
+     * @param  array<string, mixed>|null  $configOverrides
      */
     public static function hashCanonical(
         array $nodes,
         array $computedVariables = [],
         array $formulaAsts = [],
         array $conditionAsts = [],
+        ?array $configOverrides = null,
     ): string {
+        if ($configOverrides !== null) {
+            // Preserve the legacy conditionAsts.__config_overrides canonical slot for hash compatibility.
+            $conditionAsts['__config_overrides'] = $configOverrides;
+        }
+
         $canonical = self::canonicalize([
             'conditionAsts' => $conditionAsts,
             'computedVariables' => $computedVariables,
@@ -55,8 +66,12 @@ final class SchemaHasher
      * @param  array<mixed, mixed>  $nodes
      * @param  list<array{component: string, nodeType: string, path: string}>  $entries
      */
-    private static function collectStructureEntries(array $nodes, string $parentPath, array &$entries): void
+    private static function collectStructureEntries(array $nodes, string $parentPath, array &$entries, int $depth = 0): void
     {
+        if ($depth > self::MAX_DEPTH) {
+            throw new InvalidArgumentException('Schema nesting depth exceeds maximum of '.self::MAX_DEPTH.'.');
+        }
+
         foreach ($nodes as $node) {
             if (! is_array($node)) {
                 continue;
@@ -100,8 +115,15 @@ final class SchemaHasher
 
                     $blockNodes = $block['children'] ?? ($block['schema'] ?? null);
                     if (is_array($blockNodes)) {
-                        self::collectStructureEntries($blockNodes, $blockPrefix, $entries);
+                        self::collectStructureEntries($blockNodes, $blockPrefix, $entries, $depth + 1);
                     }
+                }
+            }
+
+            if ($component === 'matrix') {
+                $props = $node['props'] ?? null;
+                if (is_array($props) && is_array($props['expandableDetailSchema'] ?? null)) {
+                    self::collectStructureEntries($props['expandableDetailSchema'], $path, $entries, $depth + 1);
                 }
             }
 
@@ -112,7 +134,7 @@ final class SchemaHasher
             foreach (['children', 'pivotSchema'] as $nestedKey) {
                 $nested = $node[$nestedKey] ?? null;
                 if (is_array($nested)) {
-                    self::collectStructureEntries($nested, $childPrefix, $entries);
+                    self::collectStructureEntries($nested, $childPrefix, $entries, $depth + 1);
                 }
             }
         }
@@ -152,21 +174,25 @@ final class SchemaHasher
         return $prefix.'.'.$segment;
     }
 
-    private static function canonicalize(mixed $value): mixed
+    private static function canonicalize(mixed $value, int $depth = 0): mixed
     {
         if (! is_array($value)) {
             return $value;
         }
 
+        if ($depth > self::MAX_DEPTH) {
+            throw new InvalidArgumentException('Schema nesting depth exceeds maximum of '.self::MAX_DEPTH.'.');
+        }
+
         if (array_is_list($value)) {
-            return array_map(static fn (mixed $item): mixed => self::canonicalize($item), $value);
+            return array_map(static fn (mixed $item): mixed => self::canonicalize($item, $depth + 1), $value);
         }
 
         ksort($value, SORT_STRING);
 
         $sorted = [];
         foreach ($value as $key => $item) {
-            $sorted[$key] = self::canonicalize($item);
+            $sorted[$key] = self::canonicalize($item, $depth + 1);
         }
 
         return $sorted;
