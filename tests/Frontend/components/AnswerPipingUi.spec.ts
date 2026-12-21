@@ -1130,7 +1130,16 @@ describe('Answer Piping UI components', () => {
             );
             await flush();
             expect(layoutsWrapper.find('legend').exists()).toBe(false);
-            expect(layoutsWrapper.findAll('h2, h3, h4, h5, h6')).toHaveLength(0);
+            const layoutHeadings = layoutsWrapper.findAll('h2, h3, h4, h5, h6');
+            expect(layoutHeadings).toHaveLength(1);
+            expect(layoutHeadings[0]?.text()).toBe('fallback_tab_name');
+            expect(layoutHeadings[0]?.element.closest('[role="tabpanel"]')).not.toBeNull();
+            expect(layoutHeadings[0]?.element.parentElement?.classList.contains('hidden')).toBe(
+                true,
+            );
+            expect(
+                layoutHeadings[0]?.element.parentElement?.classList.contains('print:flex'),
+            ).toBe(true);
             expect(
                 layoutsWrapper.get('[data-form-step="ws_step"]').attributes('aria-labelledby'),
             ).toBeUndefined();
