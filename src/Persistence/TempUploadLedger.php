@@ -59,6 +59,13 @@ final class TempUploadLedger implements TempUploadRepositoryContract
 
     private readonly ?string $configuredTable;
 
+    /**
+     * Positive availability cache keyed by "{connection}:{table}" on this instance only.
+     *
+     * @var array<string, true>
+     */
+    private array $availableTables = [];
+
     public function __construct(
         ?Container $container = null,
         ?string $table = null,
@@ -84,6 +91,11 @@ final class TempUploadLedger implements TempUploadRepositoryContract
         return TempUpload::DEFAULT_TABLE;
     }
 
+    public function resetAvailabilityCache(): void
+    {
+        $this->availableTables = [];
+    }
+
     public function isAvailable(): bool
     {
         $table = $this->tableName();
@@ -94,11 +106,23 @@ final class TempUploadLedger implements TempUploadRepositoryContract
                 return false;
             }
 
-            if ($connection instanceof Connection) {
-                return $connection->getSchemaBuilder()->hasTable($table);
+            $connectionName = $connection instanceof Connection ? $connection->getName() : null;
+            $scope = is_string($connectionName) && $connectionName !== '' ? $connectionName : 'default';
+            $cacheKey = $scope.':'.$table;
+
+            if (isset($this->availableTables[$cacheKey])) {
+                return true;
             }
 
-            return Schema::hasTable($table);
+            $available = $connection instanceof Connection
+                ? $connection->getSchemaBuilder()->hasTable($table)
+                : Schema::hasTable($table);
+
+            if ($available) {
+                $this->availableTables[$cacheKey] = true;
+            }
+
+            return $available;
         } catch (QueryException|PDOException) {
             return false;
         }
@@ -175,6 +199,10 @@ final class TempUploadLedger implements TempUploadRepositoryContract
             return null;
         }
 
+        if ($upload->expires_at->isPast()) {
+            return null;
+        }
+
         return $upload;
     }
 
@@ -219,7 +247,15 @@ final class TempUploadLedger implements TempUploadRepositoryContract
         }
 
         if ($to === TempUploadStatus::Rejected) {
-            $this->dispatchEvent(TempUploadRejected::fromUpload($fresh));
+            $reason = null;
+            if (isset($attributes['meta']) && is_array($attributes['meta'])) {
+                $rawReason = $attributes['meta']['reject_reason'] ?? null;
+                if (is_string($rawReason) && trim($rawReason) !== '') {
+                    $reason = trim($rawReason);
+                }
+            }
+
+            $this->dispatchEvent(TempUploadRejected::fromUpload($fresh, $reason));
         } elseif ($to === TempUploadStatus::Promoted) {
             $this->dispatchEvent(TempUploadPromoted::fromUpload($fresh));
         } elseif ($to === TempUploadStatus::Expired) {
@@ -252,20 +288,48 @@ final class TempUploadLedger implements TempUploadRepositoryContract
                 break;
             }
 
+            /** @var array<string, list<TempUpload>> $rowsByStatus */
+            $rowsByStatus = [];
             foreach ($rows as $row) {
                 $lastId = $row->id;
+                $rowsByStatus[$row->status->value][] = $row;
+            }
+
+            foreach ($rowsByStatus as $statusValue => $statusRows) {
+                $statusIds = array_map(static fn (TempUpload $row): string => $row->id, $statusRows);
                 $deleted = $this->newQuery()
-                    ->where('id', $row->id)
-                    ->where('status', $row->status->value)
+                    ->whereIn('id', $statusIds)
+                    ->where('status', $statusValue)
                     ->where('expires_at', '<=', $cutoffString)
                     ->toBase()
                     ->delete();
 
-                if ($deleted === 1) {
-                    $pruned++;
-                    if (in_array($row->status, self::EXPIRABLE_ON_PRUNE, true)) {
-                        $this->dispatchEvent(TempUploadExpired::fromUpload($row));
+                $pruned += $deleted;
+
+                $statusEnum = TempUploadStatus::tryFrom($statusValue);
+                if ($deleted <= 0 || $statusEnum === null || ! in_array($statusEnum, self::EXPIRABLE_ON_PRUNE, true)) {
+                    continue;
+                }
+
+                /** @var array<string, true> $remainingMap */
+                $remainingMap = [];
+                if ($deleted !== count($statusIds)) {
+                    $remaining = $this->newQuery()
+                        ->whereIn('id', $statusIds)
+                        ->pluck('id');
+                    foreach ($remaining as $remainingId) {
+                        if (is_string($remainingId)) {
+                            $remainingMap[$remainingId] = true;
+                        }
                     }
+                }
+
+                foreach ($statusRows as $statusRow) {
+                    if (isset($remainingMap[$statusRow->id])) {
+                        continue;
+                    }
+
+                    $this->dispatchEvent(TempUploadExpired::fromUpload($statusRow));
                 }
             }
 
@@ -301,19 +365,21 @@ final class TempUploadLedger implements TempUploadRepositoryContract
                 break;
             }
 
+            /** @var list<string> $ids */
+            $ids = [];
             foreach ($rows as $row) {
                 $lastId = $row->id;
-                $deleteQuery = $this->newQuery()
-                    ->where('id', $row->id)
-                    ->where('status', TempUploadStatus::Quarantined->value)
-                    ->toBase();
-
-                $this->applyQuarantineCutoff($deleteQuery, $cutoffString);
-
-                if ($deleteQuery->delete() === 1) {
-                    $pruned++;
-                }
+                $ids[] = $row->id;
             }
+
+            $deleteQuery = $this->newQuery()
+                ->whereIn('id', $ids)
+                ->where('status', TempUploadStatus::Quarantined->value)
+                ->toBase();
+
+            $this->applyQuarantineCutoff($deleteQuery, $cutoffString);
+
+            $pruned += $deleteQuery->delete();
 
             if ($rows->count() < self::PRUNE_CHUNK_SIZE) {
                 break;

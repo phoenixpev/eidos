@@ -159,6 +159,10 @@ final class ClamdClient
                 $totalSent += $chunkLength;
             }
 
+            if ($totalSent !== $targetSize) {
+                return ScanResult::error('truncated_read', engine: self::ENGINE);
+            }
+
             $terminatorStatus = $this->writeAll($socket, pack('N', 0), $deadline);
             if ($terminatorStatus !== 'ok') {
                 return $this->handleWriteFailure($socket, $terminatorStatus, $deadline);
@@ -371,6 +375,7 @@ final class ClamdClient
     private function readResponse(mixed $socket, float $deadline): array
     {
         $buffer = '';
+        $terminatedByNull = false;
 
         while (true) {
             if (! $this->applyRemainingTimeout($socket, $deadline)) {
@@ -399,6 +404,7 @@ final class ClamdClient
             $nullPos = strpos($chunk, "\0");
             if ($nullPos !== false) {
                 $buffer .= substr($chunk, 0, $nullPos);
+                $terminatedByNull = true;
 
                 break;
             }
@@ -416,6 +422,10 @@ final class ClamdClient
 
         if ($buffer === '') {
             return ['response' => '', 'reason' => 'empty_response'];
+        }
+
+        if (! $terminatedByNull) {
+            return ['response' => '', 'reason' => 'truncated_response'];
         }
 
         return ['response' => $buffer, 'reason' => null];

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Eidos\Forms\Jobs;
 
 use Closure;
+use Eidos\Forms\Enums\TempUploadStatus;
 use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Scanning\ScanCoordinator;
 use Eidos\Forms\Support\TenantContext;
@@ -14,6 +15,7 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\Jobs\SyncJob;
 use Illuminate\Support\Facades\Log;
+use RuntimeException;
 use Throwable;
 
 final class ScanTempUploadJob implements ShouldQueue
@@ -52,11 +54,10 @@ final class ScanTempUploadJob implements ShouldQueue
             ? $container->make(FormBuilderRegistry::class)
             : null;
         $previousResolver = $registry?->getTenantResolverCallback();
+        $normalizedTenantId = TenantContext::normalize($this->tenantId);
         $teardown = null;
 
         try {
-            $normalizedTenantId = TenantContext::normalize($this->tenantId);
-
             if ($registry !== null) {
                 $registry->resolveTenantUsing(static fn (): ?string => $normalizedTenantId);
                 $initializer = $registry->getJobTenantInitializer();
@@ -76,9 +77,8 @@ final class ScanTempUploadJob implements ShouldQueue
             $overrides = $this->effectiveOverrides();
             $jobAttempt = $this->attempts();
             $attempt = max($jobAttempt > 0 ? $jobAttempt : 1, $upload->scan_attempts + 1);
-            $canReleaseForRetry = $this->job !== null
-                && ! ($this->job instanceof SyncJob)
-                && $attempt < max(1, $this->tries);
+            $isAsyncJob = $this->job !== null && ! ($this->job instanceof SyncJob);
+            $canReleaseForRetry = $isAsyncJob && $attempt < max(1, $this->tries);
 
             $outcome = $coordinator->runScanAttempt(
                 upload: $upload,
@@ -87,12 +87,31 @@ final class ScanTempUploadJob implements ShouldQueue
                 canReleaseForRetry: $canReleaseForRetry,
             );
 
-            if ($outcome['retry'] && $this->job !== null && ! ($this->job instanceof SyncJob)) {
+            if ($outcome['retry'] && $isAsyncJob) {
                 $delayIndex = max(0, $attempt - 1);
                 $delay = $this->backoffSeconds[$delayIndex]
                     ?? ($this->backoffSeconds !== [] ? $this->backoffSeconds[count($this->backoffSeconds) - 1] : 90);
 
                 $this->release(max(1, $delay));
+
+                return;
+            }
+
+            if (
+                $isAsyncJob
+                && $outcome['upload'] !== null
+                && $outcome['upload']->status === TempUploadStatus::ScanFailed
+            ) {
+                $this->logError($container, 'Upload scan job exhausted attempts and ended in scan_failed.', [
+                    'upload_id' => $this->uploadId,
+                    'tenant_id' => $normalizedTenantId,
+                    'driver' => $outcome['upload']->scan_driver ?? $this->driver,
+                    'attempts' => $attempt,
+                ]);
+
+                $this->fail(new RuntimeException(
+                    "Upload scan failed after {$attempt} attempt(s) for upload [{$this->uploadId}].",
+                ));
             }
         } finally {
             if ($teardown instanceof Closure) {
@@ -101,7 +120,9 @@ final class ScanTempUploadJob implements ShouldQueue
                 } catch (Throwable $teardownException) {
                     $this->logError($container, 'Upload scan job tenant teardown failed.', [
                         'upload_id' => $this->uploadId,
+                        'tenant_id' => $normalizedTenantId,
                         'driver' => $this->driver,
+                        'attempts' => $this->attempts(),
                         'exception' => $teardownException::class,
                     ]);
                 }
@@ -118,14 +139,22 @@ final class ScanTempUploadJob implements ShouldQueue
             ? $container->make(FormBuilderRegistry::class)
             : null;
         $previousResolver = $registry?->getTenantResolverCallback();
+        $normalizedTenantId = TenantContext::normalize($this->tenantId);
+        $attempts = $this->attempts();
         $teardown = null;
+
+        $this->logError($container, 'Upload scan job failed.', [
+            'upload_id' => $this->uploadId,
+            'tenant_id' => $normalizedTenantId,
+            'driver' => $this->driver,
+            'attempts' => $attempts,
+            'exception' => $exception::class,
+        ]);
 
         try {
             if (! $container->bound(ScanCoordinator::class)) {
                 return;
             }
-
-            $normalizedTenantId = TenantContext::normalize($this->tenantId);
 
             if ($registry !== null) {
                 $registry->resolveTenantUsing(static fn (): ?string => $normalizedTenantId);
@@ -149,7 +178,9 @@ final class ScanTempUploadJob implements ShouldQueue
         } catch (Throwable $hookException) {
             $this->logError($container, 'Upload scan job failed() handler threw an error.', [
                 'upload_id' => $this->uploadId,
+                'tenant_id' => $normalizedTenantId,
                 'driver' => $this->driver,
+                'attempts' => $attempts,
                 'exception' => $hookException::class,
             ]);
         } finally {
@@ -159,7 +190,9 @@ final class ScanTempUploadJob implements ShouldQueue
                 } catch (Throwable $teardownException) {
                     $this->logError($container, 'Upload scan job failed() tenant teardown failed.', [
                         'upload_id' => $this->uploadId,
+                        'tenant_id' => $normalizedTenantId,
                         'driver' => $this->driver,
+                        'attempts' => $attempts,
                         'exception' => $teardownException::class,
                     ]);
                 }
