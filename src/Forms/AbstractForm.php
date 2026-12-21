@@ -2319,6 +2319,8 @@ abstract class AbstractForm
                         dispatchEvent: true,
                         subject: $this->record,
                         payload: $persistable,
+                        form: $this,
+                        nodes: $nodes,
                     );
                     $this->lastStoredSubmission = $storedSubmission;
                 }
