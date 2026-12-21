@@ -890,7 +890,15 @@ describe('SoftWarnings (Sub-Epic 2D.2)', () => {
             await flush();
 
             expect(trigger.attributes('aria-expanded')).toBe('true');
-            expect(findElementByZIndex('58')).toBeDefined();
+            await vi.waitFor(
+                () => {
+                    expect(findElementByZIndex('58')).toBeDefined();
+                    expect(
+                        document.body.querySelector<HTMLElement>('[role="dialog"]'),
+                    ).not.toBeNull();
+                },
+                { timeout: 3000 },
+            );
 
             const dialog = document.body.querySelector<HTMLElement>('[role="dialog"]');
             expect(dialog).not.toBeNull();
@@ -957,7 +965,12 @@ describe('SoftWarnings (Sub-Epic 2D.2)', () => {
                     .get('button[aria-label="Validation error for Discount"]')
                     .trigger('click');
                 await flush();
-                expect(findElementByZIndex(expected)).toBeDefined();
+                await vi.waitFor(
+                    () => {
+                        expect(findElementByZIndex(expected)).toBeDefined();
+                    },
+                    { timeout: 3000 },
+                );
                 tooltipWrapper.unmount();
                 document.body.innerHTML = '';
 
@@ -987,10 +1000,16 @@ describe('SoftWarnings (Sub-Epic 2D.2)', () => {
                 );
                 await selectWrapper.get(`#fb-select-z-${depth}`).trigger('click');
                 await flush();
-                expect(
-                    document.body.querySelector<HTMLElement>('[data-reka-popper-content-wrapper]')
-                        ?.style.zIndex,
-                ).toBe(expected);
+                await vi.waitFor(
+                    () => {
+                        expect(
+                            document.body.querySelector<HTMLElement>(
+                                '[data-reka-popper-content-wrapper]',
+                            )?.style.zIndex,
+                        ).toBe(expected);
+                    },
+                    { timeout: 3000 },
+                );
                 selectWrapper.unmount();
                 document.body.innerHTML = '';
 
@@ -1019,10 +1038,16 @@ describe('SoftWarnings (Sub-Epic 2D.2)', () => {
                 );
                 await multiWrapper.get(`#fb-multi-z-${depth}`).trigger('click');
                 await flush();
-                expect(
-                    document.body.querySelector<HTMLElement>('[data-reka-popper-content-wrapper]')
-                        ?.style.zIndex,
-                ).toBe(expected);
+                await vi.waitFor(
+                    () => {
+                        expect(
+                            document.body.querySelector<HTMLElement>(
+                                '[data-reka-popper-content-wrapper]',
+                            )?.style.zIndex,
+                        ).toBe(expected);
+                    },
+                    { timeout: 3000 },
+                );
                 multiWrapper.unmount();
                 document.body.innerHTML = '';
 
@@ -1051,10 +1076,16 @@ describe('SoftWarnings (Sub-Epic 2D.2)', () => {
                 );
                 await comboWrapper.get('button[aria-label="Toggle options"]').trigger('click');
                 await flush();
-                expect(
-                    document.body.querySelector<HTMLElement>('[data-reka-popper-content-wrapper]')
-                        ?.style.zIndex,
-                ).toBe(expected);
+                await vi.waitFor(
+                    () => {
+                        expect(
+                            document.body.querySelector<HTMLElement>(
+                                '[data-reka-popper-content-wrapper]',
+                            )?.style.zIndex,
+                        ).toBe(expected);
+                    },
+                    { timeout: 3000 },
+                );
             },
         );
     });
