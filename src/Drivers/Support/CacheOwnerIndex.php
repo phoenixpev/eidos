@@ -14,11 +14,21 @@ use Illuminate\Support\Str;
 
 /**
  * Shared best-effort per-owner cache index with short LockProvider serialization,
- * chunked getMultiple() erasure, and a per-owner erasure generation marker checked on read.
+ * bounded TTL-slack write coalescing, a per-owner tracked-key cap, chunked getMultiple()
+ * erasure, and a per-owner erasure generation marker checked on read.
+ *
+ * Entries evicted under `maxTrackedKeys` keep index memory and write cost bounded while
+ * remaining invalidated on read if `deleteForOwner()` runs, because `deleteForOwner()`
+ * rotates the per-owner `_erasureGen` marker regardless of index contents (for at least
+ * `$markerTtlSeconds`, or longer when retained index entries expire later).
  */
 final class CacheOwnerIndex
 {
     public const ERASURE_GEN_KEY = '_erasureGen';
+
+    public const DEFAULT_MAX_TRACKED_KEYS = 500;
+
+    private const MAX_TTL_SLACK_SECONDS = 300;
 
     private const GET_MULTIPLE_CHUNK_SIZE = 100;
 
@@ -28,12 +38,16 @@ final class CacheOwnerIndex
 
     private readonly int $markerTtlSeconds;
 
+    private readonly int $maxTrackedKeys;
+
     public function __construct(
         private readonly CacheRepository $cache,
         private readonly string $prefix,
         int $markerTtlSeconds,
+        int $maxTrackedKeys = self::DEFAULT_MAX_TRACKED_KEYS,
     ) {
         $this->markerTtlSeconds = max(1, $markerTtlSeconds);
+        $this->maxTrackedKeys = max(1, $maxTrackedKeys);
     }
 
     public function currentGeneration(string $ownerKey, ?string $tenantId): ?string
@@ -62,9 +76,12 @@ final class CacheOwnerIndex
         int $ttlSeconds,
         CarbonImmutable $now,
     ): void {
-        $newExpiry = $now->getTimestamp() + max(1, $ttlSeconds);
+        $ttl = max(1, $ttlSeconds);
+        $slack = min(self::MAX_TTL_SLACK_SECONDS, max(1, intdiv($ttl, 10)));
+        $newExpiry = $now->getTimestamp() + $ttl;
+        $storedExpiry = $newExpiry + $slack;
 
-        $this->withLock($ownerKey, $tenantId, function () use ($ownerKey, $tenantId, $cacheKey, $newExpiry, $now): void {
+        $this->withLock($ownerKey, $tenantId, function () use ($ownerKey, $tenantId, $cacheKey, $newExpiry, $storedExpiry, $now): void {
             $indexKey = $this->indexKey($ownerKey, $tenantId);
             $index = $this->readIndex($indexKey, $now);
 
@@ -72,7 +89,23 @@ final class CacheOwnerIndex
                 return;
             }
 
-            $index[$cacheKey] = $newExpiry;
+            $index[$cacheKey] = $storedExpiry;
+
+            $excess = count($index) - $this->maxTrackedKeys;
+            if ($excess > 0) {
+                asort($index, SORT_NUMERIC);
+                foreach (array_keys($index) as $candidateKey) {
+                    if ($candidateKey === $cacheKey) {
+                        continue;
+                    }
+
+                    unset($index[$candidateKey]);
+                    if (--$excess === 0) {
+                        break;
+                    }
+                }
+            }
+
             $this->writeIndex($indexKey, $index, $now);
         });
     }
