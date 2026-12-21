@@ -89,6 +89,7 @@ export function useAutosave(options: UseAutosaveOptions): AutosaveController {
             contextToken: toValue(options.contextToken),
             ttlHours: cfg.ttlHours,
             clientTabId,
+            storageScope: cfg.storageScope ?? null,
             signal,
         };
     }
