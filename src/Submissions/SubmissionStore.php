@@ -198,13 +198,21 @@ final class SubmissionStore
     }
 
     /**
+     * Mark a submission as completed.
+     *
+     * Callers passing `$payload` should also pass `$form` so excluded/sensitive fields
+     * are re-pruned and `storePayload = false` is respected.
+     *
      * @param  array<string, mixed>|null  $payload
+     * @param  list<NodeContract>|null  $nodes  Optional pre-resolved schema nodes.
      */
     public function markCompleted(
         FormSubmission $submission,
         bool $dispatchEvent = true,
         ?Model $subject = null,
         ?array $payload = null,
+        ?AbstractForm $form = null,
+        ?array $nodes = null,
     ): FormSubmission {
         $submission->processing_status = 'completed';
         $submission->processed_at = CarbonImmutable::now('UTC');
@@ -216,7 +224,17 @@ final class SubmissionStore
         }
 
         if ($payload !== null) {
-            $submission->payload = $payload;
+            if ($form !== null) {
+                $submissionConfig = $this->resolveSubmissionConfig($form);
+                if ($submissionConfig === null || $submissionConfig->storePayload) {
+                    $resolvedNodes = $nodes ?? $form->resolvedSchema();
+                    $filteredPayload = $payload;
+                    $this->pruneExcludedValues($resolvedNodes, $payload, $filteredPayload, null);
+                    $submission->payload = $filteredPayload;
+                }
+            } elseif ($submission->payload !== null) {
+                $submission->payload = $payload;
+            }
         }
 
         $submission->save();
