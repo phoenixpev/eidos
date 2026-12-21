@@ -48,7 +48,7 @@ const resolvedLabel = computed<string | null>(() => {
         return null;
     }
     const interpolated = runtime.interpolate(raw, effectiveRowScope.value);
-    return interpolated.length > 0 ? interpolated : null;
+    return interpolated.trim().length > 0 ? interpolated : null;
 });
 
 const resolvedDescription = computed<string | null>(() => {
@@ -57,7 +57,7 @@ const resolvedDescription = computed<string | null>(() => {
         return null;
     }
     const interpolated = runtime.interpolate(raw, effectiveRowScope.value);
-    return interpolated.length > 0 ? interpolated : null;
+    return interpolated.trim().length > 0 ? interpolated : null;
 });
 
 const containerState = computed(() =>

@@ -1,12 +1,13 @@
 import { mount, type VueWrapper } from '@vue/test-utils';
 import { defineComponent, h, nextTick, type PropType } from 'vue';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import FormProvider from '@/components/core/FormProvider.vue';
 import FormRenderer from '@/components/core/FormRenderer.vue';
 import AlertElement from '@/components/fields/display/AlertElement.vue';
 import HeadingElement from '@/components/fields/display/HeadingElement.vue';
 import ParagraphElement from '@/components/fields/display/ParagraphElement.vue';
 import SummaryElement from '@/components/fields/display/SummaryElement.vue';
+import FieldWrapper from '@/components/fields/shared/FieldWrapper.vue';
 import FieldsetLayout from '@/components/layouts/FieldsetLayout.vue';
 import GroupLayout from '@/components/layouts/GroupLayout.vue';
 import SectionLayout from '@/components/layouts/SectionLayout.vue';
@@ -247,6 +248,7 @@ describe('Answer Piping UI components', () => {
     afterEach(() => {
         wrappers.splice(0).forEach((w) => w.unmount());
         document.body.innerHTML = '';
+        vi.unstubAllGlobals();
     });
 
     describe('standalone mounting without FormProvider', () => {
@@ -929,6 +931,468 @@ describe('Answer Piping UI components', () => {
             await flush();
             expect(wrapper.text()).toContain(`${XSS_SCRIPT} (Beta LLC)`);
             expect(wrapper.text()).toContain(`${TEMPLATE_INJECTION} (Beta LLC)`);
+        });
+    });
+
+    describe('Gate 2D.1 WCAG 2.2 AA and sensitivity guards', () => {
+        it('omits props.sensitive === true fields alongside hidden and password in SummaryElement', async () => {
+            const summaryNode = makeDisplay('summary', { title: 'Review' });
+            const schema = makeSchema({
+                schema: [
+                    makeField({ name: 'company', path: 'company', label: 'Company' }),
+                    makeField({
+                        name: 'hidden_token',
+                        path: 'hidden_token',
+                        component: 'hidden',
+                        label: 'Hidden Token',
+                    }),
+                    makeField({
+                        name: 'password',
+                        path: 'password',
+                        component: 'password',
+                        label: 'Password',
+                    }),
+                    makeField({
+                        name: 'api_key',
+                        path: 'api_key',
+                        label: 'API Key',
+                        props: { sensitive: true },
+                    }),
+                ],
+                initialValues: {
+                    company: 'Acme',
+                    hidden_token: 'hidden_secret_123',
+                    password: PASSWORD_VALUE,
+                    api_key: SENSITIVE_VALUE,
+                },
+            });
+
+            const wrapper = track(
+                mount(FormProvider, {
+                    attachTo: document.body,
+                    props: { schema },
+                    slots: { default: () => h(SummaryElement, { node: summaryNode }) },
+                }),
+            );
+            await flush();
+
+            const labels = wrapper.findAll('dt').map((dt) => dt.text());
+            expect(labels).toEqual(['Company']);
+            expect(wrapper.text()).toContain('Acme');
+            expect(wrapper.text()).not.toContain('hidden_secret_123');
+            expect(wrapper.text()).not.toContain(PASSWORD_VALUE);
+            expect(wrapper.text()).not.toContain(SENSITIVE_VALUE);
+        });
+
+        it('omits HeadingElement heading tag and AlertElement live region when interpolated content is empty or whitespace', async () => {
+            const headingNode = makeDisplay('heading', {
+                text: '{{ first }} {{ last }}',
+                description: '   ',
+            });
+            const alertNode = makeDisplay('alert', {
+                variant: 'info',
+                title: '{{ first }} {{ last }}',
+                body: '{{ password }}',
+            });
+
+            const schema = makeSchema({
+                schema: [
+                    makeField({ name: 'first', path: 'first', label: 'First' }),
+                    makeField({ name: 'last', path: 'last', label: 'Last' }),
+                    makeField({
+                        name: 'password',
+                        path: 'password',
+                        component: 'password',
+                        label: 'Password',
+                    }),
+                ],
+                initialValues: {
+                    first: '',
+                    last: '',
+                    password: PASSWORD_VALUE,
+                },
+            });
+
+            const wrapper = track(
+                mount(FormProvider, {
+                    attachTo: document.body,
+                    props: { schema },
+                    slots: {
+                        default: () => [
+                            h(HeadingElement, { node: headingNode }),
+                            h(AlertElement, { node: alertNode }),
+                        ],
+                    },
+                }),
+            );
+            await flush();
+
+            expect(wrapper.findAll('h2, h3, h4, h5, h6')).toHaveLength(0);
+            expect(wrapper.findAll('p')).toHaveLength(0);
+            expect(wrapper.find('[role="status"]').exists()).toBe(false);
+            expect(wrapper.find('[role="alert"]').exists()).toBe(false);
+        });
+
+        it('provides accessible name fallback for collapsible SectionLayout and omits whitespace-only layout labels', async () => {
+            const namedFallbackSection = makeContainer('section', {
+                name: 'extra_details',
+                path: 'extra_details',
+                label: '{{ first }} {{ last }}',
+                description: '{{ password }}',
+                props: { collapsible: true },
+            });
+            const unnamedFallbackSection = makeContainer('section', {
+                name: '',
+                path: 'unnamed_section',
+                label: '   ',
+                description: '   ',
+                props: { collapsible: true },
+            });
+            const whitespaceFieldset = makeContainer('fieldset', {
+                name: 'ws_fs',
+                path: 'ws_fs',
+                label: '{{ first }} {{ last }}',
+            });
+            const whitespaceGroup = makeContainer('group', {
+                name: 'ws_group',
+                path: 'ws_group',
+                label: '{{ first }} {{ last }}',
+            });
+            const whitespaceStep = makeContainer('step', {
+                name: 'ws_step',
+                path: 'ws_step',
+                label: '{{ first }} {{ last }}',
+            });
+            const whitespaceTabs = makeContainer('tabs', {
+                name: 'ws_tabs',
+                path: 'ws_tabs',
+                label: '{{ first }} {{ last }}',
+                children: [
+                    makeContainer('tab', {
+                        name: 'fallback_tab_name',
+                        path: 'ws_tabs.fallback_tab_name',
+                        label: '{{ first }} {{ last }}',
+                    }),
+                ],
+            });
+
+            const schema = makeSchema({
+                schema: [
+                    makeField({ name: 'first', path: 'first', label: 'First' }),
+                    makeField({ name: 'last', path: 'last', label: 'Last' }),
+                    makeField({
+                        name: 'password',
+                        path: 'password',
+                        component: 'password',
+                        label: 'Password',
+                    }),
+                ],
+                initialValues: {
+                    first: '',
+                    last: '',
+                    password: PASSWORD_VALUE,
+                },
+            });
+
+            const namedWrapper = track(
+                mount(FormProvider, {
+                    attachTo: document.body,
+                    props: { schema },
+                    slots: { default: () => h(SectionLayout, { node: namedFallbackSection }) },
+                }),
+            );
+            await flush();
+            expect(namedWrapper.get('button').text().trim()).toBe('extra_details');
+
+            const unnamedWrapper = track(
+                mount(FormProvider, {
+                    attachTo: document.body,
+                    props: { schema },
+                    slots: { default: () => h(SectionLayout, { node: unnamedFallbackSection }) },
+                }),
+            );
+            await flush();
+            expect(unnamedWrapper.get('button').text().trim()).toBe('Section');
+
+            const layoutsWrapper = track(
+                mount(FormProvider, {
+                    attachTo: document.body,
+                    props: { schema },
+                    slots: {
+                        default: () => [
+                            h(FieldsetLayout, { node: whitespaceFieldset }),
+                            h(GroupLayout, { node: whitespaceGroup }),
+                            h(StepLayout, { node: whitespaceStep }),
+                            h(TabsLayout, { node: whitespaceTabs }),
+                        ],
+                    },
+                }),
+            );
+            await flush();
+            expect(layoutsWrapper.find('legend').exists()).toBe(false);
+            expect(layoutsWrapper.findAll('h2, h3, h4, h5, h6')).toHaveLength(0);
+            expect(
+                layoutsWrapper.get('[data-form-step="ws_step"]').attributes('aria-labelledby'),
+            ).toBeUndefined();
+            expect(layoutsWrapper.get('[role="tablist"]').attributes('aria-label')).toBe(
+                'Form sections',
+            );
+            expect(layoutsWrapper.get('[role="tab"]').text()).toBe('fallback_tab_name');
+        });
+
+        it('keeps FieldWrapper lookup button focusable with aria-disabled while loading and announces results in persistent polite live region', async () => {
+            let resolveFirst!: (response: Response) => void;
+            let callIndex = 0;
+            const fetchMock = vi.fn<typeof fetch>().mockImplementation(() => {
+                callIndex += 1;
+                if (callIndex === 1) {
+                    return new Promise<Response>((resolve) => {
+                        resolveFirst = resolve;
+                    });
+                }
+                if (callIndex === 2) {
+                    return Promise.resolve(
+                        new Response(
+                            JSON.stringify({
+                                found: false,
+                                values: {},
+                                message: null,
+                                meta: {},
+                            }),
+                            { status: 200, headers: { 'content-type': 'application/json' } },
+                        ),
+                    );
+                }
+                return Promise.resolve(
+                    new Response(
+                        JSON.stringify({ message: 'Lookup failed.' }),
+                        { status: 500, headers: { 'content-type': 'application/json' } },
+                    ),
+                );
+            });
+            vi.stubGlobal('fetch', fetchMock);
+
+            const postcodeField = makeField({
+                name: 'postcode',
+                path: 'postcode',
+                label: 'Postcode',
+                lookup: {
+                    endpoint: '/_form-builder/demo/fields/postcode/lookup',
+                    trigger: 'action_button',
+                    buttonLabel: '',
+                    mapsTo: ['city'],
+                    dependsOn: [],
+                    overwriteDirty: false,
+                    debounceMs: 0,
+                    minChars: 0,
+                },
+            });
+
+            const schema = makeSchema({
+                schema: [
+                    postcodeField,
+                    makeField({ name: 'city', path: 'city', label: 'City' }),
+                ],
+                initialValues: { postcode: 'SW1A 1AA', city: '' },
+            });
+
+            const wrapper = track(
+                mount(FormProvider, {
+                    attachTo: document.body,
+                    props: { schema },
+                    slots: {
+                        default: () =>
+                            h(
+                                FieldWrapper,
+                                { field: postcodeField, id: 'fb-lookup-postcode' },
+                                {
+                                    default: (slotProps: { id: string }) =>
+                                        h('input', {
+                                            id: slotProps.id,
+                                            type: 'text',
+                                            'data-slot': 'field-input',
+                                        }),
+                                },
+                            ),
+                    },
+                }),
+            );
+            await flush();
+
+            const liveRegion = wrapper.get('span.sr-only[aria-live="polite"]');
+            expect(liveRegion.text()).toBe('');
+
+            const lookupBtn = wrapper.get('button[aria-label="Lookup for Postcode"]');
+            expect(lookupBtn.text().trim()).toBe('Lookup');
+
+            (lookupBtn.element as HTMLButtonElement).focus();
+            await lookupBtn.trigger('click');
+            await flush();
+
+            expect(lookupBtn.attributes('disabled')).toBeUndefined();
+            expect(lookupBtn.attributes('aria-disabled')).toBe('true');
+            expect(lookupBtn.attributes('aria-busy')).toBe('true');
+            expect(document.activeElement).toBe(lookupBtn.element);
+
+            // Second click while loading exits early without firing another fetch.
+            await lookupBtn.trigger('click');
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+
+            resolveFirst(
+                new Response(
+                    JSON.stringify({
+                        found: true,
+                        values: { city: 'London' },
+                        message: null,
+                        meta: {},
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/json' } },
+                ),
+            );
+
+            await vi.waitFor(() => {
+                expect(lookupBtn.attributes('aria-disabled')).toBeUndefined();
+                expect(liveRegion.text()).toBe('Record found and fields updated.');
+            });
+            expect(wrapper.vm.runtime.getValue('city')).toBe('London');
+            expect(wrapper.find('p[aria-live]').exists()).toBe(false);
+
+            // Not found without message announces fallback in persistent live region and renders plain visible <p>.
+            await lookupBtn.trigger('click');
+            await vi.waitFor(() => {
+                expect(liveRegion.text()).toBe('No matching record found.');
+            });
+            const notFoundParagraph = wrapper.findAll('p').find((p) =>
+                p.text().includes('No matching record found.'),
+            );
+            expect(notFoundParagraph).toBeDefined();
+            expect(notFoundParagraph?.attributes('aria-live')).toBeUndefined();
+            expect(notFoundParagraph?.attributes('role')).toBeUndefined();
+
+            // Error announces in persistent live region and renders plain visible <p>.
+            await lookupBtn.trigger('click');
+            await vi.waitFor(() => {
+                expect(liveRegion.text()).toBe('Lookup failed.');
+            });
+            const errorParagraph = wrapper.findAll('p').find((p) =>
+                p.text().includes('Lookup failed.'),
+            );
+            expect(errorParagraph).toBeDefined();
+            expect(errorParagraph?.attributes('aria-live')).toBeUndefined();
+            expect(errorParagraph?.attributes('role')).toBeUndefined();
+        });
+
+        it('restores focus and announces reset via persistent polite live region for FieldWrapper Reset to default', async () => {
+            const cityField = makeField({
+                name: 'city',
+                path: 'city',
+                label: 'City',
+                default: 'Paris',
+                defaultFrom: {
+                    kind: 'field',
+                    source: 'company',
+                    map: null,
+                    fallback: 'Paris',
+                    showResetAction: true,
+                },
+            });
+            const uploadField = makeField({
+                name: 'avatar',
+                path: 'avatar',
+                label: 'Avatar',
+                defaultFrom: {
+                    kind: 'field',
+                    source: 'company',
+                    map: null,
+                    fallback: null,
+                    showResetAction: true,
+                },
+            });
+
+            const schema = makeSchema({
+                schema: [
+                    makeField({ name: 'company', path: 'company', label: 'Company' }),
+                    cityField,
+                    uploadField,
+                ],
+                initialValues: { company: 'Paris', city: 'Paris', avatar: null },
+            });
+
+            const wrapper = track(
+                mount(FormProvider, {
+                    attachTo: document.body,
+                    props: { schema },
+                    slots: {
+                        default: () => [
+                            h(
+                                FieldWrapper,
+                                { field: cityField, id: 'fb-reset-city' },
+                                {
+                                    default: (slotProps: { id: string }) =>
+                                        h('input', {
+                                            id: slotProps.id,
+                                            type: 'text',
+                                            'data-slot': 'field-input',
+                                        }),
+                                },
+                            ),
+                            h(
+                                FieldWrapper,
+                                { field: uploadField, id: 'fb-reset-avatar' },
+                                {
+                                    default: (slotProps: { id: string }) => [
+                                        h('input', {
+                                            id: slotProps.id,
+                                            type: 'file',
+                                            tabindex: '-1',
+                                            class: 'sr-only',
+                                        }),
+                                        h(
+                                            'button',
+                                            {
+                                                type: 'button',
+                                                'data-slot': 'field-input',
+                                            },
+                                            'Browse',
+                                        ),
+                                    ],
+                                },
+                            ),
+                        ],
+                    },
+                }),
+            );
+            await flush();
+
+            wrapper.vm.runtime.setValue('city', 'Berlin', cityField, { source: 'user' });
+            wrapper.vm.runtime.setValue('avatar', 'custom.png', uploadField, { source: 'user' });
+            await flush();
+
+            const cityResetBtn = wrapper.get('button[aria-label="Reset to default for City"]');
+            expect(cityResetBtn.text().trim()).toBe('Reset to default');
+            await cityResetBtn.trigger('click');
+            await flush();
+
+            expect(document.activeElement).toBe(wrapper.get('#fb-reset-city').element);
+            const liveTexts = wrapper
+                .findAll('span.sr-only[aria-live="polite"]')
+                .map((el) => el.text());
+            expect(liveTexts).toContain('City reset to default.');
+
+            // When id belongs to a tabindex="-1" sr-only input, focus falls back to [data-slot="field-input"].
+            const avatarResetBtn = wrapper.get('button[aria-label="Reset to default for Avatar"]');
+            await avatarResetBtn.trigger('click');
+            await flush();
+
+            const browseBtn = wrapper
+                .findAll('button[data-slot="field-input"]')
+                .find((btn) => btn.text() === 'Browse');
+            expect(browseBtn).toBeDefined();
+            expect(document.activeElement).toBe(browseBtn?.element);
+            const updatedLiveTexts = wrapper
+                .findAll('span.sr-only[aria-live="polite"]')
+                .map((el) => el.text());
+            expect(updatedLiveTexts).toContain('Avatar reset to default.');
         });
     });
 });
