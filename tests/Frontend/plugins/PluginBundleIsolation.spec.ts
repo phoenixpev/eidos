@@ -20,7 +20,7 @@ import {
     createPluginFields,
     pluginFieldComponents,
 } from '@/plugins';
-import { ImageCropModal } from '@/plugins/cropper';
+import { ImageCropModal, cropperPluginComponents } from '@/plugins/cropper';
 import { inputPluginComponents } from '@/plugins/inputs';
 import { MarkdownEditorField } from '@/plugins/markdown';
 import { matrixPluginComponents } from '@/plugins/matrix';
@@ -172,6 +172,7 @@ describe('plugin barrel & subpath exports', () => {
         expect(BarrelMarkdownField).toBe(MarkdownEditorField);
         expect(BarrelSignatureField).toBe(SignatureField);
         expect(BarrelCropModal).toBe(ImageCropModal);
+        expect(cropperPluginComponents).toEqual({ 'image-crop-modal': ImageCropModal });
 
         const vitestConfig = readFileSync(resolve(ROOT_DIR, 'vitest.config.ts'), 'utf8');
         const barrelIdx = vitestConfig.indexOf("'@eidos/laravel-forms/plugins':");
@@ -430,6 +431,7 @@ describe('ImageUploadField optional image-crop-modal seam', () => {
         const wrapper = mountImageField({
             withCropper: true,
             fieldProps: {
+                cropper: true,
                 aspectRatio: 16 / 9,
                 aspectRatioLabel: '16:9',
                 aspectRatioTolerance: 0.02,
@@ -470,7 +472,7 @@ describe('ImageUploadField optional image-crop-modal seam', () => {
 
         const wrapper = mountImageField({
             withCropper: true,
-            fieldProps: { aspectRatio: 16 / 9, aspectRatioLabel: '16:9' },
+            fieldProps: { cropper: true, aspectRatio: 16 / 9, aspectRatioLabel: '16:9' },
         });
 
         const input = wrapper.get('input[type="file"]').element as HTMLInputElement;
@@ -493,7 +495,7 @@ describe('ImageUploadField optional image-crop-modal seam', () => {
 
         const wrapper = mountImageField({
             withCropper: true,
-            fieldProps: { aspectRatio: 16 / 9, aspectRatioTolerance: 0.02 },
+            fieldProps: { cropper: true, aspectRatio: 16 / 9, aspectRatioTolerance: 0.02 },
         });
 
         const input = wrapper.get('input[type="file"]').element as HTMLInputElement;
@@ -525,13 +527,55 @@ describe('ImageUploadField optional image-crop-modal seam', () => {
         expect(fetchSpy).toHaveBeenCalledTimes(1);
     });
 
+    it('opens the crop modal directly with null aspectRatio for free-form cropping when cropper is true and aspectRatio is null', async () => {
+        const wrapper = mountImageField({
+            withCropper: true,
+            fieldProps: { cropper: true, aspectRatio: null },
+        });
+
+        const input = wrapper.get('input[type="file"]').element as HTMLInputElement;
+        setInputFiles(input, [makeFile('freeform.png')]);
+        await wrapper.get('input[type="file"]').trigger('change');
+        await flush();
+
+        expect(fetchSpy).not.toHaveBeenCalled();
+        const modal = wrapper.getComponent(StubCropModal);
+        expect(modal.props('open')).toBe(true);
+        expect(modal.props('aspectRatio')).toBeNull();
+
+        await wrapper.get('[data-testid="confirm-crop"]').trigger('click');
+        await flush();
+
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+        const body = fetchSpy.mock.calls[0]?.[1]?.body as FormData;
+        expect((body.get('file') as File).name).toBe('cropped-banner.png');
+    });
+
+    it('bypasses the crop modal when cropper is undefined', async () => {
+        imageState.nextWidth = 800;
+        imageState.nextHeight = 800;
+
+        const wrapper = mountImageField({
+            withCropper: true,
+            fieldProps: { aspectRatio: 16 / 9 },
+        });
+
+        const input = wrapper.get('input[type="file"]').element as HTMLInputElement;
+        setInputFiles(input, [makeFile('square.png')]);
+        await wrapper.get('input[type="file"]').trigger('change');
+        await flush();
+
+        expect(wrapper.find('[data-testid="stub-crop-modal"]').exists()).toBe(false);
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+    });
+
     it('uploads directly without error when no image-crop-modal is registered', async () => {
         imageState.nextWidth = 800;
         imageState.nextHeight = 800;
 
         const wrapper = mountImageField({
             withCropper: false,
-            fieldProps: { aspectRatio: 16 / 9 },
+            fieldProps: { cropper: true, aspectRatio: 16 / 9 },
         });
 
         const input = wrapper.get('input[type="file"]').element as HTMLInputElement;
@@ -541,5 +585,51 @@ describe('ImageUploadField optional image-crop-modal seam', () => {
 
         expect(fetchSpy).toHaveBeenCalledTimes(1);
         expect(URL.createObjectURL).toHaveBeenCalledTimes(1); // Only preview URL inside uploadSingleFile
+    });
+
+    it('deletes stale multi-file completed uploads and skips committing them after unmount or superseding batch', async () => {
+        const pendingResolvers: Array<() => void> = [];
+        fetchSpy.mockImplementation((_input, init) => {
+            if (init?.method === 'DELETE') {
+                return Promise.resolve(new Response(null, { status: 204 }));
+            }
+            const body = init?.body as FormData | undefined;
+            const file = body?.get('file') as File | null;
+            return new Promise<Response>((resolve) => {
+                pendingResolvers.push(() => {
+                    resolve(
+                        new Response(
+                            JSON.stringify({
+                                token: `tmp_${file?.name ?? 'x'}`,
+                                name: file?.name ?? 'uploaded.png',
+                                size: file?.size ?? 10,
+                                mime: file?.type ?? 'image/png',
+                                width: 800,
+                                height: 600,
+                                previewUrl: '/preview/tmp_x',
+                            }),
+                            { status: 200, headers: { 'content-type': 'application/json' } },
+                        ),
+                    );
+                });
+            });
+        });
+
+        const wrapper = mountImageField({
+            fieldProps: { multiple: true, maxFiles: 2 },
+        });
+
+        const input = wrapper.get('input[type="file"]').element as HTMLInputElement;
+        setInputFiles(input, [makeFile('first.png'), makeFile('second.png')]);
+        await wrapper.get('input[type="file"]').trigger('change');
+        await flush();
+
+        wrapper.unmount();
+        pendingResolvers.shift()?.();
+        await flush();
+
+        expect(wrapper.emitted('update:modelValue')).toBeUndefined();
+        const deleteCall = fetchSpy.mock.calls.find(([, init]) => init?.method === 'DELETE');
+        expect(deleteCall?.[0]).toBe('/_form-builder/demo/uploads/temp/tmp_first.png');
     });
 });
