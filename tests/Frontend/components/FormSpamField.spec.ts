@@ -46,7 +46,7 @@ describe('FormSpamField', () => {
         expect(container.exists()).toBe(true);
         expect(container.attributes('aria-hidden')).toBe('true');
 
-        const style = container.attributes('style') ?? '';
+        const style = (container.attributes('style') ?? '').replace(/\s+/g, '');
         expect(style).toContain('position:absolute');
         expect(style).toContain('inset-inline-start:-9999px');
         expect(style).toContain('width:1px');
