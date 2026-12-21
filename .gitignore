@@ -18,5 +18,7 @@
 /.phpunit.cache/
 /.phpunit.result.cache
 /coverage/
+/playwright-report/
+/test-results/
 .DS_Store
 Thumbs.db
