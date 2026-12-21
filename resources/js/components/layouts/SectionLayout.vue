@@ -113,7 +113,7 @@ const resolvedLabel = computed<string | null>(() => {
         return null;
     }
     const interpolated = runtime.interpolate(raw, effectiveRowScope.value);
-    return interpolated.length > 0 ? interpolated : null;
+    return interpolated.trim().length > 0 ? interpolated : null;
 });
 
 const resolvedDescription = computed<string | null>(() => {
@@ -122,10 +122,17 @@ const resolvedDescription = computed<string | null>(() => {
         return null;
     }
     const interpolated = runtime.interpolate(raw, effectiveRowScope.value);
-    return interpolated.length > 0 ? interpolated : null;
+    return interpolated.trim().length > 0 ? interpolated : null;
 });
 
 const hasHeader = computed<boolean>(() => Boolean(resolvedLabel.value || resolvedDescription.value));
+
+const collapsibleTriggerFallback = computed<string | null>(() => {
+    if (resolvedLabel.value || resolvedDescription.value) {
+        return null;
+    }
+    return props.node.name.trim() || 'Section';
+});
 </script>
 
 <template>
@@ -169,6 +176,12 @@ const hasHeader = computed<boolean>(() => Boolean(resolvedLabel.value || resolve
                                         class="text-base font-semibold text-fb-foreground"
                                     >
                                         {{ resolvedLabel }}
+                                    </span>
+                                    <span
+                                        v-else-if="collapsibleTriggerFallback"
+                                        class="text-base font-semibold text-fb-foreground"
+                                    >
+                                        {{ collapsibleTriggerFallback }}
                                     </span>
                                     <span
                                         v-if="containerState.isDirty"
