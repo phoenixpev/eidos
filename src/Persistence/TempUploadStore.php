@@ -5,10 +5,19 @@ declare(strict_types=1);
 namespace Eidos\Forms\Persistence;
 
 use Carbon\CarbonImmutable;
+use Eidos\Forms\Contracts\TempUploadRepositoryContract;
+use Eidos\Forms\Enums\ScanStatus;
+use Eidos\Forms\Enums\TempUploadStatus;
 use Eidos\Forms\Events\TempFileUploaded;
 use Eidos\Forms\Exceptions\InvalidUploadTokenException;
+use Eidos\Forms\Forms\Config\FileScanningConfig;
+use Eidos\Forms\Models\TempUpload;
+use Eidos\Forms\Scanning\FileScannerManager;
+use Eidos\Forms\Scanning\ScanCoordinator;
 use Eidos\Forms\Support\ImageProcessor;
 use Eidos\Forms\Support\TenantContext;
+use Eidos\Forms\Uploads\TempUploadData;
+use Eidos\Forms\Uploads\UploadOwner;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Filesystem\Filesystem;
@@ -20,6 +29,7 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use SensitiveParameter;
 
 final class TempUploadStore
 {
@@ -82,6 +92,7 @@ final class TempUploadStore
      *
      * @param  list<string>|null  $acceptedTypes
      * @param  array{width?: int, height?: int}|null  $minDimensions
+     * @param  array<string, mixed>|null  $scanOverrides
      * @return array{
      *     token: string,
      *     name: string,
@@ -96,7 +107,10 @@ final class TempUploadStore
      *     formId: string,
      *     ownerKey: string,
      *     createdAt: string,
-     *     previewUrl: string|null
+     *     previewUrl: string|null,
+     *     checksumSha256: string|null,
+     *     status: string,
+     *     scan: array{status: string, message?: string}
      * }
      */
     public function store(
@@ -117,6 +131,8 @@ final class TempUploadStore
         bool $convertToWebp = false,
         int $webpQuality = 85,
         bool $stripExif = false,
+        ?FileScanningConfig $scanConfig = null,
+        ?array $scanOverrides = null,
     ): array {
         if (! $file->isValid()) {
             throw ValidationException::withMessages([
@@ -216,6 +232,7 @@ final class TempUploadStore
 
             $storage = Storage::disk($tempDisk);
             $readPath = $processedPath ?? $realPath;
+            $checksumSha256 = $this->computeSha256($readPath);
 
             $stream = fopen($readPath, 'rb');
             if ($stream === false) {
@@ -256,6 +273,7 @@ final class TempUploadStore
             'width' => $width,
             'height' => $height,
             'storedPath' => $storedPath,
+            'checksumSha256' => $checksumSha256,
             'createdAt' => $createdAt,
         ];
 
@@ -271,6 +289,90 @@ final class TempUploadStore
             self::safeDelete($storage, $storedPath, $tempDisk, $formId);
 
             throw new \RuntimeException('Failed to persist temporary upload metadata.');
+        }
+
+        $scanCoordinator = $this->getScanCoordinator();
+        $scanSettings = $scanCoordinator?->resolveSettings($scanConfig, $scanOverrides);
+        $scanningEnabled = $scanSettings !== null
+            ? $scanSettings['enabled']
+            : $this->defaultScanningEnabled($scanConfig, $scanOverrides);
+        $requireClean = $scanSettings !== null ? $scanSettings['require_clean'] : $this->defaultRequireClean($scanConfig, $scanOverrides);
+
+        $ledger = $this->getLedger();
+        $status = TempUploadStatus::Uploaded->value;
+        /** @var array{status: string, message?: string} $scanState */
+        $scanState = ['status' => ScanStatus::Skipped->value];
+        $previewUrl = $scanningEnabled ? null : $this->buildPreviewUrl($formId, $token, $tenantSegment);
+
+        if ($ledger !== null && $ledger->isAvailable()) {
+            $clientMime = $this->detectClientMime($file);
+            $metaPayload = ($width !== null || $height !== null)
+                ? ['width' => $width, 'height' => $height]
+                : null;
+
+            $data = new TempUploadData(
+                token: $token,
+                formKey: $formId,
+                fieldPath: $fieldPath,
+                ownerKey: $ownerKey,
+                disk: $tempDisk,
+                path: $storedPath,
+                originalName: $originalName,
+                size: $size,
+                expiresAt: CarbonImmutable::now('UTC')->addHours($this->defaultPruneAfterHours()),
+                tenantId: $normalizedTenantId,
+                status: TempUploadStatus::Uploaded,
+                transport: 'multipart_form',
+                clientMime: $clientMime,
+                detectedMime: $this->truncateString($mime, 255),
+                extension: $storageExt !== '' ? $this->truncateString($storageExt, 16) : null,
+                checksumSha256: $checksumSha256,
+                scanStatus: $scanningEnabled ? 'pending' : ScanStatus::Skipped->value,
+                meta: $metaPayload,
+            );
+
+            try {
+                // TempUploadLedger::create() already dispatches TempUploadReceived.
+                $record = $ledger->create($data);
+            } catch (\Throwable $exception) {
+                self::safeDelete($storage, $storedPath, $tempDisk, $formId);
+                self::safeDelete($storage, $metaPath, $tempDisk, $formId);
+
+                throw $exception;
+            }
+
+            if ($scanningEnabled && $scanCoordinator !== null) {
+                $record = $scanCoordinator->handleUploaded($record, $scanConfig, $scanOverrides);
+                $status = $record->status->value;
+                $scanState = $this->formatScanState($record);
+                $previewUrl = $this->canIssuePreview($record, $requireClean)
+                    ? $this->buildPreviewUrl($formId, $token, $tenantSegment)
+                    : null;
+            } elseif ($scanningEnabled) {
+                $status = $record->status->value;
+                $scanState = [
+                    'status' => ScanStatus::Error->value,
+                    'message' => $this->translatedUploadMessage(
+                        'form-builder::form-builder.upload.scan_failed',
+                        'This file could not be checked for viruses. Please retry the check or upload again.',
+                    ),
+                ];
+                $previewUrl = null;
+            }
+        } elseif ($scanningEnabled) {
+            self::logWarning('File scanning is enabled but the form_temp_uploads ledger table is not migrated.', [
+                'form_id' => $formId,
+                'field_path' => $fieldPath,
+                'reason' => 'ledger_unavailable',
+            ]);
+            $scanState = [
+                'status' => ScanStatus::Error->value,
+                'message' => $this->translatedUploadMessage(
+                    'form-builder::form-builder.upload.scan_failed',
+                    'This file could not be checked for viruses. Please retry the check or upload again.',
+                ),
+            ];
+            $previewUrl = null;
         }
 
         $eventTenantId = $normalizedTenantId !== null
@@ -303,7 +405,10 @@ final class TempUploadStore
             'formId' => $formId,
             'ownerKey' => $ownerKey,
             'createdAt' => $createdAt,
-            'previewUrl' => $this->buildPreviewUrl($formId, $token, $tenantSegment),
+            'previewUrl' => $previewUrl,
+            'checksumSha256' => $checksumSha256,
+            'status' => $status,
+            'scan' => $scanState,
         ];
     }
 
@@ -401,7 +506,378 @@ final class TempUploadStore
             self::safeDelete($storage, $storedPath, $disk, $formId);
         }
 
-        return self::safeDelete($storage, $metaPath, $disk, $formId);
+        $deleted = self::safeDelete($storage, $metaPath, $disk, $formId);
+
+        $fieldPath = is_string($metadata['fieldPath'] ?? null) ? $metadata['fieldPath'] : '';
+        if ($fieldPath !== '') {
+            $record = $this->findRecord($token, $ownerKey, $formId, $fieldPath, $tenantId);
+            $ledger = $this->getLedger();
+            if (
+                $record instanceof TempUpload
+                && $ledger !== null
+                && $record->status !== TempUploadStatus::Quarantined
+                && $record->status->canTransitionTo(TempUploadStatus::Deleted)
+            ) {
+                try {
+                    $ledger->transition($record, TempUploadStatus::Deleted);
+                } catch (\Throwable) {
+                    // Concurrent transition or deletion must not mask file removal.
+                }
+            }
+        }
+
+        return $deleted;
+    }
+
+    /**
+     * Resolve the temp upload ledger repository when database bindings are available.
+     */
+    public function getLedger(): ?TempUploadRepositoryContract
+    {
+        if ($this->container->bound(TempUploadRepositoryContract::class)) {
+            $resolved = $this->container->make(TempUploadRepositoryContract::class);
+            if ($resolved instanceof TempUploadRepositoryContract) {
+                return $resolved;
+            }
+        }
+
+        if ($this->container->bound(TempUploadLedger::class)) {
+            $resolved = $this->container->make(TempUploadLedger::class);
+            if ($resolved instanceof TempUploadRepositoryContract) {
+                return $resolved;
+            }
+        }
+
+        if ($this->container->bound('db')) {
+            return new TempUploadLedger($this->container);
+        }
+
+        return null;
+    }
+
+    /**
+     * Resolve the scan coordinator when scanner and ledger bindings are available.
+     */
+    public function getScanCoordinator(): ?ScanCoordinator
+    {
+        if ($this->container->bound(ScanCoordinator::class)) {
+            $resolved = $this->container->make(ScanCoordinator::class);
+            if ($resolved instanceof ScanCoordinator) {
+                return $resolved;
+            }
+        }
+
+        $ledger = $this->getLedger();
+        if ($ledger === null) {
+            return null;
+        }
+
+        $scanners = $this->container->bound(FileScannerManager::class)
+            ? $this->container->make(FileScannerManager::class)
+            : null;
+
+        if (! $scanners instanceof FileScannerManager) {
+            return null;
+        }
+
+        return new ScanCoordinator($scanners, $ledger, $this->container);
+    }
+
+    public function isLedgerAvailable(): bool
+    {
+        $ledger = $this->getLedger();
+
+        return $ledger !== null && $ledger->isAvailable();
+    }
+
+    /**
+     * Look up a temporary upload ledger row strictly scoped by token, owner, form, field, and tenant.
+     */
+    public function findRecord(
+        #[SensitiveParameter]
+        string $token,
+        #[SensitiveParameter]
+        string $ownerKey,
+        string $formId,
+        string $fieldPath,
+        int|string|null $tenantId = null,
+    ): ?TempUpload {
+        $ledger = $this->getLedger();
+        if ($ledger === null || ! $ledger->isAvailable()) {
+            return null;
+        }
+
+        try {
+            $this->extractUuid($token);
+            $owner = UploadOwner::make(
+                formKey: $formId,
+                fieldPath: $fieldPath,
+                ownerKey: $ownerKey,
+                tenantId: $tenantId,
+            );
+        } catch (\Throwable) {
+            return null;
+        }
+
+        return $ledger->findByToken($token, $owner);
+    }
+
+    /**
+     * Look up a temporary upload ledger row for status/rescan endpoints (strictly tenant, form, and owner scoped).
+     */
+    public function findRecordForStatus(
+        #[SensitiveParameter]
+        string $token,
+        #[SensitiveParameter]
+        string $ownerKey,
+        string $formId,
+        int|string|null $tenantId = null,
+    ): ?TempUpload {
+        $ledger = $this->getLedger();
+        if ($ledger === null || ! $ledger->isAvailable()) {
+            return null;
+        }
+
+        try {
+            $this->extractUuid($token);
+            $normalizedTenantId = TenantContext::normalize($tenantId);
+        } catch (\Throwable) {
+            return null;
+        }
+
+        $tokenHash = hash('sha256', $token);
+        $ownerKeyHash = hash('sha256', $ownerKey);
+        $query = $this->newTempUploadModel($ledger)->newQuery()
+            ->where('token_hash', $tokenHash)
+            ->where('form_key', $formId)
+            ->where('owner_key_hash', $ownerKeyHash);
+
+        if ($normalizedTenantId === null) {
+            $query->whereNull('tenant_id');
+        } else {
+            $query->where('tenant_id', $normalizedTenantId);
+        }
+
+        $record = $query->first();
+        if (! $record instanceof TempUpload) {
+            return null;
+        }
+
+        $tenantMatches = $normalizedTenantId === null
+            ? $record->tenant_id === null
+            : ($record->tenant_id !== null && hash_equals($normalizedTenantId, $record->tenant_id));
+
+        if (
+            ! $tenantMatches
+            || ! hash_equals($tokenHash, $record->token_hash)
+            || ! hash_equals($ownerKeyHash, $record->owner_key_hash)
+            || ! hash_equals($formId, $record->form_key)
+        ) {
+            return null;
+        }
+
+        return $record;
+    }
+
+    /**
+     * Look up a temporary upload ledger row for signed preview enforcement.
+     */
+    public function findRecordForPreview(
+        #[SensitiveParameter]
+        string $token,
+        string $formId,
+        int|string|null $tenantId = null,
+        ?string $tenantSegment = null,
+        bool $allowStatelessSegment = false,
+    ): ?TempUpload {
+        $ledger = $this->getLedger();
+        if ($ledger === null || ! $ledger->isAvailable()) {
+            return null;
+        }
+
+        try {
+            $this->extractUuid($token);
+            $normalizedTenantId = TenantContext::normalize($tenantId);
+        } catch (\Throwable) {
+            return null;
+        }
+
+        $tokenHash = hash('sha256', $token);
+
+        if ($normalizedTenantId === null && $tenantSegment !== null && $tenantSegment !== '' && $allowStatelessSegment) {
+            if (preg_match(self::TENANT_SEGMENT_PATTERN, $tenantSegment) !== 1) {
+                return null;
+            }
+
+            $record = $this->newTempUploadModel($ledger)->newQuery()
+                ->where('token_hash', $tokenHash)
+                ->where('form_key', $formId)
+                ->first();
+
+            if (! $record instanceof TempUpload || $record->tenant_id === null) {
+                return null;
+            }
+
+            $expectedSegment = TenantContext::pathSegment($record->tenant_id);
+            if ($expectedSegment === null || ! hash_equals($expectedSegment, $tenantSegment)) {
+                return null;
+            }
+
+            return hash_equals($tokenHash, $record->token_hash) && hash_equals($formId, $record->form_key)
+                ? $record
+                : null;
+        }
+
+        if ($tenantSegment !== null && $tenantSegment !== '') {
+            if (preg_match(self::TENANT_SEGMENT_PATTERN, $tenantSegment) !== 1) {
+                return null;
+            }
+
+            $expectedSegment = TenantContext::pathSegment($normalizedTenantId);
+            if ($expectedSegment === null || ! hash_equals($expectedSegment, $tenantSegment)) {
+                return null;
+            }
+        }
+
+        $query = $this->newTempUploadModel($ledger)->newQuery()
+            ->where('token_hash', $tokenHash)
+            ->where('form_key', $formId);
+
+        if ($normalizedTenantId === null) {
+            $query->whereNull('tenant_id');
+        } else {
+            $query->where('tenant_id', $normalizedTenantId);
+        }
+
+        $record = $query->first();
+        if (! $record instanceof TempUpload) {
+            return null;
+        }
+
+        $tenantMatches = $normalizedTenantId === null
+            ? $record->tenant_id === null
+            : ($record->tenant_id !== null && hash_equals($normalizedTenantId, $record->tenant_id));
+
+        if (! $tenantMatches || ! hash_equals($tokenHash, $record->token_hash) || ! hash_equals($formId, $record->form_key)) {
+            return null;
+        }
+
+        return $record;
+    }
+
+    /**
+     * Reload a temporary upload ledger row strictly scoped by ID and tenant.
+     */
+    public function findRecordById(string $uploadId, int|string|null $tenantId): ?TempUpload
+    {
+        $ledger = $this->getLedger();
+        if ($uploadId === '' || $ledger === null || ! $ledger->isAvailable()) {
+            return null;
+        }
+
+        $normalizedTenantId = TenantContext::normalize($tenantId);
+        $query = $this->newTempUploadModel($ledger)->newQuery()->where('id', $uploadId);
+
+        if ($normalizedTenantId === null) {
+            $query->whereNull('tenant_id');
+        } else {
+            $query->where('tenant_id', $normalizedTenantId);
+        }
+
+        $record = $query->first();
+
+        return $record instanceof TempUpload ? $record : null;
+    }
+
+    /**
+     * Generate a temporary signed preview URL for an upload token.
+     */
+    public function previewUrlFor(string $formId, string $token, int|string|null $tenantId = null): ?string
+    {
+        $normalizedTenantId = TenantContext::normalize($tenantId);
+        $tenantSegment = TenantContext::pathSegment($normalizedTenantId);
+
+        return $this->buildPreviewUrl($formId, $token, $tenantSegment);
+    }
+
+    /**
+     * Map a ledger upload record into the additive HTTP `scan` payload shape.
+     *
+     * @return array{status: string, message?: string}
+     */
+    public function formatScanState(TempUpload $record): array
+    {
+        return match ($record->status) {
+            TempUploadStatus::Clean => [
+                'status' => in_array($record->scan_status, [
+                    ScanStatus::Clean->value,
+                    ScanStatus::Unscannable->value,
+                    ScanStatus::Error->value,
+                    ScanStatus::Skipped->value,
+                ], true)
+                    ? $record->scan_status
+                    : ScanStatus::Clean->value,
+            ],
+            TempUploadStatus::Scanning, TempUploadStatus::Processing => [
+                'status' => 'pending',
+            ],
+            TempUploadStatus::Uploaded => [
+                'status' => $record->scan_status === ScanStatus::Skipped->value
+                    ? ScanStatus::Skipped->value
+                    : 'pending',
+            ],
+            TempUploadStatus::Infected, TempUploadStatus::Quarantined => [
+                'status' => ScanStatus::Infected->value,
+                'message' => $this->translatedUploadMessage(
+                    'form-builder::form-builder.upload.infected',
+                    'This file was blocked because a threat was detected.',
+                ),
+            ],
+            TempUploadStatus::ScanFailed => [
+                'status' => ScanStatus::Error->value,
+                'message' => $this->translatedUploadMessage(
+                    'form-builder::form-builder.upload.scan_failed',
+                    'This file could not be checked for viruses. Please retry the check or upload again.',
+                ),
+            ],
+            TempUploadStatus::Rejected => [
+                'status' => $record->scan_status === ScanStatus::Unscannable->value
+                    ? ScanStatus::Unscannable->value
+                    : ScanStatus::Error->value,
+                'message' => $this->translatedUploadMessage(
+                    'form-builder::form-builder.upload.scan_failed',
+                    'This file could not be checked for viruses. Please retry the check or upload again.',
+                ),
+            ],
+            TempUploadStatus::Promoted => [
+                'status' => $record->scan_status ?? ScanStatus::Clean->value,
+            ],
+            TempUploadStatus::Expired => [
+                'status' => ScanStatus::Error->value,
+                'message' => $this->translatedUploadMessage(
+                    'form-builder::form-builder.upload.expired',
+                    'This file expired. Please upload it again.',
+                ),
+            ],
+            TempUploadStatus::Deleted => [
+                'status' => ScanStatus::Error->value,
+                'message' => $this->translatedUploadMessage(
+                    'form-builder::form-builder.upload.invalid',
+                    'This upload could not be found. Please upload it again.',
+                ),
+            ],
+        };
+    }
+
+    public function canIssuePreview(TempUpload $record, bool $requireClean = true): bool
+    {
+        if ($record->status === TempUploadStatus::Clean) {
+            return true;
+        }
+
+        return ! $requireClean
+            && $record->status === TempUploadStatus::Uploaded
+            && $record->scan_status === ScanStatus::Skipped->value;
     }
 
     public function promote(
@@ -419,6 +895,31 @@ final class TempUploadStore
 
         if (! is_string($metadata['fieldPath'] ?? null) || ! hash_equals($metadata['fieldPath'], $fieldPath)) {
             throw new InvalidUploadTokenException('The upload token does not match the target field.');
+        }
+
+        $ledger = $this->getLedger();
+        $ledgerRecord = null;
+        if ($ledger !== null && $ledger->isAvailable()) {
+            $ledgerRecord = $this->findRecord($token, $ownerKey, $formId, $fieldPath, $tenantId);
+            $scanCoordinator = $this->getScanCoordinator();
+            $scanningEnabled = $scanCoordinator !== null && $scanCoordinator->isEnabled();
+
+            if ($ledgerRecord === null && $scanningEnabled) {
+                throw new InvalidUploadTokenException('The requested upload could not be found.');
+            }
+
+            if ($ledgerRecord !== null && $scanCoordinator !== null) {
+                $mustGate = $scanningEnabled
+                    || ! in_array($ledgerRecord->status, [TempUploadStatus::Uploaded, TempUploadStatus::Clean], true)
+                    || ($ledgerRecord->status === TempUploadStatus::Uploaded && $ledgerRecord->scan_status === 'pending');
+
+                if ($mustGate) {
+                    $overrides = (! $scanningEnabled && $ledgerRecord->status === TempUploadStatus::Uploaded && $ledgerRecord->scan_status === 'pending')
+                        ? ['enabled' => true]
+                        : null;
+                    $ledgerRecord = $scanCoordinator->assertPromotable($ledgerRecord, $fieldPath, overrides: $overrides);
+                }
+            }
         }
 
         $tempDisk = $this->resolveDiskFromMeta($metadata);
@@ -460,6 +961,25 @@ final class TempUploadStore
         }
 
         $transactions->trackFile($targetDisk, $targetPath, $formId);
+
+        if ($ledger !== null && $ledgerRecord instanceof TempUpload) {
+            if ($ledgerRecord->status === TempUploadStatus::Clean) {
+                $promotedRecord = $ledger->transition($ledgerRecord, TempUploadStatus::Promoted);
+                $transactions->onRollback(function () use ($ledger, $promotedRecord): void {
+                    $current = $this->findRecordById($promotedRecord->id, $promotedRecord->tenant_id);
+                    if ($current instanceof TempUpload && $current->status === TempUploadStatus::Promoted) {
+                        $ledger->transition($current, TempUploadStatus::Clean);
+                    }
+                });
+            } elseif ($ledgerRecord->status === TempUploadStatus::Uploaded) {
+                $transactions->afterCommit(function () use ($ledger, $ledgerRecord): void {
+                    $current = $this->findRecordById($ledgerRecord->id, $ledgerRecord->tenant_id);
+                    if ($current instanceof TempUpload && in_array($current->status, [TempUploadStatus::Uploaded, TempUploadStatus::Clean], true)) {
+                        $ledger->transition($current, TempUploadStatus::Promoted);
+                    }
+                });
+            }
+        }
 
         $transactions->afterCommit(static function () use ($tempDisk, $storedPath, $metaPath, $formId): void {
             $cleanupStorage = Storage::disk($tempDisk);
@@ -985,6 +1505,83 @@ final class TempUploadStore
         return is_numeric($tolerance) && is_finite((float) $tolerance) && (float) $tolerance >= 0.0
             ? (float) $tolerance
             : 0.02;
+    }
+
+    /**
+     * @param  array<string, mixed>|null  $scanOverrides
+     */
+    private function defaultRequireClean(?FileScanningConfig $scanConfig = null, ?array $scanOverrides = null): bool
+    {
+        if (is_array($scanOverrides) && array_key_exists('require_clean', $scanOverrides) && $scanOverrides['require_clean'] !== null) {
+            return (bool) $scanOverrides['require_clean'];
+        }
+
+        if ($scanConfig?->requireClean !== null) {
+            return $scanConfig->requireClean;
+        }
+
+        return (bool) $this->readConfig('form-builder.file_scanning.require_clean', true);
+    }
+
+    /**
+     * @param  array<string, mixed>|null  $scanOverrides
+     */
+    private function defaultScanningEnabled(?FileScanningConfig $scanConfig = null, ?array $scanOverrides = null): bool
+    {
+        if (is_array($scanOverrides) && array_key_exists('enabled', $scanOverrides) && $scanOverrides['enabled'] !== null) {
+            return (bool) $scanOverrides['enabled'];
+        }
+
+        if ($scanConfig?->enabled !== null) {
+            return $scanConfig->enabled;
+        }
+
+        return (bool) $this->readConfig('form-builder.file_scanning.enabled', false);
+    }
+
+    private function computeSha256(string $path): ?string
+    {
+        $hash = @hash_file('sha256', $path);
+
+        return is_string($hash) && strlen($hash) === 64 ? strtolower($hash) : null;
+    }
+
+    private function detectClientMime(UploadedFile $file): ?string
+    {
+        $raw = $file->getClientMimeType();
+        if (! is_string($raw)) {
+            return null;
+        }
+
+        $trimmed = strtolower(trim($raw));
+
+        return $trimmed !== '' ? $this->truncateString($trimmed, 255) : null;
+    }
+
+    private function truncateString(string $value, int $maxLength): string
+    {
+        return strlen($value) > $maxLength ? substr($value, 0, $maxLength) : $value;
+    }
+
+    private function newTempUploadModel(TempUploadRepositoryContract $ledger): TempUpload
+    {
+        $model = new TempUpload;
+        if ($ledger instanceof TempUploadLedger) {
+            $model->setTable($ledger->tableName());
+        }
+
+        return $model;
+    }
+
+    private function translatedUploadMessage(string $key, string $fallback): string
+    {
+        if (! $this->container->bound('translator')) {
+            return $fallback;
+        }
+
+        $translated = $this->container->make('translator')->get($key);
+
+        return is_string($translated) && $translated !== '' && $translated !== $key ? $translated : $fallback;
     }
 
     private function imageProcessor(): ImageProcessor
