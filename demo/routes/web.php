@@ -32,4 +32,14 @@ Route::prefix('demo')->name('demo.')->group(static function (): void {
 
     Route::get('/view-and-freeform', [DemoController::class, 'viewAndFreeform'])->name('view-and-freeform');
     Route::post('/view-and-freeform', [DemoController::class, 'submitViewAndFreeform'])->name('view-and-freeform.submit');
+
+    Route::get('/workflows', [DemoController::class, 'workflows'])->name('workflows');
+    Route::post('/workflows', [DemoController::class, 'submitWorkflows'])->name('workflows.submit');
+    Route::post('/workflows/guest', [DemoController::class, 'submitGuestIntake'])->name('workflows.guest.submit');
+
+    Route::get('/extensibility', [DemoController::class, 'extensibility'])->name('extensibility');
+    Route::post('/extensibility', [DemoController::class, 'submitExtensibility'])->name('extensibility.submit');
+
+    Route::get('/plugins', [DemoController::class, 'plugins'])->name('plugins');
+    Route::post('/plugins', [DemoController::class, 'submitPlugins'])->name('plugins.submit');
 });
