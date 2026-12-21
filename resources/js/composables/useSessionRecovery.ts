@@ -9,15 +9,17 @@ import {
     type Ref,
 } from 'vue';
 import {
+    CONTEXT_TOKEN_HEADER,
+    DEFAULT_FETCH_TIMEOUT_MS,
     FormHttpError,
+    SERVER_TIME_HEADER,
     getFormHeaders,
     isAbortError,
     readResponseHeader,
 } from '../engine/http';
 import { sanitizeSameOriginUrl } from '../engine/urlSafety';
 
-export const CONTEXT_TOKEN_HEADER = 'X-Form-Context-Token' as const;
-export const SERVER_TIME_HEADER = 'X-Form-Server-Time' as const;
+export { CONTEXT_TOKEN_HEADER, SERVER_TIME_HEADER };
 
 export const RECOVERABLE_ERROR_CODES = [
     'invalid_context_token',
@@ -44,6 +46,7 @@ export interface UseSessionRecoveryOptions {
     onRecovered?: (token: string) => void;
     onRecoveryFailed?: (error: unknown) => void;
     now?: () => number;
+    timeoutMs?: number;
 }
 
 export interface UseSessionRecoveryReturn {
@@ -54,7 +57,18 @@ export interface UseSessionRecoveryReturn {
     recover: () => Promise<boolean>;
     withRecovery: <T>(fn: (contextToken: string) => Promise<T>) => Promise<T>;
     isRecoverableError: (error: unknown) => boolean;
+    cancel: () => void;
     dispose: () => void;
+}
+
+function createTimeoutError(timeoutMs: number): Error {
+    const message = `Session refresh timed out after ${timeoutMs} ms.`;
+    if (typeof DOMException !== 'undefined') {
+        return new DOMException(message, 'TimeoutError');
+    }
+    const err = new Error(message);
+    err.name = 'TimeoutError';
+    return err;
 }
 
 function nonEmptyString(value: unknown): string | null {
@@ -210,9 +224,12 @@ export function useSessionRecovery(
     const recovering = shallowRef(false);
     const lastError = shallowRef<string | null>(null);
     const getNow = options.now ?? Date.now;
+    const rawTimeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+    const shouldTimeout = Number.isFinite(rawTimeoutMs) && rawTimeoutMs > 0;
 
     let inFlightRecovery: Promise<boolean> | null = null;
     let activeAbort: AbortController | null = null;
+    let activeCancel: (() => void) | null = null;
     let disposed = false;
 
     function updateClockSkew(headers: unknown): void {
@@ -244,93 +261,196 @@ export function useSessionRecovery(
         recovering.value = true;
         lastError.value = null;
 
-        const task = (async (): Promise<boolean> => {
-            try {
-                const response = await fetch(endpoint, {
-                    method: 'POST',
-                    headers: getFormHeaders(tokenRef.value),
-                    credentials: 'same-origin',
-                    signal: controller.signal,
-                });
+        let settled = false;
+        let timedOut = false;
+        let timeoutId: ReturnType<typeof setTimeout> | null = null;
 
-                if (disposed || controller.signal.aborted) {
-                    return false;
-                }
+        const clearRefreshTimeout = (): void => {
+            if (timeoutId !== null) {
+                clearTimeout(timeoutId);
+                timeoutId = null;
+            }
+        };
 
-                updateClockSkew(response.headers);
-
-                if (response.status !== 200) {
-                    const err = new FormHttpError(
-                        `Session refresh failed with status ${response.status}.`,
-                        response.status,
-                    );
-                    lastError.value = err.message;
-                    options.onRecoveryFailed?.(err);
-                    return false;
-                }
-
-                let payload: unknown;
-                try {
-                    payload = await response.json();
-                } catch (parseErr) {
-                    if (disposed || controller.signal.aborted) {
-                        return false;
-                    }
-                    lastError.value = 'Invalid session refresh response.';
-                    options.onRecoveryFailed?.(parseErr);
-                    return false;
-                }
-
-                if (disposed || controller.signal.aborted) {
-                    return false;
-                }
-
-                const nextToken = extractContextToken(payload);
-                if (!nextToken) {
-                    const err = new Error(
-                        'Session refresh response did not include a context token.',
-                    );
-                    lastError.value = err.message;
-                    options.onRecoveryFailed?.(err);
-                    return false;
-                }
-
-                tokenRef.value = nextToken;
-                options.onRecovered?.(nextToken);
-                return true;
-            } catch (err) {
-                if (disposed || controller.signal.aborted || isAbortError(err)) {
-                    return false;
-                }
-                const message = err instanceof Error ? err.message : 'Session refresh failed.';
-                lastError.value = message;
-                options.onRecoveryFailed?.(err);
-                return false;
-            } finally {
-                if (activeAbort === controller) {
-                    activeAbort = null;
-                    inFlightRecovery = null;
-                }
+        const releaseSlot = (): void => {
+            if (activeAbort === controller) {
+                activeAbort = null;
+                activeCancel = null;
+                inFlightRecovery = null;
                 if (!disposed) {
                     recovering.value = false;
                 }
             }
-        })();
+        };
+
+        const task = new Promise<boolean>((resolve) => {
+            const settle = (ok: boolean): void => {
+                if (settled) {
+                    return;
+                }
+                settled = true;
+                clearRefreshTimeout();
+                releaseSlot();
+                resolve(ok);
+            };
+
+            const fail = (error: unknown, message: string): void => {
+                if (settled || disposed) {
+                    settle(false);
+                    return;
+                }
+                settled = true;
+                clearRefreshTimeout();
+                releaseSlot();
+                lastError.value = message;
+                try {
+                    options.onRecoveryFailed?.(error);
+                } finally {
+                    resolve(false);
+                }
+            };
+
+            activeCancel = (): void => {
+                if (settled) {
+                    return;
+                }
+                settled = true;
+                clearRefreshTimeout();
+                releaseSlot();
+                controller.abort();
+                resolve(false);
+            };
+
+            if (shouldTimeout) {
+                timeoutId = setTimeout(() => {
+                    timeoutId = null;
+                    if (disposed || settled || activeAbort !== controller) {
+                        return;
+                    }
+                    timedOut = true;
+                    const timeoutError = createTimeoutError(rawTimeoutMs);
+                    settled = true;
+                    releaseSlot();
+                    lastError.value = timeoutError.message;
+                    controller.abort(timeoutError);
+                    try {
+                        options.onRecoveryFailed?.(timeoutError);
+                    } finally {
+                        resolve(false);
+                    }
+                }, rawTimeoutMs);
+            }
+
+            void (async (): Promise<void> => {
+                try {
+                    const response = await fetch(endpoint, {
+                        method: 'POST',
+                        headers: getFormHeaders(tokenRef.value),
+                        credentials: 'same-origin',
+                        signal: controller.signal,
+                    });
+
+                    if (disposed || timedOut || settled || controller.signal.aborted) {
+                        settle(false);
+                        return;
+                    }
+
+                    updateClockSkew(response.headers);
+
+                    if (response.status !== 200) {
+                        const err = new FormHttpError(
+                            `Session refresh failed with status ${response.status}.`,
+                            response.status,
+                        );
+                        fail(err, err.message);
+                        return;
+                    }
+
+                    let payload: unknown;
+                    try {
+                        payload = await response.json();
+                    } catch (parseErr) {
+                        if (disposed || timedOut || settled || controller.signal.aborted) {
+                            settle(false);
+                            return;
+                        }
+                        fail(parseErr, 'Invalid session refresh response.');
+                        return;
+                    }
+
+                    if (disposed || timedOut || settled || controller.signal.aborted) {
+                        settle(false);
+                        return;
+                    }
+
+                    const nextToken = extractContextToken(payload);
+                    if (!nextToken) {
+                        const err = new Error(
+                            'Session refresh response did not include a context token.',
+                        );
+                        fail(err, err.message);
+                        return;
+                    }
+
+                    settled = true;
+                    clearRefreshTimeout();
+                    releaseSlot();
+                    tokenRef.value = nextToken;
+                    try {
+                        options.onRecovered?.(nextToken);
+                    } finally {
+                        resolve(true);
+                    }
+                } catch (err) {
+                    if (
+                        disposed ||
+                        timedOut ||
+                        settled ||
+                        controller.signal.aborted ||
+                        isAbortError(err)
+                    ) {
+                        settle(false);
+                        return;
+                    }
+                    const message = err instanceof Error ? err.message : 'Session refresh failed.';
+                    fail(err, message);
+                } finally {
+                    clearRefreshTimeout();
+                    if (!settled) {
+                        settle(false);
+                    } else {
+                        releaseSlot();
+                    }
+                }
+            })();
+        });
 
         inFlightRecovery = task;
         return task;
     }
 
     async function withRecovery<T>(fn: (contextToken: string) => Promise<T>): Promise<T> {
+        const usedToken = tokenRef.value;
+        const ensureFreshToken = async (): Promise<boolean> => {
+            if (disposed) {
+                return false;
+            }
+            // Reuse a token already rotated by another concurrent call without a redundant refresh POST.
+            if (tokenRef.value !== '' && tokenRef.value !== usedToken) {
+                return true;
+            }
+            const recovered = await recover();
+            return recovered && !disposed;
+        };
+
         let result: T;
         try {
-            result = await fn(tokenRef.value);
+            result = await fn(usedToken);
         } catch (error) {
             if (isAbortError(error) || !isRecoverableSessionError(error)) {
                 throw error;
             }
-            const recovered = await recover();
-            if (!recovered || disposed) {
+            if (!(await ensureFreshToken())) {
                 throw error;
             }
             // Strictly cap retries at 1 per failing call.
@@ -340,8 +460,7 @@ export function useSessionRecovery(
         if (typeof Response !== 'undefined' && result instanceof Response) {
             updateClockSkew(result.headers);
             if (await isRecoverableResponse(result)) {
-                const recovered = await recover();
-                if (!recovered || disposed) {
+                if (!(await ensureFreshToken())) {
                     return result;
                 }
                 // Strictly cap retries at 1 per failing call.
@@ -356,19 +475,33 @@ export function useSessionRecovery(
         return result;
     }
 
+    function cancel(): void {
+        if (activeCancel !== null) {
+            const cancelActive = activeCancel;
+            activeCancel = null;
+            cancelActive();
+        } else if (activeAbort !== null) {
+            const controllerToAbort = activeAbort;
+            activeAbort = null;
+            inFlightRecovery = null;
+            if (!disposed) {
+                recovering.value = false;
+            }
+            controllerToAbort.abort();
+        } else {
+            inFlightRecovery = null;
+            if (!disposed) {
+                recovering.value = false;
+            }
+        }
+    }
+
     function dispose(): void {
         if (disposed) {
             return;
         }
         disposed = true;
-        if (activeAbort !== null) {
-            const controllerToAbort = activeAbort;
-            activeAbort = null;
-            inFlightRecovery = null;
-            controllerToAbort.abort();
-        } else {
-            inFlightRecovery = null;
-        }
+        cancel();
         recovering.value = false;
     }
 
@@ -384,6 +517,7 @@ export function useSessionRecovery(
         recover,
         withRecovery,
         isRecoverableError: isRecoverableSessionError,
+        cancel,
         dispose,
     };
 }

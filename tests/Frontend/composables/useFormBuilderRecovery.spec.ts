@@ -1,5 +1,5 @@
 import { mount, type VueWrapper } from '@vue/test-utils';
-import { defineComponent, h, nextTick } from 'vue';
+import { defineComponent, h, nextTick, ref } from 'vue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     CONTEXT_TOKEN_HEADER as BARREL_CONTEXT_TOKEN_HEADER,
@@ -50,6 +50,7 @@ interface MockXhrResponse {
 
 const mockedState = vi.hoisted(() => ({
     precogHandler: null as ((req: CapturedXhrRequest) => MockXhrResponse) | null,
+    precogAsyncHandler: null as ((req: CapturedXhrRequest) => Promise<MockXhrResponse>) | null,
     capturedRequests: [] as CapturedXhrRequest[],
     currentPage: { props: {}, flash: undefined } as Record<string, unknown>,
 }));
@@ -87,6 +88,7 @@ class FakeXMLHttpRequest {
     private reqHeaders: Record<string, string> = {};
     private resHeaders: Record<string, string> = {};
     private listeners = new Map<string, Set<() => void>>();
+    private aborted = false;
 
     open(method: string, url: string): void {
         this.reqMethod = method.toLowerCase();
@@ -123,6 +125,10 @@ class FakeXMLHttpRequest {
     }
 
     abort(): void {
+        if (this.aborted) {
+            return;
+        }
+        this.aborted = true;
         this.readyState = 4;
         this.onabort?.();
         this.dispatch('abort');
@@ -146,19 +152,10 @@ class FakeXMLHttpRequest {
         };
         mockedState.capturedRequests.push(captured);
 
-        const res: MockXhrResponse = mockedState.precogHandler
-            ? mockedState.precogHandler(captured)
-            : {
-                  status: 204,
-                  statusText: 'No Content',
-                  headers: {
-                      precognition: 'true',
-                      'precognition-success': 'true',
-                  },
-                  body: '',
-              };
-
-        queueMicrotask(() => {
+        const deliver = (res: MockXhrResponse): void => {
+            if (this.aborted) {
+                return;
+            }
             this.resHeaders = Object.fromEntries(
                 Object.entries(res.headers).map(([k, v]) => [k.toLowerCase(), v]),
             );
@@ -172,7 +169,26 @@ class FakeXMLHttpRequest {
             this.onloadend?.();
             this.dispatch('load');
             this.dispatch('loadend');
-        });
+        };
+
+        if (mockedState.precogAsyncHandler) {
+            void mockedState.precogAsyncHandler(captured).then(deliver);
+            return;
+        }
+
+        const res: MockXhrResponse = mockedState.precogHandler
+            ? mockedState.precogHandler(captured)
+            : {
+                  status: 204,
+                  statusText: 'No Content',
+                  headers: {
+                      precognition: 'true',
+                      'precognition-success': 'true',
+                  },
+                  body: '',
+              };
+
+        queueMicrotask(() => deliver(res));
     }
 
     private dispatch(type: string): void {
@@ -561,6 +577,7 @@ describe('useFormBuilder silent session recovery and validation coalescing', () 
         vi.useFakeTimers();
         fetchMock.mockReset();
         mockedState.precogHandler = null;
+        mockedState.precogAsyncHandler = null;
         mockedState.capturedRequests = [];
         mockedState.currentPage = { props: {}, flash: undefined };
         vi.stubGlobal('fetch', fetchMock);
@@ -844,5 +861,254 @@ describe('useFormBuilder silent session recovery and validation coalescing', () 
 
         expect(form.contextToken.value).toBe('ctx_initial');
         expect(mockedState.capturedRequests).toHaveLength(1);
+    });
+
+    it('batches heterogeneous field validationDebounceMs into one Precognition-Validate-Only request without double-debouncing', async () => {
+        mockedState.precogHandler = () => make204();
+        const base = makeSchema({
+            validation: {
+                mode: 'per_field',
+                usePrecognition: true,
+                endpoint: '/_form-builder/recovery-form/validate',
+                debounceMs: 300,
+            },
+        });
+        const fields = base.schema.map((node) => {
+            if (node.nodeType !== 'field') {
+                return node;
+            }
+            return {
+                ...node,
+                validationDebounceMs: node.path === 'email' ? 50 : 200,
+            };
+        });
+
+        const { form, unmount } = mountFormBuilder({ ...base, schema: fields });
+
+        // Fast field (50ms) followed by slow field (200ms) batches into one request.
+        form.setValue('email', 'one@example.com');
+        await vi.advanceTimersByTimeAsync(30);
+        form.setValue('name', 'One');
+        await vi.advanceTimersByTimeAsync(199);
+        expect(mockedState.capturedRequests).toHaveLength(0);
+
+        await vi.advanceTimersByTimeAsync(1);
+        await flushMicrotasks();
+        expect(mockedState.capturedRequests).toHaveLength(1);
+        expect(mockedState.capturedRequests[0]?.headers['precognition-validate-only']).toBe(
+            'email,name',
+        );
+
+        // Immediately schedule another burst (50ms); Precognition's 300ms timeout must NOT double-stack.
+        form.setValue('name', 'Two');
+        await vi.advanceTimersByTimeAsync(30);
+        form.setValue('email', 'two@example.com');
+        await vi.advanceTimersByTimeAsync(49);
+        expect(mockedState.capturedRequests).toHaveLength(1);
+
+        await vi.advanceTimersByTimeAsync(1);
+        await flushMicrotasks();
+        expect(mockedState.capturedRequests).toHaveLength(2);
+        expect(mockedState.capturedRequests[1]?.headers['precognition-validate-only']).toBe(
+            'name,email',
+        );
+        unmount();
+    });
+
+    it('cancels in-flight refresh and queued validation coalescer when schema.id changes', async () => {
+        mockedState.precogHandler = () => make204();
+        const formASchema = makeSchema({
+            id: 'form-a',
+            contextToken: 'ctx_form_a',
+            contextRefreshEndpoint: '/_form-builder/form-a/context',
+            endpoint: { url: '/submit-a', method: 'POST' },
+            validation: {
+                mode: 'per_field',
+                usePrecognition: true,
+                endpoint: '/_form-builder/form-a/validate',
+                debounceMs: 150,
+            },
+        });
+        const formBSchema = makeSchema({
+            id: 'form-b',
+            contextToken: 'ctx_form_b',
+            contextRefreshEndpoint: '/_form-builder/form-b/context',
+            endpoint: { url: '/submit-b', method: 'POST' },
+            validation: {
+                mode: 'per_field',
+                usePrecognition: true,
+                endpoint: '/_form-builder/form-b/validate',
+                debounceMs: 150,
+            },
+        });
+
+        const schemaRef = ref<FormSchema>(formASchema);
+        let form!: FormBuilderRuntime;
+        const Host = defineComponent({
+            setup() {
+                form = useFormBuilder(schemaRef, { submitMode: 'json' });
+                return () => h('div');
+            },
+        });
+        const wrapper = mount(Host);
+
+        let formARefreshSignal: AbortSignal | undefined;
+        const formARefreshDeferred = makeDeferred<Response>();
+        fetchMock
+            .mockResolvedValueOnce(makeJsonResponse({ message: 'Expired A' }, 419))
+            .mockImplementationOnce(async (_url, init) => {
+                formARefreshSignal = init?.signal ?? undefined;
+                return formARefreshDeferred.promise;
+            });
+
+        const pendingSubmitA = form.submit();
+        await flushMicrotasks();
+        expect(formARefreshSignal?.aborted).toBe(false);
+
+        // Queue a Form A validation timer right before switching schemas.
+        form.setValue('email', 'stale-a@example.com');
+
+        schemaRef.value = formBSchema;
+        await nextTick();
+
+        expect(formARefreshSignal?.aborted).toBe(true);
+        expect(form.contextToken.value).toBe('ctx_form_b');
+
+        // Form A's queued timer must not fire, and late Form A refresh must not overwrite Form B.
+        formARefreshDeferred.resolve(makeJsonResponse({ contextToken: 'ctx_form_a_stale' }, 200));
+        await pendingSubmitA;
+        await vi.advanceTimersByTimeAsync(300);
+        await flushMicrotasks();
+
+        expect(form.contextToken.value).toBe('ctx_form_b');
+        expect(mockedState.capturedRequests).toHaveLength(0);
+
+        // Both sessionRecovery and validationCoalescer remain usable for Form B.
+        fetchMock
+            .mockResolvedValueOnce(makeJsonResponse({ message: 'Expired B' }, 419))
+            .mockResolvedValueOnce(makeJsonResponse({ contextToken: 'ctx_form_b_new' }, 200))
+            .mockResolvedValueOnce(
+                makeJsonResponse({ formId: 'form-b', postSubmit: 'stay_and_rehydrate' }, 200),
+            );
+
+        await form.submit();
+        expect(fetchMock.mock.calls[3]?.[0]).toBe('/_form-builder/form-b/context');
+        expect(form.contextToken.value).toBe('ctx_form_b_new');
+
+        form.setValue('email', 'fresh-b@example.com');
+        await vi.advanceTimersByTimeAsync(150);
+        await flushMicrotasks();
+        expect(mockedState.capturedRequests).toHaveLength(1);
+        expect(mockedState.capturedRequests[0]?.headers['precognition-validate-only']).toBe(
+            'email',
+        );
+        expect(mockedState.capturedRequests[0]?.headers['x-form-context-token']).toBe(
+            'ctx_form_b_new',
+        );
+
+        wrapper.unmount();
+    });
+
+    it('aborts stale validateFields(paths, signal) without overwriting newer errors/feedback or retrying after abort', async () => {
+        const events: Array<{ event: string; payload: unknown }> = [];
+        const { form, unmount } = mountFormBuilder(makeSchema(), {
+            onEvent: (event, ...args) => {
+                events.push({ event, payload: args[0] });
+            },
+        });
+
+        const validateWithSignal = form.validateFields as (
+            paths?: string[],
+            signal?: AbortSignal,
+        ) => Promise<boolean>;
+
+        // 1. Pre-aborted signal short-circuits without dispatching XHR.
+        const preAborted = new AbortController();
+        preAborted.abort();
+        expect(await validateWithSignal(['email'], preAborted.signal)).toBe(false);
+        expect(mockedState.capturedRequests).toHaveLength(0);
+
+        // 2. Late stale 422 response from an aborted request must not overwrite newer feedback/errors.
+        const staleDeferred = makeDeferred<MockXhrResponse>();
+        const freshDeferred = makeDeferred<MockXhrResponse>();
+        let callIndex = 0;
+        mockedState.precogAsyncHandler = () => {
+            callIndex += 1;
+            return callIndex === 1 ? staleDeferred.promise : freshDeferred.promise;
+        };
+
+        const c1 = new AbortController();
+        const p1 = validateWithSignal(['email'], c1.signal);
+        await flushMicrotasks();
+        expect(mockedState.capturedRequests).toHaveLength(1);
+        c1.abort();
+        expect(await p1).toBe(false);
+
+        const c2 = new AbortController();
+        const p2 = validateWithSignal(['email'], c2.signal);
+        await flushMicrotasks();
+        expect(mockedState.capturedRequests).toHaveLength(2);
+        const encodedPositive = btoa(
+            JSON.stringify({
+                positive: { email: 'Looks great!' },
+            }),
+        );
+        freshDeferred.resolve({
+            status: 204,
+            statusText: 'No Content',
+            headers: {
+                precognition: 'true',
+                'precognition-success': 'true',
+                'x-form-precognition-feedback': encodedPositive,
+            },
+            body: '',
+        });
+        expect(await p2).toBe(true);
+        expect(form.getErrors('email')).toEqual([]);
+        expect(form.getPositiveFeedback('email')).toBe('Looks great!');
+
+        staleDeferred.resolve({
+            status: 422,
+            statusText: 'Unprocessable Entity',
+            headers: {
+                precognition: 'true',
+                'content-type': 'application/json',
+            },
+            body: JSON.stringify({
+                errors: { email: ['Stale email error'] },
+                warnings: { email: ['Stale warning'] },
+            }),
+        });
+        await flushMicrotasks();
+        expect(form.getErrors('email')).toEqual([]);
+        expect(form.getWarnings('email')).toEqual([]);
+        expect(form.getPositiveFeedback('email')).toBe('Looks great!');
+
+        // 3. Aborting while sessionRecovery.recover() is in flight stops retry and suppresses submit-error.
+        mockedState.precogAsyncHandler = null;
+        mockedState.precogHandler = () =>
+            makeJsonXhrError(403, {
+                code: 'invalid_context_token',
+                error: 'invalid_context_token',
+                message: 'Expired token.',
+            });
+        const refreshDeferred = makeDeferred<Response>();
+        fetchMock.mockReturnValueOnce(refreshDeferred.promise);
+
+        const c3 = new AbortController();
+        const p3 = validateWithSignal(['email'], c3.signal);
+        await flushMicrotasks();
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(mockedState.capturedRequests).toHaveLength(3);
+
+        c3.abort();
+        expect(await p3).toBe(false);
+
+        refreshDeferred.resolve(makeJsonResponse({ contextToken: 'ctx_late' }, 200));
+        await flushMicrotasks();
+        expect(mockedState.capturedRequests).toHaveLength(3);
+        expect(events.some((e) => e.event === 'submit-error')).toBe(false);
+
+        unmount();
     });
 });
