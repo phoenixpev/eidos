@@ -9,11 +9,16 @@ use Eidos\Forms\Contracts\OptionProviderContract;
 use Eidos\Forms\DataProviders\OptionItem;
 use Eidos\Forms\Enums\DependencyBehavior;
 use Eidos\Forms\Enums\OptionTemplate;
+use Eidos\Forms\Forms\AbstractForm;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 
 abstract class AbstractOptionField extends AbstractField
 {
+    private const ALLOWED_MODAL_SIZES = ['sm', 'md', 'lg', 'xl', '2xl', 'full'];
+
+    private const ALLOWED_MODAL_MODES = ['modal', 'slide_over'];
+
     /** @var list<OptionItem> */
     protected array $options = [];
 
@@ -49,6 +54,18 @@ abstract class AbstractOptionField extends AbstractField
     protected ?string $relationship = null;
 
     protected string $relationshipTitleAttribute = 'name';
+
+    /**
+     * @var array{
+     *     formClass: class-string<AbstractForm>,
+     *     buttonLabel: ?string,
+     *     modalTitle: ?string,
+     *     prefillField: ?string,
+     *     modalSize: ?string,
+     *     modalMode: ?string,
+     * }|null
+     */
+    protected ?array $createOptionForm = null;
 
     /**
      * @param  array<int|string, mixed>|class-string<BackedEnum>  $options
@@ -250,6 +267,66 @@ abstract class AbstractOptionField extends AbstractField
     public function getRelationshipTitleAttribute(): string
     {
         return $this->relationshipTitleAttribute;
+    }
+
+    /**
+     * @param  class-string<AbstractForm>  $formClass
+     */
+    public function createOptionForm(
+        string $formClass,
+        ?string $buttonLabel = null,
+        ?string $modalTitle = null,
+        ?string $prefillField = null,
+        ?string $modalSize = null,
+        ?string $modalMode = null,
+    ): static {
+        if (! class_exists($formClass) || ! is_subclass_of($formClass, AbstractForm::class)) {
+            throw new \InvalidArgumentException("Create option form [{$formClass}] must be a subclass of AbstractForm.");
+        }
+
+        $normalizedModalSize = null;
+        if ($modalSize !== null) {
+            $candidateSize = strtolower(trim($modalSize));
+            if (! in_array($candidateSize, self::ALLOWED_MODAL_SIZES, true)) {
+                throw new \InvalidArgumentException("Invalid modal size [{$modalSize}].");
+            }
+            $normalizedModalSize = $candidateSize;
+        }
+
+        $normalizedModalMode = null;
+        if ($modalMode !== null) {
+            $candidateMode = strtolower(trim($modalMode));
+            if (! in_array($candidateMode, self::ALLOWED_MODAL_MODES, true)) {
+                throw new \InvalidArgumentException("Invalid modal mode [{$modalMode}].");
+            }
+            $normalizedModalMode = $candidateMode;
+        }
+
+        $this->createOptionForm = [
+            'formClass' => $formClass,
+            'buttonLabel' => $buttonLabel,
+            'modalTitle' => $modalTitle,
+            'prefillField' => $prefillField,
+            'modalSize' => $normalizedModalSize,
+            'modalMode' => $normalizedModalMode,
+        ];
+
+        return $this;
+    }
+
+    /**
+     * @return array{
+     *     formClass: class-string<AbstractForm>,
+     *     buttonLabel: ?string,
+     *     modalTitle: ?string,
+     *     prefillField: ?string,
+     *     modalSize: ?string,
+     *     modalMode: ?string,
+     * }|null
+     */
+    public function getCreateOptionForm(): ?array
+    {
+        return $this->createOptionForm;
     }
 
     /**

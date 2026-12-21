@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Eidos\Forms\Http\Controllers\AutosaveController;
 use Eidos\Forms\Http\Controllers\DraftController;
+use Eidos\Forms\Http\Controllers\LookupController;
 use Eidos\Forms\Http\Controllers\OptionsController;
 use Eidos\Forms\Http\Controllers\SchemaController;
 use Eidos\Forms\Http\Controllers\TempUploadController;
@@ -43,6 +44,14 @@ Route::prefix(is_string($prefix) ? $prefix : '_form-builder')
                 FormRateLimiter::class.':options',
             ])
             ->name('options');
+
+        Route::post('/{formKey}/fields/{field}/lookup', LookupController::class)
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':options',
+            ])
+            ->name('lookup');
 
         Route::get('/{formKey}/drafts', [DraftController::class, 'index'])
             ->middleware([

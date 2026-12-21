@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Eidos\Forms\Fields;
 
 use Eidos\Forms\Contracts\FieldContract;
+use Eidos\Forms\Contracts\LookupProviderContract;
+use Eidos\Forms\Enums\LookupTrigger;
 use Eidos\Forms\Fields\Traits\HasAuthorization;
 use Eidos\Forms\Fields\Traits\HasConditions;
 use Eidos\Forms\Fields\Traits\HasIdentity;
@@ -32,6 +34,29 @@ abstract class AbstractField implements FieldContract
     use HasState;
     use HasValidation;
     use Macroable;
+
+    private const FORBIDDEN_PATH_SEGMENTS = ['__proto__', 'constructor', 'prototype'];
+
+    protected ?string $formula = null;
+
+    /**
+     * @var array{kind: 'field', source: string, map: array<int|string, mixed>|null, fallback: mixed, showResetAction: bool}|array{kind: 'formula', expression: string, showResetAction: bool}|null
+     */
+    protected ?array $defaultFrom = null;
+
+    /**
+     * @var array{
+     *     provider: LookupProviderContract|class-string<LookupProviderContract>,
+     *     trigger: LookupTrigger,
+     *     buttonLabel: string|null,
+     *     mapsTo: list<string>,
+     *     overwriteDirty: bool,
+     *     debounceMs: int,
+     *     dependsOn: list<string>,
+     *     minChars: int,
+     * }|null
+     */
+    protected ?array $lookup = null;
 
     public function __construct(string $name)
     {
@@ -65,6 +90,150 @@ abstract class AbstractField implements FieldContract
     public function isRequired(array $state, array $context = []): bool
     {
         return $this->required || $this->evaluateRequiredCondition($state, $context);
+    }
+
+    public function formula(string $expression): static
+    {
+        if ($this->defaultFrom !== null) {
+            throw new \InvalidArgumentException("Field [{$this->name}] cannot combine formula() with defaultFrom() or defaultFromFormula().");
+        }
+
+        $this->formula = $expression;
+        $this->readonly(true);
+
+        return $this;
+    }
+
+    public function getFormula(): ?string
+    {
+        return $this->formula;
+    }
+
+    /**
+     * @param  array<int|string, mixed>|null  $map
+     */
+    public function defaultFrom(
+        string $sourceField,
+        ?array $map = null,
+        mixed $fallback = null,
+        bool $showResetAction = false,
+    ): static {
+        if ($this->formula !== null) {
+            throw new \InvalidArgumentException("Field [{$this->name}] cannot combine defaultFrom() with formula().");
+        }
+
+        $normalizedSource = $this->validateSafeFieldPath($sourceField, 'defaultFrom source', allowVariable: true);
+
+        $this->defaultFrom = [
+            'kind' => 'field',
+            'source' => $normalizedSource,
+            'map' => $map,
+            'fallback' => $fallback,
+            'showResetAction' => $showResetAction,
+        ];
+
+        return $this;
+    }
+
+    public function defaultFromFormula(
+        string $expression,
+        bool $showResetAction = false,
+    ): static {
+        if ($this->formula !== null) {
+            throw new \InvalidArgumentException("Field [{$this->name}] cannot combine defaultFromFormula() with formula().");
+        }
+
+        $this->defaultFrom = [
+            'kind' => 'formula',
+            'expression' => $expression,
+            'showResetAction' => $showResetAction,
+        ];
+
+        return $this;
+    }
+
+    /**
+     * @return array{kind: 'field', source: string, map: array<int|string, mixed>|null, fallback: mixed, showResetAction: bool}|array{kind: 'formula', expression: string, showResetAction: bool}|null
+     */
+    public function getDefaultFrom(): ?array
+    {
+        return $this->defaultFrom;
+    }
+
+    /**
+     * @param  LookupProviderContract|class-string<LookupProviderContract>  $provider
+     * @param  list<string>  $mapsTo
+     * @param  list<string>  $dependsOn
+     */
+    public function lookup(
+        LookupProviderContract|string $provider,
+        LookupTrigger|string $trigger = LookupTrigger::ActionButton,
+        ?string $buttonLabel = null,
+        array $mapsTo = [],
+        bool $overwriteDirty = false,
+        int $debounceMs = 400,
+        array $dependsOn = [],
+        int $minChars = 1,
+    ): static {
+        if (is_string($provider)) {
+            if (! class_exists($provider) || ! is_a($provider, LookupProviderContract::class, true)) {
+                throw new \InvalidArgumentException("Lookup provider [{$provider}] must implement LookupProviderContract.");
+            }
+        }
+
+        $resolvedTrigger = is_string($trigger)
+            ? LookupTrigger::from($trigger)
+            : $trigger;
+
+        $normalizedMapsTo = [];
+        foreach ($mapsTo as $target) {
+            $validatedTarget = $this->validateSafeFieldPath($target, 'lookup mapsTo');
+            if (! in_array($validatedTarget, $normalizedMapsTo, true)) {
+                $normalizedMapsTo[] = $validatedTarget;
+            }
+        }
+
+        if ($normalizedMapsTo === []) {
+            throw new \InvalidArgumentException("Field [{$this->name}] lookup() requires a non-empty mapsTo allowlist.");
+        }
+
+        $normalizedDependsOn = [];
+        foreach ($dependsOn as $dependency) {
+            $validatedDependency = $this->validateSafeFieldPath($dependency, 'lookup dependsOn');
+            if (! in_array($validatedDependency, $normalizedDependsOn, true)) {
+                $normalizedDependsOn[] = $validatedDependency;
+            }
+        }
+
+        $this->lookup = [
+            'provider' => $provider,
+            'trigger' => $resolvedTrigger,
+            'buttonLabel' => $buttonLabel,
+            'mapsTo' => $normalizedMapsTo,
+            'overwriteDirty' => $overwriteDirty,
+            'debounceMs' => max(0, $debounceMs),
+            'dependsOn' => $normalizedDependsOn,
+            'minChars' => max(0, $minChars),
+        ];
+
+        return $this;
+    }
+
+    /**
+     * @return array{
+     *     provider: LookupProviderContract|class-string<LookupProviderContract>,
+     *     trigger: LookupTrigger,
+     *     buttonLabel: string|null,
+     *     mapsTo: list<string>,
+     *     overwriteDirty: bool,
+     *     debounceMs: int,
+     *     dependsOn: list<string>,
+     *     minChars: int,
+     * }|null
+     */
+    public function getLookup(): ?array
+    {
+        return $this->lookup;
     }
 
     /**
@@ -109,7 +278,7 @@ abstract class AbstractField implements FieldContract
             'default' => $this->resolveDefault($context),
             'required' => $this->required,
             'disabled' => $this->isDisabled(),
-            'readonly' => $this->isReadonly() || ! $this->canBeEdited($context),
+            'readonly' => $this->isReadonly() || $this->formula !== null || ! $this->canBeEdited($context),
             'clearWhenHidden' => $this->getClearWhenHiddenOrNull()?->value,
             'validateOn' => $this->getValidateOn()?->value,
             'validationDebounceMs' => $this->getValidationDebounceMs(),
@@ -193,5 +362,42 @@ abstract class AbstractField implements FieldContract
         }
 
         return true;
+    }
+
+    private function validateSafeFieldPath(string $path, string $label, bool $allowVariable = false): string
+    {
+        $trimmed = trim($path);
+        if ($trimmed === '') {
+            throw new \InvalidArgumentException("Field [{$this->name}] {$label} path must be a non-empty string.");
+        }
+
+        if ($allowVariable && preg_match('/^\$[A-Za-z_][A-Za-z0-9_]*$/', $trimmed) === 1) {
+            return $trimmed;
+        }
+
+        $remainder = $trimmed;
+        if (str_starts_with($remainder, '$.')) {
+            $remainder = substr($remainder, 2);
+        } else {
+            while (str_starts_with($remainder, '../')) {
+                $remainder = substr($remainder, 3);
+            }
+        }
+
+        if ($remainder === '') {
+            throw new \InvalidArgumentException("Field [{$this->name}] {$label} path [{$path}] is invalid.");
+        }
+
+        foreach (explode('.', $remainder) as $segment) {
+            if (
+                $segment === ''
+                || in_array($segment, self::FORBIDDEN_PATH_SEGMENTS, true)
+                || preg_match('/^[A-Za-z0-9_-]+$/', $segment) !== 1
+            ) {
+                throw new \InvalidArgumentException("Field [{$this->name}] {$label} path [{$path}] contains an invalid or forbidden segment [{$segment}].");
+            }
+        }
+
+        return $trimmed;
     }
 }
