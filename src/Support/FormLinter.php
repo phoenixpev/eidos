@@ -1,0 +1,1510 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Eidos\Forms\Support;
+
+use Eidos\Forms\Actions\AbstractAction;
+use Eidos\Forms\Conditions\Condition;
+use Eidos\Forms\Contracts\ContainerContract;
+use Eidos\Forms\Contracts\FieldContract;
+use Eidos\Forms\Contracts\LookupProviderContract;
+use Eidos\Forms\Contracts\NodeContract;
+use Eidos\Forms\Contracts\OptionProviderContract;
+use Eidos\Forms\Enums\FormMode;
+use Eidos\Forms\Exceptions\FormulaException;
+use Eidos\Forms\Fields\AbstractDisplayElement;
+use Eidos\Forms\Fields\AbstractField;
+use Eidos\Forms\Fields\AbstractOptionField;
+use Eidos\Forms\Fields\DateRangePicker;
+use Eidos\Forms\Forms\AbstractForm;
+use Eidos\Forms\Formulas\FormulaParser;
+use Eidos\Forms\Layouts\AbstractContainer;
+use Eidos\Forms\Layouts\BlockBuilder;
+use Eidos\Forms\Layouts\Columns;
+use Eidos\Forms\Layouts\Grid;
+use Eidos\Forms\Layouts\Group;
+use Eidos\Forms\Layouts\Repeater;
+use InvalidArgumentException;
+use ReflectionClass;
+use ReflectionObject;
+
+final class FormLinter
+{
+    /** @var list<string> */
+    private const ALLOWED_BREAKPOINTS = ['default', 'sm', 'md', 'lg', 'xl'];
+
+    public function __construct(
+        private readonly FormulaParser $formulaParser = new FormulaParser,
+    ) {}
+
+    /**
+     * Run pure static checks against a form without DB queries, HTTP calls, or provider/auth closure execution.
+     *
+     * @return array{
+     *     key: string,
+     *     class: class-string<AbstractForm>,
+     *     ok: bool,
+     *     diagnostics: list<array{
+     *         rule: string,
+     *         severity: 'error'|'warning',
+     *         path: string|null,
+     *         message: string,
+     *         meta: array<string, mixed>,
+     *     }>,
+     * }
+     */
+    public function lint(AbstractForm $form, string $formKey, bool $strict = false): array
+    {
+        $config = $form->getConfig();
+        $nodes = $form->resolvedSchema();
+        $computedVariables = $config->getComputedVariables();
+
+        /** @var list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>}> $diagnostics */
+        $diagnostics = [];
+
+        /** @var array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, list<string>>}> $scopes */
+        $scopes = [
+            '' => [
+                'parent' => null,
+                'pathPrefix' => '',
+                'dataPaths' => [],
+                'prefixPaths' => [],
+                'repeaterScopes' => [],
+                'blockBuilderScopes' => [],
+            ],
+        ];
+
+        /** @var list<array{scopeId: string, path: string, graphId: string, node: NodeContract}> $collectedNodes */
+        $collectedNodes = [];
+
+        $rootGridColumns = ['default' => max(1, min(12, $config->getColumns()))];
+
+        $this->collectNodes(
+            nodes: $nodes,
+            scopeId: '',
+            groupPrefix: '',
+            gridColumns: $rootGridColumns,
+            scopes: $scopes,
+            collectedNodes: $collectedNodes,
+            diagnostics: $diagnostics,
+        );
+
+        /** @var array<string, list<string>> $graph */
+        $graph = [];
+
+        // Validate computed variables (syntax, limits, path/variable refs, and variable dependency edges).
+        foreach ($computedVariables as $varName => $expression) {
+            $varGraphId = 'var:'.$varName;
+            $this->ensureGraphNode($graph, $varGraphId);
+
+            try {
+                $ast = $this->formulaParser->parse($expression);
+            } catch (FormulaException $exception) {
+                $diagnostics[] = $this->diagnostic(
+                    rule: 'invalid_formula',
+                    severity: 'error',
+                    path: '$'.$varName,
+                    message: "Computed variable [\${$varName}] has an invalid formula: {$exception->getMessage()}",
+                    meta: [
+                        'errorCode' => $exception->getErrorCode(),
+                        'variable' => $varName,
+                    ],
+                );
+
+                continue;
+            }
+
+            $deps = $ast->getDependencies();
+            foreach ($deps['variables'] as $referencedVar) {
+                if (! array_key_exists($referencedVar, $computedVariables)) {
+                    $diagnostics[] = $this->diagnostic(
+                        rule: 'invalid_formula',
+                        severity: 'error',
+                        path: '$'.$varName,
+                        message: "Computed variable [\${$varName}] references unknown variable [\${$referencedVar}].",
+                        meta: [
+                            'variable' => $varName,
+                            'referencedVariable' => $referencedVar,
+                        ],
+                    );
+
+                    continue;
+                }
+
+                $this->addGraphEdge($graph, $varGraphId, 'var:'.$referencedVar);
+            }
+
+            foreach ($deps['fields'] as $referencedPath) {
+                if (! $this->referenceExists($referencedPath, '', $scopes, $computedVariables)) {
+                    $diagnostics[] = $this->diagnostic(
+                        rule: 'invalid_formula',
+                        severity: 'error',
+                        path: '$'.$varName,
+                        message: "Computed variable [\${$varName}] references unknown path [{$referencedPath}].",
+                        meta: [
+                            'variable' => $varName,
+                            'referencedPath' => $referencedPath,
+                        ],
+                    );
+
+                    continue;
+                }
+
+                $targetGraphId = $this->resolveGraphTarget($referencedPath, '', $scopes);
+                if ($targetGraphId !== null) {
+                    $this->addGraphEdge($graph, $varGraphId, $targetGraphId);
+                }
+            }
+        }
+
+        // Report circular computed variables explicitly under invalid_formula as well.
+        foreach ($this->detectVariableCycles($graph, array_keys($computedVariables)) as $varCycle) {
+            $firstVar = substr($varCycle[0], 4);
+            $formatted = implode(' -> ', array_map(static fn (string $id): string => '$'.substr($id, 4), $varCycle));
+            $diagnostics[] = $this->diagnostic(
+                rule: 'invalid_formula',
+                severity: 'error',
+                path: '$'.$firstVar,
+                message: "Circular computed variable dependency detected: {$formatted}.",
+                meta: [
+                    'errorCode' => 'circular_variable',
+                    'cycle' => $varCycle,
+                ],
+            );
+        }
+
+        // Validate conditions, dependsOn, defaultFrom, lookup, and field formulas against collected scopes.
+        foreach ($collectedNodes as $entry) {
+            $node = $entry['node'];
+            $scopeId = $entry['scopeId'];
+            $path = $entry['path'];
+            $graphId = $entry['graphId'];
+
+            if ($node instanceof AbstractField) {
+                $this->lintNodeConditions($node, $scopeId, $path, $graphId, true, $scopes, $computedVariables, $graph, $diagnostics);
+                $this->lintFieldDependencies($node, $scopeId, $path, $graphId, $scopes, $computedVariables, $graph, $diagnostics);
+                $this->lintFieldFormulas($node, $scopeId, $path, $graphId, $scopes, $computedVariables, $graph, $diagnostics);
+
+                continue;
+            }
+
+            if ($node instanceof AbstractDisplayElement) {
+                $this->lintNodeConditions($node, $scopeId, $path, $graphId, false, $scopes, $computedVariables, $graph, $diagnostics);
+
+                continue;
+            }
+
+            if ($node instanceof AbstractContainer) {
+                $this->lintContainerConditions($node, $scopeId, $path, $graphId, $scopes, $computedVariables, $graph, $diagnostics);
+            }
+        }
+
+        // Validate form shortcuts and action conditions/shortcuts.
+        $this->lintShortcuts($config->getShortcuts(), $form->actions()->getActions(), $diagnostics);
+        foreach ($form->actions()->getActions() as $action) {
+            $this->lintActionConditions($action, $scopes, $computedVariables, $diagnostics);
+        }
+
+        // Detect cycles across combined graph (conditions, dependsOn, defaultFrom, formula, computedVariables).
+        foreach ($this->detectCycles($graph) as $cycle) {
+            $displayCycle = array_map(
+                static fn (string $id): string => str_starts_with($id, 'var:') ? '$'.substr($id, 4) : $id,
+                $cycle,
+            );
+            $cycleText = implode(' -> ', $displayCycle);
+            $diagnostics[] = $this->diagnostic(
+                rule: 'circular_dependency',
+                severity: 'error',
+                path: $displayCycle[0],
+                message: "Circular dependency detected: {$cycleText}.",
+                meta: [
+                    'cycle' => $displayCycle,
+                ],
+            );
+        }
+
+        if ($config->getMode() !== FormMode::View && trim($config->getEndpointUrl()) === '') {
+            $diagnostics[] = $this->diagnostic(
+                rule: 'empty_endpoint',
+                severity: 'warning',
+                path: null,
+                message: "Form [{$formKey}] has an empty endpoint URL.",
+                meta: [
+                    'mode' => $config->getMode()->value,
+                ],
+            );
+        }
+
+        $errors = 0;
+        $warnings = 0;
+        foreach ($diagnostics as $diag) {
+            if ($diag['severity'] === 'error') {
+                $errors++;
+            } else {
+                $warnings++;
+            }
+        }
+
+        $ok = $strict ? ($errors === 0 && $warnings === 0) : $errors === 0;
+
+        return [
+            'key' => $formKey,
+            'class' => $form::class,
+            'ok' => $ok,
+            'diagnostics' => $diagnostics,
+        ];
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, int>  $gridColumns
+     * @param  array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, list<string>>}>  $scopes
+     * @param  list<array{scopeId: string, path: string, graphId: string, node: NodeContract}>  $collectedNodes
+     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>}>  $diagnostics
+     */
+    private function collectNodes(
+        array $nodes,
+        string $scopeId,
+        string $groupPrefix,
+        array $gridColumns,
+        array &$scopes,
+        array &$collectedNodes,
+        array &$diagnostics,
+    ): void {
+        foreach ($nodes as $node) {
+            if ($node instanceof ContainerContract) {
+                $nodeName = $node->getName();
+                $displayPath = $this->joinPath($groupPrefix, $nodeName);
+
+                if ($node instanceof AbstractContainer) {
+                    $this->lintColumnSpan(
+                        node: $node,
+                        path: $displayPath !== '' ? $displayPath : $node->getComponent(),
+                        parentGridColumns: $gridColumns,
+                        diagnostics: $diagnostics,
+                    );
+
+                    if ($displayPath !== '') {
+                        $collectedNodes[] = [
+                            'scopeId' => $scopeId,
+                            'path' => $displayPath,
+                            'graphId' => $this->qualifyGraphId($scopeId, $displayPath, $scopes),
+                            'node' => $node,
+                        ];
+                    }
+                }
+
+                if ($node instanceof BlockBuilder) {
+                    $builderPath = $this->joinPath($groupPrefix, $node->getName());
+                    $this->registerDataPath($scopeId, $builderPath, $scopes, $diagnostics);
+
+                    $blockScopeIds = [];
+                    foreach ($node->getBlocks() as $block) {
+                        $blockCondition = $block->getVisibleCondition();
+                        if ($blockCondition !== null) {
+                            $collectedNodes[] = [
+                                'scopeId' => $scopeId,
+                                'path' => "{$builderPath}:{$block->getType()}",
+                                'graphId' => $this->qualifyGraphId($scopeId, "{$builderPath}:{$block->getType()}", $scopes),
+                                'node' => $this->conditionProxyForBlock($node, $blockCondition),
+                            ];
+                        }
+
+                        $childScopeId = $scopeId === ''
+                            ? "{$builderPath}:{$block->getType()}"
+                            : "{$scopeId}.{$builderPath}:{$block->getType()}";
+
+                        $childPrefix = $scopes[$scopeId]['pathPrefix'] === ''
+                            ? "{$builderPath}.{$block->getType()}.{$node->getDataKey()}"
+                            : "{$scopes[$scopeId]['pathPrefix']}.{$builderPath}.{$block->getType()}.{$node->getDataKey()}";
+
+                        $scopes[$childScopeId] = [
+                            'parent' => $scopeId,
+                            'pathPrefix' => $childPrefix,
+                            'dataPaths' => [],
+                            'prefixPaths' => [],
+                            'repeaterScopes' => [],
+                            'blockBuilderScopes' => [],
+                        ];
+                        $blockScopeIds[] = $childScopeId;
+
+                        $this->collectNodes(
+                            nodes: $block->getSchema(),
+                            scopeId: $childScopeId,
+                            groupPrefix: '',
+                            gridColumns: $gridColumns,
+                            scopes: $scopes,
+                            collectedNodes: $collectedNodes,
+                            diagnostics: $diagnostics,
+                        );
+                    }
+
+                    $scopes[$scopeId]['blockBuilderScopes'][$builderPath] = $blockScopeIds;
+
+                    continue;
+                }
+
+                if ($node instanceof Repeater) {
+                    $repeaterPath = $this->joinPath($groupPrefix, $node->getName());
+                    $this->registerDataPath($scopeId, $repeaterPath, $scopes, $diagnostics);
+
+                    $childScopeId = $scopeId === '' ? $repeaterPath : "{$scopeId}.{$repeaterPath}";
+                    $childPrefix = $scopes[$scopeId]['pathPrefix'] === ''
+                        ? $repeaterPath
+                        : "{$scopes[$scopeId]['pathPrefix']}.{$repeaterPath}";
+
+                    $scopes[$childScopeId] = [
+                        'parent' => $scopeId,
+                        'pathPrefix' => $childPrefix,
+                        'dataPaths' => [],
+                        'prefixPaths' => [],
+                        'repeaterScopes' => [],
+                        'blockBuilderScopes' => [],
+                    ];
+                    $scopes[$scopeId]['repeaterScopes'][$repeaterPath] = $childScopeId;
+
+                    $this->collectNodes(
+                        nodes: [...$node->getChildren(), ...$node->getPivotSchema()],
+                        scopeId: $childScopeId,
+                        groupPrefix: '',
+                        gridColumns: $gridColumns,
+                        scopes: $scopes,
+                        collectedNodes: $collectedNodes,
+                        diagnostics: $diagnostics,
+                    );
+
+                    continue;
+                }
+
+                $nextPrefix = $groupPrefix;
+                if ($node instanceof Group && $node->getPrefix() !== null && $node->getPrefix() !== '') {
+                    $nextPrefix = $this->joinPath($groupPrefix, $node->getPrefix());
+                    $scopes[$scopeId]['prefixPaths'][$nextPrefix] = true;
+                }
+
+                $childGridColumns = $this->resolveChildGridColumns($node, $gridColumns);
+
+                $this->collectNodes(
+                    nodes: $node->getChildren(),
+                    scopeId: $scopeId,
+                    groupPrefix: $nextPrefix,
+                    gridColumns: $childGridColumns,
+                    scopes: $scopes,
+                    collectedNodes: $collectedNodes,
+                    diagnostics: $diagnostics,
+                );
+
+                continue;
+            }
+
+            if ($node instanceof AbstractDisplayElement) {
+                $path = $this->joinPath($groupPrefix, $node->getName());
+                $this->lintColumnSpan($node, $path, $gridColumns, $diagnostics);
+                $this->lintDeprecation($node, $path, $diagnostics);
+
+                $collectedNodes[] = [
+                    'scopeId' => $scopeId,
+                    'path' => $path,
+                    'graphId' => $this->qualifyGraphId($scopeId, $path, $scopes),
+                    'node' => $node,
+                ];
+
+                continue;
+            }
+
+            if ($node instanceof FieldContract) {
+                $path = $this->joinPath($groupPrefix, $node->getName());
+                $this->registerDataPath($scopeId, $path, $scopes, $diagnostics);
+
+                if ($node instanceof DateRangePicker && $node->getMappedKeys() !== null) {
+                    $mapped = $node->getMappedKeys();
+                    $startPath = $this->joinPath($groupPrefix, $mapped['start']);
+                    $endPath = $this->joinPath($groupPrefix, $mapped['end']);
+
+                    if ($startPath !== $path) {
+                        $this->registerDataPath($scopeId, $startPath, $scopes, $diagnostics);
+                    }
+                    if ($endPath !== $path) {
+                        $this->registerDataPath($scopeId, $endPath, $scopes, $diagnostics);
+                    }
+                }
+
+                if ($node instanceof AbstractField) {
+                    $this->lintColumnSpan($node, $path, $gridColumns, $diagnostics);
+                    $this->lintDeprecation($node, $path, $diagnostics);
+                    $this->lintProviders($node, $path, $diagnostics);
+                }
+
+                $collectedNodes[] = [
+                    'scopeId' => $scopeId,
+                    'path' => $path,
+                    'graphId' => $this->qualifyGraphId($scopeId, $path, $scopes),
+                    'node' => $node,
+                ];
+            }
+        }
+    }
+
+    /**
+     * @param  array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, list<string>>}>  $scopes
+     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>}>  $diagnostics
+     */
+    private function registerDataPath(
+        string $scopeId,
+        string $path,
+        array &$scopes,
+        array &$diagnostics,
+    ): void {
+        if ($path === '') {
+            return;
+        }
+
+        if (isset($scopes[$scopeId]['dataPaths'][$path])) {
+            $diagnostics[] = $this->diagnostic(
+                rule: 'duplicate_field_path',
+                severity: 'error',
+                path: $path,
+                message: "Duplicate field path [{$path}] detected.",
+                meta: [
+                    'scope' => $scopeId === '' ? 'root' : $scopeId,
+                ],
+            );
+
+            return;
+        }
+
+        $scopes[$scopeId]['dataPaths'][$path] = true;
+        $this->recordAncestorPrefixes($scopes[$scopeId]['prefixPaths'], $path);
+    }
+
+    /**
+     * @param  array<string, true>  $prefixes
+     */
+    private function recordAncestorPrefixes(array &$prefixes, string $path): void
+    {
+        $parts = explode('.', $path);
+        if (count($parts) <= 1) {
+            return;
+        }
+
+        $running = '';
+        $limit = count($parts) - 1;
+        for ($i = 0; $i < $limit; $i++) {
+            $running = $running === '' ? $parts[$i] : "{$running}.{$parts[$i]}";
+            $prefixes[$running] = true;
+        }
+    }
+
+    /**
+     * @param  array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, list<string>>}>  $scopes
+     * @param  array<string, string>  $computedVariables
+     * @param  array<string, list<string>>  $graph
+     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>}>  $diagnostics
+     */
+    private function lintNodeConditions(
+        AbstractField|AbstractDisplayElement $node,
+        string $scopeId,
+        string $path,
+        string $graphId,
+        bool $isField,
+        array $scopes,
+        array $computedVariables,
+        array &$graph,
+        array &$diagnostics,
+    ): void {
+        $conditionMap = [
+            'visible' => $this->readProperty($node, 'visibleCondition'),
+            'hidden' => $this->readProperty($node, 'hiddenCondition'),
+            'disabled' => $this->readProperty($node, 'disabledCondition'),
+            'readonly' => $this->readProperty($node, 'readonlyCondition'),
+            'required' => $this->readProperty($node, 'requiredCondition'),
+            'fetch' => $this->readProperty($node, 'fetchCondition'),
+        ];
+
+        foreach ($conditionMap as $conditionType => $condition) {
+            if (! $condition instanceof Condition) {
+                continue;
+            }
+
+            $this->validateCondition(
+                condition: $condition,
+                conditionType: $conditionType,
+                scopeId: $scopeId,
+                path: $path,
+                graphId: $isField ? $graphId : null,
+                scopes: $scopes,
+                computedVariables: $computedVariables,
+                graph: $graph,
+                diagnostics: $diagnostics,
+            );
+        }
+
+        $overrides = $this->readProperty($node, 'overrides');
+        if (is_array($overrides)) {
+            foreach ($overrides as $entry) {
+                if (! is_array($entry)) {
+                    continue;
+                }
+
+                $when = $entry['when'] ?? null;
+                if (! $when instanceof Condition) {
+                    continue;
+                }
+
+                $this->validateCondition(
+                    condition: $when,
+                    conditionType: 'override',
+                    scopeId: $scopeId,
+                    path: $path,
+                    graphId: $isField ? $graphId : null,
+                    scopes: $scopes,
+                    computedVariables: $computedVariables,
+                    graph: $graph,
+                    diagnostics: $diagnostics,
+                );
+            }
+        }
+    }
+
+    /**
+     * @param  array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, list<string>>}>  $scopes
+     * @param  array<string, string>  $computedVariables
+     * @param  array<string, list<string>>  $graph
+     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>}>  $diagnostics
+     */
+    private function lintContainerConditions(
+        AbstractContainer $container,
+        string $scopeId,
+        string $path,
+        string $graphId,
+        array $scopes,
+        array $computedVariables,
+        array &$graph,
+        array &$diagnostics,
+    ): void {
+        $conditionMap = [
+            'visible' => $this->readProperty($container, 'visibleCondition'),
+            'hidden' => $this->readProperty($container, 'hiddenCondition'),
+            'disabled' => $this->readProperty($container, 'disabledCondition'),
+            'readonly' => $this->readProperty($container, 'readonlyCondition'),
+        ];
+
+        $isDataBearing = $container instanceof Repeater || $container instanceof BlockBuilder;
+
+        foreach ($conditionMap as $conditionType => $condition) {
+            if (! $condition instanceof Condition) {
+                continue;
+            }
+
+            $this->validateCondition(
+                condition: $condition,
+                conditionType: $conditionType,
+                scopeId: $scopeId,
+                path: $path,
+                graphId: $isDataBearing ? $graphId : null,
+                scopes: $scopes,
+                computedVariables: $computedVariables,
+                graph: $graph,
+                diagnostics: $diagnostics,
+            );
+        }
+    }
+
+    /**
+     * @param  array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, list<string>>}>  $scopes
+     * @param  array<string, string>  $computedVariables
+     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>}>  $diagnostics
+     */
+    private function lintActionConditions(
+        AbstractAction $action,
+        array $scopes,
+        array $computedVariables,
+        array &$diagnostics,
+    ): void {
+        $dummyGraph = [];
+        $conditionMap = [
+            'visible' => $this->readProperty($action, 'visibleCondition'),
+            'hidden' => $this->readProperty($action, 'hiddenCondition'),
+            'disabled' => $this->readProperty($action, 'disabledCondition'),
+        ];
+
+        foreach ($conditionMap as $conditionType => $condition) {
+            if (! $condition instanceof Condition) {
+                continue;
+            }
+
+            $this->validateCondition(
+                condition: $condition,
+                conditionType: $conditionType,
+                scopeId: '',
+                path: 'action:'.$action->getName(),
+                graphId: null,
+                scopes: $scopes,
+                computedVariables: $computedVariables,
+                graph: $dummyGraph,
+                diagnostics: $diagnostics,
+            );
+        }
+    }
+
+    /**
+     * @param  array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, list<string>>}>  $scopes
+     * @param  array<string, string>  $computedVariables
+     * @param  array<string, list<string>>  $graph
+     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>}>  $diagnostics
+     */
+    private function validateCondition(
+        Condition $condition,
+        string $conditionType,
+        string $scopeId,
+        string $path,
+        ?string $graphId,
+        array $scopes,
+        array $computedVariables,
+        array &$graph,
+        array &$diagnostics,
+    ): void {
+        foreach ($condition->getDependencies() as $ref) {
+            if (! $this->referenceExists($ref, $scopeId, $scopes, $computedVariables)) {
+                $diagnostics[] = $this->diagnostic(
+                    rule: 'broken_condition_ref',
+                    severity: 'error',
+                    path: $path,
+                    message: "Condition [{$conditionType}] on [{$path}] references unknown path [{$ref}].",
+                    meta: [
+                        'conditionType' => $conditionType,
+                        'referencedPath' => $ref,
+                    ],
+                );
+
+                continue;
+            }
+
+            if ($graphId !== null) {
+                $targetGraphId = $this->resolveGraphTarget($ref, $scopeId, $scopes);
+                if ($targetGraphId !== null) {
+                    $this->addGraphEdge($graph, $graphId, $targetGraphId);
+                }
+            }
+        }
+    }
+
+    /**
+     * @param  array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, list<string>>}>  $scopes
+     * @param  array<string, string>  $computedVariables
+     * @param  array<string, list<string>>  $graph
+     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>}>  $diagnostics
+     */
+    private function lintFieldDependencies(
+        AbstractField $field,
+        string $scopeId,
+        string $path,
+        string $graphId,
+        array $scopes,
+        array $computedVariables,
+        array &$graph,
+        array &$diagnostics,
+    ): void {
+        if ($field instanceof AbstractOptionField) {
+            foreach ($field->getDependsOn() as $dep) {
+                if (! $this->referenceExists($dep, $scopeId, $scopes, $computedVariables)) {
+                    $diagnostics[] = $this->diagnostic(
+                        rule: 'broken_depends_on_ref',
+                        severity: 'error',
+                        path: $path,
+                        message: "Field [{$path}] dependsOn references unknown path [{$dep}].",
+                        meta: [
+                            'source' => 'dependsOn',
+                            'referencedPath' => $dep,
+                        ],
+                    );
+
+                    continue;
+                }
+
+                $targetGraphId = $this->resolveGraphTarget($dep, $scopeId, $scopes);
+                if ($targetGraphId !== null) {
+                    $this->addGraphEdge($graph, $graphId, $targetGraphId);
+                }
+            }
+        }
+
+        $defaultFrom = $field->getDefaultFrom();
+        if ($defaultFrom !== null && $defaultFrom['kind'] === 'field') {
+            $source = $defaultFrom['source'];
+            if (! $this->referenceExists($source, $scopeId, $scopes, $computedVariables)) {
+                $diagnostics[] = $this->diagnostic(
+                    rule: 'broken_depends_on_ref',
+                    severity: 'error',
+                    path: $path,
+                    message: "Field [{$path}] defaultFrom references unknown path [{$source}].",
+                    meta: [
+                        'source' => 'defaultFrom',
+                        'referencedPath' => $source,
+                    ],
+                );
+            } else {
+                $targetGraphId = $this->resolveGraphTarget($source, $scopeId, $scopes);
+                if ($targetGraphId !== null) {
+                    $this->addGraphEdge($graph, $graphId, $targetGraphId);
+                }
+            }
+        }
+
+        $lookup = $field->getLookup();
+        if ($lookup !== null) {
+            foreach ($lookup['dependsOn'] as $dep) {
+                if (! $this->referenceExists($dep, $scopeId, $scopes, $computedVariables)) {
+                    $diagnostics[] = $this->diagnostic(
+                        rule: 'broken_depends_on_ref',
+                        severity: 'error',
+                        path: $path,
+                        message: "Field [{$path}] lookup dependsOn references unknown path [{$dep}].",
+                        meta: [
+                            'source' => 'lookup.dependsOn',
+                            'referencedPath' => $dep,
+                        ],
+                    );
+                }
+            }
+
+            foreach ($lookup['mapsTo'] as $target) {
+                if (! $this->referenceExists($target, $scopeId, $scopes, $computedVariables)) {
+                    $diagnostics[] = $this->diagnostic(
+                        rule: 'broken_depends_on_ref',
+                        severity: 'error',
+                        path: $path,
+                        message: "Field [{$path}] lookup mapsTo references unknown path [{$target}].",
+                        meta: [
+                            'source' => 'lookup.mapsTo',
+                            'referencedPath' => $target,
+                        ],
+                    );
+                }
+            }
+        }
+    }
+
+    /**
+     * @param  array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, list<string>>}>  $scopes
+     * @param  array<string, string>  $computedVariables
+     * @param  array<string, list<string>>  $graph
+     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>}>  $diagnostics
+     */
+    private function lintFieldFormulas(
+        AbstractField $field,
+        string $scopeId,
+        string $path,
+        string $graphId,
+        array $scopes,
+        array $computedVariables,
+        array &$graph,
+        array &$diagnostics,
+    ): void {
+        $formulas = [];
+        if ($field->getFormula() !== null) {
+            $formulas['formula'] = $field->getFormula();
+        }
+
+        $defaultFrom = $field->getDefaultFrom();
+        if ($defaultFrom !== null && $defaultFrom['kind'] === 'formula') {
+            $formulas['defaultFromFormula'] = $defaultFrom['expression'];
+        }
+
+        foreach ($formulas as $formulaKind => $expression) {
+            try {
+                $ast = $this->formulaParser->parse($expression);
+            } catch (FormulaException $exception) {
+                $diagnostics[] = $this->diagnostic(
+                    rule: 'invalid_formula',
+                    severity: 'error',
+                    path: $path,
+                    message: "Field [{$path}] has an invalid {$formulaKind}: {$exception->getMessage()}",
+                    meta: [
+                        'errorCode' => $exception->getErrorCode(),
+                        'source' => $formulaKind,
+                    ],
+                );
+
+                continue;
+            }
+
+            $deps = $ast->getDependencies();
+            foreach ($deps['variables'] as $varName) {
+                if (! array_key_exists($varName, $computedVariables)) {
+                    $diagnostics[] = $this->diagnostic(
+                        rule: 'invalid_formula',
+                        severity: 'error',
+                        path: $path,
+                        message: "Field [{$path}] {$formulaKind} references unknown variable [\${$varName}].",
+                        meta: [
+                            'source' => $formulaKind,
+                            'referencedVariable' => $varName,
+                        ],
+                    );
+
+                    continue;
+                }
+
+                $this->addGraphEdge($graph, $graphId, 'var:'.$varName);
+            }
+
+            foreach ($deps['fields'] as $refPath) {
+                if (! $this->referenceExists($refPath, $scopeId, $scopes, $computedVariables)) {
+                    $diagnostics[] = $this->diagnostic(
+                        rule: 'invalid_formula',
+                        severity: 'error',
+                        path: $path,
+                        message: "Field [{$path}] {$formulaKind} references unknown path [{$refPath}].",
+                        meta: [
+                            'source' => $formulaKind,
+                            'referencedPath' => $refPath,
+                        ],
+                    );
+
+                    continue;
+                }
+
+                $targetGraphId = $this->resolveGraphTarget($refPath, $scopeId, $scopes);
+                if ($targetGraphId !== null) {
+                    $this->addGraphEdge($graph, $graphId, $targetGraphId);
+                }
+            }
+        }
+    }
+
+    /**
+     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>}>  $diagnostics
+     */
+    private function lintProviders(AbstractField $field, string $path, array &$diagnostics): void
+    {
+        if ($field instanceof AbstractOptionField) {
+            $provider = $field->getOptionProvider();
+            if (is_string($provider) && (! class_exists($provider) || ! is_a($provider, OptionProviderContract::class, true))) {
+                $diagnostics[] = $this->diagnostic(
+                    rule: 'missing_option_provider',
+                    severity: 'error',
+                    path: $path,
+                    message: "Field [{$path}] references missing or invalid OptionProvider [{$provider}].",
+                    meta: [
+                        'provider' => $provider,
+                        'kind' => 'option_provider',
+                    ],
+                );
+            }
+
+            $createOptionForm = $field->getCreateOptionForm();
+            if ($createOptionForm !== null) {
+                $formClass = $createOptionForm['formClass'];
+                if (! class_exists($formClass) || ! is_subclass_of($formClass, AbstractForm::class)) {
+                    $diagnostics[] = $this->diagnostic(
+                        rule: 'missing_option_provider',
+                        severity: 'error',
+                        path: $path,
+                        message: "Field [{$path}] createOptionForm references missing or invalid AbstractForm [{$formClass}].",
+                        meta: [
+                            'provider' => $formClass,
+                            'kind' => 'create_option_form',
+                        ],
+                    );
+                }
+            }
+        }
+
+        $lookup = $field->getLookup();
+        if ($lookup !== null) {
+            $provider = $lookup['provider'];
+            if (is_string($provider) && (! class_exists($provider) || ! is_a($provider, LookupProviderContract::class, true))) {
+                $diagnostics[] = $this->diagnostic(
+                    rule: 'missing_option_provider',
+                    severity: 'error',
+                    path: $path,
+                    message: "Field [{$path}] lookup references missing or invalid LookupProvider [{$provider}].",
+                    meta: [
+                        'provider' => $provider,
+                        'kind' => 'lookup_provider',
+                    ],
+                );
+            }
+        }
+    }
+
+    /**
+     * @param  array<string, int>  $parentGridColumns
+     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>}>  $diagnostics
+     */
+    private function lintColumnSpan(
+        AbstractField|AbstractDisplayElement|AbstractContainer $node,
+        string $path,
+        array $parentGridColumns,
+        array &$diagnostics,
+    ): void {
+        $span = $node->getColumnSpan();
+        $start = $node->getColumnStart();
+
+        if ($span === null && $start === null) {
+            return;
+        }
+
+        $spanMap = $span ?? [];
+        $startMap = $start ?? [];
+
+        foreach ($spanMap as $bp => $value) {
+            if (! in_array($bp, self::ALLOWED_BREAKPOINTS, true)) {
+                $diagnostics[] = $this->diagnostic(
+                    rule: 'invalid_column_span',
+                    severity: 'error',
+                    path: $path,
+                    message: "Node [{$path}] columnSpan uses unsupported breakpoint [{$bp}].",
+                    meta: ['breakpoint' => $bp, 'value' => $value, 'property' => 'columnSpan'],
+                );
+
+                continue;
+            }
+
+            if ($value < 1 || $value > 12) {
+                $diagnostics[] = $this->diagnostic(
+                    rule: 'invalid_column_span',
+                    severity: 'error',
+                    path: $path,
+                    message: "Node [{$path}] columnSpan at [{$bp}] must be between 1 and 12 (got {$value}).",
+                    meta: ['breakpoint' => $bp, 'value' => $value, 'property' => 'columnSpan'],
+                );
+
+                continue;
+            }
+
+            $gridCols = $this->effectiveGridColumns($parentGridColumns, $bp);
+            if ($value > $gridCols) {
+                $diagnostics[] = $this->diagnostic(
+                    rule: 'invalid_column_span',
+                    severity: 'error',
+                    path: $path,
+                    message: "Node [{$path}] columnSpan ({$value}) at [{$bp}] exceeds grid columns ({$gridCols}).",
+                    meta: ['breakpoint' => $bp, 'columnSpan' => $value, 'gridColumns' => $gridCols],
+                );
+            }
+        }
+
+        foreach ($startMap as $bp => $value) {
+            if (! in_array($bp, self::ALLOWED_BREAKPOINTS, true)) {
+                $diagnostics[] = $this->diagnostic(
+                    rule: 'invalid_column_span',
+                    severity: 'error',
+                    path: $path,
+                    message: "Node [{$path}] columnStart uses unsupported breakpoint [{$bp}].",
+                    meta: ['breakpoint' => $bp, 'value' => $value, 'property' => 'columnStart'],
+                );
+
+                continue;
+            }
+
+            if ($value < 1 || $value > 12) {
+                $diagnostics[] = $this->diagnostic(
+                    rule: 'invalid_column_span',
+                    severity: 'error',
+                    path: $path,
+                    message: "Node [{$path}] columnStart at [{$bp}] must be between 1 and 12 (got {$value}).",
+                    meta: ['breakpoint' => $bp, 'value' => $value, 'property' => 'columnStart'],
+                );
+
+                continue;
+            }
+
+            $gridCols = $this->effectiveGridColumns($parentGridColumns, $bp);
+            $effectiveSpan = $spanMap[$bp] ?? $spanMap['default'] ?? 1;
+            if ($value > $gridCols || ($effectiveSpan >= 1 && ($value + $effectiveSpan - 1) > $gridCols)) {
+                $diagnostics[] = $this->diagnostic(
+                    rule: 'invalid_column_span',
+                    severity: 'error',
+                    path: $path,
+                    message: "Node [{$path}] columnStart ({$value}) + columnSpan ({$effectiveSpan}) - 1 at [{$bp}] exceeds grid columns ({$gridCols}).",
+                    meta: [
+                        'breakpoint' => $bp,
+                        'columnStart' => $value,
+                        'columnSpan' => $effectiveSpan,
+                        'gridColumns' => $gridCols,
+                    ],
+                );
+            }
+        }
+    }
+
+    /**
+     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>}>  $diagnostics
+     */
+    private function lintDeprecation(AbstractField|AbstractDisplayElement $node, string $path, array &$diagnostics): void
+    {
+        $deprecation = $node->getDeprecated();
+        if ($deprecation === null) {
+            return;
+        }
+
+        $diagnostics[] = $this->diagnostic(
+            rule: 'deprecated_field',
+            severity: 'warning',
+            path: $path,
+            message: "Field [{$path}] is deprecated: {$deprecation}",
+            meta: [
+                'deprecation' => $deprecation,
+            ],
+        );
+    }
+
+    /**
+     * @param  array{enabled: bool, submit: string|null, saveDraft: string|null, escape: 'auto'|'cancel'|false}  $formShortcuts
+     * @param  list<AbstractAction>  $actions
+     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>}>  $diagnostics
+     */
+    private function lintShortcuts(array $formShortcuts, array $actions, array &$diagnostics): void
+    {
+        foreach (['submit', 'saveDraft'] as $slot) {
+            $combo = $formShortcuts[$slot];
+            if ($combo === null) {
+                continue;
+            }
+
+            try {
+                ShortcutValidator::assertValid($combo);
+            } catch (InvalidArgumentException $exception) {
+                $diagnostics[] = $this->diagnostic(
+                    rule: 'invalid_shortcut',
+                    severity: 'error',
+                    path: "shortcuts.{$slot}",
+                    message: "Invalid form shortcut [{$slot}]: {$exception->getMessage()}",
+                    meta: [
+                        'shortcut' => $combo,
+                        'slot' => $slot,
+                    ],
+                );
+            }
+        }
+
+        /** @var array<string, list<string>> $seenActionShortcuts */
+        $seenActionShortcuts = [];
+
+        foreach ($actions as $action) {
+            $combo = $action->getShortcut();
+            if ($combo === null) {
+                continue;
+            }
+
+            try {
+                $normalized = ShortcutValidator::normalize($combo);
+            } catch (InvalidArgumentException $exception) {
+                $diagnostics[] = $this->diagnostic(
+                    rule: 'invalid_shortcut',
+                    severity: 'error',
+                    path: 'action:'.$action->getName(),
+                    message: "Action [{$action->getName()}] has an invalid shortcut: {$exception->getMessage()}",
+                    meta: [
+                        'shortcut' => $combo,
+                        'action' => $action->getName(),
+                    ],
+                );
+
+                continue;
+            }
+
+            $seenActionShortcuts[$normalized][] = $action->getName();
+        }
+
+        foreach ($seenActionShortcuts as $combo => $actionNames) {
+            if (count($actionNames) > 1) {
+                $namesList = implode(', ', $actionNames);
+                $diagnostics[] = $this->diagnostic(
+                    rule: 'invalid_shortcut',
+                    severity: 'error',
+                    path: 'action:'.$actionNames[0],
+                    message: "Duplicate shortcut [{$combo}] assigned to actions: {$namesList}.",
+                    meta: [
+                        'shortcut' => $combo,
+                        'actions' => $actionNames,
+                    ],
+                );
+            }
+        }
+    }
+
+    /**
+     * @param  array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, list<string>>}>  $scopes
+     * @param  array<string, string>  $computedVariables
+     */
+    private function referenceExists(
+        string $reference,
+        string $scopeId,
+        array $scopes,
+        array $computedVariables,
+    ): bool {
+        if ($reference === '') {
+            return false;
+        }
+
+        if (str_starts_with($reference, '$') && ! str_starts_with($reference, '$.')) {
+            return array_key_exists(substr($reference, 1), $computedVariables);
+        }
+
+        if (str_starts_with($reference, '$.')) {
+            return $this->pathExistsInScope($scopeId, substr($reference, 2), $scopes);
+        }
+
+        if (str_starts_with($reference, '../')) {
+            $remainder = $reference;
+            $targetScopeId = $scopeId;
+
+            while (str_starts_with($remainder, '../')) {
+                $parent = $scopes[$targetScopeId]['parent'] ?? null;
+                if ($parent === null) {
+                    return false;
+                }
+                $targetScopeId = $parent;
+                $remainder = substr($remainder, 3);
+            }
+
+            return $remainder !== '' && $this->pathExistsInScope($targetScopeId, $remainder, $scopes);
+        }
+
+        return $this->pathExistsInScope('', $reference, $scopes);
+    }
+
+    /**
+     * @param  array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, list<string>>}>  $scopes
+     */
+    private function pathExistsInScope(string $scopeId, string $path, array $scopes): bool
+    {
+        if (! isset($scopes[$scopeId]) || $path === '') {
+            return false;
+        }
+
+        $scope = $scopes[$scopeId];
+        if (isset($scope['dataPaths'][$path]) || isset($scope['prefixPaths'][$path])) {
+            return true;
+        }
+
+        $segments = explode('.', $path);
+        $prefix = '';
+        $count = count($segments);
+
+        for ($i = 0; $i < $count; $i++) {
+            $prefix = $prefix === '' ? $segments[$i] : "{$prefix}.{$segments[$i]}";
+
+            if (isset($scope['repeaterScopes'][$prefix]) && isset($segments[$i + 1])) {
+                $nextSeg = $segments[$i + 1];
+                if ($nextSeg === '*' || ctype_digit($nextSeg)) {
+                    $remainder = implode('.', array_slice($segments, $i + 2));
+                    if ($remainder === '') {
+                        return true;
+                    }
+
+                    return $this->pathExistsInScope($scope['repeaterScopes'][$prefix], $remainder, $scopes);
+                }
+            }
+
+            if (isset($scope['blockBuilderScopes'][$prefix]) && isset($segments[$i + 1])) {
+                $nextSeg = $segments[$i + 1];
+                if ($nextSeg === '*' || ctype_digit($nextSeg)) {
+                    $remainder = implode('.', array_slice($segments, $i + 2));
+                    if ($remainder === '') {
+                        return true;
+                    }
+
+                    foreach ($scope['blockBuilderScopes'][$prefix] as $blockScopeId) {
+                        if ($this->pathExistsInScope($blockScopeId, $remainder, $scopes)) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param  array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, list<string>>}>  $scopes
+     */
+    private function resolveGraphTarget(string $reference, string $scopeId, array $scopes): ?string
+    {
+        if (str_starts_with($reference, '$') && ! str_starts_with($reference, '$.')) {
+            return 'var:'.substr($reference, 1);
+        }
+
+        if (str_starts_with($reference, '$.')) {
+            return $this->qualifyGraphId($scopeId, substr($reference, 2), $scopes);
+        }
+
+        if (str_starts_with($reference, '../')) {
+            $remainder = $reference;
+            $targetScopeId = $scopeId;
+
+            while (str_starts_with($remainder, '../')) {
+                $parent = $scopes[$targetScopeId]['parent'] ?? null;
+                if ($parent === null) {
+                    return null;
+                }
+                $targetScopeId = $parent;
+                $remainder = substr($remainder, 3);
+            }
+
+            return $remainder !== '' ? $this->qualifyGraphId($targetScopeId, $remainder, $scopes) : null;
+        }
+
+        return $this->qualifyGraphId('', $reference, $scopes);
+    }
+
+    /**
+     * @param  array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, list<string>>}>  $scopes
+     */
+    private function qualifyGraphId(string $scopeId, string $path, array $scopes): string
+    {
+        $prefix = $scopes[$scopeId]['pathPrefix'] ?? '';
+        $normalizedPath = preg_replace('/\.(?:\*|\d+)(?=\.|\z)/', '', $path) ?? $path;
+
+        return $prefix === '' ? $normalizedPath : "{$prefix}.{$normalizedPath}";
+    }
+
+    /**
+     * @param  array<string, list<string>>  $graph
+     */
+    private function ensureGraphNode(array &$graph, string $node): void
+    {
+        if (! array_key_exists($node, $graph)) {
+            $graph[$node] = [];
+        }
+    }
+
+    /**
+     * @param  array<string, list<string>>  $graph
+     */
+    private function addGraphEdge(array &$graph, string $from, string $to): void
+    {
+        $this->ensureGraphNode($graph, $from);
+        $this->ensureGraphNode($graph, $to);
+
+        if (! in_array($to, $graph[$from], true)) {
+            $graph[$from][] = $to;
+        }
+    }
+
+    /**
+     * @param  array<string, list<string>>  $graph
+     * @param  list<string>  $variableNames
+     * @return list<list<string>>
+     */
+    private function detectVariableCycles(array $graph, array $variableNames): array
+    {
+        $varGraph = [];
+        foreach ($variableNames as $name) {
+            $id = 'var:'.$name;
+            $varGraph[$id] = [];
+            foreach ($graph[$id] ?? [] as $dep) {
+                if (str_starts_with($dep, 'var:')) {
+                    $varGraph[$id][] = $dep;
+                }
+            }
+        }
+
+        return $this->detectCycles($varGraph);
+    }
+
+    /**
+     * Detect directed cycles using deterministic 3-color DFS and canonical rotation deduplication.
+     *
+     * @param  array<string, list<string>>  $graph
+     * @return list<list<string>>
+     */
+    private function detectCycles(array $graph): array
+    {
+        $nodes = array_keys($graph);
+        sort($nodes);
+
+        /** @var array<string, 0|1|2> $color */
+        $color = [];
+        foreach ($nodes as $node) {
+            $color[$node] = 0;
+        }
+
+        /** @var list<string> $stack */
+        $stack = [];
+        /** @var array<string, true> $seenSignatures */
+        $seenSignatures = [];
+        /** @var list<list<string>> $cycles */
+        $cycles = [];
+
+        foreach ($nodes as $node) {
+            if ($color[$node] === 0) {
+                $this->dfsCycles($node, $graph, $color, $stack, $seenSignatures, $cycles);
+            }
+        }
+
+        return $cycles;
+    }
+
+    /**
+     * @param  array<string, list<string>>  $graph
+     * @param  array<string, 0|1|2>  $color
+     * @param  list<string>  $stack
+     * @param  array<string, true>  $seenSignatures
+     * @param  list<list<string>>  $cycles
+     */
+    private function dfsCycles(
+        string $current,
+        array $graph,
+        array &$color,
+        array &$stack,
+        array &$seenSignatures,
+        array &$cycles,
+    ): void {
+        $color[$current] = 1;
+        $stack[] = $current;
+
+        $neighbors = $graph[$current] ?? [];
+        sort($neighbors);
+
+        foreach ($neighbors as $neighbor) {
+            $state = $color[$neighbor] ?? 0;
+
+            if ($state === 1) {
+                $startIndex = array_search($neighbor, $stack, true);
+                if (is_int($startIndex)) {
+                    $loop = array_slice($stack, $startIndex);
+                    $canonical = $this->canonicalCycle($loop);
+                    $signature = implode('->', $canonical);
+
+                    if (! isset($seenSignatures[$signature])) {
+                        $seenSignatures[$signature] = true;
+                        $canonical[] = $canonical[0];
+                        $cycles[] = $canonical;
+                    }
+                }
+
+                continue;
+            }
+
+            if ($state === 0 && array_key_exists($neighbor, $graph)) {
+                $this->dfsCycles($neighbor, $graph, $color, $stack, $seenSignatures, $cycles);
+            }
+        }
+
+        array_pop($stack);
+        $color[$current] = 2;
+    }
+
+    /**
+     * @param  list<string>  $loop
+     * @return list<string>
+     */
+    private function canonicalCycle(array $loop): array
+    {
+        $count = count($loop);
+        if ($count <= 1) {
+            return $loop;
+        }
+
+        $minIndex = 0;
+        for ($i = 1; $i < $count; $i++) {
+            if (strcmp($loop[$i], $loop[$minIndex]) < 0) {
+                $minIndex = $i;
+            }
+        }
+
+        return [...array_slice($loop, $minIndex), ...array_slice($loop, 0, $minIndex)];
+    }
+
+    /**
+     * @param  array<string, int>  $parentGridColumns
+     * @return array<string, int>
+     */
+    private function resolveChildGridColumns(ContainerContract $container, array $parentGridColumns): array
+    {
+        if (! $container instanceof Grid && ! $container instanceof Columns && ! $container instanceof Group) {
+            return $parentGridColumns;
+        }
+
+        $rawColumns = $this->readProperty($container, 'columns');
+        if (! is_array($rawColumns) || $rawColumns === []) {
+            return $parentGridColumns;
+        }
+
+        $resolved = [];
+        foreach ($rawColumns as $bp => $value) {
+            if (is_string($bp) && is_int($value) && $value >= 1 && $value <= 12) {
+                $resolved[$bp] = $value;
+            }
+        }
+
+        return $resolved !== [] ? $resolved : $parentGridColumns;
+    }
+
+    /**
+     * @param  array<string, int>  $gridColumns
+     */
+    private function effectiveGridColumns(array $gridColumns, string $breakpoint): int
+    {
+        return $gridColumns[$breakpoint] ?? $gridColumns['default'] ?? 12;
+    }
+
+    private function conditionProxyForBlock(BlockBuilder $builder, Condition $condition): AbstractContainer
+    {
+        return (new class extends AbstractContainer
+        {
+            public function getComponent(): string
+            {
+                return 'block';
+            }
+        })->name($builder->getName())->visibleWhen($condition);
+    }
+
+    private function readProperty(object $object, string $property): mixed
+    {
+        $reflection = new ReflectionObject($object);
+
+        while (true) {
+            if ($reflection->hasProperty($property)) {
+                return $reflection->getProperty($property)->getValue($object);
+            }
+
+            $parent = $reflection->getParentClass();
+            if ($parent === false) {
+                return null;
+            }
+
+            $reflection = new ReflectionClass($parent->getName());
+        }
+    }
+
+    private function joinPath(string $prefix, string $name): string
+    {
+        if ($prefix === '') {
+            return $name;
+        }
+
+        if ($name === '') {
+            return $prefix;
+        }
+
+        return "{$prefix}.{$name}";
+    }
+
+    /**
+     * @param  'error'|'warning'  $severity
+     * @param  array<string, mixed>  $meta
+     * @return array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>}
+     */
+    private function diagnostic(
+        string $rule,
+        string $severity,
+        ?string $path,
+        string $message,
+        array $meta = [],
+    ): array {
+        return [
+            'rule' => $rule,
+            'severity' => $severity,
+            'path' => $path,
+            'message' => $message,
+            'meta' => $meta,
+        ];
+    }
+}
