@@ -3409,6 +3409,11 @@ export function useFormBuilder(
                 // GATE-0 GOTCHA #1 & #3: Always use validate({ only, headers }) so
                 // X-Form-Context-Token + X-Inertia-Error-Bag are sent AND unchanged fields still validate.
                 try {
+                    if (hasRetried) {
+                        // Reset Precognition's leading+trailing debounce window so a silent
+                        // session-recovery retry fires immediately instead of waiting debounceMs.
+                        precogForm.setValidationTimeout(schema.value.validation.debounceMs);
+                    }
                     precogForm.validate(config);
                 } catch {
                     recordDebugLog({

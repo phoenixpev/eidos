@@ -223,7 +223,9 @@ describe('useSessionRecovery', () => {
     });
 
     it('strictly caps retries at 1 even when the retried call fails with 419 again', async () => {
-        fetchMock.mockResolvedValue(makeJsonResponse({ contextToken: 'tok_new' }, 200));
+        fetchMock.mockImplementation(async () =>
+            makeJsonResponse({ contextToken: 'tok_new' }, 200),
+        );
 
         const scope = effectScope();
         const recovery = scope.run(() =>

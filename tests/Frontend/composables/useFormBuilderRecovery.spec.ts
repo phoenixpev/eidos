@@ -783,7 +783,9 @@ describe('useFormBuilder silent session recovery and validation coalescing', () 
         expect(mockedState.capturedRequests[1]?.headers['x-form-context-token']).toBe('ctx_precog_new');
         expect(form.contextToken.value).toBe('ctx_precog_new');
 
-        const previewOk = await form.validateFields(['email']);
+        const previewPromise = form.validateFields(['email']);
+        await vi.advanceTimersByTimeAsync(150);
+        const previewOk = await previewPromise;
         expect(previewOk).toBe(false);
         expect(fetchMock).toHaveBeenCalledTimes(1);
         expect(mockedState.capturedRequests).toHaveLength(3);
