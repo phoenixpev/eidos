@@ -222,6 +222,16 @@ function handleSearchInput(event: Event): void {
     }
 }
 
+function handleEscapeKeydown(event: KeyboardEvent): void {
+    if (!open.value || event.isComposing || event.keyCode === 229) {
+        return;
+    }
+    if (event.key === 'Escape' || event.key === 'Esc') {
+        open.value = false;
+        event.preventDefault();
+    }
+}
+
 watch(open, (isOpen) => {
     if (isOpen && isRemote.value && !remote.isWaiting.value && !remote.hasLoaded.value) {
         void remote.fetchOptions({ targetPage: 1 });
@@ -257,7 +267,7 @@ const singleModelValue = computed<string | number | undefined>(() => {
         :hide-chrome="true"
     >
         <template #default="{ describedBy, invalid, required: ariaRequired, inputClasses }">
-            <div class="space-y-2">
+            <div class="space-y-2" @keydown="handleEscapeKeydown">
                 <div
                     v-if="isMultiple && pinnedSelectedItems.length > 0"
                     class="flex flex-wrap gap-1.5"

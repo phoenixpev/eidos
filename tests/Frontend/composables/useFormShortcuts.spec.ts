@@ -650,4 +650,179 @@ describe('useFormShortcuts', () => {
         expect(mockA.requestAction).toHaveBeenCalledTimes(1);
         expect(mockB.requestAction).toHaveBeenCalledTimes(1);
     });
+
+    it('prevents default and does not fall through when a visible explicit shortcut is disabled or loading', () => {
+        const form = document.createElement('form');
+        document.body.appendChild(form);
+
+        const disabledSubmit = makeAction({
+            type: 'submit',
+            name: 'disabled_submit',
+            shortcut: 'Mod+Enter',
+            disabled: true,
+        });
+        const fallbackCustom = makeAction({
+            type: 'custom',
+            name: 'fallback_custom',
+            shortcut: 'Mod+Enter',
+            disabled: false,
+            url: null,
+        });
+
+        const mock = makeMockRuntime(
+            makeSchema({
+                actions: {
+                    position: 'footer',
+                    align: 'end',
+                    items: [disabledSubmit, fallbackCustom],
+                },
+            }),
+        );
+
+        const scope = trackScope(effectScope());
+        scope.run(() => {
+            useFormShortcuts({ target: form, runtime: mock.runtime, isMac: false });
+        });
+
+        // Disabled visible explicit shortcut prevents default and blocks fallthrough
+        const disabledEvt = dispatchKey(form, { key: 'Enter', ctrlKey: true });
+        expect(disabledEvt.defaultPrevented).toBe(true);
+        expect(mock.requestAction).not.toHaveBeenCalled();
+        expect(mock.submit).not.toHaveBeenCalled();
+        expect(mock.emitEvent).not.toHaveBeenCalled();
+
+        // Loading visible explicit shortcut also prevents default and blocks fallthrough
+        mock.schema.value = makeSchema({
+            actions: {
+                position: 'footer',
+                align: 'end',
+                items: [{ ...disabledSubmit, disabled: false }, fallbackCustom],
+            },
+        });
+        mock.submitting.value = true;
+        const loadingEvt = dispatchKey(form, { key: 'Enter', ctrlKey: true });
+        expect(loadingEvt.defaultPrevented).toBe(true);
+        expect(mock.requestAction).not.toHaveBeenCalled();
+        expect(mock.emitEvent).not.toHaveBeenCalled();
+
+        // Hidden explicit shortcut still allows a later visible matching action to run
+        mock.submitting.value = false;
+        mock.schema.value = makeSchema({
+            actions: {
+                position: 'footer',
+                align: 'end',
+                items: [
+                    {
+                        ...disabledSubmit,
+                        disabled: false,
+                        conditions: {
+                            visible: { field: 'show', op: 'equals', value: true },
+                            disabled: null,
+                        },
+                    },
+                    fallbackCustom,
+                ],
+            },
+        });
+        const hiddenEvt = dispatchKey(form, { key: 'Enter', ctrlKey: true });
+        expect(hiddenEvt.defaultPrevented).toBe(true);
+        expect(mock.requestAction).toHaveBeenCalledTimes(1);
+        expect(mock.requestAction).toHaveBeenCalledWith(fallbackCustom);
+    });
+
+    it('bails out of Escape shortcuts without preventDefault when an inline overlay is open', () => {
+        const form = document.createElement('form');
+        const expandedTrigger = document.createElement('button');
+        expandedTrigger.setAttribute('aria-expanded', 'true');
+        const input = document.createElement('input');
+        form.append(expandedTrigger, input);
+        document.body.appendChild(form);
+
+        const cancelAction = makeAction({
+            type: 'cancel',
+            name: 'cancel',
+            label: 'Cancel',
+        });
+
+        const mock = makeMockRuntime(
+            makeSchema({
+                ui: {
+                    ...makeSchema().ui,
+                    shortcuts: {
+                        enabled: true,
+                        submit: 'Mod+Enter',
+                        saveDraft: 'Mod+S',
+                        escape: 'cancel',
+                    },
+                },
+                actions: {
+                    position: 'footer',
+                    align: 'end',
+                    items: [cancelAction],
+                },
+            }),
+        );
+
+        const scope = trackScope(effectScope());
+        scope.run(() => {
+            useFormShortcuts({ target: form, runtime: mock.runtime, isMac: false });
+        });
+
+        // Block 4 (escape: 'cancel'): open aria-expanded trigger
+        const expandedCancelEvt = dispatchKey(expandedTrigger, { key: 'Escape' });
+        expect(expandedCancelEvt.defaultPrevented).toBe(false);
+        expect(mock.requestAction).not.toHaveBeenCalled();
+
+        // Block 4 (escape: 'cancel'): open tooltip portal in document.body
+        const tooltip = document.createElement('div');
+        tooltip.setAttribute('role', 'tooltip');
+        document.body.appendChild(tooltip);
+        const tooltipCancelEvt = dispatchKey(input, { key: 'Escape' });
+        expect(tooltipCancelEvt.defaultPrevented).toBe(false);
+        expect(mock.requestAction).not.toHaveBeenCalled();
+        tooltip.remove();
+
+        // Explicit Escape shortcut (Block 1): open aria-expanded trigger and open tooltip
+        const explicitEscape = makeAction({
+            type: 'custom',
+            name: 'dismiss',
+            label: 'Dismiss',
+            shortcut: 'Escape',
+            url: null,
+        });
+        mock.schema.value = makeSchema({
+            ui: {
+                ...makeSchema().ui,
+                shortcuts: {
+                    enabled: true,
+                    submit: 'Mod+Enter',
+                    saveDraft: 'Mod+S',
+                    escape: 'auto',
+                },
+            },
+            actions: {
+                position: 'footer',
+                align: 'end',
+                items: [explicitEscape],
+            },
+        });
+
+        const expandedExplicitEvt = dispatchKey(expandedTrigger, { key: 'Escape' });
+        expect(expandedExplicitEvt.defaultPrevented).toBe(false);
+        expect(mock.requestAction).not.toHaveBeenCalled();
+
+        const tooltip2 = document.createElement('div');
+        tooltip2.setAttribute('role', 'tooltip');
+        document.body.appendChild(tooltip2);
+        const tooltipExplicitEvt = dispatchKey(input, { key: 'Escape' });
+        expect(tooltipExplicitEvt.defaultPrevented).toBe(false);
+        expect(mock.requestAction).not.toHaveBeenCalled();
+        tooltip2.remove();
+
+        // Without inline overlays, explicit Escape fires normally
+        const bareExplicitEvt = dispatchKey(input, { key: 'Escape' });
+        expect(bareExplicitEvt.defaultPrevented).toBe(true);
+        expect(mock.requestAction).toHaveBeenCalledTimes(1);
+        expect(mock.requestAction).toHaveBeenCalledWith(explicitEscape);
+    });
 });

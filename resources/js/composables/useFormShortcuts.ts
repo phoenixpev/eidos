@@ -1,6 +1,6 @@
 import { toValue, watch, type MaybeRefOrGetter } from 'vue';
 import { evaluateCondition } from '../engine/evaluateCondition';
-import { detectIsMac, matchesShortcut } from '../engine/shortcuts';
+import { detectIsMac, matchesShortcut, parseShortcut } from '../engine/shortcuts';
 import type { ActionSchema, FormBuilderRuntime, FormShortcutsConfig } from '../types';
 
 export interface UseFormShortcutsOptions {
@@ -93,6 +93,26 @@ function findPrimaryAction(
     return visible.find((item) => item.variant === 'primary') ?? visible[0] ?? null;
 }
 
+function isBareEscapeShortcut(combo: string): boolean {
+    const parsed = parseShortcut(combo);
+    return (
+        parsed !== null &&
+        parsed.key === 'Escape' &&
+        !parsed.mod &&
+        !parsed.ctrl &&
+        !parsed.meta &&
+        !parsed.alt &&
+        !parsed.shift
+    );
+}
+
+function hasOpenInlineOverlay(event: KeyboardEvent): boolean {
+    if (event.target instanceof Element && event.target.closest('[aria-expanded="true"]') !== null) {
+        return true;
+    }
+    return typeof document !== 'undefined' && document.querySelector('[role="tooltip"]') !== null;
+}
+
 export function useFormShortcuts(options: UseFormShortcutsOptions): void {
     const { target, runtime } = options;
 
@@ -131,12 +151,15 @@ export function useFormShortcuts(options: UseFormShortcutsOptions): void {
             if (isDraftActionType(action.type) && !schema.drafts.enabled) {
                 continue;
             }
-            if (!isActionActionable(action, runtime)) {
-                if (action.type === 'save_draft' && schema.drafts.enabled && runtime.savingDraft.value) {
-                    event.preventDefault();
-                    return;
-                }
+            if (!isActionVisible(action, runtime)) {
                 continue;
+            }
+            if (isBareEscapeShortcut(action.shortcut) && hasOpenInlineOverlay(event)) {
+                return;
+            }
+            if (!isActionActionable(action, runtime)) {
+                event.preventDefault();
+                return;
             }
             event.preventDefault();
             runtime.emitEvent('shortcut-triggered', {
@@ -250,6 +273,9 @@ export function useFormShortcuts(options: UseFormShortcutsOptions): void {
 
         // 4. Form-level escape shortcut — 'auto' and false delegate completely to Reka UI
         if (shortcuts.escape === 'cancel' && matchesShortcut(event, 'Escape', isMac)) {
+            if (hasOpenInlineOverlay(event)) {
+                return;
+            }
             const cancelAction = findPrimaryAction(items, 'cancel', runtime);
             if (cancelAction && isActionActionable(cancelAction, runtime)) {
                 event.preventDefault();

@@ -1,7 +1,8 @@
 <script lang="ts">
 import type { Component, ComputedRef, InjectionKey, Slots } from 'vue';
+import { evaluateCondition } from '../../engine/evaluateCondition';
 import { createRegistry } from '../../registry/createRegistry';
-import type { FormBuilderRegistry, ThemeConfig } from '../../types';
+import type { FormBuilderRegistry, FormBuilderRuntime, ThemeConfig } from '../../types';
 
 export const FORM_SLOTS_KEY: InjectionKey<Slots> = Symbol('eidos:form-builder:slots');
 
@@ -92,6 +93,41 @@ export function createMergedRegistry(
     }
 
     return merged;
+}
+
+export function handleFormSubmit(runtime: FormBuilderRuntime): void {
+    if (runtime.schema.value.mode === 'view' || runtime.pendingConfirmAction.value !== null) {
+        return;
+    }
+
+    const visibleSteps = runtime.visibleSteps.value;
+    const isWizard = visibleSteps.length > 0;
+    const isFinalStep = !isWizard || runtime.currentStepIndex.value >= visibleSteps.length - 1;
+    const visibleSubmits = runtime.schema.value.actions.items.filter((item) => {
+        if (item.type !== 'submit') {
+            return false;
+        }
+        if (isWizard && !isFinalStep) {
+            return false;
+        }
+        return evaluateCondition(item.conditions.visible, runtime.values, null, true);
+    });
+    const primarySubmit =
+        visibleSubmits.find((item) => item.variant === 'primary') ?? visibleSubmits[0] ?? null;
+
+    if (primarySubmit) {
+        if (
+            primarySubmit.disabled ||
+            runtime.submitting.value ||
+            evaluateCondition(primarySubmit.conditions.disabled, runtime.values, null, false)
+        ) {
+            return;
+        }
+        void runtime.requestAction(primarySubmit);
+        return;
+    }
+
+    void runtime.submit();
 }
 </script>
 
@@ -218,6 +254,10 @@ function handleConfirmPendingAction(): void {
     void runtime.confirmPendingAction();
 }
 
+function onFormSubmit(): void {
+    handleFormSubmit(runtime);
+}
+
 const slotScope = computed(() => ({
     form: runtime,
     state: runtime.formState.value,
@@ -245,7 +285,7 @@ defineExpose({
         :data-form-state="runtime.formState.value"
         :data-slot="DATA_SLOT.formRoot"
         novalidate
-        @submit.prevent="runtime.submit()"
+        @submit.prevent="onFormSubmit()"
     >
         <slot v-bind="slotScope" />
 
