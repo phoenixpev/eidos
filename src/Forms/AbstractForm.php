@@ -65,6 +65,7 @@ use Eidos\Forms\Support\Redactor;
 use Eidos\Forms\Support\SchemaPatcher;
 use Eidos\Forms\Support\StateDiffer;
 use Eidos\Forms\Support\TenantContext;
+use Eidos\Forms\Testing\FakeDataGenerator;
 use Eidos\Forms\Testing\TestableForm;
 use Eidos\Forms\Validation\ActionableError;
 use Eidos\Forms\Validation\FormValidator;
@@ -142,6 +143,39 @@ abstract class AbstractForm
     public static function test(): TestableForm
     {
         return new TestableForm(static::class);
+    }
+
+    /**
+     * Generate deterministic, constraint-aware sample data for all visible editable fields.
+     *
+     * @param  array<string, mixed>  $overrides
+     * @return array<string, mixed>
+     */
+    public static function fakeData(
+        ?int $seed = null,
+        array $overrides = [],
+        ?Request $request = null,
+    ): array {
+        return static::make()->generateFakeData($seed, $overrides, $request);
+    }
+
+    /**
+     * Generate deterministic, constraint-aware sample data for all visible editable fields.
+     *
+     * @param  array<string, mixed>  $overrides
+     * @return array<string, mixed>
+     */
+    public function generateFakeData(
+        ?int $seed = null,
+        array $overrides = [],
+        ?Request $request = null,
+    ): array {
+        return $this->resolveContainer()->make(FakeDataGenerator::class)->generate(
+            form: $this,
+            seed: $seed,
+            overrides: $overrides,
+            request: $request,
+        );
     }
 
     public function id(): string
@@ -1899,7 +1933,7 @@ abstract class AbstractForm
                     $context['deferred_idempotency_hash'] = $deferredIdempotencyHash;
                 }
 
-                foreach (['error_code', 'attempts', 'payload_bytes', 'max_payload_bytes'] as $metaKey) {
+                foreach (['error_code', 'attempts', 'payload_bytes', 'max_payload_bytes', 'exception', 'mailer'] as $metaKey) {
                     if (array_key_exists($metaKey, $result->meta)) {
                         $context[$metaKey] = $result->meta[$metaKey];
                     }

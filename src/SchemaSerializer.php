@@ -36,6 +36,7 @@ use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Persistence\OptimisticLockGuard;
 use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\ContextTokenPayload;
+use Eidos\Forms\Support\DevToolsGate;
 use Eidos\Forms\Support\FieldEncryption;
 use Eidos\Forms\Support\PathResolver;
 use Eidos\Forms\Support\TenantContext;
@@ -267,7 +268,7 @@ final class SchemaSerializer
             allowedCreateForms: $allowedCreateForms,
         ));
 
-        return [
+        $payload = [
             'id' => $formId,
             'version' => $form->version(),
             'contextToken' => $contextToken,
@@ -340,6 +341,16 @@ final class SchemaSerializer
             'schema' => $serializedSchema,
             'actions' => $actions,
         ];
+
+        if (DevToolsGate::isInspectorEnabled($this->container)) {
+            $payload['dev'] = [
+                'inspectorEnabled' => true,
+                'redactedPaths' => $form->getRedactedPaths(),
+                'fakeDataEndpoint' => "/{$routePrefix}/{$formId}/dev/fake-data",
+            ];
+        }
+
+        return $payload;
     }
 
     /**
