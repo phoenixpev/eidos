@@ -14,8 +14,8 @@ function getStorage(storageType: 'local' | 'session'): Storage | null {
     }
 }
 
-function buildKey(formId: string): string {
-    return `${STORAGE_PREFIX}${formId}`;
+function buildKey(formId: string, storageScope?: string | null): string {
+    return storageScope ? `${STORAGE_PREFIX}${storageScope}:${formId}` : `${STORAGE_PREFIX}${formId}`;
 }
 
 function isValidStoredEntry(value: unknown): value is AutosaveStoredEntry {
@@ -73,7 +73,7 @@ export function createStorageAutosaveDriver(storageType: 'local' | 'session'): A
                 return null;
             }
 
-            const key = buildKey(ctx.formId);
+            const key = buildKey(ctx.formId, ctx.storageScope);
             const payload: AutosaveStoredEntry = {
                 savedAt: entry.savedAt,
                 version: entry.version,
@@ -107,7 +107,7 @@ export function createStorageAutosaveDriver(storageType: 'local' | 'session'): A
                 return null;
             }
 
-            const key = buildKey(ctx.formId);
+            const key = buildKey(ctx.formId, ctx.storageScope);
             let raw: string | null = null;
             try {
                 raw = storage.getItem(key);
@@ -155,7 +155,7 @@ export function createStorageAutosaveDriver(storageType: 'local' | 'session'): A
             if (!storage) {
                 return;
             }
-            safeRemove(storage, buildKey(ctx.formId));
+            safeRemove(storage, buildKey(ctx.formId, ctx.storageScope));
         },
     };
 }
