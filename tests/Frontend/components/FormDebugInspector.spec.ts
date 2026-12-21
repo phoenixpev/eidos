@@ -632,4 +632,373 @@ describe('FormDebugInspector', () => {
         expect(secondToggle.text()).toBe('Inspector');
         expect(secondToggle.attributes('aria-label')).toBeUndefined();
     });
+
+    it('keeps only one sibling panel open and anchors panel bottom above stacked toggles', async () => {
+        const alpha = mount(FormDebugInspector, {
+            props: { runtime: createMockRuntime(makeSchema({ id: 'alpha' })).runtime },
+        });
+        const beta = mount(FormDebugInspector, {
+            props: { runtime: createMockRuntime(makeSchema({ id: 'beta' })).runtime },
+        });
+        await nextTick();
+
+        await alpha.find('[data-slot="debug-inspector-toggle"]').trigger('click');
+        await nextTick();
+        const alphaPanel = alpha.find<HTMLElement>('[data-slot="debug-inspector-panel"]');
+        expect(alphaPanel.exists()).toBe(true);
+        // 2 enabled inspectors -> 1 + 2 * 3.25 + 0.5 = 8rem
+        expect(alphaPanel.element.style.bottom).toBe('8rem');
+        expect(alphaPanel.element.style.maxHeight).toContain('calc(100vh - 9rem)');
+
+        // Opening beta closes alpha
+        await beta.find('[data-slot="debug-inspector-toggle"]').trigger('click');
+        await nextTick();
+        expect(alpha.find('[data-slot="debug-inspector-panel"]').exists()).toBe(false);
+        expect(beta.find('[data-slot="debug-inspector-panel"]').exists()).toBe(true);
+
+        // Mount 3 more inspectors (5 total) -> clamps bottom at 15rem
+        mount(FormDebugInspector, {
+            props: { runtime: createMockRuntime(makeSchema({ id: 'c' })).runtime },
+        });
+        mount(FormDebugInspector, {
+            props: { runtime: createMockRuntime(makeSchema({ id: 'd' })).runtime },
+        });
+        mount(FormDebugInspector, {
+            props: { runtime: createMockRuntime(makeSchema({ id: 'e' })).runtime },
+        });
+        await nextTick();
+        const betaPanel = beta.find<HTMLElement>('[data-slot="debug-inspector-panel"]');
+        expect(betaPanel.element.style.bottom).toBe('15rem');
+
+        // Unmounting open inspector cleans up activeOpenInspectorId so reopening works cleanly
+        beta.unmount();
+        await nextTick();
+        await alpha.find('[data-slot="debug-inspector-toggle"]').trigger('click');
+        await nextTick();
+        expect(alpha.find('[data-slot="debug-inspector-panel"]').exists()).toBe(true);
+    });
+
+    it('uses high-contrast deprecation badge, scope="col" headers, and aria-disabled autofill button', async () => {
+        const logs: FormDebugLogEntry[] = [
+            {
+                id: 1,
+                timestamp: '2026-06-15T10:00:00.000Z',
+                kind: 'precognition',
+                url: '/precog',
+                status: 200,
+                durationMs: 12,
+                paths: ['title'],
+                ok: true,
+                errorCount: 0,
+            },
+        ];
+        let resolveAutofill!: (val: Record<string, unknown>) => void;
+        const autofillHandler = vi.fn(
+            () =>
+                new Promise<Record<string, unknown>>((resolve) => {
+                    resolveAutofill = resolve;
+                }),
+        );
+        const { runtime } = createMockRuntime(makeSchema(), undefined, logs);
+        const wrapper = mount(FormDebugInspector, {
+            props: { runtime, defaultOpen: true, autofillHandler },
+        });
+
+        const badge = wrapper.find('[data-slot="inspector-deprecation-badge"]');
+        expect(badge.classes()).toContain('bg-fb-warning');
+        expect(badge.classes()).toContain('text-fb-warning-foreground');
+        expect(badge.classes()).not.toContain('bg-fb-warning/20');
+        expect(badge.classes()).not.toContain('text-fb-warning');
+
+        // Diff table headers have scope="col"
+        const tabs = wrapper.findAll('[role="tab"]');
+        await tabs[1]!.trigger('click');
+        const diffHeaders = wrapper.findAll('[role="tabpanel"] th');
+        expect(diffHeaders.length).toBe(3);
+        for (const th of diffHeaders) {
+            expect(th.attributes('scope')).toBe('col');
+        }
+
+        // Network table headers have scope="col"
+        await tabs[4]!.trigger('click');
+        const netHeaders = wrapper.findAll('[role="tabpanel"] th');
+        expect(netHeaders.length).toBe(5);
+        for (const th of netHeaders) {
+            expect(th.attributes('scope')).toBe('col');
+        }
+
+        // Autofill uses aria-disabled & aria-busy instead of native disabled
+        const autofillBtn = wrapper.find('[data-slot="inspector-autofill"] button');
+        await autofillBtn.trigger('click');
+        await nextTick();
+        expect(autofillBtn.attributes('disabled')).toBeUndefined();
+        expect(autofillBtn.attributes('aria-disabled')).toBe('true');
+        expect(autofillBtn.attributes('aria-busy')).toBe('true');
+
+        // Duplicate click while busy is ignored
+        await autofillBtn.trigger('click');
+        expect(autofillHandler).toHaveBeenCalledTimes(1);
+
+        resolveAutofill({ title: 'Done' });
+        await flushPromises();
+        expect(autofillBtn.attributes('aria-disabled')).toBeUndefined();
+        expect(autofillBtn.attributes('aria-busy')).toBeUndefined();
+    });
+
+    it('rejects cross-origin or unsafe fakeDataEndpoint before calling fetch', async () => {
+        const fetchMock = vi.fn<typeof fetch>();
+        vi.stubGlobal('fetch', fetchMock);
+
+        const unsafeSchema = makeSchema({
+            dev: {
+                inspectorEnabled: true,
+                redactedPaths: [],
+                fakeDataEndpoint: 'https://evil.example/fake-data',
+            },
+        });
+        const wrapper = mount(FormDebugInspector, {
+            props: { runtime: createMockRuntime(unsafeSchema).runtime, defaultOpen: true },
+        });
+
+        await wrapper.find('[data-slot="inspector-autofill"] button').trigger('click');
+        await flushPromises();
+
+        expect(fetchMock).not.toHaveBeenCalled();
+        const status = wrapper.find('[data-slot="inspector-autofill"] [role="status"]');
+        expect(status.attributes('aria-live')).toBe('polite');
+        expect(status.text()).toContain('Autofill failed:');
+    });
+
+    it('transitively taints computed variables and formulas and masks tainted $var in conditions', async () => {
+        const schema = makeSchema({
+            computedVariables: [
+                // Deliberately declare derivedVar before baseSecretVar to verify fixed-point propagation
+                {
+                    name: 'derivedVar',
+                    expression: '$baseSecretVar + 1',
+                    ast: { type: 'literal', value: 0 },
+                    dependencies: { fields: [], variables: ['baseSecretVar'] },
+                },
+                {
+                    name: 'baseSecretVar',
+                    expression: 'api_secret',
+                    ast: { type: 'ref', path: 'api_secret' },
+                    dependencies: { fields: ['api_secret'], variables: [] },
+                },
+            ],
+            schema: [
+                makeField({ name: 'api_secret', path: 'api_secret', label: 'API Secret' }),
+                makeField({
+                    name: 'leaked_formula',
+                    path: 'leaked_formula',
+                    label: 'Leaked Formula',
+                    formula: {
+                        expression: '$derivedVar * 2',
+                        ast: { type: 'literal', value: 0 },
+                        dependencies: { fields: [], variables: ['derivedVar'] },
+                    },
+                }),
+                makeField({
+                    name: 'gate',
+                    path: 'gate',
+                    label: 'Gate',
+                    conditions: {
+                        visible: {
+                            op: 'equals',
+                            field: '$derivedVar',
+                            value: 'EXPECTED_DERIVED_SECRET',
+                        },
+                        disabled: null,
+                        readonly: null,
+                        required: null,
+                        fetch: null,
+                    },
+                }),
+            ],
+            dev: {
+                inspectorEnabled: true,
+                redactedPaths: ['api_secret'],
+                fakeDataEndpoint: null,
+            },
+        });
+
+        const { runtime } = createMockRuntime(schema, {
+            api_secret: 'TOP_API_SECRET',
+            leaked_formula: 'DERIVED_FORMULA_LEAK',
+        });
+        const taintedRuntime: FormBuilderRuntimeWithDebug = {
+            ...runtime,
+            computedVariables: computed(() => ({
+                baseSecretVar: 'BASE_VAR_SECRET',
+                derivedVar: 'DERIVED_VAR_SECRET',
+            })),
+        };
+
+        const wrapper = mount(FormDebugInspector, {
+            props: { runtime: taintedRuntime, defaultOpen: true },
+        });
+        const tabs = wrapper.findAll('[role="tab"]');
+
+        // Conditions tab masks both actual and expected for tainted $derivedVar
+        await tabs[2]!.trigger('click');
+        const condText = wrapper.find('[role="tabpanel"]').text();
+        expect(condText).toContain('$derivedVar');
+        expect(condText).toContain('expected=[REDACTED]');
+        expect(condText).toContain('actual=[REDACTED]');
+        expect(condText).not.toContain('DERIVED_VAR_SECRET');
+        expect(condText).not.toContain('EXPECTED_DERIVED_SECRET');
+
+        // Formulas tab masks $baseSecretVar, $derivedVar, and leaked_formula
+        await tabs[3]!.trigger('click');
+        const formulaText = wrapper.find('[role="tabpanel"]').text();
+        expect(formulaText).toContain('$baseSecretVar');
+        expect(formulaText).toContain('$derivedVar');
+        expect(formulaText).toContain('leaked_formula');
+        expect(formulaText).not.toContain('BASE_VAR_SECRET');
+        expect(formulaText).not.toContain('DERIVED_VAR_SECRET');
+        expect(formulaText).not.toContain('DERIVED_FORMULA_LEAK');
+    });
+
+    it('uses synthetic wildcard scope for 0-row repeater and block_builder without reading top-level state', async () => {
+        const schema = makeSchema({
+            schema: [
+                makeField({ name: 'secret', path: 'secret', label: 'Top-Level Non-Redacted' }),
+                makeContainer({
+                    component: 'repeater',
+                    name: 'items',
+                    path: 'items',
+                    children: [
+                        makeField({
+                            name: 'secret',
+                            path: '$.secret',
+                            label: 'Item Secret',
+                            conditions: {
+                                visible: {
+                                    op: 'equals',
+                                    field: '$.secret',
+                                    value: 'ROW_COND_SECRET',
+                                },
+                                disabled: null,
+                                readonly: null,
+                                required: null,
+                                fetch: null,
+                            },
+                            formula: {
+                                expression: '$.secret',
+                                ast: { type: 'ref', path: '$.secret' },
+                                dependencies: { fields: ['$.secret'], variables: [] },
+                            },
+                        }),
+                    ],
+                }),
+                makeContainer({
+                    component: 'block_builder',
+                    name: 'blocks',
+                    path: 'blocks',
+                    props: {
+                        typeKey: 'type',
+                        dataKey: 'data',
+                        blocks: [
+                            {
+                                type: 'webhook',
+                                label: 'Webhook',
+                                description: null,
+                                icon: null,
+                                maxInstances: null,
+                                conditions: { visible: null },
+                                children: [
+                                    makeField({
+                                        name: 'secret',
+                                        path: '$.secret',
+                                        label: 'Block Secret',
+                                        conditions: {
+                                            visible: {
+                                                op: 'equals',
+                                                field: '$.secret',
+                                                value: 'BLOCK_COND_SECRET',
+                                            },
+                                            disabled: null,
+                                            readonly: null,
+                                            required: null,
+                                            fetch: null,
+                                        },
+                                        formula: {
+                                            expression: '$.secret',
+                                            ast: { type: 'ref', path: '$.secret' },
+                                            dependencies: { fields: ['$.secret'], variables: [] },
+                                        },
+                                    }),
+                                ],
+                            },
+                        ],
+                    },
+                    children: [],
+                }),
+            ],
+            dev: {
+                inspectorEnabled: true,
+                redactedPaths: ['items.*.secret', 'blocks.*.data.secret'],
+                fakeDataEndpoint: null,
+            },
+        });
+
+        const { runtime } = createMockRuntime(schema, {
+            secret: 'TOP_LEVEL_SHOULD_NOT_LEAK',
+            items: [],
+            blocks: [],
+        });
+
+        const wrapper = mount(FormDebugInspector, {
+            props: { runtime, defaultOpen: true },
+        });
+        const tabs = wrapper.findAll('[role="tab"]');
+
+        await tabs[2]!.trigger('click');
+        const condText = wrapper.find('[role="tabpanel"]').text();
+        expect(condText).toContain('items.*.secret');
+        expect(condText).toContain('blocks.*.data.secret');
+        expect(condText).not.toContain('TOP_LEVEL_SHOULD_NOT_LEAK');
+        expect(condText).not.toContain('ROW_COND_SECRET');
+        expect(condText).not.toContain('BLOCK_COND_SECRET');
+
+        await tabs[3]!.trigger('click');
+        const formulaText = wrapper.find('[role="tabpanel"]').text();
+        expect(formulaText).toContain('items.*.secret');
+        expect(formulaText).toContain('blocks.*.data.secret');
+        expect(formulaText).not.toContain('TOP_LEVEL_SHOULD_NOT_LEAK');
+    });
+
+    it('scrubs both raw and encodeURIComponent(contextToken) in inspector output', async () => {
+        const specialToken = 'tok+super/secret=value123';
+        const encodedToken = encodeURIComponent(specialToken);
+        const { runtime } = createMockRuntime(makeSchema(), {
+            title: `raw=${specialToken} enc=${encodedToken}`,
+        });
+        const tokenRuntime: FormBuilderRuntimeWithDebug = {
+            ...runtime,
+            contextToken: computed(() => specialToken),
+        };
+        const wrapper = mount(FormDebugInspector, {
+            props: { runtime: tokenRuntime, defaultOpen: true },
+        });
+
+        const stateText = wrapper.find('[data-slot="inspector-state-json"]').text();
+        expect(stateText).not.toContain(specialToken);
+        expect(stateText).not.toContain(encodedToken);
+        expect(stateText).toContain('raw=[REDACTED] enc=[REDACTED]');
+    });
+
+    it('guards nextTick focus callbacks safely when unmounted immediately after interaction', async () => {
+        const { runtime } = createMockRuntime(makeSchema());
+        const wrapper = mount(FormDebugInspector, {
+            attachTo: document.body,
+            props: { runtime },
+        });
+
+        await wrapper.find('[data-slot="debug-inspector-toggle"]').trigger('click');
+        wrapper.unmount();
+        await nextTick();
+        // Should complete without throwing when panelRef/toggleBtnRef are unmounted
+        expect(true).toBe(true);
+    });
 });

@@ -1,5 +1,5 @@
 <script lang="ts">
-import { reactive } from 'vue';
+import { reactive, ref } from 'vue';
 import type { FormSchemaWithDev } from '../../engine/redact';
 import type {
     FormBuilderRuntime,
@@ -25,6 +25,7 @@ const TOGGLE_STACK_STEP_REM = 3.25;
 
 let nextInspectorInstanceId = 0;
 const activeInspectorIds = reactive<string[]>([]);
+const activeOpenInspectorId = ref<string | null>(null);
 </script>
 
 <script setup lang="ts">
@@ -62,6 +63,7 @@ import {
     isPathRedacted,
     redactValues,
 } from '../../engine/redact';
+import { sanitizeSameOriginUrl } from '../../engine/urlSafety';
 import { DATA_SLOT, REPEATER_COMPONENTS } from '../../registry/constants';
 import type {
     ConditionAst,
@@ -170,6 +172,9 @@ function unregisterInspector(): void {
     if (idx !== -1) {
         activeInspectorIds.splice(idx, 1);
     }
+    if (activeOpenInspectorId.value === instanceId) {
+        activeOpenInspectorId.value = null;
+    }
 }
 
 function syncInspectorRegistration(enabled: boolean): void {
@@ -186,8 +191,19 @@ watch(
     () => props.defaultOpen,
     (next) => {
         isOpen.value = next;
+        if (next && isEnabled.value) {
+            activeOpenInspectorId.value = instanceId;
+        } else if (!next && activeOpenInspectorId.value === instanceId) {
+            activeOpenInspectorId.value = null;
+        }
     },
 );
+
+watch(activeOpenInspectorId, (openId) => {
+    if (openId !== instanceId && isOpen.value) {
+        isOpen.value = false;
+    }
+});
 
 onBeforeUnmount(() => {
     isUnmounted = true;
@@ -215,12 +231,18 @@ const isEnabled = computed<boolean>(
 watch(isEnabled, (enabled) => {
     if (isMounted && !isUnmounted) {
         syncInspectorRegistration(enabled);
+        if (enabled && isOpen.value) {
+            activeOpenInspectorId.value = instanceId;
+        }
     }
 });
 
 onMounted(() => {
     isMounted = true;
     syncInspectorRegistration(isEnabled.value);
+    if (isEnabled.value && isOpen.value) {
+        activeOpenInspectorId.value = instanceId;
+    }
 });
 
 const stackIndex = computed<number>(() => {
@@ -233,6 +255,17 @@ const isMultiInspector = computed<boolean>(() => activeInspectorIds.length > 1);
 const toggleStyle = computed<{ bottom: string }>(() => ({
     bottom: `${TOGGLE_BASE_BOTTOM_REM + stackIndex.value * TOGGLE_STACK_STEP_REM}rem`,
 }));
+
+const panelStyle = computed<{ bottom: string; maxHeight: string }>(() => {
+    const bottomRem = Math.min(
+        TOGGLE_BASE_BOTTOM_REM + activeInspectorIds.length * TOGGLE_STACK_STEP_REM + 0.5,
+        15,
+    );
+    return {
+        bottom: `${bottomRem}rem`,
+        maxHeight: `min(calc(100vh - ${bottomRem + 1}rem), 40rem)`,
+    };
+});
 
 const toggleLabel = computed<string>(() => {
     const formId = schemaWithDev.value?.id;
@@ -250,12 +283,49 @@ const redactedPaths = computed<string[]>(() =>
     schemaWithDev.value ? collectRedactedPaths(schemaWithDev.value) : [],
 );
 
+const redactedVariables = computed<Set<string>>(() => {
+    const schema = schemaWithDev.value;
+    const patterns = redactedPaths.value;
+    const tainted = new Set<string>();
+    const vars = schema?.computedVariables ?? [];
+    if (vars.length === 0 || patterns.length === 0) {
+        return tainted;
+    }
+
+    let changed = true;
+    while (changed) {
+        changed = false;
+        for (const cv of vars) {
+            if (tainted.has(cv.name)) {
+                continue;
+            }
+            const fieldTainted = cv.dependencies.fields.some((dep) =>
+                isPathRedacted(resolveFieldPath(dep, null), patterns),
+            );
+            const varTainted = cv.dependencies.variables.some((depVar) =>
+                tainted.has(depVar),
+            );
+            if (fieldTainted || varTainted) {
+                tainted.add(cv.name);
+                changed = true;
+            }
+        }
+    }
+
+    return tainted;
+});
+
 function scrubContextToken(text: string): string {
     const token = activeRuntime.value?.contextToken.value;
     if (!token || token.length < 4) {
         return text;
     }
-    return text.split(token).join(REDACTED_MASK);
+    let scrubbed = text;
+    const encoded = encodeURIComponent(token);
+    if (encoded !== token) {
+        scrubbed = scrubbed.split(encoded).join(REDACTED_MASK);
+    }
+    return scrubbed.split(token).join(REDACTED_MASK);
 }
 
 function redactAtPath(path: string, value: unknown, patterns: readonly string[]): unknown {
@@ -326,17 +396,27 @@ function handleTabKeydown(event: KeyboardEvent, currentIndex: number): void {
     event.preventDefault();
     activeTab.value = targetTab.id;
     void nextTick(() => {
+        if (isUnmounted) {
+            return;
+        }
         const btn = tabButtonRefs.value?.[targetIndex];
         btn?.focus();
     });
 }
 
 function togglePanel(): void {
-    isOpen.value = !isOpen.value;
-    if (isOpen.value) {
+    const nextOpen = !isOpen.value;
+    isOpen.value = nextOpen;
+    if (nextOpen) {
+        activeOpenInspectorId.value = instanceId;
         void nextTick(() => {
+            if (isUnmounted) {
+                return;
+            }
             panelRef.value?.focus();
         });
+    } else if (activeOpenInspectorId.value === instanceId) {
+        activeOpenInspectorId.value = null;
     }
 }
 
@@ -346,7 +426,13 @@ function closePanel(event?: KeyboardEvent): void {
         event.preventDefault();
     }
     isOpen.value = false;
+    if (activeOpenInspectorId.value === instanceId) {
+        activeOpenInspectorId.value = null;
+    }
     void nextTick(() => {
+        if (isUnmounted) {
+            return;
+        }
         toggleBtnRef.value?.focus();
     });
 }
@@ -410,33 +496,35 @@ function collectLeaves(
     rowScope: RepeaterRowScope | null,
     variables: Record<string, unknown>,
     patterns: readonly string[],
+    taintedVars: ReadonlySet<string>,
     out: TracedLeaf[],
 ): void {
     if ('and' in ast) {
         for (const child of ast.and) {
-            collectLeaves(child, state, rowScope, variables, patterns, out);
+            collectLeaves(child, state, rowScope, variables, patterns, taintedVars, out);
         }
         return;
     }
     if ('or' in ast) {
         for (const child of ast.or) {
-            collectLeaves(child, state, rowScope, variables, patterns, out);
+            collectLeaves(child, state, rowScope, variables, patterns, taintedVars, out);
         }
         return;
     }
     if ('not' in ast) {
-        collectLeaves(ast.not, state, rowScope, variables, patterns, out);
+        collectLeaves(ast.not, state, rowScope, variables, patterns, taintedVars, out);
         return;
     }
 
     const varMatch = VARIABLE_REF_RE.exec(ast.field);
     if (varMatch && varMatch[1] !== undefined) {
         const varName = varMatch[1];
+        const isVarRedacted = taintedVars.has(varName);
         const rawActual = Object.prototype.hasOwnProperty.call(variables, varName)
             ? variables[varName]
             : null;
-        const safeActual = redactValues(rawActual, patterns);
-        const safeExpected = redactValues(ast.value, patterns);
+        const safeActual = isVarRedacted ? REDACTED_MASK : redactValues(rawActual, patterns);
+        const safeExpected = isVarRedacted ? REDACTED_MASK : redactValues(ast.value, patterns);
         out.push({
             field: ast.field,
             resolvedPath: ast.field,
@@ -444,7 +532,10 @@ function collectLeaves(
             expected: safeExpected,
             actual: safeActual,
             result: evaluateCondition(ast, state, rowScope, true, variables),
-            redacted: safeActual === REDACTED_MASK || safeExpected === REDACTED_MASK,
+            redacted:
+                isVarRedacted ||
+                safeActual === REDACTED_MASK ||
+                safeExpected === REDACTED_MASK,
         });
         return;
     }
@@ -477,12 +568,13 @@ function pushConditionTrace(
     rowScope: RepeaterRowScope | null,
     variables: Record<string, unknown>,
     patterns: readonly string[],
+    taintedVars: ReadonlySet<string>,
 ): void {
     if (!ast) {
         return;
     }
     const leaves: TracedLeaf[] = [];
-    collectLeaves(ast, state, rowScope, variables, patterns, leaves);
+    collectLeaves(ast, state, rowScope, variables, patterns, taintedVars, leaves);
     out.push({
         id: `${owner}:${kind}:${out.length}`,
         owner,
@@ -510,6 +602,7 @@ const conditionTraces = computed<ConditionTraceEntry[]>(() => {
     const state = rt.values;
     const variables = rt.computedVariables?.value ?? {};
     const patterns = redactedPaths.value;
+    const taintedVars = redactedVariables.value;
     const traces: ConditionTraceEntry[] = [];
 
     const walk = (nodes: readonly SchemaNode[], rowScope: RepeaterRowScope | null): void => {
@@ -517,33 +610,39 @@ const conditionTraces = computed<ConditionTraceEntry[]>(() => {
             const owner = rowScope ? resolveFieldModelPath(node.path, rowScope) : node.path || node.name;
 
             if (node.nodeType === 'field') {
-                pushConditionTrace(traces, owner, 'visible', node.conditions.visible, true, state, rowScope, variables, patterns);
-                pushConditionTrace(traces, owner, 'disabled', node.conditions.disabled, false, state, rowScope, variables, patterns);
-                pushConditionTrace(traces, owner, 'readonly', node.conditions.readonly, false, state, rowScope, variables, patterns);
-                pushConditionTrace(traces, owner, 'required', node.conditions.required, false, state, rowScope, variables, patterns);
-                pushConditionTrace(traces, owner, 'fetch', node.conditions.fetch, true, state, rowScope, variables, patterns);
+                pushConditionTrace(traces, owner, 'visible', node.conditions.visible, true, state, rowScope, variables, patterns, taintedVars);
+                pushConditionTrace(traces, owner, 'disabled', node.conditions.disabled, false, state, rowScope, variables, patterns, taintedVars);
+                pushConditionTrace(traces, owner, 'readonly', node.conditions.readonly, false, state, rowScope, variables, patterns, taintedVars);
+                pushConditionTrace(traces, owner, 'required', node.conditions.required, false, state, rowScope, variables, patterns, taintedVars);
+                pushConditionTrace(traces, owner, 'fetch', node.conditions.fetch, true, state, rowScope, variables, patterns, taintedVars);
                 node.overrides.forEach((override, idx) => {
-                    pushConditionTrace(traces, owner, `override[${idx}]`, override.when, false, state, rowScope, variables, patterns);
+                    pushConditionTrace(traces, owner, `override[${idx}]`, override.when, false, state, rowScope, variables, patterns, taintedVars);
                 });
                 continue;
             }
 
             if (node.nodeType === 'display') {
-                pushConditionTrace(traces, owner, 'visible', node.conditions.visible, true, state, rowScope, variables, patterns);
+                pushConditionTrace(traces, owner, 'visible', node.conditions.visible, true, state, rowScope, variables, patterns, taintedVars);
                 node.overrides.forEach((override, idx) => {
-                    pushConditionTrace(traces, owner, `override[${idx}]`, override.when, false, state, rowScope, variables, patterns);
+                    pushConditionTrace(traces, owner, `override[${idx}]`, override.when, false, state, rowScope, variables, patterns, taintedVars);
                 });
                 continue;
             }
 
-            pushConditionTrace(traces, owner, 'visible', node.conditions.visible, true, state, rowScope, variables, patterns);
-            pushConditionTrace(traces, owner, 'disabled', node.conditions.disabled, false, state, rowScope, variables, patterns);
-            pushConditionTrace(traces, owner, 'readonly', node.conditions.readonly, false, state, rowScope, variables, patterns);
+            pushConditionTrace(traces, owner, 'visible', node.conditions.visible, true, state, rowScope, variables, patterns, taintedVars);
+            pushConditionTrace(traces, owner, 'disabled', node.conditions.disabled, false, state, rowScope, variables, patterns, taintedVars);
+            pushConditionTrace(traces, owner, 'readonly', node.conditions.readonly, false, state, rowScope, variables, patterns, taintedVars);
 
             if (REPEATER_COMPONENTS.has(node.component)) {
                 const rows = readRepeaterRows(state, owner);
                 if (rows.length === 0) {
-                    walk(node.children, rowScope);
+                    const emptyScope: RepeaterRowScope = {
+                        path: `${owner}.*`,
+                        index: -1,
+                        row: {},
+                        parent: rowScope,
+                    };
+                    walk(node.children, emptyScope);
                 } else {
                     rows.forEach((row, index) => {
                         const childScope: RepeaterRowScope = {
@@ -572,11 +671,18 @@ const conditionTraces = computed<ConditionTraceEntry[]>(() => {
                         rowScope,
                         variables,
                         patterns,
+                        taintedVars,
                     );
                 });
                 const rows = readRepeaterRows(state, owner);
                 if (rows.length === 0) {
-                    blocks.forEach((block) => walk(block.children, rowScope));
+                    const emptyScope: RepeaterRowScope = {
+                        path: `${owner}.*.${dataKey}`,
+                        index: -1,
+                        row: {},
+                        parent: rowScope,
+                    };
+                    blocks.forEach((block) => walk(block.children, emptyScope));
                 } else {
                     rows.forEach((row, index) => {
                         const dataObj = isPlainObject(row[dataKey]) ? row[dataKey] : {};
@@ -600,8 +706,8 @@ const conditionTraces = computed<ConditionTraceEntry[]>(() => {
 
     for (const action of schema.actions.items) {
         const owner = `action:${action.name}`;
-        pushConditionTrace(traces, owner, 'visible', action.conditions.visible, true, state, null, variables, patterns);
-        pushConditionTrace(traces, owner, 'disabled', action.conditions.disabled, false, state, null, variables, patterns);
+        pushConditionTrace(traces, owner, 'visible', action.conditions.visible, true, state, null, variables, patterns, taintedVars);
+        pushConditionTrace(traces, owner, 'disabled', action.conditions.disabled, false, state, null, variables, patterns, taintedVars);
     }
 
     return traces;
@@ -616,14 +722,16 @@ const formulaEntries = computed<FormulaTraceEntry[]>(() => {
     }
 
     const patterns = redactedPaths.value;
+    const taintedVars = redactedVariables.value;
     const entries: FormulaTraceEntry[] = [];
     const computedVars = rt.computedVariables?.value ?? {};
 
     for (const cv of schema.computedVariables ?? []) {
+        const isVarRedacted = taintedVars.has(cv.name);
         const rawVal = Object.prototype.hasOwnProperty.call(computedVars, cv.name)
             ? computedVars[cv.name]
             : undefined;
-        const safeVal = redactValues(rawVal, patterns);
+        const safeVal = isVarRedacted ? REDACTED_MASK : redactValues(rawVal, patterns);
         entries.push({
             id: `var:${cv.name}`,
             kind: 'variable',
@@ -634,7 +742,7 @@ const formulaEntries = computed<FormulaTraceEntry[]>(() => {
                 ...cv.dependencies.variables.map((v) => `$${v}`),
             ],
             value: safeVal,
-            redacted: safeVal === REDACTED_MASK,
+            redacted: isVarRedacted || safeVal === REDACTED_MASK,
         });
     }
 
@@ -644,7 +752,14 @@ const formulaEntries = computed<FormulaTraceEntry[]>(() => {
                 const resolvedPath = rowScope
                     ? resolveFieldModelPath(node.path, rowScope)
                     : node.path;
-                const redacted = isPathRedacted(resolvedPath, patterns);
+                const depsTainted =
+                    node.formula.dependencies.fields.some((dep) =>
+                        isPathRedacted(resolveFieldPath(dep, rowScope), patterns),
+                    ) ||
+                    node.formula.dependencies.variables.some((depVar) =>
+                        taintedVars.has(depVar),
+                    );
+                const redacted = isPathRedacted(resolvedPath, patterns) || depsTainted;
                 const rawVal = getByPath(rt.values, resolvedPath);
                 const safeVal = redacted
                     ? REDACTED_MASK
@@ -671,7 +786,12 @@ const formulaEntries = computed<FormulaTraceEntry[]>(() => {
                 if (REPEATER_COMPONENTS.has(node.component)) {
                     const rows = readRepeaterRows(rt.values, containerPath);
                     if (rows.length === 0) {
-                        walk(node.children, rowScope);
+                        walk(node.children, {
+                            path: `${containerPath}.*`,
+                            index: -1,
+                            row: {},
+                            parent: rowScope,
+                        });
                     } else {
                         rows.forEach((row, index) => {
                             walk(node.children, {
@@ -687,7 +807,13 @@ const formulaEntries = computed<FormulaTraceEntry[]>(() => {
                     const blocks = getBlockDefinitions(node);
                     const rows = readRepeaterRows(rt.values, containerPath);
                     if (rows.length === 0) {
-                        blocks.forEach((block) => walk(block.children, rowScope));
+                        const emptyScope: RepeaterRowScope = {
+                            path: `${containerPath}.*.${dataKey}`,
+                            index: -1,
+                            row: {},
+                            parent: rowScope,
+                        };
+                        blocks.forEach((block) => walk(block.children, emptyScope));
                     } else {
                         rows.forEach((row, index) => {
                             const dataObj = isPlainObject(row[dataKey]) ? row[dataKey] : {};
@@ -852,6 +978,22 @@ async function handleAutofill(): Promise<void> {
     }
 
     const seed = parsedSeed.value;
+    const rawEndpoint = schemaWithDev.value?.dev?.fakeDataEndpoint ?? null;
+    let endpoint: string | null = null;
+    if (!props.autofillHandler) {
+        if (!rawEndpoint) {
+            autofillError.value = true;
+            autofillStatus.value = 'Autofill failed: No autofill endpoint configured for this form.';
+            return;
+        }
+        endpoint = sanitizeSameOriginUrl(rawEndpoint);
+        if (!endpoint) {
+            autofillError.value = true;
+            autofillStatus.value = 'Autofill failed: Invalid or cross-origin autofill endpoint.';
+            return;
+        }
+    }
+
     autofillController?.abort();
     const controller = new AbortController();
     autofillController = controller;
@@ -860,7 +1002,6 @@ async function handleAutofill(): Promise<void> {
     autofillError.value = false;
     autofillStatus.value = 'Generating sample data…';
     const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    const endpoint = schemaWithDev.value?.dev?.fakeDataEndpoint ?? null;
 
     try {
         let values: Record<string, unknown> | null = null;
@@ -984,7 +1125,8 @@ async function handleAutofill(): Promise<void> {
             role="region"
             aria-label="Form Debug Inspector"
             tabindex="-1"
-            class="fixed bottom-16 end-4 z-50 flex max-h-[min(75vh,40rem)] w-[min(calc(100vw-2rem),38rem)] flex-col overflow-hidden rounded-[var(--radius-fb-card)] border border-fb-border bg-fb-surface text-fb-foreground shadow-2xl focus:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
+            :style="panelStyle"
+            class="fixed end-4 z-50 flex w-[min(calc(100vw-2rem),38rem)] flex-col overflow-hidden rounded-[var(--radius-fb-card)] border border-fb-border bg-fb-surface text-fb-foreground shadow-2xl focus:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
             @keydown.escape="closePanel"
         >
             <!-- Header -->
@@ -1037,8 +1179,9 @@ async function handleAutofill(): Promise<void> {
                 </label>
                 <button
                     type="button"
-                    :disabled="autofilling"
-                    class="fb-touch-target inline-flex items-center rounded-[var(--radius-fb-input)] bg-fb-primary px-2.5 py-1 text-xs font-medium text-fb-primary-foreground motion-safe:transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring disabled:cursor-not-allowed disabled:opacity-60"
+                    :aria-disabled="autofilling ? 'true' : undefined"
+                    :aria-busy="autofilling ? 'true' : undefined"
+                    class="fb-touch-target inline-flex items-center rounded-[var(--radius-fb-input)] bg-fb-primary px-2.5 py-1 text-xs font-medium text-fb-primary-foreground motion-safe:transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
                     @click="handleAutofill"
                 >
                     {{ autofilling ? 'Filling…' : 'Autofill Sample Data' }}
@@ -1100,7 +1243,7 @@ async function handleAutofill(): Promise<void> {
                     <span
                         v-else-if="tab.id === 'deprecations' && deprecationEntries.length > 0"
                         data-slot="inspector-deprecation-badge"
-                        class="rounded-full bg-fb-warning/20 px-1.5 py-0.5 text-[10px] font-semibold text-fb-warning"
+                        class="rounded-full bg-fb-warning px-1.5 py-0.5 text-[10px] font-semibold text-fb-warning-foreground"
                     >
                         {{ deprecationEntries.length }}
                     </span>
@@ -1157,9 +1300,9 @@ async function handleAutofill(): Promise<void> {
                         <table class="w-full border-collapse text-start text-[11px]">
                             <thead class="bg-fb-surface-muted text-fb-muted">
                                 <tr>
-                                    <th class="px-2.5 py-1.5 text-start font-semibold">Path</th>
-                                    <th class="px-2.5 py-1.5 text-start font-semibold">Before</th>
-                                    <th class="px-2.5 py-1.5 text-start font-semibold">After</th>
+                                    <th scope="col" class="px-2.5 py-1.5 text-start font-semibold">Path</th>
+                                    <th scope="col" class="px-2.5 py-1.5 text-start font-semibold">Before</th>
+                                    <th scope="col" class="px-2.5 py-1.5 text-start font-semibold">After</th>
                                 </tr>
                             </thead>
                             <tbody class="divide-y divide-fb-border-subtle">
@@ -1292,11 +1435,11 @@ async function handleAutofill(): Promise<void> {
                         <table class="w-full border-collapse text-start text-[11px]">
                             <thead class="bg-fb-surface-muted text-fb-muted">
                                 <tr>
-                                    <th class="px-2 py-1 text-start font-semibold">Kind</th>
-                                    <th class="px-2 py-1 text-start font-semibold">Status</th>
-                                    <th class="px-2 py-1 text-start font-semibold">Duration</th>
-                                    <th class="px-2 py-1 text-start font-semibold">Paths</th>
-                                    <th class="px-2 py-1 text-start font-semibold">Errors</th>
+                                    <th scope="col" class="px-2 py-1 text-start font-semibold">Kind</th>
+                                    <th scope="col" class="px-2 py-1 text-start font-semibold">Status</th>
+                                    <th scope="col" class="px-2 py-1 text-start font-semibold">Duration</th>
+                                    <th scope="col" class="px-2 py-1 text-start font-semibold">Paths</th>
+                                    <th scope="col" class="px-2 py-1 text-start font-semibold">Errors</th>
                                 </tr>
                             </thead>
                             <tbody class="divide-y divide-fb-border-subtle">

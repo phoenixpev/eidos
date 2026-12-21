@@ -543,9 +543,34 @@ watch(
 watch(
     () => virtual.isVirtualized.value,
     (isVirt) => {
-        if (isVirt) {
-            void nextTick(() => virtual.measure());
+        if (!isVirt) {
+            return;
         }
+        void nextTick(() => {
+            if (isUnmounted) {
+                return;
+            }
+            virtual.measure();
+            if (!open.value || isSearchable.value || typeof document === 'undefined') {
+                return;
+            }
+            const activeEl = document.activeElement;
+            if (
+                (activeEl && footerContainerRef.value?.contains(activeEl)) ||
+                (activeEl && createButtonContainerRef.value?.contains(activeEl))
+            ) {
+                return;
+            }
+            const focusIsInsideOrLost =
+                !activeEl ||
+                activeEl === document.body ||
+                activeEl === triggerRef.value ||
+                (listboxRef.value?.contains(activeEl) ?? false) ||
+                (listboxRef.value?.parentElement?.contains(activeEl) ?? false);
+            if (focusIsInsideOrLost) {
+                focusActiveOption();
+            }
+        });
     },
 );
 
@@ -639,14 +664,40 @@ function focusActiveOption(): void {
             : 0;
     scrollVirtualOption(targetIdx);
     void nextTick(() => {
-        if (isUnmounted || typeof document === 'undefined' || flatDisplayOptions.value.length === 0) {
+        if (
+            isUnmounted ||
+            !open.value ||
+            typeof document === 'undefined' ||
+            flatDisplayOptions.value.length === 0
+        ) {
             return;
         }
         const idx = Math.min(Math.max(activeIndex.value, 0), flatDisplayOptions.value.length - 1);
         const el = document.getElementById(optionId(idx));
-        el?.focus();
-        if (!virtual.isVirtualized.value && el && typeof el.scrollIntoView === 'function') {
-            el.scrollIntoView({ block: 'nearest' });
+        if (el) {
+            el.focus();
+            if (!virtual.isVirtualized.value && typeof el.scrollIntoView === 'function') {
+                el.scrollIntoView({ block: 'nearest' });
+            }
+            return;
+        }
+        if (
+            virtual.isVirtualized.value &&
+            open.value &&
+            typeof requestAnimationFrame === 'function'
+        ) {
+            cancelFocusRaf();
+            focusRafId = requestAnimationFrame(() => {
+                focusRafId = null;
+                if (isUnmounted || !open.value || flatDisplayOptions.value.length === 0) {
+                    return;
+                }
+                const retryIdx = Math.min(
+                    Math.max(activeIndex.value, 0),
+                    flatDisplayOptions.value.length - 1,
+                );
+                document.getElementById(optionId(retryIdx))?.focus();
+            });
         }
     });
 }
