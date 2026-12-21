@@ -1,7 +1,10 @@
 import { createFormBuilder } from '@eidos/laravel-forms';
 import { resolveLucideIcon } from '@eidos/laravel-forms/icons/lucide';
+import { pluginFieldComponents } from '@eidos/laravel-forms/plugins';
+import { cropperPluginComponents } from '@eidos/laravel-forms/plugins/cropper';
 import { createInertiaApp } from '@inertiajs/vue3';
 import { createApp, h, type DefineComponent } from 'vue';
+import StarRatingField from './components/StarRatingField.vue';
 import { initDemoTheme } from './composables/useDemoTheme';
 
 initDemoTheme();
@@ -21,7 +24,18 @@ createInertiaApp({
     setup({ el, App, props, plugin }) {
         createApp({ render: () => h(App, props) })
             .use(plugin)
-            .use(createFormBuilder({ iconResolver: resolveLucideIcon }))
+            .use(
+                createFormBuilder({
+                    iconResolver: resolveLucideIcon,
+                    components: {
+                        ...cropperPluginComponents,
+                    },
+                    fields: {
+                        ...pluginFieldComponents,
+                        'star-rating': StarRatingField,
+                    },
+                }),
+            )
             .mount(el);
     },
     progress: {

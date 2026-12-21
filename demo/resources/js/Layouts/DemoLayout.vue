@@ -13,7 +13,10 @@ import {
     PanelRightOpen,
     Repeat,
     Save,
+    SlidersHorizontal,
+    Sparkles,
     Sun,
+    Users,
     X,
 } from '@lucide/vue';
 import { computed, onBeforeUnmount, shallowRef, watch, type Component } from 'vue';
@@ -36,6 +39,9 @@ const NAV_ITEMS: readonly NavEntry[] = [
     { label: 'Drafts & autosave', href: '/demo/drafts-and-autosave', icon: Save },
     { label: 'Repeaters', href: '/demo/repeaters', icon: Repeat },
     { label: 'View & freeform', href: '/demo/view-and-freeform', icon: Layers },
+    { label: 'Workflows', href: '/demo/workflows', icon: Users },
+    { label: 'Extensibility', href: '/demo/extensibility', icon: Sparkles },
+    { label: 'Plugins', href: '/demo/plugins', icon: SlidersHorizontal },
 ];
 
 const page = usePage<DemoSharedProps>();
