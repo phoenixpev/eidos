@@ -247,8 +247,14 @@ describe('SelectField', () => {
         const trigger = wrapper.get('#fb-demo-remote-country');
         expect(trigger.attributes('role')).toBeUndefined();
         await trigger.trigger('click');
-        await flush();
-        await flush();
+
+        await vi.waitFor(
+            () => {
+                expect(document.body.querySelector('[role="listbox"]')).not.toBeNull();
+                expect(document.body.textContent).toContain('Germany');
+            },
+            { timeout: 3000 },
+        );
 
         expect(fetchMock).toHaveBeenCalledTimes(1);
         expect(document.body.textContent).toContain('Germany');
