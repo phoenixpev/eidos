@@ -1370,6 +1370,17 @@ final class SchemaSerializer
                     $serializedField['props']['uploadFieldPath'] = $uploadTrackingPath;
                 }
 
+                if ($node instanceof FileUpload) {
+                    $scanSchema = $this->serializeFileScanSchema($node, $config, $routePrefix, $formId);
+                    if ($scanSchema !== null) {
+                        if (! isset($serializedField['props']) || ! is_array($serializedField['props'])) {
+                            $serializedField['props'] = [];
+                        }
+
+                        $serializedField['props']['scanning'] = $scanSchema;
+                    }
+                }
+
                 $serializedField['formula'] = $this->serializeFieldFormula($node, $trackingPath, $compiledFormulaAsts);
                 if ($serializedField['formula'] !== null) {
                     $serializedField['readonly'] = true;
@@ -4077,6 +4088,57 @@ final class SchemaSerializer
         $ttl = $config->get('form-builder.security.context_ttl_minutes', 240);
 
         return is_int($ttl) && $ttl > 0 ? $ttl : (is_numeric($ttl) && (int) $ttl > 0 ? (int) $ttl : 240);
+    }
+
+    /**
+     * @return array{
+     *     enabled: true,
+     *     statusEndpoint: string,
+     *     rescanEndpoint: string,
+     *     pollInitialMs: int,
+     *     pollMaxMs: int,
+     *     timeoutSeconds: int,
+     * }|null
+     */
+    private function serializeFileScanSchema(
+        FileUpload $field,
+        FormConfig $config,
+        string $routePrefix,
+        string $formId,
+    ): ?array {
+        $overrides = $field->getScanOverrides();
+        $formScanConfig = $config->getFileScanningConfig();
+        $enabled = array_key_exists('enabled', $overrides)
+            ? (bool) $overrides['enabled']
+            : ($formScanConfig !== null && $formScanConfig->enabled !== null
+                ? $formScanConfig->enabled
+                : $this->readConfigBool('form-builder.file_scanning.enabled', false));
+
+        if (! $enabled) {
+            return null;
+        }
+
+        return [
+            'enabled' => true,
+            'statusEndpoint' => $this->routeUrl($routePrefix, "{$formId}/uploads/temp/{token}/status"),
+            'rescanEndpoint' => $this->routeUrl($routePrefix, "{$formId}/uploads/temp/{token}/rescan"),
+            'pollInitialMs' => $this->readConfigPositiveInt('form-builder.uploads.status_poll.initial_ms', 1000),
+            'pollMaxMs' => $this->readConfigPositiveInt('form-builder.uploads.status_poll.max_ms', 5000),
+            'timeoutSeconds' => $this->readConfigPositiveInt('form-builder.uploads.status_poll.timeout_seconds', 300),
+        ];
+    }
+
+    private function readConfigPositiveInt(string $key, int $default): int
+    {
+        if (! $this->container->bound('config')) {
+            return $default;
+        }
+
+        $value = $this->container->make('config')->get($key, $default);
+
+        return is_int($value) && $value > 0
+            ? $value
+            : (is_numeric($value) && (int) $value > 0 ? (int) $value : $default);
     }
 
     private function readConfigBool(string $key, bool $default): bool

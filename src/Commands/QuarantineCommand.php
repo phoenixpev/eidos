@@ -265,7 +265,7 @@ final class QuarantineCommand extends Command
                 return true;
             }
 
-            return $storage->delete($path) || ! $storage->exists($path);
+            return $storage->delete($path);
         } catch (Throwable) {
             return false;
         }

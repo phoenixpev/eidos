@@ -1015,9 +1015,7 @@ final class ScanCoordinator
             );
         }
 
-        if ($upload->disk !== $quarantineDisk || $this->normalizePath($upload->path) !== $quarantinePath) {
-            $this->deleteTempArtifacts($upload);
-        }
+        $this->deleteTempArtifacts($upload);
 
         $rejected = $this->ledger->transition($upload, TempUploadStatus::Rejected, [
             'scan_driver' => $driver,
@@ -1162,9 +1160,7 @@ final class ScanCoordinator
             return $upload;
         }
 
-        if ($upload->disk !== $quarantineDisk || $this->normalizePath($upload->path) !== $quarantinePath) {
-            $this->deleteTempArtifacts($upload);
-        }
+        $this->deleteTempArtifacts($upload);
 
         $engineVersion = $result->engineVersion !== null
             ? $this->truncate($result->engineVersion, self::MAX_ENGINE_VERSION_LENGTH)
@@ -1377,12 +1373,9 @@ final class ScanCoordinator
         }
 
         if ($this->container->bound(BusDispatcher::class)) {
-            $dispatcher = $this->container->make(BusDispatcher::class);
-            if ($dispatcher instanceof BusDispatcher) {
-                $dispatcher->dispatch($job);
+            $this->container->make(BusDispatcher::class)->dispatch($job);
 
-                return;
-            }
+            return;
         }
 
         dispatch($job);
@@ -1479,9 +1472,7 @@ final class ScanCoordinator
             return null;
         }
 
-        $cache = $this->container->make('cache.store');
-
-        return $cache instanceof CacheRepository ? $cache : null;
+        return $this->container->make('cache.store');
     }
 
     private function readConfig(string $key, mixed $default): mixed

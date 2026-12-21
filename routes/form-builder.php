@@ -212,6 +212,22 @@ Route::prefix($resolvedPrefix)
             ])
             ->name('uploads.preview');
 
+        Route::get('/{formKey}/uploads/temp/{token}/status', [TempUploadController::class, 'status'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':upload-status',
+            ])
+            ->name('uploads.temp.status');
+
+        Route::post('/{formKey}/uploads/temp/{token}/rescan', [TempUploadController::class, 'rescan'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':uploads',
+            ])
+            ->name('uploads.temp.rescan');
+
         Route::delete('/{formKey}/uploads/temp/{token}', [TempUploadController::class, 'destroy'])
             ->middleware([
                 VerifyFormContextToken::class,

@@ -55,6 +55,14 @@ return [
         'acknowledge_required' => 'Please acknowledge the warnings before proceeding.',
     ],
 
+    'upload' => [
+        'invalid' => 'This upload could not be found. Please upload it again.',
+        'expired' => 'This file expired. Please upload it again.',
+        'scan_pending' => 'This file is still being checked. Please wait a moment and try again.',
+        'scan_failed' => 'This file could not be checked for viruses. Please retry the check or upload again.',
+        'infected' => 'This file was blocked because a threat was detected.',
+    ],
+
     'errors' => [
         'invalid_context_token' => 'The form context token is invalid or has expired.',
         'context_token_expired' => 'The form context token has expired and can no longer be refreshed.',
@@ -66,6 +74,7 @@ return [
         'draft_not_found' => 'The requested draft could not be found.',
         'record_not_found' => 'The requested record could not be found.',
         'upload_not_found' => 'The requested upload could not be found.',
+        'rescan_not_allowed' => 'This upload cannot be rescanned in its current state.',
         'optimistic_lock' => 'This record was updated by someone else. Please reload and try again.',
         'rate_limited' => 'Too many requests. Please wait a moment and try again.',
         'upload_failed' => 'The file could not be uploaded.',

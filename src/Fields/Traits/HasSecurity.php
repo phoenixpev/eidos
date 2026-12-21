@@ -18,6 +18,8 @@ trait HasSecurity
 
     protected bool $excludeFromAutosave = false;
 
+    protected bool $excludeFromSubmissionStore = false;
+
     public function encrypted(bool $encrypted = true, bool $encryptOnModel = false): static
     {
         $this->encrypted = $encrypted;
@@ -82,5 +84,17 @@ trait HasSecurity
     public function isExcludedFromAutosave(): bool
     {
         return $this->excludeFromAutosave;
+    }
+
+    public function excludeFromSubmissionStore(bool $exclude = true): static
+    {
+        $this->excludeFromSubmissionStore = $exclude;
+
+        return $this;
+    }
+
+    public function isExcludedFromSubmissionStore(): bool
+    {
+        return $this->excludeFromSubmissionStore;
     }
 }

@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Fields;
 
+use Eidos\Forms\Enums\OversizePolicy;
+use Eidos\Forms\Enums\ScanMode;
 use Illuminate\Container\Container as IlluminateContainer;
+use InvalidArgumentException;
 
 class FileUpload extends AbstractField
 {
@@ -30,6 +33,14 @@ class FileUpload extends AbstractField
     protected string $uploadMode = 'async_temp';
 
     protected bool $previewable = true;
+
+    protected ?string $scanDriver = null;
+
+    protected ?ScanMode $scanMode = null;
+
+    protected ?OversizePolicy $onOversize = null;
+
+    protected ?bool $scanEnabled = null;
 
     public function getComponent(): string
     {
@@ -153,7 +164,7 @@ class FileUpload extends AbstractField
     public function uploadMode(string $mode): static
     {
         if (! in_array($mode, self::ALLOWED_UPLOAD_MODES, true)) {
-            throw new \InvalidArgumentException("Invalid upload mode [{$mode}]. Expected 'async_temp' or 'direct'.");
+            throw new InvalidArgumentException("Invalid upload mode [{$mode}]. Expected 'async_temp' or 'direct'.");
         }
 
         $this->uploadMode = $mode;
@@ -176,6 +187,82 @@ class FileUpload extends AbstractField
     public function isPreviewable(): bool
     {
         return $this->previewable;
+    }
+
+    public function scanWith(string $driver): static
+    {
+        $trimmed = trim($driver);
+        if ($trimmed === '') {
+            throw new InvalidArgumentException('File scan driver name cannot be empty.');
+        }
+
+        $this->scanDriver = $trimmed;
+
+        return $this;
+    }
+
+    public function getScanDriver(): ?string
+    {
+        return $this->scanDriver;
+    }
+
+    public function scanMode(ScanMode|string $mode): static
+    {
+        $this->scanMode = $mode instanceof ScanMode ? $mode : ScanMode::from(trim($mode));
+
+        return $this;
+    }
+
+    public function getScanMode(): ?ScanMode
+    {
+        return $this->scanMode;
+    }
+
+    public function onOversize(OversizePolicy|string $policy): static
+    {
+        $this->onOversize = $policy instanceof OversizePolicy ? $policy : OversizePolicy::from(trim($policy));
+
+        return $this;
+    }
+
+    public function getOnOversize(): ?OversizePolicy
+    {
+        return $this->onOversize;
+    }
+
+    public function withoutScanning(bool $disable = true): static
+    {
+        $this->scanEnabled = $disable ? false : null;
+
+        return $this;
+    }
+
+    public function isScanningDisabled(): bool
+    {
+        return $this->scanEnabled === false;
+    }
+
+    /**
+     * @return array<string, bool|string>
+     */
+    public function getScanOverrides(): array
+    {
+        $overrides = [];
+
+        if ($this->scanDriver !== null) {
+            $overrides['driver'] = $this->scanDriver;
+        }
+        if ($this->scanMode !== null) {
+            $overrides['mode'] = $this->scanMode->value;
+        }
+        if ($this->onOversize !== null) {
+            $overrides['on_oversize'] = $this->onOversize->value;
+        }
+        if ($this->scanEnabled !== null) {
+            $overrides['enabled'] = $this->scanEnabled;
+        }
+
+        return $overrides;
     }
 
     /**

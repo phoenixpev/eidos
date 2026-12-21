@@ -57,6 +57,7 @@ enum FormErrorCode: string
     case MaskStale = 'mask_stale';
     case MaskTokenExpired = 'mask_token_expired';
     case UploadMimeNotAllowed = 'upload_mime_not_allowed';
+    case RescanNotAllowed = 'rescan_not_allowed';
     case ChecksumMismatch = 'checksum_mismatch';
     case CapacityFull = 'capacity_full';
     case TimerExpired = 'timer_expired';

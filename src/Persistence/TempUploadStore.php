@@ -535,17 +535,11 @@ final class TempUploadStore
     public function getLedger(): ?TempUploadRepositoryContract
     {
         if ($this->container->bound(TempUploadRepositoryContract::class)) {
-            $resolved = $this->container->make(TempUploadRepositoryContract::class);
-            if ($resolved instanceof TempUploadRepositoryContract) {
-                return $resolved;
-            }
+            return $this->container->make(TempUploadRepositoryContract::class);
         }
 
         if ($this->container->bound(TempUploadLedger::class)) {
-            $resolved = $this->container->make(TempUploadLedger::class);
-            if ($resolved instanceof TempUploadRepositoryContract) {
-                return $resolved;
-            }
+            return $this->container->make(TempUploadLedger::class);
         }
 
         if ($this->container->bound('db')) {
@@ -561,10 +555,7 @@ final class TempUploadStore
     public function getScanCoordinator(): ?ScanCoordinator
     {
         if ($this->container->bound(ScanCoordinator::class)) {
-            $resolved = $this->container->make(ScanCoordinator::class);
-            if ($resolved instanceof ScanCoordinator) {
-                return $resolved;
-            }
+            return $this->container->make(ScanCoordinator::class);
         }
 
         $ledger = $this->getLedger();
@@ -1548,12 +1539,7 @@ final class TempUploadStore
 
     private function detectClientMime(UploadedFile $file): ?string
     {
-        $raw = $file->getClientMimeType();
-        if (! is_string($raw)) {
-            return null;
-        }
-
-        $trimmed = strtolower(trim($raw));
+        $trimmed = strtolower(trim($file->getClientMimeType()));
 
         return $trimmed !== '' ? $this->truncateString($trimmed, 255) : null;
     }

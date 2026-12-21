@@ -10,6 +10,7 @@ use Eidos\Forms\Enums\LookupTrigger;
 use Eidos\Forms\Fields\Traits\HasAuthorization;
 use Eidos\Forms\Fields\Traits\HasConditions;
 use Eidos\Forms\Fields\Traits\HasIdentity;
+use Eidos\Forms\Fields\Traits\HasInboxPresentation;
 use Eidos\Forms\Fields\Traits\HasLayout;
 use Eidos\Forms\Fields\Traits\HasLocalization;
 use Eidos\Forms\Fields\Traits\HasPresentation;
@@ -28,6 +29,7 @@ abstract class AbstractField implements FieldContract
     use HasAuthorization;
     use HasConditions;
     use HasIdentity;
+    use HasInboxPresentation;
     use HasLayout;
     use HasLocalization;
     use HasPresentation;

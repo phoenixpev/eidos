@@ -29,6 +29,9 @@ use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Persistence\Media\MediaAdapterManager;
 use Eidos\Forms\Plugins\PluginRegistry;
+use Eidos\Forms\Scanning\FileScannerManager;
+use Eidos\Forms\Submissions\SubmissionIndexer;
+use Eidos\Forms\Submissions\SubmissionQuery;
 use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\ContextTokenPayload;
 use Eidos\Forms\Support\TenantContext;
@@ -84,6 +87,9 @@ final class FormBuilderRegistry
 
     /** @var array<string, Closure> */
     private array $mediaAdapters = [];
+
+    /** @var array<string, Closure> */
+    private array $fileScanners = [];
 
     private ?PluginRegistry $fallbackPluginRegistry = null;
 
@@ -445,6 +451,22 @@ final class FormBuilderRegistry
         return $this;
     }
 
+    public function registerFileScanner(string $name, Closure $callback): self
+    {
+        if ($name === '') {
+            throw new \InvalidArgumentException('File scanner name cannot be empty.');
+        }
+
+        $this->fileScanners[$name] = $callback;
+
+        if ($this->container->resolved(FileScannerManager::class)) {
+            $manager = $this->container->make(FileScannerManager::class);
+            $manager->extend($name, $callback);
+        }
+
+        return $this;
+    }
+
     /**
      * @return array<string, Closure>
      */
@@ -485,9 +507,52 @@ final class FormBuilderRegistry
         return $this->mediaAdapters;
     }
 
+    /**
+     * @return array<string, Closure>
+     */
+    public function getFileScanners(): array
+    {
+        return $this->fileScanners;
+    }
+
     public function mediaAdapterManager(): MediaAdapterManager
     {
         return $this->container->make(MediaAdapterManager::class);
+    }
+
+    public function fileScannerManager(): FileScannerManager
+    {
+        return $this->container->make(FileScannerManager::class);
+    }
+
+    public function submissions(string|AbstractForm $form, int|string|null $tenantId = null): SubmissionQuery
+    {
+        $resolvedForm = null;
+        if ($form instanceof AbstractForm) {
+            $resolvedForm = $form;
+            $formKey = $form->id();
+        } elseif ($this->hasForm($form)) {
+            $resolvedForm = $this->resolve($form);
+            $formKey = $form;
+        } elseif (class_exists($form) && is_subclass_of($form, AbstractForm::class)) {
+            $instance = $this->container->make($form);
+            $resolvedForm = $instance;
+            $formKey = $instance->id();
+        } else {
+            $formKey = $form;
+        }
+
+        $resolvedTenantId = $tenantId ?? $this->resolveTenantId($this->resolveCurrentRequest());
+        $indexer = $this->container->bound(SubmissionIndexer::class)
+            ? $this->container->make(SubmissionIndexer::class)
+            : null;
+
+        return new SubmissionQuery(
+            formKey: $formKey,
+            form: $resolvedForm,
+            tenantId: $resolvedTenantId,
+            indexer: $indexer,
+        );
     }
 
     public function schemaManager(): SchemaManager

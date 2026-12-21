@@ -663,14 +663,7 @@ final class SubmissionStore
 
     private function resolveSubmissionConfig(AbstractForm $form): ?SubmissionConfig
     {
-        $config = $form->getConfig();
-        if (! method_exists($config, 'getSubmissionConfig')) {
-            return null;
-        }
-
-        $resolved = $config->getSubmissionConfig();
-
-        return $resolved instanceof SubmissionConfig ? $resolved : null;
+        return $form->getConfig()->getSubmissionConfig();
     }
 
     private function resolveIndexer(Container $container): SubmissionIndexer
