@@ -86,4 +86,11 @@ return [
         // is present (for header-only multi-tenant apps where <img src> cannot send custom headers).
         'allow_stateless_signed_previews' => false,
     ],
+
+    'shortcuts' => [
+        'enabled' => true,
+        'submit' => 'Mod+Enter',
+        'save_draft' => 'Mod+S',
+        'escape' => 'auto', // 'auto' | 'cancel' | false
+    ],
 ];
