@@ -13,6 +13,7 @@ use Eidos\Forms\Fields\Traits\HasIdentity;
 use Eidos\Forms\Fields\Traits\HasLayout;
 use Eidos\Forms\Fields\Traits\HasLocalization;
 use Eidos\Forms\Fields\Traits\HasPresentation;
+use Eidos\Forms\Fields\Traits\HasPrivacy;
 use Eidos\Forms\Fields\Traits\HasSecurity;
 use Eidos\Forms\Fields\Traits\HasState;
 use Eidos\Forms\Fields\Traits\HasValidation;
@@ -30,6 +31,7 @@ abstract class AbstractField implements FieldContract
     use HasLayout;
     use HasLocalization;
     use HasPresentation;
+    use HasPrivacy;
     use HasSecurity;
     use HasState;
     use HasValidation;

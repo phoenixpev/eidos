@@ -98,6 +98,8 @@ final class FormBuilderServiceProvider extends ServiceProvider
         'guest' => '30,1',
         'reviews' => '60,1',
         'mcp' => '60,1',
+        'context-refresh' => '30,1',
+        'admin' => '60,1',
     ];
 
     public function register(): void
@@ -606,7 +608,10 @@ final class FormBuilderServiceProvider extends ServiceProvider
     public function boot(): void
     {
         $this->bootPlugins();
-        $this->app->booted(fn () => $this->bootPlugins());
+        $this->app->booted(function (): void {
+            $this->bootPlugins();
+            $this->app->make(PluginRegistry::class)->freeze();
+        });
 
         $this->loadRoutesFrom(__DIR__.'/../routes/form-builder.php');
         $this->loadTranslationsFrom(__DIR__.'/../lang', 'form-builder');

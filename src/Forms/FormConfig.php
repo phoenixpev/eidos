@@ -30,6 +30,9 @@ final class FormConfig
 {
     use HasEnterpriseConfig;
 
+    /** @var list<string> */
+    public const RESERVED_VARIABLE_PREFIXES = ['context', 'user', 'index', 'submission', 'quiz', 'score'];
+
     private const ALLOWED_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
 
     private const ALLOWED_MODAL_SIZES = ['sm', 'md', 'lg', 'xl', '2xl', 'full'];
@@ -1353,11 +1356,14 @@ final class FormConfig
     public function computedVariable(string $name, string $formula): static
     {
         $normalized = str_starts_with($name, '$') ? substr($name, 1) : $name;
+        $namespaceRoot = strtolower(explode('.', $normalized, 2)[0]);
+
         if (
-            preg_match('/^[A-Za-z_][A-Za-z0-9_]*\z/', $normalized) !== 1
+            in_array($namespaceRoot, self::RESERVED_VARIABLE_PREFIXES, true)
+            || preg_match('/^[A-Za-z_][A-Za-z0-9_]*\z/', $normalized) !== 1
             || in_array($normalized, FormulaAst::FORBIDDEN_PATH_SEGMENTS, true)
         ) {
-            throw new \InvalidArgumentException("Invalid computed variable name [{$name}].");
+            throw new \InvalidArgumentException("Invalid or reserved computed variable name [{$name}].");
         }
 
         $this->computedVariables[$normalized] = $formula;

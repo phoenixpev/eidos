@@ -57,6 +57,8 @@ return [
 
     'errors' => [
         'invalid_context_token' => 'The form context token is invalid or has expired.',
+        'context_token_expired' => 'The form context token has expired and can no longer be refreshed.',
+        'preview_token_read_only' => 'Preview tokens are read-only and cannot access this endpoint.',
         'invalid_tenant_context' => 'A valid tenant context is required for this form.',
         'forbidden_provider' => 'You are not allowed to query options for this field.',
         'forbidden_lookup' => 'You are not allowed to run lookups for this field.',
