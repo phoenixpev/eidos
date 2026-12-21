@@ -212,6 +212,32 @@ function handleUpdate(nextValue: unknown): void {
     fieldCtrl.value.value = nextValue;
 }
 
+function isSoftLockPresenceActive(): boolean {
+    const presence = runtime.schema.value.presence;
+    return (
+        presence?.enabled === true &&
+        presence.softLock === true &&
+        runtime.schema.value.availability?.open !== false
+    );
+}
+
+function handleFocus(): void {
+    if (
+        isSoftLockPresenceActive() &&
+        !fieldCtrl.effective.value.disabled &&
+        !fieldCtrl.effective.value.readonly
+    ) {
+        runtime.announceEditing?.(fieldCtrl.path.value);
+    }
+}
+
+function handleBlur(): void {
+    fieldCtrl.onBlur();
+    if (isSoftLockPresenceActive()) {
+        runtime.announceEditing?.(null);
+    }
+}
+
 const overrideSlotScope = computed<Record<string, unknown>>(() => ({
     field: effectiveField.value,
     path: fieldCtrl.path.value,
@@ -224,8 +250,10 @@ const overrideSlotScope = computed<Record<string, unknown>>(() => ({
     loading: fieldLoading.value,
     update: handleUpdate,
     'onUpdate:modelValue': handleUpdate,
-    onBlur: fieldCtrl.onBlur,
-    blur: fieldCtrl.onBlur,
+    onFocus: handleFocus,
+    focus: handleFocus,
+    onBlur: handleBlur,
+    blur: handleBlur,
 }));
 </script>
 
@@ -252,7 +280,8 @@ const overrideSlotScope = computed<Record<string, unknown>>(() => ({
             :required="fieldCtrl.effective.value.required"
             :loading="fieldLoading"
             @update:model-value="handleUpdate"
-            @blur="fieldCtrl.onBlur"
+            @focus="handleFocus"
+            @blur="handleBlur"
         >
             <template v-if="labelSlot" #label="slotProps">
                 <SlotOutlet :fn="labelSlot" :scope="slotProps ?? {}" />

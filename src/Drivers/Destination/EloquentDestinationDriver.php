@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Eidos\Forms\Drivers\Destination;
 
 use Eidos\Forms\Contracts\DestinationDriverContract;
+use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Persistence\EloquentPersister;
 use Illuminate\Database\Eloquent\Model;
@@ -39,11 +40,16 @@ final class EloquentDestinationDriver implements DestinationDriverContract
             ? $payload->meta['authContext']
             : ['form' => $form, 'record' => $record];
 
+        /** @var list<NodeContract> $schema */
+        $schema = isset($payload->meta['nodes']) && is_array($payload->meta['nodes'])
+            ? $payload->meta['nodes']
+            : $form->resolvedSchema();
+
         $persister = $this->persister ?? new EloquentPersister;
         $persisted = $persister->persist(
             record: $record,
             data: $payload->data,
-            schema: $form->schema(),
+            schema: $schema,
             state: $state,
             context: $context,
         );

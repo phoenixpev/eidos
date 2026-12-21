@@ -13,16 +13,21 @@ use Eidos\Forms\Fields\DateRangePicker;
 use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
+use Eidos\Forms\Support\FieldEncryption;
 use Eidos\Forms\Support\PathResolver;
+use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Illuminate\Database\Eloquent\Relations\MorphOne;
+use Illuminate\Support\Facades\Crypt;
 
 final class EloquentPersister
 {
+    public const JSON_ENCRYPTION_PREFIX = '__fb_json:';
+
     /**
      * Persist validated form data onto an Eloquent model and its bound relationships.
      *
@@ -36,10 +41,13 @@ final class EloquentPersister
         $execute = function () use ($record, $data, $schema, $state, $context): Model {
             $effectiveState = $state !== [] ? $state : $data;
             $attributes = [];
+            /** @var list<string> $encryptedAttributes */
+            $encryptedAttributes = [];
             /** @var list<Closure(Model): bool> $relationCallbacks */
             $relationCallbacks = [];
 
-            $this->collectPersistencePlan($schema, $data, $effectiveState, $attributes, $relationCallbacks, $context);
+            $this->collectPersistencePlan($schema, $data, $effectiveState, $attributes, $relationCallbacks, $context, $encryptedAttributes);
+            $this->applyModelEncryption($record, $attributes, $encryptedAttributes);
 
             $record->fill($attributes);
             $parentChanged = ! $record->exists || $record->isDirty();
@@ -77,6 +85,7 @@ final class EloquentPersister
      * @param  array<string, mixed>  $attributes
      * @param  list<Closure(Model): bool>  $relationCallbacks
      * @param  array<string, mixed>  $context
+     * @param  list<string>  $encryptedAttributes
      */
     private function collectPersistencePlan(
         array $nodes,
@@ -85,6 +94,7 @@ final class EloquentPersister
         array &$attributes,
         array &$relationCallbacks,
         array $context,
+        array &$encryptedAttributes = [],
     ): void {
         foreach ($nodes as $node) {
             if (! $this->nodeCanBeSeen($node, $context) || ! $this->nodeCanBeEdited($node, $context)) {
@@ -92,7 +102,7 @@ final class EloquentPersister
             }
 
             if ($node instanceof Repeater) {
-                $this->planRepeater($node, $data, $state, $attributes, $relationCallbacks, $context);
+                $this->planRepeater($node, $data, $state, $attributes, $relationCallbacks, $context, $encryptedAttributes);
 
                 continue;
             }
@@ -100,20 +110,22 @@ final class EloquentPersister
             if ($node instanceof BlockBuilder) {
                 $name = $node->getName();
                 if ($name !== '' && array_key_exists($name, $data) && is_array($data[$name])) {
-                    $attributes[$name] = array_values($data[$name]);
+                    $normalizedRows = array_values($data[$name]);
+                    $attributes[$name] = $normalizedRows;
+                    $this->collectEncryptedPathsFromBlocks($node, $normalizedRows, $state, $context, $name, $encryptedAttributes);
                 }
 
                 continue;
             }
 
             if ($node instanceof Group) {
-                $this->planGroup($node, $data, $state, $attributes, $relationCallbacks, $context);
+                $this->planGroup($node, $data, $state, $attributes, $relationCallbacks, $context, $encryptedAttributes);
 
                 continue;
             }
 
             if ($node instanceof ContainerContract) {
-                $this->collectPersistencePlan($node->getChildren(), $data, $state, $attributes, $relationCallbacks, $context);
+                $this->collectPersistencePlan($node->getChildren(), $data, $state, $attributes, $relationCallbacks, $context, $encryptedAttributes);
 
                 continue;
             }
@@ -137,6 +149,9 @@ final class EloquentPersister
             $name = $node->getName();
             if ($name !== '' && array_key_exists($name, $data)) {
                 $attributes[$name] = $data[$name];
+                if ($this->shouldEncryptFieldOnModel($node) && ! in_array($name, $encryptedAttributes, true)) {
+                    $encryptedAttributes[] = $name;
+                }
             }
         }
     }
@@ -147,6 +162,7 @@ final class EloquentPersister
      * @param  array<string, mixed>  $attributes
      * @param  list<Closure(Model): bool>  $relationCallbacks
      * @param  array<string, mixed>  $context
+     * @param  list<string>  $encryptedAttributes
      */
     private function planGroup(
         Group $group,
@@ -155,6 +171,7 @@ final class EloquentPersister
         array &$attributes,
         array &$relationCallbacks,
         array $context,
+        array &$encryptedAttributes = [],
     ): void {
         $relationship = $group->getRelationship();
         $prefix = $group->getPrefix();
@@ -187,16 +204,21 @@ final class EloquentPersister
             /** @var array<string, mixed> $nestedData */
             $nestedData = $data[$prefix];
             $nestedAttributes = [];
-            $this->collectPersistencePlan($group->getChildren(), $nestedData, $state, $nestedAttributes, $relationCallbacks, $context);
+            /** @var list<string> $nestedEncrypted */
+            $nestedEncrypted = [];
+            $this->collectPersistencePlan($group->getChildren(), $nestedData, $state, $nestedAttributes, $relationCallbacks, $context, $nestedEncrypted);
 
             if ($nestedAttributes !== []) {
                 $attributes[$prefix] = $nestedAttributes;
+                foreach ($nestedEncrypted as $nestedPath) {
+                    $encryptedAttributes[] = "{$prefix}.{$nestedPath}";
+                }
             }
 
             return;
         }
 
-        $this->collectPersistencePlan($group->getChildren(), $data, $state, $attributes, $relationCallbacks, $context);
+        $this->collectPersistencePlan($group->getChildren(), $data, $state, $attributes, $relationCallbacks, $context, $encryptedAttributes);
     }
 
     /**
@@ -205,6 +227,7 @@ final class EloquentPersister
      * @param  array<string, mixed>  $attributes
      * @param  list<Closure(Model): bool>  $relationCallbacks
      * @param  array<string, mixed>  $context
+     * @param  list<string>  $encryptedAttributes
      */
     private function planRepeater(
         Repeater $repeater,
@@ -213,6 +236,7 @@ final class EloquentPersister
         array &$attributes,
         array &$relationCallbacks,
         array $context,
+        array &$encryptedAttributes = [],
     ): void {
         $name = $repeater->getName();
         if ($name === '' || ! array_key_exists($name, $data) || ! is_array($data[$name])) {
@@ -224,7 +248,9 @@ final class EloquentPersister
         $relationship = $repeater->getRelationship();
 
         if ($relationship === null) {
-            $attributes[$name] = array_values($rows);
+            $normalizedRows = array_values($rows);
+            $attributes[$name] = $normalizedRows;
+            $this->collectEncryptedPathsFromRows($repeater->getChildren(), $normalizedRows, $state, $context, $name, $encryptedAttributes);
 
             return;
         }
@@ -285,18 +311,23 @@ final class EloquentPersister
         }
 
         $childAttributes = [];
+        /** @var list<string> $childEncrypted */
+        $childEncrypted = [];
         /** @var list<Closure(Model): bool> $nestedCallbacks */
         $nestedCallbacks = [];
 
-        $this->collectPersistencePlan($children, $groupData, $state, $childAttributes, $nestedCallbacks, $context);
+        $this->collectPersistencePlan($children, $groupData, $state, $childAttributes, $nestedCallbacks, $context, $childEncrypted);
 
         $related = $relation->first();
         if ($related instanceof Model) {
+            $this->applyModelEncryption($related, $childAttributes, $childEncrypted);
             $related->fill($childAttributes);
             $changed = $related->isDirty();
             $related->save();
         } else {
-            $related = $relation->make($childAttributes);
+            $related = $relation->make([]);
+            $this->applyModelEncryption($related, $childAttributes, $childEncrypted);
+            $related->fill($childAttributes);
             $relation->save($related);
             $changed = true;
         }
@@ -374,10 +405,12 @@ final class EloquentPersister
 
             /** @var array<string, mixed> $row */
             $rowAttributes = [];
+            /** @var list<string> $rowEncrypted */
+            $rowEncrypted = [];
             /** @var list<Closure(Model): bool> $nestedCallbacks */
             $nestedCallbacks = [];
 
-            $this->collectPersistencePlan($children, $row, $state, $rowAttributes, $nestedCallbacks, $context);
+            $this->collectPersistencePlan($children, $row, $state, $rowAttributes, $nestedCallbacks, $context, $rowEncrypted);
 
             // Never allow mass-assignment to mutate the primary key.
             unset($rowAttributes[$relatedKeyName]);
@@ -391,6 +424,7 @@ final class EloquentPersister
 
             if ($incomingKeyString !== '' && isset($existingByKey[$incomingKeyString])) {
                 $model = $existingByKey[$incomingKeyString];
+                $this->applyModelEncryption($model, $rowAttributes, $rowEncrypted);
                 $model->fill($rowAttributes);
                 if ($model->isDirty()) {
                     $changed = true;
@@ -398,7 +432,9 @@ final class EloquentPersister
                 $model->save();
                 $retainedKeys[$incomingKeyString] = true;
             } else {
-                $model = $relation->make($rowAttributes);
+                $model = $relation->make([]);
+                $this->applyModelEncryption($model, $rowAttributes, $rowEncrypted);
+                $model->fill($rowAttributes);
                 $relation->save($model);
                 $changed = true;
                 $newKey = $model->getKey();
@@ -442,6 +478,9 @@ final class EloquentPersister
         $relatedKeyName = $relation->getRelated()->getKeyName();
         $pivotSchema = $repeater->getPivotSchema();
         $orderColumn = $repeater->getOrderColumn();
+        $pivotAccessor = $relation->getPivotAccessor();
+        /** @var array<string, Model>|null $existingPivots */
+        $existingPivots = null;
 
         /** @var array<int|string, array<string, mixed>> $syncPayload */
         $syncPayload = [];
@@ -471,11 +510,29 @@ final class EloquentPersister
                 : $row;
             /** @var array<string, mixed> $pivotSource */
             $pivotAttributes = [];
+            /** @var list<string> $pivotEncrypted */
+            $pivotEncrypted = [];
             /** @var list<Closure(Model): bool> $unusedCallbacks */
             $unusedCallbacks = [];
 
             if ($pivotSchema !== []) {
-                $this->collectPersistencePlan($pivotSchema, $pivotSource, $state, $pivotAttributes, $unusedCallbacks, $context);
+                $this->collectPersistencePlan($pivotSchema, $pivotSource, $state, $pivotAttributes, $unusedCallbacks, $context, $pivotEncrypted);
+
+                if ($pivotEncrypted !== []) {
+                    if ($existingPivots === null) {
+                        $existingPivots = [];
+                        foreach ($relation->get() as $existingRelated) {
+                            $existingKey = $existingRelated->getKey();
+                            $existingPivot = $existingRelated->getAttribute($pivotAccessor);
+                            if ((is_int($existingKey) || is_string($existingKey)) && $existingPivot instanceof Model) {
+                                $existingPivots[(string) $existingKey] = $existingPivot;
+                            }
+                        }
+                    }
+
+                    $pivotModel = $existingPivots[(string) $relatedId] ?? $relation->newPivot();
+                    $this->applyModelEncryption($pivotModel, $pivotAttributes, $pivotEncrypted);
+                }
             }
 
             if ($orderColumn !== null) {
@@ -584,5 +641,358 @@ final class EloquentPersister
         }
 
         return true;
+    }
+
+    private function shouldEncryptFieldOnModel(FieldContract $node): bool
+    {
+        if (! $node->isEncrypted()) {
+            return false;
+        }
+
+        if (method_exists($node, 'shouldEncryptOnModel') && $node->shouldEncryptOnModel()) {
+            return true;
+        }
+
+        $container = IlluminateContainer::getInstance();
+        if (! $container->bound('config')) {
+            return false;
+        }
+
+        return $container->make('config')->get('form-builder.security.encrypt_eloquent_attributes', false) === true;
+    }
+
+    /**
+     * Collect encrypted leaf dot-paths inside JSON repeater rows.
+     *
+     * @param  list<NodeContract>  $children
+     * @param  list<mixed>  $rows
+     * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $context
+     * @param  list<string>  $encryptedPaths
+     */
+    private function collectEncryptedPathsFromRows(
+        array $children,
+        array $rows,
+        array $state,
+        array $context,
+        string $prefix,
+        array &$encryptedPaths,
+    ): void {
+        if ($children === [] || $rows === []) {
+            return;
+        }
+
+        foreach ($rows as $index => $row) {
+            if (! is_array($row)) {
+                continue;
+            }
+
+            $this->collectNestedEncryptedPaths($children, $row, $state, $context, "{$prefix}.{$index}", $encryptedPaths);
+        }
+    }
+
+    /**
+     * Collect encrypted leaf dot-paths inside BlockBuilder rows.
+     *
+     * @param  list<mixed>  $rows
+     * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $context
+     * @param  list<string>  $encryptedPaths
+     */
+    private function collectEncryptedPathsFromBlocks(
+        BlockBuilder $builder,
+        array $rows,
+        array $state,
+        array $context,
+        string $prefix,
+        array &$encryptedPaths,
+    ): void {
+        if ($rows === []) {
+            return;
+        }
+
+        $typeKey = $builder->getTypeKey();
+        $dataKey = $builder->getDataKey();
+
+        foreach ($rows as $index => $row) {
+            if (! is_array($row)) {
+                continue;
+            }
+
+            $type = $row[$typeKey] ?? null;
+            if (! is_string($type) || $type === '') {
+                continue;
+            }
+
+            $block = $builder->getBlock($type);
+            if ($block === null || ! $block->canBeSeen($context)) {
+                continue;
+            }
+
+            $blockData = $row[$dataKey] ?? null;
+            if (! is_array($blockData)) {
+                continue;
+            }
+
+            $this->collectNestedEncryptedPaths(
+                $block->getSchema(),
+                $blockData,
+                $state,
+                $context,
+                "{$prefix}.{$index}.{$dataKey}",
+                $encryptedPaths,
+            );
+        }
+    }
+
+    /**
+     * Recursively gather dot-paths for nested encrypted leaves within JSON structures.
+     *
+     * @param  list<NodeContract>  $nodes
+     * @param  array<array-key, mixed>  $data
+     * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $context
+     * @param  list<string>  $encryptedPaths
+     */
+    private function collectNestedEncryptedPaths(
+        array $nodes,
+        array $data,
+        array $state,
+        array $context,
+        string $prefix,
+        array &$encryptedPaths,
+    ): void {
+        foreach ($nodes as $node) {
+            if (! $this->nodeCanBeSeen($node, $context) || ! $this->nodeCanBeEdited($node, $context)) {
+                continue;
+            }
+
+            if ($node instanceof Repeater) {
+                $name = $node->getName();
+                if ($node->getRelationship() === null && $name !== '' && array_key_exists($name, $data) && is_array($data[$name])) {
+                    $this->collectEncryptedPathsFromRows(
+                        $node->getChildren(),
+                        array_values($data[$name]),
+                        $state,
+                        $context,
+                        "{$prefix}.{$name}",
+                        $encryptedPaths,
+                    );
+                }
+
+                continue;
+            }
+
+            if ($node instanceof BlockBuilder) {
+                $name = $node->getName();
+                if ($name !== '' && array_key_exists($name, $data) && is_array($data[$name])) {
+                    $this->collectEncryptedPathsFromBlocks(
+                        $node,
+                        array_values($data[$name]),
+                        $state,
+                        $context,
+                        "{$prefix}.{$name}",
+                        $encryptedPaths,
+                    );
+                }
+
+                continue;
+            }
+
+            if ($node instanceof Group) {
+                if ($node->getRelationship() !== null) {
+                    continue;
+                }
+
+                $groupPrefix = $node->getPrefix();
+                if ($groupPrefix !== null && $groupPrefix !== '') {
+                    if (! array_key_exists($groupPrefix, $data) || ! is_array($data[$groupPrefix])) {
+                        continue;
+                    }
+
+                    $this->collectNestedEncryptedPaths(
+                        $node->getChildren(),
+                        $data[$groupPrefix],
+                        $state,
+                        $context,
+                        "{$prefix}.{$groupPrefix}",
+                        $encryptedPaths,
+                    );
+
+                    continue;
+                }
+
+                $this->collectNestedEncryptedPaths($node->getChildren(), $data, $state, $context, $prefix, $encryptedPaths);
+
+                continue;
+            }
+
+            if ($node instanceof ContainerContract) {
+                $this->collectNestedEncryptedPaths($node->getChildren(), $data, $state, $context, $prefix, $encryptedPaths);
+
+                continue;
+            }
+
+            if (! $node instanceof FieldContract || ! $node->shouldSave($state)) {
+                continue;
+            }
+
+            $name = $node->getName();
+            if ($name !== '' && array_key_exists($name, $data) && $this->shouldEncryptFieldOnModel($node)) {
+                $encryptedPaths[] = "{$prefix}.{$name}";
+            }
+        }
+    }
+
+    /**
+     * Encrypt opt-in encrypted attributes unless the model already defines a native Laravel encrypted cast.
+     *
+     * @param  array<string, mixed>  $attributes
+     * @param  list<string>  $encryptedAttributes
+     */
+    private function applyModelEncryption(Model $model, array &$attributes, array $encryptedAttributes): void
+    {
+        if ($encryptedAttributes === []) {
+            return;
+        }
+
+        foreach (array_values(array_unique($encryptedAttributes)) as $attribute) {
+            if (! str_contains($attribute, '.')) {
+                if (! array_key_exists($attribute, $attributes)) {
+                    continue;
+                }
+
+                $value = $attributes[$attribute];
+                if ($value === null || FieldEncryption::isEncrypted($value)) {
+                    continue;
+                }
+
+                if ($model->exists && $value === $model->getRawOriginal($attribute)) {
+                    continue;
+                }
+
+                if (FieldEncryption::hasNativeEncryptedCast($model, $attribute)) {
+                    continue;
+                }
+
+                $attributes[$attribute] = $this->encryptAttributeValue($value);
+
+                continue;
+            }
+
+            $segments = explode('.', $attribute);
+            $rootColumn = array_shift($segments);
+            if ($rootColumn === '' || ! array_key_exists($rootColumn, $attributes) || ! is_array($attributes[$rootColumn])) {
+                continue;
+            }
+
+            if (FieldEncryption::hasNativeEncryptedCast($model, $rootColumn)) {
+                continue;
+            }
+
+            $this->encryptNestedAttributeLeaf($model, $rootColumn, $attributes[$rootColumn], $segments);
+        }
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $rootArray
+     * @param  list<string>  $segments
+     */
+    private function encryptNestedAttributeLeaf(Model $model, string $rootColumn, array &$rootArray, array $segments): void
+    {
+        if ($segments === []) {
+            return;
+        }
+
+        $originalSegments = $segments;
+        $lastKey = array_pop($segments);
+        $cursor = &$rootArray;
+
+        foreach ($segments as $segment) {
+            $resolvedKey = $this->resolveArrayKey($cursor, $segment);
+            if ($resolvedKey === null || ! is_array($cursor[$resolvedKey])) {
+                return;
+            }
+
+            $cursor = &$cursor[$resolvedKey];
+        }
+
+        $resolvedLastKey = $this->resolveArrayKey($cursor, $lastKey);
+        if ($resolvedLastKey === null) {
+            return;
+        }
+
+        $value = $cursor[$resolvedLastKey];
+        if ($value === null || FieldEncryption::isEncrypted($value)) {
+            return;
+        }
+
+        if ($model->exists) {
+            $rawLeaf = $this->rawOriginalNestedValue($model, $rootColumn, $originalSegments);
+            if ($rawLeaf['found'] && $value === $rawLeaf['value']) {
+                return;
+            }
+        }
+
+        $cursor[$resolvedLastKey] = $this->encryptAttributeValue($value);
+    }
+
+    private function encryptAttributeValue(mixed $value): string
+    {
+        $plaintext = is_string($value)
+            ? $value
+            : self::JSON_ENCRYPTION_PREFIX.json_encode($value, JSON_THROW_ON_ERROR);
+
+        return Crypt::encryptString($plaintext);
+    }
+
+    /**
+     * @param  list<string>  $segments
+     * @return array{found: bool, value: mixed}
+     */
+    private function rawOriginalNestedValue(Model $model, string $rootColumn, array $segments): array
+    {
+        $raw = $model->getRawOriginal($rootColumn);
+        if (is_string($raw) && $raw !== '') {
+            $decoded = json_decode($raw, true);
+            if (is_array($decoded)) {
+                $raw = $decoded;
+            }
+        }
+
+        if (! is_array($raw)) {
+            return ['found' => false, 'value' => null];
+        }
+
+        $cursor = $raw;
+        foreach ($segments as $segment) {
+            $key = $this->resolveArrayKey($cursor, $segment);
+            if ($key === null) {
+                return ['found' => false, 'value' => null];
+            }
+
+            $cursor = $cursor[$key];
+        }
+
+        return ['found' => true, 'value' => $cursor];
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $array
+     */
+    private function resolveArrayKey(array $array, string $segment): int|string|null
+    {
+        if (array_key_exists($segment, $array)) {
+            return $segment;
+        }
+
+        if (ctype_digit($segment)) {
+            $intKey = (int) $segment;
+            if (array_key_exists($intKey, $array)) {
+                return $intKey;
+            }
+        }
+
+        return null;
     }
 }

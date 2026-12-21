@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Conditions;
 
+use Eidos\Forms\Collaboration\ReviewLockEnforcer;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Enums\ClearWhenHidden;
+use Eidos\Forms\Fields\MatrixField;
 use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Layouts\Step;
@@ -45,6 +47,8 @@ final class HiddenStateCleaner
      * @param  array<string, mixed>  $originalState  Bound model values preserved when `canEdit(false)`.
      * @param  array<string, mixed>  $context
      * @param  array<string, mixed>  $variables  Computed variable values keyed without leading `$`.
+     * @param  list<string>  $lockedPaths  Approved field paths restored from server-authoritative state.
+     * @param  array<string, mixed>|null  $originalValues  Optional override original values for locked field restoration (defaults to `$originalState`).
      * @return array<string, mixed>
      */
     public function clean(
@@ -54,8 +58,10 @@ final class HiddenStateCleaner
         array $context = [],
         bool $isSubmit = true,
         array $variables = [],
+        array $lockedPaths = [],
+        ?array $originalValues = null,
     ): array {
-        return $this->runPasses(
+        $cleaned = $this->runPasses(
             nodes: $nodes,
             state: $state,
             originalState: $originalState,
@@ -63,6 +69,16 @@ final class HiddenStateCleaner
             isSubmit: $isSubmit,
             variables: $variables,
         )['cleaned'];
+
+        if ($lockedPaths !== []) {
+            $cleaned = ReviewLockEnforcer::enforceLockedValues(
+                submitted: $cleaned,
+                original: $originalValues ?? $originalState,
+                lockedFields: $lockedPaths,
+            );
+        }
+
+        return $cleaned;
     }
 
     /**
@@ -262,6 +278,44 @@ final class HiddenStateCleaner
                     currentPrefix: $currentPrefix,
                     enforceVisibility: $enforceVisibility,
                 );
+
+                if (
+                    $node instanceof MatrixField
+                    && $node->getExpandableDetailSchema() !== []
+                    && ! $ancestorCannotSee
+                    && $this->nodeCanBeSeen($node, $context)
+                    && ! $ancestorCannotEdit
+                    && $this->nodeCanBeEdited($node, $context)
+                ) {
+                    $matrixPath = $this->resolveFieldPath($node, $currentPrefix);
+                    $rows = $matrixPath !== '' ? PathResolver::get($cleaned, $matrixPath) : null;
+                    if (is_array($rows)) {
+                        foreach ($rows as $index => $row) {
+                            if (! is_array($row)) {
+                                continue;
+                            }
+
+                            /** @var array<string, mixed> $row */
+                            $this->walkNodes(
+                                nodes: $node->getExpandableDetailSchema(),
+                                snapshot: $snapshot,
+                                cleaned: $cleaned,
+                                hiddenPaths: $hiddenPaths,
+                                originalState: $originalState,
+                                context: $context,
+                                isSubmit: $isSubmit,
+                                ancestorCannotSee: false,
+                                ancestorCannotEdit: false,
+                                ancestorHidden: false,
+                                frames: [...$frames, $row],
+                                currentPrefix: "{$matrixPath}.{$index}",
+                                variables: $variables,
+                                enforceVisibility: $enforceVisibility,
+                                skippedSteps: [],
+                            );
+                        }
+                    }
+                }
             }
         }
     }

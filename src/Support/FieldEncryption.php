@@ -6,6 +6,7 @@ namespace Eidos\Forms\Support;
 
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Encryption\DecryptException;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Log;
 use JsonException;
@@ -178,6 +179,27 @@ final class FieldEncryption
                 ? self::decryptValue($value, $context)
                 : $value,
         );
+    }
+
+    public static function hasNativeEncryptedCast(Model $model, string $attribute): bool
+    {
+        if (method_exists($model, 'hasEncryptedCast') && $model->hasEncryptedCast($attribute)) {
+            return true;
+        }
+
+        $casts = $model->getCasts();
+        $cast = $casts[$attribute] ?? null;
+
+        if (! is_string($cast) || trim($cast) === '') {
+            return false;
+        }
+
+        $base = trim(explode(':', trim($cast), 2)[0]);
+        if (strtolower($base) === 'encrypted') {
+            return true;
+        }
+
+        return str_starts_with(class_basename($base), 'AsEncrypted');
     }
 
     private static function logDecryptFailure(DecryptException|JsonException $exception): void

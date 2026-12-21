@@ -62,8 +62,11 @@ export const DATA_SLOT = {
     blockBuilderItem: 'block-builder-item',
     receiptView: 'receipt-view',
     crossTabBanner: 'cross-tab-banner',
+    presenceBanner: 'presence-banner',
     formSkeleton: 'form-skeleton',
     debugInspectorToggle: 'debug-inspector-toggle',
     debugInspectorPanel: 'debug-inspector-panel',
     inspectorAutofill: 'inspector-autofill',
+    SPAM_HONEYPOT: 'spam-honeypot',
+    SPAM_CAPTCHA: 'spam-captcha',
 } as const;

@@ -11,6 +11,7 @@ use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\LookupProviderContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\OptionProviderContract;
+use Eidos\Forms\Contracts\ProvidesLintChecks;
 use Eidos\Forms\Enums\FormMode;
 use Eidos\Forms\Exceptions\FormulaException;
 use Eidos\Forms\Fields\AbstractDisplayElement;
@@ -445,6 +446,21 @@ final class FormLinter
                     $this->lintColumnSpan($node, $path, $gridColumns, $diagnostics);
                     $this->lintDeprecation($node, $path, $diagnostics);
                     $this->lintProviders($node, $path, $diagnostics);
+                }
+
+                if ($node instanceof ProvidesLintChecks) {
+                    foreach ($node->lintIssues($path, [
+                        'scopeId' => $scopeId,
+                        'gridColumns' => $gridColumns,
+                    ]) as $issue) {
+                        $diagnostics[] = $this->diagnostic(
+                            rule: $issue['rule'],
+                            severity: $issue['severity'],
+                            path: $issue['path'] ?? $path,
+                            message: $issue['message'],
+                            meta: is_array($issue['meta']) ? $issue['meta'] : [],
+                        );
+                    }
                 }
 
                 $collectedNodes[] = [

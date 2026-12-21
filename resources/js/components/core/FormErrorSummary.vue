@@ -236,14 +236,14 @@ const entries = computed<SummaryEntry[]>(() => {
             return null;
         };
 
-        if (path === '_form') {
+        if (path === '_form' || path === '_spam') {
             for (const msg of messages) {
                 if (typeof msg !== 'string' || msg.length === 0) {
                     continue;
                 }
                 list.push({
                     path,
-                    label: 'Form error',
+                    label: path === '_spam' ? 'Spam verification' : 'Form error',
                     message: msg,
                     stepName: null,
                     isFormLevel: true,

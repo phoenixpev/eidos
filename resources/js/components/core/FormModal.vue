@@ -29,7 +29,7 @@ import {
     type RoutableModalConfig,
 } from '../../composables/useFormModal';
 import { cn } from '../../engine/cn';
-import { cloneValue, isPlainObject, isSafeKey, setByPathMutable } from '../../engine/path';
+import { cloneValue, collectFieldNodes, isPlainObject, isSafeKey, setByPathMutable } from '../../engine/path';
 import {
     ACTION_VARIANT_CLASSES,
     DENSITY_CLASSES,
@@ -51,8 +51,10 @@ import type {
 } from '../../types';
 import ActionArea from '../actions/ActionArea.vue';
 import ConfirmModal from '../actions/ConfirmModal.vue';
+import FormComparisonView from '../modes/FormComparisonView.vue';
 import AutosaveBanner from './AutosaveBanner.vue';
 import AutosaveStatus from './AutosaveStatus.vue';
+import FormClosedView from './FormClosedView.vue';
 import FormErrorSummary from './FormErrorSummary.vue';
 import FormNode from './FormNode.vue';
 import FormProvider from './FormProvider.vue';
@@ -309,15 +311,42 @@ const innerGridClasses = computed<string>(() =>
     ),
 );
 
+const closedAvailability = computed(() =>
+    activeSchema.value?.availability && activeSchema.value.availability.open === false
+        ? activeSchema.value.availability
+        : null,
+);
+
+const isComparisonMode = computed<boolean>(() => activeSchema.value?.mode === 'comparison');
+
+const comparisonLabels = computed<Record<string, string>>(() => {
+    const schema = activeSchema.value;
+    if (!schema || schema.mode !== 'comparison') {
+        return {};
+    }
+    const labels: Record<string, string> = {};
+    for (const field of collectFieldNodes(schema.schema, { includeRepeaters: false })) {
+        if (field.path && field.label) {
+            labels[field.path] = field.label;
+        }
+    }
+    return labels;
+});
+
 const actionPosition = computed(() => activeSchema.value?.actions.position ?? 'footer');
 const showHeaderActions = computed(
-    () => actionPosition.value === 'header' || actionPosition.value === 'both',
+    () =>
+        !closedAvailability.value &&
+        !isComparisonMode.value &&
+        (actionPosition.value === 'header' || actionPosition.value === 'both'),
 );
 const showFooterActions = computed(
     () =>
-        actionPosition.value === 'footer' ||
-        actionPosition.value === 'footer_sticky' ||
-        actionPosition.value === 'both',
+        !closedAvailability.value &&
+        !isComparisonMode.value &&
+        (actionPosition.value === 'footer' ||
+            actionPosition.value === 'footer_sticky' ||
+            actionPosition.value === 'both'),
 );
 
 function hasStepContainer(nodes: FormSchema['schema']): boolean {
@@ -531,6 +560,20 @@ defineExpose({
                         </button>
                     </div>
 
+                    <FormClosedView
+                        v-else-if="closedAvailability"
+                        :availability="closedAvailability"
+                        :base-heading-level="props.baseHeadingLevel ?? headingLevel"
+                    />
+
+                    <FormComparisonView
+                        v-else-if="isComparisonMode && activeSchema"
+                        :original-values="activeSchema.originalValues ?? {}"
+                        :proposed-values="activeSchema.proposedValues ?? {}"
+                        :labels="comparisonLabels"
+                        :base-heading-level="props.baseHeadingLevel ?? headingLevel"
+                    />
+
                     <FormProvider
                         v-else-if="activeSchema"
                         ref="providerRef"
@@ -560,6 +603,8 @@ defineExpose({
                         @shortcut-triggered="emit('shortcut-triggered', $event)"
                         @cross-tab-update="emit('cross-tab-update', $event)"
                         @receipt-shown="emit('receipt-shown', $event)"
+                        @review-comment="emit('review-comment', $event)"
+                        @review-status="emit('review-status', $event)"
                     >
                         <div :class="cn(DENSITY_CLASSES[innerDensity].formGap)">
                             <AutosaveBanner />
@@ -589,6 +634,10 @@ defineExpose({
 
                             <AutosaveStatus />
                         </div>
+
+                        <template v-if="$slots.captcha" #captcha="captchaScope">
+                            <slot name="captcha" v-bind="captchaScope" />
+                        </template>
                     </FormProvider>
                 </div>
             </DialogContent>

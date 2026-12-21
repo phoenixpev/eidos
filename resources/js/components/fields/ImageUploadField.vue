@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, shallowRef, useTemplateRef } from 'vue';
-import { useOptionalFormRuntime } from '../../composables/context';
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useTemplateRef } from 'vue';
+import { useFormBuilderRegistry, useOptionalFormRuntime } from '../../composables/context';
 import { cn } from '../../engine/cn';
 import { formFetch, isAbortError } from '../../engine/http';
 import type { FieldComponentProps, UploadedFilePayload } from '../../types';
@@ -25,6 +25,7 @@ const ALLOWED_PREVIEW_MIMES = new Set([
 ]);
 
 const SAFE_PREVIEW_URL_RE = /^(?:https?:\/\/|\/(?![/\\])|blob:|data:image\/(?:png|jpeg|webp|gif|avif);base64,)/i;
+const DEFAULT_ASPECT_RATIO_TOLERANCE = 0.02;
 
 function normalizeMime(mime: string): string {
     return mime.split(';', 1)[0]?.trim().toLowerCase() ?? '';
@@ -39,16 +40,66 @@ const emit = defineEmits<{
 }>();
 
 const runtime = useOptionalFormRuntime();
+const registry = useFormBuilderRegistry();
 const fileInputRef = useTemplateRef<HTMLInputElement>('fileInput');
+
+const cropModalComponent = computed(() => registry.resolveComponent('image-crop-modal') ?? null);
+const cropModalOpen = shallowRef(false);
+const pendingCropFile = shallowRef<File | null>(null);
 
 const isDragging = shallowRef(false);
 const uploadError = shallowRef<string | null>(null);
 const pendingUploads = ref<PendingImage[]>([]);
 let pendingCounter = 0;
 let singleUploadSeq = 0;
+let multiUploadSeq = 0;
+let isUnmounted = false;
 let activeSingleUploadController: AbortController | null = null;
+let activeProbeCleanup: (() => void) | null = null;
+let pendingCropResolve: ((file: File | null) => void) | null = null;
+
+function settlePendingCrop(result: File | null): void {
+    const resolve = pendingCropResolve;
+    pendingCropResolve = null;
+    cropModalOpen.value = false;
+    pendingCropFile.value = null;
+    resolve?.(result);
+}
+
+function cancelPendingCrop(): void {
+    settlePendingCrop(null);
+}
+
+function requestCrop(file: File): Promise<File | null> {
+    cancelPendingCrop();
+    return new Promise<File | null>((resolve) => {
+        pendingCropResolve = resolve;
+        pendingCropFile.value = file;
+        cropModalOpen.value = true;
+    });
+}
+
+function handleCropConfirm(croppedFile: File): void {
+    settlePendingCrop(croppedFile);
+}
+
+function handleCropCancel(): void {
+    settlePendingCrop(null);
+}
+
+function handleCropOpenChange(nextOpen: boolean): void {
+    if (!nextOpen) {
+        settlePendingCrop(null);
+    }
+}
 
 onBeforeUnmount(() => {
+    isUnmounted = true;
+    singleUploadSeq += 1;
+    multiUploadSeq += 1;
+    activeProbeCleanup?.();
+    activeProbeCleanup = null;
+    cancelPendingCrop();
     activeSingleUploadController = null;
     for (const item of pendingUploads.value) {
         item.controller.abort();
@@ -61,6 +112,24 @@ onBeforeUnmount(() => {
 
 const isMultiple = computed(() => props.field.props.multiple === true);
 const avatarMode = computed(() => !isMultiple.value && props.field.props.avatarMode === true);
+const targetAspectRatio = computed<number | null>(() => {
+    const raw = props.field.props.aspectRatio;
+    return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : null;
+});
+const aspectRatioLabel = computed<string | null>(() => {
+    const raw = props.field.props.aspectRatioLabel;
+    return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : null;
+});
+const aspectRatioTolerance = computed<number>(() => {
+    const raw = props.field.props.aspectRatioTolerance;
+    return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0
+        ? raw
+        : DEFAULT_ASPECT_RATIO_TOLERANCE;
+});
+const cropperEnabled = computed<boolean>(() => props.field.props.cropper === true);
+const shouldUseCropper = computed<boolean>(
+    () => cropperEnabled.value && cropModalComponent.value !== null,
+);
 const accept = computed(() => {
     const raw = props.field.props.accept;
     if (Array.isArray(raw)) {
@@ -246,6 +315,99 @@ async function uploadSingleFile(
     }
 }
 
+function needsCropForAspectRatio(
+    file: File,
+    targetRatio: number,
+    tolerance: number,
+): Promise<boolean> {
+    if (
+        isUnmounted ||
+        !ALLOWED_PREVIEW_MIMES.has(normalizeMime(file.type)) ||
+        typeof URL === 'undefined' ||
+        typeof URL.createObjectURL !== 'function' ||
+        typeof Image === 'undefined'
+    ) {
+        return Promise.resolve(false);
+    }
+
+    let objectUrl: string;
+    try {
+        objectUrl = URL.createObjectURL(file);
+    } catch {
+        return Promise.resolve(false);
+    }
+
+    return new Promise<boolean>((resolve) => {
+        const img = new Image();
+        let settled = false;
+
+        const finish = (needsCrop: boolean): void => {
+            if (settled) {
+                return;
+            }
+            settled = true;
+            img.onload = null;
+            img.onerror = null;
+            if (activeProbeCleanup === cleanup) {
+                activeProbeCleanup = null;
+            }
+            URL.revokeObjectURL(objectUrl);
+            resolve(needsCrop);
+        };
+
+        const cleanup = (): void => finish(false);
+        activeProbeCleanup = cleanup;
+
+        img.onload = () => {
+            if (img.naturalWidth <= 0 || img.naturalHeight <= 0) {
+                finish(false);
+                return;
+            }
+            const naturalRatio = img.naturalWidth / img.naturalHeight;
+            const relativeDiff = Math.abs(naturalRatio - targetRatio) / targetRatio;
+            finish(relativeDiff > tolerance);
+        };
+
+        img.onerror = () => finish(false);
+        img.src = objectUrl;
+    });
+}
+
+async function resolveFileForUpload(file: File, isStale: () => boolean): Promise<File | null> {
+    if (!shouldUseCropper.value) {
+        return file;
+    }
+
+    if (targetAspectRatio.value === null) {
+        if (!ALLOWED_PREVIEW_MIMES.has(normalizeMime(file.type))) {
+            return file;
+        }
+        const cropped = await requestCrop(file);
+        if (isStale() || !cropped) {
+            return null;
+        }
+        return cropped;
+    }
+
+    const needsCrop = await needsCropForAspectRatio(
+        file,
+        targetAspectRatio.value,
+        aspectRatioTolerance.value,
+    );
+    if (isStale()) {
+        return null;
+    }
+    if (!needsCrop) {
+        return file;
+    }
+
+    const cropped = await requestCrop(file);
+    if (isStale() || !cropped) {
+        return null;
+    }
+    return cropped;
+}
+
 async function processFiles(fileList: FileList | File[]): Promise<void> {
     if (isControlDisabled.value) {
         return;
@@ -263,11 +425,23 @@ async function processFiles(fileList: FileList | File[]): Promise<void> {
             return;
         }
         activeSingleUploadController?.abort();
+        activeProbeCleanup?.();
+        activeProbeCleanup = null;
+        cancelPendingCrop();
         const seq = ++singleUploadSeq;
-        const result = await uploadSingleFile(firstFile, (controller) => {
+        const isStale = (): boolean => isUnmounted || seq !== singleUploadSeq;
+        const fileToUpload = await resolveFileForUpload(firstFile, isStale);
+        if (!fileToUpload || isStale()) {
+            return;
+        }
+        const result = await uploadSingleFile(fileToUpload, (controller) => {
             activeSingleUploadController = controller;
         });
-        if (seq !== singleUploadSeq || !result) {
+        if (!result) {
+            return;
+        }
+        if (isUnmounted || isStale()) {
+            void deleteTempUploadBestEffort(result.token);
             return;
         }
         const previous = items.value[0];
@@ -293,19 +467,42 @@ async function processFiles(fileList: FileList | File[]): Promise<void> {
         selected = incoming;
     }
 
-    const uploaded: UploadedFilePayload[] = [];
+    activeProbeCleanup?.();
+    activeProbeCleanup = null;
+    cancelPendingCrop();
+    const seq = ++multiUploadSeq;
+    const isStale = (): boolean => isUnmounted || seq !== multiUploadSeq;
     for (const file of selected) {
-        const res = await uploadSingleFile(file);
-        if (res) {
-            uploaded.push(res);
+        if (isStale()) {
+            return;
         }
+        if (maxFiles.value !== null && items.value.length >= maxFiles.value) {
+            uploadError.value = `Maximum of ${maxFiles.value} images reached.`;
+            return;
+        }
+        const fileToUpload = await resolveFileForUpload(file, isStale);
+        if (isStale()) {
+            return;
+        }
+        if (!fileToUpload) {
+            continue;
+        }
+        const res = await uploadSingleFile(fileToUpload);
+        if (!res) {
+            continue;
+        }
+        if (isUnmounted || isStale()) {
+            void deleteTempUploadBestEffort(res.token);
+            return;
+        }
+        if (maxFiles.value !== null && items.value.length >= maxFiles.value) {
+            void deleteTempUploadBestEffort(res.token);
+            uploadError.value = `Maximum of ${maxFiles.value} images reached.`;
+            return;
+        }
+        commitList([...items.value, res]);
+        await nextTick();
     }
-
-    if (uploaded.length === 0) {
-        return;
-    }
-
-    commitList([...items.value, ...uploaded]);
 }
 
 async function deleteTempUploadBestEffort(token: string): Promise<void> {
@@ -748,6 +945,19 @@ function mergeDescribedBy(base: string | undefined): string | undefined {
                 >
                     {{ uploadError }}
                 </div>
+
+                <component
+                    :is="cropModalComponent"
+                    v-if="cropModalComponent"
+                    :open="cropModalOpen"
+                    :file="pendingCropFile"
+                    :aspect-ratio="targetAspectRatio"
+                    :aspect-ratio-label="aspectRatioLabel"
+                    :aspect-ratio-tolerance="aspectRatioTolerance"
+                    @update:open="handleCropOpenChange"
+                    @crop="handleCropConfirm"
+                    @cancel="handleCropCancel"
+                />
             </div>
         </template>
     </FieldWrapper>

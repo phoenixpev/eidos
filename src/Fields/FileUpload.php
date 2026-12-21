@@ -23,6 +23,10 @@ class FileUpload extends AbstractField
 
     protected ?string $directory = null;
 
+    protected ?string $mediaCollection = null;
+
+    protected ?string $mediaAdapter = null;
+
     protected string $uploadMode = 'async_temp';
 
     protected bool $previewable = true;
@@ -120,6 +124,32 @@ class FileUpload extends AbstractField
         return $this->directory;
     }
 
+    public function mediaCollection(?string $collection): static
+    {
+        $normalized = $collection !== null ? trim($collection) : null;
+        $this->mediaCollection = $normalized !== '' ? $normalized : null;
+
+        return $this;
+    }
+
+    public function getMediaCollection(): ?string
+    {
+        return $this->mediaCollection;
+    }
+
+    public function mediaAdapter(?string $adapter): static
+    {
+        $normalized = $adapter !== null ? trim($adapter) : null;
+        $this->mediaAdapter = $normalized !== '' ? $normalized : null;
+
+        return $this;
+    }
+
+    public function getMediaAdapter(): ?string
+    {
+        return $this->mediaAdapter;
+    }
+
     public function uploadMode(string $mode): static
     {
         if (! in_array($mode, self::ALLOWED_UPLOAD_MODES, true)) {
@@ -186,6 +216,8 @@ class FileUpload extends AbstractField
             'maxFiles' => $this->maxFiles,
             'uploadMode' => $this->uploadMode,
             'previewable' => $this->previewable,
+            'mediaCollection' => $this->mediaCollection,
+            'mediaAdapter' => $this->mediaAdapter,
         ];
 
         if (isset($context['uploadEndpoint']) && is_string($context['uploadEndpoint']) && $context['uploadEndpoint'] !== '') {

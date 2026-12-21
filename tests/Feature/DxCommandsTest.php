@@ -712,7 +712,15 @@ TS;
 
 it('lists and ejects allowlisted components with rewritten imports and enforces --force and path safety', function (): void {
     expect(count(PublishComponentCommand::ALLOWLIST))->toBeGreaterThanOrEqual(46);
-    expect(PublishComponentCommand::ALLOWLIST)->toHaveKeys(['BlockBuilderLayout', 'FormSkeleton', 'SelectField']);
+    expect(PublishComponentCommand::ALLOWLIST)->toHaveKeys([
+        'BlockBuilderLayout',
+        'FormSkeleton',
+        'SelectField',
+        'FormClosedView',
+        'FormPresenceBanner',
+        'FormComparisonView',
+        'FieldReviewBadge',
+    ]);
     expect(PublishComponentCommand::ALLOWLIST)->not->toHaveKeys([
         'FormDebugInspector',
         'FieldPlayground',

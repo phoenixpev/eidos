@@ -5,14 +5,28 @@ declare(strict_types=1);
 namespace Eidos\Forms\Support;
 
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
+use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\Forms\AbstractForm;
+use Illuminate\Container\Container as IlluminateContainer;
+use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\Log;
+use Throwable;
 
 final class ContextSigner
 {
+    public const GUEST_LINK_PREFIX = 'guest_link:';
+
+    public const GUEST_SESSION_KEY_PREFIX = 'form_builder.guest_links.';
+
+    public const GUEST_LINK_ATTRIBUTE = 'form_builder_guest_link';
+
+    public const GUEST_TOKEN_HEADER = 'X-Form-Guest-Token';
+
     public static function issue(ContextTokenPayload $payload): string
     {
         try {
@@ -30,6 +44,172 @@ final class ContextSigner
         string $expectedFormKey,
         bool $allowSchemaLoad = false,
         int|string|null $expectedTenantId = null,
+        bool $allowConsumedGuestLink = false,
+    ): ContextTokenPayload {
+        $payload = self::decodeAndValidateBase($token, $expectedFormKey, $expectedTenantId);
+
+        // 5. Purpose check (strict: never accept purpose='guest' on regular endpoints).
+        $allowedPurposes = $allowSchemaLoad ? ['schema_load', 'form'] : ['form'];
+        if (! in_array($payload->purpose, $allowedPurposes, true)) {
+            throw new InvalidContextTokenException('The form context token purpose is not valid for this endpoint.');
+        }
+
+        // 6. Owner key binding (guest_link:* tokens bind to the session minted by GuestFormController@show,
+        //    or require the original signed guest token header for stateless JSON APIs).
+        if (str_starts_with($payload->ownerKey, self::GUEST_LINK_PREFIX)) {
+            self::assertGuestLinkBinding($payload, $request, $expectedFormKey, $expectedTenantId, $allowConsumedGuestLink);
+        } elseif (! hash_equals($payload->ownerKey, self::resolveOwnerKey($request))) {
+            throw new InvalidContextTokenException('The form context token does not match the current user or session.');
+        }
+
+        return $payload;
+    }
+
+    /**
+     * Strictly verify an encrypted guest link URL token (`purpose === 'guest'`).
+     */
+    public static function verifyGuestToken(
+        string $token,
+        Request $request,
+        string $expectedFormKey,
+        int|string|null $expectedTenantId = null,
+    ): ContextTokenPayload {
+        $payload = self::decodeAndValidateBase($token, $expectedFormKey, $expectedTenantId);
+
+        if ($payload->purpose !== 'guest') {
+            throw new InvalidContextTokenException('The guest link token purpose is invalid.');
+        }
+
+        if (self::extractGuestLinkId($payload->ownerKey) === null) {
+            throw new InvalidContextTokenException('The guest link token is missing a valid guest link identifier.');
+        }
+
+        return $payload;
+    }
+
+    public static function extractGuestLinkId(string $ownerKey): ?string
+    {
+        if (! str_starts_with($ownerKey, self::GUEST_LINK_PREFIX)) {
+            return null;
+        }
+
+        $linkId = substr($ownerKey, strlen(self::GUEST_LINK_PREFIX));
+        if ($linkId === '' || preg_match('/^[A-Za-z0-9\-_]{1,120}\z/', $linkId) !== 1) {
+            return null;
+        }
+
+        return $linkId;
+    }
+
+    public static function guestSessionBinding(Request $request, string $ownerKey): string
+    {
+        $linkId = self::extractGuestLinkId($ownerKey);
+        if ($linkId === null) {
+            throw new InvalidContextTokenException('Invalid guest link identifier.');
+        }
+
+        if (! $request->hasSession()) {
+            throw new InvalidContextTokenException('A session is required for guest session binding.');
+        }
+
+        $sessionId = $request->session()->getId();
+        if ($sessionId === '') {
+            throw new InvalidContextTokenException('Unable to resolve guest session identifier.');
+        }
+
+        $signingKey = self::resolveAppKey();
+
+        return hash_hmac('sha256', $linkId.'|'.$sessionId, $signingKey);
+    }
+
+    public static function isGuestLinkConsumed(string $formKey, string $linkId, int|string|null $tenantId = null): bool
+    {
+        $key = self::guestLinkCacheKey($formKey, $linkId, $tenantId);
+
+        return (bool) self::guestLinkCacheStore()->get($key, false);
+    }
+
+    public static function consumeGuestLink(
+        string $formKey,
+        string $linkId,
+        int $expiresAt,
+        int|string|null $tenantId = null,
+    ): bool {
+        $key = self::guestLinkCacheKey($formKey, $linkId, $tenantId);
+        $ttl = max(60, $expiresAt - Carbon::now()->getTimestamp());
+
+        return self::guestLinkCacheStore()->add($key, true, $ttl);
+    }
+
+    public static function releaseGuestLink(
+        string $formKey,
+        string $linkId,
+        int|string|null $tenantId = null,
+    ): void {
+        try {
+            $key = self::guestLinkCacheKey($formKey, $linkId, $tenantId);
+            self::guestLinkCacheStore()->forget($key);
+        } catch (Throwable $exception) {
+            try {
+                if (IlluminateContainer::getInstance()->bound('log')) {
+                    Log::warning('Failed to release single-use guest link marker after rollback.', [
+                        'form_key' => $formKey,
+                        'exception' => $exception::class,
+                    ]);
+                }
+            } catch (Throwable) {
+                // Logging failures must never mask the primary rollback exception.
+            }
+        }
+    }
+
+    public static function guestLinkLockKey(string $formKey, string $linkId, int|string|null $tenantId = null): string
+    {
+        return self::guestLinkCacheKey($formKey, $linkId, $tenantId).':lock';
+    }
+
+    public static function guestLinkCacheStore(): CacheRepository
+    {
+        $container = IlluminateContainer::getInstance();
+        $storeName = null;
+        if ($container->bound('config')) {
+            $raw = $container->make('config')->get('form-builder.guest.single_use_store');
+            if (is_string($raw) && trim($raw) !== '') {
+                $storeName = trim($raw);
+            }
+        }
+
+        return Cache::store($storeName);
+    }
+
+    public static function resolveOwnerKey(Request $request): string
+    {
+        $user = $request->user();
+        if ($user !== null) {
+            $identifier = $user->getAuthIdentifier();
+            if (! is_int($identifier) && ! is_string($identifier)) {
+                throw new InvalidContextTokenException('Authenticated user identifier is invalid.');
+            }
+
+            return 'user:'.(string) $identifier;
+        }
+
+        if (! $request->hasSession()) {
+            throw new InvalidContextTokenException('A session is required for guest form context tokens.');
+        }
+
+        $sessionId = $request->session()->getId();
+        if ($sessionId === '') {
+            throw new InvalidContextTokenException('Unable to resolve guest session identifier.');
+        }
+
+        return 'guest:'.hash_hmac('sha256', $sessionId, self::resolveAppKey());
+    }
+
+    private static function decodeAndValidateBase(
+        string $token,
+        string $expectedFormKey,
+        int|string|null $expectedTenantId,
     ): ContextTokenPayload {
         // 1. Non-empty token & Crypt decryption.
         if (trim($token) === '') {
@@ -65,28 +245,24 @@ final class ContextSigner
             throw new InvalidContextTokenException('The form context token does not match this form.');
         }
 
-        // 5. Owner key binding.
-        if (! hash_equals($payload->ownerKey, self::resolveOwnerKey($request))) {
-            throw new InvalidContextTokenException('The form context token does not match the current user or session.');
-        }
-
-        // 6. Form class integrity.
+        // 5. Form class integrity.
         if (! class_exists($payload->formClass) || ! is_subclass_of($payload->formClass, AbstractForm::class)) {
             throw new InvalidContextTokenException('The form context token references an invalid form class.');
         }
 
-        // 7. Purpose check.
-        $allowedPurposes = $allowSchemaLoad ? ['schema_load', 'form'] : ['form'];
-        if (! in_array($payload->purpose, $allowedPurposes, true)) {
-            throw new InvalidContextTokenException('The form context token purpose is not valid for this endpoint.');
+        // 6. Tenant binding (constant-time normalized match against active tenant context).
+        try {
+            $normalizedExpectedTenant = TenantContext::normalize($expectedTenantId);
+            $normalizedPayloadTenant = TenantContext::normalize($payload->tenantId);
+        } catch (InvalidTenantContextException $exception) {
+            throw new InvalidContextTokenException('The form context token tenant context is invalid.', previous: $exception);
         }
 
-        // 8. Tenant binding (constant-time match against active tenant context).
-        if ($expectedTenantId !== null || $payload->tenantId !== null) {
+        if ($normalizedExpectedTenant !== null || $normalizedPayloadTenant !== null) {
             if (
-                $expectedTenantId === null
-                || $payload->tenantId === null
-                || ! hash_equals((string) $expectedTenantId, (string) $payload->tenantId)
+                $normalizedExpectedTenant === null
+                || $normalizedPayloadTenant === null
+                || ! hash_equals($normalizedExpectedTenant, $normalizedPayloadTenant)
             ) {
                 throw new InvalidContextTokenException('The form context token does not match the current tenant.');
             }
@@ -95,33 +271,61 @@ final class ContextSigner
         return $payload;
     }
 
-    public static function resolveOwnerKey(Request $request): string
-    {
-        $user = $request->user();
-        if ($user !== null) {
-            $identifier = $user->getAuthIdentifier();
-            if (! is_int($identifier) && ! is_string($identifier)) {
-                throw new InvalidContextTokenException('Authenticated user identifier is invalid.');
+    private static function assertGuestLinkBinding(
+        ContextTokenPayload $payload,
+        Request $request,
+        string $expectedFormKey,
+        int|string|null $expectedTenantId,
+        bool $allowConsumedGuestLink = false,
+    ): void {
+        $linkId = self::extractGuestLinkId($payload->ownerKey);
+        if ($linkId === null) {
+            throw new InvalidContextTokenException('The guest form context token is invalid.');
+        }
+
+        if ($request->hasSession()) {
+            $storedBinding = $request->session()->get(self::GUEST_SESSION_KEY_PREFIX.$linkId);
+            $expectedBinding = self::guestSessionBinding($request, $payload->ownerKey);
+
+            if (! is_string($storedBinding) || ! hash_equals($expectedBinding, $storedBinding)) {
+                throw new InvalidContextTokenException('The guest form context token does not match the current session.');
+            }
+        } else {
+            $headerGuestToken = $request->header(self::GUEST_TOKEN_HEADER);
+            if (! is_string($headerGuestToken) || trim($headerGuestToken) === '') {
+                throw new InvalidContextTokenException('A verified guest link session or token header is required.');
             }
 
-            return 'user:'.(string) $identifier;
+            $guestPayload = self::verifyGuestToken(trim($headerGuestToken), $request, $expectedFormKey, $expectedTenantId);
+            if (! hash_equals($guestPayload->ownerKey, $payload->ownerKey)) {
+                throw new InvalidContextTokenException('The guest form context token does not match the provided guest link token.');
+            }
         }
 
-        if (! $request->hasSession()) {
-            throw new InvalidContextTokenException('A session is required for guest form context tokens.');
+        if (
+            ! $allowConsumedGuestLink
+            && ($payload->meta['singleUse'] ?? false) === true
+            && self::isGuestLinkConsumed($expectedFormKey, $linkId, $expectedTenantId)
+        ) {
+            throw new InvalidContextTokenException('This guest link has already been used.');
         }
+    }
 
-        $sessionId = $request->session()->getId();
-        if ($sessionId === '') {
-            throw new InvalidContextTokenException('Unable to resolve guest session identifier.');
-        }
+    private static function guestLinkCacheKey(string $formKey, string $linkId, int|string|null $tenantId): string
+    {
+        $normalizedTenant = TenantContext::normalize($tenantId) ?? '';
 
+        return 'form_builder:guest_link_consumed:'.hash('sha256', $normalizedTenant.'|'.$formKey.'|'.$linkId);
+    }
+
+    private static function resolveAppKey(): string
+    {
         $appKey = config('app.key');
         $signingKey = is_string($appKey) ? $appKey : '';
         if ($signingKey === '') {
             throw new InvalidContextTokenException('Application key is required for guest form context tokens.');
         }
 
-        return 'guest:'.hash_hmac('sha256', $sessionId, $signingKey);
+        return $signingKey;
     }
 }

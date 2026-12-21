@@ -18,6 +18,7 @@ use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Persistence\TempUploadStore;
+use Eidos\Forms\SchemaSerializer;
 use Eidos\Forms\Support\ContextTokenPayload;
 use Eidos\Forms\Support\TenantContext;
 use Illuminate\Contracts\Container\Container;
@@ -104,7 +105,15 @@ final class TempUploadController
             'request' => $request,
         ];
 
-        $uploadField = $this->findUploadField($form->resolvedSchema(), $matchedFieldPath, null, $authContext);
+        $effective = $this->container->make(SchemaSerializer::class)->resolveEffectiveSchema(
+            form: $form,
+            request: $request,
+            context: $authContext,
+            tenantId: $context->tenantId,
+            resolveTenant: false,
+        );
+
+        $uploadField = $this->findUploadField($effective['nodes'], $matchedFieldPath, null, $authContext);
         if (! $uploadField instanceof FileUpload) {
             return new JsonResponse([
                 'error' => 'forbidden_upload_field',
@@ -124,6 +133,13 @@ final class TempUploadController
             maxSizeKb: $uploadField->getMaxFileSizeKb(),
             minDimensions: $uploadField instanceof ImageUpload ? $uploadField->getMinDimensions() : null,
             tenantId: $context->tenantId,
+            aspectRatio: $uploadField instanceof ImageUpload ? $uploadField->getAspectRatio() : null,
+            aspectRatioTolerance: $uploadField instanceof ImageUpload ? $uploadField->getAspectRatioTolerance() : null,
+            resizeMaxWidth: $uploadField instanceof ImageUpload ? $uploadField->getResizeMaxWidth() : null,
+            resizeMaxHeight: $uploadField instanceof ImageUpload ? $uploadField->getResizeMaxHeight() : null,
+            convertToWebp: $uploadField instanceof ImageUpload ? $uploadField->shouldConvertToWebp() : false,
+            webpQuality: $uploadField instanceof ImageUpload ? $uploadField->getWebpQuality() : 85,
+            stripExif: $uploadField instanceof ImageUpload ? $uploadField->shouldStripExif() : false,
         );
 
         return new JsonResponse([

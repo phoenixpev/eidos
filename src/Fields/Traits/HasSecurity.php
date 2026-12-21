@@ -8,6 +8,8 @@ trait HasSecurity
 {
     protected bool $encrypted = false;
 
+    protected bool $encryptOnModel = false;
+
     protected bool $redacted = false;
 
     protected bool $sensitive = false;
@@ -16,9 +18,10 @@ trait HasSecurity
 
     protected bool $excludeFromAutosave = false;
 
-    public function encrypted(bool $encrypted = true): static
+    public function encrypted(bool $encrypted = true, bool $encryptOnModel = false): static
     {
         $this->encrypted = $encrypted;
+        $this->encryptOnModel = $encrypted && $encryptOnModel;
 
         return $this;
     }
@@ -26,6 +29,11 @@ trait HasSecurity
     public function isEncrypted(): bool
     {
         return $this->encrypted;
+    }
+
+    public function shouldEncryptOnModel(): bool
+    {
+        return $this->encrypted && $this->encryptOnModel;
     }
 
     public function redacted(bool $redacted = true): static

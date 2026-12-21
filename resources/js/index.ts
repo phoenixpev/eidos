@@ -82,6 +82,13 @@ export {
     useFormHistory,
     type UseFormHistoryOptions,
 } from './composables/useFormHistory';
+export * from './composables/useFormPresence';
+export * from './composables/usePartialCapture';
+export {
+    useFormTelemetry,
+    type UseFormTelemetryOptions,
+    type UseFormTelemetryReturn,
+} from './composables/useFormTelemetry';
 export {
     DEFAULT_VIRTUAL_ESTIMATE_SIZE,
     DEFAULT_VIRTUAL_OVERSCAN,
@@ -116,6 +123,11 @@ export {
     MAX_MODAL_NESTING_DEPTH,
 } from './components/core/FormModal.vue';
 export { default as FormView } from './components/core/FormView.vue';
+export {
+    default as FormClosedView,
+    type FormClosedViewProps,
+} from './components/core/FormClosedView.vue';
+export { default as FormPresenceBanner } from './components/core/FormPresenceBanner.vue';
 export { default as AutosaveBanner } from './components/core/AutosaveBanner.vue';
 export { default as AutosaveStatus } from './components/core/AutosaveStatus.vue';
 export { default as FormErrorSummary } from './components/core/FormErrorSummary.vue';
@@ -125,6 +137,12 @@ export {
     type SkeletonNodeHint,
 } from './components/core/FormSkeleton.vue';
 export { default as FormReceiptView } from './components/core/FormReceiptView.vue';
+export {
+    default as FormSpamField,
+    CAPTCHA_FIELD_NAMES,
+    DEFAULT_CUSTOM_CAPTCHA_FIELD,
+    getCaptchaFieldName,
+} from './components/core/FormSpamField.vue';
 export { default as FormFieldInline } from './components/core/FormFieldInline.vue';
 export { default as FormOutlineSidebar } from './components/core/FormOutlineSidebar.vue';
 
@@ -132,6 +150,12 @@ export { default as FormOutlineSidebar } from './components/core/FormOutlineSide
 export { default as FormFilterBar } from './components/modes/FormFilterBar.vue';
 export { default as ActiveFilterChips } from './components/modes/ActiveFilterChips.vue';
 export { default as FormBulkEdit } from './components/modes/FormBulkEdit.vue';
+export {
+    default as FormComparisonView,
+    type FormComparisonRow,
+    type FormComparisonStatus,
+    type FormComparisonViewProps,
+} from './components/modes/FormComparisonView.vue';
 export { default as FormConversational } from './components/modes/FormConversational.vue';
 export { default as FormSplitPreview } from './components/modes/FormSplitPreview.vue';
 
@@ -155,6 +179,10 @@ export { default as BlockBuilderLayout } from './components/layouts/BlockBuilder
 
 // Shared field UI
 export { default as FieldWrapper } from './components/fields/shared/FieldWrapper.vue';
+export {
+    default as FieldReviewBadge,
+    type FieldReviewBadgeProps,
+} from './components/fields/shared/FieldReviewBadge.vue';
 export { default as OptionTemplateRenderer } from './components/fields/shared/OptionTemplateRenderer.vue';
 export { default as RemoteOptionsFooter } from './components/fields/shared/RemoteOptionsFooter.vue';
 

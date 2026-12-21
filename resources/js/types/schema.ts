@@ -4,6 +4,7 @@ export type FormMode =
     | 'modal'
     | 'slide_over'
     | 'view'
+    | 'comparison'
     | 'freeform'
     | 'filter'
     | 'bulk_edit'
@@ -251,6 +252,13 @@ export interface UploadedFilePayload {
     width?: number | null;
     height?: number | null;
     previewUrl?: string | null;
+}
+
+export interface FormImageCropProps {
+    aspectRatio?: number | null;
+    aspectRatioLabel?: string | null;
+    aspectRatioTolerance?: number;
+    cropper?: boolean;
 }
 
 export interface DateRangeValue {
@@ -614,6 +622,84 @@ export interface FormDraftsConfig {
     availableDrafts: DraftSummary[];
 }
 
+export interface FormSpamConfig {
+    drivers: Array<'honeypot' | 'turnstile' | 'hcaptcha' | 'recaptcha' | string>;
+    honeypot?: {
+        fieldName: string;
+        tokenField: string;
+        token: string;
+    } | null;
+    captcha?: {
+        provider: 'turnstile' | 'hcaptcha' | 'recaptcha' | (string & {});
+        siteKey: string;
+        version?: 'v2' | 'v3';
+        action?: string;
+    } | null;
+}
+
+export interface FormTelemetryConfig {
+    enabled: boolean;
+    endpoint: string | null;
+}
+
+export interface FormPdfConfig {
+    enabled: boolean;
+    endpoint: string | null;
+}
+
+export interface FormAvailabilityState {
+    open: boolean;
+    status: 'open' | 'not_yet_open' | 'closed' | 'quota_reached';
+    opensAt: string | null;
+    closesAt: string | null;
+    remaining: number | null;
+    closedView: { title: string; message: string } | null;
+}
+
+export type ReviewCommentStatus = 'comment' | 'changes_requested' | 'approved' | 'resolved';
+
+export interface ReviewCommentItem {
+    id: string;
+    fieldPath: string;
+    authorName: string | null;
+    status: ReviewCommentStatus;
+    body: string;
+    createdAt: string;
+    resolvedAt: string | null;
+}
+
+export interface FormReviewsConfig {
+    enabled: boolean;
+    canReview: boolean;
+    endpoint: string | null;
+    lockApprovedOnChangesRequested: boolean;
+    lockedFields: string[];
+    flaggedFields: string[];
+    targetType?: 'draft' | 'record' | null;
+    targetId?: string | null;
+}
+
+export interface FormPresenceConfig {
+    enabled: boolean;
+    channel: string;
+    softLock: boolean;
+    currentUserId: string | number | null;
+}
+
+export interface FormPartialCaptureConfig {
+    enabled: boolean;
+    endpoint: string | null;
+    fields: string[];
+    onStepChange: boolean;
+    onBlur: boolean;
+}
+
+export interface FormHandoffConfig {
+    enabled: boolean;
+    stage: string | null;
+    endpoint: string | null;
+}
+
 export interface FormDevConfig {
     inspectorEnabled: boolean;
     redactedPaths: string[];
@@ -682,6 +768,17 @@ export interface FormSchema {
     templates?: FormTemplatesConfig;
     revisions?: FormRevisionsConfig;
     dev?: FormDevConfig | null;
+    spam?: FormSpamConfig | null;
+    telemetry?: FormTelemetryConfig | null;
+    pdf?: FormPdfConfig | null;
+    availability?: FormAvailabilityState | null;
+    originalValues?: Record<string, unknown> | null;
+    proposedValues?: Record<string, unknown> | null;
+    reviewComments?: Record<string, ReviewCommentItem[]>;
+    reviews?: FormReviewsConfig | null;
+    presence?: FormPresenceConfig | null;
+    partialCapture?: FormPartialCaptureConfig | null;
+    handoff?: FormHandoffConfig | null;
 }
 
 export type DeferredSubmissionStatus =

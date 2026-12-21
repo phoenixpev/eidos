@@ -4,22 +4,50 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Commands;
 
+use Eidos\Forms\Collaboration\DraftHandoffStore;
 use Eidos\Forms\Contracts\AutosaveDriverContract;
 use Eidos\Forms\Contracts\DraftDriverContract;
 use Eidos\Forms\Drivers\Autosave\AutosaveManager;
 use Eidos\Forms\Drivers\Draft\DraftManager;
+use Eidos\Forms\Persistence\PartialSubmissionStore;
 use Illuminate\Console\Command;
 use InvalidArgumentException;
+use Throwable;
 
 final class PruneDraftsCommand extends Command
 {
     protected $signature = 'form-builder:prune-drafts
-        {--driver= : Prune only the specified draft/autosave driver}';
+        {--driver= : Prune only the specified draft/autosave driver}
+        {--max-batches=100 : Maximum batches to prune per collaboration table}';
 
-    protected $description = 'Prune expired Eidos form drafts and autosaves';
+    protected $description = 'Prune expired Eidos form drafts, autosaves, handoffs, and partial submissions';
 
-    public function handle(DraftManager $drafts, AutosaveManager $autosaves): int
-    {
+    public function handle(
+        DraftManager $drafts,
+        AutosaveManager $autosaves,
+        ?DraftHandoffStore $handoffs = null,
+        ?PartialSubmissionStore $partials = null,
+    ): int {
+        $maxBatchesOption = $this->option('max-batches');
+        $maxBatches = 100;
+        if ($maxBatchesOption !== null && $maxBatchesOption !== '') {
+            if (! is_numeric($maxBatchesOption) || (int) $maxBatchesOption < 1) {
+                $this->error('The --max-batches option must be a positive integer.');
+
+                return self::FAILURE;
+            }
+
+            $maxBatches = (int) $maxBatchesOption;
+        }
+
+        if ($handoffs === null && $this->laravel->bound(DraftHandoffStore::class)) {
+            $handoffs = $this->laravel->make(DraftHandoffStore::class);
+        }
+
+        if ($partials === null && $this->laravel->bound(PartialSubmissionStore::class)) {
+            $partials = $this->laravel->make(PartialSubmissionStore::class);
+        }
+
         $driverOption = $this->option('driver');
         $explicitDriver = is_string($driverOption) && trim($driverOption) !== '' ? trim($driverOption) : null;
 
@@ -68,6 +96,10 @@ final class PruneDraftsCommand extends Command
 
             $this->info("Pruned {$draftPruned} expired draft(s) and {$autosavePruned} expired autosave(s) for driver [{$explicitDriver}].");
 
+            if ($explicitDriver === 'database') {
+                $this->pruneCollaborationTables($handoffs, $partials, $maxBatches);
+            }
+
             return self::SUCCESS;
         }
 
@@ -82,12 +114,43 @@ final class PruneDraftsCommand extends Command
         $autosaveDriver = $autosaves->driver($autosaveDriverName);
         $autosavePruned = $autosaveDriver->pruneExpired();
 
-        if (in_array($autosaveDriverName, ['local_storage', 'session_storage'], true)) {
+        if (in_array($autosaveDriverName, ['local_storage', 'session_storage', 'indexed_db'], true)) {
             $this->warn("Default autosave driver [{$autosaveDriverName}] is client-only; server-side autosave pruning was skipped.");
         }
 
         $this->info("Pruned {$draftPruned} expired draft(s) [driver: {$draftDriverName}] and {$autosavePruned} expired autosave(s) [driver: {$autosaveDriverName}].");
+        $this->pruneCollaborationTables($handoffs, $partials, $maxBatches);
 
         return self::SUCCESS;
+    }
+
+    private function pruneCollaborationTables(
+        ?DraftHandoffStore $handoffs,
+        ?PartialSubmissionStore $partials,
+        int $maxBatches,
+    ): void {
+        $handoffPruned = 0;
+        if ($handoffs !== null) {
+            try {
+                $handoffPruned = $handoffs->hasTable()
+                    ? $handoffs->pruneExpired($maxBatches)
+                    : 0;
+            } catch (Throwable $exception) {
+                $this->warn('Skipped draft handoff pruning: '.$exception->getMessage());
+            }
+        }
+
+        $partialPruned = 0;
+        if ($partials !== null) {
+            try {
+                $partialPruned = $partials->hasTable()
+                    ? $partials->pruneExpired($maxBatches)
+                    : 0;
+            } catch (Throwable $exception) {
+                $this->warn('Skipped partial submission pruning: '.$exception->getMessage());
+            }
+        }
+
+        $this->info("Pruned {$handoffPruned} expired draft handoff(s) and {$partialPruned} expired partial submission(s).");
     }
 }

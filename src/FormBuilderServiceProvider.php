@@ -4,36 +4,69 @@ declare(strict_types=1);
 
 namespace Eidos\Forms;
 
+use Eidos\Forms\Availability\AvailabilityGuard;
+use Eidos\Forms\Broadcasting\PresenceChannelAuthorizer;
+use Eidos\Forms\Caching\SchemaCache;
+use Eidos\Forms\Collaboration\DraftHandoffStore;
+use Eidos\Forms\Collaboration\ReviewCommentStore;
 use Eidos\Forms\Commands\CheckFormsCommand;
 use Eidos\Forms\Commands\ExportSchemaCommand;
 use Eidos\Forms\Commands\GenerateTypesCommand;
 use Eidos\Forms\Commands\MakeFormCommand;
 use Eidos\Forms\Commands\MakeFormFieldCommand;
 use Eidos\Forms\Commands\MakeOptionProviderCommand;
+use Eidos\Forms\Commands\McpManifestCommand;
 use Eidos\Forms\Commands\PruneDraftsCommand;
+use Eidos\Forms\Commands\PruneTelemetryCommand;
 use Eidos\Forms\Commands\PruneUploadsCommand;
 use Eidos\Forms\Commands\PublishComponentCommand;
+use Eidos\Forms\Compliance\ConsentSnapshotRecorder;
+use Eidos\Forms\Conditions\HiddenStateCleaner;
+use Eidos\Forms\Contracts\FeatureFlagResolverContract;
+use Eidos\Forms\Contracts\FormPluginContract;
 use Eidos\Forms\Contracts\TenantResolverContract;
 use Eidos\Forms\Drivers\Autosave\AutosaveManager;
 use Eidos\Forms\Drivers\Destination\DestinationManager;
 use Eidos\Forms\Drivers\Draft\DraftManager;
+use Eidos\Forms\Drivers\Pdf\PdfManager;
+use Eidos\Forms\Drivers\Schema\SchemaDefinitionHydrator;
+use Eidos\Forms\Drivers\Schema\SchemaManager;
+use Eidos\Forms\Drivers\Spam\SpamManager;
+use Eidos\Forms\Drivers\Telemetry\TelemetryManager;
 use Eidos\Forms\Exceptions\InvalidTenantContextException;
+use Eidos\Forms\Export\FormHtmlRenderer;
 use Eidos\Forms\Export\JsonSchemaExporter;
 use Eidos\Forms\Formulas\FormulaEvaluator;
 use Eidos\Forms\Formulas\FormulaParser;
+use Eidos\Forms\Mcp\McpDraftTool;
+use Eidos\Forms\Mcp\McpFormServer;
+use Eidos\Forms\Mcp\McpToolRegistry;
 use Eidos\Forms\Persistence\DeferredSubmissionStore;
 use Eidos\Forms\Persistence\DtoHydrator;
 use Eidos\Forms\Persistence\EloquentPersister;
 use Eidos\Forms\Persistence\FormTransactionManager;
 use Eidos\Forms\Persistence\IdempotencyStore;
+use Eidos\Forms\Persistence\Media\MediaAdapterManager;
+use Eidos\Forms\Persistence\MediaPromotionCoordinator;
 use Eidos\Forms\Persistence\OptimisticLockGuard;
+use Eidos\Forms\Persistence\PartialSubmissionStore;
 use Eidos\Forms\Persistence\RevisionStore;
 use Eidos\Forms\Persistence\TemplateStore;
 use Eidos\Forms\Persistence\TempUploadStore;
 use Eidos\Forms\Pipelines\SubmissionPipeline;
+use Eidos\Forms\Plugins\PluginRegistry;
+use Eidos\Forms\Security\FormLogRedactionTap;
+use Eidos\Forms\Security\InertiaHistoryEncryptor;
+use Eidos\Forms\Security\RedactingLogProcessor;
+use Eidos\Forms\Security\SpamGuard;
 use Eidos\Forms\Support\ContextSigner;
+use Eidos\Forms\Support\FeatureFlagGate;
 use Eidos\Forms\Support\FormLinter;
+use Eidos\Forms\Support\HtmlSanitizer;
+use Eidos\Forms\Support\ImageProcessor;
 use Eidos\Forms\Support\NullTenantResolver;
+use Eidos\Forms\Support\PennantFeatureFlagResolver;
+use Eidos\Forms\Support\SchemaDefinitionResolver;
 use Eidos\Forms\Support\TenantContext;
 use Eidos\Forms\Support\WebhookUrlGuard;
 use Eidos\Forms\Testing\FakeDataGenerator;
@@ -46,6 +79,7 @@ use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Database\ConnectionResolverInterface;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Support\Manager;
 use Illuminate\Support\ServiceProvider;
 
 final class FormBuilderServiceProvider extends ServiceProvider
@@ -59,6 +93,11 @@ final class FormBuilderServiceProvider extends ServiceProvider
         'uploads' => '30,1',
         'templates' => '60,1',
         'revisions' => '60,1',
+        'pdf' => '15,1',
+        'telemetry' => '120,1',
+        'guest' => '30,1',
+        'reviews' => '60,1',
+        'mcp' => '60,1',
     ];
 
     public function register(): void
@@ -95,6 +134,126 @@ final class FormBuilderServiceProvider extends ServiceProvider
         $this->app->singleton(
             FormBuilderRegistry::class,
             static fn (Application $app): FormBuilderRegistry => new FormBuilderRegistry($app),
+        );
+
+        $this->app->singleton(
+            PluginRegistry::class,
+            static fn (Application $app): PluginRegistry => new PluginRegistry($app),
+        );
+
+        $this->app->scoped(
+            SchemaDefinitionHydrator::class,
+            static function (Application $app): SchemaDefinitionHydrator {
+                $config = $app->bound('config') ? $app->make('config') : null;
+                $allowedRelationships = $config instanceof ConfigRepository
+                    ? self::readStringList($config->get('form-builder.schema.allowed_relationships', []))
+                    : [];
+                $allowedDisks = $config instanceof ConfigRepository
+                    ? self::readStringList($config->get('form-builder.schema.allowed_disks', []))
+                    : [];
+
+                return new SchemaDefinitionHydrator(
+                    registry: $app->make(FormBuilderRegistry::class),
+                    allowedRelationships: $allowedRelationships,
+                    allowedDisks: $allowedDisks,
+                );
+            },
+        );
+
+        $this->bindScopedManager(
+            SchemaManager::class,
+            static fn (Application $app): SchemaManager => new SchemaManager($app),
+            static fn (FormBuilderRegistry $registry): array => $registry->getSchemaDrivers(),
+        );
+
+        $this->app->scoped(
+            SchemaDefinitionResolver::class,
+            static fn (Application $app): SchemaDefinitionResolver => new SchemaDefinitionResolver(
+                $app->make(SchemaManager::class),
+            ),
+        );
+
+        $this->app->scoped(
+            SchemaCache::class,
+            static function (Application $app): SchemaCache {
+                $config = $app->bound('config') ? $app->make('config') : null;
+
+                return new SchemaCache(
+                    cacheFactory: $app->make('cache'),
+                    config: $config instanceof ConfigRepository ? $config : null,
+                );
+            },
+        );
+
+        $this->app->bind(FeatureFlagResolverContract::class, static function (Application $app): FeatureFlagResolverContract {
+            $config = $app->bound('config') ? $app->make('config') : null;
+            $resolverClass = $config instanceof ConfigRepository
+                ? $config->get('form-builder.features.resolver', PennantFeatureFlagResolver::class)
+                : PennantFeatureFlagResolver::class;
+
+            if ($resolverClass === null || $resolverClass === '') {
+                return new PennantFeatureFlagResolver($app);
+            }
+
+            if (! is_string($resolverClass) || ! class_exists($resolverClass) || ! is_a($resolverClass, FeatureFlagResolverContract::class, true)) {
+                throw new \InvalidArgumentException('Configured form-builder.features.resolver must be a class-string implementing '.FeatureFlagResolverContract::class.'.');
+            }
+
+            $resolver = $app->make($resolverClass);
+            if (! $resolver instanceof FeatureFlagResolverContract) {
+                throw new \InvalidArgumentException('Configured form-builder.features.resolver must implement '.FeatureFlagResolverContract::class.'.');
+            }
+
+            return $resolver;
+        });
+
+        $this->app->scoped(
+            FeatureFlagGate::class,
+            static fn (Application $app): FeatureFlagGate => new FeatureFlagGate(
+                $app->make(FeatureFlagResolverContract::class),
+            ),
+        );
+
+        $this->app->singleton(
+            InertiaHistoryEncryptor::class,
+            static fn (Application $app): InertiaHistoryEncryptor => new InertiaHistoryEncryptor($app),
+        );
+
+        $this->app->scoped(
+            RedactingLogProcessor::class,
+            static fn (): RedactingLogProcessor => new RedactingLogProcessor,
+        );
+
+        $this->app->scoped(
+            FormLogRedactionTap::class,
+            static fn (): FormLogRedactionTap => new FormLogRedactionTap,
+        );
+
+        $this->bindScopedManager(
+            SpamManager::class,
+            static fn (Application $app): SpamManager => new SpamManager($app),
+            static fn (FormBuilderRegistry $registry): array => $registry->getSpamDrivers(),
+        );
+
+        $this->app->scoped(
+            SpamGuard::class,
+            static fn (Application $app): SpamGuard => new SpamGuard(
+                $app->make(SpamManager::class),
+            ),
+        );
+
+        $this->bindScopedManager(
+            PdfManager::class,
+            static fn (Application $app): PdfManager => new PdfManager($app),
+            static fn (FormBuilderRegistry $registry): array => $registry->getPdfDrivers(),
+        );
+
+        $this->app->singleton(FormHtmlRenderer::class);
+
+        $this->bindScopedManager(
+            TelemetryManager::class,
+            static fn (Application $app): TelemetryManager => new TelemetryManager($app),
+            static fn (FormBuilderRegistry $registry): array => $registry->getTelemetryDrivers(),
         );
 
         $this->app->singleton(
@@ -147,14 +306,16 @@ final class FormBuilderServiceProvider extends ServiceProvider
             ),
         );
 
-        $this->app->scoped(
+        $this->bindScopedManager(
             DraftManager::class,
             static fn (Application $app): DraftManager => new DraftManager($app),
+            static fn (FormBuilderRegistry $registry): array => $registry->getDraftDrivers(),
         );
 
-        $this->app->scoped(
+        $this->bindScopedManager(
             AutosaveManager::class,
             static fn (Application $app): AutosaveManager => new AutosaveManager($app),
+            static fn (FormBuilderRegistry $registry): array => $registry->getAutosaveDrivers(),
         );
 
         $this->app->scoped(
@@ -206,18 +367,36 @@ final class FormBuilderServiceProvider extends ServiceProvider
 
         $this->app->singleton(OptimisticLockGuard::class);
 
+        $this->app->singleton(HtmlSanitizer::class);
+        $this->app->singleton(ImageProcessor::class);
+
         $this->app->singleton(
             TempUploadStore::class,
             static fn (Application $app): TempUploadStore => new TempUploadStore($app),
+        );
+
+        $this->bindScopedManager(
+            MediaAdapterManager::class,
+            static fn (Application $app): MediaAdapterManager => new MediaAdapterManager($app),
+            static fn (FormBuilderRegistry $registry): array => $registry->getMediaAdapters(),
+        );
+
+        $this->app->scoped(
+            MediaPromotionCoordinator::class,
+            static fn (Application $app): MediaPromotionCoordinator => new MediaPromotionCoordinator(
+                tempUploads: $app->make(TempUploadStore::class),
+                mediaAdapters: $app->make(MediaAdapterManager::class),
+            ),
         );
 
         $this->app->singleton(EloquentPersister::class);
         $this->app->singleton(DtoHydrator::class);
         $this->app->singleton(WebhookUrlGuard::class);
 
-        $this->app->scoped(
+        $this->bindScopedManager(
             DestinationManager::class,
             static fn (Application $app): DestinationManager => new DestinationManager($app),
+            static fn (FormBuilderRegistry $registry): array => $registry->getDestinationDrivers(),
         );
 
         $this->app->scoped(
@@ -286,10 +465,149 @@ final class FormBuilderServiceProvider extends ServiceProvider
                 );
             },
         );
+
+        $this->app->scoped(
+            AvailabilityGuard::class,
+            static function (Application $app): AvailabilityGuard {
+                $db = $app->bound('db') ? $app->make('db') : null;
+                $config = $app->bound('config') ? $app->make('config') : null;
+                $rawTable = $config instanceof ConfigRepository
+                    ? $config->get('form-builder.availability.table', 'form_quota_counters')
+                    : 'form_quota_counters';
+                $table = is_string($rawTable) && $rawTable !== '' ? $rawTable : 'form_quota_counters';
+
+                return new AvailabilityGuard(
+                    db: $db instanceof ConnectionResolverInterface ? $db : null,
+                    table: $table,
+                );
+            },
+        );
+
+        $this->app->scoped(
+            ConsentSnapshotRecorder::class,
+            static function (Application $app): ConsentSnapshotRecorder {
+                $db = $app->bound('db') ? $app->make('db') : null;
+                $config = $app->bound('config') ? $app->make('config') : null;
+                $rawTable = $config instanceof ConfigRepository
+                    ? $config->get('form-builder.compliance.consent_table', 'form_consent_snapshots')
+                    : 'form_consent_snapshots';
+                $table = is_string($rawTable) && $rawTable !== '' ? $rawTable : 'form_consent_snapshots';
+
+                $rawSalt = $config instanceof ConfigRepository
+                    ? $config->get('form-builder.compliance.ip_hash_salt')
+                    : null;
+                $salt = is_string($rawSalt) && trim($rawSalt) !== '' ? $rawSalt : null;
+
+                return new ConsentSnapshotRecorder(
+                    db: $db instanceof ConnectionResolverInterface ? $db : null,
+                    table: $table,
+                    ipHashSalt: $salt,
+                );
+            },
+        );
+
+        $this->app->scoped(
+            DraftHandoffStore::class,
+            static function (Application $app): DraftHandoffStore {
+                $db = $app->bound('db') ? $app->make('db') : null;
+                $config = $app->bound('config') ? $app->make('config') : null;
+                $rawTable = $config instanceof ConfigRepository
+                    ? $config->get('form-builder.drafts.handoff_table', 'form_draft_handoffs')
+                    : 'form_draft_handoffs';
+                $table = is_string($rawTable) && $rawTable !== '' ? $rawTable : 'form_draft_handoffs';
+
+                return new DraftHandoffStore(
+                    db: $db instanceof ConnectionResolverInterface ? $db : null,
+                    table: $table,
+                );
+            },
+        );
+
+        $this->app->scoped(
+            ReviewCommentStore::class,
+            static function (Application $app): ReviewCommentStore {
+                $db = $app->bound('db') ? $app->make('db') : null;
+                $config = $app->bound('config') ? $app->make('config') : null;
+                $rawTable = $config instanceof ConfigRepository
+                    ? $config->get('form-builder.reviews.table', 'form_review_comments')
+                    : 'form_review_comments';
+                $table = is_string($rawTable) && $rawTable !== '' ? $rawTable : 'form_review_comments';
+
+                return new ReviewCommentStore(
+                    db: $db instanceof ConnectionResolverInterface ? $db : null,
+                    table: $table,
+                );
+            },
+        );
+
+        $this->app->singleton(PresenceChannelAuthorizer::class);
+
+        $this->app->scoped(
+            PartialSubmissionStore::class,
+            static function (Application $app): PartialSubmissionStore {
+                $db = $app->bound('db') ? $app->make('db') : null;
+                $config = $app->bound('config') ? $app->make('config') : null;
+                $rawTable = $config instanceof ConfigRepository
+                    ? $config->get('form-builder.partial_capture.table', 'form_partial_submissions')
+                    : 'form_partial_submissions';
+                $table = is_string($rawTable) && $rawTable !== '' ? $rawTable : 'form_partial_submissions';
+
+                return new PartialSubmissionStore(
+                    db: $db instanceof ConnectionResolverInterface ? $db : null,
+                    table: $table,
+                );
+            },
+        );
+
+        $this->app->scoped(
+            McpToolRegistry::class,
+            static fn (Application $app): McpToolRegistry => new McpToolRegistry(
+                registry: $app->make(FormBuilderRegistry::class),
+                serializer: $app->make(SchemaSerializer::class),
+                container: $app,
+            ),
+        );
+
+        $this->app->scoped(
+            McpDraftTool::class,
+            static fn (Application $app): McpDraftTool => new McpDraftTool(
+                toolRegistry: $app->make(McpToolRegistry::class),
+                serializer: $app->make(SchemaSerializer::class),
+                exporter: $app->make(JsonSchemaExporter::class),
+                cleaner: new HiddenStateCleaner,
+                validator: $app->make(FormValidator::class),
+                drafts: $app->make(DraftManager::class),
+                tenantContext: $app->make(TenantContext::class),
+                spamGuard: $app->make(SpamGuard::class),
+                container: $app,
+            ),
+        );
+
+        $this->app->scoped(
+            McpFormServer::class,
+            static function (Application $app): McpFormServer {
+                $config = $app->bound('config') ? $app->make('config') : null;
+                $rawName = $config instanceof ConfigRepository
+                    ? $config->get('form-builder.mcp.server_name', McpFormServer::DEFAULT_SERVER_NAME)
+                    : McpFormServer::DEFAULT_SERVER_NAME;
+                $rawVersion = $config instanceof ConfigRepository
+                    ? $config->get('form-builder.mcp.server_version', McpFormServer::DEFAULT_SERVER_VERSION)
+                    : McpFormServer::DEFAULT_SERVER_VERSION;
+
+                return new McpFormServer(
+                    draftTool: $app->make(McpDraftTool::class),
+                    serverName: is_string($rawName) && trim($rawName) !== '' ? trim($rawName) : McpFormServer::DEFAULT_SERVER_NAME,
+                    serverVersion: is_string($rawVersion) && trim($rawVersion) !== '' ? trim($rawVersion) : McpFormServer::DEFAULT_SERVER_VERSION,
+                );
+            },
+        );
     }
 
     public function boot(): void
     {
+        $this->bootPlugins();
+        $this->app->booted(fn () => $this->bootPlugins());
+
         $this->loadRoutesFrom(__DIR__.'/../routes/form-builder.php');
         $this->loadTranslationsFrom(__DIR__.'/../lang', 'form-builder');
 
@@ -308,6 +626,13 @@ final class FormBuilderServiceProvider extends ServiceProvider
                 __DIR__.'/../database/migrations/create_form_revisions_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 2).'_create_form_revisions_table.php'),
                 __DIR__.'/../database/migrations/create_form_templates_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 3).'_create_form_templates_table.php'),
                 __DIR__.'/../database/migrations/create_form_deferred_submissions_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 4).'_create_form_deferred_submissions_table.php'),
+                __DIR__.'/../database/migrations/create_form_schema_definitions_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 5).'_create_form_schema_definitions_table.php'),
+                __DIR__.'/../database/migrations/create_form_telemetry_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 6).'_create_form_telemetry_table.php'),
+                __DIR__.'/../database/migrations/create_form_quota_counters_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 7).'_create_form_quota_counters_table.php'),
+                __DIR__.'/../database/migrations/create_form_consent_snapshots_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 8).'_create_form_consent_snapshots_table.php'),
+                __DIR__.'/../database/migrations/create_form_draft_handoffs_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 9).'_create_form_draft_handoffs_table.php'),
+                __DIR__.'/../database/migrations/create_form_review_comments_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 10).'_create_form_review_comments_table.php'),
+                __DIR__.'/../database/migrations/create_form_partial_submissions_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 11).'_create_form_partial_submissions_table.php'),
             ], 'form-builder-migrations');
 
             $this->publishes([
@@ -325,11 +650,36 @@ final class FormBuilderServiceProvider extends ServiceProvider
                 MakeFormCommand::class,
                 MakeFormFieldCommand::class,
                 MakeOptionProviderCommand::class,
+                McpManifestCommand::class,
                 PruneDraftsCommand::class,
+                PruneTelemetryCommand::class,
                 PruneUploadsCommand::class,
                 PublishComponentCommand::class,
             ]);
         }
+    }
+
+    private function bootPlugins(): void
+    {
+        $config = $this->app->bound('config') ? $this->app->make('config') : null;
+        $configuredPlugins = $config instanceof ConfigRepository
+            ? $config->get('form-builder.plugins', [])
+            : [];
+
+        $pluginRegistry = $this->app->make(PluginRegistry::class);
+        $registry = $this->app->make(FormBuilderRegistry::class);
+
+        if (is_array($configuredPlugins)) {
+            foreach ($configuredPlugins as $plugin) {
+                if ($plugin instanceof FormPluginContract || is_string($plugin)) {
+                    /** @var FormPluginContract|class-string<FormPluginContract> $plugin */
+                    $pluginRegistry->register($plugin);
+                }
+            }
+        }
+
+        $pluginRegistry->registerAll($registry);
+        $pluginRegistry->bootAll($registry);
     }
 
     private function registerRateLimiters(): void
@@ -388,5 +738,49 @@ final class FormBuilderServiceProvider extends ServiceProvider
         }
 
         return [$max, $decay];
+    }
+
+    /**
+     * @template TManager of Manager
+     *
+     * @param  class-string<TManager>  $managerClass
+     * @param  callable(Application): TManager  $factory
+     * @param  callable(FormBuilderRegistry): array<string, \Closure>  $driversResolver
+     */
+    private function bindScopedManager(string $managerClass, callable $factory, callable $driversResolver): void
+    {
+        $this->app->scoped(
+            $managerClass,
+            static function (Application $app) use ($factory, $driversResolver): Manager {
+                $manager = $factory($app);
+
+                if ($app->bound(FormBuilderRegistry::class)) {
+                    foreach ($driversResolver($app->make(FormBuilderRegistry::class)) as $name => $callback) {
+                        $manager->extend($name, $callback);
+                    }
+                }
+
+                return $manager;
+            },
+        );
+    }
+
+    /**
+     * @return list<string>
+     */
+    private static function readStringList(mixed $raw): array
+    {
+        if (! is_array($raw)) {
+            return [];
+        }
+
+        $items = [];
+        foreach ($raw as $entry) {
+            if (is_string($entry) && trim($entry) !== '') {
+                $items[] = trim($entry);
+            }
+        }
+
+        return $items;
     }
 }

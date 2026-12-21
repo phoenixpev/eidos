@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { CheckboxIndicator, CheckboxRoot } from 'reka-ui';
 import { computed } from 'vue';
+import { useOptionalFormRuntime, useRepeaterRow } from '../../composables/context';
 import { cn } from '../../engine/cn';
 import type { FieldComponentProps } from '../../types';
 import FieldWrapper from './shared/FieldWrapper.vue';
@@ -13,17 +14,32 @@ const emit = defineEmits<{
     focus: [event: FocusEvent];
 }>();
 
+const runtime = useOptionalFormRuntime();
+const rowScope = useRepeaterRow();
+
 const checked = computed(() => Boolean(props.modelValue));
 const description = computed<string | null>(() => {
     const raw = props.field.props.description;
     return typeof raw === 'string' && raw.length > 0 ? raw : null;
 });
 const descriptionId = computed(() => `${props.id}-description`);
+const resolvedConsentText = computed<string | null>(() => {
+    const raw = props.field.props.consentText;
+    if (typeof raw !== 'string' || raw.trim().length === 0) {
+        return null;
+    }
+    const resolved = runtime ? runtime.interpolate(raw, rowScope.value) : raw;
+    const trimmed = resolved.trim();
+    return trimmed.length > 0 ? trimmed : null;
+});
+const consentTextId = computed(() => `${props.id}-consent-text`);
 
 function mergeDescribedBy(base: string | undefined): string | undefined {
-    const ids = [base, description.value ? descriptionId.value : undefined].filter(
-        (item): item is string => Boolean(item),
-    );
+    const ids = [
+        base,
+        description.value ? descriptionId.value : undefined,
+        resolvedConsentText.value ? consentTextId.value : undefined,
+    ].filter((item): item is string => Boolean(item));
     return ids.length > 0 ? ids.join(' ') : undefined;
 }
 
@@ -37,6 +53,10 @@ function handleUpdate(value: unknown): void {
         :field="field"
         :id="id"
         :errors="errors"
+        :warnings="warnings"
+        :positive="positiveMessage"
+        :info="infoMessage"
+        :actionable-errors="actionableErrors"
         :disabled="disabled"
         :readonly="readonly"
         :required="required"
@@ -98,6 +118,14 @@ function handleUpdate(value: unknown): void {
                     </label>
                     <p v-if="description" :id="descriptionId" class="text-fb-muted text-xs leading-relaxed">
                         {{ description }}
+                    </p>
+                    <p
+                        v-if="resolvedConsentText"
+                        :id="consentTextId"
+                        data-slot="checkbox-consent-text"
+                        class="text-fb-foreground text-xs leading-relaxed"
+                    >
+                        {{ resolvedConsentText }}
                     </p>
                 </div>
             </div>
