@@ -9,7 +9,25 @@ const demoDir = path.join(rootDir, 'demo');
 const defaultDbPath = path.join(demoDir, 'database', 'database.sqlite');
 const e2eDbPath = path.resolve(process.env.E2E_DB_PATH ?? path.join(demoDir, 'database', 'e2e.sqlite'));
 
-if (path.resolve(e2eDbPath) === path.resolve(defaultDbPath)) {
+function normalizeForComparison(filePath) {
+    const resolved = path.resolve(filePath);
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function isSamePath(candidatePath, protectedPath) {
+    if (normalizeForComparison(candidatePath) === normalizeForComparison(protectedPath)) {
+        return true;
+    }
+    if (fs.existsSync(candidatePath) && fs.existsSync(protectedPath)) {
+        return (
+            normalizeForComparison(fs.realpathSync.native(candidatePath)) ===
+            normalizeForComparison(fs.realpathSync.native(protectedPath))
+        );
+    }
+    return false;
+}
+
+if (isSamePath(e2eDbPath, defaultDbPath)) {
     throw new Error('Refusing to reset demo/database/database.sqlite; set E2E_DB_PATH to an isolated SQLite file.');
 }
 

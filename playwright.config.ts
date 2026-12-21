@@ -3,7 +3,15 @@ import { fileURLToPath } from 'node:url';
 import { defineConfig, devices } from '@playwright/test';
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
-const port = process.env.E2E_PORT ?? '8099';
+const rawPort = process.env.E2E_PORT ?? '8099';
+if (!/^\d+$/.test(rawPort)) {
+    throw new Error(`Invalid E2E_PORT "${rawPort}": expected an integer between 1 and 65535.`);
+}
+const portNumber = Number(rawPort);
+if (!Number.isInteger(portNumber) || portNumber < 1 || portNumber > 65535) {
+    throw new Error(`Invalid E2E_PORT "${rawPort}": expected an integer between 1 and 65535.`);
+}
+const port = String(portNumber);
 const baseURL = process.env.E2E_BASE_URL ?? `http://127.0.0.1:${port}`;
 const e2eDbPath = path.resolve(process.env.E2E_DB_PATH ?? path.join(rootDir, 'demo', 'database', 'e2e.sqlite'));
 
@@ -16,6 +24,8 @@ for (const [key, value] of Object.entries(process.env)) {
 webServerEnv.DB_CONNECTION = 'sqlite';
 webServerEnv.DB_DATABASE = e2eDbPath;
 webServerEnv.DB_FOREIGN_KEYS = 'true';
+webServerEnv.CACHE_STORE = 'database';
+webServerEnv.SESSION_DRIVER = 'database';
 webServerEnv.APP_URL = baseURL;
 
 export default defineConfig({
