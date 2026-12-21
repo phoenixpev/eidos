@@ -18,6 +18,7 @@ use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\OptionProviderContract;
+use Eidos\Forms\Contracts\SchemaArchiveContract;
 use Eidos\Forms\DataProviders\OptionContext;
 use Eidos\Forms\Drivers\Autosave\AutosaveKey;
 use Eidos\Forms\Drivers\Autosave\AutosaveManager;
@@ -2725,8 +2726,8 @@ final class SchemaSerializer
      *
      * Distinct from the immutable archive snapshot hash stored by `SchemaArchiveContract`.
      *
-     * @see \Eidos\Forms\Contracts\SchemaArchiveContract::hash()
-     * @see \Eidos\Forms\Contracts\SchemaArchiveContract::ensure()
+     * @see SchemaArchiveContract::hash()
+     * @see SchemaArchiveContract::ensure()
      *
      * @param  array{
      *     rawNodes: list<NodeContract>,
@@ -2773,8 +2774,8 @@ final class SchemaSerializer
      *
      * Distinct from the immutable archive snapshot hash stored by `SchemaArchiveContract`.
      *
-     * @see \Eidos\Forms\Contracts\SchemaArchiveContract::hash()
-     * @see \Eidos\Forms\Contracts\SchemaArchiveContract::ensure()
+     * @see SchemaArchiveContract::hash()
+     * @see SchemaArchiveContract::ensure()
      *
      * @param  array{
      *     rawNodes: list<NodeContract>,

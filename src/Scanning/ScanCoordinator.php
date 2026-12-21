@@ -1155,7 +1155,9 @@ final class ScanCoordinator
         bool $canReleaseForRetry,
     ): array {
         $reason = $result->reason ?? 'size_limit';
-        $this->resetConnectionRefusedCounter($driver);
+        if ($reason !== 'size_limit') {
+            $this->resetConnectionRefusedCounter($driver);
+        }
 
         if ($settings['on_oversize'] === OversizePolicy::Allow) {
             $bypassedMeta = is_array($upload->meta) ? $upload->meta : [];
