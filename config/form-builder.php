@@ -302,14 +302,34 @@ return [
     ],
 
     'admin' => [
-        'enabled' => true,
+        'enabled' => (bool) env('FORM_BUILDER_ADMIN_ENABLED', false),
         'prefix' => 'form-builder/admin',
         'middleware' => ['web', 'auth'],
         'abilities' => [
-            'inbox' => 'form-builder.inbox',
-            'integrations' => 'form-builder.integrations',
-            'privacy' => 'form-builder.privacy',
-            'analytics' => 'form-builder.analytics',
+            'inbox' => [
+                'view' => 'form-builder.inbox.view',
+                'transition' => 'form-builder.inbox.transition',
+                'export' => 'form-builder.inbox.export',
+                'manage' => 'form-builder.inbox.manage',
+            ],
+            'integrations' => [
+                'view' => 'form-builder.integrations.view',
+                'replay' => 'form-builder.integrations.replay',
+                'manage' => 'form-builder.integrations.manage',
+            ],
+            'privacy' => [
+                'view' => 'form-builder.privacy.view',
+                'retention' => 'form-builder.privacy.retention',
+                'dsr' => 'form-builder.privacy.dsr',
+                'erase' => 'form-builder.privacy.erase',
+                'export_sensitive' => 'form-builder.privacy.export-sensitive',
+                'holds' => 'form-builder.privacy.holds',
+                'audit' => 'form-builder.privacy.audit',
+            ],
+            'analytics' => [
+                'view' => 'form-builder.analytics.view',
+                'export' => 'form-builder.analytics.export',
+            ],
         ],
     ],
 ];
