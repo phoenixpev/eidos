@@ -30,6 +30,7 @@ import {
     evaluateFormula,
 } from '../engine/evaluateFormula';
 import {
+    CONTEXT_TOKEN_HEADER,
     PRECOGNITION_FEEDBACK_HEADER,
     decodePrecognitionFeedbackHeader,
     formFetch,
@@ -39,6 +40,11 @@ import {
     normalizePrecognitionFeedback,
     readResponseHeader,
 } from '../engine/http';
+import {
+    DEFAULT_VALIDATION_DEBOUNCE_MS,
+    createValidationCoalescer,
+    type ValidationCoalescer,
+} from '../engine/validationCoalescer';
 import { interpolate as interpolateEngine } from '../engine/interpolate';
 import {
     cloneValue,
@@ -121,6 +127,7 @@ import { useFormHistory } from './useFormHistory';
 import { useFormPresence } from './useFormPresence';
 import { useFormTelemetry } from './useFormTelemetry';
 import { usePartialCapture } from './usePartialCapture';
+import { useSessionRecovery } from './useSessionRecovery';
 
 export interface UseFormBuilderOptions {
     onEvent?: <K extends keyof FormBuilderEvents>(
@@ -151,8 +158,8 @@ interface PrecognitionValidateOptions {
         headers?: unknown;
         data?: unknown;
     }) => void;
-    onForbidden?: (response: { status?: number }) => void;
-    onUnauthorized?: (response: { status?: number }) => void;
+    onForbidden?: (response: { status?: number; headers?: unknown; data?: unknown }) => void;
+    onUnauthorized?: (response: { status?: number; headers?: unknown; data?: unknown }) => void;
     onFinish?: () => void;
 }
 
@@ -1118,6 +1125,10 @@ export function useFormBuilder(
     const initialSnapshot = shallowRef<Record<string, unknown>>(seedInitialValues(schema.value));
     const values = reactive<Record<string, unknown>>(cloneValue(initialSnapshot.value));
     const contextToken = shallowRef(schema.value.contextToken);
+    const sessionRecovery = useSessionRecovery({
+        contextRefreshEndpoint: () => schema.value.contextRefreshEndpoint ?? null,
+        contextToken,
+    });
 
     const touchedSet = shallowRef<Set<string>>(new Set());
     const touchedByUserSet = shallowRef<Set<string>>(new Set());
@@ -1181,7 +1192,7 @@ export function useFormBuilder(
     let pendingConfirmCallback: (() => void) | null = null;
     let confirmingPending = false;
 
-    const liveValidationTimers = new Map<string, ReturnType<typeof setTimeout>>();
+    const validationCoalescers = new Map<number, ValidationCoalescer>();
     const pendingValidateResolvers = new Set<(ok: boolean) => void>();
     const pendingSubmitSettles = new Set<() => void>();
     const pendingDraftAborts = new Set<AbortController>();
@@ -2336,18 +2347,20 @@ export function useFormBuilder(
         }
         try {
             const response = await withReviewAbort((signal) =>
-                formFetch<unknown>(safeEndpoint, {
-                    method: 'POST',
-                    contextToken: contextToken.value,
-                    signal,
-                    body: {
-                        targetType,
-                        targetId,
-                        fieldPath,
-                        body: trimmedBody,
-                        status,
-                    },
-                }),
+                sessionRecovery.withRecovery((activeToken) =>
+                    formFetch<unknown>(safeEndpoint, {
+                        method: 'POST',
+                        contextToken: activeToken,
+                        signal,
+                        body: {
+                            targetType,
+                            targetId,
+                            fieldPath,
+                            body: trimmedBody,
+                            status,
+                        },
+                    }),
+                ),
             );
             if (disposed) {
                 return null;
@@ -2397,12 +2410,14 @@ export function useFormBuilder(
         }
         try {
             const response = await withReviewAbort((signal) =>
-                formFetch<unknown>(targetUrl, {
-                    method: 'PATCH',
-                    contextToken: contextToken.value,
-                    signal,
-                    body: { status },
-                }),
+                sessionRecovery.withRecovery((activeToken) =>
+                    formFetch<unknown>(targetUrl, {
+                        method: 'PATCH',
+                        contextToken: activeToken,
+                        signal,
+                        body: { status },
+                    }),
+                ),
             );
             if (disposed) {
                 return null;
@@ -3044,28 +3059,44 @@ export function useFormBuilder(
     }
 
     function clearLiveValidationTimers(): void {
-        for (const timer of liveValidationTimers.values()) {
-            clearTimeout(timer);
+        for (const coalescer of validationCoalescers.values()) {
+            coalescer.cancel();
         }
-        liveValidationTimers.clear();
+    }
+
+    function disposeValidationCoalescers(): void {
+        for (const coalescer of validationCoalescers.values()) {
+            coalescer.dispose();
+        }
+        validationCoalescers.clear();
+    }
+
+    function getValidationCoalescer(delay: number): ValidationCoalescer {
+        let coalescer = validationCoalescers.get(delay);
+        if (!coalescer) {
+            coalescer = createValidationCoalescer({
+                debounceMs: delay,
+                execute: (paths, signal) => {
+                    if (disposed || signal.aborted) {
+                        return;
+                    }
+                    return validateFields(paths);
+                },
+            });
+            validationCoalescers.set(delay, coalescer);
+        }
+        return coalescer;
     }
 
     function scheduleLiveValidation(path: string, field?: FieldSchema): void {
-        const existingTimer = liveValidationTimers.get(path);
-        if (existingTimer !== undefined) {
-            clearTimeout(existingTimer);
+        if (disposed) {
+            return;
         }
-        const delay = Math.max(
-            0,
-            field?.validationDebounceMs ?? schema.value.validation.debounceMs,
-        );
-        const timer = setTimeout(() => {
-            liveValidationTimers.delete(path);
-            if (!disposed) {
-                void validateFields([path]);
-            }
-        }, delay);
-        liveValidationTimers.set(path, timer);
+        const rawDelay = field?.validationDebounceMs ?? schema.value.validation.debounceMs;
+        const delay = Number.isFinite(rawDelay)
+            ? Math.max(0, rawDelay)
+            : DEFAULT_VALIDATION_DEBOUNCE_MS;
+        getValidationCoalescer(delay).schedule(path);
     }
 
     function resolveEffectiveValidationMode(field?: FieldSchema) {
@@ -3184,7 +3215,7 @@ export function useFormBuilder(
 
     function buildPrecognitionHeaders(): Record<string, string> {
         return {
-            'X-Form-Context-Token': contextToken.value,
+            [CONTEXT_TOKEN_HEADER]: contextToken.value,
             'X-Inertia-Error-Bag': schema.value.errorBag,
         };
     }
@@ -3194,7 +3225,6 @@ export function useFormBuilder(
             return Promise.resolve(true);
         }
 
-        const headers = buildPrecognitionHeaders();
         const targetPaths =
             paths && paths.length > 0
                 ? paths
@@ -3215,7 +3245,6 @@ export function useFormBuilder(
 
         return new Promise<boolean>((resolve) => {
             let settled = false;
-            let passed = true;
 
             const finish = (ok: boolean): void => {
                 if (settled) {
@@ -3227,135 +3256,175 @@ export function useFormBuilder(
             };
             pendingValidateResolvers.add(finish);
 
-            const startedAt = isDebugInspectorEnabled() ? getNowMs() : 0;
+            const runAttempt = (hasRetried: boolean): void => {
+                if (disposed || !pendingValidateResolvers.has(finish)) {
+                    finish(false);
+                    return;
+                }
 
-            const config: PrecognitionValidateOptions = {
-                only: targetPaths,
-                headers,
-                onPrecognitionSuccess: (response) => {
-                    recordDebugLog({
-                        kind: 'precognition',
-                        url: schema.value.validation.endpoint,
-                        status: response?.status ?? 200,
-                        durationMs: getNowMs() - startedAt,
-                        paths: targetPaths,
-                        ok: true,
-                        errorCount: 0,
-                    });
-                    // Clear stale local errors for validated fields and descendants on success
-                    const nextLocal = { ...localErrors.value };
-                    for (const key of Object.keys(nextLocal)) {
-                        if (targetPaths.some((path) => isDescendantPath(key, path))) {
-                            delete nextLocal[key];
-                        }
+                let passed = true;
+                let recoveringRetry = false;
+                const headers = buildPrecognitionHeaders();
+                const startedAt = isDebugInspectorEnabled() ? getNowMs() : 0;
+
+                const handleAuthError = (
+                    fallbackStatus: 401 | 403,
+                    response?: { status?: number; headers?: unknown; data?: unknown },
+                ): void => {
+                    const status = response?.status ?? fallbackStatus;
+                    const recordFailure = (): void => {
+                        recordDebugLog({
+                            kind: 'precognition',
+                            url: schema.value.validation.endpoint,
+                            status,
+                            durationMs: getNowMs() - startedAt,
+                            paths: targetPaths,
+                            ok: false,
+                            errorCount: 1,
+                        });
+                        emitEvent('submit-error', {
+                            formId: schema.value.id,
+                            errors: errors.value,
+                            status,
+                        });
+                    };
+
+                    const canAttemptRecovery =
+                        !hasRetried &&
+                        !disposed &&
+                        Boolean(sanitizeSameOriginUrl(schema.value.contextRefreshEndpoint)) &&
+                        sessionRecovery.isRecoverableError({
+                            status,
+                            payload: response?.data,
+                        });
+
+                    if (!canAttemptRecovery) {
+                        passed = false;
+                        recordFailure();
+                        return;
                     }
-                    localErrors.value = nextLocal;
-                    const rawHeader = readResponseHeader(
-                        response?.headers,
-                        PRECOGNITION_FEEDBACK_HEADER,
-                    );
-                    const decoded = decodePrecognitionFeedbackHeader(rawHeader);
-                    applyScopedFeedback(
-                        targetPaths,
-                        decoded ?? normalizePrecognitionFeedback(null),
-                        {},
-                        'precognition',
-                    );
-                    passed = true;
-                },
-                onValidationError: (response) => {
+
                     passed = false;
-                    const rawData = isPlainObject(response?.data) ? response.data : null;
-                    const rawErrors =
-                        rawData && isPlainObject(rawData.errors) ? rawData.errors : {};
-                    const responseErrors = normalizeErrorsMap(rawErrors);
-                    recordDebugLog({
-                        kind: 'precognition',
-                        url: schema.value.validation.endpoint,
-                        status: response?.status ?? 422,
-                        durationMs: getNowMs() - startedAt,
-                        paths: targetPaths,
-                        ok: false,
-                        errorCount: Object.values(responseErrors).reduce(
-                            (sum, list) => sum + list.length,
-                            0,
-                        ),
-                    });
-                    const nextLocal = { ...localErrors.value };
-                    for (const key of Object.keys(nextLocal)) {
-                        if (targetPaths.some((path) => isDescendantPath(key, path))) {
-                            delete nextLocal[key];
+                    recoveringRetry = true;
+                    void sessionRecovery.recover().then((recovered) => {
+                        if (!recovered || disposed || !pendingValidateResolvers.has(finish)) {
+                            if (!disposed && pendingValidateResolvers.has(finish)) {
+                                recordFailure();
+                            }
+                            finish(false);
+                            return;
                         }
-                    }
-                    localErrors.value = { ...nextLocal, ...responseErrors };
-                    const bodyFeedback = normalizePrecognitionFeedback(rawData);
-                    const feedback = hasFeedbackBuckets(bodyFeedback)
-                        ? bodyFeedback
-                        : (decodePrecognitionFeedbackHeader(
-                              readResponseHeader(response?.headers, PRECOGNITION_FEEDBACK_HEADER),
-                          ) ?? bodyFeedback);
-                    applyScopedFeedback(targetPaths, feedback, responseErrors, 'precognition');
-                    emitEvent('validation-failed', {
-                        errors: errors.value,
-                        source: 'precognition',
+                        runAttempt(true);
                     });
-                    trackValidationErrors(responseErrors);
-                },
-                onForbidden: () => {
-                    passed = false;
+                };
+
+                const config: PrecognitionValidateOptions = {
+                    only: targetPaths,
+                    headers,
+                    onPrecognitionSuccess: (response) => {
+                        recordDebugLog({
+                            kind: 'precognition',
+                            url: schema.value.validation.endpoint,
+                            status: response?.status ?? 200,
+                            durationMs: getNowMs() - startedAt,
+                            paths: targetPaths,
+                            ok: true,
+                            errorCount: 0,
+                        });
+                        // Clear stale local errors for validated fields and descendants on success
+                        const nextLocal = { ...localErrors.value };
+                        for (const key of Object.keys(nextLocal)) {
+                            if (targetPaths.some((path) => isDescendantPath(key, path))) {
+                                delete nextLocal[key];
+                            }
+                        }
+                        localErrors.value = nextLocal;
+                        const rawHeader = readResponseHeader(
+                            response?.headers,
+                            PRECOGNITION_FEEDBACK_HEADER,
+                        );
+                        const decoded = decodePrecognitionFeedbackHeader(rawHeader);
+                        applyScopedFeedback(
+                            targetPaths,
+                            decoded ?? normalizePrecognitionFeedback(null),
+                            {},
+                            'precognition',
+                        );
+                        passed = true;
+                    },
+                    onValidationError: (response) => {
+                        passed = false;
+                        const rawData = isPlainObject(response?.data) ? response.data : null;
+                        const rawErrors =
+                            rawData && isPlainObject(rawData.errors) ? rawData.errors : {};
+                        const responseErrors = normalizeErrorsMap(rawErrors);
+                        recordDebugLog({
+                            kind: 'precognition',
+                            url: schema.value.validation.endpoint,
+                            status: response?.status ?? 422,
+                            durationMs: getNowMs() - startedAt,
+                            paths: targetPaths,
+                            ok: false,
+                            errorCount: Object.values(responseErrors).reduce(
+                                (sum, list) => sum + list.length,
+                                0,
+                            ),
+                        });
+                        const nextLocal = { ...localErrors.value };
+                        for (const key of Object.keys(nextLocal)) {
+                            if (targetPaths.some((path) => isDescendantPath(key, path))) {
+                                delete nextLocal[key];
+                            }
+                        }
+                        localErrors.value = { ...nextLocal, ...responseErrors };
+                        const bodyFeedback = normalizePrecognitionFeedback(rawData);
+                        const feedback = hasFeedbackBuckets(bodyFeedback)
+                            ? bodyFeedback
+                            : (decodePrecognitionFeedbackHeader(
+                                  readResponseHeader(
+                                      response?.headers,
+                                      PRECOGNITION_FEEDBACK_HEADER,
+                                  ),
+                              ) ?? bodyFeedback);
+                        applyScopedFeedback(targetPaths, feedback, responseErrors, 'precognition');
+                        emitEvent('validation-failed', {
+                            errors: errors.value,
+                            source: 'precognition',
+                        });
+                        trackValidationErrors(responseErrors);
+                    },
+                    onForbidden: (response) => {
+                        handleAuthError(403, response);
+                    },
+                    onUnauthorized: (response) => {
+                        handleAuthError(401, response);
+                    },
+                    onFinish: () => {
+                        if (!recoveringRetry) {
+                            finish(passed);
+                        }
+                    },
+                };
+
+                // GATE-0 GOTCHA #1 & #3: Always use validate({ only, headers }) so
+                // X-Form-Context-Token + X-Inertia-Error-Bag are sent AND unchanged fields still validate.
+                try {
+                    precogForm.validate(config);
+                } catch {
                     recordDebugLog({
                         kind: 'precognition',
                         url: schema.value.validation.endpoint,
-                        status: 403,
+                        status: null,
                         durationMs: getNowMs() - startedAt,
                         paths: targetPaths,
                         ok: false,
                         errorCount: 1,
                     });
-                    emitEvent('submit-error', {
-                        formId: schema.value.id,
-                        errors: errors.value,
-                        status: 403,
-                    });
-                },
-                onUnauthorized: () => {
-                    passed = false;
-                    recordDebugLog({
-                        kind: 'precognition',
-                        url: schema.value.validation.endpoint,
-                        status: 401,
-                        durationMs: getNowMs() - startedAt,
-                        paths: targetPaths,
-                        ok: false,
-                        errorCount: 1,
-                    });
-                    emitEvent('submit-error', {
-                        formId: schema.value.id,
-                        errors: errors.value,
-                        status: 401,
-                    });
-                },
-                onFinish: () => {
-                    finish(passed);
-                },
+                    finish(false);
+                }
             };
 
-            // GATE-0 GOTCHA #1 & #3: Always use validate({ only, headers }) so
-            // X-Form-Context-Token + X-Inertia-Error-Bag are sent AND unchanged fields still validate.
-            try {
-                precogForm.validate(config);
-            } catch {
-                recordDebugLog({
-                    kind: 'precognition',
-                    url: schema.value.validation.endpoint,
-                    status: null,
-                    durationMs: getNowMs() - startedAt,
-                    paths: targetPaths,
-                    ok: false,
-                    errorCount: 1,
-                });
-                finish(false);
-            }
+            runAttempt(false);
         });
     }
 
@@ -3514,11 +3583,17 @@ export function useFormBuilder(
                 | 'PUT'
                 | 'PATCH'
                 | 'DELETE';
-            const response = await formFetch<Record<string, unknown>>(targetUrl, {
-                method: upperMethod,
-                contextToken: contextToken.value,
-                signal: controller.signal,
-                body: upperMethod === 'GET' ? undefined : buildSubmitSnapshot(true),
+            const response = await sessionRecovery.withRecovery((activeToken) => {
+                const body = upperMethod === 'GET' ? undefined : buildSubmitSnapshot(true);
+                if (body) {
+                    body.contextToken = activeToken;
+                }
+                return formFetch<Record<string, unknown>>(targetUrl, {
+                    method: upperMethod,
+                    contextToken: activeToken,
+                    signal: controller.signal,
+                    body,
+                });
             });
 
             if (disposed) {
@@ -3769,7 +3844,7 @@ export function useFormBuilder(
                 preserveScroll: true,
                 preserveState: true,
                 headers: {
-                    'X-Form-Context-Token': contextToken.value,
+                    [CONTEXT_TOKEN_HEADER]: contextToken.value,
                 },
                 onBefore: (visit) => {
                     beforeCalled = true;
@@ -4117,11 +4192,13 @@ export function useFormBuilder(
         const startedAt = isDebugInspectorEnabled() ? getNowMs() : 0;
         try {
             const response = await withDraftAbort((signal) =>
-                formFetch<{ data: DraftSummary[] }>(endpoint, {
-                    method: 'GET',
-                    contextToken: contextToken.value,
-                    signal,
-                }),
+                sessionRecovery.withRecovery((activeToken) =>
+                    formFetch<{ data: DraftSummary[] }>(endpoint, {
+                        method: 'GET',
+                        contextToken: activeToken,
+                        signal,
+                    }),
+                ),
             );
             recordDebugLog({
                 kind: 'draft',
@@ -4160,18 +4237,20 @@ export function useFormBuilder(
         const startedAt = isDebugInspectorEnabled() ? getNowMs() : 0;
         try {
             const response = await withDraftAbort((signal) =>
-                formFetch<{ draft: DraftRecord }>(endpoint, {
-                    method: 'POST',
-                    contextToken: contextToken.value,
-                    signal,
-                    body: {
-                        contextToken: contextToken.value,
-                        ...(activeDraftId.value ? { draftId: activeDraftId.value } : {}),
-                        ...(label !== undefined ? { label } : {}),
-                        lastActiveStep: activeStep.value,
-                        values: stripExcludedPaths(values, excludeFromDraftPaths.value),
-                    },
-                }),
+                sessionRecovery.withRecovery((activeToken) =>
+                    formFetch<{ draft: DraftRecord }>(endpoint, {
+                        method: 'POST',
+                        contextToken: activeToken,
+                        signal,
+                        body: {
+                            contextToken: activeToken,
+                            ...(activeDraftId.value ? { draftId: activeDraftId.value } : {}),
+                            ...(label !== undefined ? { label } : {}),
+                            lastActiveStep: activeStep.value,
+                            values: stripExcludedPaths(values, excludeFromDraftPaths.value),
+                        },
+                    }),
+                ),
             );
             recordDebugLog({
                 kind: 'draft',
@@ -4245,11 +4324,13 @@ export function useFormBuilder(
         savingDraft.value = true;
         try {
             const response = await withDraftAbort((signal) =>
-                formFetch<{ draft: DraftRecord }>(draftUrl, {
-                    method: 'GET',
-                    contextToken: contextToken.value,
-                    signal,
-                }),
+                sessionRecovery.withRecovery((activeToken) =>
+                    formFetch<{ draft: DraftRecord }>(draftUrl, {
+                        method: 'GET',
+                        contextToken: activeToken,
+                        signal,
+                    }),
+                ),
             );
             if (disposed || seq !== loadDraftSeq) {
                 return null;
@@ -4313,14 +4394,16 @@ export function useFormBuilder(
         const startedAt = isDebugInspectorEnabled() ? getNowMs() : 0;
         try {
             await withDraftAbort((signal) =>
-                formFetch<void>(draftUrl, {
-                    method: 'DELETE',
-                    contextToken: contextToken.value,
-                    signal,
-                    body: {
-                        contextToken: contextToken.value,
-                    },
-                }),
+                sessionRecovery.withRecovery((activeToken) =>
+                    formFetch<void>(draftUrl, {
+                        method: 'DELETE',
+                        contextToken: activeToken,
+                        signal,
+                        body: {
+                            contextToken: activeToken,
+                        },
+                    }),
+                ),
             );
             recordDebugLog({
                 kind: 'draft',
@@ -4611,9 +4694,10 @@ export function useFormBuilder(
             }
             reportStepAbandonment();
             disposed = true;
+            sessionRecovery.dispose();
             partialCapture.stop();
             partialCaptureScope.stop();
-            clearLiveValidationTimers();
+            disposeValidationCoalescers();
             for (const settlePrior of pendingValidateResolvers) {
                 settlePrior(false);
             }
