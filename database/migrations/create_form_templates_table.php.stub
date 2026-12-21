@@ -1,0 +1,41 @@
+<?php
+
+declare(strict_types=1);
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        Schema::create($this->tableName(), static function (Blueprint $table): void {
+            $table->uuid('id')->primary();
+            $table->string('tenant_id', 64)->nullable()->index();
+            $table->string('form_key', 120);
+            $table->string('owner_key', 160);
+            $table->string('name', 150);
+            $table->string('description', 500)->nullable();
+            $table->boolean('is_shared')->default(false);
+            $table->unsignedInteger('version')->default(1);
+            $table->longText('payload');
+            $table->timestamps();
+
+            $table->index(['tenant_id', 'form_key', 'owner_key', 'updated_at'], 'fb_templates_owner_idx');
+            $table->index(['tenant_id', 'form_key', 'is_shared', 'updated_at'], 'fb_templates_shared_idx');
+        });
+    }
+
+    public function down(): void
+    {
+        Schema::dropIfExists($this->tableName());
+    }
+
+    private function tableName(): string
+    {
+        $table = config('form-builder.templates.table', 'form_templates');
+
+        return is_string($table) && $table !== '' ? $table : 'form_templates';
+    }
+};
