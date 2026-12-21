@@ -2,7 +2,10 @@
 
 declare(strict_types=1);
 
+use Carbon\CarbonImmutable;
+use Eidos\Forms\Actions\SubmitAction;
 use Eidos\Forms\Conditions\Condition;
+use Eidos\Forms\Conditions\HiddenStateCleaner;
 use Eidos\Forms\Contracts\LookupProviderContract;
 use Eidos\Forms\DataProviders\LookupContext;
 use Eidos\Forms\DataProviders\LookupResult;
@@ -15,11 +18,13 @@ use Eidos\Forms\Fields\TextInput;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
 use Eidos\Forms\Forms\FormSubmissionResult;
+use Eidos\Forms\Formulas\FormulaAst;
 use Eidos\Forms\Formulas\FormulaEvaluator;
 use Eidos\Forms\Formulas\FormulaParser;
 use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Layouts\Section;
 use Eidos\Forms\Support\ContextTokenPayload;
+use Eidos\Forms\Testing\TestableForm;
 use Eidos\Forms\Tests\Fixtures\Models\TestUser;
 use Eidos\Forms\Validation\FormValidator;
 use Illuminate\Http\JsonResponse;
@@ -265,6 +270,36 @@ final class RiskGateForm extends AbstractForm
                 ->label('Escalation Reason')
                 ->visibleWhen(Condition::gte('$risk_score', 80))
                 ->required(),
+        ];
+    }
+
+    public function handle(mixed $data): mixed
+    {
+        return $data;
+    }
+}
+
+final class TimezoneComputedVarForm extends AbstractForm
+{
+    public function id(): string
+    {
+        return 'tz-computed-var-form';
+    }
+
+    public function configure(FormConfig $config): void
+    {
+        $config
+            ->endpoint('/_test-tz-computed-var', 'POST')
+            ->timezone('Pacific/Kiritimati')
+            ->computedVariable('current_day', 'today()');
+    }
+
+    public function schema(): array
+    {
+        return [
+            TextInput::make('next_day_notice')
+                ->label('Next Day Notice')
+                ->visibleWhen(Condition::equals('$current_day', '2026-12-22')),
         ];
     }
 
@@ -658,4 +693,117 @@ it('threads evaluated computed variables into HiddenStateCleaner and RuleCompile
     $highSection = $validator->validate(nodes: $sectionNodes, data: ['score' => 45, 'section_note' => 'keep'], formId: 'risk-section-high', computedVariables: ['risk_score' => 'score * 2']);
     expect($highSection['valid'])->toBeTrue();
     expect($highSection['data'])->toHaveKey('section_note', 'keep');
+});
+
+it('emits props.sensitive true for sensitive, redacted, and encrypted fields', function (): void {
+    $sensitive = TextInput::make('api_key')->label('API Key')->sensitive()->toArray();
+    $redacted = TextInput::make('ssn')->label('SSN')->redacted()->toArray();
+    $encrypted = TextInput::make('secret_note')->label('Secret Note')->encrypted()->toArray();
+    $plain = TextInput::make('title')->label('Title')->toArray();
+
+    expect($sensitive['props']['sensitive'] ?? null)->toBeTrue();
+    expect($redacted['props']['sensitive'] ?? null)->toBeTrue();
+    expect($encrypted['props']['sensitive'] ?? null)->toBeTrue();
+    expect($plain['props'])->not->toHaveKey('sensitive');
+});
+
+it('validates prefillField in createOptionForm and rejects relative or forbidden segments', function (): void {
+    $valid = Select::make('client_id')
+        ->options([1 => 'One'])
+        ->createOptionForm(CreateClientOptionForm::class, prefillField: ' meta.name ');
+    expect($valid->getCreateOptionForm()['prefillField'])->toBe('meta.name');
+
+    $invalidPrefills = [
+        '',
+        '   ',
+        '$.name',
+        '../name',
+        '__proto__',
+        'constructor',
+        'prototype',
+        'user.__proto__',
+        'bad path',
+        "name\n",
+    ];
+
+    foreach ($invalidPrefills as $invalidPrefill) {
+        expect(static function () use ($invalidPrefill): void {
+            Select::make('client_id')
+                ->options([1 => 'One'])
+                ->createOptionForm(CreateClientOptionForm::class, prefillField: $invalidPrefill);
+        })->toThrow(InvalidArgumentException::class);
+    }
+});
+
+it('re-cleans from raw data, sanitizes newly visible fields, and re-evaluates formulas when variables change', function (): void {
+    $validator = app(FormValidator::class);
+    $result = $validator->validate(
+        nodes: [
+            TextInput::make('code')->label('Code')->sanitize('uppercase'),
+            TextInput::make('details')
+                ->label('Details')
+                ->visibleWhen(Condition::equals('$unlocked', true))
+                ->sanitize(['trim', 'strip_tags']),
+            TextInput::make('badge')
+                ->label('Badge')
+                ->visibleWhen(Condition::equals('$unlocked', true))
+                ->formula('concat("UNLOCKED:", code, ":", details)'),
+        ],
+        data: [
+            'code' => 'vip',
+            'details' => '  <b>hello</b>  ',
+            'badge' => 'TAMPERED',
+        ],
+        formId: 'sanitize-var-flip',
+        computedVariables: ['unlocked' => 'code == "VIP"'],
+    );
+
+    expect($result['valid'])->toBeTrue();
+    expect($result['data'])->toBe([
+        'code' => 'VIP',
+        'details' => 'hello',
+        'badge' => 'UNLOCKED:VIP:hello',
+    ]);
+});
+
+it('evaluates computed $var conditions in AbstractAction::isVisible and TestableForm', function (): void {
+    $visibleAction = SubmitAction::make('Escalate')
+        ->visibleWhen(Condition::gte('$risk_score', 80));
+    $hiddenAction = SubmitAction::make('Archive')
+        ->hiddenWhen(Condition::gte('$risk_score', 80));
+
+    expect($visibleAction->isVisible([], [HiddenStateCleaner::CONTEXT_VARIABLES_KEY => ['risk_score' => 90]]))->toBeTrue();
+    expect($visibleAction->isVisible([], [HiddenStateCleaner::CONTEXT_VARIABLES_KEY => ['risk_score' => 40]]))->toBeFalse();
+    expect($hiddenAction->isVisible([], [HiddenStateCleaner::CONTEXT_VARIABLES_KEY => ['risk_score' => 90]]))->toBeFalse();
+    expect($hiddenAction->isVisible([], [HiddenStateCleaner::CONTEXT_VARIABLES_KEY => ['risk_score' => 40]]))->toBeTrue();
+
+    (new TestableForm(RiskGateForm::class))
+        ->fill(['score' => 20])
+        ->assertFieldHidden('escalation_reason')
+        ->fill(['score' => 45])
+        ->assertFieldVisible('escalation_reason');
+
+    CarbonImmutable::setTestNow('2026-12-21T23:30:00Z');
+    try {
+        (new TestableForm(TimezoneComputedVarForm::class))
+            ->assertFieldVisible('next_day_notice');
+    } finally {
+        CarbonImmutable::setTestNow();
+    }
+});
+
+it('rejects forbidden prototype-pollution variable names in FormulaAst and FormConfig', function (): void {
+    foreach (FormulaAst::FORBIDDEN_PATH_SEGMENTS as $forbidden) {
+        expect(static fn () => FormulaAst::validateVariableName($forbidden))
+            ->toThrow(FormulaException::class);
+        expect(static fn () => FormulaAst::variable($forbidden))
+            ->toThrow(FormulaException::class);
+        expect(static fn () => FormConfig::fromDefaults('forbidden-var-form')->computedVariable($forbidden, '1'))
+            ->toThrow(InvalidArgumentException::class);
+        expect(static fn () => FormConfig::fromDefaults('forbidden-var-form')->computedVariable('$'.$forbidden, '1'))
+            ->toThrow(InvalidArgumentException::class);
+    }
+
+    expect(static fn () => FormConfig::fromDefaults('newline-var-form')->computedVariable("valid_name\n", '1'))
+        ->toThrow(InvalidArgumentException::class);
 });

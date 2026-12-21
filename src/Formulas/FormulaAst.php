@@ -269,6 +269,10 @@ final readonly class FormulaAst
         if (preg_match('/^[A-Za-z_][A-Za-z0-9_]*\z/', $name) !== 1) {
             throw FormulaException::invalidPath('$'.$name, 'Invalid variable identifier.');
         }
+
+        if (in_array($name, self::FORBIDDEN_PATH_SEGMENTS, true)) {
+            throw FormulaException::invalidPath('$'.$name, "Forbidden variable name [{$name}].");
+        }
     }
 
     public static function validateFunctionCall(string $fn, int $argCount): void

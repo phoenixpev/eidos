@@ -118,7 +118,7 @@ final class FormValidator
                 $variables = $evaluated['variables'];
                 $cleaned = $this->cleaner->clean(
                     nodes: $nodes,
-                    state: $sanitized,
+                    state: $data,
                     originalState: $originalState,
                     context: $context,
                     isSubmit: $isSubmit,
@@ -133,7 +133,18 @@ final class FormValidator
                     bailByDefault: $bailByDefault,
                     variables: $variables,
                 );
-                $sanitized = $cleaned;
+                $sanitized = $this->sanitizer->sanitizePayload($cleaned, $compiled['sanitizers']);
+
+                if ($sanitized !== $evaluated['state']) {
+                    $finalEvaluated = $this->evaluateFormulas(
+                        nodes: $nodes,
+                        state: $sanitized,
+                        computedVariables: $computedVariables,
+                        context: $context,
+                        today: $today,
+                    );
+                    $sanitized = $finalEvaluated['state'];
+                }
             }
         }
 
