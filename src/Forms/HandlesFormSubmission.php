@@ -34,6 +34,6 @@ trait HandlesFormSubmission
 
     private function precognitionResponse(AbstractForm $form, Request $request): Response|JsonResponse
     {
-        return PrecognitionResponse::make($request, $form->validateRequest($request));
+        return PrecognitionResponse::make($request, $form->validateRequest($request), formId: $form->id());
     }
 }

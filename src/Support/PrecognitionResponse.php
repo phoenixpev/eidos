@@ -207,16 +207,18 @@ final class PrecognitionResponse
                     $candidate['info'] = $infoBucket;
                 }
 
-                $encoded = self::base64JsonEncode($candidate);
-                if (strlen($encoded) <= $effectiveMax) {
-                    return [
-                        'header' => $encoded,
-                        'truncated' => true,
-                        'omitted' => false,
-                        'originalBytes' => $originalBytes,
-                        'finalBytes' => strlen($encoded),
-                        'droppedBuckets' => $droppedBuckets,
-                    ];
+                if (self::hasFeedbackBucket($candidate)) {
+                    $encoded = self::base64JsonEncode($candidate);
+                    if (strlen($encoded) <= $effectiveMax) {
+                        return [
+                            'header' => $encoded,
+                            'truncated' => true,
+                            'omitted' => false,
+                            'originalBytes' => $originalBytes,
+                            'finalBytes' => strlen($encoded),
+                            'droppedBuckets' => $droppedBuckets,
+                        ];
+                    }
                 }
             }
         }
@@ -234,6 +236,29 @@ final class PrecognitionResponse
                     $candidate['positive'] = $positiveBucket;
                 }
 
+                if (self::hasFeedbackBucket($candidate)) {
+                    $encoded = self::base64JsonEncode($candidate);
+                    if (strlen($encoded) <= $effectiveMax) {
+                        return [
+                            'header' => $encoded,
+                            'truncated' => true,
+                            'omitted' => false,
+                            'originalBytes' => $originalBytes,
+                            'finalBytes' => strlen($encoded),
+                            'droppedBuckets' => $droppedBuckets,
+                        ];
+                    }
+                }
+            }
+        }
+
+        // Step 3: Prune orphaned requiredWarnings tokens against exact (path, message) membership,
+        // then trim `warnings` tail-first, keep only the first message of the sole remaining warning,
+        // and finally truncate that message on a UTF-8 boundary (stripping its token for informed consent).
+        if (! isset($candidate['warnings']) && isset($candidate['requiredWarnings'])) {
+            self::syncRequiredWarnings($candidate, []);
+
+            if (self::hasFeedbackBucket($candidate)) {
                 $encoded = self::base64JsonEncode($candidate);
                 if (strlen($encoded) <= $effectiveMax) {
                     return [
@@ -248,8 +273,6 @@ final class PrecognitionResponse
             }
         }
 
-        // Step 3: Trim `warnings` tail-first (and drop matching requiredWarnings tokens),
-        // then keep only the first message of the sole remaining warning and truncate on a UTF-8 boundary.
         if (isset($candidate['warnings']) && is_array($candidate['warnings'])) {
             /** @var array<string, list<string>> $warningBucket */
             $warningBucket = $candidate['warnings'];
@@ -258,16 +281,36 @@ final class PrecognitionResponse
                 ? array_values($candidate['requiredWarnings'])
                 : [];
 
-            // Never leave orphaned tokens whose paths have no warning messages.
-            $tokenBucket = array_values(array_filter(
-                $tokenBucket,
-                static function (string $token) use ($warningBucket): bool {
-                    $path = SoftValidator::extractPathFromToken($token);
+            /** @var array<string, true> $validTokens */
+            $validTokens = [];
+            foreach ($warningBucket as $path => $messages) {
+                foreach ($messages as $message) {
+                    $validTokens[SoftValidator::tokenFor($path, $message)] = true;
+                }
+            }
 
-                    return $path !== null && isset($warningBucket[$path]);
-                },
+            // Never leave orphaned tokens that do not match an exact remaining (path, message) pair.
+            $prunedTokenBucket = array_values(array_filter(
+                $tokenBucket,
+                static fn (string $token): bool => isset($validTokens[$token]),
             ));
+            $tokensPruned = count($prunedTokenBucket) !== count($tokenBucket);
+            $tokenBucket = $prunedTokenBucket;
             self::syncRequiredWarnings($candidate, $tokenBucket);
+
+            if ($tokensPruned && self::hasFeedbackBucket($candidate)) {
+                $encoded = self::base64JsonEncode($candidate);
+                if (strlen($encoded) <= $effectiveMax) {
+                    return [
+                        'header' => $encoded,
+                        'truncated' => true,
+                        'omitted' => false,
+                        'originalBytes' => $originalBytes,
+                        'finalBytes' => strlen($encoded),
+                        'droppedBuckets' => $droppedBuckets,
+                    ];
+                }
+            }
 
             while (count($warningBucket) > 1) {
                 $lastKey = array_key_last($warningBucket);
@@ -328,6 +371,8 @@ final class PrecognitionResponse
 
                 if ($charLength > $minChars) {
                     $markDropped('warnings');
+                    // Informed consent: never emit an acknowledgement token for a truncated warning message.
+                    self::syncRequiredWarnings($candidate, []);
                     $low = $minChars;
                     $high = $charLength - 1;
                     $bestEncoded = null;
@@ -425,6 +470,16 @@ final class PrecognitionResponse
         return base64_encode(
             json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR),
         );
+    }
+
+    /**
+     * @param  array<string, mixed>  $candidate
+     */
+    private static function hasFeedbackBucket(array $candidate): bool
+    {
+        return isset($candidate['warnings'])
+            || isset($candidate['positive'])
+            || isset($candidate['info']);
     }
 
     /**

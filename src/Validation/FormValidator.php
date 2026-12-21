@@ -544,16 +544,33 @@ final class FormValidator
             return true;
         }
 
-        if (isset($allSchemaPaths[$path])) {
+        $wildcard = preg_replace('/\.\d+(?=\.|\z)/', '.*', $path);
+        $normalized = is_string($wildcard) ? $wildcard : $path;
+
+        if ($normalized !== $path && isset($allowedPaths[$normalized])) {
+            return true;
+        }
+
+        if (isset($allSchemaPaths[$path]) || ($normalized !== $path && isset($allSchemaPaths[$normalized]))) {
             return false;
         }
 
-        $wildcard = preg_replace('/\.\d+(?=\.|$)/', '.*', $path);
-        if (is_string($wildcard) && $wildcard !== $path && isset($allSchemaPaths[$wildcard])) {
-            return false;
+        $segments = explode('.', $path);
+        for ($length = count($segments) - 1; $length >= 1; $length--) {
+            $prefix = implode('.', array_slice($segments, 0, $length));
+            $prefixWildcard = preg_replace('/\.\d+(?=\.|\z)/', '.*', $prefix);
+            $normalizedPrefix = is_string($prefixWildcard) ? $prefixWildcard : $prefix;
+
+            if (isset($allowedPaths[$prefix]) || ($normalizedPrefix !== $prefix && isset($allowedPaths[$normalizedPrefix]))) {
+                return true;
+            }
+
+            if (isset($allSchemaPaths[$prefix]) || ($normalizedPrefix !== $prefix && isset($allSchemaPaths[$normalizedPrefix]))) {
+                return false;
+            }
         }
 
-        return true;
+        return false;
     }
 
     /**

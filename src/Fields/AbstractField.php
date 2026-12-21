@@ -305,6 +305,11 @@ abstract class AbstractField implements FieldContract
             $schema['excludeFromDrafts'] = true;
         }
 
+        $softValidationMode = $this->getSoftValidationMode();
+        if ($softValidationMode !== null) {
+            $schema['softValidationMode'] = $softValidationMode->value;
+        }
+
         return $schema;
     }
 

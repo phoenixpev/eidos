@@ -9,6 +9,7 @@ use Eidos\Forms\Fields\TextInput;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
 use Eidos\Forms\Forms\FormSubmissionResult;
+use Eidos\Forms\Forms\HandlesFormSubmission;
 use Eidos\Forms\Support\PrecognitionResponse;
 use Eidos\Forms\Tests\Fixtures\Models\TestUser;
 use Eidos\Forms\Validation\ActionableError;
@@ -124,6 +125,8 @@ function makeZeroArgParityForm(
                         ->required()
                         ->rules(['min:3'])
                         ->positiveMessage('Username is available (café 🚀).'),
+                    TextInput::make('vat_number')
+                        ->label('VAT Number'),
                 ];
             }
 
@@ -193,6 +196,8 @@ function makeZeroArgParityForm(
                         ->required()
                         ->rules(['min:3'])
                         ->positiveMessage('Username is available (café 🚀).'),
+                    TextInput::make('vat_number')
+                        ->label('VAT Number'),
                 ];
             }
 
@@ -245,6 +250,8 @@ function makeZeroArgParityForm(
                     ->required()
                     ->rules(['min:3'])
                     ->positiveMessage('Username is available (café 🚀).'),
+                TextInput::make('vat_number')
+                    ->label('VAT Number'),
             ];
         }
 
@@ -531,7 +538,7 @@ it('executes deterministic step 3c truncating oversized multi-byte UTF-8 warning
 
     $decoded = decodeTransportFeedbackHeader($header);
     expect($decoded['truncated'])->toBeTrue();
-    expect($decoded['requiredWarnings'])->toBe([$token]);
+    expect($decoded)->not->toHaveKey('requiredWarnings');
 
     $truncatedMessage = (string) $decoded['warnings']['notes'][0];
     expect(str_ends_with($truncatedMessage, '…'))->toBeTrue();
@@ -714,6 +721,8 @@ it('round-trips multi-byte UTF-8 emoji, CJK, and accented Latin feedback lossles
                     ->label('Username')
                     ->rules(['required'])
                     ->positiveMessage(self::POSITIVE_TEXT),
+                TextInput::make('vat_number')
+                    ->label('VAT Number'),
             ];
         }
 
@@ -1278,4 +1287,159 @@ it('rejects external post actions and cross-origin post actions while allowing s
         ->toThrow(InvalidArgumentException::class);
     expect(static fn () => $form->addExternalError('card', 'Bad', actionLabel: 'Click', actionUrl: 'https://evil.example.test/retry', actionMethod: 'post'))
         ->toThrow(InvalidArgumentException::class);
+});
+
+it('omits header instead of emitting empty {"truncated":true} when steps 1 or 2 exhaust all feedback buckets', function (): void {
+    $infoOnly = PrecognitionResponse::encodeFeedbackHeader([
+        'info' => ['i_only' => str_repeat('x', 4000)],
+    ]);
+    expect($infoOnly['header'])->toBeNull();
+    expect($infoOnly['truncated'])->toBeTrue();
+    expect($infoOnly['omitted'])->toBeTrue();
+    expect($infoOnly['finalBytes'])->toBe(0);
+    expect($infoOnly['droppedBuckets'])->toBe(['info']);
+
+    $infoAndPositive = PrecognitionResponse::encodeFeedbackHeader([
+        'positive' => ['p_only' => str_repeat('p', 2000)],
+        'info' => ['i_only' => str_repeat('i', 2000)],
+    ]);
+    expect($infoAndPositive['header'])->toBeNull();
+    expect($infoAndPositive['truncated'])->toBeTrue();
+    expect($infoAndPositive['omitted'])->toBeTrue();
+    expect($infoAndPositive['finalBytes'])->toBe(0);
+    expect($infoAndPositive['droppedBuckets'])->toBe(['info', 'positive']);
+
+    $infoAndOrphanToken = PrecognitionResponse::encodeFeedbackHeader([
+        'requiredWarnings' => [SoftValidator::tokenFor('ghost', 'Missing warning message')],
+        'info' => ['i_only' => str_repeat('z', 4000)],
+    ]);
+    expect($infoAndOrphanToken['header'])->toBeNull();
+    expect($infoAndOrphanToken['truncated'])->toBeTrue();
+    expect($infoAndOrphanToken['omitted'])->toBeTrue();
+    expect($infoAndOrphanToken['finalBytes'])->toBe(0);
+});
+
+it('prunes same-path orphaned tokens by exact (path, message) match and re-checks fit before truncating warnings', function (): void {
+    $validMsg = str_repeat('w', 200);
+    $validToken = SoftValidator::tokenFor('discount', $validMsg);
+    $samePathOrphanToken = SoftValidator::tokenFor('discount', 'Old message no longer emitted');
+
+    $withoutOrphan = PrecognitionResponse::encodeFeedbackHeader([
+        'warnings' => ['discount' => [$validMsg]],
+        'requiredWarnings' => [$validToken],
+    ]);
+    $maxBytesFittingWithoutOrphan = strlen(base64_encode(json_encode([
+        'warnings' => ['discount' => [$validMsg]],
+        'requiredWarnings' => [$validToken],
+        'truncated' => true,
+    ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR)));
+
+    expect($withoutOrphan['header'])->toBeString();
+    expect($maxBytesFittingWithoutOrphan)->toBeLessThan(PrecognitionResponse::MAX_FEEDBACK_HEADER_BYTES);
+
+    $pruned = PrecognitionResponse::encodeFeedbackHeader([
+        'warnings' => ['discount' => [$validMsg]],
+        'requiredWarnings' => [$validToken, $samePathOrphanToken],
+    ], $maxBytesFittingWithoutOrphan);
+
+    expect($pruned['omitted'])->toBeFalse();
+    expect($pruned['truncated'])->toBeTrue();
+    expect($pruned['droppedBuckets'])->toBe([]);
+
+    $decoded = decodeTransportFeedbackHeader((string) $pruned['header']);
+    expect($decoded)->toBe([
+        'warnings' => ['discount' => [$validMsg]],
+        'requiredWarnings' => [$validToken],
+        'truncated' => true,
+    ]);
+
+    // Empty warnings with orphaned tokens alongside positive feedback prunes the orphans and preserves positive.
+    $orphanTokens = [];
+    for ($i = 0; $i < 12; $i++) {
+        $orphanTokens[] = SoftValidator::tokenFor("ghost_{$i}", "Orphan {$i}");
+    }
+    $prunedEmptyWarnings = PrecognitionResponse::encodeFeedbackHeader([
+        'warnings' => [],
+        'requiredWarnings' => $orphanTokens,
+        'positive' => ['username' => 'Looks good'],
+    ], 128);
+
+    expect($prunedEmptyWarnings['omitted'])->toBeFalse();
+    expect($prunedEmptyWarnings['truncated'])->toBeTrue();
+    $decodedEmptyWarnings = decodeTransportFeedbackHeader((string) $prunedEmptyWarnings['header']);
+    expect($decodedEmptyWarnings)->toBe([
+        'positive' => ['username' => 'Looks good'],
+        'truncated' => true,
+    ]);
+});
+
+it('populates form_id in truncation warning logs on both ValidateFormController and HandlesFormSubmission routes', function (): void {
+    Log::spy();
+
+    $user = TestUser::query()->create(['name' => 'Log FormId', 'email' => 'log-formid@test.local']);
+
+    $form = new class extends AbstractForm
+    {
+        public function id(): string
+        {
+            return 'route-log-form-id';
+        }
+
+        public function configure(FormConfig $config): void
+        {
+            $config->endpoint('/route-log-trait', 'POST');
+        }
+
+        public function schema(): array
+        {
+            return [
+                NumberInput::make('discount')
+                    ->label('Discount')
+                    ->softRules(['lte:30'])
+                    ->softValidationMessages(['lte' => str_repeat('a', 4500)]),
+            ];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return $data;
+        }
+    };
+
+    $controller = new class
+    {
+        use HandlesFormSubmission;
+
+        public function __invoke(AbstractForm $form, Request $request): mixed
+        {
+            return $this->handleFormSubmission($form, $request);
+        }
+    };
+
+    Route::post('/route-log-trait', static fn (Request $request) => $controller($form, $request));
+
+    $token = $form->toInertiaProps(transportRequestFor($user))['contextToken'];
+
+    $this->actingAs($user)
+        ->withHeaders([
+            'Precognition' => 'true',
+            'X-Form-Context-Token' => $token,
+        ])
+        ->postJson('/_form-builder/route-log-form-id/validate', ['discount' => 99])
+        ->assertNoContent()
+        ->assertHeader('Precognition-Success', 'true');
+
+    $this->actingAs($user)
+        ->withHeaders([
+            'Precognition' => 'true',
+            'X-Form-Context-Token' => $token,
+        ])
+        ->postJson('/route-log-trait', ['discount' => 99])
+        ->assertNoContent()
+        ->assertHeader('Precognition-Success', 'true');
+
+    Log::shouldHaveReceived('warning')
+        ->twice()
+        ->withArgs(static fn (string $message, array $context): bool => str_contains($message, 'Precognition feedback header exceeded byte cap')
+            && $context['form_id'] === 'route-log-form-id');
 });
