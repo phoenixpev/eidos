@@ -223,6 +223,89 @@ export interface ErrorDisplayConfig {
     placement: ErrorPlacement;
 }
 
+export type FormulaBinaryOp =
+    | '+'
+    | '-'
+    | '*'
+    | '/'
+    | '%'
+    | '=='
+    | '!='
+    | '<'
+    | '<='
+    | '>'
+    | '>='
+    | '&&'
+    | '||';
+
+export type FormulaUnaryOp = '-' | '+' | '!';
+
+export type FormulaAst =
+    | { type: 'literal'; value: number | string | boolean | null }
+    | { type: 'ref'; path: string }
+    | { type: 'var'; name: string }
+    | { type: 'unary'; op: FormulaUnaryOp; arg: FormulaAst }
+    | { type: 'binary'; op: FormulaBinaryOp; left: FormulaAst; right: FormulaAst }
+    | { type: 'call'; fn: string; args: FormulaAst[] };
+
+export interface FormulaDependencies {
+    fields: string[];
+    variables: string[];
+}
+
+export interface ComputedVariableSchema {
+    name: string;
+    expression: string;
+    ast: FormulaAst;
+    dependencies: FormulaDependencies;
+}
+
+export interface FieldFormulaConfig {
+    expression: string;
+    ast: FormulaAst;
+    dependencies: FormulaDependencies;
+}
+
+export type FieldDefaultFromConfig =
+    | {
+          kind: 'field';
+          source: string;
+          map: Record<string, unknown> | null;
+          fallback: unknown;
+          showResetAction: boolean;
+      }
+    | {
+          kind: 'formula';
+          expression: string;
+          ast: FormulaAst;
+          dependencies: FormulaDependencies;
+          showResetAction: boolean;
+      };
+
+export type LookupTrigger = 'action_button' | 'on_blur' | 'debounced_change';
+
+export interface FieldLookupConfig {
+    endpoint: string;
+    trigger: LookupTrigger;
+    buttonLabel: string;
+    mapsTo: string[];
+    dependsOn: string[];
+    overwriteDirty: boolean;
+    debounceMs: number;
+    minChars: number;
+}
+
+export interface CreateOptionFormConfig {
+    formId: string;
+    endpoint: string;
+    schemaToken: string;
+    buttonLabel: string;
+    modalTitle: string;
+    prefillField: string | null;
+    modalSize: ModalSize;
+    modalMode: 'modal' | 'slide_over';
+}
+
 export interface FieldSchema {
     nodeType: 'field';
     component: string;
@@ -259,6 +342,10 @@ export interface FieldSchema {
     props: Record<string, unknown>;
     options: OptionItem[];
     remote: RemoteOptionsConfig | null;
+    formula?: FieldFormulaConfig | null;
+    defaultFrom?: FieldDefaultFromConfig | null;
+    lookup?: FieldLookupConfig | null;
+    createOptionForm?: CreateOptionFormConfig | null;
 }
 
 export interface ContainerSchema {
@@ -419,6 +506,7 @@ export interface FormSchema {
     deprecatedFields: Record<string, string>;
     schema: SchemaNode[];
     actions: ActionAreaSchema;
+    computedVariables?: ComputedVariableSchema[];
 }
 
 export interface FormFlashPayload {
@@ -428,6 +516,7 @@ export interface FormFlashPayload {
     contextToken?: string;
     message?: string;
     reloadOnly?: string[];
+    createdOption?: OptionItem | null;
 }
 
 export interface FieldComponentProps<TValue = unknown> {

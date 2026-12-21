@@ -1,5 +1,5 @@
 import type { AutosaveStatusState } from './runtime';
-import type { DraftRecord, PostSubmitBehavior } from './schema';
+import type { DraftRecord, OptionItem, PostSubmitBehavior } from './schema';
 
 export interface FormBuilderEvents {
     'field-change': [payload: { path: string; value: unknown; previousValue: unknown }];
@@ -14,7 +14,22 @@ export interface FormBuilderEvents {
     'remote-loaded': [
         payload: { path: string; count: number; page: number; hasMore: boolean },
     ];
-    'submit-success': [payload: { formId: string; postSubmit: PostSubmitBehavior }];
+    'submit-success': [
+        payload: {
+            formId: string;
+            postSubmit: PostSubmitBehavior;
+            createdOption?: OptionItem | null;
+        },
+    ];
+    'lookup-completed': [
+        payload: {
+            path: string;
+            found: boolean;
+            appliedFields: string[];
+            message: string | null;
+        },
+    ];
+    'option-created': [payload: { path: string; option: OptionItem }];
     'submit-error': [
         payload: { formId: string; errors: Record<string, string[]>; status?: number },
     ];
