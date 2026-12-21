@@ -15,6 +15,7 @@ use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Validation\Factory as ValidatorFactory;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use InvalidArgumentException;
 use JsonException;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -46,6 +47,9 @@ final class PartialSubmissionController
             : null;
         if ($handoffStage !== null) {
             $authContext['stage'] = $handoffStage;
+        }
+        if (isset($context->meta['guestContext']) && is_array($context->meta['guestContext'])) {
+            $authContext['guestContext'] = $context->meta['guestContext'];
         }
 
         $serializer = $this->container->make(SchemaSerializer::class);
@@ -124,17 +128,21 @@ final class PartialSubmissionController
 
         $sessionHash = $this->resolveSessionHash($request);
 
-        $this->partials->upsert(
-            formKey: $context->formId,
-            ownerKey: $context->ownerKey,
-            values: $values,
-            config: $partialConfig,
-            nodes: $effective['nodes'],
-            formVersion: $effective['version'],
-            lastStep: $lastStep,
-            tenantId: $context->tenantId,
-            sessionHash: $sessionHash,
-        );
+        try {
+            $this->partials->upsert(
+                formKey: $context->formId,
+                ownerKey: $context->ownerKey,
+                values: $values,
+                config: $partialConfig,
+                nodes: $effective['nodes'],
+                formVersion: $effective['version'],
+                lastStep: $lastStep,
+                tenantId: $context->tenantId,
+                sessionHash: $sessionHash,
+            );
+        } catch (InvalidArgumentException) {
+            return $this->payloadTooLargeResponse();
+        }
 
         return new Response('', 204);
     }

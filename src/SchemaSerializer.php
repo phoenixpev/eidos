@@ -341,6 +341,9 @@ final class SchemaSerializer
             $tokenMeta['linkId'] = $guestLinkMeta['linkId'];
             $tokenMeta['singleUse'] = $guestLinkMeta['singleUse'];
             $tokenMeta['guestExpiresAt'] = $guestLinkMeta['expiresAt'];
+            if ($guestLinkMeta['guestContext'] !== []) {
+                $tokenMeta['guestContext'] = $guestLinkMeta['guestContext'];
+            }
             $tokenExpiresAt = min($tokenExpiresAt, $guestLinkMeta['expiresAt']);
         }
         if ($handoffMeta !== null) {

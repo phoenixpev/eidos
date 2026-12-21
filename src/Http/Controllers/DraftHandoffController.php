@@ -67,7 +67,32 @@ final class DraftHandoffController
         }
 
         [$context, $form] = $resolved;
-        $config = $form->getConfig();
+
+        $authContext = [
+            'user' => $request->user(),
+            'record' => $form->getRecord(),
+            'form' => $form,
+            'request' => $request,
+        ];
+        $handoffStage = isset($context->meta['handoffStage']) && is_string($context->meta['handoffStage']) && trim($context->meta['handoffStage']) !== ''
+            ? trim($context->meta['handoffStage'])
+            : null;
+        if ($handoffStage !== null) {
+            $authContext['stage'] = $handoffStage;
+        }
+        if (isset($context->meta['guestContext']) && is_array($context->meta['guestContext'])) {
+            $authContext['guestContext'] = $context->meta['guestContext'];
+        }
+
+        $serializer = $this->container->make(SchemaSerializer::class);
+        $effective = $serializer->resolveEffectiveSchema(
+            form: $form,
+            request: $request,
+            context: $authContext,
+            tenantId: $context->tenantId,
+            resolveTenant: false,
+        );
+        $config = $effective['config'];
         if (! $config->handoffEnabled()) {
             return $this->errorResponse(
                 'handoff_forbidden',
@@ -126,7 +151,7 @@ final class DraftHandoffController
             ? trim($validated['toRole'])
             : null;
 
-        if ($toOwnerKey === null && $toRole === null && ! $config->allowsGuestLinks()) {
+        if ($toOwnerKey === null && $toRole === null && ! $config->allowsAnonymousHandoffs()) {
             return new JsonResponse([
                 'message' => 'The given data was invalid.',
                 'errors' => [
@@ -213,9 +238,50 @@ final class DraftHandoffController
             );
         }
 
-        $handoff = $this->handoffs->findByToken($token, $formKey, $tenantId);
-        if ($handoff === null) {
-            if (! $form->getConfig()->handoffEnabled()) {
+        $request->attributes->set(RunFormMiddleware::FORM_ATTRIBUTE, $form);
+
+        // Execute form middleware before handoff lookup, effective schema resolution, authentication, access checks, or draft decryption.
+        $handle = function (Request $req) use ($form, $formKey, $token, $tenantId): Response {
+            $handoff = $this->handoffs->findByToken($token, $formKey, $tenantId);
+            if ($handoff === null) {
+                if (! $form->getConfig()->handoffEnabled()) {
+                    return $this->errorResponse(
+                        'handoff_forbidden',
+                        'form-builder::form-builder.errors.handoff_forbidden',
+                        'You are not allowed to access this draft handoff.',
+                        403,
+                    );
+                }
+
+                return $this->errorResponse(
+                    'handoff_invalid',
+                    'form-builder::form-builder.errors.handoff_invalid',
+                    'This draft handoff link is invalid or has expired.',
+                    404,
+                );
+            }
+
+            $serializer = $this->container->make(SchemaSerializer::class);
+            $authContext = [
+                'user' => $req->user(),
+                'record' => $form->getRecord(),
+                'form' => $form,
+                'request' => $req,
+            ];
+            if ($handoff->stage !== null) {
+                $authContext['stage'] = $handoff->stage;
+            }
+
+            $effective = $serializer->resolveEffectiveSchema(
+                form: $form,
+                request: $req,
+                context: $authContext,
+                tenantId: $tenantId,
+                resolveTenant: false,
+            );
+            $effectiveConfig = $effective['config'];
+
+            if (! $effectiveConfig->handoffEnabled()) {
                 return $this->errorResponse(
                     'handoff_forbidden',
                     'form-builder::form-builder.errors.handoff_forbidden',
@@ -224,91 +290,52 @@ final class DraftHandoffController
                 );
             }
 
-            return $this->errorResponse(
-                'handoff_invalid',
-                'form-builder::form-builder.errors.handoff_invalid',
-                'This draft handoff link is invalid or has expired.',
-                404,
+            $user = $req->user();
+            if (! $effectiveConfig->allowsAnonymousHandoffs() && $user === null) {
+                return $this->errorResponse(
+                    'handoff_forbidden',
+                    'form-builder::form-builder.errors.handoff_forbidden',
+                    'You are not allowed to access this draft handoff.',
+                    403,
+                );
+            }
+
+            $actorOwnerKey = $this->tryResolveOwnerKey($req);
+            $actorRoles = is_object($user) ? $this->extractRolesFromUser($user) : [];
+            if (! $this->handoffs->verifyAccess($handoff, $actorOwnerKey, $actorRoles)) {
+                return $this->errorResponse(
+                    'handoff_forbidden',
+                    'form-builder::form-builder.errors.handoff_forbidden',
+                    'You are not allowed to access this draft handoff.',
+                    403,
+                );
+            }
+
+            $draft = $this->findDraftForHandoff($form, $handoff, $effectiveConfig->getDraftDriver());
+            if ($draft === null) {
+                return $this->draftNotFoundResponse();
+            }
+
+            $draftKey = new DraftKey(
+                formKey: $handoff->formKey,
+                ownerKey: $handoff->fromOwnerKey,
+                subjectId: $draft->subjectId ?? $handoff->subjectId,
+                tenantId: $handoff->tenantId,
             );
-        }
+            $encryptionContext = FieldEncryption::scopeContext($draftKey->scopeHash());
+            $hydratedPayload = $form->hydrateDraftPayload($draft->payload, $draft->version, $encryptionContext);
 
-        $serializer = $this->container->make(SchemaSerializer::class);
-        $authContext = [
-            'user' => $request->user(),
-            'record' => $form->getRecord(),
-            'form' => $form,
-            'request' => $request,
-        ];
-        if ($handoff->stage !== null) {
-            $authContext['stage'] = $handoff->stage;
-        }
+            $form->withDraft($handoff->draftId);
 
-        $effective = $serializer->resolveEffectiveSchema(
-            form: $form,
-            request: $request,
-            context: $authContext,
-            tenantId: $tenantId,
-            resolveTenant: false,
-        );
-        $effectiveConfig = $effective['config'];
+            $req->attributes->set(self::HANDOFF_ATTRIBUTE, [
+                'id' => $handoff->id,
+                'draftId' => $handoff->draftId,
+                'stage' => $handoff->stage,
+                'fromOwnerKey' => $handoff->fromOwnerKey,
+                'subjectId' => $handoff->subjectId ?? $draft->subjectId,
+            ]);
 
-        if (! $effectiveConfig->handoffEnabled()) {
-            return $this->errorResponse(
-                'handoff_forbidden',
-                'form-builder::form-builder.errors.handoff_forbidden',
-                'You are not allowed to access this draft handoff.',
-                403,
-            );
-        }
-
-        $user = $request->user();
-        if (! $effectiveConfig->allowsGuestLinks() && $user === null) {
-            return $this->errorResponse(
-                'handoff_forbidden',
-                'form-builder::form-builder.errors.handoff_forbidden',
-                'You are not allowed to access this draft handoff.',
-                403,
-            );
-        }
-
-        $actorOwnerKey = $this->tryResolveOwnerKey($request);
-        $actorRoles = is_object($user) ? $this->extractRolesFromUser($user) : [];
-        if (! $this->handoffs->verifyAccess($handoff, $actorOwnerKey, $actorRoles)) {
-            return $this->errorResponse(
-                'handoff_forbidden',
-                'form-builder::form-builder.errors.handoff_forbidden',
-                'You are not allowed to access this draft handoff.',
-                403,
-            );
-        }
-
-        $draft = $this->findDraftForHandoff($form, $handoff, $effectiveConfig->getDraftDriver());
-        if ($draft === null) {
-            return $this->draftNotFoundResponse();
-        }
-
-        $draftKey = new DraftKey(
-            formKey: $handoff->formKey,
-            ownerKey: $handoff->fromOwnerKey,
-            subjectId: $draft->subjectId ?? $handoff->subjectId,
-            tenantId: $handoff->tenantId,
-        );
-        $encryptionContext = FieldEncryption::scopeContext($draftKey->scopeHash());
-        $hydratedPayload = $form->hydrateDraftPayload($draft->payload, $draft->version, $encryptionContext);
-
-        $form->withDraft($handoff->draftId);
-
-        $request->attributes->set(RunFormMiddleware::FORM_ATTRIBUTE, $form);
-        $request->attributes->set(self::HANDOFF_ATTRIBUTE, [
-            'id' => $handoff->id,
-            'draftId' => $handoff->draftId,
-            'stage' => $handoff->stage,
-            'fromOwnerKey' => $handoff->fromOwnerKey,
-            'subjectId' => $handoff->subjectId ?? $draft->subjectId,
-        ]);
-
-        // GET/HEAD remain strictly read-only; claiming occurs on first draft save or form submit.
-        $respond = function (Request $req) use ($serializer, $form, $handoff, $hydratedPayload, $effective): Response {
+            // GET/HEAD remain strictly read-only; claiming occurs on first draft save or form submit.
             // Re-evaluates recipient's canSee/canEdit with `stage` context and strips unauthorized values.
             $props = $serializer->serialize(
                 form: $form,
@@ -340,14 +367,14 @@ final class DraftHandoffController
 
         $middleware = $this->resolveMiddlewareAliases($form->getEffectiveMiddleware());
         if ($middleware === []) {
-            return $respond($request);
+            return $handle($request);
         }
 
         /** @var Response $response */
         $response = (new Pipeline($this->container))
             ->send($request)
             ->through($middleware)
-            ->then($respond);
+            ->then($handle);
 
         foreach (self::SECURITY_HEADERS as $header => $value) {
             $response->headers->set($header, $value);

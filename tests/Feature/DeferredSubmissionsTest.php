@@ -18,6 +18,10 @@ use Eidos\Forms\Tests\Fixtures\Models\Project;
 use Eidos\Forms\Tests\Fixtures\Models\TestUser;
 use Illuminate\Contracts\Bus\Dispatcher as BusDispatcher;
 use Illuminate\Contracts\Queue\Job as QueueJob;
+use Illuminate\Database\ConnectionInterface;
+use Illuminate\Database\ConnectionResolverInterface;
+use Illuminate\Database\Query\Builder as QueryBuilder;
+use Illuminate\Database\SQLiteConnection;
 use Illuminate\Http\Request;
 use Illuminate\Session\ArraySessionHandler;
 use Illuminate\Session\Store;
@@ -25,6 +29,7 @@ use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Schema;
 
 afterEach(function (): void {
     FormBuilder::resolveTenantUsing(null);
@@ -763,4 +768,185 @@ it('reserves quota atomically on deferred enqueue without double-counting, persi
     expect($failedClosedRow->status)->toBe('failed');
     expect($failedClosedRow->error_message)->toBe('form_closed');
     expect($store->toStatusArray($failedClosedRow)['error'])->toBe('This form is not currently accepting submissions.');
+});
+
+it('wraps createOrFind() inserts in a SAVEPOINT inside outer transactions and honors non-default connection names', function (): void {
+    Queue::fake();
+
+    // 1. Force a unique-constraint collision on insert inside an outer transaction:
+    //    the nested transaction SAVEPOINT keeps the outer transaction alive and returns created: false.
+    $realConnection = DB::connection();
+    $state = (object) ['firstCalls' => 0];
+    $proxyConnection = new class($realConnection, $state) extends SQLiteConnection
+    {
+        public function __construct(
+            private readonly SQLiteConnection $base,
+            private readonly object $state,
+        ) {
+            parent::__construct($base->getPdo(), $base->getDatabaseName(), $base->getTablePrefix(), $base->getConfig());
+        }
+
+        public function query(): QueryBuilder
+        {
+            return new class($this, $this->getQueryGrammar(), $this->getPostProcessor(), $this->state) extends QueryBuilder
+            {
+                public function __construct(
+                    ConnectionInterface $connection,
+                    $grammar,
+                    $processor,
+                    private readonly object $state,
+                ) {
+                    parent::__construct($connection, $grammar, $processor);
+                }
+
+                public function first($columns = ['*'])
+                {
+                    $this->state->firstCalls++;
+                    // Miss the duplicate call's pre-insert SELECT once to force the INSERT unique-constraint race path.
+                    if ($this->state->firstCalls === 3) {
+                        return null;
+                    }
+
+                    return parent::first($columns);
+                }
+            };
+        }
+    };
+    $proxyResolver = new class($proxyConnection) implements ConnectionResolverInterface
+    {
+        public function __construct(private readonly SQLiteConnection $proxy) {}
+
+        public function connection($name = null): ConnectionInterface
+        {
+            return $this->proxy;
+        }
+
+        public function getDefaultConnection(): string
+        {
+            return 'testing';
+        }
+
+        public function setDefaultConnection($name): void {}
+    };
+
+    $racyStore = new DeferredSubmissionStore($proxyResolver);
+
+    $result = $proxyConnection->transaction(static function () use ($racyStore): array {
+        $initial = $racyStore->createOrFind(
+            tenantId: 'tenant-sp',
+            formKey: 'deferred-queued-form',
+            formClass: DeferredTestQueuedForm::class,
+            formVersion: 1,
+            ownerKey: 'user:1',
+            actorType: null,
+            actorId: null,
+            subjectType: null,
+            subjectId: null,
+            actionName: null,
+            idempotencyKey: 'idem-savepoint-race',
+            status: 'queued',
+            queueConnection: null,
+            queueName: null,
+            scheduledFor: null,
+            maxAttempts: 3,
+            envelope: ['validated' => ['title' => 'First']],
+        );
+
+        $duplicate = $racyStore->createOrFind(
+            tenantId: 'tenant-sp',
+            formKey: 'deferred-queued-form',
+            formClass: DeferredTestQueuedForm::class,
+            formVersion: 1,
+            ownerKey: 'user:1',
+            actorType: null,
+            actorId: null,
+            subjectType: null,
+            subjectId: null,
+            actionName: null,
+            idempotencyKey: 'idem-savepoint-race',
+            status: 'queued',
+            queueConnection: null,
+            queueName: null,
+            scheduledFor: null,
+            maxAttempts: 3,
+            envelope: ['validated' => ['title' => 'Duplicate']],
+        );
+
+        // Subsequent write in the SAME outer transaction proves outer tx was not aborted.
+        Project::query()->create(['title' => 'Outer Tx Survived', 'status' => 'ok']);
+
+        return ['initial' => $initial, 'duplicate' => $duplicate];
+    });
+
+    expect($result['initial']['created'])->toBeTrue();
+    expect($result['duplicate']['created'])->toBeFalse();
+    expect($result['duplicate']['row']->id)->toBe($result['initial']['row']->id);
+    expect($state->firstCalls)->toBe(4);
+    expect(Project::query()->where('title', 'Outer Tx Survived')->exists())->toBeTrue();
+
+    // 2. Non-default connectionName is honored by both DeferredSubmissionStore::createOrFind() and AbstractForm::submit().
+    config()->set('database.connections.deferred_alt', [
+        'driver' => 'sqlite',
+        'database' => ':memory:',
+        'prefix' => '',
+        'foreign_key_constraints' => true,
+    ]);
+    DB::purge('deferred_alt');
+
+    $previousDefault = DB::getDefaultConnection();
+    try {
+        DB::setDefaultConnection('deferred_alt');
+        $migration = require __DIR__.'/../../database/migrations/create_form_deferred_submissions_table.php.stub';
+        $migration->up();
+        Schema::connection('deferred_alt')->create('projects', static function ($table): void {
+            $table->id();
+            $table->string('title');
+            $table->string('status')->default('draft');
+            $table->timestamps();
+        });
+    } finally {
+        DB::setDefaultConnection($previousDefault);
+    }
+
+    $store = app(DeferredSubmissionStore::class);
+    $altRecord = $store->createOrFind(
+        tenantId: null,
+        formKey: 'deferred-queued-form',
+        formClass: DeferredTestQueuedForm::class,
+        formVersion: 1,
+        ownerKey: 'user:alt',
+        actorType: null,
+        actorId: null,
+        subjectType: null,
+        subjectId: null,
+        actionName: null,
+        idempotencyKey: 'idem-alt-conn',
+        status: 'queued',
+        queueConnection: null,
+        queueName: null,
+        scheduledFor: null,
+        maxAttempts: 2,
+        envelope: ['validated' => ['title' => 'Alt Conn']],
+        connectionName: 'deferred_alt',
+    );
+    expect($altRecord['created'])->toBeTrue();
+    expect(DB::connection('deferred_alt')->table('form_deferred_submissions')->where('id', $altRecord['row']->id)->exists())->toBeTrue();
+    expect(DB::connection('testing')->table('form_deferred_submissions')->where('id', $altRecord['row']->id)->exists())->toBeFalse();
+
+    // AbstractForm::submit() passes $this->record?->getConnectionName() to createOrFind().
+    $altProject = new Project;
+    $altProject->setConnection('deferred_alt');
+    $altProject->forceFill(['title' => 'Alt Project', 'status' => 'draft'])->save();
+
+    $user = TestUser::query()->create(['name' => 'Alt User', 'email' => 'alt-conn@test.local']);
+    $form = DeferredTestQueuedForm::make()->forRecord($altProject);
+    $token = $form->toInertiaProps(deferredRequestFor($user))['contextToken'];
+    $resp = $form->submit(deferredRequestFor($user, 'POST', '/submit', [
+        'contextToken' => $token,
+        'title' => 'Alt Form Submission',
+    ], json: true));
+    $altSubId = (string) $resp->getData(true)['receipt']['submissionId'];
+
+    expect(DB::connection('deferred_alt')->table('form_deferred_submissions')->where('id', $altSubId)->exists())->toBeTrue();
+    expect(DB::connection('testing')->table('form_deferred_submissions')->where('id', $altSubId)->exists())->toBeFalse();
 });
