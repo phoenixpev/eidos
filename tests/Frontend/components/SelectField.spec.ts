@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import FormField from '@/components/core/FormField.vue';
 import { FORM_MODAL_DEPTH_KEY } from '@/components/core/FormModal.vue';
 import FormProvider from '@/components/core/FormProvider.vue';
+import ComboboxField from '@/components/fields/ComboboxField.vue';
 import SelectField from '@/components/fields/SelectField.vue';
 import { EMPTY_SELECT_SENTINEL } from '@/registry/constants';
 import type { CreateOptionFormConfig, FieldSchema, FormSchema } from '@/types';
@@ -1315,5 +1316,156 @@ describe('SelectField', () => {
         );
         expect(readonlyWrapper.findComponent({ name: 'SelectRoot' }).exists()).toBe(true);
         expect(readonlyWrapper.find('[data-slot="create-option-button"]').exists()).toBe(false);
+    });
+
+    it('focuses + Create new when non-searchable SelectField opens with zero options (static and remote empty)', async () => {
+        const staticWrapper = track(
+            mount(SelectField, {
+                attachTo: document.body,
+                props: {
+                    field: makeSelectField({
+                        name: 'client_id',
+                        path: 'client_id',
+                        label: 'Client',
+                        options: [],
+                        props: { searchable: false, clearable: true },
+                        createOptionForm: makeCreateOptionConfig(),
+                    }),
+                    modelValue: null,
+                    id: 'fb-static-empty-create',
+                    errors: [],
+                    disabled: false,
+                    readonly: false,
+                    required: false,
+                    loading: false,
+                },
+            }),
+        );
+
+        await staticWrapper.get('#fb-static-empty-create').trigger('click');
+
+        await vi.waitFor(
+            () => {
+                const listbox = document.body.querySelector('[role="listbox"]') as HTMLElement | null;
+                const createBtn = document.body.querySelector(
+                    '[data-slot="create-option-button"]',
+                ) as HTMLButtonElement | null;
+                expect(listbox).not.toBeNull();
+                expect(createBtn).not.toBeNull();
+                expect(listbox?.contains(createBtn)).toBe(false);
+                expect(document.activeElement).toBe(createBtn);
+            },
+            { timeout: 3000 },
+        );
+        staticWrapper.unmount();
+
+        const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+            new Response(
+                JSON.stringify({
+                    data: [],
+                    meta: { current_page: 1, per_page: 20, has_more: false, total: 0 },
+                }),
+                { status: 200, headers: { 'content-type': 'application/json' } },
+            ),
+        );
+        vi.stubGlobal('fetch', fetchMock);
+
+        const remoteWrapper = track(
+            mount(SelectField, {
+                attachTo: document.body,
+                props: {
+                    field: makeSelectField({
+                        name: 'client_id',
+                        path: 'client_id',
+                        label: 'Client',
+                        options: [],
+                        remote: {
+                            endpoint: '/_form-builder/demo/fields/client_id/options',
+                            dependsOn: [],
+                            dependencyBehavior: 'clear_and_refetch',
+                            searchable: false,
+                            minChars: 0,
+                            debounceMs: 0,
+                            paginated: false,
+                            perPage: 20,
+                            optionTemplate: 'simple',
+                            waitingPlaceholder: null,
+                            hydratedSelected: [],
+                        },
+                        createOptionForm: makeCreateOptionConfig(),
+                    }),
+                    modelValue: null,
+                    id: 'fb-remote-empty-create',
+                    errors: [],
+                    disabled: false,
+                    readonly: false,
+                    required: false,
+                    loading: false,
+                },
+            }),
+        );
+
+        await remoteWrapper.get('#fb-remote-empty-create').trigger('click');
+
+        await vi.waitFor(
+            () => {
+                expect(fetchMock).toHaveBeenCalledTimes(1);
+                const createBtn = document.body.querySelector(
+                    '[data-slot="create-option-button"]',
+                ) as HTMLButtonElement | null;
+                expect(createBtn).not.toBeNull();
+                expect(document.activeElement).toBe(createBtn);
+            },
+            { timeout: 3000 },
+        );
+    });
+
+    it('renders ComboboxField + Create new outside role="listbox" as a normal sibling in single and multiple modes with persistent polite live region', async () => {
+        for (const multiple of [false, true]) {
+            const id = multiple ? 'fb-combo-create-multi' : 'fb-combo-create-single';
+            const wrapper = track(
+                mount(ComboboxField, {
+                    attachTo: document.body,
+                    props: {
+                        field: makeSelectField({
+                            component: 'combobox',
+                            name: 'client_id',
+                            path: 'client_id',
+                            label: 'Client',
+                            options: [{ value: 1, label: 'Existing Client' }],
+                            props: { multiple, clearable: true },
+                            remote: null,
+                            createOptionForm: makeCreateOptionConfig(),
+                        }),
+                        modelValue: multiple ? [] : null,
+                        id,
+                        errors: [],
+                        disabled: false,
+                        readonly: false,
+                        required: false,
+                        loading: false,
+                    },
+                }),
+            );
+
+            // Button and persistent polite live region exist before the popup opens.
+            const createBtn = wrapper.get('button[data-slot="create-option-button"]');
+            expect(createBtn.attributes('type')).toBe('button');
+            expect(createBtn.attributes('tabindex')).toBeUndefined();
+            expect(createBtn.text()).toContain('+ Create new');
+            expect(wrapper.find('span.sr-only[aria-live="polite"]').exists()).toBe(true);
+            expect(wrapper.find('p[aria-live]').exists()).toBe(false);
+            expect(wrapper.get('.space-y-2').element.contains(createBtn.element)).toBe(true);
+
+            // Open the listbox popup and verify the create button stays strictly outside role="listbox".
+            await wrapper.get('button[aria-label="Toggle options"]').trigger('click');
+            await vi.waitFor(() => {
+                expect(document.body.querySelector('[role="listbox"]')).not.toBeNull();
+            });
+
+            const listbox = document.body.querySelector('[role="listbox"]') as HTMLElement;
+            expect(listbox.contains(createBtn.element)).toBe(false);
+            wrapper.unmount();
+        }
     });
 });

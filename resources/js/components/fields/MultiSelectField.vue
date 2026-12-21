@@ -802,10 +802,12 @@ const activeOptionId = computed<string | undefined>(() => {
                     {{ selectedValues.length }} / {{ maxSelected }} selected
                 </p>
 
+                <span v-if="canCreateOption" class="sr-only" aria-live="polite">
+                    {{ createStatusMessage ?? '' }}
+                </span>
+
                 <p
                     v-if="createStatusMessage"
-                    role="status"
-                    aria-live="polite"
                     class="text-fb-muted text-start text-xs"
                 >
                     {{ createStatusMessage }}

@@ -60,6 +60,7 @@ const searchInputRef = useTemplateRef<HTMLInputElement>('searchInput');
 const triggerRef = useTemplateRef<HTMLButtonElement>('triggerEl');
 const listboxRef = useTemplateRef<HTMLElement>('listboxEl');
 const footerContainerRef = useTemplateRef<HTMLElement>('footerContainerEl');
+const createButtonContainerRef = useTemplateRef<HTMLElement>('createButtonContainerEl');
 let focusRafId: number | null = null;
 let isUnmounted = false;
 
@@ -521,6 +522,18 @@ function focusFooterButton(): void {
     });
 }
 
+function focusCreateButton(): void {
+    void nextTick(() => {
+        if (isUnmounted) {
+            return;
+        }
+        const btn = createButtonContainerRef.value?.querySelector<HTMLButtonElement>(
+            'button[data-slot="create-option-button"]:not([disabled])',
+        );
+        btn?.focus();
+    });
+}
+
 function selectPopoverOption(opt: OptionItem): void {
     if (isControlDisabled.value || opt.disabled) {
         return;
@@ -631,6 +644,8 @@ function handlePopoverOpenAutoFocus(event: Event): void {
         focusActiveOption();
     } else if (remote.error.value) {
         focusFooterButton();
+    } else if (canCreateOption.value) {
+        focusCreateButton();
     }
 }
 
@@ -704,6 +719,8 @@ watch(
             } else if (flatDisplayOptions.value.length > 0) {
                 activeIndex.value = findPreferredIndex();
                 focusActiveOption();
+            } else if (canCreateOption.value) {
+                focusCreateButton();
             }
         });
     },
@@ -727,6 +744,8 @@ watch(open, (isOpen) => {
                     focusActiveOption();
                 } else if (remote.error.value) {
                     focusFooterButton();
+                } else if (canCreateOption.value) {
+                    focusCreateButton();
                 }
             };
             if (typeof requestAnimationFrame === 'function') {
@@ -1076,6 +1095,7 @@ watch(
 
                             <div
                                 v-if="canCreateOption && createConfig"
+                                ref="createButtonContainerEl"
                                 class="border-fb-border border-t p-1.5"
                             >
                                 <button

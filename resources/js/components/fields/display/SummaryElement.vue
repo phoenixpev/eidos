@@ -177,7 +177,11 @@ const entries = computed<SummaryEntry[]>(() => {
                 continue;
             }
 
-            if (node.component === 'hidden' || node.component === 'password') {
+            if (
+                node.component === 'hidden' ||
+                node.component === 'password' ||
+                node.props.sensitive === true
+            ) {
                 continue;
             }
             if (exclude.has(node.path) || (include && !include.has(node.path))) {

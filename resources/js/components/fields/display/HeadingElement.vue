@@ -51,7 +51,7 @@ const description = computed<string | null>(() => {
         return null;
     }
     const interpolated = runtime ? runtime.interpolate(raw, rowScope.value) : raw;
-    return interpolated.length > 0 ? interpolated : null;
+    return interpolated.trim().length > 0 ? interpolated : null;
 });
 </script>
 
@@ -59,6 +59,7 @@ const description = computed<string | null>(() => {
     <div :data-form-field="node.path" class="space-y-1 text-start">
         <component
             :is="headingTag"
+            v-if="headingText.trim().length > 0"
             :class="cn('text-fb-foreground max-w-[72ch]', HEADING_CLASSES[resolvedLevel] ?? HEADING_CLASSES[2])"
         >
             {{ headingText }}
