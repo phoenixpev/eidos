@@ -156,6 +156,18 @@ final class ConditionsAndRemoteForm extends AbstractForm
                     ->default([1, 2])
                     ->hint('Selected tags remain pinned across searches and pagination.'),
             ]),
+
+            Section::make('Non-Searchable Remote Select', 'primary_tag_section')->schema([
+                Select::make('primary_tag_id')
+                    ->label('Primary Tag')
+                    ->placeholder('Select a primary tag')
+                    ->remoteOptions(TagOptionsProvider::class)
+                    ->searchable(false)
+                    ->paginated(true, 4)
+                    ->clearable()
+                    ->optionTemplate(OptionTemplate::BadgeRow)
+                    ->hint('Non-searchable paginated remote select (PopoverRoot with Tab-reachable Load more).'),
+            ]),
         ];
     }
 
