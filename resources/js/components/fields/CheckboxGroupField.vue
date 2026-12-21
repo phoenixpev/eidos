@@ -6,10 +6,21 @@ import { useRemoteOptions } from '../../composables/useRemoteOptions';
 import { cn } from '../../engine/cn';
 import type { FieldComponentProps, OptionItem } from '../../types';
 import FieldWrapper from './shared/FieldWrapper.vue';
-import OptionTemplateRenderer from './shared/OptionTemplateRenderer.vue';
+import OptionTemplateRenderer, {
+    appendAllowOtherOption,
+    applyExclusiveSelection,
+    findOtherEntry,
+    formatClearedAnnouncement,
+    getMultiEntryValue,
+    readMultiOtherText,
+    resolveAllowOtherConfig,
+    resolveExclusiveOptions,
+    type OptionOtherValue,
+} from './shared/OptionTemplateRenderer.vue';
 import RemoteOptionsFooter from './shared/RemoteOptionsFooter.vue';
 
-type MultiValue = Array<string | number>;
+type MultiValueItem = string | number | OptionOtherValue;
+type MultiValue = MultiValueItem[];
 
 const props = defineProps<FieldComponentProps<MultiValue | null>>();
 
@@ -23,6 +34,7 @@ const runtime = useOptionalFormRuntime();
 const rowScope = useRepeaterRow();
 
 const localSearch = shallowRef('');
+const exclusiveAnnouncement = shallowRef('');
 
 const isRemote = computed(() => props.field.remote !== null);
 const isSearchable = computed(() =>
@@ -61,9 +73,26 @@ const effectiveFieldState = computed(() =>
     runtime ? runtime.getFieldState(props.field, rowScope.value) : null,
 );
 
+const allowOtherConfig = computed(() => resolveAllowOtherConfig(props.field.props));
+const exclusiveOptions = computed(() => resolveExclusiveOptions(props.field.props));
+
 const selectedValues = computed<MultiValue>(() =>
     Array.isArray(props.modelValue) ? props.modelValue : [],
 );
+const selectedScalarValues = computed<Array<string | number>>(() =>
+    selectedValues.value.map(getMultiEntryValue),
+);
+const isOtherSelected = computed<boolean>(
+    () =>
+        allowOtherConfig.value !== null &&
+        selectedScalarValues.value.includes(allowOtherConfig.value.sentinel),
+);
+const otherText = computed<string>(() =>
+    allowOtherConfig.value
+        ? readMultiOtherText(selectedValues.value, allowOtherConfig.value.sentinel)
+        : '',
+);
+const otherInputId = computed(() => `${props.id}-other`);
 
 const remote = useRemoteOptions({
     path: () => props.field.path,
@@ -73,12 +102,22 @@ const remote = useRemoteOptions({
     rowScope: () => rowScope.value,
     visible: () => effectiveFieldState.value?.visible ?? true,
     fetchAllowed: () => effectiveFieldState.value?.fetchAllowed ?? true,
-    currentValue: () => selectedValues.value,
+    currentValue: () => selectedScalarValues.value,
     onClearValue: () => {
+        exclusiveAnnouncement.value = '';
         emit('update:modelValue', []);
     },
     onFilterValues: (validValues) => {
-        emit('update:modelValue', validValues);
+        const sentinel = allowOtherConfig.value?.sentinel;
+        const existingOther = sentinel
+            ? findOtherEntry(selectedValues.value, sentinel)
+            : null;
+        if (existingOther === null) {
+            emit('update:modelValue', validValues);
+            return;
+        }
+        const withoutSentinel = validValues.filter((val) => val !== sentinel);
+        emit('update:modelValue', [...withoutSentinel, existingOther]);
     },
     onLoaded: (payload) => {
         runtime?.emitEvent('remote-loaded', payload);
@@ -96,11 +135,12 @@ onMounted(() => {
     }
 });
 
-const sourceOptions = computed<OptionItem[]>(() =>
-    isRemote.value
+const sourceOptions = computed<OptionItem[]>(() => {
+    const base = isRemote.value
         ? remote.optionsWithPinned.value
-        : (effectiveFieldState.value?.options ?? props.field.options),
-);
+        : (effectiveFieldState.value?.options ?? props.field.options);
+    return appendAllowOtherOption(base, allowOtherConfig.value);
+});
 
 const optionMap = computed(() => {
     const map = new Map<string, OptionItem>();
@@ -117,22 +157,19 @@ const visibleOptions = computed<OptionItem[]>(() => {
     if (isRemote.value) {
         // Pinned selected items stay at the front via remote.optionsWithPinned
         // Ensure any currently selected value without a hydrated option still stays visible
+        const base = sourceOptions.value;
         const existingKeys = new Set(
-            remote.optionsWithPinned.value.map(
-                (opt) => `${typeof opt.value}:${String(opt.value)}`,
-            ),
+            base.map((opt) => `${typeof opt.value}:${String(opt.value)}`),
         );
         const fallbacks: OptionItem[] = [];
-        for (const val of selectedValues.value) {
+        for (const val of selectedScalarValues.value) {
             const key = `${typeof val}:${String(val)}`;
             if (!existingKeys.has(key)) {
                 existingKeys.add(key);
                 fallbacks.push({ value: val, label: String(val) });
             }
         }
-        return fallbacks.length > 0
-            ? [...fallbacks, ...remote.optionsWithPinned.value]
-            : remote.optionsWithPinned.value;
+        return fallbacks.length > 0 ? [...fallbacks, ...base] : base;
     }
 
     const term = localSearch.value.trim().toLowerCase();
@@ -155,16 +192,48 @@ const selectableVisibleOptions = computed<OptionItem[]>(() =>
     visibleOptions.value.filter((opt) => !opt.disabled),
 );
 
+const selectAllCandidates = computed<OptionItem[]>(() =>
+    selectableVisibleOptions.value.filter(
+        (opt) => !exclusiveOptions.value.has(String(opt.value)),
+    ),
+);
+
 const allVisibleSelected = computed<boolean>(() => {
-    const selectable = selectableVisibleOptions.value;
+    const selectable = selectAllCandidates.value;
     return selectable.length > 0 && selectable.every((opt) => isSelected(opt.value));
 });
+
+function announceCleared(
+    selectedLabel: string | null,
+    clearedValues: Array<string | number>,
+): void {
+    const labels = clearedValues.map((val) => {
+        const found = optionMap.value.get(`${typeof val}:${String(val)}`);
+        return found ? found.label : String(val);
+    });
+    exclusiveAnnouncement.value = formatClearedAnnouncement(selectedLabel, labels);
+}
+
+function pinRemoteSelection(next: MultiValue): void {
+    if (!isRemote.value) {
+        return;
+    }
+    const pinned: OptionItem[] = [];
+    for (const entry of next) {
+        const scalar = getMultiEntryValue(entry);
+        const found = optionMap.value.get(`${typeof scalar}:${String(scalar)}`);
+        if (found) {
+            pinned.push(found);
+        }
+    }
+    remote.pinSelected(pinned);
+}
 
 function toggleSelectAll(): void {
     if (isControlDisabled.value) {
         return;
     }
-    const selectable = selectableVisibleOptions.value;
+    const selectable = selectAllCandidates.value;
     if (selectable.length === 0) {
         return;
     }
@@ -173,33 +242,44 @@ function toggleSelectAll(): void {
         const removeKeys = new Set(
             selectable.map((opt) => `${typeof opt.value}:${String(opt.value)}`),
         );
-        next = selectedValues.value.filter(
-            (val) => !removeKeys.has(`${typeof val}:${String(val)}`),
-        );
+        next = selectedValues.value.filter((entry) => {
+            const val = getMultiEntryValue(entry);
+            return !removeKeys.has(`${typeof val}:${String(val)}`);
+        });
+        exclusiveAnnouncement.value = '';
     } else {
-        const existingKeys = new Set(
-            selectedValues.value.map((val) => `${typeof val}:${String(val)}`),
-        );
-        const toAdd = selectable
-            .filter((opt) => !existingKeys.has(`${typeof opt.value}:${String(opt.value)}`))
-            .map((opt) => opt.value);
-        next = [...selectedValues.value, ...toAdd];
-    }
-    emit('update:modelValue', next);
-    if (isRemote.value) {
-        const pinned: OptionItem[] = [];
-        for (const val of next) {
-            const found = optionMap.value.get(`${typeof val}:${String(val)}`);
-            if (found) {
-                pinned.push(found);
+        const clearedValues: Array<string | number> = [];
+        const base: MultiValue = [];
+        for (const entry of selectedValues.value) {
+            const val = getMultiEntryValue(entry);
+            if (exclusiveOptions.value.has(String(val))) {
+                clearedValues.push(val);
+            } else {
+                base.push(entry);
             }
         }
-        remote.pinSelected(pinned);
+        const existingKeys = new Set(
+            base.map((entry) => {
+                const val = getMultiEntryValue(entry);
+                return `${typeof val}:${String(val)}`;
+            }),
+        );
+        const toAdd: MultiValue = selectable
+            .filter((opt) => !existingKeys.has(`${typeof opt.value}:${String(opt.value)}`))
+            .map((opt): MultiValueItem =>
+                allowOtherConfig.value && opt.value === allowOtherConfig.value.sentinel
+                    ? { value: allowOtherConfig.value.sentinel, other: '' }
+                    : opt.value,
+            );
+        next = [...base, ...toAdd];
+        announceCleared(null, clearedValues);
     }
+    emit('update:modelValue', next);
+    pinRemoteSelection(next);
 }
 
 function isSelected(value: string | number): boolean {
-    return selectedValues.value.includes(value);
+    return selectedScalarValues.value.includes(value);
 }
 
 function optionDomId(value: string | number, index: number): string {
@@ -215,24 +295,48 @@ function toggleOption(opt: OptionItem, checkedState: unknown): void {
     const exists = isSelected(opt.value);
     let next: MultiValue;
     if (shouldCheck && !exists) {
-        next = [...selectedValues.value, opt.value];
+        const addedEntry: MultiValueItem =
+            allowOtherConfig.value && opt.value === allowOtherConfig.value.sentinel
+                ? { value: allowOtherConfig.value.sentinel, other: '' }
+                : opt.value;
+        const result = applyExclusiveSelection(
+            selectedValues.value,
+            addedEntry,
+            exclusiveOptions.value,
+        );
+        next = result.next;
+        announceCleared(opt.label, result.clearedValues);
     } else if (!shouldCheck && exists) {
-        next = selectedValues.value.filter((v) => v !== opt.value);
+        next = selectedValues.value.filter(
+            (entry) => getMultiEntryValue(entry) !== opt.value,
+        );
+        exclusiveAnnouncement.value = '';
     } else {
         return;
     }
 
     emit('update:modelValue', next);
-    if (isRemote.value) {
-        const pinned: OptionItem[] = [];
-        for (const val of next) {
-            const found = optionMap.value.get(`${typeof val}:${String(val)}`);
-            if (found) {
-                pinned.push(found);
-            }
-        }
-        remote.pinSelected(pinned);
+    pinRemoteSelection(next);
+}
+
+function handleOtherTextInput(event: Event): void {
+    const cfg = allowOtherConfig.value;
+    if (!cfg || isControlDisabled.value) {
+        return;
     }
+    const target = event.target as HTMLInputElement;
+    const nextEntry: OptionOtherValue = {
+        value: cfg.sentinel,
+        other: target.value,
+    };
+    const idx = selectedValues.value.findIndex(
+        (entry) => getMultiEntryValue(entry) === cfg.sentinel,
+    );
+    const next: MultiValue =
+        idx >= 0
+            ? selectedValues.value.map((entry, i) => (i === idx ? nextEntry : entry))
+            : [...selectedValues.value, nextEntry];
+    emit('update:modelValue', next);
 }
 
 function handleSearchInput(event: Event): void {
@@ -243,14 +347,11 @@ function handleSearchInput(event: Event): void {
     }
 }
 
-watch(
-    () => props.modelValue,
-    (next) => {
-        if (isRemote.value) {
-            remote.syncSelectedFromValues(next);
-        }
-    },
-);
+watch(selectedScalarValues, (next) => {
+    if (isRemote.value) {
+        remote.syncSelectedFromValues(next);
+    }
+});
 </script>
 
 <template>
@@ -274,7 +375,7 @@ watch(
                 class="space-y-2.5"
             >
                 <div
-                    v-if="(isSearchable || (showSelectAll && selectableVisibleOptions.length > 0)) && !remote.isWaiting.value"
+                    v-if="(isSearchable || (showSelectAll && selectAllCandidates.length > 0)) && !remote.isWaiting.value"
                     class="flex items-center gap-2"
                 >
                     <input
@@ -288,7 +389,7 @@ watch(
                         @input="handleSearchInput"
                     />
                     <button
-                        v-if="showSelectAll && selectableVisibleOptions.length > 0"
+                        v-if="showSelectAll && selectAllCandidates.length > 0"
                         type="button"
                         :disabled="isControlDisabled"
                         class="fb-touch-target text-fb-primary hover:underline focus-visible:ring-fb-ring ms-auto shrink-0 rounded-sm px-1 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2"
@@ -363,6 +464,49 @@ watch(
                         </span>
                     </label>
                 </div>
+
+                <div
+                    v-if="allowOtherConfig && isOtherSelected"
+                    class="space-y-1"
+                >
+                    <label
+                        :for="otherInputId"
+                        class="text-fb-foreground block text-start text-xs font-medium"
+                    >
+                        Specify {{ allowOtherConfig.label }}
+                    </label>
+                    <input
+                        :id="otherInputId"
+                        type="text"
+                        data-slot="other-input"
+                        :value="otherText"
+                        :placeholder="allowOtherConfig.placeholder"
+                        :disabled="isControlDisabled"
+                        :readonly="readonly"
+                        :aria-describedby="describedBy"
+                        :aria-invalid="invalid"
+                        :class="
+                            cn(
+                                'border-fb-border bg-fb-surface text-fb-foreground placeholder:text-fb-muted focus-visible:ring-fb-ring w-full rounded-[var(--radius-fb-input)] border px-3 py-1.5 text-sm transition-colors motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 disabled:cursor-not-allowed disabled:opacity-60',
+                                invalid && 'border-fb-danger focus-visible:ring-fb-danger',
+                                readonly && 'bg-fb-surface-muted/60',
+                            )
+                        "
+                        @input="handleOtherTextInput"
+                        @blur="emit('blur', $event)"
+                        @focus="emit('focus', $event)"
+                    />
+                </div>
+
+                <span
+                    v-if="exclusiveOptions.size > 0"
+                    class="sr-only"
+                    role="status"
+                    aria-live="polite"
+                    aria-atomic="true"
+                >
+                    {{ exclusiveAnnouncement }}
+                </span>
 
                 <RemoteOptionsFooter
                     v-if="isRemote"
