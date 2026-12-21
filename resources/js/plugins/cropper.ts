@@ -1,0 +1,16 @@
+export {
+    default as ImageCropModal,
+    CROP_MIN_ZOOM,
+    CROP_MAX_ZOOM,
+    CROP_ZOOM_STEP,
+    DEFAULT_CROP_ASPECT_TOLERANCE,
+    computeCropRect,
+    getRotatedDimensions,
+    clampCropPan,
+    resolveCropOutputType,
+    buildCroppedFilename,
+    type ImageCropModalProps,
+    type CropGeometryInput,
+    type CropRect,
+    type CropOutputMime,
+} from './cropper/ImageCropModal.vue';
