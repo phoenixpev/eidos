@@ -97,8 +97,22 @@ export function createMergedRegistry(
     return merged;
 }
 
+export function isSchemaReadOnlyOrClosed(schema: {
+    mode: string;
+    availability?: { open: boolean } | null;
+}): boolean {
+    return (
+        schema.mode === 'view' ||
+        schema.mode === 'comparison' ||
+        schema.availability?.open === false
+    );
+}
+
 export function handleFormSubmit(runtime: FormBuilderRuntime): void {
-    if (runtime.schema.value.mode === 'view' || runtime.pendingConfirmAction.value !== null) {
+    if (
+        isSchemaReadOnlyOrClosed(runtime.schema.value) ||
+        runtime.pendingConfirmAction.value !== null
+    ) {
         return;
     }
 
@@ -175,12 +189,11 @@ const mergedRegistry = createMergedRegistry(parentRegistry, {
     theme: props.theme,
 });
 
+const isReadOnlyOrClosed = computed<boolean>(() => isSchemaReadOnlyOrClosed(props.schema));
+
 provideFormBuilderPlugin({ registry: mergedRegistry });
 provide(FORM_SLOTS_KEY, slots);
-provide(
-    FORM_VIEW_MODE_KEY,
-    computed(() => props.schema.mode === 'view'),
-);
+provide(FORM_VIEW_MODE_KEY, isReadOnlyOrClosed);
 
 provideHeadingLevel(
     () => props.baseHeadingLevel ?? props.theme?.baseHeadingLevel ?? DEFAULT_BASE_HEADING_LEVEL,
@@ -238,6 +251,12 @@ const runtime = useFormBuilder(() => props.schema, {
                 break;
             case 'receipt-shown':
                 emit('receipt-shown', args[0] as FormBuilderEvents['receipt-shown'][0]);
+                break;
+            case 'review-comment':
+                emit('review-comment', args[0] as FormBuilderEvents['review-comment'][0]);
+                break;
+            case 'review-status':
+                emit('review-status', args[0] as FormBuilderEvents['review-status'][0]);
                 break;
         }
     },
@@ -325,7 +344,7 @@ defineExpose({
         <slot v-bind="slotScope" />
 
         <FormSpamField
-            v-if="props.schema.mode !== 'view' && props.schema.spam"
+            v-if="!isReadOnlyOrClosed && props.schema.spam"
             :spam="props.schema.spam"
             :honeypot-value="runtime.spamState?.honeypotValue ?? ''"
             :captcha-token="runtime.spamState?.captchaToken ?? ''"
@@ -338,7 +357,7 @@ defineExpose({
         </FormSpamField>
 
         <ConfirmModal
-            v-if="props.schema.mode !== 'view'"
+            v-if="!isReadOnlyOrClosed"
             :open="pendingConfirmAction !== null"
             :title="pendingConfirmAction?.confirm?.title ?? ''"
             :description="pendingConfirmAction?.confirm?.description ?? ''"

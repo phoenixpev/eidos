@@ -272,4 +272,122 @@ describe('usePartialCapture', () => {
         capture.stop();
         expect(fetchMock).not.toHaveBeenCalled();
     });
+
+    it('supports non-disposing cancelPending() to clear timer and abort in-flight capture without disabling future captures', async () => {
+        vi.useFakeTimers();
+        let capturedSignal: AbortSignal | null | undefined;
+        let callIndex = 0;
+        const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (_url, init) => {
+            callIndex += 1;
+            if (callIndex === 1) {
+                capturedSignal = init?.signal;
+                return new Promise<Response>((_resolve, reject) => {
+                    init?.signal?.addEventListener('abort', () => {
+                        reject(new DOMException('Aborted', 'AbortError'));
+                    });
+                });
+            }
+            return okNoContent();
+        });
+        vi.stubGlobal('fetch', fetchMock);
+        const onError = vi.fn();
+
+        const capture = usePartialCapture({ config: BASE_CONFIG, debounceMs: 250, onError });
+
+        // Cancel pending debounced blur without disposing
+        capture.onFieldBlur({ email: 'draft@example.com' }, 'email', 'step-1');
+        capture.cancelPending();
+        vi.advanceTimersByTime(500);
+        await flushPromises();
+        expect(fetchMock).not.toHaveBeenCalled();
+
+        // Abort in-flight capture without disposing or calling onError
+        const pending = capture.captureNow({ email: 'inflight@example.com' }, 'step-1');
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        capture.cancelPending();
+        expect(capturedSignal?.aborted).toBe(true);
+        await expect(pending).resolves.toBeUndefined();
+        expect(onError).not.toHaveBeenCalled();
+
+        // Future captures still work because cancelPending() is non-disposing
+        await capture.captureNow({ email: 'inflight@example.com' }, 'step-1');
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('commits lastSignature only after resolve, deduplicates in-flight, and retries after non-abort errors', async () => {
+        let resolveFirst!: (res: Response) => void;
+        const fetchMock = vi
+            .fn<typeof fetch>()
+            .mockImplementationOnce(
+                () =>
+                    new Promise<Response>((resolve) => {
+                        resolveFirst = resolve;
+                    }),
+            )
+            .mockRejectedValueOnce(new TypeError('Transient network failure'))
+            .mockImplementationOnce(async () => okNoContent());
+        vi.stubGlobal('fetch', fetchMock);
+        const onError = vi.fn();
+
+        const capture = usePartialCapture({ config: BASE_CONFIG, onError });
+
+        // While first request is in flight, identical duplicate is suppressed
+        const first = capture.captureNow({ email: 'a@example.com' }, 'step-1');
+        const duplicate = capture.captureNow({ email: 'a@example.com' }, 'step-1');
+        await duplicate;
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+
+        resolveFirst(okNoContent());
+        await first;
+
+        // Identical snapshot after resolve is deduplicated
+        await capture.captureNow({ email: 'a@example.com' }, 'step-1');
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+
+        // Non-abort failure resets lastSignature and reports via onError so retry succeeds
+        await capture.captureNow({ email: 'b@example.com' }, 'step-1');
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(onError).toHaveBeenCalledTimes(1);
+
+        await capture.captureNow({ email: 'b@example.com' }, 'step-1');
+        expect(fetchMock).toHaveBeenCalledTimes(3);
+        expect(onError).toHaveBeenCalledTimes(1);
+    });
+
+    it('extracts allowlisted values inside the blur debounce callback to send fresh post-debounce state', async () => {
+        vi.useFakeTimers();
+        const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => okNoContent());
+        vi.stubGlobal('fetch', fetchMock);
+
+        const capture = usePartialCapture({ config: BASE_CONFIG, debounceMs: 250 });
+        const values: Record<string, unknown> = { email: 'stale@example.com' };
+
+        capture.onFieldBlur(values, 'email', 'step-1');
+        // Mutate values before the debounce window closes
+        values.email = 'fresh@example.com';
+        values.address = { city: 'Seattle' };
+        values.secret = 'must-not-leak';
+
+        vi.advanceTimersByTime(250);
+        await flushPromises();
+
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(parseFetchCall(fetchMock, 0).body).toEqual({
+            values: { email: 'fresh@example.com', address: { city: 'Seattle' } },
+            lastStep: 'step-1',
+        });
+    });
+
+    it('sets keepalive: false when serialized payload exceeds 60,000 bytes', async () => {
+        const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => okNoContent());
+        vi.stubGlobal('fetch', fetchMock);
+
+        const capture = usePartialCapture({ config: BASE_CONFIG });
+
+        await capture.captureNow({ email: 'a'.repeat(59_000) }, 'step-1');
+        expect(parseFetchCall(fetchMock, 0).keepalive).toBe(true);
+
+        await capture.captureNow({ email: 'b'.repeat(60_500) }, 'step-1');
+        expect(parseFetchCall(fetchMock, 1).keepalive).toBe(false);
+    });
 });
