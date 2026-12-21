@@ -26,6 +26,8 @@ use Illuminate\Support\Facades\Crypt;
 
 final class EloquentPersister
 {
+    public const JSON_ENCRYPTION_PREFIX = '__fb_json:';
+
     /**
      * Persist validated form data onto an Eloquent model and its bound relationships.
      *
@@ -873,8 +875,7 @@ final class EloquentPersister
                     continue;
                 }
 
-                $plaintext = is_string($value) ? $value : json_encode($value, JSON_THROW_ON_ERROR);
-                $attributes[$attribute] = Crypt::encryptString($plaintext);
+                $attributes[$attribute] = $this->encryptAttributeValue($value);
 
                 continue;
             }
@@ -933,8 +934,16 @@ final class EloquentPersister
             }
         }
 
-        $plaintext = is_string($value) ? $value : json_encode($value, JSON_THROW_ON_ERROR);
-        $cursor[$resolvedLastKey] = Crypt::encryptString($plaintext);
+        $cursor[$resolvedLastKey] = $this->encryptAttributeValue($value);
+    }
+
+    private function encryptAttributeValue(mixed $value): string
+    {
+        $plaintext = is_string($value)
+            ? $value
+            : self::JSON_ENCRYPTION_PREFIX.json_encode($value, JSON_THROW_ON_ERROR);
+
+        return Crypt::encryptString($plaintext);
     }
 
     /**

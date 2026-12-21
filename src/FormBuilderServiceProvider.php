@@ -208,9 +208,7 @@ final class FormBuilderServiceProvider extends ServiceProvider
 
         $this->app->scoped(
             FormLogRedactionTap::class,
-            static fn (Application $app): FormLogRedactionTap => new FormLogRedactionTap(
-                container: $app,
-            ),
+            static fn (): FormLogRedactionTap => new FormLogRedactionTap,
         );
 
         $this->bindScopedManager(

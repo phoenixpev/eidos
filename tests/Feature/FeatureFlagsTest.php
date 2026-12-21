@@ -12,6 +12,8 @@ use Eidos\Forms\Contracts\PdfDriverContract;
 use Eidos\Forms\Drivers\Autosave\AutosaveKey;
 use Eidos\Forms\Drivers\Autosave\AutosaveManager;
 use Eidos\Forms\Drivers\Autosave\AutosavePayload;
+use Eidos\Forms\Drivers\Destination\DestinationPayload;
+use Eidos\Forms\Drivers\Destination\EloquentDestinationDriver;
 use Eidos\Forms\Drivers\Pdf\PdfOptions;
 use Eidos\Forms\Facades\FormBuilder;
 use Eidos\Forms\Fields\TextInput;
@@ -24,10 +26,14 @@ use Eidos\Forms\Layouts\Section;
 use Eidos\Forms\SchemaSerializer;
 use Eidos\Forms\Support\FeatureFlagGate;
 use Eidos\Forms\Support\PennantFeatureFlagResolver;
+use Eidos\Forms\Support\SchemaPatcher;
+use Eidos\Forms\Tests\Fixtures\Models\Project;
 use Eidos\Forms\Tests\Fixtures\Models\TestUser;
 use Illuminate\Http\Request;
 use Illuminate\Session\ArraySessionHandler;
 use Illuminate\Session\Store;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Route;
 
 final class FeatureFlagScopedResolver implements FeatureFlagResolverContract
 {
@@ -602,4 +608,119 @@ it('enforces feature flags on validateRequest(), submit(), BlockBuilder siblings
     expect($capturedHtml)->toContain('Valid A Body');
     expect($capturedHtml)->toContain('Valid B Title');
     expect($capturedHtml)->toContain('Valid Custom');
+});
+
+it('returns 403 forbidden_action for forged canSee(false) or feature-gated _action, ignores query-string _action, and passes effective nodes to EloquentDestinationDriver', function (): void {
+    config()->set('form-builder.features.flags', [
+        'beta_action' => false,
+        'internal_code_flag' => false,
+    ]);
+
+    $form = new class extends AbstractForm
+    {
+        public static ?string $capturedAction = null;
+
+        public function id(): string
+        {
+            return 'ff-action-auth-form';
+        }
+
+        public function configure(FormConfig $config): void
+        {
+            $config
+                ->endpoint('/ff-action-auth-form', 'POST')
+                ->destination('eloquent');
+        }
+
+        public function schema(): array
+        {
+            return [
+                TextInput::make('title')->label('Title')->required(),
+                TextInput::make('internal_code')->label('Internal Code')->whenFeature('internal_code_flag'),
+            ];
+        }
+
+        protected function patchSchema(SchemaPatcher $patch): void
+        {
+            $patch->append([
+                TextInput::make('status')->label('Status'),
+            ]);
+        }
+
+        public function actions(): ActionArea
+        {
+            return ActionArea::make()->actions([
+                SubmitAction::make(),
+                CustomAction::make('admin_only', 'Admin Only')->canSee(false),
+                CustomAction::make('beta_only', 'Beta Only')->whenFeature('beta_action'),
+            ]);
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            self::$capturedAction = 'ran';
+
+            return $data;
+        }
+    };
+
+    Route::post('/__test-ff-action', static fn (Request $request) => $form::make()->forRecord(new Project)->submit($request));
+
+    $user = TestUser::query()->create(['name' => 'Action Guard', 'email' => 'ff-action@test.local']);
+    $props = $form::make()->forRecord(new Project)->toInertiaProps(featureFlagRequest($user));
+
+    // Forged canSee(false) action returns 403 forbidden_action.
+    $this->actingAs($user)
+        ->withHeader('X-Form-Context-Token', $props['contextToken'])
+        ->postJson('/__test-ff-action', ['title' => 'Test', '_action' => 'admin_only'])
+        ->assertForbidden()
+        ->assertJsonPath('error', 'forbidden_action');
+
+    // Forged whenFeature(false) action returns 403 forbidden_action.
+    $this->actingAs($user)
+        ->withHeader('X-Form-Context-Token', $props['contextToken'])
+        ->postJson('/__test-ff-action', ['title' => 'Test', '_action' => 'beta_only'])
+        ->assertForbidden()
+        ->assertJsonPath('error', 'forbidden_action');
+
+    expect($form::$capturedAction)->toBeNull();
+
+    // Query-string ?_action=admin_only must NOT override POST body; valid submit succeeds and persists patched field while ignoring pruned field.
+    $this->actingAs($user)
+        ->withHeader('X-Form-Context-Token', $props['contextToken'])
+        ->postJson('/__test-ff-action?_action=admin_only', [
+            'title' => 'Saved Title',
+            'status' => 'active',
+            'internal_code' => 'SHOULD-BE-PRUNED',
+        ])
+        ->assertOk();
+
+    expect($form::$capturedAction)->toBe('ran');
+    $saved = Project::query()->firstOrFail();
+    expect($saved->title)->toBe('Saved Title');
+    expect($saved->status)->toBe('active');
+    expect(DB::table('projects')->where('id', $saved->id)->value('internal_code'))->toBeNull();
+
+    // Direct EloquentDestinationDriver::deliver() falls back to resolvedSchema() when meta['nodes'] is omitted.
+    $directForm = $form::make()->forRecord(new Project);
+    $driver = new EloquentDestinationDriver;
+    $destResult = $driver->deliver(
+        $directForm,
+        new DestinationPayload(
+            formId: $directForm->id(),
+            formClass: $directForm::class,
+            formVersion: 1,
+            data: ['title' => 'Direct Title', 'status' => 'draft'],
+            changes: [],
+            idempotencyKey: 'idem-direct-nodes',
+            ownerKey: 'user:'.$user->id,
+            tenantId: null,
+            subjectType: Project::class,
+            subjectId: null,
+            actionName: null,
+        ),
+    );
+    expect($destResult->ok)->toBeTrue();
+    $directSaved = Project::query()->where('title', 'Direct Title')->firstOrFail();
+    expect($directSaved->status)->toBe('draft');
 });

@@ -865,3 +865,81 @@ it('returns canonical error key with client-safe messages and logs sanitized fai
             && ! str_contains($encoded, 'SECRET_VALUE_999');
     })->once();
 });
+
+it('logs Gotenberg 5xx failures at error level with upstream_status and skips blocks when props.blocks is empty', function (): void {
+    Log::spy();
+
+    Http::fake([
+        'https://gotenberg-log.example.com/forms/chromium/convert/html' => Http::response('internal error', 503),
+    ]);
+
+    $gotenbergForm = new class extends AbstractForm
+    {
+        public function id(): string
+        {
+            return 'pdf-gotenberg-error-log';
+        }
+
+        public function configure(FormConfig $config): void
+        {
+            $config->endpoint('/pdf-gotenberg-error-log', 'POST')
+                ->pdfExport(enabled: true, driver: 'gotenberg_log_test');
+        }
+
+        public function schema(): array
+        {
+            return [TextInput::make('name')->label('Name')];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return $data;
+        }
+    };
+
+    $guard = new WebhookUrlGuard(static fn (): array => ['93.184.216.34']);
+    FormBuilder::registerPdfDriver('gotenberg_log_test', static fn (): PdfDriverContract => new GotenbergPdfDriver(
+        url: 'https://gotenberg-log.example.com',
+        urlGuard: $guard,
+    ));
+    FormBuilder::register($gotenbergForm::class);
+
+    $user = TestUser::query()->create(['name' => 'Gotenberg Log', 'email' => 'gotenberg-log@test.local']);
+    $props = $gotenbergForm::make()->toInertiaProps(pdfTestRequestFor($user));
+
+    $this->actingAs($user)
+        ->withHeader('X-Form-Context-Token', $props['contextToken'])
+        ->postJson('/_form-builder/pdf-gotenberg-error-log/pdf', ['values' => ['name' => 'Ada']])
+        ->assertStatus(502)
+        ->assertJsonPath('error', 'pdf_render_failed');
+
+    Log::shouldHaveReceived('error')->withArgs(static function (string $message, array $context = []): bool {
+        return ($context['form_id'] ?? null) === 'pdf-gotenberg-error-log'
+            && ($context['status_code'] ?? null) === 502
+            && ($context['upstream_status'] ?? null) === 503;
+    })->once();
+
+    // When props['blocks'] is explicitly empty (all blocks gated), unknown block rows must be skipped.
+    $html = (new FormHtmlRenderer)->render(
+        nodes: [
+            [
+                'nodeType' => 'container',
+                'component' => 'block_builder',
+                'name' => 'blocks',
+                'path' => 'blocks',
+                'label' => 'Blocks',
+                'props' => [
+                    'typeKey' => 'type',
+                    'dataKey' => 'data',
+                    'blocks' => [],
+                ],
+            ],
+        ],
+        values: [
+            'blocks' => [
+                ['type' => 'gated_secret', 'data' => ['body' => 'MUST_NOT_RENDER_GATED_BLOCK']],
+            ],
+        ],
+    );
+    expect($html)->not->toContain('MUST_NOT_RENDER_GATED_BLOCK');
+});

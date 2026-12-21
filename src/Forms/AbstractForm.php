@@ -67,6 +67,7 @@ use Eidos\Forms\SchemaSerializer;
 use Eidos\Forms\Security\SpamGuard;
 use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\ContextTokenPayload;
+use Eidos\Forms\Support\FeatureFlagGate;
 use Eidos\Forms\Support\FieldEncryption;
 use Eidos\Forms\Support\IdHelper;
 use Eidos\Forms\Support\PathResolver;
@@ -637,15 +638,41 @@ abstract class AbstractForm
      * @param  array<string, mixed>  $values
      * @param  array<string, mixed>  $options
      * @param  array<string, mixed>|null  $preSerialized
+     * @param  array{
+     *     rawNodes: list<NodeContract>,
+     *     nodes: list<NodeContract>,
+     *     config: FormConfig,
+     *     version: int,
+     *     driverFingerprint: string,
+     *     prunedPaths: list<string>,
+     *     featureGate: FeatureFlagGate|null,
+     *     featureScope: mixed,
+     * }|null  $preResolvedEffective
      */
-    public function toPdf(array $values = [], array $options = [], ?Request $request = null, ?array $preSerialized = null): string
-    {
+    public function toPdf(
+        array $values = [],
+        array $options = [],
+        ?Request $request = null,
+        ?array $preSerialized = null,
+        ?array $preResolvedEffective = null,
+    ): string {
         $container = $this->resolveContainer();
         $serializer = $this->resolveSerializer($container);
-        $effective = $serializer->resolveEffectiveSchema($this, $request);
+        $authContext = [
+            'user' => $request?->user(),
+            'record' => $this->record,
+            'form' => $this,
+            'request' => $request,
+        ];
+        $effective = $preResolvedEffective ?? $serializer->resolveEffectiveSchema($this, $request, $authContext);
         $config = $effective['config'];
 
-        $serialized = $preSerialized ?? $serializer->serialize($this, $request, encryptHistory: false);
+        $serialized = $preSerialized ?? $serializer->serialize(
+            $this,
+            $request,
+            encryptHistory: false,
+            preResolvedEffective: $effective,
+        );
         /** @var array<array-key, array<string, mixed>> $schemaNodes */
         $schemaNodes = is_array($serialized['schema'] ?? null) ? $serialized['schema'] : [];
 
@@ -654,7 +681,7 @@ abstract class AbstractForm
             $resolvedValues = is_array($initial) ? $initial : [];
         } else {
             $resolvedValues = $values;
-            $serializer->stripUnauthorizedValues($this, $resolvedValues, $request);
+            $serializer->stripUnauthorizedValuesWithEffective($effective, $authContext, $resolvedValues);
         }
 
         /** @var array<string, mixed> $resolvedValues */
@@ -994,14 +1021,15 @@ abstract class AbstractForm
 
         $this->assertBoundRecordMatchesToken($payload);
 
-        $actionName = $request->input('_action');
-        $actionName = is_string($actionName) && $actionName !== '' ? $actionName : null;
-        $matchedAction = $this->findAction($actionName);
+        $rawAction = $request->isMethod('GET') || $request->isMethod('HEAD')
+            ? null
+            : ($request->isJson() ? $request->json('_action') : $request->post('_action'));
+        $actionName = is_string($rawAction) && $rawAction !== '' ? $rawAction : null;
 
         $liveResponse = null;
 
-        $execute = function () use ($container, $config, $request, $payload, $actionName, $matchedAction, &$liveResponse): array {
-            $outcome = $this->executeSubmitPipeline($container, $config, $request, $payload, $actionName, $matchedAction);
+        $execute = function () use ($container, $config, $request, $payload, $actionName, &$liveResponse): array {
+            $outcome = $this->executeSubmitPipeline($container, $config, $request, $payload, $actionName);
             $liveResponse = $outcome['response'];
 
             return $outcome['replay'];
@@ -1029,7 +1057,7 @@ abstract class AbstractForm
                 '_conflict' => [$this->optimisticLockMessage($container, $exception)],
             ])->errorBag($this->errorBag());
         } catch (FormBuilderException $exception) {
-            if ($exception->statusCode === 403 && $exception->errorCode === 'forbidden_inline_field') {
+            if ($exception->statusCode === 403 && in_array($exception->errorCode, ['forbidden_inline_field', 'forbidden_action'], true)) {
                 if ($request->expectsJson() && ! $request->header('X-Inertia')) {
                     return new JsonResponse($exception->toArray(), 403);
                 }
@@ -1058,7 +1086,6 @@ abstract class AbstractForm
         Request $request,
         ContextTokenPayload $payload,
         ?string $actionName,
-        ?AbstractAction $matchedAction,
     ): array {
         $startedAtHr = hrtime(true);
 
@@ -1086,6 +1113,24 @@ abstract class AbstractForm
         );
         $config = $effective['config'];
         $nodes = $effective['nodes'];
+
+        $matchedAction = $this->findAction($actionName);
+        if ($matchedAction !== null) {
+            $actionAllowedByFeature = $effective['featureGate'] === null
+                || $effective['featureGate']->allows(
+                    $matchedAction->getFeatureFlag(),
+                    $matchedAction->isFeatureFlagNegated(),
+                    $effective['featureScope'],
+                );
+
+            if (! $matchedAction->canBeSeen($authContext) || ! $actionAllowedByFeature) {
+                throw new FormBuilderException(
+                    'You are not authorized to perform this action.',
+                    'forbidden_action',
+                    403,
+                );
+            }
+        }
 
         $acknowledgedWarnings = $this->extractAcknowledgedWarnings($request);
         $expectsPlainJson = $request->expectsJson() && ! $request->header('X-Inertia');
@@ -1180,6 +1225,7 @@ abstract class AbstractForm
                 isPrecognition: false,
                 errorBag: $this->errorBag(),
                 asJsonResponse: $expectsPlainJson,
+                consumeHoneypot: false,
             );
         }
 
@@ -1260,7 +1306,7 @@ abstract class AbstractForm
         $serializer->stripPrunedValuesWithNodes($effective['rawNodes'], $persistable, $effective['featureGate'], $effective['featureScope']);
 
         if ($config->isQueued() || $config->isDeferred()) {
-            return $this->enqueueDeferredSubmission(
+            $outcome = $this->enqueueDeferredSubmission(
                 container: $container,
                 config: $config,
                 request: $request,
@@ -1276,6 +1322,9 @@ abstract class AbstractForm
                 positive: $validation['positive'],
                 info: $validation['info'],
             );
+            $this->consumeHoneypotToken($container, $request, $config, $spamDrivers);
+
+            return $outcome;
         }
 
         $actorRawId = $request->user()?->getAuthIdentifier();
@@ -1303,6 +1352,8 @@ abstract class AbstractForm
             durationMs: $submitDurationMs,
             sessionHash: $sessionHash,
         );
+
+        $this->consumeHoneypotToken($container, $request, $config, $spamDrivers);
 
         return $this->buildPostSubmitOutcome(
             request: $request,
@@ -1778,6 +1829,7 @@ abstract class AbstractForm
                                 meta: [
                                     'validated' => $validated,
                                     'authContext' => [...$authContext, 'record' => $this->record],
+                                    'nodes' => $nodes,
                                 ],
                             );
                             $destResult = $entry['driver']->deliver($this, $destPayload, $entry['config']);
@@ -3755,6 +3807,25 @@ abstract class AbstractForm
         }
 
         return array_values(array_unique($internalKeys));
+    }
+
+    /**
+     * @param  list<string>  $spamDrivers
+     */
+    private function consumeHoneypotToken(
+        Container $container,
+        Request $request,
+        FormConfig $config,
+        array $spamDrivers,
+    ): void {
+        if ($spamDrivers !== [] && $container->bound(SpamGuard::class)) {
+            $container->make(SpamGuard::class)->consumeHoneypot(
+                request: $request,
+                formKey: $this->id(),
+                drivers: $spamDrivers,
+                overrides: $config->getSpamOverrides(),
+            );
+        }
     }
 
     /**

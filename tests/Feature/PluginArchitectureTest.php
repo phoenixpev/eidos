@@ -47,6 +47,7 @@ use Illuminate\Http\Request;
 use Illuminate\Routing\RoutingServiceProvider;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Facade;
+use Illuminate\Support\ServiceProvider;
 use Illuminate\Translation\TranslationServiceProvider;
 
 final class PluginArchCustomField extends TextInput
@@ -644,4 +645,71 @@ it('hydrates custom draft, autosave, and destination drivers registered by a plu
     expect(app(DraftManager::class)->driver('plugin-draft'))->toBe($customDraftDriver);
     expect(app(AutosaveManager::class)->driver('plugin-autosave'))->toBe($customAutosaveDriver);
     expect(app(DestinationManager::class)->driver('plugin-dest'))->toBe($customDestinationDriver);
+});
+
+it('boots a plugin registered by a downstream ServiceProvider::boot() after FormBuilderServiceProvider::boot()', function (): void {
+    $events = [];
+    $downstreamPlugin = new class($events) implements FormPluginContract
+    {
+        /** @param list<string> $events */
+        public function __construct(private array &$events) {}
+
+        public function id(): string
+        {
+            return 'plugin-arch-downstream-provider';
+        }
+
+        public function register(FormBuilderRegistry $registry): void
+        {
+            $this->events[] = 'downstream:register';
+        }
+
+        public function boot(FormBuilderRegistry $registry): void
+        {
+            $this->events[] = 'downstream:boot';
+        }
+    };
+
+    $previousFacadeApp = Facade::getFacadeApplication();
+    $freshApp = new Application(dirname(__DIR__, 2));
+    $freshApp->instance('env', 'testing');
+    $freshApp->instance('config', new Repository([
+        'cache' => [
+            'default' => 'array',
+            'stores' => [
+                'array' => ['driver' => 'array'],
+            ],
+        ],
+    ]));
+    $freshApp->register(EventServiceProvider::class);
+    $freshApp->register(FilesystemServiceProvider::class);
+    $freshApp->register(RoutingServiceProvider::class);
+    $freshApp->register(TranslationServiceProvider::class);
+    $freshApp->register(CacheServiceProvider::class);
+    $freshApp->register(FormBuilderServiceProvider::class);
+
+    $downstreamProvider = new class($freshApp, $downstreamPlugin) extends ServiceProvider
+    {
+        public function __construct($app, private readonly FormPluginContract $plugin)
+        {
+            parent::__construct($app);
+        }
+
+        public function boot(): void
+        {
+            $this->app->make(FormBuilderRegistry::class)->plugin($this->plugin);
+        }
+    };
+    $freshApp->register($downstreamProvider);
+
+    try {
+        Facade::clearResolvedInstances();
+        Facade::setFacadeApplication($freshApp);
+        $freshApp->boot();
+    } finally {
+        Facade::clearResolvedInstances();
+        Facade::setFacadeApplication($previousFacadeApp);
+    }
+
+    expect($events)->toBe(['downstream:register', 'downstream:boot']);
 });

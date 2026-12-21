@@ -24,6 +24,8 @@ final class HoneypotSpamDriver implements SpamDriverContract
 
     private const DEFAULT_MAX_AGE_SECONDS = 14400;
 
+    private const DEFAULT_FAILURE_MODE = 'fail_closed';
+
     private const MAX_TOKEN_BYTES = 1024;
 
     private const SAFE_FAILURE_MESSAGE = 'Spam verification failed. Please try again.';
@@ -55,7 +57,66 @@ final class HoneypotSpamDriver implements SpamDriverContract
     /**
      * @param  array<string, mixed>  $config
      */
-    public function verify(Request $request, array $config = []): SpamVerificationResult
+    public function verify(Request $request, array $config = [], bool $consume = true): SpamVerificationResult
+    {
+        $validated = $this->validateAndExtractToken($request, $config);
+        if ($validated instanceof SpamVerificationResult) {
+            return $validated;
+        }
+
+        $consumed = $this->isNonceConsumed($validated['nonce'], $validated['failureMode']);
+        if ($consumed instanceof SpamVerificationResult) {
+            return $consumed;
+        }
+
+        if ($consumed) {
+            return SpamVerificationResult::fail(
+                $this->name(),
+                'honeypot_token_replayed',
+                self::SAFE_FAILURE_MESSAGE,
+            );
+        }
+
+        if (! $consume) {
+            return SpamVerificationResult::pass($this->name());
+        }
+
+        $added = $this->consumeNonce($validated['nonce'], $validated['remainingTtl'], $validated['failureMode']);
+        if ($added instanceof SpamVerificationResult) {
+            return $added;
+        }
+
+        if (! $added) {
+            return SpamVerificationResult::fail(
+                $this->name(),
+                'honeypot_token_replayed',
+                self::SAFE_FAILURE_MESSAGE,
+            );
+        }
+
+        return SpamVerificationResult::pass($this->name());
+    }
+
+    /**
+     * Mark a validated honeypot token nonce as consumed without throwing on cache outages.
+     *
+     * @param  array<string, mixed>  $config
+     */
+    public function consumeNonceFromRequest(Request $request, array $config = []): void
+    {
+        $validated = $this->validateAndExtractToken($request, $config);
+        if ($validated instanceof SpamVerificationResult) {
+            return;
+        }
+
+        $this->consumeNonce($validated['nonce'], $validated['remainingTtl'], $validated['failureMode']);
+    }
+
+    /**
+     * @param  array<string, mixed>  $config
+     * @return SpamVerificationResult|array{nonce: string, remainingTtl: int, failureMode: 'fail_closed'|'fail_open'}
+     */
+    private function validateAndExtractToken(Request $request, array $config): SpamVerificationResult|array
     {
         $effective = $this->mergeConfig($config);
         $fieldName = $this->resolveString($effective['field_name'] ?? null, self::DEFAULT_FIELD_NAME);
@@ -63,6 +124,7 @@ final class HoneypotSpamDriver implements SpamDriverContract
         $minFillSeconds = $this->resolveNonNegativeInt($effective['min_fill_seconds'] ?? null, self::DEFAULT_MIN_FILL_SECONDS);
         $maxAgeSeconds = $this->resolvePositiveInt($effective['max_age_seconds'] ?? null, self::DEFAULT_MAX_AGE_SECONDS);
         $expectedFormKey = $effective['form_key'] ?? null;
+        $failureMode = $this->resolveFailureMode($effective);
 
         if ($this->isDecoyFilled($request->input($fieldName))) {
             return SpamVerificationResult::fail(
@@ -180,16 +242,11 @@ final class HoneypotSpamDriver implements SpamDriverContract
             );
         }
 
-        $remainingTtl = max(1, $maxAgeSeconds - $elapsed);
-        if (! $this->consumeNonce($nonce, $remainingTtl)) {
-            return SpamVerificationResult::fail(
-                $this->name(),
-                'honeypot_token_replayed',
-                self::SAFE_FAILURE_MESSAGE,
-            );
-        }
-
-        return SpamVerificationResult::pass($this->name());
+        return [
+            'nonce' => $nonce,
+            'remainingTtl' => max(1, $maxAgeSeconds - $elapsed),
+            'failureMode' => $failureMode,
+        ];
     }
 
     /**
@@ -315,14 +372,97 @@ final class HoneypotSpamDriver implements SpamDriverContract
         return $resolved;
     }
 
-    private function consumeNonce(string $nonce, int $remainingTtl): bool
+    /**
+     * @param  'fail_closed'|'fail_open'  $failureMode
+     */
+    private function isNonceConsumed(string $nonce, string $failureMode): bool|SpamVerificationResult
+    {
+        $container = IlluminateContainer::getInstance();
+        if (! $container->bound('cache')) {
+            return false;
+        }
+
+        try {
+            return Cache::has('fb:hp:'.hash('sha256', $nonce));
+        } catch (Throwable $exception) {
+            $this->logCacheFailureWarning($exception, 'has', $failureMode);
+
+            if ($failureMode === 'fail_open') {
+                return SpamVerificationResult::pass($this->name());
+            }
+
+            return SpamVerificationResult::fail(
+                $this->name(),
+                'spam_backend_unavailable',
+                self::SAFE_NOT_CONFIGURED_MESSAGE,
+            );
+        }
+    }
+
+    /**
+     * @param  'fail_closed'|'fail_open'  $failureMode
+     */
+    private function consumeNonce(string $nonce, int $remainingTtl, string $failureMode): bool|SpamVerificationResult
     {
         $container = IlluminateContainer::getInstance();
         if (! $container->bound('cache')) {
             return true;
         }
 
-        return Cache::add('fb:hp:'.hash('sha256', $nonce), 1, $remainingTtl);
+        try {
+            return Cache::add('fb:hp:'.hash('sha256', $nonce), 1, $remainingTtl);
+        } catch (Throwable $exception) {
+            $this->logCacheFailureWarning($exception, 'add', $failureMode);
+
+            if ($failureMode === 'fail_open') {
+                return true;
+            }
+
+            return SpamVerificationResult::fail(
+                $this->name(),
+                'spam_backend_unavailable',
+                self::SAFE_NOT_CONFIGURED_MESSAGE,
+            );
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $effective
+     * @return 'fail_closed'|'fail_open'
+     */
+    private function resolveFailureMode(array $effective): string
+    {
+        $raw = $effective['failure_mode'] ?? null;
+        if (! is_string($raw)) {
+            $container = IlluminateContainer::getInstance();
+            if ($container->bound('config')) {
+                $configured = $container->make('config')->get('form-builder.spam.failure_mode', self::DEFAULT_FAILURE_MODE);
+                if (is_string($configured)) {
+                    $raw = $configured;
+                }
+            }
+        }
+
+        return $raw === 'fail_open' ? 'fail_open' : self::DEFAULT_FAILURE_MODE;
+    }
+
+    /**
+     * @param  'fail_closed'|'fail_open'  $failureMode
+     */
+    private function logCacheFailureWarning(Throwable $exception, string $operation, string $failureMode): void
+    {
+        try {
+            if (IlluminateContainer::getInstance()->bound('log')) {
+                Log::warning('Honeypot replay cache check failed.', [
+                    'driver' => $this->name(),
+                    'operation' => $operation,
+                    'failure_mode' => $failureMode,
+                    'exception' => $exception::class,
+                ]);
+            }
+        } catch (Throwable) {
+            // Logging failure must never break spam verification handling.
+        }
     }
 
     private function logMissingKeyWarning(): void
