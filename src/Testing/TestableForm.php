@@ -784,6 +784,17 @@ final class TestableForm
         return $this;
     }
 
+    public function assertSchemaMatchesSnapshot(string $snapshotPath, bool $update = false): static
+    {
+        SchemaSnapshotAssertion::assertMatches(
+            schema: $this->lastSchema ?? $this->schema(),
+            snapshotPath: $snapshotPath,
+            update: $update,
+        );
+
+        return $this;
+    }
+
     /**
      * @param  array<string, string>  $feedback
      * @param  array<int|string, string>  $keysOrMessages
