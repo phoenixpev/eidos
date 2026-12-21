@@ -2,8 +2,10 @@
 
 declare(strict_types=1);
 
+use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Fields\PasswordInput;
 use Eidos\Forms\Fields\TextInput;
+use Eidos\Forms\FormBuilder;
 use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
@@ -11,7 +13,10 @@ use Eidos\Forms\Http\Controllers\PlaygroundController;
 use Eidos\Forms\SchemaSerializer;
 use Eidos\Forms\Support\DevToolsGate;
 use Eidos\Forms\Support\Redactor;
+use Eidos\Forms\Tests\Fixtures\Models\TestUser;
 use Illuminate\Http\Request;
+use Illuminate\Routing\RouteCollection;
+use Illuminate\Routing\Router;
 use Illuminate\Support\Facades\Route;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 
@@ -91,11 +96,128 @@ it('unconditionally blocks production and prod environments and requires strict 
 });
 
 it('does not register dev routes by default and returns 404', function (): void {
+    expect(config('form-builder.dev'))->toBe([
+        'inspector_enabled' => false,
+        'playground_enabled' => false,
+        'environments' => ['local', 'testing'],
+        'playground_inertia_component' => null,
+    ]);
+
     expect(Route::has('form-builder.playground'))->toBeFalse();
     expect(Route::has('form-builder.dev.fake-data'))->toBeFalse();
 
     $this->getJson('/_form-builder/playground')->assertNotFound();
     $this->postJson('/_form-builder/pg-gate-sample/dev/fake-data')->assertNotFound();
+});
+
+it('does not register dev routes in production, prod, or staging even when flags are enabled', function (string $env, array $allowedEnvironments): void {
+    $router = $this->app->make(Router::class);
+    $originalRoutes = $router->getRoutes();
+    $originalEnv = $this->app->environment();
+
+    try {
+        config()->set('form-builder.dev.inspector_enabled', true);
+        config()->set('form-builder.dev.playground_enabled', true);
+        config()->set('form-builder.dev.environments', $allowedEnvironments);
+        $this->app->detectEnvironment(static fn (): string => $env);
+
+        $router->setRoutes(new RouteCollection);
+        require __DIR__.'/../../routes/form-builder.php';
+        $router->getRoutes()->refreshNameLookups();
+        $router->getRoutes()->refreshActionLookups();
+
+        expect(Route::has('form-builder.playground'))->toBeFalse();
+        expect(Route::has('form-builder.dev.fake-data'))->toBeFalse();
+
+        $this->getJson('/_form-builder/playground')->assertNotFound();
+        $this->postJson('/_form-builder/pg-gate-sample/dev/fake-data')->assertNotFound();
+    } finally {
+        $this->app->detectEnvironment(static fn (): string => $originalEnv);
+        $router->setRoutes($originalRoutes);
+        $router->getRoutes()->refreshNameLookups();
+        $router->getRoutes()->refreshActionLookups();
+    }
+})->with([
+    'production with production allowlisted' => ['production', ['local', 'testing', 'production']],
+    'prod with prod allowlisted' => ['prod', ['local', 'testing', 'prod']],
+    'staging outside default allowlist' => ['staging', ['local', 'testing']],
+]);
+
+it('registers dev routes when enabled in testing and enforces VerifyFormContextToken including cross-tenant isolation', function (): void {
+    $router = $this->app->make(Router::class);
+    $originalRoutes = $router->getRoutes();
+    $registry = $this->app->make(FormBuilderRegistry::class);
+    $registry->register(PgGateSampleForm::class);
+
+    try {
+        config()->set('form-builder.dev.inspector_enabled', true);
+        config()->set('form-builder.dev.playground_enabled', true);
+        config()->set('form-builder.dev.environments', ['local', 'testing']);
+        config()->set('form-builder.dev.playground_inertia_component', null);
+
+        $router->setRoutes(new RouteCollection);
+        require __DIR__.'/../../routes/form-builder.php';
+        $router->getRoutes()->refreshNameLookups();
+        $router->getRoutes()->refreshActionLookups();
+
+        expect(Route::has('form-builder.playground'))->toBeTrue();
+        expect(Route::has('form-builder.dev.fake-data'))->toBeTrue();
+
+        $playgroundResponse = $this->getJson('/_form-builder/playground?format=json');
+        $playgroundResponse->assertOk()
+            ->assertHeader('X-Robots-Tag', 'noindex, nofollow');
+        expect((string) $playgroundResponse->headers->get('Cache-Control'))
+            ->toContain('no-store')
+            ->toContain('private');
+
+        FormBuilder::resolveTenantUsing(
+            static fn (?Request $request): ?string => $request?->header('X-Tenant-ID'),
+        );
+
+        $user = TestUser::query()->create([
+            'name' => 'Dev Gate User',
+            'email' => 'dev-gate@test.local',
+        ]);
+
+        // Missing context token must fail with 403.
+        $this->actingAs($user)
+            ->withHeader('X-Tenant-ID', 'tenant-a')
+            ->postJson('/_form-builder/pg-gate-sample/dev/fake-data', ['seed' => 42])
+            ->assertForbidden()
+            ->assertJsonPath('error', InvalidContextTokenException::ERROR_CODE);
+
+        // Issue a valid token bound to tenant-a.
+        $tenantARequest = Request::create('/demo', 'GET');
+        $tenantARequest->headers->set('X-Tenant-ID', 'tenant-a');
+        $tenantARequest->setUserResolver(static fn () => $user);
+        $tenantAToken = PgGateSampleForm::make()->toInertiaProps($tenantARequest)['contextToken'];
+
+        // Cross-tenant token reuse must fail with 403.
+        $this->actingAs($user)
+            ->withHeader('X-Tenant-ID', 'tenant-b')
+            ->postJson('/_form-builder/pg-gate-sample/dev/fake-data', [
+                'contextToken' => $tenantAToken,
+                'seed' => 42,
+            ])
+            ->assertForbidden()
+            ->assertJsonPath('error', InvalidContextTokenException::ERROR_CODE);
+
+        // Valid same-tenant token succeeds with deterministic fake data.
+        $okResponse = $this->actingAs($user)
+            ->withHeader('X-Tenant-ID', 'tenant-a')
+            ->postJson('/_form-builder/pg-gate-sample/dev/fake-data', [
+                'contextToken' => $tenantAToken,
+                'seed' => 42,
+            ]);
+        $okResponse->assertOk()
+            ->assertJsonPath('seed', 42)
+            ->assertJsonStructure(['seed', 'values' => ['email', 'password', 'api_secret', 'recovery_note'], 'redactedPaths']);
+    } finally {
+        FormBuilder::resolveTenantUsing(null);
+        $router->setRoutes($originalRoutes);
+        $router->getRoutes()->refreshNameLookups();
+        $router->getRoutes()->refreshActionLookups();
+    }
 });
 
 it('omits dev metadata from SchemaSerializer when disabled or in production, and emits it when enabled in testing', function (): void {
