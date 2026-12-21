@@ -588,10 +588,10 @@ describe('Upload scan integration (FileUploadField & ImageUploadField)', () => {
             expect(item.attributes('data-state')).toBe('infected');
             expect(item.attributes('data-form-upload')).toBe(TOKEN_A);
 
-            const alert = wrapper.get('[role="alert"]');
+            const alert = item.get('[role="alert"]');
             expect(alert.attributes('aria-live')).toBe('assertive');
             expect(alert.text()).toContain('EICAR test threat detected.');
-            expect(wrapper.find('[role="status"]').exists()).toBe(false);
+            expect(item.find('[role="status"]').exists()).toBe(false);
 
             // Infected item is strictly excluded from modelValue and preview.
             expect(model.value).toBeNull();

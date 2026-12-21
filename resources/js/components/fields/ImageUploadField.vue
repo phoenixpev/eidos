@@ -8,6 +8,7 @@ import {
     shallowRef,
     useTemplateRef,
     watch,
+    watchPostEffect,
     type EffectScope,
 } from 'vue';
 import { useFormBuilderRegistry, useOptionalFormRuntime } from '../../composables/context';
@@ -772,17 +773,13 @@ function syncScanState(): void {
 
 watch([scanConfig, items], syncScanState, { immediate: true });
 
-watch(
-    hasPendingScans,
-    (pending) => {
-        if (pending) {
-            acquirePendingFormGuard();
-        } else {
-            releasePendingFormGuard();
-        }
-    },
-    { immediate: true, flush: 'post' },
-);
+watchPostEffect(() => {
+    if (hasPendingScans.value) {
+        acquirePendingFormGuard();
+    } else {
+        releasePendingFormGuard();
+    }
+});
 
 function formatBytes(bytes: number): string {
     if (!Number.isFinite(bytes) || bytes <= 0) {
