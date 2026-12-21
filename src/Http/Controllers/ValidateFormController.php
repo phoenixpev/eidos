@@ -13,6 +13,7 @@ use Eidos\Forms\Support\PrecognitionResponse;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Session\Store;
 use Symfony\Component\HttpFoundation\Response;
 
 final class ValidateFormController
@@ -23,6 +24,14 @@ final class ValidateFormController
 
     public function __invoke(Request $request, string $formKey): Response
     {
+        if ($request->hasSession()) {
+            $session = $request->session();
+            if ($session instanceof Store) {
+                // Keep flash data from a concurrent 302 submit intact for the follow-up GET.
+                $session->reflash();
+            }
+        }
+
         $form = $this->resolveForm($request);
         if (! $form instanceof AbstractForm) {
             return new JsonResponse([
