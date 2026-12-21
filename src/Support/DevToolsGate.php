@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Support;
 
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Foundation\Application;
 
@@ -19,18 +18,13 @@ final class DevToolsGate
     public static function currentEnvironment(Container $app): string
     {
         if ($app instanceof Application) {
-            $env = $app->environment();
-
-            return is_string($env) ? trim($env) : '';
+            return trim($app->environment());
         }
 
         if ($app->bound('config')) {
-            $config = $app->make('config');
-            if ($config instanceof ConfigRepository) {
-                $env = $config->get('app.env', '');
+            $env = $app->make('config')->get('app.env', '');
 
-                return is_string($env) ? trim($env) : '';
-            }
+            return is_string($env) ? trim($env) : '';
         }
 
         return '';
@@ -45,12 +39,7 @@ final class DevToolsGate
             return self::DEFAULT_ENVIRONMENTS;
         }
 
-        $config = $app->make('config');
-        if (! $config instanceof ConfigRepository) {
-            return self::DEFAULT_ENVIRONMENTS;
-        }
-
-        $raw = $config->get('form-builder.dev.environments', self::DEFAULT_ENVIRONMENTS);
+        $raw = $app->make('config')->get('form-builder.dev.environments', self::DEFAULT_ENVIRONMENTS);
         if (! is_array($raw)) {
             return [];
         }
@@ -107,11 +96,6 @@ final class DevToolsGate
             return false;
         }
 
-        $config = $app->make('config');
-        if (! $config instanceof ConfigRepository) {
-            return false;
-        }
-
-        return $config->get($key, false) === true;
+        return $app->make('config')->get($key, false) === true;
     }
 }

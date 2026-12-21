@@ -37,7 +37,6 @@ use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Support\DevToolsGate;
 use Eidos\Forms\Support\Redactor;
 use Eidos\Forms\Testing\FakeDataGenerator;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Validation\Factory as ValidatorFactory;
 use Illuminate\Http\JsonResponse;
@@ -381,12 +380,7 @@ final class PlaygroundController
             return null;
         }
 
-        $config = $this->container->make('config');
-        if (! $config instanceof ConfigRepository) {
-            return null;
-        }
-
-        $component = $config->get('form-builder.dev.playground_inertia_component');
+        $component = $this->container->make('config')->get('form-builder.dev.playground_inertia_component');
 
         return is_string($component) && trim($component) !== '' ? trim($component) : null;
     }

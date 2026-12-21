@@ -47,6 +47,11 @@ final class FakeGenThrowingOptionProvider implements OptionProviderContract
     {
         return [];
     }
+
+    public function validateValues(array $values, OptionContext $context): bool
+    {
+        return true;
+    }
 }
 
 final class FakeGenKitchenSinkForm extends AbstractForm

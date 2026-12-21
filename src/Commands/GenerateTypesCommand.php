@@ -692,7 +692,7 @@ final class GenerateTypesCommand extends Command
             return true;
         }
 
-        if ($field->isReadonly()) {
+        if ($field instanceof AbstractField && $field->isReadonly()) {
             return true;
         }
 
@@ -729,7 +729,8 @@ final class GenerateTypesCommand extends Command
 
     private function isStaticallyHiddenByAuth(NodeContract $node): bool
     {
-        return $this->readProperty($node, 'canSee') === false;
+        return $this->readProperty($node, 'canSee') === false
+            || $this->readProperty($node, 'canSeeRule') === false;
     }
 
     private function hasVisibilityCondition(NodeContract $node): bool

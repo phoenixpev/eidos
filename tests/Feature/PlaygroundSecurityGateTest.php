@@ -3,9 +3,9 @@
 declare(strict_types=1);
 
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
+use Eidos\Forms\Facades\FormBuilder;
 use Eidos\Forms\Fields\PasswordInput;
 use Eidos\Forms\Fields\TextInput;
-use Eidos\Forms\FormBuilder;
 use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
@@ -17,6 +17,8 @@ use Eidos\Forms\Tests\Fixtures\Models\TestUser;
 use Illuminate\Http\Request;
 use Illuminate\Routing\RouteCollection;
 use Illuminate\Routing\Router;
+use Illuminate\Session\ArraySessionHandler;
+use Illuminate\Session\Store;
 use Illuminate\Support\Facades\Route;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 
@@ -224,6 +226,9 @@ it('omits dev metadata from SchemaSerializer when disabled or in production, and
     $serializer = $this->app->make(SchemaSerializer::class);
     $form = PgGateSampleForm::make();
     $request = Request::create('/demo', 'GET');
+    $session = new Store('test', new ArraySessionHandler(120), 'sess_pg_gate_dev');
+    $session->start();
+    $request->setLaravelSession($session);
 
     config()->set('form-builder.dev.inspector_enabled', false);
     $disabledSchema = $serializer->serialize($form, $request);
