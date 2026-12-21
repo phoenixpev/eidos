@@ -95,6 +95,7 @@ watch(
 );
 
 const scopedRegistry: FormBuilderRegistry = {
+    components: parentRegistry.components,
     fields: parentRegistry.fields,
     display: parentRegistry.display,
     layouts: parentRegistry.layouts,
@@ -102,11 +103,13 @@ const scopedRegistry: FormBuilderRegistry = {
     autosaveDrivers: parentRegistry.autosaveDrivers,
     iconResolver: parentRegistry.iconResolver,
     theme: previewTheme,
+    registerComponent: (name, component) => parentRegistry.registerComponent(name, component),
     registerField: (name, component) => parentRegistry.registerField(name, component),
     registerDisplay: (name, component) => parentRegistry.registerDisplay(name, component),
     registerLayout: (name, component) => parentRegistry.registerLayout(name, component),
     registerAction: (name, component) => parentRegistry.registerAction(name, component),
     registerAutosaveDriver: (name, driver) => parentRegistry.registerAutosaveDriver(name, driver),
+    resolveComponent: (name) => parentRegistry.resolveComponent(name),
     resolveField: (name) => parentRegistry.resolveField(name),
     resolveDisplay: (name) => parentRegistry.resolveDisplay(name),
     resolveLayout: (name) => parentRegistry.resolveLayout(name),
