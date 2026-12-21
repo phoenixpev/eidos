@@ -60,20 +60,17 @@ final class ExportSchemaCommand extends Command
             return self::FAILURE;
         }
 
-        $flags = JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR;
-        if (! (bool) $this->option('compact')) {
-            $flags |= JSON_PRETTY_PRINT;
-        }
+        $prettyPrint = ! (bool) $this->option('compact');
 
         $outputOption = $this->option('output');
         $output = is_string($outputOption) && trim($outputOption) !== '' ? trim($outputOption) : null;
         $exportAll = (bool) $this->option('all');
 
         if ($format === 'openapi') {
-            return $this->exportOpenApi($forms, $exporter, $files, $includeSensitive, $output, $flags);
+            return $this->exportOpenApi($forms, $exporter, $files, $includeSensitive, $output, $prettyPrint);
         }
 
-        return $this->exportJsonSchemas($forms, $exporter, $files, $includeSensitive, $exportAll, $output, $flags);
+        return $this->exportJsonSchemas($forms, $exporter, $files, $includeSensitive, $exportAll, $output, $prettyPrint);
     }
 
     /**
@@ -153,7 +150,7 @@ final class ExportSchemaCommand extends Command
         Filesystem $files,
         bool $includeSensitive,
         ?string $output,
-        int $jsonFlags,
+        bool $prettyPrint,
     ): int {
         foreach ($forms as $form) {
             if (trim($form->getConfig()->getEndpointUrl()) === '') {
@@ -167,7 +164,7 @@ final class ExportSchemaCommand extends Command
                 request: null,
                 includeSensitive: $includeSensitive,
             );
-            $json = json_encode($document, $jsonFlags);
+            $json = $this->encodeJson($document, $prettyPrint);
         } catch (Throwable $exception) {
             $this->error("Failed to export OpenAPI document: {$exception->getMessage()}");
 
@@ -193,7 +190,7 @@ final class ExportSchemaCommand extends Command
         bool $includeSensitive,
         bool $exportAll,
         ?string $output,
-        int $jsonFlags,
+        bool $prettyPrint,
     ): int {
         try {
             if (! $exportAll) {
@@ -209,7 +206,7 @@ final class ExportSchemaCommand extends Command
                     request: null,
                     includeSensitive: $includeSensitive,
                 );
-                $json = json_encode($schema, $jsonFlags);
+                $json = $this->encodeJson($schema, $prettyPrint);
 
                 if ($output === null) {
                     $this->line($json);
@@ -245,7 +242,7 @@ final class ExportSchemaCommand extends Command
                         request: null,
                         includeSensitive: $includeSensitive,
                     );
-                    $json = json_encode($schema, $jsonFlags);
+                    $json = $this->encodeJson($schema, $prettyPrint);
                     $targetPath = $directory.DIRECTORY_SEPARATOR."{$fileName}.json";
 
                     if ($this->writeFile($files, $targetPath, $json."\n") !== self::SUCCESS) {
@@ -267,7 +264,7 @@ final class ExportSchemaCommand extends Command
                 );
             }
 
-            $this->line(json_encode($bundle === [] ? new stdClass : $bundle, $jsonFlags));
+            $this->line($this->encodeJson($bundle === [] ? new stdClass : $bundle, $prettyPrint));
 
             return self::SUCCESS;
         } catch (Throwable $exception) {
@@ -275,6 +272,13 @@ final class ExportSchemaCommand extends Command
 
             return self::FAILURE;
         }
+    }
+
+    private function encodeJson(mixed $value, bool $prettyPrint): string
+    {
+        return $prettyPrint
+            ? json_encode($value, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT)
+            : json_encode($value, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
     }
 
     private function writeFile(Filesystem $files, string $path, string $content): int

@@ -91,8 +91,8 @@ final class ExportContractFixtureForm extends AbstractForm
             TextInput::make('ssn')->redacted()->default('000-00-0000'),
             TextInput::make('pin')->sensitive()->default('1234'),
             TextInput::make('readonly_code')->canEdit(false)->required(),
-            TextInput::make('conditional_visible')->required()->visibleWhen(Condition::eq('email', 'a@b.com')),
-            TextInput::make('conditional_required')->requiredWhen(Condition::eq('email', 'a@b.com')),
+            TextInput::make('conditional_visible')->required()->visibleWhen(Condition::equals('email', 'a@b.com')),
+            TextInput::make('conditional_required')->requiredWhen(Condition::equals('email', 'a@b.com')),
             TextInput::make('conditional_closure')->required()->visibleWhen(static fn (array $state): bool => true),
             Textarea::make('notes')->minLength(10)->maxLength(500),
             NumberInput::make('qty')->integer()->min(1)->max(99)->step(1)->required(),
@@ -132,7 +132,7 @@ final class ExportContractFixtureForm extends AbstractForm
                 TextInput::make('country')->required(),
                 TextInput::make('postal_code'),
             ]),
-            Group::make('conditional_group')->prefix('company')->visibleWhen(Condition::eq('status', 'active'))->schema([
+            Group::make('conditional_group')->prefix('company')->visibleWhen(Condition::equals('status', 'active'))->schema([
                 TextInput::make('vat_number')->required(),
             ]),
             TableRepeater::make('line_items')
