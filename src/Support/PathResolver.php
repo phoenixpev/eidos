@@ -58,6 +58,62 @@ final class PathResolver
     }
 
     /**
+     * Resolve a path containing wildcard (`*`) segments against root state and optional row frames.
+     *
+     * Returns `null` if the expanded item count exceeds `$maxItems`.
+     *
+     * @param  array<string, mixed>  $root
+     * @param  list<array<string, mixed>>  $frames
+     * @return list<mixed>|null
+     */
+    public static function resolveWildcard(array $root, string $path, array $frames = [], int $maxItems = 10000): ?array
+    {
+        if ($maxItems < 0) {
+            return null;
+        }
+
+        if ($path === '') {
+            return [];
+        }
+
+        /** @var list<array<string, mixed>> $stack */
+        $stack = [$root, ...$frames];
+        $currentIndex = count($stack) - 1;
+
+        if (str_starts_with($path, '$.')) {
+            $base = $stack[$currentIndex];
+            $remainder = substr($path, 2);
+        } elseif (str_starts_with($path, '../')) {
+            $remainder = $path;
+            $upCount = 0;
+
+            while (str_starts_with($remainder, '../')) {
+                $upCount++;
+                $remainder = substr($remainder, 3);
+            }
+
+            $targetIndex = $currentIndex - $upCount;
+            if ($targetIndex < 0) {
+                return [];
+            }
+
+            $base = $stack[$targetIndex];
+        } else {
+            $base = $root;
+            $remainder = $path;
+        }
+
+        if ($remainder === '') {
+            return [];
+        }
+
+        $results = [];
+        $ok = self::collectWildcard($base, explode('.', $remainder), 0, $results, $maxItems);
+
+        return $ok ? $results : null;
+    }
+
+    /**
      * Resolve a relative path (`$.qty`, `../currency`) to a concrete dot path using frame prefixes.
      *
      * @param  list<string>  $framePrefixes  Outermost-to-innermost row prefixes (e.g. `['items.0']`).
@@ -346,5 +402,53 @@ final class PathResolver
         }
 
         return $data;
+    }
+
+    /**
+     * @param  list<string>  $segments
+     * @param  list<mixed>  $results
+     */
+    private static function collectWildcard(
+        mixed $current,
+        array $segments,
+        int $index,
+        array &$results,
+        int $maxItems,
+    ): bool {
+        if ($index >= count($segments)) {
+            if (count($results) >= $maxItems) {
+                return false;
+            }
+
+            $results[] = $current;
+
+            return true;
+        }
+
+        $segment = $segments[$index];
+        if ($segment === '*') {
+            if (! is_array($current) || ! array_is_list($current)) {
+                return true;
+            }
+
+            foreach ($current as $item) {
+                if (! self::collectWildcard($item, $segments, $index + 1, $results, $maxItems)) {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        $next = null;
+        if (is_array($current)) {
+            if (array_key_exists($segment, $current)) {
+                $next = $current[$segment];
+            } elseif (ctype_digit($segment) && array_key_exists((int) $segment, $current)) {
+                $next = $current[(int) $segment];
+            }
+        }
+
+        return self::collectWildcard($next, $segments, $index + 1, $results, $maxItems);
     }
 }
