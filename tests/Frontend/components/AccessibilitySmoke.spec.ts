@@ -166,8 +166,13 @@ describe('Cycle 2 accessibility smoke checks', () => {
         );
 
         await remoteWrapper.get('input[data-slot="field-input"]').trigger('focus');
-        await flush();
-        await flush();
+
+        await vi.waitFor(
+            () => {
+                expect(remoteWrapper.text()).toContain('No options found.');
+            },
+            { timeout: 3000 },
+        );
 
         const remoteListbox = remoteWrapper.get('[role="listbox"]');
         const liveStatus = remoteWrapper.find('[aria-live="polite"]');
@@ -210,9 +215,15 @@ describe('Cycle 2 accessibility smoke checks', () => {
 
         await trigger.trigger('click');
         await flush();
-        await flush();
 
         expect(trigger.attributes('aria-expanded')).toBe('true');
+
+        await vi.waitFor(
+            () => {
+                expect(document.body.querySelector('[role="combobox"]')).not.toBeNull();
+            },
+            { timeout: 3000 },
+        );
 
         const comboboxes = document.body.querySelectorAll('[role="combobox"]');
         expect(comboboxes).toHaveLength(1);
@@ -293,8 +304,12 @@ describe('Cycle 2 accessibility smoke checks', () => {
         expect(trigger.element.hasAttribute('aria-required')).toBe(false);
 
         await trigger.trigger('click');
-        await flush();
-        await flush();
+        await vi.waitFor(
+            () => {
+                expect(document.body.querySelector('[role="combobox"]')).not.toBeNull();
+            },
+            { timeout: 3000 },
+        );
 
         expect(trigger.element.hasAttribute('aria-required')).toBe(false);
 
@@ -336,8 +351,12 @@ describe('Cycle 2 accessibility smoke checks', () => {
         expect(trigger.element.hasAttribute('aria-required')).toBe(false);
 
         await trigger.trigger('click');
-        await flush();
-        await flush();
+        await vi.waitFor(
+            () => {
+                expect(document.body.querySelector('[role="combobox"]')).not.toBeNull();
+            },
+            { timeout: 3000 },
+        );
 
         expect(trigger.element.hasAttribute('aria-required')).toBe(false);
 
