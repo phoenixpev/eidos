@@ -230,6 +230,12 @@ const runtime = useFormBuilder(() => props.schema, {
             case 'shortcut-triggered':
                 emit('shortcut-triggered', args[0] as FormBuilderEvents['shortcut-triggered'][0]);
                 break;
+            case 'cross-tab-update':
+                emit('cross-tab-update', args[0] as FormBuilderEvents['cross-tab-update'][0]);
+                break;
+            case 'receipt-shown':
+                emit('receipt-shown', args[0] as FormBuilderEvents['receipt-shown'][0]);
+                break;
         }
     },
 });

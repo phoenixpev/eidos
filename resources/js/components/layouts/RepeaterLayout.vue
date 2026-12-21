@@ -11,7 +11,9 @@ import {
     defineComponent,
     inject,
     nextTick,
+    onBeforeUnmount,
     ref,
+    shallowRef,
     toRaw,
     useTemplateRef,
     type PropType,
@@ -24,11 +26,14 @@ import {
     useRepeaterRow,
 } from '../../composables/context';
 import { cn } from '../../engine/cn';
+import { CSV_MAX_INPUT_BYTES, mapCsvToRepeaterRows } from '../../engine/csvImport';
 import {
     cloneValue,
+    collectFieldNodes,
     deepEqual,
     getByPath,
     isPlainObject,
+    isSafeKey,
     remapRepeaterErrors,
     resolveFieldModelPath,
     setByPathMutable,
@@ -41,7 +46,7 @@ import {
     resolveGridColsClass,
 } from '../../engine/theme';
 import { DATA_SLOT, REPEATER_COMPONENTS } from '../../registry/constants';
-import type { ContainerSchema, RepeaterRowScope, SchemaNode } from '../../types';
+import type { ContainerSchema, FieldSchema, RepeaterRowScope, SchemaNode } from '../../types';
 import FormNode from '../core/FormNode.vue';
 import { FORM_VIEW_MODE_KEY } from '../core/FormProvider.vue';
 
@@ -80,6 +85,7 @@ const registry = useFormBuilderRegistry();
 const injectedRowScope = useRepeaterRow();
 const headingLevel = useNextHeadingLevel();
 const rootRef = useTemplateRef<HTMLDivElement>('root');
+const csvFileInputRef = useTemplateRef<HTMLInputElement>('csvFileInput');
 const isViewMode = inject(
     FORM_VIEW_MODE_KEY,
     computed(() => false),
@@ -154,6 +160,22 @@ const isCollapsible = computed<boolean>(
 );
 const isCloneable = computed<boolean>(() => props.node.props.cloneable === true);
 const isReorderable = computed<boolean>(() => props.node.props.reorderable !== false);
+const isCsvImportable = computed<boolean>(() => props.node.props.csvImportable === true);
+const csvMaxRows = computed<number | null>(() => {
+    const raw = props.node.props.csvMaxRows;
+    return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : null;
+});
+const csvChildFields = computed<FieldSchema[]>(() =>
+    collectFieldNodes(props.node.children, { includeRepeaters: false }),
+);
+const csvStatusMessage = shallowRef<string>('');
+const csvStatusIsError = shallowRef<boolean>(false);
+let isUnmounted = false;
+
+onBeforeUnmount(() => {
+    isUnmounted = true;
+});
+
 const defaultCollapsed = computed<boolean>(() => props.node.props.defaultCollapsed === true);
 const titleField = computed<string | null>(() => {
     const raw = props.node.props.itemLabel ?? props.node.props.titleField;
@@ -336,6 +358,155 @@ function commitRows(nextRows: Record<string, unknown>[]): void {
     runtime.setValue(repeaterPath.value, nextRows);
 }
 
+function getRemainingCsvRowCapacity(): number | null {
+    const remaining =
+        maxItems.value !== null ? Math.max(0, maxItems.value - rows.value.length) : null;
+    if (remaining !== null && csvMaxRows.value !== null) {
+        return Math.min(remaining, csvMaxRows.value);
+    }
+    return remaining ?? csvMaxRows.value;
+}
+
+function formatCsvImportError(errorCode: string | null): string {
+    switch (errorCode) {
+        case 'input_too_large':
+            return 'CSV import failed: input exceeds the 1 MB size limit.';
+        case 'formula_injection_blocked':
+            return 'CSV import blocked because a cell contained a formula expression.';
+        case 'too_many_rows':
+            return 'CSV import failed: too many rows.';
+        case 'too_many_columns':
+            return 'CSV import failed: too many columns.';
+        case 'too_many_cells':
+            return 'CSV import failed: too many cells.';
+        case 'cell_too_large':
+            return 'CSV import failed: a cell exceeded the maximum allowed length.';
+        case 'unterminated_quote':
+        case 'invalid_quote_sequence':
+            return 'CSV import failed: invalid CSV quoting.';
+        default:
+            return 'CSV import failed. Please check the file format.';
+    }
+}
+
+function buildImportedRow(mapped: Record<string, unknown>): Record<string, unknown> {
+    const base = buildDefaultRow(props.node.children);
+    for (const [key, value] of Object.entries(mapped)) {
+        if (isSafeKey(key)) {
+            base[key] = value;
+        }
+    }
+    return base;
+}
+
+function applyCsvImportText(text: string): void {
+    if (!isInteractive.value || !isCsvImportable.value) {
+        return;
+    }
+
+    const capacity = getRemainingCsvRowCapacity();
+    if (capacity === 0) {
+        csvStatusIsError.value = true;
+        csvStatusMessage.value = 'Cannot import rows because the maximum item limit has been reached.';
+        return;
+    }
+
+    const result = mapCsvToRepeaterRows(text, csvChildFields.value, {
+        maxItems: capacity,
+    });
+
+    if (!result.ok) {
+        csvStatusIsError.value = true;
+        csvStatusMessage.value = formatCsvImportError(result.error);
+        return;
+    }
+
+    if (result.rows.length === 0) {
+        csvStatusIsError.value = false;
+        csvStatusMessage.value = 'No rows found to import.';
+        return;
+    }
+
+    const appended = result.rows.map(buildImportedRow);
+    const nextRows = [...rows.value, ...appended];
+    if (isCollapsible.value) {
+        expandedKeys.value = [...expandedKeys.value, ...appended.map(getRowKey)];
+    }
+
+    // Flush any pending edit before the import and commit the imported rows as one undoable step.
+    runtime.history.recordImmediate();
+    commitRows(nextRows);
+    runtime.history.recordImmediate();
+
+    const formulaWarnings = result.warnings.filter((w) => w.code === 'formula_sanitized').length;
+    const parts: string[] = [
+        `Imported ${appended.length} ${appended.length === 1 ? 'row' : 'rows'}.`,
+    ];
+    if (result.truncatedCount > 0) {
+        parts.push(
+            `${result.truncatedCount} ${result.truncatedCount === 1 ? 'row was' : 'rows were'} skipped due to the row limit.`,
+        );
+    }
+    if (formulaWarnings > 0) {
+        parts.push(
+            `Sanitized ${formulaWarnings} potential formula ${formulaWarnings === 1 ? 'cell' : 'cells'}.`,
+        );
+    }
+    csvStatusIsError.value = false;
+    csvStatusMessage.value = parts.join(' ');
+}
+
+function triggerCsvFileDialog(): void {
+    if (!canAdd.value || !isCsvImportable.value) {
+        return;
+    }
+    csvFileInputRef.value?.click();
+}
+
+async function handleCsvFileChange(event: Event): Promise<void> {
+    const input = event.target;
+    if (!(input instanceof HTMLInputElement)) {
+        return;
+    }
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file || !isInteractive.value || !isCsvImportable.value) {
+        return;
+    }
+    if (file.size > CSV_MAX_INPUT_BYTES) {
+        csvStatusIsError.value = true;
+        csvStatusMessage.value = 'CSV import failed: file exceeds the 1 MB size limit.';
+        return;
+    }
+    try {
+        const text = await file.text();
+        if (isUnmounted) {
+            return;
+        }
+        applyCsvImportText(text);
+    } catch {
+        if (!isUnmounted) {
+            csvStatusIsError.value = true;
+            csvStatusMessage.value = 'CSV import failed: could not read the selected file.';
+        }
+    }
+}
+
+function handlePaste(event: ClipboardEvent): void {
+    if (!isCsvImportable.value || !isInteractive.value) {
+        return;
+    }
+    if (event.target instanceof HTMLInputElement && event.target.type === 'file') {
+        return;
+    }
+    const text = event.clipboardData?.getData('text/plain') ?? '';
+    if (!text || (!text.includes('\t') && !text.includes('\n') && !text.includes('\r'))) {
+        return;
+    }
+    event.preventDefault();
+    applyCsvImportText(text);
+}
+
 function restoreFocusAfterAdd(newIndex: number): void {
     void nextTick(() => {
         if (!rootRef.value) {
@@ -450,9 +621,22 @@ const iconButtonClasses =
         :data-invalid="containerState.errorCount > 0 ? 'true' : undefined"
         :data-dirty="containerState.isDirty ? 'true' : undefined"
         class="space-y-3"
+        @paste="handlePaste"
     >
+        <input
+            v-if="isInteractive && isCsvImportable"
+            ref="csvFileInput"
+            type="file"
+            data-repeater-csv-input
+            accept=".csv,.tsv,text/csv,text/tab-separated-values"
+            class="sr-only"
+            tabindex="-1"
+            aria-hidden="true"
+            @change="handleCsvFileChange"
+        />
+
         <div
-            v-if="props.node.label || props.node.description || canAdd"
+            v-if="props.node.label || props.node.description || canAdd || (isInteractive && isCsvImportable)"
             class="flex flex-wrap items-center justify-between gap-2 text-start"
         >
             <div class="min-w-0 space-y-0.5">
@@ -482,34 +666,66 @@ const iconButtonClasses =
                 </p>
             </div>
 
-            <button
-                v-if="isInteractive && rows.length > 0"
-                type="button"
-                data-repeater-action="add"
-                :disabled="!canAdd"
-                :class="
-                    cn(
-                        'inline-flex items-center gap-1.5 rounded-[var(--radius-fb-input)] px-3 py-1.5 text-xs font-medium fb-touch-target motion-safe:transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 print:hidden',
-                        ACTION_VARIANT_CLASSES.outline,
-                    )
-                "
-                @click="addItem"
-            >
-                <component :is="plusIcon" v-if="plusIcon" class="size-3.5" aria-hidden="true" />
-                <svg
-                    v-else
-                    class="size-3.5"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    aria-hidden="true"
+            <div v-if="isInteractive && rows.length > 0" class="flex flex-wrap items-center gap-2 print:hidden">
+                <button
+                    v-if="isCsvImportable"
+                    type="button"
+                    data-repeater-action="import-csv"
+                    :disabled="!canAdd"
+                    :class="
+                        cn(
+                            'inline-flex items-center gap-1.5 rounded-[var(--radius-fb-input)] px-3 py-1.5 text-xs font-medium fb-touch-target motion-safe:transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50',
+                            ACTION_VARIANT_CLASSES.outline,
+                        )
+                    "
+                    @click="triggerCsvFileDialog"
                 >
-                    <path d="M12 5v14M5 12h14" stroke-linecap="round" />
-                </svg>
-                <span>{{ addLabel }}</span>
-            </button>
+                    <span>Import CSV</span>
+                </button>
+                <button
+                    type="button"
+                    data-repeater-action="add"
+                    :disabled="!canAdd"
+                    :class="
+                        cn(
+                            'inline-flex items-center gap-1.5 rounded-[var(--radius-fb-input)] px-3 py-1.5 text-xs font-medium fb-touch-target motion-safe:transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50',
+                            ACTION_VARIANT_CLASSES.outline,
+                        )
+                    "
+                    @click="addItem"
+                >
+                    <component :is="plusIcon" v-if="plusIcon" class="size-3.5" aria-hidden="true" />
+                    <svg
+                        v-else
+                        class="size-3.5"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        aria-hidden="true"
+                    >
+                        <path d="M12 5v14M5 12h14" stroke-linecap="round" />
+                    </svg>
+                    <span>{{ addLabel }}</span>
+                </button>
+            </div>
         </div>
+
+        <p
+            v-if="isInteractive && isCsvImportable"
+            data-repeater-csv-status
+            role="status"
+            aria-live="polite"
+            :class="
+                cn(
+                    'text-start text-xs print:hidden',
+                    !csvStatusMessage && 'sr-only',
+                    csvStatusIsError ? 'text-fb-danger' : 'text-fb-muted',
+                )
+            "
+        >
+            {{ csvStatusMessage }}
+        </p>
 
         <div
             v-if="compositeErrors.length > 0"
@@ -527,32 +743,47 @@ const iconButtonClasses =
             class="flex flex-col items-center justify-center gap-3 rounded-[var(--radius-fb-card)] border border-dashed border-fb-border bg-fb-surface-muted/40 px-4 py-8 text-center"
         >
             <p class="text-sm text-fb-muted">{{ emptyMessage }}</p>
-            <button
-                v-if="canAdd"
-                type="button"
-                data-repeater-action="add"
-                :class="
-                    cn(
-                        'inline-flex items-center gap-1.5 rounded-[var(--radius-fb-input)] px-4 py-2 text-sm font-medium fb-touch-target motion-safe:transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 print:hidden',
-                        ACTION_VARIANT_CLASSES.primary,
-                    )
-                "
-                @click="addItem"
-            >
-                <component :is="plusIcon" v-if="plusIcon" class="size-4" aria-hidden="true" />
-                <svg
-                    v-else
-                    class="size-4"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    aria-hidden="true"
+            <div v-if="canAdd" class="flex flex-wrap items-center justify-center gap-2 print:hidden">
+                <button
+                    type="button"
+                    data-repeater-action="add"
+                    :class="
+                        cn(
+                            'inline-flex items-center gap-1.5 rounded-[var(--radius-fb-input)] px-4 py-2 text-sm font-medium fb-touch-target motion-safe:transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2',
+                            ACTION_VARIANT_CLASSES.primary,
+                        )
+                    "
+                    @click="addItem"
                 >
-                    <path d="M12 5v14M5 12h14" stroke-linecap="round" />
-                </svg>
-                <span>{{ addLabel }}</span>
-            </button>
+                    <component :is="plusIcon" v-if="plusIcon" class="size-4" aria-hidden="true" />
+                    <svg
+                        v-else
+                        class="size-4"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        aria-hidden="true"
+                    >
+                        <path d="M12 5v14M5 12h14" stroke-linecap="round" />
+                    </svg>
+                    <span>{{ addLabel }}</span>
+                </button>
+                <button
+                    v-if="isCsvImportable"
+                    type="button"
+                    data-repeater-action="import-csv"
+                    :class="
+                        cn(
+                            'inline-flex items-center gap-1.5 rounded-[var(--radius-fb-input)] px-4 py-2 text-sm font-medium fb-touch-target motion-safe:transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2',
+                            ACTION_VARIANT_CLASSES.outline,
+                        )
+                    "
+                    @click="triggerCsvFileDialog"
+                >
+                    <span>Import CSV</span>
+                </button>
+            </div>
         </div>
 
         <AccordionRoot

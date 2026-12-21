@@ -7,6 +7,7 @@ import type {
     DraftRecord,
     DraftSummary,
     FieldSchema,
+    FormReceiptPayload,
     FormSchema,
     OptionItem,
     PendingAutosaveRestore,
@@ -30,7 +31,7 @@ export interface LookupResponsePayload {
     meta: Record<string, unknown>;
 }
 
-export type AutosaveStatusState = 'idle' | 'saving' | 'saved' | 'error';
+export type AutosaveStatusState = 'idle' | 'saving' | 'saved' | 'offline' | 'error';
 
 export type StepStatus = 'active' | 'complete' | 'incomplete' | 'has-errors' | 'skipped';
 
@@ -99,7 +100,33 @@ export interface AutosaveDriverContext {
     ttlHours: number;
     clientTabId: string;
     storageScope?: string | null;
+    subjectKey?: string | null;
     signal?: AbortSignal;
+}
+
+export type CrossTabEventType = 'autosave_updated' | 'draft_saved' | 'form_submitted';
+
+export interface CrossTabMessage {
+    v: 1;
+    type: CrossTabEventType;
+    tabId: string;
+    formId: string;
+    timestamp: string;
+    lastActiveStep?: string | null;
+    draftId?: string | null;
+    values?: Record<string, unknown> | null;
+}
+
+export interface FormHistoryController {
+    canUndo: ComputedRef<boolean>;
+    canRedo: ComputedRef<boolean>;
+    undoCount: ComputedRef<number>;
+    redoCount: ComputedRef<number>;
+    undo: () => boolean;
+    redo: () => boolean;
+    record: () => void;
+    recordImmediate: () => void;
+    clear: (baseline?: Record<string, unknown>) => void;
 }
 
 export interface AutosaveDriver {
@@ -200,6 +227,12 @@ export interface FormBuilderRuntime {
     activeDraftId: Readonly<Ref<string | null>>;
     pendingConfirmAction: Readonly<Ref<ActionSchema | null>>;
     autosave: AutosaveController;
+    receipt: Readonly<Ref<FormReceiptPayload | null>>;
+    clearReceipt: () => void;
+    history: FormHistoryController;
+    remoteTabUpdate: Readonly<Ref<CrossTabMessage | null>>;
+    applyRemoteTabUpdate: () => void;
+    dismissRemoteTabUpdate: () => void;
     emitEvent: FormBuilderEventEmitter;
     getValue: (path: string) => unknown;
     setValue: (

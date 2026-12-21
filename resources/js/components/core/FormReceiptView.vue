@@ -1,40 +1,17 @@
 <script lang="ts">
-import type { ActionVariant } from '../../types';
+import type {
+    DeferredSubmissionStatus,
+    FormReceiptPayload,
+    ReceiptActionItem,
+    ReceiptSummaryItem,
+} from '../../types';
 
-export type DeferredSubmissionStatus =
-    | 'queued'
-    | 'scheduled'
-    | 'processing'
-    | 'completed'
-    | 'failed'
-    | 'cancelled';
-
-export interface ReceiptSummaryItem {
-    label: string;
-    value: string;
-}
-
-export interface ReceiptActionItem {
-    label: string;
-    url: string;
-    variant?: ActionVariant;
-    external?: boolean;
-}
-
-export interface FormReceiptPayload {
-    title: string;
-    message?: string | null;
-    reference?: string | null;
-    submittedAt?: string | null;
-    status?: DeferredSubmissionStatus;
-    submissionId?: string | null;
-    statusEndpoint?: string | null;
-    scheduledFor?: string | null;
-    summary?: ReceiptSummaryItem[];
-    actions?: ReceiptActionItem[];
-    allowNewSubmission?: boolean;
-    printable?: boolean;
-}
+export type {
+    DeferredSubmissionStatus,
+    FormReceiptPayload,
+    ReceiptActionItem,
+    ReceiptSummaryItem,
+};
 
 interface DeferredSubmissionStatusResponse {
     id?: string;

@@ -40,6 +40,7 @@ export {
     type ResolvedErrorAction,
 } from './engine/http';
 export * from './engine/shortcuts';
+export * from './engine/csvImport';
 
 // Autosave drivers
 export * from './drivers';
@@ -61,6 +62,17 @@ export * from './composables/useFormModal';
 export * from './composables/useFieldSpotlight';
 export * from './composables/useDirtyGuard';
 export * from './composables/useFormShortcuts';
+export {
+    buildCrossTabChannelName,
+    useCrossTabSync,
+    type CrossTabBroadcastPayload,
+    type CrossTabSyncController,
+    type UseCrossTabSyncOptions,
+} from './composables/useCrossTabSync';
+export {
+    useFormHistory,
+    type UseFormHistoryOptions,
+} from './composables/useFormHistory';
 
 // Plugin
 export { createFormBuilder, createFormBuilderContext } from './plugin';
@@ -82,6 +94,7 @@ export { default as FormView } from './components/core/FormView.vue';
 export { default as AutosaveBanner } from './components/core/AutosaveBanner.vue';
 export { default as AutosaveStatus } from './components/core/AutosaveStatus.vue';
 export { default as FormErrorSummary } from './components/core/FormErrorSummary.vue';
+export { default as FormReceiptView } from './components/core/FormReceiptView.vue';
 export { default as FormFieldInline } from './components/core/FormFieldInline.vue';
 export { default as FormOutlineSidebar } from './components/core/FormOutlineSidebar.vue';
 

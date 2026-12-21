@@ -10,7 +10,9 @@ import { useFieldSpotlight } from '../../composables/useFieldSpotlight';
 import { useFormBuilder } from '../../composables/useFormBuilder';
 import { useFormShortcuts } from '../../composables/useFormShortcuts';
 import { cn } from '../../engine/cn';
+import { isPlainObject } from '../../engine/path';
 import {
+    ACTION_VARIANT_CLASSES,
     DENSITY_CLASSES,
     THEME_PRESET_CLASSES,
     resolveGapClass,
@@ -37,6 +39,7 @@ import FormErrorSummary from './FormErrorSummary.vue';
 import FormModal from './FormModal.vue';
 import FormNode from './FormNode.vue';
 import FormOutlineSidebar from './FormOutlineSidebar.vue';
+import FormReceiptView from './FormReceiptView.vue';
 import {
     FORM_SLOTS_KEY,
     FORM_VIEW_MODE_KEY,
@@ -173,6 +176,12 @@ const runtime = useFormBuilder(() => props.schema, {
             case 'shortcut-triggered':
                 emit('shortcut-triggered', args[0] as FormBuilderEvents['shortcut-triggered'][0]);
                 break;
+            case 'cross-tab-update':
+                emit('cross-tab-update', args[0] as FormBuilderEvents['cross-tab-update'][0]);
+                break;
+            case 'receipt-shown':
+                emit('receipt-shown', args[0] as FormBuilderEvents['receipt-shown'][0]);
+                break;
         }
     },
 });
@@ -190,6 +199,47 @@ useFieldSpotlight({
     runtime,
     root: formEl,
 });
+
+const activeReceipt = computed(() => runtime.receipt.value);
+const remoteTabUpdate = computed(() => runtime.remoteTabUpdate.value);
+const crossTabInfoIcon = computed(() => mergedRegistry.resolveIcon('info'));
+
+const crossTabBannerMessage = computed<string>(() => {
+    switch (remoteTabUpdate.value?.type) {
+        case 'draft_saved':
+            return 'A newer draft was saved in another tab.';
+        case 'form_submitted':
+            return 'This form was submitted in another tab.';
+        default:
+            return 'This form was updated in another tab.';
+    }
+});
+
+const crossTabApplyLabel = computed<string>(() =>
+    remoteTabUpdate.value?.type === 'draft_saved' ? 'Load draft' : 'Apply update',
+);
+
+const canApplyCrossTabUpdate = computed<boolean>(() => {
+    const message = remoteTabUpdate.value;
+    if (!message) {
+        return false;
+    }
+    if (message.type === 'draft_saved') {
+        return typeof message.draftId === 'string' && message.draftId.length > 0;
+    }
+    if (message.type === 'autosave_updated') {
+        return isPlainObject(message.values);
+    }
+    return false;
+});
+
+const crossTabButtonBase =
+    'inline-flex items-center justify-center rounded-[var(--radius-fb-input)] px-3 py-1.5 text-xs font-medium fb-touch-target motion-safe:transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2';
+
+function handleNewSubmission(): void {
+    runtime.clearReceipt();
+    runtime.reset();
+}
 
 const pendingConfirmAction = computed(() => runtime.pendingConfirmAction.value);
 
@@ -378,7 +428,16 @@ defineExpose({
         :dirty-guard="props.schema.ui.dirtyGuard"
         @update:open="handleModalOpenChange"
     >
+        <div v-if="activeReceipt" :class="rootClasses">
+            <FormReceiptView
+                :receipt="activeReceipt"
+                :context-token="runtime.contextToken.value"
+                @new-submission="handleNewSubmission"
+            />
+        </div>
+
         <form
+            v-else
             ref="formEl"
             :data-form-id="props.schema.id"
             :data-form-state="runtime.formState.value"
@@ -389,6 +448,56 @@ defineExpose({
             novalidate
             @submit.prevent="handleFormSubmit(runtime)"
         >
+            <div
+                v-if="remoteTabUpdate"
+                :data-slot="DATA_SLOT.crossTabBanner"
+                :data-event-type="remoteTabUpdate.type"
+                role="status"
+                aria-live="polite"
+                class="flex flex-col gap-3 rounded-[var(--radius-fb-card)] border border-fb-primary/40 bg-fb-surface-muted px-4 py-3 text-sm text-fb-foreground sm:flex-row sm:items-center sm:justify-between print:hidden"
+            >
+                <div class="flex items-start gap-2.5 text-start">
+                    <component
+                        :is="crossTabInfoIcon"
+                        v-if="crossTabInfoIcon"
+                        class="mt-0.5 size-4 shrink-0 text-fb-primary"
+                        aria-hidden="true"
+                    />
+                    <svg
+                        v-else
+                        class="mt-0.5 size-4 shrink-0 text-fb-primary"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        aria-hidden="true"
+                    >
+                        <circle cx="12" cy="12" r="9" />
+                        <path d="M12 16v-4m0-4h.01" stroke-linecap="round" />
+                    </svg>
+                    <p class="font-medium">{{ crossTabBannerMessage }}</p>
+                </div>
+                <div class="flex shrink-0 items-center gap-2">
+                    <button
+                        v-if="canApplyCrossTabUpdate"
+                        type="button"
+                        data-cross-tab-action="apply"
+                        :class="cn(crossTabButtonBase, ACTION_VARIANT_CLASSES.primary)"
+                        @click="runtime.applyRemoteTabUpdate()"
+                    >
+                        {{ crossTabApplyLabel }}
+                    </button>
+                    <button
+                        type="button"
+                        data-cross-tab-action="dismiss"
+                        :class="cn(crossTabButtonBase, ACTION_VARIANT_CLASSES.outline)"
+                        @click="runtime.dismissRemoteTabUpdate()"
+                    >
+                        Dismiss
+                    </button>
+                </div>
+            </div>
+
             <AutosaveBanner />
 
             <FormErrorSummary />
@@ -422,6 +531,22 @@ defineExpose({
     </FormModal>
 
     <div
+        v-else-if="activeReceipt"
+        :data-form-id="props.schema.id"
+        :data-form-state="runtime.formState.value"
+        :data-slot="DATA_SLOT.formRoot"
+        :data-theme="effectivePreset"
+        :data-density="effectiveDensity"
+        :class="rootClasses"
+    >
+        <FormReceiptView
+            :receipt="activeReceipt"
+            :context-token="runtime.contextToken.value"
+            @new-submission="handleNewSubmission"
+        />
+    </div>
+
+    <div
         v-else-if="props.schema.mode === 'filter'"
         :data-form-id="props.schema.id"
         :data-form-state="runtime.formState.value"
@@ -451,6 +576,56 @@ defineExpose({
         novalidate
         @submit.prevent="handleFormSubmit(runtime)"
     >
+        <div
+            v-if="remoteTabUpdate"
+            :data-slot="DATA_SLOT.crossTabBanner"
+            :data-event-type="remoteTabUpdate.type"
+            role="status"
+            aria-live="polite"
+            class="flex flex-col gap-3 rounded-[var(--radius-fb-card)] border border-fb-primary/40 bg-fb-surface-muted px-4 py-3 text-sm text-fb-foreground sm:flex-row sm:items-center sm:justify-between print:hidden"
+        >
+            <div class="flex items-start gap-2.5 text-start">
+                <component
+                    :is="crossTabInfoIcon"
+                    v-if="crossTabInfoIcon"
+                    class="mt-0.5 size-4 shrink-0 text-fb-primary"
+                    aria-hidden="true"
+                />
+                <svg
+                    v-else
+                    class="mt-0.5 size-4 shrink-0 text-fb-primary"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    aria-hidden="true"
+                >
+                    <circle cx="12" cy="12" r="9" />
+                    <path d="M12 16v-4m0-4h.01" stroke-linecap="round" />
+                </svg>
+                <p class="font-medium">{{ crossTabBannerMessage }}</p>
+            </div>
+            <div class="flex shrink-0 items-center gap-2">
+                <button
+                    v-if="canApplyCrossTabUpdate"
+                    type="button"
+                    data-cross-tab-action="apply"
+                    :class="cn(crossTabButtonBase, ACTION_VARIANT_CLASSES.primary)"
+                    @click="runtime.applyRemoteTabUpdate()"
+                >
+                    {{ crossTabApplyLabel }}
+                </button>
+                <button
+                    type="button"
+                    data-cross-tab-action="dismiss"
+                    :class="cn(crossTabButtonBase, ACTION_VARIANT_CLASSES.outline)"
+                    @click="runtime.dismissRemoteTabUpdate()"
+                >
+                    Dismiss
+                </button>
+            </div>
+        </div>
+
         <template v-if="props.schema.mode === 'bulk_edit'">
             <AutosaveBanner />
 
