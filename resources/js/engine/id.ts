@@ -37,3 +37,9 @@ export function buildStepId(formId: string, stepName: string): string {
     const stepSlug = slugify(stepName) || 'step';
     return `fb-${formSlug}-step-${stepSlug}`;
 }
+
+export function buildSectionId(formId: string, sectionKey: string): string {
+    const formSlug = slugify(formId) || 'form';
+    const sectionSlug = slugify(sectionKey) || 'section';
+    return `fb-${formSlug}-section-${sectionSlug}`;
+}

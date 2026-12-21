@@ -4,7 +4,18 @@ export type FormMode =
     | 'modal'
     | 'slide_over'
     | 'view'
-    | 'freeform';
+    | 'freeform'
+    | 'filter'
+    | 'bulk_edit'
+    | 'conversational';
+
+export type FormLayoutType = 'standard' | 'split_preview';
+
+export type SplitPreviewRatio = '40/60' | '50/50' | '60/40' | '65/35';
+
+export type SplitPreviewPosition = 'left' | 'right';
+
+export type CollapseBreakpoint = 'sm' | 'md' | 'lg' | 'xl';
 
 export type ValidationMode =
     | 'on_submit'
@@ -473,6 +484,66 @@ export interface FormModalUiConfig {
     hideTitle: boolean;
 }
 
+export interface FormSplitPreviewConfig {
+    ratio: SplitPreviewRatio;
+    previewPosition: SplitPreviewPosition;
+    sticky: boolean;
+}
+
+export interface FormOutlineSidebarConfig {
+    enabled: boolean;
+    position: 'left' | 'right';
+}
+
+export interface FormFilterConfig {
+    debounceMs: number;
+    syncQuery: boolean;
+    only: string[];
+    preserveScroll: boolean;
+    autoSubmit: boolean;
+}
+
+export interface FormBulkEditConfig {
+    recordIdsKey: string;
+    modesKey: string;
+}
+
+export interface FormConversationalConfig {
+    showQuestionNumbers: boolean;
+    allowKeyboardEnter: boolean;
+    groupByStep: boolean;
+}
+
+export type StepJumpRule =
+    | {
+          type: 'jump';
+          target: string;
+          when: ConditionAst;
+      }
+    | {
+          type: 'end_early';
+          outcome: string | null;
+          message: string | null;
+          submitAction: string | null;
+          when: ConditionAst;
+      };
+
+export interface BlockDefinitionSchema {
+    type: string;
+    label: string;
+    description: string | null;
+    icon: string | null;
+    maxInstances: number | null;
+    conditions: {
+        visible: ConditionAst | null;
+    };
+    children: SchemaNode[];
+}
+
+export interface BlockItemPayload {
+    [key: string]: unknown;
+}
+
 export interface FormUiConfig {
     theme: ThemePreset;
     density: Density;
@@ -487,6 +558,12 @@ export interface FormUiConfig {
     errorDisplay: ErrorDisplayConfig;
     modal: FormModalUiConfig;
     shortcuts?: FormShortcutsConfig;
+    layout?: FormLayoutType;
+    splitPreview?: FormSplitPreviewConfig;
+    outlineSidebar?: FormOutlineSidebarConfig | boolean;
+    filter?: FormFilterConfig;
+    bulkEdit?: FormBulkEditConfig;
+    conversational?: FormConversationalConfig;
 }
 
 export interface FormValidationConfig {
