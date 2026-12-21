@@ -45,6 +45,14 @@ final class PruneSubmissionsCommand extends Command
                 : (is_numeric($configured) && (int) $configured >= 1 ? (int) $configured : self::DEFAULT_TTL_HOURS);
         }
 
+        $model = new FormSubmission;
+        $table = $model->getTable();
+        if (! $model->getConnection()->getSchemaBuilder()->hasTable($table)) {
+            $this->warn("Table [{$table}] does not exist; skipping submission pruning.");
+
+            return self::SUCCESS;
+        }
+
         $cutoff = CarbonImmutable::now('UTC')->subHours($hours)->toDateTimeString();
 
         if ((bool) $this->option('dry-run')) {
