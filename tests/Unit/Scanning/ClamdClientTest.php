@@ -795,3 +795,85 @@ it('classifies closed loopback port failures as connection_refused on scanStream
         ->and($health->reason)->toBe('connection_refused')
         ->and($health->latencyMs)->toBeInt()->toBeGreaterThanOrEqual(0);
 });
+
+it('returns truncated_read without sending zero terminator when the source stream ends before targetSize', function (): void {
+    $payload = '0123456789'; // 10 bytes, declared as 20
+    $server = clamdTestStartMockServer([
+        'instream_response' => "stream: OK\0",
+        'record_payload' => true,
+    ]);
+
+    $stream = fopen('php://memory', 'rb+');
+    expect($stream)->not->toBeFalse();
+    assert(is_resource($stream));
+    fwrite($stream, $payload);
+    rewind($stream);
+
+    try {
+        $client = new ClamdClient(
+            socket: $server['uri'],
+            connectTimeoutSeconds: 2,
+            readTimeoutSeconds: 5,
+            chunkBytes: 16,
+            streamMaxLength: 1024,
+        );
+
+        $result = $client->scanStream($stream, 20);
+
+        $deadline = hrtime(true) + 2_000_000_000;
+        while (hrtime(true) < $deadline && proc_get_status($server['process'])['running']) {
+            usleep(10_000);
+        }
+
+        $captured = clamdTestReadCapture($server);
+    } finally {
+        fclose($stream);
+        clamdTestStopMockServer($server);
+    }
+
+    expect($result->status)->toBe(ScanStatus::Error)
+        ->and($result->reason)->toBe('truncated_read')
+        ->and($result->engine)->toBe('clamav')
+        ->and($result->signatures)->toBe([]);
+
+    expect($captured)->toHaveCount(1)
+        ->and($captured[0]['command'])->toBe('zINSTREAM')
+        ->and($captured[0]['chunk_lengths'])->toBe([10])
+        ->and($captured[0]['raw_headers'])->toBe(['0000000a'])
+        ->and($captured[0]['raw_headers'])->not->toContain('00000000')
+        ->and($captured[0]['saw_terminator'])->toBeFalse()
+        ->and($captured[0]['payload_length'])->toBe(10)
+        ->and($captured[0]['payload'])->toBe($payload);
+});
+
+it('returns truncated_response when clamd closes the socket after non-empty output without a NUL terminator', function (): void {
+    $server = clamdTestStartMockServer([
+        'instream_response' => 'stream: OK',
+    ]);
+
+    $stream = fopen('php://memory', 'rb+');
+    expect($stream)->not->toBeFalse();
+    assert(is_resource($stream));
+    fwrite($stream, 'hello');
+    rewind($stream);
+
+    try {
+        $client = new ClamdClient(
+            socket: $server['uri'],
+            connectTimeoutSeconds: 2,
+            readTimeoutSeconds: 5,
+            chunkBytes: 16,
+            streamMaxLength: 1024,
+        );
+
+        $result = $client->scanStream($stream, 5);
+    } finally {
+        fclose($stream);
+        clamdTestStopMockServer($server);
+    }
+
+    expect($result->status)->toBe(ScanStatus::Error)
+        ->and($result->reason)->toBe('truncated_response')
+        ->and($result->engine)->toBe('clamav')
+        ->and($result->signatures)->toBe([]);
+});

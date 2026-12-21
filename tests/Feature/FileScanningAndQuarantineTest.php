@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Carbon\CarbonImmutable;
 use Eidos\Forms\Contracts\FileScannerContract;
 use Eidos\Forms\Enums\OversizePolicy;
+use Eidos\Forms\Enums\ScanMode;
 use Eidos\Forms\Enums\ScanStatus;
 use Eidos\Forms\Enums\TempUploadStatus;
 use Eidos\Forms\Events\ScannerUnhealthy;
@@ -14,13 +15,14 @@ use Eidos\Forms\Events\UploadQuarantined;
 use Eidos\Forms\Events\UploadScanBypassed;
 use Eidos\Forms\Events\UploadScanFailed;
 use Eidos\Forms\Events\UploadScanned;
-use Eidos\Forms\Exceptions\InvalidUploadTokenException;
 use Eidos\Forms\Exceptions\UploadScanBlockedException;
 use Eidos\Forms\Facades\FileScanner;
 use Eidos\Forms\Facades\FormBuilder;
 use Eidos\Forms\Fields\FileUpload;
+use Eidos\Forms\Fields\TextInput;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
+use Eidos\Forms\Jobs\ScanTempUploadJob;
 use Eidos\Forms\Models\TempUpload;
 use Eidos\Forms\Persistence\TempUploadLedger;
 use Eidos\Forms\Scanning\FakeFileScanner;
@@ -38,16 +40,83 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Session\ArraySessionHandler;
 use Illuminate\Session\Store;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use PHPUnit\Framework\AssertionFailedError;
 
-function scanTestUploadRequest(TestUser $user): Request
+final class ScanBypassFieldForm extends AbstractForm
+{
+    public function id(): string
+    {
+        return 'scan-bypass-field-form';
+    }
+
+    public function configure(FormConfig $config): void
+    {
+        $config->endpoint('/scan-bypass-field-form', 'POST');
+    }
+
+    public function schema(): array
+    {
+        return [
+            TextInput::make('title')->label('Title')->required(),
+            FileUpload::make('unscanned_doc')
+                ->label('Unscanned Doc')
+                ->accept(['text/plain'])
+                ->disk('public')
+                ->directory('permanent/unscanned')
+                ->withoutScanning(),
+        ];
+    }
+
+    public function handle(mixed $data): mixed
+    {
+        return $data;
+    }
+}
+
+final class ScanFormOverrideForm extends AbstractForm
+{
+    public function id(): string
+    {
+        return 'scan-form-override-form';
+    }
+
+    public function configure(FormConfig $config): void
+    {
+        $config->endpoint('/scan-form-override-form', 'POST')
+            ->fileScanning(enabled: true, driver: 'fake', mode: ScanMode::Async, onError: 'reject');
+    }
+
+    public function schema(): array
+    {
+        return [
+            TextInput::make('title')->label('Title')->required(),
+            FileUpload::make('document')
+                ->label('Document')
+                ->accept(['text/plain'])
+                ->disk('public')
+                ->directory('permanent/override-docs'),
+        ];
+    }
+
+    public function handle(mixed $data): mixed
+    {
+        return $data;
+    }
+}
+
+function scanTestUploadRequest(TestUser $user, ?string $tenantId = null): Request
 {
     $request = Request::create('/upload-form', 'GET');
-    $session = new Store('test', new ArraySessionHandler(120), 'sess_scan_'.$user->id);
+    if ($tenantId !== null) {
+        $request->headers->set('X-Tenant-ID', $tenantId);
+    }
+
+    $session = new Store('test', new ArraySessionHandler(120), 'sess_scan_'.$user->id.'_'.($tenantId ?? 'global'));
     $session->start();
     $request->setLaravelSession($session);
     $request->setUserResolver(static fn (): TestUser => $user);
@@ -236,7 +305,7 @@ it('detects infected payload via FileScanner::fake(), moves it to private quaran
         return true;
     });
 
-    // Submitting a quarantined upload whose temp artifacts were removed cannot promote anything.
+    // Submitting a quarantined upload is blocked by preflightPromotable() before temp artifact lookup.
     $submitRequest = Request::create('/upload-form', 'POST', [
         'title' => 'Blocked Report',
         'document' => $uploadToken,
@@ -244,8 +313,15 @@ it('detects infected payload via FileScanner::fake(), moves it to private quaran
     $submitRequest->headers->set('X-Form-Context-Token', $contextToken);
     $submitRequest->setUserResolver(static fn (): TestUser => $user);
 
-    expect(static fn () => UploadForm::make()->submit($submitRequest))
-        ->toThrow(InvalidUploadTokenException::class);
+    $blockedException = null;
+    try {
+        UploadForm::make()->submit($submitRequest);
+    } catch (UploadScanBlockedException $exception) {
+        $blockedException = $exception;
+    }
+
+    expect($blockedException)->toBeInstanceOf(UploadScanBlockedException::class)
+        ->and($blockedException?->translationKey)->toBe('upload.infected');
     expect(Storage::disk('public')->files('permanent/docs'))->toBe([]);
 });
 
@@ -781,4 +857,263 @@ it('reports FormLinter warnings for fail-open scanning in production, public qua
         ->and($cleanRules)->not->toContain('public_quarantine_disk')
         ->and($cleanRules)->not->toContain('upload_exceeds_scanner_stream_limit')
         ->and($cleanRules)->not->toContain('upload_scanning_disabled');
+});
+
+it('honors per-field withoutScanning() and per-form FileScanningConfig at promotion and propagates on_error into ScanTempUploadJob', function (): void {
+    $fake = FileScanner::fake();
+    FormBuilder::register(ScanBypassFieldForm::class);
+    FormBuilder::register(ScanFormOverrideForm::class);
+
+    $user = TestUser::query()->create(['name' => 'Override User', 'email' => 'override@test.local']);
+
+    // Global enabled: true + per-field withoutScanning() skips scanning and promotes cleanly.
+    config()->set('form-builder.file_scanning.enabled', true);
+    config()->set('form-builder.file_scanning.require_clean', true);
+
+    $bypassContextToken = ScanBypassFieldForm::make()->toInertiaProps(scanTestUploadRequest($user))['contextToken'];
+    $bypassUpload = $this->actingAs($user)
+        ->withHeader('X-Form-Context-Token', $bypassContextToken)
+        ->postJson('/_form-builder/scan-bypass-field-form/uploads/temp', [
+            'field' => 'unscanned_doc',
+            'file' => UploadedFile::fake()->createWithContent('bypass.txt', 'unscanned body'),
+        ])
+        ->assertCreated()
+        ->assertJsonPath('status', 'uploaded')
+        ->assertJsonPath('scan.status', 'skipped');
+
+    expect($bypassUpload->json('previewUrl'))->toBeString()->not->toBe('')
+        ->and($fake->scannedCount())->toBe(0);
+
+    $bypassToken = (string) $bypassUpload->json('token');
+    $bypassSubmit = Request::create('/scan-bypass-field-form', 'POST', [
+        'title' => 'Allowed Unscanned',
+        'unscanned_doc' => $bypassToken,
+    ]);
+    $bypassSubmit->headers->set('X-Form-Context-Token', $bypassContextToken);
+    $bypassSubmit->setUserResolver(static fn (): TestUser => $user);
+
+    ScanBypassFieldForm::make()->submit($bypassSubmit);
+    expect(Storage::disk('public')->files('permanent/unscanned'))->toHaveCount(1)
+        ->and(TempUpload::query()->where('token_hash', hash('sha256', $bypassToken))->first()?->status)->toBe(TempUploadStatus::Promoted);
+
+    // Global enabled: false & on_error: allow + form fileScanning(enabled: true, onError: 'reject') enforces gate and propagates on_error.
+    Bus::fake([ScanTempUploadJob::class]);
+    config()->set('form-builder.file_scanning.enabled', false);
+    config()->set('form-builder.file_scanning.on_error', 'allow');
+
+    $overrideContextToken = ScanFormOverrideForm::make()->toInertiaProps(scanTestUploadRequest($user))['contextToken'];
+    $overrideUpload = $this->actingAs($user)
+        ->withHeader('X-Form-Context-Token', $overrideContextToken)
+        ->postJson('/_form-builder/scan-form-override-form/uploads/temp', [
+            'field' => 'document',
+            'file' => UploadedFile::fake()->createWithContent('strict.txt', 'must scan body'),
+        ])
+        ->assertCreated()
+        ->assertJsonPath('status', 'scanning')
+        ->assertJsonPath('scan.status', 'pending')
+        ->assertJsonPath('previewUrl', null);
+
+    $overrideToken = (string) $overrideUpload->json('token');
+    $overrideRecord = TempUpload::query()->where('token_hash', hash('sha256', $overrideToken))->first();
+    expect($overrideRecord)->not->toBeNull();
+    assert($overrideRecord instanceof TempUpload);
+
+    $dispatched = Bus::dispatched(
+        ScanTempUploadJob::class,
+        static fn (ScanTempUploadJob $job): bool => $job->uploadId === $overrideRecord->id,
+    );
+    expect($dispatched)->toHaveCount(1);
+    $job = $dispatched->first();
+    expect($job)->toBeInstanceOf(ScanTempUploadJob::class);
+    assert($job instanceof ScanTempUploadJob);
+    expect($job->driver)->toBe('fake')
+        ->and($job->scanOverrides['enabled'] ?? null)->toBeTrue()
+        ->and($job->scanOverrides['on_error'] ?? null)->toBe('reject');
+
+    $overrideSubmit = Request::create('/scan-form-override-form', 'POST', [
+        'title' => 'Blocked Until Clean',
+        'document' => $overrideToken,
+    ]);
+    $overrideSubmit->headers->set('X-Form-Context-Token', $overrideContextToken);
+    $overrideSubmit->setUserResolver(static fn (): TestUser => $user);
+
+    $blocked = null;
+    try {
+        ScanFormOverrideForm::make()->submit($overrideSubmit);
+    } catch (UploadScanBlockedException $exception) {
+        $blocked = $exception;
+    }
+
+    expect($blocked)->toBeInstanceOf(UploadScanBlockedException::class)
+        ->and($blocked?->translationKey)->toBe('upload.scan_pending')
+        ->and(Storage::disk('public')->files('permanent/override-docs'))->toBe([]);
+
+    // Running the dispatched async job with its propagated overrides fails closed despite global on_error: 'allow'.
+    $fake->failNext('scanner_error');
+    $outcome = app(ScanCoordinator::class)->runScanAttempt(
+        upload: $overrideRecord,
+        overrides: $job->scanOverrides,
+        attempt: 1,
+        canReleaseForRetry: false,
+    );
+    expect($outcome['upload']?->status)->toBe(TempUploadStatus::ScanFailed);
+});
+
+it('fires ScannerUnhealthy globally after 3 connection_refused failures across different tenants and resets via health()', function (): void {
+    Event::fake([ScannerUnhealthy::class]);
+    $fake = FileScanner::fake();
+    FormBuilder::resolveTenantUsing(static fn (?Request $request): ?string => $request?->header('X-Tenant-ID'));
+
+    $user = TestUser::query()->create(['name' => 'Multi Tenant Health', 'email' => 'mt-health@test.local']);
+    $tokens = [
+        'tenant-alpha' => UploadForm::make()->toInertiaProps(scanTestUploadRequest($user, 'tenant-alpha'))['contextToken'],
+        'tenant-beta' => UploadForm::make()->toInertiaProps(scanTestUploadRequest($user, 'tenant-beta'))['contextToken'],
+        'tenant-gamma' => UploadForm::make()->toInertiaProps(scanTestUploadRequest($user, 'tenant-gamma'))['contextToken'],
+    ];
+
+    $uploadForTenant = function (string $tenantId, string $name) use ($user, $tokens): void {
+        $this->actingAs($user)
+            ->withHeaders([
+                'X-Form-Context-Token' => $tokens[$tenantId],
+                'X-Tenant-ID' => $tenantId,
+            ])
+            ->postJson('/_form-builder/upload-form/uploads/temp', [
+                'field' => 'document',
+                'file' => UploadedFile::fake()->createWithContent($name, 'tenant probe body'),
+            ])
+            ->assertCreated();
+    };
+
+    // 2 refusals across distinct tenants followed by a healthy probe must reset the global counter.
+    $fake->failNext(connectionRefused: true)->failNext(connectionRefused: true);
+    $uploadForTenant('tenant-alpha', 'pre1.txt');
+    $uploadForTenant('tenant-beta', 'pre2.txt');
+    Event::assertNotDispatched(ScannerUnhealthy::class);
+
+    expect(app(ScanCoordinator::class)->health('fake')->healthy)->toBeTrue();
+
+    // 3 consecutive refusals across 3 different tenants within 60 seconds fire ScannerUnhealthy globally.
+    $fake->failNext(connectionRefused: true)
+        ->failNext(connectionRefused: true)
+        ->failNext(connectionRefused: true);
+    $uploadForTenant('tenant-gamma', 'f1.txt');
+    Event::assertNotDispatched(ScannerUnhealthy::class);
+
+    $uploadForTenant('tenant-alpha', 'f2.txt');
+    Event::assertNotDispatched(ScannerUnhealthy::class);
+
+    $uploadForTenant('tenant-beta', 'f3.txt');
+    Event::assertDispatchedTimes(ScannerUnhealthy::class, 1);
+    Event::assertDispatched(ScannerUnhealthy::class, static function (ScannerUnhealthy $event): bool {
+        return $event->driver === 'fake'
+            && $event->reason === 'connection_refused'
+            && $event->consecutiveFailures === 3;
+    });
+});
+
+it('reports FormLinter warnings for global uploads.max_size_kb exceeding stream_max_length, null driver in production, and oversize fail-open in production', function (): void {
+    $form = new class extends AbstractForm
+    {
+        public function id(): string
+        {
+            return 'lint-global-scan-form';
+        }
+
+        public function configure(FormConfig $config): void
+        {
+            $config->endpoint('/lint-global-scan', 'POST')
+                ->fileScanning(
+                    enabled: true,
+                    driver: 'null',
+                    requireClean: false,
+                    onOversize: OversizePolicy::Allow,
+                );
+        }
+
+        public function schema(): array
+        {
+            return [
+                FileUpload::make('global_max_doc'),
+            ];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return $data;
+        }
+    };
+
+    config()->set('form-builder.uploads.max_size_kb', 4096);
+    config()->set('form-builder.file_scanning.drivers.clamav.stream_max_length', 2_097_152);
+    config()->set('form-builder.file_scanning.quarantine.disk', 'quarantine');
+
+    $previousEnv = app()->bound('env') ? app()->make('env') : 'testing';
+    app()->instance('env', 'production');
+    try {
+        $result = app(FormLinter::class)->lint($form, $form->id());
+    } finally {
+        app()->instance('env', $previousEnv);
+    }
+
+    $warnings = [];
+    foreach ($result['diagnostics'] as $diagnostic) {
+        if ($diagnostic['severity'] === 'warning') {
+            $warnings[$diagnostic['rule']] = $diagnostic;
+        }
+    }
+
+    expect($warnings)->toHaveKeys([
+        'upload_exceeds_scanner_stream_limit',
+        'scan_null_driver_in_production',
+        'scan_oversize_fail_open_in_production',
+    ])
+        ->and($warnings['upload_exceeds_scanner_stream_limit']['path'])->toBe('global_max_doc')
+        ->and($warnings['scan_null_driver_in_production']['meta'])->toHaveKey('driver', 'null')
+        ->and($warnings['scan_null_driver_in_production']['meta'])->toHaveKey('requireClean', false)
+        ->and($warnings['scan_oversize_fail_open_in_production']['meta'])->toHaveKey('onOversize', 'allow');
+
+    $safeForm = new class extends AbstractForm
+    {
+        public function id(): string
+        {
+            return 'lint-global-scan-safe';
+        }
+
+        public function configure(FormConfig $config): void
+        {
+            $config->endpoint('/lint-global-scan-safe', 'POST')
+                ->fileScanning(
+                    enabled: true,
+                    driver: 'clamav',
+                    requireClean: true,
+                    onOversize: OversizePolicy::Reject,
+                );
+        }
+
+        public function schema(): array
+        {
+            return [
+                FileUpload::make('global_safe_doc'),
+            ];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return $data;
+        }
+    };
+
+    config()->set('form-builder.uploads.max_size_kb', 1024);
+
+    app()->instance('env', 'production');
+    try {
+        $safeResult = app(FormLinter::class)->lint($safeForm, $safeForm->id());
+    } finally {
+        app()->instance('env', $previousEnv);
+    }
+
+    $safeRules = array_column($safeResult['diagnostics'], 'rule');
+    expect($safeRules)->not->toContain('upload_exceeds_scanner_stream_limit')
+        ->and($safeRules)->not->toContain('scan_null_driver_in_production')
+        ->and($safeRules)->not->toContain('scan_oversize_fail_open_in_production');
 });
