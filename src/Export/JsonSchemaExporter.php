@@ -55,7 +55,7 @@ final class JsonSchemaExporter
      *
      * @var list<string>
      */
-    public const DEFAULT_INTERNAL_KEYS = ['contextToken', '_contextToken', '_action', '_method', '_token'];
+    public const DEFAULT_INTERNAL_KEYS = AbstractForm::INTERNAL_KEYS;
 
     private const TEMP_UPLOAD_TOKEN_PATTERN = '^tmp_[0-9a-fA-F-]{36}$';
 
@@ -131,6 +131,8 @@ final class JsonSchemaExporter
     ): array {
         $paths = [];
         $schemas = [];
+        /** @var array<string, string> $seenOperations */
+        $seenOperations = [];
 
         foreach ($forms as $form) {
             $studlyId = $this->studlyFormId($form);
@@ -155,6 +157,15 @@ final class JsonSchemaExporter
 
             $pathKey = $this->normalizeOpenApiPath($endpointUrl);
             $method = strtolower($config->getEndpointMethod());
+            $operationKey = strtoupper($method).' '.$pathKey;
+
+            if (isset($seenOperations[$operationKey])) {
+                throw new InvalidArgumentException(
+                    "Duplicate OpenAPI operation [{$operationKey}] for form [{$form->id()}] (conflicts with form [{$seenOperations[$operationKey]}]).",
+                );
+            }
+
+            $seenOperations[$operationKey] = $form->id();
 
             $responses = [
                 '200' => [
@@ -189,21 +200,27 @@ final class JsonSchemaExporter
                 ];
             }
 
-            $paths[$pathKey][$method] = [
+            $operation = [
                 'operationId' => "submit{$studlyId}",
                 'parameters' => [
                     ['$ref' => '#/components/parameters/FormContextTokenHeader'],
                 ],
-                'requestBody' => [
+            ];
+
+            if ($method !== 'get') {
+                $operation['requestBody'] = [
                     'required' => true,
                     'content' => [
                         'application/json' => [
                             'schema' => ['$ref' => "#/components/schemas/{$schemaName}"],
                         ],
                     ],
-                ],
-                'responses' => $responses,
-            ];
+                ];
+            }
+
+            $operation['responses'] = $responses;
+
+            $paths[$pathKey][$method] = $operation;
         }
 
         $schemas['ValidationError'] = [
@@ -227,6 +244,7 @@ final class JsonSchemaExporter
             'properties' => [
                 'error' => ['type' => 'string'],
                 'message' => ['type' => 'string'],
+                'currentUpdatedAt' => ['type' => 'string'],
             ],
         ];
 
@@ -446,6 +464,10 @@ final class JsonSchemaExporter
                 'properties' => [],
             ];
 
+        if ($existed && $groupCanEdit) {
+            unset($existing['readOnly']);
+        }
+
         /** @var array<string, array<string, mixed>> $childProperties */
         $childProperties = isset($existing['properties']) && is_array($existing['properties'])
             ? $existing['properties']
@@ -479,7 +501,7 @@ final class JsonSchemaExporter
             if ($groupDescription !== null && $groupDescription !== '' && ! isset($existing['description'])) {
                 $existing['description'] = $groupDescription;
             }
-            if (! $groupCanEdit) {
+            if (! $existed && ! $groupCanEdit) {
                 $existing['readOnly'] = true;
             }
 
@@ -489,7 +511,7 @@ final class JsonSchemaExporter
                 includeSensitive: $includeSensitive,
                 internalKeys: $internalKeys,
                 ancestorCannotEdit: ! $groupCanEdit,
-                ancestorConditional: false,
+                ancestorConditional: $groupConditional,
                 properties: $childProperties,
                 required: $localRequired,
             );
@@ -538,6 +560,7 @@ final class JsonSchemaExporter
         }
 
         $canEdit = ! $ancestorCannotEdit && $this->nodeCanBeEdited($repeater, $authContext);
+        $isReadonly = $repeater->isReadonly();
         $isConditional = $ancestorConditional || $this->hasVisibilityCondition($repeater);
 
         $itemProperties = [];
@@ -582,7 +605,7 @@ final class JsonSchemaExporter
             $maxItems = $maxItems !== null ? min($maxItems, $mappedMax) : $mappedMax;
         }
 
-        $isUnconditionallyRequired = $canEdit && ! $isConditional && (
+        $isUnconditionallyRequired = $canEdit && ! $isReadonly && ! $isConditional && (
             $mapped['required']
             || (
                 $minItems !== null
@@ -625,7 +648,7 @@ final class JsonSchemaExporter
             $schema['maxItems'] = $maxItems;
         }
 
-        if (! $canEdit || $repeater->isReadonly()) {
+        if (! $canEdit || $isReadonly) {
             $schema['readOnly'] = true;
         }
 
@@ -659,6 +682,7 @@ final class JsonSchemaExporter
         }
 
         $canEdit = ! $ancestorCannotEdit && $this->nodeCanBeEdited($field, $authContext);
+        $isReadonly = $field instanceof AbstractField && $field->isReadonly();
         $isConditional = $ancestorConditional || $this->hasVisibilityCondition($field);
         $isExplicitlyRequired = $this->readProperty($field, 'required') === true;
         $hasRequiredCondition = $this->hasRequiredCondition($field);
@@ -669,7 +693,7 @@ final class JsonSchemaExporter
         $mapped = $this->ruleMapper->map($rulesForMapper, $expectedType);
 
         $isRequired = $isExplicitlyRequired || $mapped['required'];
-        $unconditionallyRequired = $canEdit && ! $isConditional && $isRequired;
+        $unconditionallyRequired = $canEdit && ! $isReadonly && ! $isConditional && $isRequired;
         $hasCustomRules = $mapped['hasCustomRules'];
 
         $schema = $this->buildFieldTypeSchema($field, $mapped['schema']);
@@ -1030,7 +1054,12 @@ final class JsonSchemaExporter
                 return $schema;
             }
 
-            $schema['items'] = ['type' => $values !== [] ? $this->inferOptionScalarType($values) : ['string', 'integer']];
+            $itemType = $values !== []
+                ? $this->inferOptionScalarType($values)
+                : ['string', 'integer'];
+            $schema['items'] = [
+                'type' => $field->allowsCustom() ? $this->includeStringType($itemType) : $itemType,
+            ];
 
             return $schema;
         }
@@ -1044,10 +1073,12 @@ final class JsonSchemaExporter
         }
 
         if ($values !== []) {
-            $schema['type'] = $this->inferOptionScalarType($values);
+            $scalarType = $this->inferOptionScalarType($values);
             if ($field->allowsCustom()) {
+                $schema['type'] = $this->includeStringType($scalarType);
                 unset($schema['enum']);
             } else {
+                $schema['type'] = $scalarType;
                 $schema['enum'] = $values;
             }
 
@@ -1317,7 +1348,7 @@ final class JsonSchemaExporter
             || $field instanceof Select
             || $field instanceof RadioGroup
             || $field instanceof SegmentedControl
-            || $field instanceof Combobox;
+            || ($field instanceof Combobox && ! $field->isMultiple());
     }
 
     /**
@@ -1368,6 +1399,23 @@ final class JsonSchemaExporter
         }
 
         return count($types) === 1 ? $types[0] : $types;
+    }
+
+    /**
+     * @param  string|list<string>  $type
+     * @return string|list<string>
+     */
+    private function includeStringType(string|array $type): string|array
+    {
+        if ($type === 'string') {
+            return 'string';
+        }
+
+        if (is_string($type)) {
+            return ['string', $type];
+        }
+
+        return in_array('string', $type, true) ? $type : ['string', ...$type];
     }
 
     private function isBooleanCheckbox(Checkbox $field): bool

@@ -224,40 +224,70 @@ final class ExportSchemaCommand extends Command
                     return self::FAILURE;
                 }
 
-                if (! $files->isDirectory($output) && ! $files->makeDirectory($output, 0755, true, true)) {
-                    $this->error("Failed to create output directory [{$output}].");
-
-                    return self::FAILURE;
-                }
-
                 $directory = rtrim($output, '/\\');
+                /** @var array<string, string> $seen */
+                $seen = [];
+                /** @var list<array{form: AbstractForm, targetPath: string}> $targets */
+                $targets = [];
+
                 foreach ($forms as $form) {
                     $fileName = IdHelper::slug($form->id());
                     if ($fileName === '') {
                         $fileName = 'form';
                     }
 
+                    $normalizedKey = strtolower($fileName);
+                    if (array_key_exists($normalizedKey, $seen)) {
+                        $this->error("Filename collision for [{$fileName}.json]: forms [{$seen[$normalizedKey]}] and [{$form->id()}] resolve to the same output file.");
+
+                        return self::FAILURE;
+                    }
+
+                    $seen[$normalizedKey] = $form->id();
+                    $targets[] = [
+                        'form' => $form,
+                        'targetPath' => $directory.DIRECTORY_SEPARATOR."{$fileName}.json",
+                    ];
+                }
+
+                if (! $files->isDirectory($output) && ! $files->makeDirectory($output, 0755, true, true)) {
+                    $this->error("Failed to create output directory [{$output}].");
+
+                    return self::FAILURE;
+                }
+
+                foreach ($targets as $target) {
                     $schema = $exporter->exportJsonSchema(
-                        form: $form,
+                        form: $target['form'],
                         request: null,
                         includeSensitive: $includeSensitive,
                     );
                     $json = $this->encodeJson($schema, $prettyPrint);
-                    $targetPath = $directory.DIRECTORY_SEPARATOR."{$fileName}.json";
 
-                    if ($this->writeFile($files, $targetPath, $json."\n") !== self::SUCCESS) {
+                    if ($this->writeFile($files, $target['targetPath'], $json."\n") !== self::SUCCESS) {
                         return self::FAILURE;
                     }
                 }
 
-                $this->info('Exported '.count($forms)." schema(s) to [{$output}].");
+                $this->info('Exported '.count($targets)." schema(s) to [{$output}].");
 
                 return self::SUCCESS;
             }
 
+            /** @var array<string, string> $seen */
+            $seen = [];
             $bundle = [];
             foreach ($forms as $form) {
-                $bundle[$form->id()] = $exporter->exportJsonSchema(
+                $formId = $form->id();
+                $normalizedKey = strtolower($formId);
+                if (array_key_exists($normalizedKey, $seen)) {
+                    $this->error("Duplicate form ID collision: forms [{$seen[$normalizedKey]}] and [{$formId}] conflict in JSON Schema bundle.");
+
+                    return self::FAILURE;
+                }
+
+                $seen[$normalizedKey] = $formId;
+                $bundle[$formId] = $exporter->exportJsonSchema(
                     form: $form,
                     request: null,
                     includeSensitive: $includeSensitive,

@@ -205,3 +205,56 @@ it('translates safe PCRE patterns to ECMA-262 and rejects unsafe, oversized, or 
     expect($unsafeRule['schema'])->not->toHaveKey('pattern');
     expect($unsafeRule['hasCustomRules'])->toBeTrue();
 });
+
+it('handles date_format local datetime, unemitted constraints, octal escapes, angle delimiters, and malformed regex rules', function (): void {
+    $mapper = new LaravelRuleMapper;
+
+    // MEDIUM-5: Y-m-d\TH:i maps to pattern instead of RFC 3339 date-time format.
+    $localDateTime = $mapper->map(['date_format:Y-m-d\TH:i']);
+    expect($localDateTime['hasCustomRules'])->toBeFalse();
+    expect($localDateTime['schema'])->toBe([
+        'type' => 'string',
+        'pattern' => '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$',
+    ]);
+
+    // MEDIUM-6: any unemitted constraint marks hasCustomRules = true.
+    expect($mapper->map(['string', 'gt:5'])['hasCustomRules'])->toBeTrue();
+    expect($mapper->map(['string', 'lt:5'])['hasCustomRules'])->toBeTrue();
+    expect($mapper->map(['string', 'multiple_of:2'])['hasCustomRules'])->toBeTrue();
+    expect($mapper->map(['string', 'distinct'], 'string')['hasCustomRules'])->toBeTrue();
+    expect($mapper->map(['integer', 'distinct'], 'integer')['hasCustomRules'])->toBeTrue();
+    expect($mapper->map(['array', 'gt:1'])['hasCustomRules'])->toBeTrue();
+    expect($mapper->map(['array', 'lt:10'])['hasCustomRules'])->toBeTrue();
+    expect($mapper->map(['array', 'multiple_of:2'])['hasCustomRules'])->toBeTrue();
+    expect($mapper->map(['boolean', 'min:1'])['hasCustomRules'])->toBeTrue();
+    expect($mapper->map(['min:3'])['hasCustomRules'])->toBeTrue();
+    $untypedMultiple = $mapper->map(['multiple_of:2']);
+    expect($untypedMultiple['hasCustomRules'])->toBeFalse();
+    expect($untypedMultiple['schema'])->toBe(['multipleOf' => 2]);
+
+    // Security LOW: \o{...} PCRE-only octal escape rejected inside and outside character classes.
+    expect($mapper->translateRegexToEcma262('/\o{101}/'))->toBeNull();
+    expect($mapper->translateRegexToEcma262('/[\o{101}]/'))->toBeNull();
+
+    // MEDIUM-4: oversized/disallowed-modifier/PCRE-only patterns rejected cleanly.
+    expect($mapper->translateRegexToEcma262('/'.str_repeat('a', LaravelRuleMapper::MAX_REGEX_LENGTH + 1).'/i'))->toBeNull();
+    expect($mapper->translateRegexToEcma262('//'))->toBeNull();
+
+    // MEDIUM-7: angle delimiters supported, char-class-aware paired delimiters do not fall back to raw,
+    // and applyRegexRule() requires a valid delimited pattern.
+    expect($mapper->translateRegexToEcma262('<^[a-z]+$>u'))->toBe('^[a-z]+$');
+    expect($mapper->translateRegexToEcma262('<^[a-z]+$>'))->toBe('^[a-z]+$');
+    expect($mapper->translateRegexToEcma262('{[{}]}'))->toBe('[{}]');
+    expect($mapper->translateRegexToEcma262('{[}]}'))->toBeNull();
+    expect($mapper->translateRegexToEcma262('<[a>b]>'))->toBeNull();
+
+    $validAngleRule = $mapper->map(['regex:<^[a-z]+$>u']);
+    expect($validAngleRule['hasCustomRules'])->toBeFalse();
+    expect($validAngleRule['schema'])->toBe(['type' => 'string', 'pattern' => '^[a-z]+$']);
+
+    foreach (['regex:/unclosed', 'regex:^[a-z]+$', 'regex:{[}]}'] as $invalidRegexRule) {
+        $mapped = $mapper->map([$invalidRegexRule]);
+        expect($mapped['hasCustomRules'])->toBeTrue();
+        expect($mapped['schema'])->not->toHaveKey('pattern');
+    }
+});
