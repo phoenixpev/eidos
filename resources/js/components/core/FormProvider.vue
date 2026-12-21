@@ -56,6 +56,7 @@ export function createMergedRegistry(
         },
     });
 
+    for (const [k, v] of parent.components.entries()) merged.components.set(k, v);
     for (const [k, v] of parent.fields.entries()) merged.fields.set(k, v);
     for (const [k, v] of parent.display.entries()) merged.display.set(k, v);
     for (const [k, v] of parent.layouts.entries()) merged.layouts.set(k, v);
@@ -64,6 +65,7 @@ export function createMergedRegistry(
 
     if (overrides.components) {
         for (const [key, comp] of Object.entries(overrides.components)) {
+            merged.registerComponent(key, comp);
             if (DISPLAY_COMPONENT_NAMES.has(key) || parent.display.has(key)) {
                 merged.registerDisplay(key, comp);
             } else {
