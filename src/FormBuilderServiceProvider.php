@@ -12,6 +12,7 @@ use Eidos\Forms\Commands\MakeFormCommand;
 use Eidos\Forms\Commands\MakeFormFieldCommand;
 use Eidos\Forms\Commands\MakeOptionProviderCommand;
 use Eidos\Forms\Commands\PruneDraftsCommand;
+use Eidos\Forms\Commands\PruneTelemetryCommand;
 use Eidos\Forms\Commands\PruneUploadsCommand;
 use Eidos\Forms\Commands\PublishComponentCommand;
 use Eidos\Forms\Contracts\FeatureFlagResolverContract;
@@ -63,6 +64,7 @@ use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Database\ConnectionResolverInterface;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Support\Manager;
 use Illuminate\Support\ServiceProvider;
 
 final class FormBuilderServiceProvider extends ServiceProvider
@@ -121,26 +123,29 @@ final class FormBuilderServiceProvider extends ServiceProvider
             static fn (Application $app): PluginRegistry => new PluginRegistry($app),
         );
 
-        $this->app->singleton(
+        $this->app->scoped(
             SchemaDefinitionHydrator::class,
-            static fn (Application $app): SchemaDefinitionHydrator => new SchemaDefinitionHydrator(
-                $app->make(FormBuilderRegistry::class),
-            ),
+            static function (Application $app): SchemaDefinitionHydrator {
+                $config = $app->bound('config') ? $app->make('config') : null;
+                $allowedRelationships = $config instanceof ConfigRepository
+                    ? self::readStringList($config->get('form-builder.schema.allowed_relationships', []))
+                    : [];
+                $allowedDisks = $config instanceof ConfigRepository
+                    ? self::readStringList($config->get('form-builder.schema.allowed_disks', []))
+                    : [];
+
+                return new SchemaDefinitionHydrator(
+                    registry: $app->make(FormBuilderRegistry::class),
+                    allowedRelationships: $allowedRelationships,
+                    allowedDisks: $allowedDisks,
+                );
+            },
         );
 
-        $this->app->scoped(
+        $this->bindScopedManager(
             SchemaManager::class,
-            static function (Application $app): SchemaManager {
-                $manager = new SchemaManager($app);
-
-                if ($app->bound(FormBuilderRegistry::class)) {
-                    foreach ($app->make(FormBuilderRegistry::class)->getSchemaDrivers() as $name => $callback) {
-                        $manager->extend($name, $callback);
-                    }
-                }
-
-                return $manager;
-            },
+            static fn (Application $app): SchemaManager => new SchemaManager($app),
+            static fn (FormBuilderRegistry $registry): array => $registry->getSchemaDrivers(),
         );
 
         $this->app->scoped(
@@ -150,7 +155,7 @@ final class FormBuilderServiceProvider extends ServiceProvider
             ),
         );
 
-        $this->app->singleton(
+        $this->app->scoped(
             SchemaCache::class,
             static function (Application $app): SchemaCache {
                 $config = $app->bound('config') ? $app->make('config') : null;
@@ -204,23 +209,14 @@ final class FormBuilderServiceProvider extends ServiceProvider
         $this->app->scoped(
             FormLogRedactionTap::class,
             static fn (Application $app): FormLogRedactionTap => new FormLogRedactionTap(
-                $app->make(RedactingLogProcessor::class),
+                container: $app,
             ),
         );
 
-        $this->app->scoped(
+        $this->bindScopedManager(
             SpamManager::class,
-            static function (Application $app): SpamManager {
-                $manager = new SpamManager($app);
-
-                if ($app->bound(FormBuilderRegistry::class)) {
-                    foreach ($app->make(FormBuilderRegistry::class)->getSpamDrivers() as $name => $callback) {
-                        $manager->extend($name, $callback);
-                    }
-                }
-
-                return $manager;
-            },
+            static fn (Application $app): SpamManager => new SpamManager($app),
+            static fn (FormBuilderRegistry $registry): array => $registry->getSpamDrivers(),
         );
 
         $this->app->scoped(
@@ -230,36 +226,18 @@ final class FormBuilderServiceProvider extends ServiceProvider
             ),
         );
 
-        $this->app->scoped(
+        $this->bindScopedManager(
             PdfManager::class,
-            static function (Application $app): PdfManager {
-                $manager = new PdfManager($app);
-
-                if ($app->bound(FormBuilderRegistry::class)) {
-                    foreach ($app->make(FormBuilderRegistry::class)->getPdfDrivers() as $name => $callback) {
-                        $manager->extend($name, $callback);
-                    }
-                }
-
-                return $manager;
-            },
+            static fn (Application $app): PdfManager => new PdfManager($app),
+            static fn (FormBuilderRegistry $registry): array => $registry->getPdfDrivers(),
         );
 
         $this->app->singleton(FormHtmlRenderer::class);
 
-        $this->app->scoped(
+        $this->bindScopedManager(
             TelemetryManager::class,
-            static function (Application $app): TelemetryManager {
-                $manager = new TelemetryManager($app);
-
-                if ($app->bound(FormBuilderRegistry::class)) {
-                    foreach ($app->make(FormBuilderRegistry::class)->getTelemetryDrivers() as $name => $callback) {
-                        $manager->extend($name, $callback);
-                    }
-                }
-
-                return $manager;
-            },
+            static fn (Application $app): TelemetryManager => new TelemetryManager($app),
+            static fn (FormBuilderRegistry $registry): array => $registry->getTelemetryDrivers(),
         );
 
         $this->app->singleton(
@@ -312,14 +290,16 @@ final class FormBuilderServiceProvider extends ServiceProvider
             ),
         );
 
-        $this->app->scoped(
+        $this->bindScopedManager(
             DraftManager::class,
             static fn (Application $app): DraftManager => new DraftManager($app),
+            static fn (FormBuilderRegistry $registry): array => $registry->getDraftDrivers(),
         );
 
-        $this->app->scoped(
+        $this->bindScopedManager(
             AutosaveManager::class,
             static fn (Application $app): AutosaveManager => new AutosaveManager($app),
+            static fn (FormBuilderRegistry $registry): array => $registry->getAutosaveDrivers(),
         );
 
         $this->app->scoped(
@@ -380,9 +360,10 @@ final class FormBuilderServiceProvider extends ServiceProvider
         $this->app->singleton(DtoHydrator::class);
         $this->app->singleton(WebhookUrlGuard::class);
 
-        $this->app->scoped(
+        $this->bindScopedManager(
             DestinationManager::class,
             static fn (Application $app): DestinationManager => new DestinationManager($app),
+            static fn (FormBuilderRegistry $registry): array => $registry->getDestinationDrivers(),
         );
 
         $this->app->scoped(
@@ -456,6 +437,7 @@ final class FormBuilderServiceProvider extends ServiceProvider
     public function boot(): void
     {
         $this->bootPlugins();
+        $this->app->booted(fn () => $this->bootPlugins());
 
         $this->loadRoutesFrom(__DIR__.'/../routes/form-builder.php');
         $this->loadTranslationsFrom(__DIR__.'/../lang', 'form-builder');
@@ -495,6 +477,7 @@ final class FormBuilderServiceProvider extends ServiceProvider
                 MakeFormFieldCommand::class,
                 MakeOptionProviderCommand::class,
                 PruneDraftsCommand::class,
+                PruneTelemetryCommand::class,
                 PruneUploadsCommand::class,
                 PublishComponentCommand::class,
             ]);
@@ -580,5 +563,49 @@ final class FormBuilderServiceProvider extends ServiceProvider
         }
 
         return [$max, $decay];
+    }
+
+    /**
+     * @template TManager of Manager
+     *
+     * @param  class-string<TManager>  $managerClass
+     * @param  callable(Application): TManager  $factory
+     * @param  callable(FormBuilderRegistry): array<string, \Closure>  $driversResolver
+     */
+    private function bindScopedManager(string $managerClass, callable $factory, callable $driversResolver): void
+    {
+        $this->app->scoped(
+            $managerClass,
+            static function (Application $app) use ($factory, $driversResolver): Manager {
+                $manager = $factory($app);
+
+                if ($app->bound(FormBuilderRegistry::class)) {
+                    foreach ($driversResolver($app->make(FormBuilderRegistry::class)) as $name => $callback) {
+                        $manager->extend($name, $callback);
+                    }
+                }
+
+                return $manager;
+            },
+        );
+    }
+
+    /**
+     * @return list<string>
+     */
+    private static function readStringList(mixed $raw): array
+    {
+        if (! is_array($raw)) {
+            return [];
+        }
+
+        $items = [];
+        foreach ($raw as $entry) {
+            if (is_string($entry) && trim($entry) !== '') {
+                $items[] = trim($entry);
+            }
+        }
+
+        return $items;
     }
 }

@@ -8,6 +8,7 @@ use Carbon\CarbonImmutable;
 use DateTimeInterface;
 use Eidos\Forms\Caching\CompiledSchemaBlueprint;
 use Eidos\Forms\Caching\SchemaCache;
+use Eidos\Forms\Conditions\Condition;
 use Eidos\Forms\Contracts\BlockContract;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\FieldContract;
@@ -21,6 +22,13 @@ use Eidos\Forms\Drivers\Draft\DraftKey;
 use Eidos\Forms\Drivers\Draft\DraftManager;
 use Eidos\Forms\Drivers\Draft\DraftRecord;
 use Eidos\Forms\Drivers\Schema\PhpSchemaDriver;
+use Eidos\Forms\Enums\ClearWhenHidden;
+use Eidos\Forms\Enums\Density;
+use Eidos\Forms\Enums\FormLayout;
+use Eidos\Forms\Enums\FormMode;
+use Eidos\Forms\Enums\LabelPosition;
+use Eidos\Forms\Enums\ThemePreset;
+use Eidos\Forms\Enums\ValidationMode;
 use Eidos\Forms\Exceptions\FormulaException;
 use Eidos\Forms\Fields\AbstractDisplayElement;
 use Eidos\Forms\Fields\AbstractField;
@@ -51,14 +59,15 @@ use Eidos\Forms\Support\SchemaDefinitionResolver;
 use Eidos\Forms\Support\TenantContext;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Auth\Authenticatable;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Container\Container;
+use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Str;
 use stdClass;
 
@@ -89,9 +98,7 @@ final class SchemaSerializer
         ?array $draftOverrideValues = null,
         bool $encryptHistory = true,
     ): array {
-        $config = $form->getConfig();
         $formId = $form->id();
-        $routePrefix = trim($config->getRoutePrefix(), '/');
         $subject = $form->getRecord();
         $subjectType = $subject !== null ? $subject::class : null;
         $rawSubjectKey = $subject?->getKey();
@@ -108,21 +115,28 @@ final class SchemaSerializer
             'request' => $request,
         ];
 
-        [$rawNodes, $driverVersion, $driverFingerprint] = $this->resolveSchemaSource($form, $config, $tenantId);
+        $effective = $this->resolveEffectiveSchema(
+            form: $form,
+            request: $request,
+            context: $authContext,
+            tenantId: $tenantId,
+            resolveTenant: false,
+        );
+        $rawNodes = $effective['rawNodes'];
+        $nodes = $effective['nodes'];
+        $config = $effective['config'];
+        $driverVersion = $effective['version'];
+        $driverFingerprint = $effective['driverFingerprint'];
+        $featureGate = $effective['featureGate'];
+        $featureScope = $effective['featureScope'];
+        $featurePrunedPaths = $effective['prunedPaths'];
+        $routePrefix = trim($config->getRoutePrefix(), '/');
+
         $blueprint = $this->resolveCompiledBlueprint($form, $config, $rawNodes, $driverVersion, $driverFingerprint);
         $computedVariables = $blueprint !== null
             ? $blueprint->computedVariables
             : $this->serializeComputedVariables($config);
         $compiledFormulaAsts = $blueprint !== null ? $blueprint->formulaAsts : null;
-
-        $featureGate = $this->container->bound(FeatureFlagGate::class)
-            ? $this->container->make(FeatureFlagGate::class)
-            : null;
-        $featureScope = $request?->user() ?? $tenantId;
-        $featurePrunedPaths = [];
-        $nodes = $featureGate !== null
-            ? $this->pruneFeatureGatedNodes($rawNodes, $featureGate, $featureScope, null, $featurePrunedPaths)
-            : $rawNodes;
 
         // Draft list + optional active draft hydration.
         $availableDrafts = [];
@@ -144,13 +158,13 @@ final class SchemaSerializer
         }
 
         // Initial values priority: explicit draft/restored override -> bound model (or clone source) -> defaults -> beforeFill/afterFill.
-        $defaults = $this->extractDefaults($form, $authContext);
+        $defaults = $this->extractDefaultsFromNodes($nodes, $authContext);
         $cloneSource = $subject === null ? $form->getCloneSource() : null;
         $modelData = $subject !== null
-            ? $this->hydrateRecordState($form, $subject, $authContext)
+            ? $this->hydrateRecordStateFromNodes($nodes, $subject, $authContext)
             : ($cloneSource !== null
-                ? $this->hydrateCloneState(
-                    form: $form,
+                ? $this->hydrateCloneStateFromNodes(
+                    nodes: $nodes,
                     source: $cloneSource['record'],
                     context: $authContext,
                     except: $cloneSource['except'],
@@ -166,7 +180,8 @@ final class SchemaSerializer
 
         $initialValues = $form->afterFill($initialValues);
 
-        // Strip unauthorized keys before serializeNodes() invokes OptionProvider::resolveSelected().
+        // Strip feature-pruned and unauthorized keys before serializeNodes() invokes OptionProvider::resolveSelected().
+        $this->stripPrunedValuesWithNodes($rawNodes, $initialValues, $featureGate, $featureScope);
         $this->stripUnauthorizedValuesFromNodes($nodes, $authContext, $initialValues);
 
         // Collect serialized nodes + allowlists.
@@ -247,6 +262,7 @@ final class SchemaSerializer
             }
         }
 
+        $this->stripPrunedValuesWithNodes($rawNodes, $initialValues, $featureGate, $featureScope);
         $this->stripUnauthorizedRepeaterChildValues($nodes, $authContext, $initialValues, null);
 
         // Server-side autosave pending restore.
@@ -259,8 +275,11 @@ final class SchemaSerializer
                 subject: $subject,
                 subjectId: $subjectId,
                 tenantId: $tenantId,
+                rawNodes: $rawNodes,
                 nodes: $nodes,
                 authContext: $authContext,
+                featureGate: $featureGate,
+                featureScope: $featureScope,
             );
         }
 
@@ -289,7 +308,7 @@ final class SchemaSerializer
             purpose: 'form',
             formClass: $form::class,
             formId: $formId,
-            version: $form->version(),
+            version: $driverVersion,
             subjectType: $subjectType,
             subjectId: $subjectId,
             tenantId: $tenantId,
@@ -307,7 +326,7 @@ final class SchemaSerializer
 
         $payload = [
             'id' => $formId,
-            'version' => $form->version(),
+            'version' => $driverVersion,
             'contextToken' => $contextToken,
             'errorBag' => $form->errorBag(),
             'mode' => $config->getMode()->value,
@@ -382,7 +401,10 @@ final class SchemaSerializer
         if (DevToolsGate::isInspectorEnabled($this->container)) {
             $payload['dev'] = [
                 'inspectorEnabled' => true,
-                'redactedPaths' => $form->getRedactedPaths(),
+                'redactedPaths' => $this->collectSecurityPathsFromNodes(
+                    $rawNodes,
+                    static fn (FieldContract $field): bool => $field->isRedacted() || $field->isEncrypted() || $field->isSensitive(),
+                ),
                 'fakeDataEndpoint' => "/{$routePrefix}/{$formId}/dev/fake-data",
             ];
         }
@@ -414,7 +436,125 @@ final class SchemaSerializer
     }
 
     /**
-     * Strip unauthorized (`canSee(false)`) fields and nested repeater child values in place.
+     * Resolve raw schema nodes, feature-pruned effective nodes, cloned config with overrides,
+     * effective driver version, and cache fingerprint through a single authoritative path.
+     *
+     * @param  array<string, mixed>  $context
+     * @return array{
+     *     rawNodes: list<NodeContract>,
+     *     nodes: list<NodeContract>,
+     *     config: FormConfig,
+     *     version: int,
+     *     driverFingerprint: string,
+     *     prunedPaths: list<string>,
+     *     featureGate: FeatureFlagGate|null,
+     *     featureScope: mixed,
+     * }
+     */
+    public function resolveEffectiveSchema(
+        AbstractForm $form,
+        ?Request $request = null,
+        array $context = [],
+        int|string|null $tenantId = null,
+        bool $resolveTenant = true,
+    ): array {
+        $resolvedRequest = $this->resolveEffectiveRequest($request, $context);
+        $baseConfig = $form->getConfig();
+
+        if ($tenantId === null && $resolveTenant) {
+            $tenantId = $this->resolveTenantContext()->resolve($resolvedRequest);
+        }
+
+        [$rawNodes, $driverVersion, $driverFingerprint, $configOverrides] = $this->resolveSchemaSource($form, $baseConfig, $tenantId);
+        $config = $this->applyConfigOverrides($baseConfig, $configOverrides);
+
+        $featureGate = $this->container->bound(FeatureFlagGate::class)
+            ? $this->container->make(FeatureFlagGate::class)
+            : null;
+        $featureScope = ($context['user'] ?? null) ?? $resolvedRequest?->user() ?? $tenantId;
+        $prunedPaths = [];
+        $nodes = $featureGate !== null
+            ? $this->pruneFeatureGatedNodes($rawNodes, $featureGate, $featureScope, null, $prunedPaths, true)
+            : $rawNodes;
+
+        return [
+            'rawNodes' => $rawNodes,
+            'nodes' => $nodes,
+            'config' => $config,
+            'version' => $driverVersion,
+            'driverFingerprint' => $driverFingerprint,
+            'prunedPaths' => $prunedPaths,
+            'featureGate' => $featureGate,
+            'featureScope' => $featureScope,
+        ];
+    }
+
+    /**
+     * Strip feature-pruned fields and block entries from a payload using the raw unpruned schema nodes.
+     *
+     * @param  list<NodeContract>  $rawNodes
+     * @param  array<string, mixed>  $values
+     */
+    public function stripPrunedValuesWithNodes(
+        array $rawNodes,
+        array &$values,
+        ?FeatureFlagGate $featureGate,
+        mixed $featureScope,
+    ): void {
+        if ($featureGate === null) {
+            return;
+        }
+
+        $this->stripPrunedFeatureValues($rawNodes, $featureGate, $featureScope, $values, null);
+    }
+
+    /**
+     * Collect security-flagged dot paths from an already resolved schema node list.
+     *
+     * @param  list<NodeContract>  $nodes
+     * @param  callable(FieldContract): bool  $predicate
+     * @return list<string>
+     */
+    public function collectSecurityPathsFromNodes(array $nodes, callable $predicate): array
+    {
+        $paths = [];
+        $this->walkSecurityPaths($nodes, null, $predicate, $paths);
+
+        return array_values(array_unique($paths));
+    }
+
+    /**
+     * Hydrate model values from an already resolved schema node list.
+     *
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $context
+     * @return array<string, mixed>
+     */
+    public function hydrateRecordStateFromNodes(array $nodes, Model $record, array $context = []): array
+    {
+        $state = [];
+        $this->collectModelValues($nodes, $record, $context, null, $state);
+
+        return $state;
+    }
+
+    /**
+     * Extract default values from an already resolved schema node list.
+     *
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $context
+     * @return array<string, mixed>
+     */
+    public function extractDefaultsFromNodes(array $nodes, array $context = []): array
+    {
+        $defaults = [];
+        $this->collectDefaults($nodes, $context, null, $defaults);
+
+        return $defaults;
+    }
+
+    /**
+     * Strip unauthorized (`canSee(false)`) and feature-pruned fields and nested repeater/block child values in place.
      *
      * @param  array<string, mixed>  $values
      */
@@ -427,11 +567,13 @@ final class SchemaSerializer
             'request' => $request,
         ];
 
-        $this->stripUnauthorizedValuesFromNodes($form->resolvedSchema(), $authContext, $values);
+        $effective = $this->resolveEffectiveSchema($form, $request, $authContext);
+        $this->stripPrunedValuesWithNodes($effective['rawNodes'], $values, $effective['featureGate'], $effective['featureScope']);
+        $this->stripUnauthorizedValuesFromNodes($effective['nodes'], $authContext, $values);
     }
 
     /**
-     * Collect unauthorized (`canSee(false)`) exact and wildcard dot paths for pruning flat diff maps.
+     * Collect unauthorized (`canSee(false)`) and feature-pruned exact and wildcard dot paths for pruning flat diff maps.
      *
      * @return list<string>
      */
@@ -444,8 +586,9 @@ final class SchemaSerializer
             'request' => $request,
         ];
 
-        $paths = [];
-        $this->collectUnauthorizedPathPatterns($form->resolvedSchema(), $authContext, null, $paths);
+        $effective = $this->resolveEffectiveSchema($form, $request, $authContext);
+        $paths = $effective['prunedPaths'];
+        $this->collectUnauthorizedPathPatterns($effective['nodes'], $authContext, null, $paths);
 
         return array_values(array_unique($paths));
     }
@@ -466,8 +609,9 @@ final class SchemaSerializer
             'request' => $request,
         ];
 
+        $effective = $this->resolveEffectiveSchema($form, $request, $authContext);
         $paths = [];
-        $this->collectBlockBuilderPaths($form->resolvedSchema(), $authContext, null, $paths);
+        $this->collectBlockBuilderPaths($effective['nodes'], $authContext, null, $paths);
 
         return array_values(array_unique($paths));
     }
@@ -507,24 +651,15 @@ final class SchemaSerializer
         array $except = [],
         bool $includeSensitive = false,
     ): array {
-        $state = $this->hydrateRecordState($form, $source, $context);
+        $effective = $this->resolveEffectiveSchema($form, null, $context);
 
-        if ($except !== []) {
-            /** @var array<string, mixed> $state */
-            $state = PathResolver::forgetAtPaths($state, $except);
-        }
-
-        if (! $includeSensitive) {
-            $redactedPaths = $form->getRedactedPaths();
-            if ($redactedPaths !== []) {
-                /** @var array<string, mixed> $state */
-                $state = PathResolver::forgetAtPaths($state, $redactedPaths);
-            }
-        }
-
-        $this->stripRepeaterPrimaryKeys($form->resolvedSchema(), $source, $state, null);
-
-        return $state;
+        return $this->hydrateCloneStateFromNodes(
+            nodes: $effective['nodes'],
+            source: $source,
+            context: $context,
+            except: $except,
+            includeSensitive: $includeSensitive,
+        );
     }
 
     /**
@@ -535,10 +670,9 @@ final class SchemaSerializer
      */
     public function extractDefaults(AbstractForm $form, array $context = []): array
     {
-        $defaults = [];
-        $this->collectDefaults($form->resolvedSchema(), $context, null, $defaults);
+        $effective = $this->resolveEffectiveSchema($form, null, $context);
 
-        return $defaults;
+        return $this->extractDefaultsFromNodes($effective['nodes'], $context);
     }
 
     /**
@@ -549,8 +683,43 @@ final class SchemaSerializer
      */
     public function hydrateRecordState(AbstractForm $form, Model $record, array $context = []): array
     {
-        $state = [];
-        $this->collectModelValues($form->resolvedSchema(), $record, $context, null, $state);
+        $effective = $this->resolveEffectiveSchema($form, null, $context);
+
+        return $this->hydrateRecordStateFromNodes($effective['nodes'], $record, $context);
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $context
+     * @param  list<string>  $except
+     * @return array<string, mixed>
+     */
+    private function hydrateCloneStateFromNodes(
+        array $nodes,
+        Model $source,
+        array $context = [],
+        array $except = [],
+        bool $includeSensitive = false,
+    ): array {
+        $state = $this->hydrateRecordStateFromNodes($nodes, $source, $context);
+
+        if ($except !== []) {
+            /** @var array<string, mixed> $state */
+            $state = PathResolver::forgetAtPaths($state, $except);
+        }
+
+        if (! $includeSensitive) {
+            $redactedPaths = $this->collectSecurityPathsFromNodes(
+                $nodes,
+                static fn (FieldContract $field): bool => $field->isRedacted() || $field->isEncrypted() || $field->isSensitive(),
+            );
+            if ($redactedPaths !== []) {
+                /** @var array<string, mixed> $state */
+                $state = PathResolver::forgetAtPaths($state, $redactedPaths);
+            }
+        }
+
+        $this->stripRepeaterPrimaryKeys($nodes, $source, $state, null);
 
         return $state;
     }
@@ -1088,6 +1257,8 @@ final class SchemaSerializer
         array $context,
         ?string $prefix,
         array &$state,
+        ?Model $jsonCastModel = null,
+        ?string $jsonCastColumn = null,
     ): void {
         foreach ($nodes as $node) {
             if (! $this->nodeCanBeSeen($node, $context)) {
@@ -1103,6 +1274,8 @@ final class SchemaSerializer
 
                 $typeKey = $node->getTypeKey();
                 $dataKey = $node->getDataKey();
+                $nextCastModel = $source instanceof Model ? $source : $jsonCastModel;
+                $nextCastColumn = $source instanceof Model ? $node->getName() : $jsonCastColumn;
                 $hydratedItems = [];
                 foreach ($attribute['value'] as $item) {
                     if (! is_array($item)) {
@@ -1126,7 +1299,7 @@ final class SchemaSerializer
 
                     /** @var array<string, mixed> $rawData */
                     $hydratedData = [];
-                    $this->collectModelValues($block->getSchema(), $rawData, $context, null, $hydratedData);
+                    $this->collectModelValues($block->getSchema(), $rawData, $context, null, $hydratedData, $nextCastModel, $nextCastColumn);
 
                     $hydratedItems[] = [
                         $typeKey => $blockType,
@@ -1146,12 +1319,28 @@ final class SchemaSerializer
                     continue;
                 }
 
-                $repeaterNodes = [...$node->getChildren(), ...$node->getPivotSchema()];
                 $keyName = $this->resolveRepeaterKeyName($node, $source);
                 $hydratedRows = [];
-                foreach ($rows as $row) {
+                $isJsonRepeater = $node->getRelationship() === null;
+                $fallbackCastModel = $isJsonRepeater ? ($source instanceof Model ? $source : $jsonCastModel) : null;
+                $fallbackCastColumn = $isJsonRepeater ? ($source instanceof Model ? $node->getName() : $jsonCastColumn) : null;
+
+                foreach ($rows as $rowEntry) {
+                    $row = $rowEntry['data'];
+                    $pivotModel = $rowEntry['pivotModel'];
+                    $relatedModel = $rowEntry['relatedModel'];
                     $hydratedRow = [];
-                    $this->collectModelValues($repeaterNodes, $row, $context, null, $hydratedRow);
+
+                    if ($pivotModel !== null && $relatedModel !== null && is_array($row)) {
+                        $this->collectModelValues($node->getChildren(), $relatedModel, $context, null, $hydratedRow);
+                        $this->collectModelValues($node->getPivotSchema(), $pivotModel, $context, null, $hydratedRow);
+                    } elseif ($pivotModel !== null) {
+                        $this->collectModelValues($node->getChildren(), $row, $context, null, $hydratedRow, $fallbackCastModel, $fallbackCastColumn);
+                        $this->collectModelValues($node->getPivotSchema(), $pivotModel, $context, null, $hydratedRow);
+                    } else {
+                        $repeaterNodes = [...$node->getChildren(), ...$node->getPivotSchema()];
+                        $this->collectModelValues($repeaterNodes, $row, $context, null, $hydratedRow, $fallbackCastModel, $fallbackCastColumn);
+                    }
 
                     if ($keyName !== null && ! array_key_exists($keyName, $hydratedRow)) {
                         $rawKey = $row instanceof Model
@@ -1181,13 +1370,19 @@ final class SchemaSerializer
                     : $prefix;
 
                 $nextSource = $source;
+                $nextCastModel = $jsonCastModel;
+                $nextCastColumn = $jsonCastColumn;
                 $relationship = $node->getRelationship();
                 if ($relationship !== null && $source instanceof Model) {
                     $related = $source->getRelationValue($relationship);
                     if ($related instanceof Model) {
                         $nextSource = $related;
+                        $nextCastModel = null;
+                        $nextCastColumn = null;
                     } elseif (is_array($related)) {
                         $nextSource = $related;
+                        $nextCastModel = null;
+                        $nextCastColumn = null;
                     } else {
                         continue;
                     }
@@ -1200,17 +1395,24 @@ final class SchemaSerializer
 
                         if ($nested['value'] instanceof Model || is_array($nested['value'])) {
                             $nextSource = $nested['value'];
+                            if (is_array($nested['value'])) {
+                                $nextCastModel = $source instanceof Model ? $source : $jsonCastModel;
+                                $nextCastColumn = $source instanceof Model ? $groupPrefix : $jsonCastColumn;
+                            } else {
+                                $nextCastModel = null;
+                                $nextCastColumn = null;
+                            }
                         }
                     }
                 }
 
-                $this->collectModelValues($node->getChildren(), $nextSource, $context, $nextPrefix, $state);
+                $this->collectModelValues($node->getChildren(), $nextSource, $context, $nextPrefix, $state, $nextCastModel, $nextCastColumn);
 
                 continue;
             }
 
             if ($node instanceof ContainerContract) {
-                $this->collectModelValues($node->getChildren(), $source, $context, $prefix, $state);
+                $this->collectModelValues($node->getChildren(), $source, $context, $prefix, $state, $jsonCastModel, $jsonCastColumn);
 
                 continue;
             }
@@ -1233,7 +1435,7 @@ final class SchemaSerializer
                         ? null
                         : ['start' => $startVal, 'end' => $endVal];
 
-                    $value = $this->applyFieldHydration($node, $value, $source);
+                    $value = $this->applyFieldHydration($node, $value, $source, $jsonCastModel, $jsonCastColumn);
                     PathResolver::set($state, $path, $value);
                 }
 
@@ -1247,10 +1449,10 @@ final class SchemaSerializer
                         ->map(static fn (mixed $item): mixed => $item instanceof Model ? $item->getKey() : $item)
                         ->values()
                         ->all();
-                    $value = $this->applyFieldHydration($node, $keys, $source);
+                    $value = $this->applyFieldHydration($node, $keys, $source, $jsonCastModel, $jsonCastColumn);
                     PathResolver::set($state, $path, $value);
                 } elseif ($related instanceof Model) {
-                    $value = $this->applyFieldHydration($node, $related->getKey(), $source);
+                    $value = $this->applyFieldHydration($node, $related->getKey(), $source, $jsonCastModel, $jsonCastColumn);
                     PathResolver::set($state, $path, $value);
                 }
 
@@ -1262,7 +1464,9 @@ final class SchemaSerializer
                 continue;
             }
 
-            $value = $this->applyFieldHydration($node, $attribute['value'], $source);
+            $castModel = $source instanceof Model ? $source : $jsonCastModel;
+            $castAttribute = $source instanceof Model ? $node->getName() : $jsonCastColumn;
+            $value = $this->applyFieldHydration($node, $attribute['value'], $source, $castModel, $castAttribute);
             PathResolver::set($state, $path, $value);
         }
     }
@@ -1295,7 +1499,7 @@ final class SchemaSerializer
 
     /**
      * @param  Model|array<int|string, mixed>  $source
-     * @return list<Model|array<int|string, mixed>>|null
+     * @return list<array{data: Model|array<int|string, mixed>, relatedModel: ?Model, pivotModel: ?Model}>|null
      */
     private function readRepeaterRowsFromSource(Model|array $source, Repeater $repeater): ?array
     {
@@ -1307,15 +1511,15 @@ final class SchemaSerializer
                 $rows = [];
                 foreach ($related as $item) {
                     if ($item instanceof Model) {
-                        $rowData = $item->attributesToArray();
-                        $itemKeyName = $item->getKeyName();
-                        $itemKey = $item->getKey();
-                        if ((is_int($itemKey) || is_string($itemKey)) && $itemKey !== '' && ! array_key_exists($itemKeyName, $rowData)) {
-                            $rowData[$itemKeyName] = $itemKey;
-                        }
-
                         $pivot = $item->getRelationValue('pivot');
                         if ($pivot instanceof Model) {
+                            $rowData = $item->attributesToArray();
+                            $itemKeyName = $item->getKeyName();
+                            $itemKey = $item->getKey();
+                            if ((is_int($itemKey) || is_string($itemKey)) && $itemKey !== '' && ! array_key_exists($itemKeyName, $rowData)) {
+                                $rowData[$itemKeyName] = $itemKey;
+                            }
+
                             foreach ($pivot->attributesToArray() as $pivotKey => $pivotValue) {
                                 if ($pivotKey === $itemKeyName) {
                                     continue;
@@ -1327,10 +1531,25 @@ final class SchemaSerializer
                                     $rowData[$pivotKey] = $pivotValue;
                                 }
                             }
+
+                            $rows[] = [
+                                'data' => $rowData,
+                                'relatedModel' => $item,
+                                'pivotModel' => $pivot,
+                            ];
+                        } else {
+                            $rows[] = [
+                                'data' => $item,
+                                'relatedModel' => $item,
+                                'pivotModel' => null,
+                            ];
                         }
-                        $rows[] = $rowData;
                     } elseif (is_array($item)) {
-                        $rows[] = $item;
+                        $rows[] = [
+                            'data' => $item,
+                            'relatedModel' => null,
+                            'pivotModel' => null,
+                        ];
                     }
                 }
 
@@ -1346,7 +1565,11 @@ final class SchemaSerializer
         $rows = [];
         foreach ($attribute['value'] as $item) {
             if ($item instanceof Model || is_array($item)) {
-                $rows[] = $item;
+                $rows[] = [
+                    'data' => $item,
+                    'relatedModel' => $item instanceof Model ? $item : null,
+                    'pivotModel' => null,
+                ];
             }
         }
 
@@ -1356,8 +1579,15 @@ final class SchemaSerializer
     /**
      * @param  Model|array<int|string, mixed>  $source
      */
-    private function applyFieldHydration(FieldContract $field, mixed $value, Model|array $source): mixed
-    {
+    private function applyFieldHydration(
+        FieldContract $field,
+        mixed $value,
+        Model|array $source,
+        ?Model $castModel = null,
+        ?string $castAttribute = null,
+    ): mixed {
+        $value = $this->decryptModelValue($field, $value, $castModel, $castAttribute);
+
         $cast = $field->getCast();
         if ($cast !== null) {
             $value = $cast->toFrontend($value);
@@ -1382,6 +1612,44 @@ final class SchemaSerializer
         }
 
         return $value;
+    }
+
+    private function decryptModelValue(
+        FieldContract $field,
+        mixed $value,
+        ?Model $castModel,
+        ?string $castAttribute,
+    ): mixed {
+        if (! $this->shouldEncryptFieldOnModel($field) || ! is_string($value) || $value === '') {
+            return $value;
+        }
+
+        if ($castModel !== null && $castAttribute !== null && FieldEncryption::hasNativeEncryptedCast($castModel, $castAttribute)) {
+            return $value;
+        }
+
+        try {
+            return Crypt::decryptString($value);
+        } catch (DecryptException) {
+            return $value;
+        }
+    }
+
+    private function shouldEncryptFieldOnModel(FieldContract $field): bool
+    {
+        if (! $field->isEncrypted()) {
+            return false;
+        }
+
+        if (method_exists($field, 'shouldEncryptOnModel') && $field->shouldEncryptOnModel()) {
+            return true;
+        }
+
+        if (! $this->container->bound('config')) {
+            return false;
+        }
+
+        return $this->container->make('config')->get('form-builder.security.encrypt_eloquent_attributes', false) === true;
     }
 
     /**
@@ -1899,6 +2167,7 @@ final class SchemaSerializer
     }
 
     /**
+     * @param  list<NodeContract>  $rawNodes
      * @param  list<NodeContract>  $nodes
      * @param  array<string, mixed>  $authContext
      * @return array{savedAt: string|null, lastActiveStep: string|null, version: int, values: array<string, mixed>|stdClass}|null
@@ -1910,8 +2179,11 @@ final class SchemaSerializer
         ?Model $subject,
         int|string|null $subjectId,
         int|string|null $tenantId,
+        array $rawNodes,
         array $nodes,
         array $authContext,
+        ?FeatureFlagGate $featureGate = null,
+        mixed $featureScope = null,
     ): ?array {
         if (in_array($config->getAutosaveDriver(), self::CLIENT_ONLY_AUTOSAVE_DRIVERS, true)) {
             return null;
@@ -1945,6 +2217,7 @@ final class SchemaSerializer
             $record->version,
             FieldEncryption::scopeContext($autosaveKey->scopeHash()),
         );
+        $this->stripPrunedValuesWithNodes($rawNodes, $values, $featureGate, $featureScope);
         $this->stripUnauthorizedValuesFromNodes($nodes, $authContext, $values);
 
         return [
@@ -2329,9 +2602,10 @@ final class SchemaSerializer
     }
 
     /**
-     * Resolve raw schema nodes, effective version, and driver fingerprint without recursing through PhpSchemaDriver.
+     * Resolve raw schema nodes, effective version, driver fingerprint, and config overrides
+     * without recursing through PhpSchemaDriver.
      *
-     * @return array{0: list<NodeContract>, 1: int, 2: string}
+     * @return array{0: list<NodeContract>, 1: int, 2: string, 3: array<string, mixed>|null}
      */
     private function resolveSchemaSource(AbstractForm $form, FormConfig $config, int|string|null $tenantId): array
     {
@@ -2350,13 +2624,47 @@ final class SchemaSerializer
                 $resolved['nodes'],
                 $resolved['version'],
                 $resolved['driverFingerprint'],
+                $resolved['configOverrides'],
             ];
         }
 
         $nodes = $form->resolvedSchema();
         $fingerprint = (new PhpSchemaDriver)->fingerprint($form, $tenantId);
 
-        return [$nodes, $form->version(), $fingerprint];
+        return [$nodes, $form->version(), $fingerprint, null];
+    }
+
+    /**
+     * Apply an explicit allowlist of safe FormConfig overrides onto a cloned FormConfig.
+     *
+     * @param  array<string, mixed>|null  $overrides
+     */
+    private function applyConfigOverrides(FormConfig $config, ?array $overrides): FormConfig
+    {
+        if ($overrides === null || $overrides === []) {
+            return $config;
+        }
+
+        $cloned = clone $config;
+
+        foreach ($overrides as $key => $value) {
+            match ($key) {
+                'columns' => is_int($value) ? $cloned->columns($value) : null,
+                'gap' => is_int($value) ? $cloned->gap($value) : null,
+                'density' => is_string($value) && Density::tryFrom($value) !== null ? $cloned->density(Density::from($value)) : null,
+                'theme' => is_string($value) && ThemePreset::tryFrom($value) !== null ? $cloned->theme(ThemePreset::from($value)) : null,
+                'labelPosition' => is_string($value) && LabelPosition::tryFrom($value) !== null ? $cloned->labelPosition(LabelPosition::from($value)) : null,
+                'showProgress' => is_bool($value) ? $cloned->showProgress($value) : null,
+                'dirtyGuard' => is_bool($value) ? $cloned->dirtyGuard($value) : null,
+                'validationMode' => is_string($value) && ValidationMode::tryFrom($value) !== null ? $cloned->validation(ValidationMode::from($value)) : null,
+                'clearWhenHidden' => is_string($value) && ClearWhenHidden::tryFrom($value) !== null ? $cloned->clearWhenHidden(ClearWhenHidden::from($value)) : null,
+                'mode' => is_string($value) && FormMode::tryFrom($value) !== null ? $cloned->mode(FormMode::from($value)) : null,
+                'layout' => is_string($value) && FormLayout::tryFrom($value) !== null ? $cloned->layout(FormLayout::from($value)) : null,
+                default => null,
+            };
+        }
+
+        return $cloned;
     }
 
     /**
@@ -2371,30 +2679,17 @@ final class SchemaSerializer
         int $version,
         string $driverFingerprint,
     ): ?CompiledSchemaBlueprint {
-        $globalCache = $this->container->bound(SchemaCache::class)
+        $cache = $this->container->bound(SchemaCache::class)
             ? $this->container->make(SchemaCache::class)
             : null;
         $formOverride = $config->getCacheableOverride();
-        $enabled = $formOverride ?? ($globalCache?->isEnabled() ?? false);
+        $enabled = $formOverride ?? ($cache?->isEnabled() ?? false);
 
-        if (! $enabled) {
+        if (! $enabled || $cache === null) {
             return null;
         }
 
-        $cache = $globalCache;
-        if ($cache === null || ($formOverride === true && ! $cache->isEnabled())) {
-            if (! $this->container->bound('cache')) {
-                return null;
-            }
-
-            $configRepo = $this->container->bound('config') ? $this->container->make('config') : null;
-            $cache = new SchemaCache(
-                cacheFactory: $this->container->make('cache'),
-                config: $configRepo instanceof ConfigRepository ? $configRepo : null,
-                enabled: true,
-            );
-        }
-
+        $forceEnabled = $formOverride === true && ! $cache->isEnabled();
         $locale = $this->resolveLocale();
 
         return $cache->remember(
@@ -2428,6 +2723,7 @@ final class SchemaSerializer
                     ),
                 );
             },
+            forceEnabled: $forceEnabled,
         );
     }
 
@@ -2574,7 +2870,9 @@ final class SchemaSerializer
     }
 
     /**
-     * Immutably prune nodes, containers, and blocks failing FeatureFlagGate checks and record their paths.
+     * Immutably prune nodes, containers, and blocks failing FeatureFlagGate checks and record flat paths.
+     * BlockBuilder child paths are intentionally excluded from `$prunedPaths` to avoid sibling collisions;
+     * callers strip BlockBuilder payloads per block type via stripPrunedValuesWithNodes().
      *
      * @param  list<NodeContract>  $nodes
      * @param  list<string>  $prunedPaths
@@ -2586,19 +2884,20 @@ final class SchemaSerializer
         mixed $scope,
         ?string $prefix,
         array &$prunedPaths,
+        bool $recordPrunedPaths = true,
     ): array {
         $kept = [];
 
         foreach ($nodes as $node) {
             if (! $this->nodePassesFeatureFlag($node, $gate, $scope)) {
-                $this->recordUnauthorizedPaths($node, $prefix, $prunedPaths);
+                if ($recordPrunedPaths) {
+                    $this->recordUnauthorizedPaths($node, $prefix, $prunedPaths);
+                }
 
                 continue;
             }
 
             if ($node instanceof BlockBuilder) {
-                $containerPath = $this->joinPath($prefix, $node->getName());
-                $blockPrefix = "{$containerPath}.*.{$node->getDataKey()}";
                 /** @var list<BlockContract> $keptBlocks */
                 $keptBlocks = [];
 
@@ -2607,10 +2906,10 @@ final class SchemaSerializer
                         continue;
                     }
 
-                    $blockChildren = $this->pruneFeatureGatedNodes($block->getSchema(), $gate, $scope, $blockPrefix, $prunedPaths);
+                    $blockChildren = $this->pruneFeatureGatedNodes($block->getSchema(), $gate, $scope, null, $prunedPaths, false);
                     $keptBlocks[] = $block instanceof Block
                         ? $block->withSchema($blockChildren)
-                        : $block;
+                        : $this->wrapPrunedBlock($block, $blockChildren);
                 }
 
                 $clone = clone $node;
@@ -2621,9 +2920,9 @@ final class SchemaSerializer
             }
 
             if ($node instanceof Repeater) {
-                $repeaterPrefix = $this->joinPath($prefix, $node->getName()).'.*';
-                $prunedChildren = $this->pruneFeatureGatedNodes($node->getChildren(), $gate, $scope, $repeaterPrefix, $prunedPaths);
-                $prunedPivot = $this->pruneFeatureGatedNodes($node->getPivotSchema(), $gate, $scope, $repeaterPrefix, $prunedPaths);
+                $repeaterPrefix = $recordPrunedPaths ? $this->joinPath($prefix, $node->getName()).'.*' : null;
+                $prunedChildren = $this->pruneFeatureGatedNodes($node->getChildren(), $gate, $scope, $repeaterPrefix, $prunedPaths, $recordPrunedPaths);
+                $prunedPivot = $this->pruneFeatureGatedNodes($node->getPivotSchema(), $gate, $scope, $repeaterPrefix, $prunedPaths, $recordPrunedPaths);
                 $clone = $node->withChildren($prunedChildren);
                 $clone->pivotSchema($prunedPivot);
                 $kept[] = $clone;
@@ -2633,12 +2932,12 @@ final class SchemaSerializer
 
             if ($node instanceof AbstractContainer) {
                 $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
-                $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
+                $nextPrefix = $recordPrunedPaths && $groupPrefix !== null && $groupPrefix !== ''
                     ? $this->joinPath($prefix, $groupPrefix)
                     : $prefix;
 
                 $kept[] = $node->withChildren(
-                    $this->pruneFeatureGatedNodes($node->getChildren(), $gate, $scope, $nextPrefix, $prunedPaths),
+                    $this->pruneFeatureGatedNodes($node->getChildren(), $gate, $scope, $nextPrefix, $prunedPaths, $recordPrunedPaths),
                 );
 
                 continue;
@@ -2648,6 +2947,226 @@ final class SchemaSerializer
         }
 
         return $kept;
+    }
+
+    /**
+     * Wrap custom BlockContract implementations so pruned child schemas are never leaked.
+     *
+     * @param  list<NodeContract>  $schema
+     */
+    private function wrapPrunedBlock(BlockContract $block, array $schema): BlockContract
+    {
+        return new readonly class($block, $schema) implements BlockContract
+        {
+            /**
+             * @param  list<NodeContract>  $prunedSchema
+             */
+            public function __construct(
+                private BlockContract $inner,
+                private array $prunedSchema,
+            ) {}
+
+            public function getType(): string
+            {
+                return $this->inner->getType();
+            }
+
+            public function getLabel(): string
+            {
+                return $this->inner->getLabel();
+            }
+
+            public function getDescription(): ?string
+            {
+                return $this->inner->getDescription();
+            }
+
+            public function getIcon(): ?string
+            {
+                return $this->inner->getIcon();
+            }
+
+            public function getMaxInstances(): ?int
+            {
+                return $this->inner->getMaxInstances();
+            }
+
+            public function getVisibleCondition(): ?Condition
+            {
+                return $this->inner->getVisibleCondition();
+            }
+
+            /**
+             * @param  array<string, mixed>  $context
+             */
+            public function canBeSeen(array $context = []): bool
+            {
+                return $this->inner->canBeSeen($context);
+            }
+
+            /**
+             * @return list<NodeContract>
+             */
+            public function getSchema(): array
+            {
+                return $this->prunedSchema;
+            }
+        };
+    }
+
+    /**
+     * Recursively strip values for feature-gated nodes, blocks, and block children per block type.
+     *
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $values
+     */
+    private function stripPrunedFeatureValues(
+        array $nodes,
+        FeatureFlagGate $gate,
+        mixed $scope,
+        array &$values,
+        ?string $prefix,
+    ): void {
+        $directPaths = [];
+
+        foreach ($nodes as $node) {
+            if (! $this->nodePassesFeatureFlag($node, $gate, $scope)) {
+                $this->recordUnauthorizedPaths($node, $prefix, $directPaths);
+
+                continue;
+            }
+
+            if ($node instanceof BlockBuilder) {
+                $containerPath = $this->joinPath($prefix, $node->getName());
+                $items = PathResolver::get($values, $containerPath);
+                if (! is_array($items)) {
+                    continue;
+                }
+
+                $typeKey = $node->getTypeKey();
+                $dataKey = $node->getDataKey();
+                $filteredItems = [];
+
+                foreach ($items as $item) {
+                    if (! is_array($item)) {
+                        // Preserve invalid items so FormValidator can report structural errors.
+                        $filteredItems[] = $item;
+
+                        continue;
+                    }
+
+                    $itemType = $item[$typeKey] ?? null;
+                    if (! is_string($itemType)) {
+                        $filteredItems[] = $item;
+
+                        continue;
+                    }
+
+                    $block = $node->getBlock($itemType);
+                    if ($block === null) {
+                        // Preserve unknown block types so FormValidator reports block_invalid_type.
+                        $filteredItems[] = $item;
+
+                        continue;
+                    }
+
+                    if (! $this->blockPassesFeatureFlag($block, $gate, $scope)) {
+                        continue;
+                    }
+
+                    $rawItemData = $item[$dataKey] ?? [];
+                    /** @var array<string, mixed> $itemData */
+                    $itemData = is_array($rawItemData) ? $rawItemData : [];
+                    $this->stripPrunedFeatureValues($block->getSchema(), $gate, $scope, $itemData, null);
+                    $item[$dataKey] = $itemData;
+                    $filteredItems[] = $item;
+                }
+
+                PathResolver::set($values, $containerPath, $filteredItems);
+
+                continue;
+            }
+
+            if ($node instanceof Repeater) {
+                $containerPath = $this->joinPath($prefix, $node->getName());
+                $rows = PathResolver::get($values, $containerPath);
+                if (! is_array($rows)) {
+                    continue;
+                }
+
+                $repeaterNodes = [...$node->getChildren(), ...$node->getPivotSchema()];
+                foreach ($rows as $index => $row) {
+                    if (! is_array($row)) {
+                        continue;
+                    }
+
+                    /** @var array<string, mixed> $rowData */
+                    $rowData = $row;
+                    $this->stripPrunedFeatureValues($repeaterNodes, $gate, $scope, $rowData, null);
+                    $rows[$index] = $rowData;
+                }
+
+                PathResolver::set($values, $containerPath, $rows);
+
+                continue;
+            }
+
+            if ($node instanceof ContainerContract) {
+                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
+                    ? $this->joinPath($prefix, $groupPrefix)
+                    : $prefix;
+
+                $this->stripPrunedFeatureValues($node->getChildren(), $gate, $scope, $values, $nextPrefix);
+            }
+        }
+
+        if ($directPaths !== []) {
+            /** @var array<string, mixed> $cleaned */
+            $cleaned = PathResolver::forgetAtPaths($values, $directPaths);
+            $values = $cleaned;
+        }
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
+     * @param  callable(FieldContract): bool  $predicate
+     * @param  list<string>  $paths
+     */
+    private function walkSecurityPaths(array $nodes, ?string $prefix, callable $predicate, array &$paths): void
+    {
+        foreach ($nodes as $node) {
+            if ($node instanceof BlockBuilder) {
+                $nextPrefix = $this->joinPath($prefix, $node->getName()).'.*.'.$node->getDataKey();
+                foreach ($node->getBlocks() as $block) {
+                    $this->walkSecurityPaths($block->getSchema(), $nextPrefix, $predicate, $paths);
+                }
+
+                continue;
+            }
+
+            if ($node instanceof Repeater) {
+                $nextPrefix = $this->joinPath($prefix, $node->getName()).'.*';
+                $this->walkSecurityPaths([...$node->getChildren(), ...$node->getPivotSchema()], $nextPrefix, $predicate, $paths);
+
+                continue;
+            }
+
+            if ($node instanceof ContainerContract) {
+                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
+                    ? $this->joinPath($prefix, $groupPrefix)
+                    : $prefix;
+
+                $this->walkSecurityPaths($node->getChildren(), $nextPrefix, $predicate, $paths);
+
+                continue;
+            }
+
+            if ($node instanceof FieldContract && $predicate($node)) {
+                $paths[] = $this->joinPath($prefix, $node->getName());
+            }
+        }
     }
 
     private function nodePassesFeatureFlag(NodeContract $node, FeatureFlagGate $gate, mixed $scope): bool
@@ -2691,23 +3210,18 @@ final class SchemaSerializer
      */
     private function serializeSpamConfig(string $formId, FormConfig $config): ?array
     {
-        $spamConfig = $config->getSpamConfig();
-        $drivers = [];
-
-        if ($spamConfig !== null) {
-            $drivers = $spamConfig->hasActiveDrivers() ? $spamConfig->drivers : [];
-        } else {
-            $globalSpam = $this->readConfigString('form-builder.spam.default', 'null');
-            if ($globalSpam !== 'null') {
-                $drivers = [$globalSpam];
-            }
-        }
-
-        if ($drivers === [] || ! $this->container->bound(SpamGuard::class)) {
+        if (! $this->container->bound(SpamGuard::class)) {
             return null;
         }
 
-        return $this->container->make(SpamGuard::class)->serializeClientConfig(
+        $guard = $this->container->make(SpamGuard::class);
+        $drivers = $guard->resolveEffectiveDrivers($config);
+
+        if ($drivers === []) {
+            return null;
+        }
+
+        return $guard->serializeClientConfig(
             formKey: $formId,
             drivers: $drivers,
             overrides: $config->getSpamOverrides(),
@@ -2850,13 +3364,14 @@ final class SchemaSerializer
 
         $childFormId = $childForm->id();
         $allowedCreateForms[$trackingPath] = $childFormClass;
+        $childVersion = $this->resolveChildFormVersion($childForm, $tenantId);
 
         $schemaToken = ContextSigner::issue(new ContextTokenPayload(
             v: 1,
             purpose: 'schema_load',
             formClass: $childFormClass,
             formId: $childFormId,
-            version: $childForm->version(),
+            version: $childVersion,
             subjectType: null,
             subjectId: null,
             tenantId: $tenantId,
@@ -3117,6 +3632,46 @@ final class SchemaSerializer
         }
 
         return new FormulaParser;
+    }
+
+    /**
+     * Resolve a child create-option form's version without eagerly invoking schema() on the PHP driver.
+     */
+    private function resolveChildFormVersion(AbstractForm $childForm, int|string|null $tenantId): int
+    {
+        $driverOverride = $childForm->getConfig()->getSchemaDriver();
+        $defaultDriver = $this->readConfigString('form-builder.schema.driver', 'php');
+        $effectiveDriver = ($driverOverride !== null && $driverOverride !== '') ? $driverOverride : $defaultDriver;
+
+        if ($effectiveDriver !== 'php' && $this->container->bound(SchemaDefinitionResolver::class)) {
+            return $this->container->make(SchemaDefinitionResolver::class)->resolve(
+                form: $childForm,
+                tenantId: $tenantId,
+                driverOverride: $driverOverride,
+            )['version'];
+        }
+
+        return $childForm->version();
+    }
+
+    /**
+     * @param  array<string, mixed>  $context
+     */
+    private function resolveEffectiveRequest(?Request $request, array $context): ?Request
+    {
+        if ($request !== null) {
+            return $request;
+        }
+
+        if (($context['request'] ?? null) instanceof Request) {
+            return $context['request'];
+        }
+
+        if ($this->container->bound('request')) {
+            return $this->container->make('request');
+        }
+
+        return null;
     }
 
     private function resolveTenantContext(): TenantContext

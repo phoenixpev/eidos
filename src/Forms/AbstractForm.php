@@ -13,6 +13,7 @@ use Eidos\Forms\Contracts\DestinationDriverContract;
 use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\PdfDriverContract;
+use Eidos\Forms\Contracts\TelemetryDriverContract;
 use Eidos\Forms\DataProviders\OptionContext;
 use Eidos\Forms\DataProviders\OptionItem;
 use Eidos\Forms\Drivers\Autosave\AutosaveKey;
@@ -25,8 +26,11 @@ use Eidos\Forms\Drivers\Draft\DraftKey;
 use Eidos\Forms\Drivers\Draft\DraftManager;
 use Eidos\Forms\Drivers\Pdf\PdfManager;
 use Eidos\Forms\Drivers\Pdf\PdfOptions;
+use Eidos\Forms\Drivers\Telemetry\TelemetryEvent;
+use Eidos\Forms\Drivers\Telemetry\TelemetryManager;
 use Eidos\Forms\Enums\FormMode;
 use Eidos\Forms\Enums\PostSubmitBehavior;
+use Eidos\Forms\Enums\TelemetryEventType;
 use Eidos\Forms\Events\FormSubmitted;
 use Eidos\Forms\Exceptions\FormBuilderException;
 use Eidos\Forms\Exceptions\FormValidationException;
@@ -632,14 +636,16 @@ abstract class AbstractForm
      *
      * @param  array<string, mixed>  $values
      * @param  array<string, mixed>  $options
+     * @param  array<string, mixed>|null  $preSerialized
      */
-    public function toPdf(array $values = [], array $options = [], ?Request $request = null): string
+    public function toPdf(array $values = [], array $options = [], ?Request $request = null, ?array $preSerialized = null): string
     {
         $container = $this->resolveContainer();
-        $config = $this->getConfig();
         $serializer = $this->resolveSerializer($container);
+        $effective = $serializer->resolveEffectiveSchema($this, $request);
+        $config = $effective['config'];
 
-        $serialized = $serializer->serialize($this, $request, encryptHistory: false);
+        $serialized = $preSerialized ?? $serializer->serialize($this, $request, encryptHistory: false);
         /** @var array<array-key, array<string, mixed>> $schemaNodes */
         $schemaNodes = is_array($serialized['schema'] ?? null) ? $serialized['schema'] : [];
 
@@ -652,11 +658,10 @@ abstract class AbstractForm
         }
 
         /** @var array<string, mixed> $resolvedValues */
-        $redactedPaths = array_values(array_unique([
-            ...$this->getRedactedPaths(),
-            ...$this->getEncryptedPaths(),
-            ...$this->getSensitivePaths(),
-        ]));
+        $redactedPaths = $serializer->collectSecurityPathsFromNodes(
+            $effective['rawNodes'],
+            static fn (FieldContract $field): bool => $field->isRedacted() || $field->isEncrypted() || $field->isSensitive(),
+        );
 
         $mergedOptions = [...$config->getPdfOptions(), ...$options];
         $pdfOptions = PdfOptions::fromConfig($mergedOptions);
@@ -695,6 +700,7 @@ abstract class AbstractForm
             'Content-Type' => 'application/pdf',
             'Content-Disposition' => 'attachment; filename="'.$pdfOptions->sanitizedFilename().'"',
             'X-Content-Type-Options' => 'nosniff',
+            'Cache-Control' => 'private, no-store',
         ]);
     }
 
@@ -714,14 +720,21 @@ abstract class AbstractForm
      */
     public function hydrateDraftPayload(array $rawPayload, int $fromVersion, ?string $encryptionContext = null): array
     {
-        $data = FieldEncryption::decryptPayload($rawPayload, $this->getEncryptedPaths(), $encryptionContext);
+        $serializer = $this->resolveSerializer($this->resolveContainer());
+        $effective = $serializer->resolveEffectiveSchema($this);
+        $encryptedPaths = $serializer->collectSecurityPathsFromNodes(
+            $effective['rawNodes'],
+            static fn (FieldContract $field): bool => $field->isEncrypted(),
+        );
 
-        if ($fromVersion < $this->version()) {
+        $data = FieldEncryption::decryptPayload($rawPayload, $encryptedPaths, $encryptionContext);
+
+        if ($fromVersion < $effective['version']) {
             $data = $this->migrateDraft($data, $fromVersion);
         }
 
         $hydrated = [];
-        $this->hydrateKnownNodes($this->resolvedSchema(), $data, $data, null, $hydrated);
+        $this->hydrateKnownNodes($effective['nodes'], $data, $data, null, $hydrated);
 
         return $hydrated;
     }
@@ -731,12 +744,17 @@ abstract class AbstractForm
      *
      * @param  array<string, mixed>  $validated
      * @param  array<string, mixed>  $state
+     * @param  list<NodeContract>|null  $nodes
      * @return array<string, mixed>
      */
-    public function extractPersistableData(array $validated, array $state): array
+    public function extractPersistableData(array $validated, array $state, ?array $nodes = null): array
     {
+        if ($nodes === null) {
+            $nodes = $this->resolveSerializer($this->resolveContainer())->resolveEffectiveSchema($this)['nodes'];
+        }
+
         $persistable = [];
-        $this->extractNodes($this->resolvedSchema(), $validated, $state, null, $persistable);
+        $this->extractNodes($nodes, $validated, $state, null, $persistable);
 
         return $persistable;
     }
@@ -794,8 +812,7 @@ abstract class AbstractForm
     public function validateRequest(Request $request, ?array $onlyKeys = null, bool $isSubmit = false): array
     {
         $container = $this->resolveContainer();
-        $config = $this->getConfig();
-        $nodes = $this->resolvedSchema();
+        $serializer = $this->resolveSerializer($container);
         $rawInput = $this->extractRequestPayload($request);
         $input = $rawInput;
         $authContext = [
@@ -804,6 +821,10 @@ abstract class AbstractForm
             'form' => $this,
             'request' => $request,
         ];
+
+        $effective = $serializer->resolveEffectiveSchema($this, $request, $authContext);
+        $config = $effective['config'];
+        $nodes = $effective['nodes'];
 
         $requestedOnlyKeys = $onlyKeys;
         if ($requestedOnlyKeys === null && $request->hasHeader('Precognition-Validate-Only')) {
@@ -901,8 +922,10 @@ abstract class AbstractForm
             $input = $this->beforeValidate($input);
         }
 
+        $serializer->stripPrunedValuesWithNodes($effective['rawNodes'], $input, $effective['featureGate'], $effective['featureScope']);
+
         $originalState = $this->record !== null
-            ? $this->resolveSerializer($container)->hydrateRecordState($this, $this->record, $authContext)
+            ? $serializer->hydrateRecordStateFromNodes($nodes, $this->record, $authContext)
             : [];
 
         $ownerKey = $this->tryResolveOwnerKey($request);
@@ -1037,14 +1060,14 @@ abstract class AbstractForm
         ?string $actionName,
         ?AbstractAction $matchedAction,
     ): array {
+        $startedAtHr = hrtime(true);
+
         $this->clearExternalErrors();
         $this->earlyEndOutcome = null;
         $this->bulkRecordIds = [];
         $this->bulkModes = [];
         $this->lastValidatedData = null;
         $this->currentChanges = [];
-
-        $nodes = $this->resolvedSchema();
 
         $authContext = [
             'user' => $request->user(),
@@ -1053,14 +1076,24 @@ abstract class AbstractForm
             'request' => $request,
         ];
 
+        $serializer = $this->resolveSerializer($container);
+        $effective = $serializer->resolveEffectiveSchema(
+            form: $this,
+            request: $request,
+            context: $authContext,
+            tenantId: $payload->tenantId,
+            resolveTenant: false,
+        );
+        $config = $effective['config'];
+        $nodes = $effective['nodes'];
+
         $acknowledgedWarnings = $this->extractAcknowledgedWarnings($request);
         $expectsPlainJson = $request->expectsJson() && ! $request->header('X-Inertia');
 
         $rawInput = $this->extractRequestPayload($request);
 
-        $serializer = $this->resolveSerializer($container);
         $originalState = $this->record !== null
-            ? $serializer->hydrateRecordState($this, $this->record, $authContext)
+            ? $serializer->hydrateRecordStateFromNodes($nodes, $this->record, $authContext)
             : [];
 
         /** @var list<string>|null $onlyKeys */
@@ -1121,6 +1154,8 @@ abstract class AbstractForm
             $input = $this->beforeValidate($rawInput);
         }
 
+        $serializer->stripPrunedValuesWithNodes($effective['rawNodes'], $input, $effective['featureGate'], $effective['featureScope']);
+
         $rawKey = $this->record?->getKey();
         $subjectId = is_int($rawKey) || is_string($rawKey) ? $rawKey : null;
 
@@ -1135,10 +1170,8 @@ abstract class AbstractForm
             meta: [],
         );
 
-        $isPrecognition = strtolower((string) $request->header('Precognition', '')) === 'true'
-            || $request->hasHeader('Precognition-Validate-Only');
         $spamDrivers = $this->resolveEffectiveSpamDrivers($container, $config);
-        if (! $isPrecognition && $spamDrivers !== [] && $container->bound(SpamGuard::class)) {
+        if ($spamDrivers !== [] && $container->bound(SpamGuard::class)) {
             $container->make(SpamGuard::class)->verify(
                 request: $request,
                 formKey: $this->id(),
@@ -1217,13 +1250,14 @@ abstract class AbstractForm
             $this->earlyEndOutcome = $branchResult['earlyEndOutcome'];
         }
 
-        $persistable = $this->extractPersistableData($validated, $validated);
+        $persistable = $this->extractPersistableData($validated, $validated, $nodes);
         if ($inlineField !== null) {
             $persistable = $this->filterPersistableToInlineField($persistable, $inlineField, $inlineTarget['mappedKeys']);
         } elseif ($bulkEditableMap !== null && $onlyKeys !== null) {
             $persistable = $this->filterPersistableToPaths($persistable, $onlyKeys, $bulkEditableMap);
         }
         $persistable = $this->beforeSave($persistable);
+        $serializer->stripPrunedValuesWithNodes($effective['rawNodes'], $persistable, $effective['featureGate'], $effective['featureScope']);
 
         if ($config->isQueued() || $config->isDeferred()) {
             return $this->enqueueDeferredSubmission(
@@ -1246,6 +1280,8 @@ abstract class AbstractForm
 
         $actorRawId = $request->user()?->getAuthIdentifier();
         $actorId = is_scalar($actorRawId) ? (string) $actorRawId : null;
+        $submitDurationMs = (int) max(0, round((hrtime(true) - $startedAtHr) / 1_000_000));
+        $sessionHash = $this->resolveTelemetrySessionHash($container, $request);
 
         $result = $this->executeCoreSubmission(
             container: $container,
@@ -1264,6 +1300,8 @@ abstract class AbstractForm
             info: $validation['info'],
             expectsPlainJson: $expectsPlainJson,
             failOnDestinationError: false,
+            durationMs: $submitDurationMs,
+            sessionHash: $sessionHash,
         );
 
         return $this->buildPostSubmitOutcome(
@@ -1300,8 +1338,22 @@ abstract class AbstractForm
         $this->bulkModes = [];
         $this->currentChanges = [];
 
-        $config = $this->getConfig();
-        $nodes = $this->resolvedSchema();
+        $tenantId = DeferredSubmissionStore::stringProperty($row, 'tenant_id');
+        $serializer = $this->resolveSerializer($container);
+        $effective = $serializer->resolveEffectiveSchema(
+            form: $this,
+            request: null,
+            context: [
+                'user' => null,
+                'record' => $this->record,
+                'form' => $this,
+                'request' => null,
+            ],
+            tenantId: $tenantId,
+            resolveTenant: false,
+        );
+        $config = $effective['config'];
+        $nodes = $effective['nodes'];
 
         $validated = isset($decodedEnvelope['validated']) && is_array($decodedEnvelope['validated'])
             ? $decodedEnvelope['validated']
@@ -1329,8 +1381,6 @@ abstract class AbstractForm
         $optimisticLockHash = isset($decodedEnvelope['optimisticLockHash']) && is_string($decodedEnvelope['optimisticLockHash'])
             ? $decodedEnvelope['optimisticLockHash']
             : null;
-
-        $tenantId = DeferredSubmissionStore::stringProperty($row, 'tenant_id');
         $ownerKey = DeferredSubmissionStore::stringProperty($row, 'owner_key') ?? 'guest:default';
         $idempotencyKey = DeferredSubmissionStore::stringProperty($row, 'idempotency_key') ?? (string) Str::uuid();
         $actionName = DeferredSubmissionStore::stringProperty($row, 'action_name');
@@ -1463,7 +1513,7 @@ abstract class AbstractForm
             tenantId: $payload->tenantId,
             formKey: $this->id(),
             formClass: static::class,
-            formVersion: $this->version(),
+            formVersion: $payload->version,
             ownerKey: $payload->ownerKey,
             actorType: $actorType,
             actorId: $actorId,
@@ -1616,6 +1666,8 @@ abstract class AbstractForm
         bool $failOnDestinationError,
         ?string $deferredSubmissionId = null,
         ?string $deferredIdempotencyHash = null,
+        ?int $durationMs = null,
+        ?string $sessionHash = null,
     ): mixed {
         $this->currentChanges = StateDiffer::diff($originalState, $persistable, $this->getRedactedPaths());
 
@@ -1944,7 +1996,96 @@ abstract class AbstractForm
             );
         }
 
+        $this->recordSubmittedTelemetry(
+            container: $container,
+            config: $config,
+            payload: $payload,
+            durationMs: $durationMs,
+            sessionHash: $sessionHash,
+            deferredSubmissionId: $deferredSubmissionId,
+            deferredIdempotencyHash: $deferredIdempotencyHash,
+        );
+
         return $result;
+    }
+
+    private function recordSubmittedTelemetry(
+        Container $container,
+        FormConfig $config,
+        ContextTokenPayload $payload,
+        ?int $durationMs,
+        ?string $sessionHash,
+        ?string $deferredSubmissionId = null,
+        ?string $deferredIdempotencyHash = null,
+    ): void {
+        $formOverride = $config->getTelemetryEnabledOverride();
+        $driverName = $config->getTelemetryDriver();
+        $globalDriver = $this->readConfigString($container, 'form-builder.telemetry.driver', 'null');
+        $effectiveDriver = ($driverName !== null && $driverName !== '') ? $driverName : $globalDriver;
+
+        $enabled = $formOverride ?? ($effectiveDriver !== 'null');
+        if (! $enabled || ! $container->bound(TelemetryManager::class)) {
+            return;
+        }
+
+        try {
+            $driver = $container->make(TelemetryManager::class)->driver($driverName);
+            if (! $driver instanceof TelemetryDriverContract) {
+                throw new \UnexpectedValueException('Configured telemetry driver must implement '.TelemetryDriverContract::class.'.');
+            }
+
+            $event = new TelemetryEvent(
+                formKey: $this->id(),
+                eventType: TelemetryEventType::FormSubmitted,
+                formVersion: $payload->version,
+                tenantId: TenantContext::normalize($payload->tenantId),
+                durationMs: $durationMs,
+                sessionHash: $sessionHash,
+            );
+
+            $driver->record($event);
+        } catch (\Throwable $exception) {
+            $this->logPostCommitWarning(
+                $container,
+                'Failed to record form submission telemetry after transaction commit.',
+                $payload,
+                $exception,
+                reasonCode: 'telemetry_failed',
+                driverName: $effectiveDriver,
+                deferredSubmissionId: $deferredSubmissionId,
+                deferredIdempotencyHash: $deferredIdempotencyHash,
+            );
+        }
+    }
+
+    private function resolveTelemetrySessionHash(Container $container, Request $request): ?string
+    {
+        if (! $request->hasSession()) {
+            return null;
+        }
+
+        $appKey = $this->readConfigString($container, 'app.key', '');
+        if ($appKey === '') {
+            return null;
+        }
+
+        $sessionId = $request->session()->getId();
+        if ($sessionId === '') {
+            return null;
+        }
+
+        return TelemetryEvent::hashSession($sessionId, $appKey);
+    }
+
+    private function readConfigString(Container $container, string $key, string $default): string
+    {
+        if (! $container->bound('config')) {
+            return $default;
+        }
+
+        $value = $container->make('config')->get($key, $default);
+
+        return is_string($value) && trim($value) !== '' ? trim($value) : $default;
     }
 
     /**
@@ -1965,7 +2106,7 @@ abstract class AbstractForm
         return new DestinationPayload(
             formId: $this->id(),
             formClass: static::class,
-            formVersion: $this->version(),
+            formVersion: $payload->version,
             data: $data,
             changes: $changes,
             idempotencyKey: $payload->idempotencyKey,
@@ -2622,7 +2763,7 @@ abstract class AbstractForm
             purpose: 'form',
             formClass: static::class,
             formId: $this->id(),
-            version: $this->version(),
+            version: $previous->version,
             subjectType: $this->record !== null ? $this->record::class : $previous->subjectType,
             subjectId: $subjectId,
             tenantId: $previous->tenantId,
@@ -2950,51 +3091,10 @@ abstract class AbstractForm
      */
     private function collectSecurityPaths(callable $predicate): array
     {
-        $paths = [];
-        $this->walkSecurityPaths($this->resolvedSchema(), null, $predicate, $paths);
+        $serializer = $this->resolveSerializer($this->resolveContainer());
+        $effective = $serializer->resolveEffectiveSchema($this);
 
-        return array_values(array_unique($paths));
-    }
-
-    /**
-     * @param  list<NodeContract>  $nodes
-     * @param  callable(FieldContract): bool  $predicate
-     * @param  list<string>  $paths
-     */
-    private function walkSecurityPaths(array $nodes, ?string $prefix, callable $predicate, array &$paths): void
-    {
-        foreach ($nodes as $node) {
-            if ($node instanceof BlockBuilder) {
-                $nextPrefix = $this->joinPath($prefix, $node->getName()).'.*.'.$node->getDataKey();
-                foreach ($node->getBlocks() as $block) {
-                    $this->walkSecurityPaths($block->getSchema(), $nextPrefix, $predicate, $paths);
-                }
-
-                continue;
-            }
-
-            if ($node instanceof Repeater) {
-                $nextPrefix = $this->joinPath($prefix, $node->getName()).'.*';
-                $this->walkSecurityPaths([...$node->getChildren(), ...$node->getPivotSchema()], $nextPrefix, $predicate, $paths);
-
-                continue;
-            }
-
-            if ($node instanceof ContainerContract) {
-                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
-                $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
-                    ? $this->joinPath($prefix, $groupPrefix)
-                    : $prefix;
-
-                $this->walkSecurityPaths($node->getChildren(), $nextPrefix, $predicate, $paths);
-
-                continue;
-            }
-
-            if ($node instanceof FieldContract && $predicate($node)) {
-                $paths[] = $this->joinPath($prefix, $node->getName());
-            }
-        }
+        return $serializer->collectSecurityPathsFromNodes($effective['rawNodes'], $predicate);
     }
 
     /**
@@ -3662,6 +3762,10 @@ abstract class AbstractForm
      */
     private function resolveEffectiveSpamDrivers(Container $container, FormConfig $config): array
     {
+        if ($container->bound(SpamGuard::class)) {
+            return $container->make(SpamGuard::class)->resolveEffectiveDrivers($config);
+        }
+
         $spamConfig = $config->getSpamConfig();
         if ($spamConfig !== null) {
             return $spamConfig->hasActiveDrivers() ? $spamConfig->drivers : [];

@@ -527,3 +527,87 @@ it('honors per-form cacheable(true) when global cache is disabled and cacheable(
     expect(static fn () => $serializer->serialize($optOutForm, schemaCacheRequest($user)))
         ->toThrow(FormulaException::class);
 });
+
+it('prevents stale blueprint writes when invalidateForm() rotates generation during remember() compilation', function (): void {
+    config()->set('form-builder.cache.enabled', true);
+    $cache = app(SchemaCache::class);
+    $form = new SchemaCacheValidFormulaForm;
+    $fp = (new PhpSchemaDriver)->fingerprint($form, null);
+    $locale = app()->getLocale();
+    $oldKey = $cache->key($form::class, 1, $locale, $fp);
+
+    $staleBlueprint = new CompiledSchemaBlueprint(
+        nodes: [['nodeType' => 'field', 'component' => 'text', 'name' => 'stale', 'path' => 'stale']],
+        computedVariables: [],
+        formulaAsts: [],
+        conditionAsts: [],
+        driverFingerprint: $fp,
+        formClass: $form::class,
+        formKey: $form->id(),
+        version: 1,
+        locale: $locale,
+        schemaHash: CompiledSchemaBlueprint::computeSchemaHash([['nodeType' => 'field', 'component' => 'text', 'name' => 'stale', 'path' => 'stale']]),
+    );
+
+    $result = $cache->remember(
+        formClass: $form::class,
+        version: 1,
+        locale: $locale,
+        driverFingerprint: $fp,
+        compiler: static function () use ($cache, $form, $staleBlueprint): CompiledSchemaBlueprint {
+            // Simulate concurrent invalidation while compilation is in flight.
+            $cache->invalidateForm($form::class);
+
+            return $staleBlueprint;
+        },
+    );
+
+    expect($result)->toBe($staleBlueprint);
+    $newKey = $cache->key($form::class, 1, $locale, $fp);
+    expect($newKey)->not->toBe($oldKey);
+    // Stale entry was written only under the orphaned generation, never the new generation.
+    expect($cache->get($form::class, 1, $locale, $fp))->toBeNull();
+    expect(Cache::store('array')->has($oldKey))->toBeTrue();
+    expect(Cache::store('array')->has($newKey))->toBeFalse();
+});
+
+it('reuses container-bound SchemaCache with forceEnabled when cacheable(true) overrides disabled global cache', function (): void {
+    config()->set('form-builder.cache.enabled', false);
+    $this->app->forgetScopedInstances();
+
+    $spyCache = new SchemaCache(app('cache'), config());
+    $this->app->instance(SchemaCache::class, $spyCache);
+
+    $optInForm = new class extends AbstractForm
+    {
+        public function id(): string
+        {
+            return 'schema-cache-reuse-opt-in';
+        }
+
+        public function configure(FormConfig $config): void
+        {
+            $config->endpoint('/schema-cache-reuse-opt-in', 'POST')
+                ->cacheable(true);
+        }
+
+        public function schema(): array
+        {
+            return [TextInput::make('title')->label('Title')->default('Reused')];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return $data;
+        }
+    };
+
+    $user = TestUser::query()->create(['name' => 'Reuse User', 'email' => 'cache-reuse@test.local']);
+    $fp = (new PhpSchemaDriver)->fingerprint($optInForm, null);
+    $serializer = app(SchemaSerializer::class);
+    $serializer->serialize($optInForm, schemaCacheRequest($user));
+
+    $key = $spyCache->key($optInForm::class, 1, app()->getLocale(), $fp);
+    expect(Cache::store('array')->has($key))->toBeTrue();
+    expect($spyCache->isEnabled())->toBeFalse();
+});

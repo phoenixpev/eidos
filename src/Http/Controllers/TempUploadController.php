@@ -18,6 +18,7 @@ use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Persistence\TempUploadStore;
+use Eidos\Forms\SchemaSerializer;
 use Eidos\Forms\Support\ContextTokenPayload;
 use Eidos\Forms\Support\TenantContext;
 use Illuminate\Contracts\Container\Container;
@@ -104,7 +105,15 @@ final class TempUploadController
             'request' => $request,
         ];
 
-        $uploadField = $this->findUploadField($form->resolvedSchema(), $matchedFieldPath, null, $authContext);
+        $effective = $this->container->make(SchemaSerializer::class)->resolveEffectiveSchema(
+            form: $form,
+            request: $request,
+            context: $authContext,
+            tenantId: $context->tenantId,
+            resolveTenant: false,
+        );
+
+        $uploadField = $this->findUploadField($effective['nodes'], $matchedFieldPath, null, $authContext);
         if (! $uploadField instanceof FileUpload) {
             return new JsonResponse([
                 'error' => 'forbidden_upload_field',

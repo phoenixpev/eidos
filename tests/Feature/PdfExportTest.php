@@ -22,12 +22,17 @@ use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Layouts\Section;
 use Eidos\Forms\Support\WebhookUrlGuard;
 use Eidos\Forms\Tests\Fixtures\Models\TestUser;
+use GuzzleHttp\Promise\Create;
+use GuzzleHttp\Psr7\Response as Psr7Response;
+use GuzzleHttp\Psr7\Utils;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Request as HttpClientRequest;
 use Illuminate\Http\Request;
 use Illuminate\Session\ArraySessionHandler;
 use Illuminate\Session\Store;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 
 final class PdfExportTestDompdfOptionsStub
 {
@@ -356,10 +361,17 @@ it('throws PdfDriverNotConfiguredException when Dompdf and Browsershot packages 
     expect(PdfExportTestDompdfStub::$lastOptions?->settings)->toBe([
         'isRemoteEnabled' => false,
         'isPhpEnabled' => false,
+        'chroot' => [sys_get_temp_dir()],
+        'allowedProtocols' => ['data://' => ['rules' => []]],
     ]);
     expect(PdfExportTestDompdfStub::$capturedPaper)->toBe('letter');
     expect(PdfExportTestDompdfStub::$capturedOrientation)->toBe('landscape');
     expect(PdfExportTestDompdfStub::$capturedHtml)->toBe('<p>Invoice</p>');
+
+    // Non-%PDF- magic bytes are rejected by DompdfPdfDriver.
+    PdfExportTestDompdfStub::$nextOutput = '<html>not a pdf</html>';
+    expect(static fn () => $dompdfDriver->render('<p>Bad magic</p>', new PdfOptions))
+        ->toThrow(FormBuilderException::class);
 
     PdfExportTestDompdfStub::$nextOutput = str_repeat('x', 100);
     expect(static fn () => $dompdfDriver->render('<p>Too big</p>', new PdfOptions))
@@ -386,6 +398,11 @@ it('throws PdfDriverNotConfiguredException when Dompdf and Browsershot packages 
 
     $methods = array_column(PdfExportTestBrowsershotStub::$calls, 'method');
     expect($methods)->toContain('html', 'format', 'showBackground', 'landscape', 'setNodeBinary', 'setChromePath', 'noSandbox', 'timeout', 'showBrowserHeaderAndFooter', 'headerHtml', 'footerHtml');
+
+    // Non-%PDF- magic bytes are rejected by BrowsershotPdfDriver.
+    PdfExportTestBrowsershotStub::$nextOutput = 'not-a-pdf-bytes';
+    expect(static fn () => $browsershotDriver->render('<p>Bad magic</p>', new PdfOptions))
+        ->toThrow(FormBuilderException::class);
 
     PdfExportTestBrowsershotStub::$nextOutput = str_repeat('y', 100);
     expect(static fn () => $browsershotDriver->render('<p>Too big</p>', new PdfOptions))
@@ -537,7 +554,7 @@ it('enforces opt-in 403 pdf_export_disabled and serves 200 application/pdf with 
 
     $user = TestUser::query()->create(['name' => 'PDF User', 'email' => 'pdf@test.local']);
 
-    // Disabled form omits pdf metadata and returns 403 pdf_export_disabled.
+    // Disabled form omits pdf metadata and returns 403 pdf_export_disabled with canonical 'error' key.
     $disabledProps = PdfExportTestDisabledForm::make()->toInertiaProps(pdfTestRequestFor($user));
     expect($disabledProps)->not->toHaveKey('pdf');
 
@@ -545,7 +562,7 @@ it('enforces opt-in 403 pdf_export_disabled and serves 200 application/pdf with 
         ->withHeader('X-Form-Context-Token', $disabledProps['contextToken'])
         ->postJson('/_form-builder/pdf-export-disabled/pdf', ['values' => ['name' => 'Ada']])
         ->assertForbidden()
-        ->assertJsonPath('code', 'pdf_export_disabled');
+        ->assertJsonPath('error', 'pdf_export_disabled');
 
     // Enabled form exposes pdf metadata and returns 200 application/pdf with safe headers.
     $enabledProps = PdfExportTestEnabledForm::make()->toInertiaProps(pdfTestRequestFor($user));
@@ -573,6 +590,7 @@ it('enforces opt-in 403 pdf_export_disabled and serves 200 application/pdf with 
         ->assertHeader('Content-Type', 'application/pdf')
         ->assertHeader('Content-Disposition', 'attachment; filename="customer-report-2026.pdf"')
         ->assertHeader('X-Content-Type-Options', 'nosniff');
+    expect((string) $response->headers->get('Cache-Control'))->toContain('private')->toContain('no-store');
 
     expect($response->getContent())->toBe('%PDF-1.4 fake-export-bytes');
     expect($fakeDriver->capturedHtml)->toBeString();
@@ -606,4 +624,244 @@ it('enforces opt-in 403 pdf_export_disabled and serves 200 application/pdf with 
     expect($direct->headers->get('Content-Type'))->toBe('application/pdf');
     expect($direct->headers->get('Content-Disposition'))->toBe('attachment; filename="customer-report-2026.pdf"');
     expect($direct->headers->get('X-Content-Type-Options'))->toBe('nosniff');
+    expect((string) $direct->headers->get('Cache-Control'))->toContain('private')->toContain('no-store');
+});
+
+it('rejects non-PDF Content-Type, non-%PDF- magic bytes, and oversized chunked streams in GotenbergPdfDriver', function (): void {
+    Http::fake([
+        'https://gotenberg-mime.example.com/forms/chromium/convert/html' => Http::sequence()
+            ->push('%PDF-1.4 wrong-mime', 200, ['Content-Type' => 'text/html'])
+            ->push('<html>not pdf</html>', 200, ['Content-Type' => 'application/pdf'])
+            ->pushResponse(Create::promiseFor(new Psr7Response(200, ['Content-Type' => 'application/pdf'], Utils::streamFor('%PDF-'.str_repeat('Z', 100))))),
+    ]);
+
+    $guard = new WebhookUrlGuard(static fn (): array => ['93.184.216.34']);
+    $driver = new GotenbergPdfDriver(
+        url: 'https://gotenberg-mime.example.com',
+        maxPdfBytes: 32,
+        urlGuard: $guard,
+    );
+
+    $badMime = null;
+    try {
+        $driver->render('<p>mime</p>', new PdfOptions);
+    } catch (FormBuilderException $exception) {
+        $badMime = $exception;
+    }
+    expect($badMime?->errorCode)->toBe('pdf_render_failed');
+    expect($badMime?->statusCode)->toBe(502);
+
+    $badMagic = null;
+    try {
+        $driver->render('<p>magic</p>', new PdfOptions);
+    } catch (FormBuilderException $exception) {
+        $badMagic = $exception;
+    }
+    expect($badMagic?->errorCode)->toBe('pdf_render_failed');
+    expect($badMagic?->statusCode)->toBe(502);
+
+    $oversizedStream = null;
+    try {
+        $driver->render('<p>stream</p>', new PdfOptions);
+    } catch (FormBuilderException $exception) {
+        $oversizedStream = $exception;
+    }
+    expect($oversizedStream?->errorCode)->toBe('pdf_too_large');
+    expect($oversizedStream?->statusCode)->toBe(413);
+});
+
+it('merges bound-model shrinking repeaters without resurrecting stale items in a single serialize() pass', function (): void {
+    $modelClass = new class extends Model
+    {
+        protected $table = 'projects';
+
+        protected $guarded = [];
+
+        /** @var array<string, string> */
+        protected $casts = [
+            'internal_code' => 'array',
+        ];
+    };
+
+    $formClass = new class extends AbstractForm
+    {
+        public static int $beforeFillCalls = 0;
+
+        public function id(): string
+        {
+            return 'pdf-shrink-repeater';
+        }
+
+        public function configure(FormConfig $config): void
+        {
+            $config->endpoint('/pdf-shrink-repeater', 'POST')
+                ->pdfExport(enabled: true, driver: 'shrink_pdf');
+        }
+
+        public function schema(): array
+        {
+            return [
+                TextInput::make('title')->label('Title'),
+                Repeater::make('internal_code')->label('Items')->schema([
+                    TextInput::make('name')->label('Item Name'),
+                ]),
+            ];
+        }
+
+        public function beforeFill(array $data): array
+        {
+            self::$beforeFillCalls++;
+
+            return $data;
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return $data;
+        }
+    };
+
+    $capturedHtml = '';
+    FormBuilder::registerPdfDriver('shrink_pdf', static function () use (&$capturedHtml): PdfDriverContract {
+        return new class($capturedHtml) implements PdfDriverContract
+        {
+            public function __construct(private string &$capturedHtml) {}
+
+            public function render(string $html, PdfOptions $options): string
+            {
+                $this->capturedHtml = $html;
+
+                return '%PDF-1.4 shrink-ok';
+            }
+        };
+    });
+    FormBuilder::register($formClass::class);
+
+    $record = $modelClass::query()->create([
+        'title' => 'Alpha Project',
+        'internal_code' => [
+            ['name' => 'Keep Row'],
+            ['name' => 'Stale Removed Row'],
+        ],
+    ]);
+
+    $user = TestUser::query()->create(['name' => 'Shrink PDF User', 'email' => 'shrink-pdf@test.local']);
+    $props = $formClass::make()->forRecord($record)->toInertiaProps(pdfTestRequestFor($user));
+
+    $formClass::$beforeFillCalls = 0;
+    $this->actingAs($user)
+        ->withHeader('X-Form-Context-Token', $props['contextToken'])
+        ->postJson('/_form-builder/pdf-shrink-repeater/pdf', [
+            'values' => [
+                'title' => 'Alpha Updated',
+                'internal_code' => [
+                    ['name' => 'Keep Row'],
+                ],
+            ],
+        ])
+        ->assertOk()
+        ->assertHeader('Content-Type', 'application/pdf');
+
+    expect($formClass::$beforeFillCalls)->toBe(1);
+    expect($capturedHtml)->toContain('Keep Row');
+    expect($capturedHtml)->not->toContain('Stale Removed Row');
+});
+
+it('returns canonical error key with client-safe messages and logs sanitized failures for FormBuilderException and unexpected Throwable', function (): void {
+    Log::spy();
+
+    $unconfiguredForm = new class extends AbstractForm
+    {
+        public function id(): string
+        {
+            return 'pdf-unconfigured-driver';
+        }
+
+        public function configure(FormConfig $config): void
+        {
+            $config->endpoint('/pdf-unconfigured-driver', 'POST')
+                ->pdfExport(enabled: true, driver: 'dompdf');
+        }
+
+        public function schema(): array
+        {
+            return [TextInput::make('name')->label('Name')];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return $data;
+        }
+    };
+
+    $throwingForm = new class extends AbstractForm
+    {
+        public function id(): string
+        {
+            return 'pdf-unexpected-throw';
+        }
+
+        public function configure(FormConfig $config): void
+        {
+            $config->endpoint('/pdf-unexpected-throw', 'POST')
+                ->pdfExport(enabled: true, driver: 'exploding_pdf');
+        }
+
+        public function schema(): array
+        {
+            return [TextInput::make('name')->label('Name')];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return $data;
+        }
+    };
+
+    FormBuilder::registerPdfDriver('exploding_pdf', static fn (): PdfDriverContract => new class implements PdfDriverContract
+    {
+        public function render(string $html, PdfOptions $options): string
+        {
+            throw new RuntimeException('INTERNAL_SECRET_HTML_TRACE_XYZ');
+        }
+    });
+    FormBuilder::register($unconfiguredForm::class);
+    FormBuilder::register($throwingForm::class);
+
+    $user = TestUser::query()->create(['name' => 'PDF Err User', 'email' => 'pdf-err@test.local']);
+
+    $unconfProps = $unconfiguredForm::make()->toInertiaProps(pdfTestRequestFor($user));
+    $unconfResp = $this->actingAs($user)
+        ->withHeader('X-Form-Context-Token', $unconfProps['contextToken'])
+        ->postJson('/_form-builder/pdf-unconfigured-driver/pdf', ['values' => ['name' => 'Ada']])
+        ->assertStatus(500)
+        ->assertJsonPath('error', 'pdf_driver_not_configured');
+
+    $unconfJson = (string) $unconfResp->getContent();
+    expect($unconfJson)->not->toContain('dompdf/dompdf');
+    expect($unconfJson)->not->toContain('config/form-builder.php');
+    expect($unconfJson)->not->toContain('form-builder.pdf.driver');
+    expect($unconfResp->json())->not->toHaveKey('code');
+
+    $throwProps = $throwingForm::make()->toInertiaProps(pdfTestRequestFor($user));
+    $throwResp = $this->actingAs($user)
+        ->withHeader('X-Form-Context-Token', $throwProps['contextToken'])
+        ->postJson('/_form-builder/pdf-unexpected-throw/pdf', ['values' => ['name' => 'SECRET_VALUE_999']])
+        ->assertStatus(500)
+        ->assertJsonPath('error', 'pdf_render_failed');
+
+    expect((string) $throwResp->getContent())->not->toContain('INTERNAL_SECRET_HTML_TRACE_XYZ');
+    expect((string) $throwResp->getContent())->not->toContain('SECRET_VALUE_999');
+    expect($throwResp->json())->not->toHaveKey('code');
+
+    Log::shouldHaveReceived('error')->withArgs(static function (string $message, array $context = []): bool {
+        $encoded = json_encode([$message, $context], JSON_THROW_ON_ERROR);
+
+        return ($context['form_id'] ?? null) === 'pdf-unexpected-throw'
+            && ($context['driver'] ?? null) === 'exploding_pdf'
+            && ($context['error_code'] ?? null) === 'pdf_render_failed'
+            && ($context['exception'] ?? null) === RuntimeException::class
+            && ! str_contains($encoded, 'INTERNAL_SECRET_HTML_TRACE_XYZ')
+            && ! str_contains($encoded, 'SECRET_VALUE_999');
+    })->once();
 });

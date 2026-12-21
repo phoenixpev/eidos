@@ -5,7 +5,14 @@ declare(strict_types=1);
 use Eidos\Forms\Actions\ActionArea;
 use Eidos\Forms\Actions\CustomAction;
 use Eidos\Forms\Actions\SubmitAction;
+use Eidos\Forms\Conditions\Condition;
+use Eidos\Forms\Contracts\BlockContract;
 use Eidos\Forms\Contracts\FeatureFlagResolverContract;
+use Eidos\Forms\Contracts\PdfDriverContract;
+use Eidos\Forms\Drivers\Autosave\AutosaveKey;
+use Eidos\Forms\Drivers\Autosave\AutosaveManager;
+use Eidos\Forms\Drivers\Autosave\AutosavePayload;
+use Eidos\Forms\Drivers\Pdf\PdfOptions;
 use Eidos\Forms\Facades\FormBuilder;
 use Eidos\Forms\Fields\TextInput;
 use Eidos\Forms\Forms\AbstractForm;
@@ -388,4 +395,211 @@ it('keeps AND-gated fields, sections, blocks, and actions visible when all flags
     expect(featureFlagIndexNodes($restrictedProps['schema']))->not->toHaveKey('readonly_gated');
     expect($restrictedProps['readOnlyValues'])->not->toHaveKey('readonly_gated');
     expect(json_encode($restrictedProps, JSON_THROW_ON_ERROR))->not->toContain('SECRET-READONLY-GATED');
+});
+
+it('enforces feature flags on validateRequest(), submit(), BlockBuilder siblings, custom BlockContract, autosave restore, and PDF export', function (): void {
+    config()->set('form-builder.features.flags', [
+        'gated_required' => false,
+        'gated_optional' => false,
+        'block_a_title' => false,
+        'custom_secret' => false,
+    ]);
+
+    $capturedHtml = '';
+    FormBuilder::registerPdfDriver('ff_pdf', static function () use (&$capturedHtml): PdfDriverContract {
+        return new class($capturedHtml) implements PdfDriverContract
+        {
+            public function __construct(private string &$capturedHtml) {}
+
+            public function render(string $html, PdfOptions $options): string
+            {
+                $this->capturedHtml = $html;
+
+                return '%PDF-1.4 ff-ok';
+            }
+        };
+    });
+
+    $customBlock = new class implements BlockContract
+    {
+        public function getType(): string
+        {
+            return 'custom_blk';
+        }
+
+        public function getLabel(): string
+        {
+            return 'Custom Block';
+        }
+
+        public function getDescription(): ?string
+        {
+            return null;
+        }
+
+        public function getIcon(): ?string
+        {
+            return null;
+        }
+
+        public function getMaxInstances(): ?int
+        {
+            return null;
+        }
+
+        public function getVisibleCondition(): ?Condition
+        {
+            return null;
+        }
+
+        public function canBeSeen(array $context = []): bool
+        {
+            return true;
+        }
+
+        public function getSchema(): array
+        {
+            return [
+                TextInput::make('public_custom')->label('Public Custom'),
+                TextInput::make('secret_custom')->label('Secret Custom')->whenFeature('custom_secret'),
+            ];
+        }
+    };
+
+    $form = new class($customBlock) extends AbstractForm
+    {
+        /** @var array<string, mixed>|null */
+        public static ?array $capturedSubmit = null;
+
+        public function __construct(private readonly BlockContract $customBlock) {}
+
+        public function id(): string
+        {
+            return 'feature-flag-enforcement';
+        }
+
+        public function configure(FormConfig $config): void
+        {
+            $config->endpoint('/feature-flag-enforcement', 'POST')
+                ->autosave(true, 'database')
+                ->pdfExport(true, 'ff_pdf');
+        }
+
+        public function schema(): array
+        {
+            return [
+                TextInput::make('public_name')->label('Public Name')->required(),
+                TextInput::make('gated_req')->label('Gated Required')->required()->whenFeature('gated_required'),
+                TextInput::make('gated_opt')->label('Gated Optional')->whenFeature('gated_optional'),
+                BlockBuilder::make('blocks')->blocks([
+                    Block::make('block_a', 'Block A')->schema([
+                        TextInput::make('title')->label('Block A Title')->whenFeature('block_a_title'),
+                        TextInput::make('body')->label('Block A Body'),
+                    ]),
+                    Block::make('block_b', 'Block B')->schema([
+                        TextInput::make('title')->label('Block B Title'),
+                    ]),
+                    $this->customBlock,
+                ]),
+            ];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            /** @var array<string, mixed> $payload */
+            $payload = is_array($data) ? $data : [];
+            self::$capturedSubmit = $payload;
+
+            return $payload;
+        }
+    };
+
+    $user = TestUser::query()->create(['name' => 'FF Enforce User', 'email' => 'ff-enforce@test.local']);
+    $req = featureFlagRequest($user);
+
+    // Seed pending autosave with gated top-level field, sibling colliding BlockBuilder field, and custom BlockContract secret.
+    $autosaveKey = new AutosaveKey(
+        formKey: 'feature-flag-enforcement',
+        ownerKey: 'user:'.$user->id,
+        subjectId: null,
+        tenantId: null,
+    );
+    app(AutosaveManager::class)->driver('database')->save($autosaveKey, new AutosavePayload(
+        payload: [
+            'public_name' => 'Saved Name',
+            'gated_opt' => 'AUTOSAVE-GATED-SECRET',
+            'blocks' => [
+                ['type' => 'block_a', 'data' => ['title' => 'SECRET-BLOCK-A-TITLE', 'body' => 'KEEP-BLOCK-A-BODY']],
+                ['type' => 'block_b', 'data' => ['title' => 'KEEP-BLOCK-B-TITLE']],
+                ['type' => 'custom_blk', 'data' => ['public_custom' => 'KEEP-CUSTOM-PUBLIC', 'secret_custom' => 'SECRET-CUSTOM-FIELD']],
+            ],
+        ],
+        version: 1,
+    ));
+
+    $props = $form->toInertiaProps($req);
+
+    // BlockBuilder sibling collision fixed & custom BlockContract child pruned in schema + autosave.
+    $blockDefs = featureFlagIndexNodes($props['schema'])['blocks']['props']['blocks'];
+    $byType = [];
+    foreach ($blockDefs as $blockDef) {
+        $byType[$blockDef['type']] = array_column($blockDef['children'], 'name');
+    }
+    expect($byType['block_a'])->toBe(['body']);
+    expect($byType['block_b'])->toBe(['title']);
+    expect($byType['custom_blk'])->toBe(['public_custom']);
+
+    $pending = $props['autosave']['pendingRestore']['values'];
+    expect($pending)->not->toHaveKey('gated_opt');
+    expect($pending['blocks'])->toBe([
+        ['type' => 'block_a', 'data' => ['body' => 'KEEP-BLOCK-A-BODY']],
+        ['type' => 'block_b', 'data' => ['title' => 'KEEP-BLOCK-B-TITLE']],
+        ['type' => 'custom_blk', 'data' => ['public_custom' => 'KEEP-CUSTOM-PUBLIC']],
+    ]);
+
+    // validateRequest() passes without required gated field and strips optional gated + sibling block fields.
+    $payload = [
+        'public_name' => 'Ada',
+        'gated_opt' => 'SPOOFED-GATED-OPT',
+        'blocks' => [
+            ['type' => 'block_a', 'data' => ['title' => 'SPOOFED-A-TITLE', 'body' => 'Valid A Body']],
+            ['type' => 'block_b', 'data' => ['title' => 'Valid B Title']],
+            ['type' => 'custom_blk', 'data' => ['public_custom' => 'Valid Custom', 'secret_custom' => 'SPOOFED-CUSTOM-SECRET']],
+        ],
+    ];
+    $validateReq = Request::create('/feature-flag-enforcement/validate', 'POST', $payload);
+    $validateReq->setUserResolver(static fn (): TestUser => $user);
+    $validated = $form->validateRequest($validateReq, isSubmit: true);
+
+    expect($validated['valid'])->toBeTrue();
+    expect($validated['data'])->not->toHaveKey('gated_opt');
+    expect($validated['data']['blocks'])->toBe([
+        ['type' => 'block_a', 'data' => ['body' => 'Valid A Body']],
+        ['type' => 'block_b', 'data' => ['title' => 'Valid B Title']],
+        ['type' => 'custom_blk', 'data' => ['public_custom' => 'Valid Custom']],
+    ]);
+
+    // submit() enforces the exact same feature-flag pruning.
+    $submitReq = Request::create('/feature-flag-enforcement', 'POST', $payload);
+    $submitReq->headers->set('X-Form-Context-Token', $props['contextToken']);
+    $submitReq->setUserResolver(static fn (): TestUser => $user);
+    $form->submit($submitReq);
+
+    expect($form::$capturedSubmit)->toBe([
+        'public_name' => 'Ada',
+        'blocks' => [
+            ['type' => 'block_a', 'data' => ['body' => 'Valid A Body']],
+            ['type' => 'block_b', 'data' => ['title' => 'Valid B Title']],
+            ['type' => 'custom_blk', 'data' => ['public_custom' => 'Valid Custom']],
+        ],
+    ]);
+
+    // toPdf() strips gated top-level and sibling block fields while keeping allowed sibling fields.
+    $form->toPdf($payload, request: $req);
+    expect($capturedHtml)->not->toContain('SPOOFED-GATED-OPT');
+    expect($capturedHtml)->not->toContain('SPOOFED-A-TITLE');
+    expect($capturedHtml)->not->toContain('SPOOFED-CUSTOM-SECRET');
+    expect($capturedHtml)->toContain('Valid A Body');
+    expect($capturedHtml)->toContain('Valid B Title');
+    expect($capturedHtml)->toContain('Valid Custom');
 });

@@ -13,7 +13,7 @@ final class PublishComponentCommand extends Command
     public const string PACKAGE_SPECIFIER = '@eidos/laravel-forms';
 
     /**
-     * Strict static allowlist of 47 self-contained built-in Vue components eligible for ejection.
+     * Strict static allowlist of 48 self-contained built-in Vue components eligible for ejection.
      * Dev-only components (FormDebugInspector, FieldPlayground) and internal-helper-coupled wrappers
      * (FormModal, FormProvider, FormRenderer) are intentionally excluded.
      *
@@ -73,11 +73,12 @@ final class PublishComponentCommand extends Command
         'ActionButton' => ['path' => 'actions/ActionButton.vue', 'category' => 'actions', 'aliases' => []],
         'ConfirmModal' => ['path' => 'actions/ConfirmModal.vue', 'category' => 'actions', 'aliases' => []],
 
-        // Core UI (4)
+        // Core UI (5)
         'AutosaveBanner' => ['path' => 'core/AutosaveBanner.vue', 'category' => 'core', 'aliases' => []],
         'AutosaveStatus' => ['path' => 'core/AutosaveStatus.vue', 'category' => 'core', 'aliases' => []],
         'FormErrorSummary' => ['path' => 'core/FormErrorSummary.vue', 'category' => 'core', 'aliases' => []],
         'FormSkeleton' => ['path' => 'core/FormSkeleton.vue', 'category' => 'core', 'aliases' => []],
+        'FormSpamField' => ['path' => 'core/FormSpamField.vue', 'category' => 'core', 'aliases' => []],
     ];
 
     protected $signature = 'form-builder:publish-component

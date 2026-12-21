@@ -869,7 +869,7 @@ final class EloquentPersister
                     continue;
                 }
 
-                if ($this->hasNativeEncryptedCast($model, $attribute)) {
+                if (FieldEncryption::hasNativeEncryptedCast($model, $attribute)) {
                     continue;
                 }
 
@@ -885,7 +885,7 @@ final class EloquentPersister
                 continue;
             }
 
-            if ($this->hasNativeEncryptedCast($model, $rootColumn)) {
+            if (FieldEncryption::hasNativeEncryptedCast($model, $rootColumn)) {
                 continue;
             }
 
@@ -985,26 +985,5 @@ final class EloquentPersister
         }
 
         return null;
-    }
-
-    private function hasNativeEncryptedCast(Model $model, string $attribute): bool
-    {
-        if (method_exists($model, 'hasEncryptedCast') && $model->hasEncryptedCast($attribute)) {
-            return true;
-        }
-
-        $casts = $model->getCasts();
-        $cast = $casts[$attribute] ?? null;
-
-        if (! is_string($cast) || trim($cast) === '') {
-            return false;
-        }
-
-        $base = trim(explode(':', trim($cast), 2)[0]);
-        if (strtolower($base) === 'encrypted') {
-            return true;
-        }
-
-        return str_starts_with(class_basename($base), 'AsEncrypted');
     }
 }
