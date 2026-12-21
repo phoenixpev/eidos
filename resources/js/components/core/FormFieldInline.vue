@@ -29,8 +29,15 @@ import {
     setByPathMutable,
 } from '../../engine/path';
 import { ACTION_VARIANT_CLASSES } from '../../engine/theme';
+import { sanitizeSameOriginUrl } from '../../engine/urlSafety';
 import { DATA_SLOT } from '../../registry/constants';
-import type { DateRangeValue, FieldSchema, FormSchema, SchemaNode } from '../../types';
+import type {
+    ContainerSchema,
+    DateRangeValue,
+    FieldSchema,
+    FormSchema,
+    SchemaNode,
+} from '../../types';
 import { FORM_MODAL_DEPTH_KEY } from './FormModal.vue';
 
 const props = withDefaults(
@@ -84,14 +91,28 @@ const popoverStyle = computed(() => ({ zIndex: 48 + Math.max(0, modalDepth - 1) 
 const triggerEl = useTemplateRef<HTMLButtonElement>('triggerEl');
 const editorContainerEl = useTemplateRef<HTMLElement>('editorContainerEl');
 
-function findFieldNode(nodes: readonly SchemaNode[], target: string): FieldSchema | null {
+const NON_DESCENDING_CONTAINERS = new Set<string>(['repeater', 'table_repeater', 'block_builder']);
+
+interface ResolvedFieldMatch {
+    field: FieldSchema;
+    ancestors: ContainerSchema[];
+}
+
+function findFieldNode(
+    nodes: readonly SchemaNode[],
+    target: string,
+    ancestors: ContainerSchema[] = [],
+): ResolvedFieldMatch | null {
     for (const node of nodes) {
         if (node.nodeType === 'field') {
             if (node.path === target || node.name === target) {
-                return node;
+                return { field: node, ancestors };
             }
         } else if (node.nodeType === 'container') {
-            const found = findFieldNode(node.children, target);
+            if (NON_DESCENDING_CONTAINERS.has(node.component)) {
+                continue;
+            }
+            const found = findFieldNode(node.children, target, [...ancestors, node]);
             if (found) {
                 return found;
             }
@@ -235,9 +256,10 @@ function readRotatedToken(payload: unknown): string | null {
     return null;
 }
 
-const targetField = computed<FieldSchema | null>(() =>
+const targetMatch = computed<ResolvedFieldMatch | null>(() =>
     findFieldNode(props.schema.schema, props.field),
 );
+const targetField = computed<FieldSchema | null>(() => targetMatch.value?.field ?? null);
 
 const currentContextToken = shallowRef<string>(props.schema.contextToken);
 const committedValue = ref<unknown>(
@@ -274,7 +296,7 @@ watch(
         currentContextToken.value = nextSchema.contextToken;
         const found = findFieldNode(nextSchema.schema, props.field);
         if (found) {
-            const nextVal = cloneValue(getByPath(nextSchema.initialValues, found.path));
+            const nextVal = cloneValue(getByPath(nextSchema.initialValues, found.field.path));
             committedValue.value = nextVal;
             draftValue.value = cloneValue(nextVal);
         }
@@ -282,11 +304,50 @@ watch(
 );
 
 const isEditable = computed<boolean>(() => {
-    const field = targetField.value;
-    if (!field || props.schema.mode === 'view') {
+    const match = targetMatch.value;
+    if (!match || props.schema.mode === 'view') {
         return false;
     }
+    const { field, ancestors } = match;
+    for (const ancestor of ancestors) {
+        if (ancestor.disabled || ancestor.readonly) {
+            return false;
+        }
+        const ancestorVisible = evaluateCondition(
+            ancestor.conditions.visible,
+            props.schema.initialValues,
+            null,
+            true,
+        );
+        if (!ancestorVisible) {
+            return false;
+        }
+        const ancestorDisabled = evaluateCondition(
+            ancestor.conditions.disabled,
+            props.schema.initialValues,
+            null,
+            false,
+        );
+        const ancestorReadonly = evaluateCondition(
+            ancestor.conditions.readonly,
+            props.schema.initialValues,
+            null,
+            false,
+        );
+        if (ancestorDisabled || ancestorReadonly) {
+            return false;
+        }
+    }
     if (field.disabled || field.readonly) {
+        return false;
+    }
+    const fieldVisible = evaluateCondition(
+        field.conditions.visible,
+        props.schema.initialValues,
+        null,
+        true,
+    );
+    if (!fieldVisible) {
         return false;
     }
     const condDisabled = evaluateCondition(
@@ -499,9 +560,17 @@ async function save(): Promise<void> {
         return;
     }
 
-    const url = targetEndpoint.value;
-    if (!url) {
+    const rawUrl = targetEndpoint.value;
+    if (!rawUrl) {
         const message = 'No endpoint configured for inline editing.';
+        inlineErrors.value = [message];
+        emit('error', { field: fieldPath, errors: [message] });
+        return;
+    }
+
+    const url = sanitizeSameOriginUrl(rawUrl);
+    if (!url) {
+        const message = 'Invalid endpoint URL for inline editing.';
         inlineErrors.value = [message];
         emit('error', { field: fieldPath, errors: [message] });
         return;
@@ -518,11 +587,17 @@ async function save(): Promise<void> {
     if (props.submitMode === 'inertia') {
         const inertiaMethod =
             props.method === 'PATCH' ? 'patch' : props.method === 'PUT' ? 'put' : 'post';
+        const inertiaHeaders: Record<string, string> = {
+            ...headers,
+            ...(currentContextToken.value
+                ? { 'X-Form-Context-Token': currentContextToken.value }
+                : {}),
+        };
         await new Promise<void>((resolve) => {
             router.visit(url, {
                 method: inertiaMethod,
                 data: toInertiaPayload(payload),
-                headers,
+                headers: inertiaHeaders,
                 preserveScroll: true,
                 preserveState: true,
                 onSuccess: (page) => {
@@ -808,6 +883,7 @@ defineExpose({
                 ref="triggerEl"
                 type="button"
                 data-inline-trigger
+                :aria-expanded="isOpen ? 'true' : 'false'"
                 :aria-label="`Edit ${targetField.label || targetField.name}: ${displayText}`"
                 class="group inline-flex max-w-full items-center gap-1.5 rounded-[var(--radius-fb-input)] px-1.5 py-0.5 text-start text-sm text-fb-foreground fb-touch-target motion-safe:transition-colors hover:bg-fb-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
                 @click="openEditor"

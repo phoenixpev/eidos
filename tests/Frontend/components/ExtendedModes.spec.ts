@@ -2,10 +2,12 @@ import { router } from '@inertiajs/vue3';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { h, nextTick } from 'vue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import ActionButton from '@/components/actions/ActionButton.vue';
 import FormFieldInline from '@/components/core/FormFieldInline.vue';
 import FormOutlineSidebar from '@/components/core/FormOutlineSidebar.vue';
 import FormProvider from '@/components/core/FormProvider.vue';
 import FormRenderer from '@/components/core/FormRenderer.vue';
+import FormWizard from '@/components/core/FormWizard.vue';
 import SectionLayout from '@/components/layouts/SectionLayout.vue';
 import ActiveFilterChips from '@/components/modes/ActiveFilterChips.vue';
 import FormBulkEdit from '@/components/modes/FormBulkEdit.vue';
@@ -339,6 +341,60 @@ describe('Extended Modes & Core Components (2D.3)', () => {
             );
             await flush();
             expect(outlineWrapper.find(`[data-slot="${DATA_SLOT.outlineSidebar}"]`).exists()).toBe(true);
+            const aside = outlineWrapper.get('aside');
+            expect(aside.classes()).toContain('hidden');
+            expect(aside.classes()).toContain('print:hidden');
+            expect(aside.classes()).toContain('lg:block');
+        });
+
+        it('renders a single gated submit in bulk_edit mode and blocks Enter/Mod+Enter until recordIds and fields are active', async () => {
+            const postSpy = vi.spyOn(router, 'post').mockImplementation((_url, _data, opts) => {
+                opts?.onFinish?.(makeCompletedVisit());
+            });
+            const bulkSchema = makeSchema('bulk_edit', [
+                makeField({ name: 'role', label: 'Role' }),
+            ]);
+
+            const emptyWrapper = track(
+                mount(FormRenderer, {
+                    attachTo: document.body,
+                    props: { schema: bulkSchema, recordIds: [] },
+                }),
+            );
+            await flush();
+
+            // No duplicate ActionArea submit button — only FormBulkEdit's [data-bulk-submit]
+            expect(emptyWrapper.find(`[data-slot="${DATA_SLOT.actionArea}"]`).exists()).toBe(false);
+            expect(emptyWrapper.findAll('button[type="submit"]')).toHaveLength(1);
+            expect(emptyWrapper.find('[data-bulk-submit]').exists()).toBe(true);
+
+            // Submitting while recordIds is empty is blocked for form submit, Enter, and Mod+Enter
+            await emptyWrapper.get('form').trigger('submit');
+            await emptyWrapper.get('form').trigger('keydown', { key: 'Enter', ctrlKey: true });
+            await emptyWrapper.vm.runtime.submit();
+            await flush();
+            expect(postSpy).not.toHaveBeenCalled();
+
+            // With recordIds present but 0 active fields, submit remains blocked
+            const wrapper = track(
+                mount(FormRenderer, {
+                    attachTo: document.body,
+                    props: { schema: bulkSchema, recordIds: [1, 2] },
+                }),
+            );
+            await flush();
+            await wrapper.get('form').trigger('submit');
+            await wrapper.get('form').trigger('keydown', { key: 'Enter', ctrlKey: true });
+            await flush();
+            expect(postSpy).not.toHaveBeenCalled();
+
+            // Activating a field unlocks submit via Mod+Enter / form submit
+            await wrapper.get('[data-bulk-field="role"] [data-bulk-mode="set"]').trigger('click');
+            await flush();
+            await wrapper.get('[data-bulk-field="role"] input').setValue('editor');
+            await wrapper.get('form').trigger('submit');
+            await flush();
+            expect(postSpy).toHaveBeenCalledTimes(1);
         });
     });
 
@@ -441,8 +497,12 @@ describe('Extended Modes & Core Components (2D.3)', () => {
             expect(firstCall?.[1]).not.toHaveProperty('contextToken');
             expect(firstCall?.[1]).not.toHaveProperty('status');
 
-            // Clear all emits clear and sends empty query
-            await wrapper.get('[data-filter-clear-all]').trigger('click');
+            // Default FormFilterBar actions render Clear filters without duplicating ActiveFilterChips' clear-all button
+            expect(wrapper.get('[role="search"]').attributes('aria-label')).toBe('Filter results');
+            expect(wrapper.find('[data-filter-clear-all]').exists()).toBe(false);
+
+            // Clear filters emits clear and sends empty query
+            await wrapper.get('[data-filter-clear]').trigger('click');
             await flush();
             expect(wrapper.emitted('clear')).toHaveLength(1);
             expect(getSpy).toHaveBeenLastCalledWith('/users', {}, {
@@ -588,6 +648,64 @@ describe('Extended Modes & Core Components (2D.3)', () => {
             await wrapper.get('[data-filter-clear-all]').trigger('click');
             expect(wrapper.emitted('clear-all')).toHaveLength(1);
         });
+
+        it('restores focus to first enabled filter input and announces on last-chip removal', async () => {
+            vi.spyOn(router, 'get').mockImplementation(() => {});
+            const schema = makeSchema(
+                'filter',
+                [makeField({ name: 'query', label: 'Query' })],
+                {
+                    endpoint: { url: '/items', method: 'GET' },
+                    initialValues: { query: 'laptop' },
+                },
+            );
+
+            const wrapper = track(
+                mount(FormFilterBar, {
+                    attachTo: document.body,
+                    props: { schema, ariaLabel: 'Filter items' },
+                }),
+            );
+            await flush();
+
+            const search = wrapper.get('[role="search"]');
+            expect(search.attributes('aria-label')).toBe('Filter items');
+            expect(wrapper.find('[data-filter-clear-all]').exists()).toBe(false);
+
+            await wrapper.get('[data-filter-chip-remove]').trigger('click');
+            await flush();
+
+            const input = wrapper.get<HTMLInputElement>('input[name="query"]');
+            expect(document.activeElement).toBe(input.element);
+            expect(wrapper.get('[role="status"][aria-live="polite"]').text()).toBe(
+                'All filters cleared.',
+            );
+        });
+
+        it('falls back to focusing role="search" on clearAll when no enabled filter inputs exist', async () => {
+            vi.spyOn(router, 'get').mockImplementation(() => {});
+            const schema = makeSchema(
+                'filter',
+                [makeField({ name: 'status', label: 'Status', disabled: true })],
+                {
+                    endpoint: { url: '/items', method: 'GET' },
+                    initialValues: { status: 'open' },
+                },
+            );
+
+            const wrapper = track(
+                mount(FormFilterBar, {
+                    attachTo: document.body,
+                    props: { schema },
+                }),
+            );
+            await flush();
+
+            await wrapper.get('[data-filter-clear]').trigger('click');
+            await flush();
+
+            expect(document.activeElement).toBe(wrapper.get('[role="search"]').element);
+        });
     });
 
     describe('FormBulkEdit', () => {
@@ -648,6 +766,7 @@ describe('Extended Modes & Core Components (2D.3)', () => {
             expect(submitBtn.attributes('disabled')).toBeDefined();
 
             const statusFieldset = wrapper.get('[data-bulk-field="status"]');
+            expect(statusFieldset.element.firstElementChild?.tagName).toBe('LEGEND');
             const statusClearBtn = statusFieldset.get('[data-bulk-mode="clear"]');
             expect(statusClearBtn.attributes('disabled')).toBeDefined();
 
@@ -854,10 +973,102 @@ describe('Extended Modes & Core Components (2D.3)', () => {
             // Back clears earlyEnd and returns to triggering step
             await wrapper.get('[data-conversational-back]').trigger('click');
             await flush();
-            expect(
-                wrapper.get(`[data-slot="${DATA_SLOT.conversationalCard}"]`).attributes('data-state'),
-            ).toBe('active');
+            expect(wrapper.get(`[data-slot="${DATA_SLOT.conversationalCard}"]`).attributes('data-state')).toBe('active');
             expect(wrapper.find('input[name="seats"]').exists()).toBe(true);
+        });
+    });
+
+    describe('FormWizard earlyEnd & parity', () => {
+        it('focuses early-end panel, uses persistent live region, keeps Next on last step with end_early rule, and hides step ActionButtons', async () => {
+            const nextAction: ActionSchema = {
+                type: 'next_step',
+                name: 'next',
+                label: 'Next step',
+                loadingLabel: 'Validating...',
+                variant: 'primary',
+                icon: null,
+                disabled: false,
+                conditions: { visible: null, disabled: null },
+                confirm: null,
+                url: null,
+                postSubmit: 'stay_and_rehydrate',
+                preserveFields: [],
+                reloadOnly: [],
+            };
+            const prevAction: ActionSchema = {
+                type: 'previous_step',
+                name: 'prev',
+                label: 'Previous step',
+                loadingLabel: 'Going back...',
+                variant: 'outline',
+                icon: null,
+                disabled: false,
+                conditions: { visible: null, disabled: null },
+                confirm: null,
+                url: null,
+                postSubmit: 'stay_and_rehydrate',
+                preserveFields: [],
+                reloadOnly: [],
+            };
+
+            // Single (last declared) step with an end_early rule should still show Next
+            const schema = makeSchema(
+                'multi_step',
+                [
+                    makeContainer(
+                        'step',
+                        'only_step',
+                        [makeField({ name: 'score', label: 'Score', component: 'number' })],
+                        {
+                            label: 'Qualify',
+                            props: {
+                                jumpRules: [
+                                    {
+                                        type: 'end_early',
+                                        outcome: 'done',
+                                        message: 'Completed early.',
+                                        submitAction: null,
+                                        when: { op: 'lt', field: 'score', value: 10 },
+                                    },
+                                ],
+                            },
+                        },
+                    ),
+                ],
+                {
+                    initialValues: { score: 3 },
+                    actions: { position: 'footer', align: 'end', items: [] },
+                },
+            );
+
+            const wrapper = track(
+                mount(FormProvider, {
+                    attachTo: document.body,
+                    props: { schema },
+                    slots: {
+                        default: () => [
+                            h(FormWizard),
+                            h(ActionButton, { action: prevAction }),
+                            h(ActionButton, { action: nextAction }),
+                        ],
+                    },
+                }),
+            );
+            await flush();
+
+            const liveRegion = wrapper.get('[role="status"][aria-live="polite"]');
+            expect(liveRegion.text()).toContain('Step 1 of 1: Qualify');
+            expect(wrapper.find('[data-form-action="next_step"]').exists()).toBe(true);
+
+            await wrapper.get('[data-form-action="next_step"]').trigger('click');
+            await flush();
+
+            const earlyEndPanel = wrapper.get('[data-state="early-end"]');
+            expect(earlyEndPanel.attributes('role')).toBe('region');
+            expect(document.activeElement).toBe(earlyEndPanel.element);
+            expect(liveRegion.text()).toContain('Form ended early: Completed early.');
+            expect(wrapper.find('[data-form-action="next"]').exists()).toBe(false);
+            expect(wrapper.find('[data-form-action="prev"]').exists()).toBe(false);
         });
     });
 
@@ -1089,6 +1300,105 @@ describe('Extended Modes & Core Components (2D.3)', () => {
                 value: 'Staff Engineer',
             });
         });
+
+        it('rejects cross-origin endpoint, locks fields under disabled/readonly/hidden ancestors, skips repeater templates, sends context token in inertia mode, and toggles inline aria-expanded', async () => {
+            const fetchSpy = vi.fn<typeof fetch>();
+            vi.stubGlobal('fetch', fetchSpy);
+
+            const crossOriginSchema = makeSchema(
+                'single_page',
+                [makeField({ name: 'title', label: 'Title' })],
+                { endpoint: { url: 'https://evil.example/save', method: 'PATCH' } },
+            );
+            const xOriginWrapper = track(
+                mount(FormFieldInline, {
+                    attachTo: document.body,
+                    props: {
+                        schema: crossOriginSchema,
+                        field: 'title',
+                        placement: 'inline',
+                    },
+                }),
+            );
+            await flush();
+
+            const inlineTrigger = xOriginWrapper.get('[data-inline-trigger]');
+            expect(inlineTrigger.attributes('aria-expanded')).toBe('false');
+            await inlineTrigger.trigger('click');
+            await flush();
+            await xOriginWrapper.get('[data-inline-save]').trigger('click');
+            await flush();
+            expect(fetchSpy).not.toHaveBeenCalled();
+            expect(xOriginWrapper.get('[role="alert"]').text()).toContain('Invalid endpoint URL');
+            expect(xOriginWrapper.emitted('error')?.[0]?.[0]).toMatchObject({ field: 'title' });
+
+            // Disabled ancestor container locks descendant field; repeater template is skipped
+            const ancestorSchema = makeSchema(
+                'single_page',
+                [
+                    makeContainer(
+                        'section',
+                        'locked_section',
+                        [makeField({ name: 'nested_locked', label: 'Nested' })],
+                        { disabled: true },
+                    ),
+                    makeContainer(
+                        'repeater',
+                        'items',
+                        [makeField({ name: 'item_name', label: 'Item name' })],
+                    ),
+                ],
+                { initialValues: { nested_locked: 'Locked value' } },
+            );
+            const lockedWrapper = track(
+                mount(FormFieldInline, {
+                    props: { schema: ancestorSchema, field: 'nested_locked' },
+                }),
+            );
+            expect(lockedWrapper.find('[data-inline-trigger]').exists()).toBe(false);
+            expect(lockedWrapper.text()).toContain('Locked value');
+
+            const templateWrapper = track(
+                mount(FormFieldInline, {
+                    props: { schema: ancestorSchema, field: 'item_name' },
+                }),
+            );
+            expect(templateWrapper.find(`[data-slot="${DATA_SLOT.fieldInline}"]`).exists()).toBe(false);
+
+            // submitMode="inertia" includes X-Form-Context-Token header
+            const visitSpy = vi.spyOn(router, 'visit').mockImplementation(() => {});
+            const inertiaSchema = makeSchema(
+                'single_page',
+                [makeField({ name: 'city', label: 'City' })],
+                {
+                    contextToken: 'tok_inertia_ctx',
+                    endpoint: { url: '/profile/city', method: 'PATCH' },
+                    initialValues: { city: 'Vienna' },
+                },
+            );
+            const inertiaWrapper = track(
+                mount(FormFieldInline, {
+                    attachTo: document.body,
+                    props: {
+                        schema: inertiaSchema,
+                        field: 'city',
+                        submitMode: 'inertia',
+                        placement: 'inline',
+                    },
+                }),
+            );
+            await flush();
+            await inertiaWrapper.get('[data-inline-trigger]').trigger('click');
+            await flush();
+            await inertiaWrapper.get('[data-inline-save]').trigger('click');
+            await flush();
+
+            expect(visitSpy).toHaveBeenCalledTimes(1);
+            expect(visitSpy.mock.calls[0]?.[1]?.headers).toEqual({
+                'X-Form-Inline-Field': 'city',
+                'X-Form-Context-Token': 'tok_inertia_ctx',
+            });
+        });
     });
 
     describe('FormOutlineSidebar', () => {
@@ -1199,6 +1509,34 @@ describe('Extended Modes & Core Components (2D.3)', () => {
             wrapper.unmount();
             expect(disconnectSpy).toHaveBeenCalled();
             wrappers.pop();
+        });
+
+        it('matches prefixed section anchor IDs between SectionLayout and FormOutlineSidebar', async () => {
+            const prefixedSection = makeContainer(
+                'section',
+                'details',
+                [makeField({ name: 'city', label: 'City' })],
+                { path: 'billing.details', label: 'Billing Details' },
+            );
+            const schema = makeSchema('single_page', [prefixedSection]);
+
+            const wrapper = track(
+                mount(FormProvider, {
+                    attachTo: document.body,
+                    props: { schema },
+                    slots: {
+                        default: () => [
+                            h(FormOutlineSidebar),
+                            h(SectionLayout, { node: prefixedSection }),
+                        ],
+                    },
+                }),
+            );
+            await flush();
+
+            const link = wrapper.get('a[data-section-key="billing.details"]');
+            const sectionEl = wrapper.get(`[data-slot="${DATA_SLOT.section}"]`);
+            expect(link.attributes('href')).toBe(`#${sectionEl.attributes('id')}`);
         });
     });
 });

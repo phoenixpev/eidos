@@ -159,6 +159,7 @@ watch(
             emit('update:open', true);
         }
     },
+    { immediate: true },
 );
 
 const activeSchema = computed<FormSchema | null>(() => {

@@ -241,6 +241,17 @@ export function useFormModal(options: UseFormModalOptions = {}): UseFormModalRet
     }
 
     async function loadSchema(req: LazySchemaRequest): Promise<FormSchema | null> {
+        const safeUrl = sanitizeSameOriginUrl(req.url);
+        if (safeUrl === null) {
+            warnUnsafeUrl('lazy url', req.url);
+            abortFetch();
+            fetchSeq += 1;
+            loading.value = false;
+            schema.value = null;
+            error.value = 'Unsafe form schema URL.';
+            return null;
+        }
+
         abortFetch();
         const controller = new AbortController();
         activeAbort = controller;
@@ -249,7 +260,7 @@ export function useFormModal(options: UseFormModalOptions = {}): UseFormModalRet
         error.value = null;
 
         try {
-            const loaded = await formFetch<FormSchema>(req.url, {
+            const loaded = await formFetch<FormSchema>(safeUrl, {
                 method: 'GET',
                 contextToken: req.token,
                 signal: controller.signal,

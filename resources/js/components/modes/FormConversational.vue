@@ -384,7 +384,7 @@ async function focusActiveCard(expectedCardKey?: string): Promise<void> {
         return;
     }
     if (earlyEnd.value !== null) {
-        headingEl.value?.focus();
+        (headingEl.value ?? cardEl.value).focus();
         return;
     }
     const primarySelector =
@@ -394,7 +394,7 @@ async function focusActiveCard(expectedCardKey?: string): Promise<void> {
         firstInput.focus();
         return;
     }
-    headingEl.value?.focus();
+    (headingEl.value ?? cardEl.value).focus();
 }
 
 function handleAfterEnter(): void {
@@ -621,10 +621,11 @@ defineExpose({
             <div
                 ref="cardEl"
                 :key="activeStepContainer.name"
+                tabindex="-1"
                 :data-slot="DATA_SLOT.conversationalCard"
                 data-state="active"
                 :data-card-key="`step:${activeStepContainer.name}`"
-                class="space-y-5 rounded-[var(--radius-fb-card)] border border-fb-border bg-fb-surface p-6 shadow-xs"
+                class="space-y-5 rounded-[var(--radius-fb-card)] border border-fb-border bg-fb-surface p-6 shadow-xs focus:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
             >
                 <div v-if="effectiveShowQuestionNumbers" class="text-xs font-semibold tracking-wide text-fb-primary uppercase">
                     {{ currentPosition }} / {{ totalCount }}

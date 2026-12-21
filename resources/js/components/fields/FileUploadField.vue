@@ -70,6 +70,13 @@ const maxSizeBytes = computed<number | null>(() => {
     return null;
 });
 
+const uploadFieldPath = computed<string>(() =>
+    typeof props.field.props?.uploadFieldPath === 'string' &&
+    props.field.props.uploadFieldPath !== ''
+        ? props.field.props.uploadFieldPath
+        : props.field.path,
+);
+
 const uploadEndpoint = computed<string>(() => {
     const explicit = props.field.props.uploadEndpoint ?? props.field.props.endpoint;
     if (typeof explicit === 'string' && explicit.trim().length > 0) {
@@ -160,7 +167,7 @@ async function uploadSingleFile(
     try {
         const formData = new FormData();
         formData.append('file', file);
-        formData.append('field', props.field.path);
+        formData.append('field', uploadFieldPath.value);
         const token = runtime?.contextToken.value;
         if (token) {
             formData.append('contextToken', token);

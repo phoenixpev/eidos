@@ -402,9 +402,9 @@ describe('BlockBuilderLayout', () => {
         expect(readOnlyHeading.element.value).toBe('Read Only Hero');
     });
 
-    it('elevates picker popover z-index inside nested FormModal depth', async () => {
+    it('elevates picker popover z-index inside nested FormModal depth and avoids menu roles', async () => {
         const schema = makeBlockBuilderSchema({}, {}, { mode: 'modal' });
-        const mounted = track(
+        track(
             mount(FormModal, {
                 props: { open: true, schema },
                 attachTo: document.body,
@@ -417,15 +417,70 @@ describe('BlockBuilderLayout', () => {
             ?.click();
         await vi.waitFor(
             () => {
-                expect(document.body.querySelector('[role="menu"]')).not.toBeNull();
+                expect(document.body.querySelector('[data-block-option="hero"]')).not.toBeNull();
             },
             { timeout: 3000 },
         );
         await flush();
 
-        const menu = document.body.querySelector<HTMLElement>('[role="menu"]');
-        expect(menu).not.toBeNull();
-        const popoverContent = menu?.parentElement;
+        expect(document.body.querySelector('[role="menu"]')).toBeNull();
+        expect(document.body.querySelector('[role="menuitem"]')).toBeNull();
+        const option = document.body.querySelector<HTMLButtonElement>('[data-block-option="hero"]');
+        const popoverContent = option?.parentElement?.parentElement;
         expect(popoverContent?.style.zIndex).toBe('48');
+    });
+
+    it('preserves user collapse on unchanged blocks while auto-expanding newly replaced blocks', async () => {
+        const schema = makeBlockBuilderSchema(
+            { collapsible: true, defaultCollapsed: false },
+            {
+                content: [
+                    { type: 'hero', data: { heading: 'Original Hero' } },
+                    { type: 'text', data: { body: 'Original Text' } },
+                ],
+            },
+        );
+        const mounted = track(
+            mount(
+                {
+                    components: { FormProvider, FormNode },
+                    props: { schema: { type: Object, required: true } },
+                    template: `
+                        <FormProvider :schema="schema">
+                            <FormNode v-for="node in schema.schema" :key="node.path" :node="node" />
+                        </FormProvider>
+                    `,
+                },
+                {
+                    props: { schema },
+                    attachTo: document.body,
+                },
+            ),
+        );
+        await flush();
+
+        const triggers = mounted.findAll('[data-slot="block-builder-item"] button[aria-expanded]');
+        expect(triggers[0]?.attributes('aria-expanded')).toBe('true');
+        expect(triggers[1]?.attributes('aria-expanded')).toBe('true');
+
+        // User collapses the first block
+        await triggers[0]!.trigger('click');
+        await flush();
+        expect(triggers[0]?.attributes('aria-expanded')).toBe('false');
+
+        // Updating an unrelated field keeps the first block collapsed
+        const provider = mounted.findComponent(FormProvider).vm;
+        provider.runtime.setValue('enable_promo', true);
+        await flush();
+        expect(triggers[0]?.attributes('aria-expanded')).toBe('false');
+
+        // External array replacement (e.g. draft restore / reset) prunes stale keys and auto-expands new blocks
+        provider.runtime.setValue('content', [
+            { type: 'hero', data: { heading: 'Restored Hero' } },
+        ]);
+        await flush();
+        const restoredTriggers = mounted.findAll('[data-slot="block-builder-item"] button[aria-expanded]');
+        expect(restoredTriggers).toHaveLength(1);
+        expect(restoredTriggers[0]?.attributes('aria-expanded')).toBe('true');
     });
 });

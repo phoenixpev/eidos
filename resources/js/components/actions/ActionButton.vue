@@ -56,7 +56,13 @@ const isVisible = computed<boolean>(() => {
     if (!parentVisible) {
         return false;
     }
-    if (isWizard.value) {
+    if (isWizard.value && runtime) {
+        if (
+            runtime.earlyEnd.value !== null &&
+            (action.type === 'next_step' || action.type === 'previous_step')
+        ) {
+            return false;
+        }
         if (action.type === 'next_step' && isFinalWizardStep.value) {
             return false;
         }

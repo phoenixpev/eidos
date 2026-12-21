@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, nextTick, onScopeDispose, useTemplateRef, watch } from 'vue';
 import {
     useFormBuilderRegistry,
     useFormRuntime,
 } from '../../composables/context';
 import { cn } from '../../engine/cn';
+import { resolveNextStepTransition, type StepTransitionResult } from '../../engine/stepNavigation';
 import { ACTION_VARIANT_CLASSES } from '../../engine/theme';
 import type { ContainerSchema, SchemaNode, StepRuntimeState, WizardNavigation } from '../../types';
 import StepLayout from '../layouts/StepLayout.vue';
@@ -79,15 +80,73 @@ const hasExplicitStepActions = computed<boolean>(() => {
     );
 });
 
+const earlyEndEl = useTemplateRef<HTMLElement>('earlyEndEl');
+let isDisposed = false;
+onScopeDispose(() => {
+    isDisposed = true;
+});
+
+const visibleStepContainers = computed<ContainerSchema[]>(() => {
+    const containers: ContainerSchema[] = [];
+    for (const step of visibleSteps.value) {
+        const container = stepContainerMap.value.get(step.name);
+        if (container) {
+            containers.push(container);
+        }
+    }
+    return containers;
+});
+
 const earlyEnd = computed(() => runtime.earlyEnd.value);
 
-const hasPrevious = computed<boolean>(() => currentIndex.value > 0);
-const hasNext = computed<boolean>(
+const activeTransition = computed<StepTransitionResult>(() => {
+    const current = activeStepContainer.value;
+    if (!current) {
+        return { kind: 'complete' };
+    }
+    return resolveNextStepTransition(
+        current,
+        visibleStepContainers.value,
+        runtime.stepHistory.value,
+        runtime.values,
+        runtime.computedVariables.value,
+    );
+});
+
+const hasPrevious = computed<boolean>(
     () =>
-        earlyEnd.value === null &&
-        currentIndex.value >= 0 &&
-        currentIndex.value < visibleSteps.value.length - 1,
+        earlyEnd.value !== null ||
+        runtime.stepHistory.value.length > 1 ||
+        currentIndex.value > 0,
 );
+const hasNext = computed<boolean>(
+    () => earlyEnd.value === null && activeTransition.value.kind !== 'complete',
+);
+
+const liveAnnouncement = computed<string>(() => {
+    if (earlyEnd.value !== null) {
+        const msg = earlyEnd.value.message?.trim();
+        return msg ? `Form ended early: ${msg}` : 'Form ended early. Ready to submit.';
+    }
+    if (visibleSteps.value.length > 0 && activeStepContainer.value) {
+        const title = runtime.interpolate(
+            activeStepContainer.value.label || activeStepContainer.value.name,
+        );
+        return `Step ${Math.max(1, currentIndex.value + 1)} of ${visibleSteps.value.length}: ${title}`;
+    }
+    return '';
+});
+
+watch(earlyEnd, async (next) => {
+    if (!next) {
+        return;
+    }
+    await nextTick();
+    if (isDisposed || !earlyEnd.value) {
+        return;
+    }
+    earlyEndEl.value?.focus();
+});
 
 const checkIcon = computed(() => registry.resolveIcon('check'));
 const alertIcon = computed(() => registry.resolveIcon('alert-circle'));
@@ -278,12 +337,23 @@ function handleStepClick(stepName: string, index: number): void {
             </ol>
         </nav>
 
-        <div
-            v-if="earlyEnd"
+        <span
+            class="sr-only"
             role="status"
             aria-live="polite"
+            aria-atomic="true"
+        >
+            {{ liveAnnouncement }}
+        </span>
+
+        <div
+            v-if="earlyEnd"
+            ref="earlyEndEl"
+            tabindex="-1"
+            role="region"
+            aria-label="Form completion"
             data-state="early-end"
-            class="space-y-4 rounded-[var(--radius-fb-card)] border border-fb-border bg-fb-surface p-6 text-start"
+            class="space-y-4 rounded-[var(--radius-fb-card)] border border-fb-border bg-fb-surface p-6 text-start focus:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
         >
             <div class="space-y-1.5">
                 <p
