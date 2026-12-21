@@ -293,6 +293,6 @@ return [
         'middleware' => ['auth'],
         'max_body_bytes' => 262_144,
         'server_name' => 'eidos-laravel-forms',
-        'server_version' => '3.0.0',
+        'server_version' => '0.3.0',
     ],
 ];
