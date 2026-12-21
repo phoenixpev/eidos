@@ -35,6 +35,7 @@ use Eidos\Forms\Fields\TextInput;
 use Eidos\Forms\Fields\TimePicker;
 use Eidos\Forms\Fields\Toggle;
 use Eidos\Forms\Forms\AbstractForm;
+use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
 use Illuminate\Container\Container as IlluminateContainer;
@@ -291,7 +292,7 @@ final class JsonSchemaExporter
         $required = [];
 
         $this->collectNodes(
-            nodes: $form->schema(),
+            nodes: $form->resolvedSchema(),
             authContext: $authContext,
             includeSensitive: $includeSensitive,
             internalKeys: $internalKeys,
@@ -338,6 +339,21 @@ final class JsonSchemaExporter
             }
 
             if ($this->nodeCanBeSeen($node, $authContext) === false) {
+                continue;
+            }
+
+            if ($node instanceof BlockBuilder) {
+                $this->collectBlockBuilder(
+                    blockBuilder: $node,
+                    authContext: $authContext,
+                    includeSensitive: $includeSensitive,
+                    internalKeys: $internalKeys,
+                    ancestorCannotEdit: $ancestorCannotEdit,
+                    ancestorConditional: $ancestorConditional,
+                    properties: $properties,
+                    required: $required,
+                );
+
                 continue;
             }
 
@@ -657,6 +673,169 @@ final class JsonSchemaExporter
         }
 
         $schema['items'] = $itemSchema;
+
+        $properties[$name] = $schema;
+
+        if ($isUnconditionallyRequired && ! in_array($name, $required, true)) {
+            $required[] = $name;
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $authContext
+     * @param  list<string>  $internalKeys
+     * @param  array<string, array<string, mixed>>  $properties
+     * @param  list<string>  $required
+     */
+    private function collectBlockBuilder(
+        BlockBuilder $blockBuilder,
+        array $authContext,
+        bool $includeSensitive,
+        array $internalKeys,
+        bool $ancestorCannotEdit,
+        bool $ancestorConditional,
+        array &$properties,
+        array &$required,
+    ): void {
+        $name = $blockBuilder->getName();
+        if ($name === '' || in_array($name, $internalKeys, true)) {
+            return;
+        }
+
+        $canEdit = ! $ancestorCannotEdit && $this->nodeCanBeEdited($blockBuilder, $authContext);
+        $isReadonly = $blockBuilder->isReadonly();
+        $isConditional = $ancestorConditional || $this->hasVisibilityCondition($blockBuilder);
+        $typeKey = $blockBuilder->getTypeKey();
+        $dataKey = $blockBuilder->getDataKey();
+
+        $oneOf = [];
+        foreach ($blockBuilder->getBlocks() as $block) {
+            if (! $block->canBeSeen($authContext)) {
+                continue;
+            }
+
+            $blockProperties = [];
+            $blockRequired = [];
+
+            $this->collectNodes(
+                nodes: $block->getSchema(),
+                authContext: $authContext,
+                includeSensitive: $includeSensitive,
+                internalKeys: $internalKeys,
+                ancestorCannotEdit: ! $canEdit,
+                ancestorConditional: false,
+                properties: $blockProperties,
+                required: $blockRequired,
+            );
+
+            $dataSchema = [
+                'type' => 'object',
+                'additionalProperties' => false,
+                'properties' => $blockProperties === [] ? new stdClass : $blockProperties,
+            ];
+            if ($blockRequired !== []) {
+                $dataSchema['required'] = array_values(array_unique($blockRequired));
+            }
+
+            $branchSchema = [
+                'type' => 'object',
+                'additionalProperties' => false,
+                'properties' => [
+                    $typeKey => ['const' => $block->getType()],
+                    $dataKey => $dataSchema,
+                ],
+                'required' => [$typeKey, $dataKey],
+            ];
+
+            $blockLabel = $block->getLabel();
+            if ($blockLabel !== '') {
+                $branchSchema['title'] = $blockLabel;
+            }
+
+            $blockDescription = $block->getDescription();
+            if ($blockDescription !== null && $blockDescription !== '') {
+                $branchSchema['description'] = $blockDescription;
+            }
+
+            $oneOf[] = $branchSchema;
+        }
+
+        $rawRules = $this->readProperty($blockBuilder, 'rules');
+        $hasCustomRules = false;
+        $explicitRules = [];
+        if ($rawRules instanceof Closure) {
+            $hasCustomRules = true;
+        } elseif (is_array($rawRules)) {
+            $explicitRules = array_values($rawRules);
+        }
+
+        $mapped = $this->ruleMapper->map($explicitRules, 'array');
+        $hasCustomRules = $hasCustomRules || $mapped['hasCustomRules'];
+
+        $minItems = $blockBuilder->getMinItems();
+        $mappedMin = isset($mapped['schema']['minItems']) && is_int($mapped['schema']['minItems'])
+            ? $mapped['schema']['minItems']
+            : null;
+        if ($mappedMin !== null) {
+            $minItems = $minItems !== null ? max($minItems, $mappedMin) : $mappedMin;
+        }
+
+        $maxItems = $blockBuilder->getMaxItems();
+        $mappedMax = isset($mapped['schema']['maxItems']) && is_int($mapped['schema']['maxItems'])
+            ? $mapped['schema']['maxItems']
+            : null;
+        if ($mappedMax !== null) {
+            $maxItems = $maxItems !== null ? min($maxItems, $mappedMax) : $mappedMax;
+        }
+
+        $isUnconditionallyRequired = $canEdit && ! $isReadonly && ! $isConditional && (
+            $mapped['required']
+            || (
+                $minItems !== null
+                && $minItems > 0
+                && ! $mapped['nullable']
+                && ! $mapped['conditionallyRequired']
+                && ! $this->hasRuleNamed($explicitRules, ['sometimes', 'present'])
+            )
+        );
+
+        $schema = $mapped['schema'];
+        $schema['type'] = ($mapped['nullable'] && ! $isUnconditionallyRequired)
+            ? ['array', 'null']
+            : 'array';
+
+        $label = $blockBuilder->getLabel();
+        if ($label !== null && $label !== '') {
+            $schema['title'] = $label;
+        }
+
+        $description = $blockBuilder->getDescription();
+        if ($description !== null && $description !== '') {
+            $schema['description'] = $description;
+        }
+
+        if ($minItems !== null) {
+            $schema['minItems'] = $minItems;
+        }
+
+        if ($maxItems !== null) {
+            $schema['maxItems'] = $maxItems;
+        }
+
+        if (! $canEdit || $isReadonly) {
+            $schema['readOnly'] = true;
+        }
+
+        if ($hasCustomRules) {
+            $schema['x-custom-rules'] = true;
+        }
+
+        if ($oneOf !== []) {
+            $schema['items'] = ['oneOf' => $oneOf];
+        } else {
+            $schema['maxItems'] = 0;
+            $schema['items'] = false;
+        }
 
         $properties[$name] = $schema;
 

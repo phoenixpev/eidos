@@ -12,4 +12,7 @@ enum FormMode: string
     case SlideOver = 'slide_over';
     case View = 'view';
     case Freeform = 'freeform';
+    case Filter = 'filter';
+    case BulkEdit = 'bulk_edit';
+    case Conversational = 'conversational';
 }

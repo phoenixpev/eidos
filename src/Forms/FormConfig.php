@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Forms;
 
+use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Enums\ActionPosition;
 use Eidos\Forms\Enums\ClearWhenHidden;
 use Eidos\Forms\Enums\Density;
 use Eidos\Forms\Enums\ErrorDisplayStrategy;
 use Eidos\Forms\Enums\ErrorPlacement;
+use Eidos\Forms\Enums\FormLayout;
 use Eidos\Forms\Enums\FormMode;
 use Eidos\Forms\Enums\LabelPosition;
 use Eidos\Forms\Enums\SoftValidationMode;
@@ -28,6 +30,9 @@ final class FormConfig
 
     private const ALLOWED_MODAL_SIDES = ['left', 'right'];
 
+    /** @var list<string> */
+    private const FORBIDDEN_BULK_KEYS = ['__proto__', 'constructor', 'prototype'];
+
     protected string $endpointUrl = '';
 
     protected string $endpointMethod = 'POST';
@@ -35,6 +40,46 @@ final class FormConfig
     protected ?string $validateEndpoint = null;
 
     protected FormMode $mode = FormMode::SinglePage;
+
+    protected FormLayout $layout = FormLayout::Standard;
+
+    /** @var array{ratio: '40/60'|'50/50'|'60/40'|'65/35', previewPosition: 'left'|'right', sticky: bool} */
+    protected array $splitPreview = [
+        'ratio' => '50/50',
+        'previewPosition' => 'right',
+        'sticky' => true,
+    ];
+
+    /** @var array{enabled: bool, position: 'left'|'right'} */
+    protected array $outlineSidebar = [
+        'enabled' => false,
+        'position' => 'right',
+    ];
+
+    /** @var array{debounceMs: int, syncQuery: bool, only: list<string>, preserveScroll: bool, autoSubmit: bool} */
+    protected array $filter = [
+        'debounceMs' => 300,
+        'syncQuery' => true,
+        'only' => [],
+        'preserveScroll' => true,
+        'autoSubmit' => true,
+    ];
+
+    /** @var array{recordIdsKey: string, modesKey: string} */
+    protected array $bulkEdit = [
+        'recordIdsKey' => '_record_ids',
+        'modesKey' => '_bulk_modes',
+    ];
+
+    /** @var array{showQuestionNumbers: bool, allowKeyboardEnter: bool, groupByStep: bool} */
+    protected array $conversational = [
+        'showQuestionNumbers' => true,
+        'allowKeyboardEnter' => true,
+        'groupByStep' => false,
+    ];
+
+    /** @var list<array{nodes: list<NodeContract>, into: ?string}> */
+    protected array $mergedSchemas = [];
 
     protected Density $density = Density::Comfortable;
 
@@ -315,6 +360,130 @@ final class FormConfig
         return $this;
     }
 
+    public function layout(FormLayout $layout): static
+    {
+        $this->layout = $layout;
+
+        return $this;
+    }
+
+    public function splitPreview(
+        string $ratio = '50/50',
+        string $previewPosition = 'right',
+        bool $sticky = true,
+    ): static {
+        $normalizedRatio = match ($ratio) {
+            '40/60', '50/50', '60/40', '65/35' => $ratio,
+            default => throw new \InvalidArgumentException("Invalid splitPreview ratio [{$ratio}]."),
+        };
+
+        $normalizedPosition = match ($previewPosition) {
+            'left', 'right' => $previewPosition,
+            default => throw new \InvalidArgumentException("Invalid splitPreview previewPosition [{$previewPosition}]."),
+        };
+
+        $this->layout = FormLayout::SplitPreview;
+        $this->splitPreview = [
+            'ratio' => $normalizedRatio,
+            'previewPosition' => $normalizedPosition,
+            'sticky' => $sticky,
+        ];
+
+        return $this;
+    }
+
+    public function outlineSidebar(
+        bool $enabled = true,
+        string $position = 'right',
+    ): static {
+        $normalizedPosition = match ($position) {
+            'left', 'right' => $position,
+            default => throw new \InvalidArgumentException("Invalid outlineSidebar position [{$position}]."),
+        };
+
+        $this->outlineSidebar = [
+            'enabled' => $enabled,
+            'position' => $normalizedPosition,
+        ];
+
+        return $this;
+    }
+
+    /**
+     * @param  list<string>  $only
+     */
+    public function filter(
+        int $debounceMs = 300,
+        bool $syncQuery = true,
+        array $only = [],
+        bool $preserveScroll = true,
+        bool $autoSubmit = true,
+    ): static {
+        $normalizedOnly = [];
+        foreach ($only as $entry) {
+            $trimmed = trim($entry);
+            if ($trimmed !== '' && ! in_array($trimmed, $normalizedOnly, true)) {
+                $normalizedOnly[] = $trimmed;
+            }
+        }
+
+        $this->filter = [
+            'debounceMs' => max(0, $debounceMs),
+            'syncQuery' => $syncQuery,
+            'only' => $normalizedOnly,
+            'preserveScroll' => $preserveScroll,
+            'autoSubmit' => $autoSubmit,
+        ];
+
+        return $this;
+    }
+
+    public function bulkEdit(
+        string $recordIdsKey = '_record_ids',
+        string $modesKey = '_bulk_modes',
+    ): static {
+        self::assertValidBulkKey($recordIdsKey, 'recordIdsKey');
+        self::assertValidBulkKey($modesKey, 'modesKey');
+
+        if ($recordIdsKey === $modesKey) {
+            throw new \InvalidArgumentException('BulkEdit recordIdsKey and modesKey must be distinct.');
+        }
+
+        $this->bulkEdit = [
+            'recordIdsKey' => $recordIdsKey,
+            'modesKey' => $modesKey,
+        ];
+
+        return $this;
+    }
+
+    public function conversational(
+        bool $showQuestionNumbers = true,
+        bool $allowKeyboardEnter = true,
+        bool $groupByStep = false,
+    ): static {
+        $this->conversational = [
+            'showQuestionNumbers' => $showQuestionNumbers,
+            'allowKeyboardEnter' => $allowKeyboardEnter,
+            'groupByStep' => $groupByStep,
+        ];
+
+        return $this;
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
+     */
+    public function mergeSchema(array $nodes, ?string $into = null): static
+    {
+        $this->mergedSchemas[] = [
+            'nodes' => array_values($nodes),
+            'into' => $into,
+        ];
+
+        return $this;
+    }
+
     public function density(Density $density): static
     {
         $this->density = $density;
@@ -572,6 +741,59 @@ final class FormConfig
         return $this->mode;
     }
 
+    public function getLayout(): FormLayout
+    {
+        return $this->layout;
+    }
+
+    /**
+     * @return array{ratio: '40/60'|'50/50'|'60/40'|'65/35', previewPosition: 'left'|'right', sticky: bool}
+     */
+    public function getSplitPreview(): array
+    {
+        return $this->splitPreview;
+    }
+
+    /**
+     * @return array{enabled: bool, position: 'left'|'right'}
+     */
+    public function getOutlineSidebar(): array
+    {
+        return $this->outlineSidebar;
+    }
+
+    /**
+     * @return array{debounceMs: int, syncQuery: bool, only: list<string>, preserveScroll: bool, autoSubmit: bool}
+     */
+    public function getFilter(): array
+    {
+        return $this->filter;
+    }
+
+    /**
+     * @return array{recordIdsKey: string, modesKey: string}
+     */
+    public function getBulkEdit(): array
+    {
+        return $this->bulkEdit;
+    }
+
+    /**
+     * @return array{showQuestionNumbers: bool, allowKeyboardEnter: bool, groupByStep: bool}
+     */
+    public function getConversational(): array
+    {
+        return $this->conversational;
+    }
+
+    /**
+     * @return list<array{nodes: list<NodeContract>, into: ?string}>
+     */
+    public function getMergedSchemas(): array
+    {
+        return $this->mergedSchemas;
+    }
+
     public function getDensity(): Density
     {
         return $this->density;
@@ -816,6 +1038,16 @@ final class FormConfig
         $value = $repo?->get($key, $default);
 
         return is_bool($value) ? $value : $default;
+    }
+
+    private static function assertValidBulkKey(string $key, string $label): void
+    {
+        if (
+            in_array($key, self::FORBIDDEN_BULK_KEYS, true)
+            || preg_match('/^[A-Za-z_][A-Za-z0-9_]{0,63}\z/', $key) !== 1
+        ) {
+            throw new \InvalidArgumentException("Invalid bulkEdit {$label} [{$key}].");
+        }
     }
 
     /**

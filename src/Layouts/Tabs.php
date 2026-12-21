@@ -4,9 +4,17 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Layouts;
 
+use InvalidArgumentException;
+
 final class Tabs extends AbstractContainer
 {
+    /** @var list<'sm'|'md'|'lg'|'xl'> */
+    public const ALLOWED_BREAKPOINTS = ['sm', 'md', 'lg', 'xl'];
+
     protected ?string $activeTab = null;
+
+    /** @var 'sm'|'md'|'lg'|'xl'|null */
+    protected ?string $collapseToAccordionOn = null;
 
     private function __construct(string $name = '')
     {
@@ -38,6 +46,32 @@ final class Tabs extends AbstractContainer
         return $this;
     }
 
+    public function collapseToAccordionOn(?string $breakpoint = 'sm'): static
+    {
+        if ($breakpoint === null) {
+            $this->collapseToAccordionOn = null;
+
+            return $this;
+        }
+
+        $this->collapseToAccordionOn = match ($breakpoint) {
+            'sm', 'md', 'lg', 'xl' => $breakpoint,
+            default => throw new InvalidArgumentException(
+                "Invalid Tabs collapseToAccordionOn breakpoint [{$breakpoint}]. Expected one of: ".implode(', ', self::ALLOWED_BREAKPOINTS).'.',
+            ),
+        };
+
+        return $this;
+    }
+
+    /**
+     * @return 'sm'|'md'|'lg'|'xl'|null
+     */
+    public function getCollapseToAccordionOn(): ?string
+    {
+        return $this->collapseToAccordionOn;
+    }
+
     /**
      * @return array<string, mixed>
      */
@@ -45,6 +79,7 @@ final class Tabs extends AbstractContainer
     {
         return [
             'activeTab' => $this->activeTab,
+            'collapseToAccordionOn' => $this->collapseToAccordionOn,
         ];
     }
 }
