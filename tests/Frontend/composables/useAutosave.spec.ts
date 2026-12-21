@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import AutosaveStatus from '@/components/core/AutosaveStatus.vue';
 import { provideFormBuilderPlugin } from '@/composables/context';
 import { useAutosave, type UseAutosaveOptions } from '@/composables/useAutosave';
+import { useFormBuilder } from '@/composables/useFormBuilder';
 import { createStorageAutosaveDriver } from '@/drivers/storageAutosaveDriver';
 import { FormHttpError } from '@/engine/http';
 import { createRegistry } from '@/registry/createRegistry';
@@ -12,7 +13,10 @@ import type {
     AutosaveDriver,
     AutosaveDriverContext,
     AutosaveStoredEntry,
+    FieldSchema,
     FormAutosaveConfig,
+    FormBuilderRuntime,
+    FormSchema,
     PendingAutosaveRestore,
 } from '@/types';
 
@@ -735,6 +739,331 @@ describe('useAutosave', () => {
             expect(removedEvents).toContain('online');
             expect(removedEvents).toContain('offline');
             removeSpy.mockRestore();
+        });
+    });
+
+    describe('useFormBuilder cross-tab merge and sensitive field exclusion', () => {
+        const originalBroadcastDescriptor = Object.getOwnPropertyDescriptor(
+            window,
+            'BroadcastChannel',
+        );
+
+        class TestBroadcastChannel {
+            static instances = new Map<string, Set<TestBroadcastChannel>>();
+
+            readonly name: string;
+            onmessage: ((event: MessageEvent<unknown>) => void) | null = null;
+            closed = false;
+
+            constructor(name: string) {
+                this.name = name;
+                let bucket = TestBroadcastChannel.instances.get(name);
+                if (!bucket) {
+                    bucket = new Set<TestBroadcastChannel>();
+                    TestBroadcastChannel.instances.set(name, bucket);
+                }
+                bucket.add(this);
+            }
+
+            postMessage(data: unknown): void {
+                const payload = structuredClone(data);
+                const peers = TestBroadcastChannel.instances.get(this.name);
+                if (!peers) {
+                    return;
+                }
+                for (const peer of peers) {
+                    if (!peer.closed) {
+                        peer.onmessage?.({ data: payload } as MessageEvent<unknown>);
+                    }
+                }
+            }
+
+            close(): void {
+                this.closed = true;
+                TestBroadcastChannel.instances.get(this.name)?.delete(this);
+            }
+        }
+
+        function makeField(overrides: Partial<FieldSchema> & { name: string; path: string }): FieldSchema {
+            return {
+                nodeType: 'field',
+                component: 'text',
+                label: overrides.name,
+                placeholder: null,
+                hint: null,
+                tooltip: null,
+                prefix: null,
+                suffix: null,
+                icon: null,
+                copyable: false,
+                columnSpan: null,
+                columnStart: null,
+                labelPosition: null,
+                wrapperClass: null,
+                inputClass: null,
+                default: null,
+                required: false,
+                disabled: false,
+                readonly: false,
+                clearWhenHidden: null,
+                validateOn: null,
+                validationDebounceMs: null,
+                errorDisplay: null,
+                inputMask: null,
+                unmaskOnSubmit: true,
+                deprecated: null,
+                conditions: {
+                    visible: null,
+                    disabled: null,
+                    readonly: null,
+                    required: null,
+                    fetch: null,
+                },
+                overrides: [],
+                props: {},
+                options: [],
+                remote: null,
+                ...overrides,
+            };
+        }
+
+        function makeNestedGroupSchema(
+            initialValues: Record<string, unknown>,
+            autosaveOverrides: Partial<FormAutosaveConfig> = {},
+        ): FormSchema {
+            return {
+                id: 'nested-sync-form',
+                version: 1,
+                contextToken: 'tok_sync',
+                errorBag: 'nested-sync-form',
+                mode: 'single_page',
+                endpoint: { url: '/sync', method: 'POST' },
+                ui: {
+                    theme: 'default',
+                    density: 'comfortable',
+                    columns: 12,
+                    gap: 4,
+                    labelPosition: 'top',
+                    showProgress: false,
+                    dirtyGuard: false,
+                    clearWhenHidden: 'on_submit',
+                    timezone: 'UTC',
+                    wizardNavigation: 'linear',
+                    errorDisplay: { strategy: 'first', placement: 'inline' },
+                    modal: { size: 'lg', side: 'right', hideTitle: false },
+                },
+                validation: {
+                    mode: 'on_submit',
+                    usePrecognition: false,
+                    endpoint: '',
+                    debounceMs: 350,
+                },
+                autosave: makeAutosaveConfig({
+                    driver: 'local_storage',
+                    crossTabSync: true,
+                    debounceMs: 100,
+                    ...autosaveOverrides,
+                }),
+                drafts: {
+                    enabled: false,
+                    activeDraftId: null,
+                    endpoint: null,
+                    availableDrafts: [],
+                },
+                initialValues,
+                readOnlyValues: {},
+                deprecatedFields: {},
+                schema: [
+                    {
+                        nodeType: 'container',
+                        component: 'group',
+                        name: 'profile',
+                        path: 'profile',
+                        label: 'Profile',
+                        description: null,
+                        icon: null,
+                        columnSpan: null,
+                        columnStart: null,
+                        disabled: false,
+                        readonly: false,
+                        conditions: { visible: null, disabled: null, readonly: null },
+                        props: {},
+                        children: [
+                            makeField({
+                                name: 'display_name',
+                                path: 'profile.display_name',
+                            }),
+                            makeField({
+                                name: 'api_key',
+                                path: 'profile.api_key',
+                                props: { sensitive: true },
+                            }),
+                            makeField({
+                                name: 'local_note',
+                                path: 'profile.local_note',
+                                excludeFromAutosave: true,
+                            }),
+                        ],
+                    },
+                    makeField({
+                        name: 'tags',
+                        path: 'tags',
+                    }),
+                ],
+                actions: { position: 'footer', align: 'end', items: [] },
+            };
+        }
+
+        function mountFormBuilder(schema: FormSchema): {
+            runtime: FormBuilderRuntime;
+            unmount: () => void;
+        } {
+            let runtime!: FormBuilderRuntime;
+            const Host = defineComponent({
+                setup() {
+                    runtime = useFormBuilder(schema);
+                    return () => h('div');
+                },
+            });
+            const wrapper = mount(Host);
+            return {
+                runtime,
+                unmount: () => wrapper.unmount(),
+            };
+        }
+
+        beforeEach(() => {
+            TestBroadcastChannel.instances.clear();
+            vi.stubGlobal('BroadcastChannel', TestBroadcastChannel);
+        });
+
+        afterEach(() => {
+            TestBroadcastChannel.instances.clear();
+            vi.unstubAllGlobals();
+            if (originalBroadcastDescriptor) {
+                Object.defineProperty(window, 'BroadcastChannel', originalBroadcastDescriptor);
+            }
+        });
+
+        it('preserves excluded sibling fields inside a nested Group during applyRemoteTabUpdate and omits sensitive fields from broadcasts', async () => {
+            const tabA = mountFormBuilder(
+                makeNestedGroupSchema({
+                    profile: {
+                        display_name: 'Alice',
+                        api_key: 'sk-live-secret',
+                        local_note: 'Keep local',
+                    },
+                    tags: ['old'],
+                }),
+            );
+            const tabB = mountFormBuilder(
+                makeNestedGroupSchema({
+                    profile: {
+                        display_name: 'Alice',
+                        api_key: 'tab-b-secret',
+                        local_note: 'Tab B excluded note',
+                    },
+                    tags: ['keep-until-merge'],
+                }),
+            );
+
+            tabA.runtime.setValue('profile.display_name', 'Alice Updated');
+            tabA.runtime.setValue('tags', ['new-1', 'new-2']);
+            await tabA.runtime.autosave.saveNow();
+            await flushAsync();
+
+            const remoteMessage = tabB.runtime.remoteTabUpdate.value;
+            expect(remoteMessage?.type).toBe('autosave_updated');
+            expect(remoteMessage?.values).toEqual({
+                profile: {
+                    display_name: 'Alice Updated',
+                },
+                tags: ['new-1', 'new-2'],
+            });
+            const syncedProfile = remoteMessage?.values?.profile as Record<string, unknown>;
+            expect(syncedProfile.api_key).toBeUndefined();
+            expect(syncedProfile.local_note).toBeUndefined();
+
+            // Applying remote update deep-merges nested plain objects and replaces arrays atomically
+            tabB.runtime.applyRemoteTabUpdate();
+            await flushAsync();
+
+            expect(tabB.runtime.values.profile).toEqual({
+                display_name: 'Alice Updated',
+                api_key: 'tab-b-secret',
+                local_note: 'Tab B excluded note',
+            });
+            expect(tabB.runtime.values.tags).toEqual(['new-1', 'new-2']);
+
+            // Prototype-pollution keys in incoming remote payload are ignored
+            const tabBChannel = Array.from(
+                TestBroadcastChannel.instances.get('fb:sync:default:nested-sync-form:new') ?? [],
+            )[1];
+            expect(tabBChannel).toBeDefined();
+            tabBChannel?.onmessage?.({
+                data: {
+                    v: 1,
+                    type: 'autosave_updated',
+                    tabId: 'other-tab',
+                    formId: 'nested-sync-form',
+                    timestamp: '2026-12-20T12:05:00.000Z',
+                    values: JSON.parse('{"__proto__":{"polluted":true},"profile":{"display_name":"Safe"}}'),
+                },
+            } as MessageEvent<unknown>);
+            await flushAsync();
+
+            tabB.runtime.applyRemoteTabUpdate();
+            expect(Object.prototype.hasOwnProperty.call({}, 'polluted')).toBe(false);
+            expect(tabB.runtime.values.profile).toEqual({
+                display_name: 'Safe',
+                api_key: 'tab-b-secret',
+                local_note: 'Tab B excluded note',
+            });
+
+            tabA.unmount();
+            tabB.unmount();
+        });
+
+        it('preserves excluded sibling fields inside a nested Group during autosave onRestore', async () => {
+            window.localStorage.setItem(
+                'fb:autosave:nested-sync-form',
+                JSON.stringify({
+                    savedAt: '2026-12-20T12:10:00.000Z',
+                    version: 1,
+                    lastActiveStep: null,
+                    values: {
+                        profile: {
+                            display_name: 'Restored Alice',
+                        },
+                        tags: ['restored'],
+                    },
+                }),
+            );
+
+            const { runtime, unmount } = mountFormBuilder(
+                makeNestedGroupSchema({
+                    profile: {
+                        display_name: 'Initial Alice',
+                        api_key: 'initial-secret',
+                        local_note: 'Initial note',
+                    },
+                    tags: ['initial'],
+                }),
+            );
+            await flushAsync();
+
+            expect(runtime.autosave.pendingRestore.value).not.toBeNull();
+            runtime.autosave.restore();
+            await flushAsync();
+
+            expect(runtime.values.profile).toEqual({
+                display_name: 'Restored Alice',
+                api_key: 'initial-secret',
+                local_note: 'Initial note',
+            });
+            expect(runtime.values.tags).toEqual(['restored']);
+
+            unmount();
         });
     });
 });

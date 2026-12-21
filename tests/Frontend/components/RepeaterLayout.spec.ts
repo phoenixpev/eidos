@@ -417,4 +417,49 @@ describe('RepeaterLayout', () => {
             expect(wrapper.get('[data-repeater-csv-status]').text()).toContain('Imported 2 rows.');
         },
     );
+
+    it.each(['repeater', 'table_repeater'] as const)(
+        'ignores multi-line paste inside textarea and contenteditable elements in %s',
+        async (component) => {
+            const wrapper = track(
+                mount(FormRenderer, {
+                    props: {
+                        schema: makeRepeaterSchema(
+                            [{ title: 'Row 0', usd_note: '' }],
+                            { csvImportable: true, maxItems: 5 },
+                            component,
+                        ),
+                    },
+                }),
+            );
+            await flush();
+
+            const repeaterRoot = wrapper.get('[data-slot="repeater"]').element;
+
+            const textarea = document.createElement('textarea');
+            repeaterRoot.appendChild(textarea);
+
+            const textareaPaste = new Event('paste', { bubbles: true, cancelable: true });
+            Object.defineProperty(textareaPaste, 'clipboardData', {
+                value: { getData: () => 'Line 1\nLine 2\nColA\tColB' },
+            });
+            textarea.dispatchEvent(textareaPaste);
+            await flush();
+            expect(textareaPaste.defaultPrevented).toBe(false);
+            expect(wrapper.vm.runtime.getValue('items')).toHaveLength(1);
+
+            const editable = document.createElement('div');
+            editable.setAttribute('contenteditable', 'true');
+            repeaterRoot.appendChild(editable);
+
+            const editablePaste = new Event('paste', { bubbles: true, cancelable: true });
+            Object.defineProperty(editablePaste, 'clipboardData', {
+                value: { getData: () => 'Alpha\tNote 1\nBeta\tNote 2' },
+            });
+            editable.dispatchEvent(editablePaste);
+            await flush();
+            expect(editablePaste.defaultPrevented).toBe(false);
+            expect(wrapper.vm.runtime.getValue('items')).toHaveLength(1);
+        },
+    );
 });
