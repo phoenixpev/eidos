@@ -795,25 +795,52 @@ final class GenerateTypesCommand extends Command
             return null;
         }
 
-        // Walk up to the nearest existing ancestor directory and verify it stays strictly inside base_path().
+        $realBaseNormalized = rtrim($realBase, DIRECTORY_SEPARATOR);
+        $basePathNormalized = rtrim(str_replace('/', DIRECTORY_SEPARATOR, $basePath), DIRECTORY_SEPARATOR);
+
+        // Walk every intermediate directory segment from dirname($candidate) up to $realBase, rejecting live or dangling symlinks.
         $probe = dirname($candidate);
-        while (! file_exists($probe)) {
-            $parent = dirname($probe);
-            if ($parent === $probe) {
-                $this->error("Unsafe output path [{$rawOutput}]: unable to locate existing parent directory inside project root.");
+        $nearestExisting = null;
+
+        while (true) {
+            if ($probe === $realBaseNormalized || $probe === $basePathNormalized) {
+                if ($nearestExisting === null && file_exists($probe)) {
+                    $nearestExisting = $probe;
+                }
+                break;
+            }
+
+            if (is_link($probe)) {
+                $this->error("Unsafe output path [{$rawOutput}]: destination chain contains a symbolic link.");
 
                 return null;
             }
+
+            if ($nearestExisting === null && file_exists($probe)) {
+                $nearestExisting = $probe;
+            }
+
+            $parent = dirname($probe);
+            if ($parent === $probe) {
+                break;
+            }
+
             $probe = $parent;
         }
 
-        if (! is_dir($probe)) {
-            $this->error("Invalid output path [{$rawOutput}]: parent path [{$probe}] is not a directory.");
+        if ($nearestExisting === null) {
+            $this->error("Unsafe output path [{$rawOutput}]: unable to locate existing parent directory inside project root.");
 
             return null;
         }
 
-        $realAncestor = realpath($probe);
+        if (! is_dir($nearestExisting)) {
+            $this->error("Invalid output path [{$rawOutput}]: parent path [{$nearestExisting}] is not a directory.");
+
+            return null;
+        }
+
+        $realAncestor = realpath($nearestExisting);
         if (
             $realAncestor === false
             || ($realAncestor !== $realBase && ! str_starts_with($realAncestor, $realBase.DIRECTORY_SEPARATOR))
