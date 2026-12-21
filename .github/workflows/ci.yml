@@ -9,7 +9,15 @@ on:
     branches:
       - master
       - main
+  schedule:
+    - cron: '0 4 * * 1'
   workflow_dispatch:
+    inputs:
+      cross_browser:
+        description: 'Run Playwright E2E across Chromium, Firefox, and WebKit'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -147,3 +155,167 @@ jobs:
 
       - name: Build demo
         run: pnpm --dir demo run build
+
+  e2e:
+    name: E2E (Chromium)
+    if: github.event_name == 'push' || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.cross_browser != true)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup PHP 8.4
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: mbstring, intl, gd, exif, fileinfo, pdo_sqlite, sqlite3, zip, sodium
+          coverage: none
+          tools: composer:v2
+
+      - name: Get Composer cache directory
+        id: composer-cache
+        run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Composer packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.composer-cache.outputs.dir }}
+          key: ${{ runner.os }}-php-8.4-composer-${{ hashFiles('composer.lock', 'demo/composer.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-php-8.4-composer-
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: '12'
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            demo/pnpm-lock.yaml
+
+      - name: Install root Composer dependencies
+        run: composer install --prefer-dist --no-progress --no-interaction
+
+      - name: Install demo Composer dependencies
+        run: composer --working-dir=demo install --prefer-dist --no-progress --no-interaction
+
+      - name: Install root dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install demo dependencies
+        run: pnpm --dir demo install --frozen-lockfile
+
+      - name: Build demo
+        run: pnpm --dir demo run build
+
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Run Playwright E2E tests (Chromium)
+        run: pnpm run test:e2e -- --project=chromium
+
+      - name: Upload Playwright artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report-chromium
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7
+          if-no-files-found: warn
+
+  e2e-cross-browser:
+    name: E2E (${{ matrix.browser }})
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.cross_browser == true)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: ['chromium', 'firefox', 'webkit']
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup PHP 8.4
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: mbstring, intl, gd, exif, fileinfo, pdo_sqlite, sqlite3, zip, sodium
+          coverage: none
+          tools: composer:v2
+
+      - name: Get Composer cache directory
+        id: composer-cache
+        run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Composer packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.composer-cache.outputs.dir }}
+          key: ${{ runner.os }}-php-8.4-composer-${{ hashFiles('composer.lock', 'demo/composer.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-php-8.4-composer-
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: '12'
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            demo/pnpm-lock.yaml
+
+      - name: Install root Composer dependencies
+        run: composer install --prefer-dist --no-progress --no-interaction
+
+      - name: Install demo Composer dependencies
+        run: composer --working-dir=demo install --prefer-dist --no-progress --no-interaction
+
+      - name: Install root dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install demo dependencies
+        run: pnpm --dir demo install --frozen-lockfile
+
+      - name: Build demo
+        run: pnpm --dir demo run build
+
+      - name: Install Playwright ${{ matrix.browser }}
+        run: pnpm exec playwright install --with-deps ${{ matrix.browser }}
+
+      - name: Run Playwright E2E tests (${{ matrix.browser }})
+        run: pnpm run test:e2e -- --project=${{ matrix.browser }}
+
+      - name: Upload Playwright artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report-${{ matrix.browser }}
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7
+          if-no-files-found: warn
