@@ -152,9 +152,12 @@ async function handleExportPdf(): Promise<void> {
         const snapshot = formRef.value?.runtime.snapshotValues() ?? props.form.initialValues;
         const safeFilename = `${props.form.id.replace(/[^a-zA-Z0-9_-]/g, '-') || 'form'}.pdf`;
 
+        const token = formRef.value?.runtime.contextToken.value ?? props.form.contextToken;
         const response = await fetch(endpoint, {
             method: 'POST',
-            headers: getFormHeaders(props.form.contextToken, {
+            credentials: 'same-origin',
+            headers: getFormHeaders(token, {
+                Accept: 'application/pdf, application/json',
                 'Content-Type': 'application/json',
             }),
             body: JSON.stringify({
@@ -278,13 +281,12 @@ function handleSubmitError(payload: FormBuilderEvents['submit-error'][0]): void 
                 <FormRenderer
                     ref="formRef"
                     :schema="props.form"
+                    :base-heading-level="3"
                     @submit-success="handleSubmitSuccess"
                     @submit-error="handleSubmitError"
                 />
 
                 <p
-                    :role="submitFeedback.kind === 'error' ? 'alert' : 'status'"
-                    aria-live="polite"
                     class="border-t border-slate-100 pt-3 text-xs dark:border-slate-800"
                     :class="
                         submitFeedback.kind === 'error'
@@ -296,6 +298,14 @@ function handleSubmitError(payload: FormBuilderEvents['submit-error'][0]): void 
                 >
                     {{ submitFeedback.message }}
                 </p>
+
+                <span class="sr-only" role="alert">
+                    {{ submitFeedback.kind === 'error' ? submitFeedback.message : '' }}
+                </span>
+
+                <span class="sr-only" role="status" aria-live="polite" aria-atomic="true">
+                    {{ submitFeedback.kind === 'success' ? submitFeedback.message : '' }}
+                </span>
             </section>
 
             <aside
@@ -422,7 +432,10 @@ function handleSubmitError(payload: FormBuilderEvents['submit-error'][0]): void 
 
                     <pre
                         v-if="telemetryStructuredJson"
-                        class="max-h-48 overflow-auto rounded-[var(--radius-fb-input)] border border-slate-200 bg-slate-50 p-2.5 font-mono text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-200"
+                        tabindex="0"
+                        role="region"
+                        aria-label="Telemetry JSON summary"
+                        class="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-[var(--radius-fb-input)] border border-slate-200 bg-slate-50 p-2.5 font-mono text-xs text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-200"
                     >{{ telemetryStructuredJson }}</pre>
 
                     <p
@@ -466,9 +479,10 @@ function handleSubmitError(payload: FormBuilderEvents['submit-error'][0]): void 
 
                     <button
                         type="button"
-                        :disabled="!safePdfEndpoint || exportingPdf"
+                        :disabled="!safePdfEndpoint"
+                        :aria-disabled="exportingPdf ? 'true' : undefined"
                         :aria-busy="exportingPdf ? 'true' : undefined"
-                        class="fb-touch-target inline-flex w-full items-center justify-center gap-1.5 rounded-[var(--radius-fb-input)] bg-fb-primary px-3 py-2 text-xs font-medium text-fb-primary-foreground motion-safe:transition-colors hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+                        class="fb-touch-target inline-flex w-full items-center justify-center gap-1.5 rounded-[var(--radius-fb-input)] bg-fb-primary px-3 py-2 text-xs font-medium text-fb-primary-foreground motion-safe:transition-colors hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
                         @click="handleExportPdf"
                     >
                         <Download class="size-3.5" aria-hidden="true" />
@@ -485,12 +499,14 @@ function handleSubmitError(payload: FormBuilderEvents['submit-error'][0]): void 
 
                     <p
                         v-if="pdfSuccessMessage"
-                        role="status"
-                        aria-live="polite"
                         class="text-xs text-fb-success"
                     >
                         {{ pdfSuccessMessage }}
                     </p>
+
+                    <span class="sr-only" role="status" aria-live="polite" aria-atomic="true">
+                        {{ pdfSuccessMessage ?? '' }}
+                    </span>
                 </section>
             </aside>
         </div>

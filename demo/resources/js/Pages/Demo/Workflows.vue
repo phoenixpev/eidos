@@ -72,6 +72,16 @@ const copyButtonLabel = computed<string>(() => {
     return 'Copy link';
 });
 
+const copyButtonAriaLabel = computed<string>(() => {
+    if (copyState.value === 'copied') {
+        return 'Copied guest URL';
+    }
+    if (copyState.value === 'error') {
+        return 'Copy failed — retry guest URL';
+    }
+    return 'Copy link for guest URL';
+});
+
 function fallbackCopy(text: string): boolean {
     if (typeof document === 'undefined') {
         return false;
@@ -126,7 +136,7 @@ async function copyGuestUrl(): Promise<void> {
     copyResetTimer = setTimeout(() => {
         copyState.value = 'idle';
         copyResetTimer = null;
-    }, 2000);
+    }, ok ? 2000 : 5000);
 }
 
 function handleReviewComment(payload: FormBuilderEvents['review-comment'][0]): void {
@@ -175,7 +185,7 @@ function handleGuestSubmitSuccess(): void {
             </div>
 
             <div class="rounded-lg border border-slate-200 bg-fb-surface p-5 sm:p-6 dark:border-slate-800">
-                <FormRenderer :schema="props.comparisonForm" />
+                <FormRenderer :schema="props.comparisonForm" :base-heading-level="3" />
             </div>
         </section>
 
@@ -215,6 +225,7 @@ function handleGuestSubmitSuccess(): void {
             <div class="space-y-4 rounded-lg border border-slate-200 bg-fb-surface p-5 sm:p-6 dark:border-slate-800">
                 <FormRenderer
                     :schema="props.reviewForm"
+                    :base-heading-level="3"
                     @review-comment="handleReviewComment"
                     @review-status="handleReviewStatus"
                     @submit-success="handleReviewSubmitSuccess"
@@ -263,7 +274,7 @@ function handleGuestSubmitSuccess(): void {
                 <div class="flex shrink-0 flex-wrap items-center gap-2">
                     <button
                         type="button"
-                        :aria-label="copyState === 'copied' ? 'Guest URL copied' : 'Copy guest URL'"
+                        :aria-label="copyButtonAriaLabel"
                         class="fb-touch-target inline-flex items-center gap-1.5 rounded-[var(--radius-fb-input)] border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 motion-safe:transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
                         @click="copyGuestUrl"
                     >
@@ -300,24 +311,27 @@ function handleGuestSubmitSuccess(): void {
                 No signed guest URL was provided for this session.
             </div>
 
-            <div class="sr-only" role="status" aria-live="polite">
+            <span class="sr-only" role="status" aria-live="polite" aria-atomic="true">
                 {{ copyState === 'copied' ? 'Guest URL copied to clipboard.' : copyState === 'error' ? 'Failed to copy guest URL.' : '' }}
-            </div>
+            </span>
 
             <div class="space-y-4 rounded-lg border border-slate-200 bg-fb-surface p-5 sm:p-6 dark:border-slate-800">
                 <FormRenderer
                     :schema="props.guestForm"
+                    :base-heading-level="3"
                     @submit-success="handleGuestSubmitSuccess"
                 />
 
                 <p
                     v-if="guestActivity"
-                    role="status"
-                    aria-live="polite"
                     class="border-t border-slate-100 pt-3 text-xs text-fb-success dark:border-slate-800"
                 >
                     {{ guestActivity }}
                 </p>
+
+                <span class="sr-only" role="status" aria-live="polite" aria-atomic="true">
+                    {{ guestActivity ?? '' }}
+                </span>
             </div>
         </section>
     </div>
