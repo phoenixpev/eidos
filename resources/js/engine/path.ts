@@ -129,6 +129,46 @@ function readSegments(target: unknown, segments: string[]): unknown {
     return current === undefined ? null : current;
 }
 
+function resolveParentFrame(
+    root: Record<string, unknown>,
+    rowScope: RepeaterRowScope | null,
+    upSteps: number,
+): Record<string, unknown> | null {
+    if (!rowScope) {
+        return null;
+    }
+
+    // `../field` from a repeater row reads one frame above the row:
+    // - If nested inside another repeater row, that is `rowScope.parent.row`.
+    // - If at the top-level repeater row (parent === null), that is `root`.
+    // - Stepping any further past `root` returns `null`.
+    let target: Record<string, unknown> | null = null;
+    let cursor: RepeaterRowScope | null = rowScope;
+    let stepsLeft = upSteps;
+
+    while (stepsLeft > 0) {
+        if (!cursor) {
+            return null;
+        }
+        if (cursor.parent) {
+            cursor = cursor.parent;
+            stepsLeft -= 1;
+            if (stepsLeft === 0) {
+                target = cursor.row;
+            }
+        } else {
+            stepsLeft -= 1;
+            if (stepsLeft === 0) {
+                target = root;
+            } else {
+                return null;
+            }
+        }
+    }
+
+    return target;
+}
+
 /**
  * Reads a value from root state using dot notation (`foo.bar`, `items.0.qty`)
  * or repeater-relative notation (`$.qty`, `../currency`, `../../field`).
@@ -160,38 +200,7 @@ export function getByPath(
             upSteps += 1;
         }
 
-        if (!rowScope) {
-            return null;
-        }
-
-        // `../field` from a repeater row reads one frame above the row:
-        // - If nested inside another repeater row, that is `rowScope.parent.row`.
-        // - If at the top-level repeater row (parent === null), that is `root`.
-        // - Stepping any further past `root` returns `null`.
-        let target: Record<string, unknown> | null = null;
-        let cursor: RepeaterRowScope | null = rowScope;
-        let stepsLeft = upSteps;
-
-        while (stepsLeft > 0) {
-            if (!cursor) {
-                return null;
-            }
-            if (cursor.parent) {
-                cursor = cursor.parent;
-                stepsLeft -= 1;
-                if (stepsLeft === 0) {
-                    target = cursor.row;
-                }
-            } else {
-                stepsLeft -= 1;
-                if (stepsLeft === 0) {
-                    target = root;
-                } else {
-                    return null;
-                }
-            }
-        }
-
+        const target = resolveParentFrame(root, rowScope, upSteps);
         if (!target) {
             return null;
         }
@@ -200,6 +209,113 @@ export function getByPath(
     }
 
     return readSegments(root, getPathSegments(path));
+}
+
+function collectWildcard(
+    current: unknown,
+    segments: string[],
+    index: number,
+    results: unknown[],
+    maxItems: number,
+): boolean {
+    if (index >= segments.length) {
+        if (results.length >= maxItems) {
+            return false;
+        }
+        results.push(current === undefined ? null : current);
+        return true;
+    }
+
+    const segment = segments[index];
+    if (segment === undefined) {
+        return true;
+    }
+
+    if (segment === '*') {
+        if (!Array.isArray(current)) {
+            return true;
+        }
+
+        for (const item of current) {
+            if (!collectWildcard(item, segments, index + 1, results, maxItems)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    let next: unknown = null;
+    if (isSafeKey(segment) && current !== null && current !== undefined) {
+        if (Array.isArray(current)) {
+            if (/^\d+$/.test(segment)) {
+                const idx = Number(segment);
+                const raw = idx < current.length ? current[idx] : null;
+                next = raw === undefined ? null : raw;
+            }
+        } else if (typeof current === 'object') {
+            const record = current as Record<string, unknown>;
+            if (Object.prototype.hasOwnProperty.call(record, segment)) {
+                const raw = record[segment];
+                next = raw === undefined ? null : raw;
+            }
+        }
+    }
+
+    return collectWildcard(next, segments, index + 1, results, maxItems);
+}
+
+/**
+ * Resolves a path containing wildcard (`*`) segments against root state and optional row scope.
+ * Preserves `null` for missing leaves on existing rows and returns `null` when expanded count
+ * exceeds `maxItems`. Parity-locked with PHP `Eidos\Forms\Support\PathResolver::resolveWildcard()`.
+ */
+export function getWildcardByPath(
+    root: Record<string, unknown>,
+    path: string,
+    rowScope: RepeaterRowScope | null = null,
+    maxItems = 10000,
+): unknown[] | null {
+    if (maxItems < 0) {
+        return null;
+    }
+
+    if (!path) {
+        return [];
+    }
+
+    let base: Record<string, unknown>;
+    let remainder: string;
+
+    if (path.startsWith('$.')) {
+        base = rowScope ? rowScope.row : root;
+        remainder = path.slice(2);
+    } else if (path.startsWith('../')) {
+        remainder = path;
+        let upSteps = 0;
+        while (remainder.startsWith('../')) {
+            remainder = remainder.slice(3);
+            upSteps += 1;
+        }
+
+        const target = resolveParentFrame(root, rowScope, upSteps);
+        if (!target) {
+            return [];
+        }
+        base = target;
+    } else {
+        base = root;
+        remainder = path;
+    }
+
+    if (remainder === '') {
+        return [];
+    }
+
+    const results: unknown[] = [];
+    const ok = collectWildcard(base, remainder.split('.'), 0, results, maxItems);
+
+    return ok ? results : null;
 }
 
 /**
