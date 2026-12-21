@@ -8,7 +8,6 @@ use Dom\Element as Html5Element;
 use Dom\HTMLDocument;
 use Dom\Node as Html5Node;
 use Dom\Text as Html5Text;
-use DOMAttr;
 use DOMDocument;
 use DOMElement;
 use DOMNode;
@@ -380,9 +379,6 @@ final class HtmlSanitizer
 
             $rawAttributes = [];
             foreach ($child->attributes as $attr) {
-                if (! $attr instanceof DOMAttr) {
-                    continue;
-                }
                 $rawAttributes[strtolower($attr->name)] = $attr->value;
             }
 
@@ -395,9 +391,6 @@ final class HtmlSanitizer
 
             $attributeNames = [];
             foreach ($child->attributes as $attr) {
-                if (! $attr instanceof DOMAttr) {
-                    continue;
-                }
                 $attributeNames[] = $attr->name;
             }
             foreach ($attributeNames as $attributeName) {
@@ -514,9 +507,6 @@ final class HtmlSanitizer
 
             $rawAttributes = [];
             foreach ($child->attributes as $attr) {
-                if (! $attr instanceof DOMAttr) {
-                    continue;
-                }
                 $rawAttributes[strtolower($attr->name)] = $attr->value;
             }
 
@@ -529,9 +519,6 @@ final class HtmlSanitizer
 
             $attributeNames = [];
             foreach ($child->attributes as $attr) {
-                if (! $attr instanceof DOMAttr) {
-                    continue;
-                }
                 $attributeNames[] = $attr->name;
             }
             foreach ($attributeNames as $attributeName) {
@@ -823,7 +810,8 @@ final class HtmlSanitizer
 
         $tag = $source->localName;
         if (
-            ! array_key_exists($tag, self::ALLOWED_SVG_TAGS)
+            $tag === null
+            || ! array_key_exists($tag, self::ALLOWED_SVG_TAGS)
             || $source->prefix !== ''
             || ($tag === 'svg' && ! $isRoot)
             || ($source->namespaceURI !== null && $source->namespaceURI !== '' && $source->namespaceURI !== self::SVG_NAMESPACE)
@@ -838,10 +826,6 @@ final class HtmlSanitizer
 
         $allowedAttrs = self::ALLOWED_SVG_TAGS[$tag];
         foreach ($source->attributes as $attr) {
-            if (! $attr instanceof DOMAttr) {
-                continue;
-            }
-
             $attrName = $attr->nodeName;
             $lower = strtolower($attrName);
             if (

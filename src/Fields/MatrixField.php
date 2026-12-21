@@ -12,7 +12,6 @@ use Eidos\Forms\Contracts\ProvidesLintChecks;
 use Eidos\Forms\DataProviders\OptionItem;
 use Eidos\Forms\Support\Sanitizer;
 use Illuminate\Container\Container as IlluminateContainer;
-use Illuminate\Contracts\Validation\Factory as ValidatorFactory;
 use stdClass;
 
 class MatrixField extends AbstractField implements ProvidesFakeData, ProvidesJsonSchema, ProvidesLintChecks
@@ -74,7 +73,7 @@ class MatrixField extends AbstractField implements ProvidesFakeData, ProvidesJso
     }
 
     /**
-     * @param  list<array<string, mixed>>  $rows
+     * @param  array<array<string, mixed>>  $rows
      */
     public function rows(array $rows): static
     {
@@ -112,7 +111,7 @@ class MatrixField extends AbstractField implements ProvidesFakeData, ProvidesJso
     }
 
     /**
-     * @param  list<FieldContract>  $fields
+     * @param  array<FieldContract>  $fields
      */
     public function expandableDetailSchema(array $fields): static
     {
@@ -715,9 +714,6 @@ class MatrixField extends AbstractField implements ProvidesFakeData, ProvidesJso
         }
 
         $factory = $container->make('validator');
-        if (! $factory instanceof ValidatorFactory) {
-            return;
-        }
 
         /** @var array<string, mixed> $rowState */
         $rowState = [];

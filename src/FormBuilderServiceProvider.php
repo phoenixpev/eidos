@@ -36,6 +36,8 @@ use Eidos\Forms\Persistence\DtoHydrator;
 use Eidos\Forms\Persistence\EloquentPersister;
 use Eidos\Forms\Persistence\FormTransactionManager;
 use Eidos\Forms\Persistence\IdempotencyStore;
+use Eidos\Forms\Persistence\Media\MediaAdapterManager;
+use Eidos\Forms\Persistence\MediaPromotionCoordinator;
 use Eidos\Forms\Persistence\OptimisticLockGuard;
 use Eidos\Forms\Persistence\RevisionStore;
 use Eidos\Forms\Persistence\TemplateStore;
@@ -49,6 +51,8 @@ use Eidos\Forms\Security\SpamGuard;
 use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\FeatureFlagGate;
 use Eidos\Forms\Support\FormLinter;
+use Eidos\Forms\Support\HtmlSanitizer;
+use Eidos\Forms\Support\ImageProcessor;
 use Eidos\Forms\Support\NullTenantResolver;
 use Eidos\Forms\Support\PennantFeatureFlagResolver;
 use Eidos\Forms\Support\SchemaDefinitionResolver;
@@ -349,9 +353,26 @@ final class FormBuilderServiceProvider extends ServiceProvider
 
         $this->app->singleton(OptimisticLockGuard::class);
 
+        $this->app->singleton(HtmlSanitizer::class);
+        $this->app->singleton(ImageProcessor::class);
+
         $this->app->singleton(
             TempUploadStore::class,
             static fn (Application $app): TempUploadStore => new TempUploadStore($app),
+        );
+
+        $this->bindScopedManager(
+            MediaAdapterManager::class,
+            static fn (Application $app): MediaAdapterManager => new MediaAdapterManager($app),
+            static fn (): array => [],
+        );
+
+        $this->app->scoped(
+            MediaPromotionCoordinator::class,
+            static fn (Application $app): MediaPromotionCoordinator => new MediaPromotionCoordinator(
+                tempUploads: $app->make(TempUploadStore::class),
+                mediaAdapters: $app->make(MediaAdapterManager::class),
+            ),
         );
 
         $this->app->singleton(EloquentPersister::class);

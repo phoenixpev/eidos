@@ -130,7 +130,7 @@ final class ImageProcessor
 
         $width = $info[0];
         $height = $info[1];
-        $mime = isset($info['mime']) && is_string($info['mime']) && $info['mime'] !== ''
+        $mime = $info['mime'] !== ''
             ? strtolower(trim($info['mime']))
             : 'application/octet-stream';
 
@@ -213,7 +213,7 @@ final class ImageProcessor
 
         $originalWidth = $info[0];
         $originalHeight = $info[1];
-        $originalMime = isset($info['mime']) && is_string($info['mime']) && $info['mime'] !== ''
+        $originalMime = $info['mime'] !== ''
             ? strtolower(trim($info['mime']))
             : 'application/octet-stream';
         $originalSize = (int) (filesize($sourcePath) ?: 0);

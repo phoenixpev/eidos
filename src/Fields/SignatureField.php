@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Eidos\Forms\Fields;
 
 use Closure;
-use DOMAttr;
 use DOMCdataSection;
 use DOMComment;
 use DOMDocument;
@@ -451,7 +450,8 @@ class SignatureField extends AbstractField implements ProvidesFakeData, Provides
 
         $tag = $element->localName;
         if (
-            ! array_key_exists($tag, self::ALLOWED_SVG_TAGS)
+            $tag === null
+            || ! array_key_exists($tag, self::ALLOWED_SVG_TAGS)
             || $element->prefix !== ''
             || ($tag === 'svg' && ! $isRoot)
             || ($element->namespaceURI !== null && $element->namespaceURI !== '' && $element->namespaceURI !== self::SVG_NAMESPACE)
@@ -462,10 +462,6 @@ class SignatureField extends AbstractField implements ProvidesFakeData, Provides
         $allowedAttrs = self::ALLOWED_SVG_TAGS[$tag];
 
         foreach ($element->attributes as $attr) {
-            if (! $attr instanceof DOMAttr) {
-                continue;
-            }
-
             $attrName = $attr->nodeName;
             $lower = strtolower($attrName);
 

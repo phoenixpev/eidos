@@ -58,6 +58,7 @@ use Eidos\Forms\Persistence\DtoHydrator;
 use Eidos\Forms\Persistence\EloquentPersister;
 use Eidos\Forms\Persistence\FormTransactionManager;
 use Eidos\Forms\Persistence\IdempotencyStore;
+use Eidos\Forms\Persistence\MediaPromotionCoordinator;
 use Eidos\Forms\Persistence\OptimisticLockGuard;
 use Eidos\Forms\Persistence\RevisionStore;
 use Eidos\Forms\Persistence\TempUploadStore;
@@ -2288,7 +2289,7 @@ abstract class AbstractForm
 
         $uploadStore = $container->make(TempUploadStore::class);
 
-        $this->promoteNodeUploads($nodes ?? $this->resolvedSchema(), $persistable, $payload, $uploadStore, $transactions, null, null);
+        $this->promoteNodeUploads($nodes ?? $this->resolvedSchema(), $persistable, $payload, $container, $uploadStore, $transactions, null, null);
     }
 
     /**
@@ -2299,6 +2300,7 @@ abstract class AbstractForm
         array $nodes,
         array &$data,
         ContextTokenPayload $payload,
+        Container $container,
         TempUploadStore $uploadStore,
         FormTransactionManager $transactions,
         ?string $dataPrefix,
@@ -2337,7 +2339,7 @@ abstract class AbstractForm
 
                     $blockTrackingPrefix = "{$containerTracking}.{$blockType}.{$dataKey}";
                     /** @var array<string, mixed> $itemData */
-                    $this->promoteNodeUploads($block->getSchema(), $itemData, $payload, $uploadStore, $transactions, null, $blockTrackingPrefix);
+                    $this->promoteNodeUploads($block->getSchema(), $itemData, $payload, $container, $uploadStore, $transactions, null, $blockTrackingPrefix);
                     $item[$dataKey] = $itemData;
                     $items[$index] = $item;
                 }
@@ -2361,7 +2363,7 @@ abstract class AbstractForm
                     }
 
                     /** @var array<string, mixed> $row */
-                    $this->promoteNodeUploads([...$node->getChildren(), ...$node->getPivotSchema()], $row, $payload, $uploadStore, $transactions, null, $containerTracking);
+                    $this->promoteNodeUploads([...$node->getChildren(), ...$node->getPivotSchema()], $row, $payload, $container, $uploadStore, $transactions, null, $containerTracking);
                     $rows[$index] = $row;
                 }
 
@@ -2379,7 +2381,7 @@ abstract class AbstractForm
                     ? $this->joinPath($trackingPrefix, $groupPrefix)
                     : $trackingPrefix;
 
-                $this->promoteNodeUploads($node->getChildren(), $data, $payload, $uploadStore, $transactions, $nextDataPrefix, $nextTrackingPrefix);
+                $this->promoteNodeUploads($node->getChildren(), $data, $payload, $container, $uploadStore, $transactions, $nextDataPrefix, $nextTrackingPrefix);
 
                 continue;
             }
@@ -2400,7 +2402,7 @@ abstract class AbstractForm
             }
 
             $value = PathResolver::get($data, $dataPath);
-            $promoted = $this->promoteUploadValue($value, $node, $trackingPath, $payload, $uploadStore, $transactions);
+            $promoted = $this->promoteUploadValue($value, $node, $trackingPath, $payload, $container, $uploadStore, $transactions);
             PathResolver::set($data, $dataPath, $promoted);
         }
     }
@@ -2410,11 +2412,32 @@ abstract class AbstractForm
         FileUpload $field,
         string $trackingPath,
         ContextTokenPayload $payload,
+        Container $container,
         TempUploadStore $uploadStore,
         FormTransactionManager $transactions,
     ): mixed {
+        $coordinator = $this->shouldUseMediaCoordinator($container, $field)
+            ? $container->make(MediaPromotionCoordinator::class)
+            : null;
+
         $token = $this->extractTempToken($value);
         if ($token !== null) {
+            if ($coordinator !== null) {
+                return $coordinator->promote(
+                    token: $token,
+                    ownerKey: $payload->ownerKey,
+                    formId: $this->id(),
+                    fieldPath: $trackingPath,
+                    disk: $field->getDisk(),
+                    directory: $field->getDirectory(),
+                    transactions: $transactions,
+                    tenantId: $payload->tenantId,
+                    model: $this->record,
+                    adapter: $field->getMediaAdapter(),
+                    collection: $field->getMediaCollection(),
+                )->storagePath();
+            }
+
             return $uploadStore->promote(
                 token: $token,
                 ownerKey: $payload->ownerKey,
@@ -2428,6 +2451,52 @@ abstract class AbstractForm
         }
 
         if ($field->isMultiple() && is_array($value)) {
+            if ($coordinator !== null) {
+                /** @var list<string> $tokens */
+                $tokens = [];
+                /** @var list<int|null> $tokenPositions */
+                $tokenPositions = [];
+                $promotedList = [];
+
+                foreach ($value as $entry) {
+                    $entryToken = $this->extractTempToken($entry);
+                    if ($entryToken !== null) {
+                        $tokenPositions[] = count($promotedList);
+                        $tokens[] = $entryToken;
+                        $promotedList[] = null;
+                    } else {
+                        $tokenPositions[] = null;
+                        $promotedList[] = $entry;
+                    }
+                }
+
+                if ($tokens !== []) {
+                    $references = $coordinator->promoteMany(
+                        tokens: $tokens,
+                        ownerKey: $payload->ownerKey,
+                        formId: $this->id(),
+                        fieldPath: $trackingPath,
+                        disk: $field->getDisk(),
+                        directory: $field->getDirectory(),
+                        transactions: $transactions,
+                        tenantId: $payload->tenantId,
+                        model: $this->record,
+                        adapter: $field->getMediaAdapter(),
+                        collection: $field->getMediaCollection(),
+                    );
+
+                    $refIndex = 0;
+                    foreach ($tokenPositions as $pos) {
+                        if ($pos !== null && isset($references[$refIndex])) {
+                            $promotedList[$pos] = $references[$refIndex]->storagePath();
+                            $refIndex++;
+                        }
+                    }
+                }
+
+                return $promotedList;
+            }
+
             $promotedList = [];
             foreach ($value as $entry) {
                 $entryToken = $this->extractTempToken($entry);
@@ -2451,6 +2520,22 @@ abstract class AbstractForm
         }
 
         return $value;
+    }
+
+    private function shouldUseMediaCoordinator(Container $container, FileUpload $field): bool
+    {
+        $fieldAdapter = $field->getMediaAdapter();
+        if ($fieldAdapter !== null && $fieldAdapter !== '') {
+            return $fieldAdapter !== 'default';
+        }
+
+        if (! $container->bound('config')) {
+            return false;
+        }
+
+        $configuredAdapter = $container->make('config')->get('form-builder.uploads.media_adapter', 'default');
+
+        return is_string($configuredAdapter) && $configuredAdapter !== '' && $configuredAdapter !== 'default';
     }
 
     private function extractTempToken(mixed $value): ?string

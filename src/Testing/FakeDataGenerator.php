@@ -10,6 +10,7 @@ use Eidos\Forms\Conditions\HiddenStateCleaner;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\OptionProviderContract;
+use Eidos\Forms\Contracts\ProvidesFakeData;
 use Eidos\Forms\DataProviders\OptionContext;
 use Eidos\Forms\DataProviders\OptionQuery;
 use Eidos\Forms\Fields\AbstractDisplayElement;
@@ -168,6 +169,7 @@ final class FakeDataGenerator
             randomizer: $randomizer,
             anchor: $anchor,
             includeRemoteSamples: $includeRemoteSamples,
+            explicitSeed: $seed,
         );
     }
 
@@ -471,7 +473,20 @@ final class FakeDataGenerator
         Randomizer $randomizer,
         CarbonImmutable $anchor,
         bool $includeRemoteSamples,
+        ?int $explicitSeed = null,
     ): mixed {
+        if ($field instanceof ProvidesFakeData) {
+            return $field->generateFakeValue(
+                $explicitSeed ?? $randomizer->getInt(1, 2147483647),
+                [
+                    'fieldPath' => $fieldPath,
+                    'formId' => $formId,
+                    'state' => $state,
+                    'request' => $request,
+                ],
+            );
+        }
+
         if ($field instanceof PasswordInput) {
             return $this->generatePassword($field, $randomizer);
         }

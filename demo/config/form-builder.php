@@ -85,6 +85,9 @@ return [
         'max_size_kb' => 10240,
         'prune_after_hours' => 24,
         'preview_ttl_minutes' => 30,
+        'media_adapter' => env('FORM_BUILDER_MEDIA_ADAPTER', 'default'),
+        'image_aspect_tolerance' => 0.02,
+        'spatie_collection' => 'default',
     ],
 
     'security' => [

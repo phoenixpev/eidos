@@ -18,7 +18,7 @@ final class FormTransactionManager
     /**
      * Stack of active transaction ledger frames supporting nested `run()` calls.
      *
-     * @var list<array{files: list<array{disk: string, path: string, form_id: string|null}>, cleanups: list<Closure>}>
+     * @var list<array{files: list<array{disk: string, path: string, form_id: string|null}>, cleanups: list<Closure>, rollbacks: list<Closure>}>
      */
     private array $frames = [];
 
@@ -28,9 +28,11 @@ final class FormTransactionManager
 
     public function run(Closure $callback, ?string $connectionName = null): mixed
     {
+        $frameIndex = count($this->frames);
         $this->frames[] = [
             'files' => [],
             'cleanups' => [],
+            'rollbacks' => [],
         ];
 
         $connection = $this->db !== null
@@ -38,19 +40,35 @@ final class FormTransactionManager
             : DB::connection($connectionName);
 
         $hadOuterTransaction = $this->hasActiveTransaction($connection);
+        $frame = null;
+        $rolledBack = false;
 
         try {
             $result = $connection->transaction(static fn (): mixed => $callback());
         } catch (\Throwable $exception) {
+            $rolledBack = true;
             $frame = array_pop($this->frames);
             if ($frame !== null) {
                 $this->rollbackTrackedFiles($frame['files']);
+                $this->runRollbackCallbacks($frame['rollbacks']);
             }
 
             throw $exception;
+        } finally {
+            if (! $rolledBack && count($this->frames) > $frameIndex) {
+                $frame = array_pop($this->frames);
+            }
+
+            if ($rolledBack && $frame !== null) {
+                $frame['files'] = [];
+                $frame['cleanups'] = [];
+                $frame['rollbacks'] = [];
+            }
         }
 
-        $frame = array_pop($this->frames);
+        if ($frame === null) {
+            return $result;
+        }
 
         if ($this->frames !== []) {
             $parentIndex = count($this->frames) - 1;
@@ -62,10 +80,15 @@ final class FormTransactionManager
                 ...$this->frames[$parentIndex]['cleanups'],
                 ...$frame['cleanups'],
             ];
+            $this->frames[$parentIndex]['rollbacks'] = [
+                ...$this->frames[$parentIndex]['rollbacks'],
+                ...$frame['rollbacks'],
+            ];
 
             return $result;
         }
 
+        $frame['rollbacks'] = [];
         $cleanups = $frame['cleanups'];
         if ($cleanups !== []) {
             if (($hadOuterTransaction || $this->hasActiveTransaction($connection)) && $connection instanceof Connection) {
@@ -92,6 +115,16 @@ final class FormTransactionManager
             'path' => str_replace('\\', '/', $path),
             'form_id' => $formId,
         ];
+    }
+
+    public function onRollback(Closure $callback): void
+    {
+        if ($this->frames === []) {
+            return;
+        }
+
+        $frameIndex = count($this->frames) - 1;
+        $this->frames[$frameIndex]['rollbacks'][] = $callback;
     }
 
     public function afterCommit(Closure $cleanup): void
@@ -136,6 +169,23 @@ final class FormTransactionManager
                     'disk' => $entry['disk'],
                     'path' => $entry['path'],
                     'form_id' => $entry['form_id'],
+                    'exception' => $cleanupException::class,
+                    'error' => $cleanupException->getMessage(),
+                ]);
+            }
+        }
+    }
+
+    /**
+     * @param  list<Closure>  $callbacks
+     */
+    private function runRollbackCallbacks(array $callbacks): void
+    {
+        foreach (array_reverse($callbacks) as $callback) {
+            try {
+                $callback();
+            } catch (\Throwable $cleanupException) {
+                $this->logWarning('Failed to run form transaction rollback callback.', [
                     'exception' => $cleanupException::class,
                     'error' => $cleanupException->getMessage(),
                 ]);

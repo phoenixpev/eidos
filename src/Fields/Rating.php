@@ -18,7 +18,7 @@ class Rating extends AbstractField implements ProvidesFakeData, ProvidesJsonSche
 
     protected bool $allowHalf = false;
 
-    protected string $icon = 'star';
+    protected ?string $icon = 'star';
 
     protected bool $clearable = true;
 
@@ -51,16 +51,16 @@ class Rating extends AbstractField implements ProvidesFakeData, ProvidesJsonSche
         return $this->allowHalf;
     }
 
-    public function icon(string $icon = 'star'): static
+    public function icon(?string $icon = 'star'): static
     {
-        $this->icon = $icon;
+        $this->icon = $icon ?? 'star';
 
         return $this;
     }
 
     public function getIcon(): string
     {
-        return $this->icon;
+        return $this->icon ?? 'star';
     }
 
     public function clearable(bool $clearable = true): static
@@ -166,14 +166,15 @@ class Rating extends AbstractField implements ProvidesFakeData, ProvidesJsonSche
             ];
         }
 
-        if (! in_array($this->icon, self::ALLOWED_ICONS, true)) {
+        $icon = $this->getIcon();
+        if (! in_array($icon, self::ALLOWED_ICONS, true)) {
             $issues[] = [
                 'rule' => 'invalid_rating_icon',
                 'severity' => 'error',
                 'path' => $path,
-                'message' => "Rating field [{$path}] icon [{$this->icon}] is invalid. Allowed icons: ".implode(', ', self::ALLOWED_ICONS).'.',
+                'message' => "Rating field [{$path}] icon [{$icon}] is invalid. Allowed icons: ".implode(', ', self::ALLOWED_ICONS).'.',
                 'meta' => [
-                    'icon' => $this->icon,
+                    'icon' => $icon,
                     'allowed' => self::ALLOWED_ICONS,
                 ],
             ];
@@ -191,7 +192,7 @@ class Rating extends AbstractField implements ProvidesFakeData, ProvidesJsonSche
         return [
             'max' => $this->max,
             'allowHalf' => $this->allowHalf,
-            'icon' => $this->icon,
+            'icon' => $this->getIcon(),
             'clearable' => $this->clearable,
         ];
     }
