@@ -40,10 +40,15 @@ return [
         'empty_repeater' => 'No items added yet.',
     ],
 
+    'lookup' => [
+        'not_found' => 'No matching record found.',
+    ],
+
     'errors' => [
         'invalid_context_token' => 'The form context token is invalid or has expired.',
         'invalid_tenant_context' => 'A valid tenant context is required for this form.',
         'forbidden_provider' => 'You are not allowed to query options for this field.',
+        'forbidden_lookup' => 'You are not allowed to run lookups for this field.',
         'forbidden_upload_field' => 'You are not allowed to upload files for this field.',
         'draft_not_found' => 'The requested draft could not be found.',
         'record_not_found' => 'The requested record could not be found.',
