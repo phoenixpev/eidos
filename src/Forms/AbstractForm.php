@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Forms;
 
+use Carbon\CarbonImmutable;
 use Eidos\Forms\Actions\AbstractAction;
 use Eidos\Forms\Actions\ActionArea;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\DataProviders\OptionContext;
+use Eidos\Forms\DataProviders\OptionItem;
 use Eidos\Forms\Drivers\Autosave\AutosaveKey;
 use Eidos\Forms\Drivers\Autosave\AutosaveManager;
 use Eidos\Forms\Drivers\Draft\DraftKey;
@@ -450,6 +452,8 @@ abstract class AbstractForm
             bailByDefault: $config->bailsByDefault(),
             optionContext: $optionContext,
             isSubmit: $isSubmit,
+            computedVariables: $config->getComputedVariables(),
+            today: CarbonImmutable::now($config->getTimezone())->toDateString(),
         );
     }
 
@@ -571,6 +575,8 @@ abstract class AbstractForm
             bailByDefault: $config->bailsByDefault(),
             optionContext: $optionContext,
             isSubmit: true,
+            computedVariables: $config->getComputedVariables(),
+            today: CarbonImmutable::now($config->getTimezone())->toDateString(),
         );
 
         if (! $validation['valid']) {
@@ -928,6 +934,10 @@ abstract class AbstractForm
         ?AbstractAction $matchedAction,
         mixed $result,
     ): array {
+        if ($result instanceof OptionItem) {
+            $result = FormSubmissionResult::createdOption($result);
+        }
+
         $postSubmit = $result instanceof FormSubmissionResult
             ? $result->postSubmit
             : ($result instanceof RedirectResponse
@@ -985,6 +995,7 @@ abstract class AbstractForm
             reloadOnly: $result instanceof FormSubmissionResult
                 ? $result->reloadOnly
                 : ($matchedAction?->getReloadOnly() ?? []),
+            createdOption: $result instanceof FormSubmissionResult ? $result->createdOption : null,
         );
 
         $flashPayload = $submissionResult->toFlashPayload($this->id());
@@ -1150,6 +1161,8 @@ abstract class AbstractForm
             issuedAt: $now,
             expiresAt: $now + ($ttlMinutes * 60),
             meta: $previous->meta,
+            allowedLookups: $previous->allowedLookups,
+            allowedCreateForms: $previous->allowedCreateForms,
         ));
     }
 
