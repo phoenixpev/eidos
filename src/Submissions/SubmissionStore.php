@@ -329,19 +329,40 @@ final class SubmissionStore
 
     private function isReferenceCollision(QueryException $exception): bool
     {
+        $errorInfo = is_array($exception->errorInfo) ? $exception->errorInfo : null;
+        $sqlState = is_string($errorInfo[0] ?? null)
+            ? $errorInfo[0]
+            : (string) $exception->getCode();
+
         $isUnique = $exception instanceof UniqueConstraintViolationException
-            || in_array((string) $exception->getCode(), ['23000', '23505'], true);
+            || in_array($sqlState, ['23000', '23505'], true);
 
         if (! $isUnique) {
             return false;
         }
 
-        $message = strtolower($exception->getMessage());
-        if (str_contains($message, 'idempotency_key')) {
-            return false;
+        // Inspect only the driver error message; QueryException::getMessage() appends the SQL
+        // column list (which always includes "idempotency_key" on insert) and bound values.
+        $driverMessage = $errorInfo[2] ?? null;
+        if (is_string($driverMessage) && $driverMessage !== '') {
+            $rawMessage = $driverMessage;
+        } else {
+            $previousMessage = $exception->getPrevious()?->getMessage();
+            if ($previousMessage !== null && $previousMessage !== '') {
+                $rawMessage = $previousMessage;
+            } else {
+                $fullMessage = $exception->getMessage();
+                $connectionPos = stripos($fullMessage, ' (connection:');
+                $rawMessage = $connectionPos !== false ? substr($fullMessage, 0, $connectionPos) : $fullMessage;
+            }
         }
 
-        return true;
+        $message = strtolower($rawMessage);
+
+        return preg_match(
+            '/\b(?:unique constraint failed:\s*(?:index\s+)?|for key\s+|violates unique constraint\s+)[\'"`]?(?:[a-z0-9_$-]+\.)*(?:[a-z0-9_$-]+_reference_unique|reference_unique|reference)[\'"`]?(?:\s|$)/',
+            $message,
+        ) === 1 || preg_match('/\bkey\s*\(\s*reference\s*\)\s*=/', $message) === 1;
     }
 
     /**
