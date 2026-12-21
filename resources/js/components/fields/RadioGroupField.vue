@@ -4,18 +4,17 @@ import { computed, onMounted, watch } from 'vue';
 import { useOptionalFormRuntime, useRepeaterRow } from '../../composables/context';
 import { useRemoteOptions } from '../../composables/useRemoteOptions';
 import { cn } from '../../engine/cn';
-import type { FieldComponentProps, OptionItem } from '../../types';
+import type { FieldComponentProps, OptionItem, OtherOptionValue } from '../../types';
 import FieldWrapper from './shared/FieldWrapper.vue';
 import OptionTemplateRenderer, {
     appendAllowOtherOption,
     extractSingleOtherText,
     extractSingleScalar,
     resolveAllowOtherConfig,
-    type OptionOtherValue,
 } from './shared/OptionTemplateRenderer.vue';
 import RemoteOptionsFooter from './shared/RemoteOptionsFooter.vue';
 
-type RadioModelValue = string | number | OptionOtherValue | null;
+type RadioModelValue = string | number | OtherOptionValue | null;
 
 const props = defineProps<FieldComponentProps<RadioModelValue>>();
 
@@ -153,7 +152,10 @@ function handleUpdate(raw: unknown): void {
         emit('update:modelValue', resolved);
     }
     if (isRemote.value) {
-        const matched = options.value.find((opt) => opt.value === resolved);
+        const matched =
+            allowOtherConfig.value && resolved === allowOtherConfig.value.sentinel
+                ? undefined
+                : options.value.find((opt) => opt.value === resolved);
         remote.pinSelected(matched ? [matched] : []);
     }
 }
@@ -172,7 +174,9 @@ function handleOtherTextInput(event: Event): void {
 
 watch(selectedScalarValue, (next) => {
     if (isRemote.value) {
-        remote.syncSelectedFromValues(next);
+        remote.syncSelectedFromValues(
+            allowOtherConfig.value && next === allowOtherConfig.value.sentinel ? null : next,
+        );
     }
 });
 </script>
@@ -269,7 +273,7 @@ watch(selectedScalarValue, (next) => {
                         data-slot="other-input"
                         :value="otherText"
                         :placeholder="allowOtherConfig.placeholder"
-                        :disabled="isControlDisabled"
+                        :disabled="disabled || remote.isWaiting.value"
                         :readonly="readonly"
                         :aria-describedby="describedBy"
                         :aria-invalid="invalid"
