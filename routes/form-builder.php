@@ -7,6 +7,7 @@ use Eidos\Forms\Http\Controllers\DeferredSubmissionStatusController;
 use Eidos\Forms\Http\Controllers\DraftController;
 use Eidos\Forms\Http\Controllers\LookupController;
 use Eidos\Forms\Http\Controllers\OptionsController;
+use Eidos\Forms\Http\Controllers\PlaygroundController;
 use Eidos\Forms\Http\Controllers\RevisionController;
 use Eidos\Forms\Http\Controllers\SchemaController;
 use Eidos\Forms\Http\Controllers\TemplateController;
@@ -15,6 +16,7 @@ use Eidos\Forms\Http\Controllers\ValidateFormController;
 use Eidos\Forms\Http\Middleware\FormRateLimiter;
 use Eidos\Forms\Http\Middleware\RunFormMiddleware;
 use Eidos\Forms\Http\Middleware\VerifyFormContextToken;
+use Eidos\Forms\Support\DevToolsGate;
 use Illuminate\Support\Facades\Route;
 
 $prefix = config('form-builder.route_prefix', '_form-builder');
@@ -182,4 +184,19 @@ Route::prefix(is_string($prefix) ? $prefix : '_form-builder')
                 FormRateLimiter::class.':options',
             ])
             ->name('submissions.status');
+
+        if (DevToolsGate::isPlaygroundEnabled(app())) {
+            Route::get('/playground', PlaygroundController::class)
+                ->name('playground');
+        }
+
+        if (DevToolsGate::isInspectorEnabled(app())) {
+            Route::post('/{formKey}/dev/fake-data', [PlaygroundController::class, 'fakeData'])
+                ->middleware([
+                    VerifyFormContextToken::class,
+                    RunFormMiddleware::class,
+                    FormRateLimiter::class.':options',
+                ])
+                ->name('dev.fake-data');
+        }
     });
