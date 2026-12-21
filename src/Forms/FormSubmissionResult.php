@@ -293,7 +293,6 @@ final readonly class FormSubmissionResult
         if (
             ! is_array($parts)
             || ! isset($parts['host'])
-            || ! is_string($parts['host'])
             || $parts['host'] === ''
             || isset($parts['user'])
             || isset($parts['pass'])
