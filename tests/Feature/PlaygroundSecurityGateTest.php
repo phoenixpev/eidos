@@ -1,0 +1,208 @@
+<?php
+
+declare(strict_types=1);
+
+use Eidos\Forms\Fields\PasswordInput;
+use Eidos\Forms\Fields\TextInput;
+use Eidos\Forms\FormBuilderRegistry;
+use Eidos\Forms\Forms\AbstractForm;
+use Eidos\Forms\Forms\FormConfig;
+use Eidos\Forms\Http\Controllers\PlaygroundController;
+use Eidos\Forms\SchemaSerializer;
+use Eidos\Forms\Support\DevToolsGate;
+use Eidos\Forms\Support\Redactor;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Route;
+use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
+
+final class PgGateCustomField extends TextInput
+{
+    public function getComponent(): string
+    {
+        return 'pg-custom-rating';
+    }
+}
+
+final class PgGateSampleForm extends AbstractForm
+{
+    public function id(): string
+    {
+        return 'pg-gate-sample';
+    }
+
+    public function configure(FormConfig $config): void
+    {
+        $config->endpoint('/api/pg-gate-sample', 'POST');
+    }
+
+    public function schema(): array
+    {
+        return [
+            TextInput::make('email')->email()->required(),
+            PasswordInput::make('password')->required(),
+            TextInput::make('api_secret')->redacted()->required(),
+            TextInput::make('recovery_note')->encrypted(),
+        ];
+    }
+
+    public function handle(mixed $data): mixed
+    {
+        return $data;
+    }
+}
+
+it('unconditionally blocks production and prod environments and requires strict boolean flags in DevToolsGate', function (): void {
+    config()->set('form-builder.dev.inspector_enabled', false);
+    config()->set('form-builder.dev.playground_enabled', false);
+    config()->set('form-builder.dev.environments', ['local', 'testing']);
+
+    expect(DevToolsGate::isInspectorEnabled($this->app))->toBeFalse();
+    expect(DevToolsGate::isPlaygroundEnabled($this->app))->toBeFalse();
+
+    // Non-boolean truthy values must fail closed.
+    config()->set('form-builder.dev.inspector_enabled', 1);
+    config()->set('form-builder.dev.playground_enabled', 'true');
+    expect(DevToolsGate::isInspectorEnabled($this->app))->toBeFalse();
+    expect(DevToolsGate::isPlaygroundEnabled($this->app))->toBeFalse();
+
+    // Enabled strictly in testing.
+    config()->set('form-builder.dev.inspector_enabled', true);
+    config()->set('form-builder.dev.playground_enabled', true);
+    expect(DevToolsGate::isInspectorEnabled($this->app))->toBeTrue();
+    expect(DevToolsGate::isPlaygroundEnabled($this->app))->toBeTrue();
+
+    // Hard ban on 'production' and 'prod' even when misconfigured into environments allowlist.
+    config()->set('form-builder.dev.environments', ['local', 'testing', 'production', 'prod']);
+    $originalEnv = $this->app->environment();
+
+    $this->app->detectEnvironment(static fn (): string => 'production');
+    expect(DevToolsGate::isEnvironmentAllowed($this->app))->toBeFalse();
+    expect(DevToolsGate::isInspectorEnabled($this->app))->toBeFalse();
+    expect(DevToolsGate::isPlaygroundEnabled($this->app))->toBeFalse();
+
+    $this->app->detectEnvironment(static fn (): string => 'prod');
+    expect(DevToolsGate::isEnvironmentAllowed($this->app))->toBeFalse();
+
+    // Environment outside allowlist is also blocked.
+    $this->app->detectEnvironment(static fn (): string => 'staging');
+    expect(DevToolsGate::isEnvironmentAllowed($this->app))->toBeFalse();
+
+    $this->app->detectEnvironment(static fn (): string => $originalEnv);
+});
+
+it('does not register dev routes by default and returns 404', function (): void {
+    expect(Route::has('form-builder.playground'))->toBeFalse();
+    expect(Route::has('form-builder.dev.fake-data'))->toBeFalse();
+
+    $this->getJson('/_form-builder/playground')->assertNotFound();
+    $this->postJson('/_form-builder/pg-gate-sample/dev/fake-data')->assertNotFound();
+});
+
+it('omits dev metadata from SchemaSerializer when disabled or in production, and emits it when enabled in testing', function (): void {
+    $serializer = $this->app->make(SchemaSerializer::class);
+    $form = PgGateSampleForm::make();
+    $request = Request::create('/demo', 'GET');
+
+    config()->set('form-builder.dev.inspector_enabled', false);
+    $disabledSchema = $serializer->serialize($form, $request);
+    expect($disabledSchema)->not->toHaveKey('dev');
+
+    config()->set('form-builder.dev.inspector_enabled', true);
+    config()->set('form-builder.dev.environments', ['local', 'testing', 'production']);
+    $originalEnv = $this->app->environment();
+    $this->app->detectEnvironment(static fn (): string => 'production');
+    $prodSchema = $serializer->serialize($form, $request);
+    expect($prodSchema)->not->toHaveKey('dev');
+
+    $this->app->detectEnvironment(static fn (): string => $originalEnv);
+    $enabledSchema = $serializer->serialize($form, $request);
+    expect($enabledSchema)->toHaveKey('dev');
+    expect($enabledSchema['dev']['inspectorEnabled'])->toBeTrue();
+    expect($enabledSchema['dev']['redactedPaths'])->toContain('password', 'api_secret', 'recovery_note');
+    expect($enabledSchema['dev']['fakeDataEndpoint'])->toBe('/_form-builder/pg-gate-sample/dev/fake-data');
+});
+
+it('serves content-negotiated JSON and escaped HTML with security headers and redaction from PlaygroundController', function (): void {
+    $registry = $this->app->make(FormBuilderRegistry::class);
+    $registry->register(PgGateSampleForm::class);
+    $registry->registerField('pg-custom-rating', PgGateCustomField::class);
+
+    config()->set('form-builder.dev.playground_enabled', true);
+    config()->set('form-builder.dev.inspector_enabled', true);
+    config()->set('form-builder.dev.playground_inertia_component', null);
+
+    $controller = $this->app->make(PlaygroundController::class);
+
+    $jsonResponse = $controller->__invoke(Request::create('/_form-builder/playground?format=json', 'GET'));
+    expect($jsonResponse->getStatusCode())->toBe(200);
+    expect($jsonResponse->headers->get('Cache-Control'))->toContain('no-store')->toContain('private');
+    expect($jsonResponse->headers->get('X-Robots-Tag'))->toBe('noindex, nofollow');
+
+    $payload = json_decode((string) $jsonResponse->getContent(), true, 512, JSON_THROW_ON_ERROR);
+    expect($payload['themes'])->toBe(['default', 'minimal', 'bordered']);
+    expect($payload['densities'])->toBe(['compact', 'comfortable', 'spacious']);
+    expect($payload['states'])->toBe(['default', 'filled', 'disabled', 'readonly', 'loading', 'warning', 'error']);
+
+    $builtIn = array_values(array_filter($payload['fields'], static fn (array $entry): bool => $entry['category'] === 'built_in'));
+    $custom = array_values(array_filter($payload['fields'], static fn (array $entry): bool => $entry['category'] === 'custom'));
+    expect($builtIn)->toHaveCount(21);
+    expect($custom)->toHaveCount(1);
+    expect($custom[0]['key'])->toBe('pg-custom-rating');
+
+    $passwordEntry = null;
+    foreach ($builtIn as $entry) {
+        if ($entry['key'] === 'password') {
+            $passwordEntry = $entry;
+        }
+    }
+    expect($passwordEntry)->not->toBeNull();
+    expect($passwordEntry['isSensitive'])->toBeTrue();
+    expect($passwordEntry['sampleValue'])->toBe(Redactor::MASK);
+
+    $htmlResponse = $controller->__invoke(Request::create('/_form-builder/playground', 'GET'));
+    expect($htmlResponse->getStatusCode())->toBe(200);
+    expect($htmlResponse->headers->get('Content-Type'))->toContain('text/html');
+    expect($htmlResponse->headers->get('Cache-Control'))->toContain('no-store');
+    expect((string) $htmlResponse->getContent())->toContain('?format=json')->toContain('[REDACTED]');
+
+    // Controller defense-in-depth re-check when config flips false mid-request.
+    config()->set('form-builder.dev.playground_enabled', false);
+    expect(fn () => $controller->__invoke(Request::create('/_form-builder/playground', 'GET')))
+        ->toThrow(NotFoundHttpException::class);
+});
+
+it('validates seed, enforces defense-in-depth 404, and returns deterministic fakeData from PlaygroundController', function (): void {
+    $registry = $this->app->make(FormBuilderRegistry::class);
+    $registry->register(PgGateSampleForm::class);
+
+    config()->set('form-builder.dev.inspector_enabled', false);
+    $controller = $this->app->make(PlaygroundController::class);
+
+    expect(fn () => $controller->fakeData(Request::create('/_form-builder/pg-gate-sample/dev/fake-data', 'POST'), 'pg-gate-sample'))
+        ->toThrow(NotFoundHttpException::class);
+
+    config()->set('form-builder.dev.inspector_enabled', true);
+
+    $invalid = $controller->fakeData(
+        Request::create('/_form-builder/pg-gate-sample/dev/fake-data', 'POST', ['seed' => 0]),
+        'pg-gate-sample',
+    );
+    expect($invalid->getStatusCode())->toBe(422);
+
+    $first = $controller->fakeData(
+        Request::create('/_form-builder/pg-gate-sample/dev/fake-data', 'POST', ['seed' => 42]),
+        'pg-gate-sample',
+    );
+    $second = $controller->fakeData(
+        Request::create('/_form-builder/pg-gate-sample/dev/fake-data', 'POST', ['seed' => 42]),
+        'pg-gate-sample',
+    );
+
+    expect($first->getStatusCode())->toBe(200);
+    expect($first->getContent())->toBe($second->getContent());
+
+    $decoded = json_decode((string) $first->getContent(), true, 512, JSON_THROW_ON_ERROR);
+    expect($decoded['seed'])->toBe(42);
+    expect($decoded['values'])->toHaveKeys(['email', 'password', 'api_secret', 'recovery_note']);
+    expect($decoded['redactedPaths'])->toContain('password', 'api_secret', 'recovery_note');
+});
