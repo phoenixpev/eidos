@@ -4,6 +4,10 @@ declare(strict_types=1);
 
 use Eidos\Forms\Caching\CompiledSchemaBlueprint;
 use Eidos\Forms\Contracts\NormalizesWireValue;
+use Eidos\Forms\Contracts\OptionProviderContract;
+use Eidos\Forms\DataProviders\OptionCollection;
+use Eidos\Forms\DataProviders\OptionContext;
+use Eidos\Forms\DataProviders\OptionQuery;
 use Eidos\Forms\Drivers\Schema\DatabaseSchemaDriver;
 use Eidos\Forms\Drivers\Schema\SchemaDefinitionHydrator;
 use Eidos\Forms\Enums\PiiCategory;
@@ -13,7 +17,11 @@ use Eidos\Forms\Exceptions\InvalidSchemaDefinitionException;
 use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\Exceptions\MissingBlindIndexKeyException;
 use Eidos\Forms\Exceptions\WebhookSecurityException;
+use Eidos\Forms\Export\JsonSchemaExporter;
 use Eidos\Forms\Fields\AbstractField;
+use Eidos\Forms\Fields\Combobox;
+use Eidos\Forms\Fields\MultiSelect;
+use Eidos\Forms\Fields\Select;
 use Eidos\Forms\Fields\TextInput;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
@@ -186,6 +194,70 @@ final class EditionContractFormulaNormForm extends AbstractForm
                             EditionContractNormalizingField::make('heading')->label('Heading'),
                         ]),
                 ]),
+        ];
+    }
+
+    public function handle(mixed $data): mixed
+    {
+        return $data;
+    }
+}
+
+final class EditionContractOptionProvider implements OptionProviderContract
+{
+    public function search(OptionQuery $query): OptionCollection
+    {
+        return OptionCollection::empty($query->perPage);
+    }
+
+    public function resolveSelected(array $values, OptionContext $context): array
+    {
+        return [];
+    }
+
+    public function validateValues(array $values, OptionContext $context): bool
+    {
+        return true;
+    }
+}
+
+final class EditionContractAllowOtherForm extends AbstractForm
+{
+    public function id(): string
+    {
+        return 'edition-contract-allow-other';
+    }
+
+    public function schema(): array
+    {
+        return [
+            Select::make('remote_select')
+                ->remoteOptions(EditionContractOptionProvider::class)
+                ->allowOther('remote_other'),
+            MultiSelect::make('remote_multi')
+                ->remoteOptions(EditionContractOptionProvider::class)
+                ->allowOther(),
+            Combobox::make('custom_combo')
+                ->options(['x' => 'X', 'y' => 'Y'])
+                ->allowCustom()
+                ->allowOther('combo_other'),
+            Combobox::make('custom_combo_multi')
+                ->multiple()
+                ->options([1 => 'One', 2 => 'Two'])
+                ->allowCustom()
+                ->allowOther(),
+            Select::make('static_clean')
+                ->options(['a' => 'A', 'b' => 'B'])
+                ->allowOther('custom_other'),
+            Select::make('static_with_sentinel')
+                ->options(['a' => 'A', 'custom_other' => 'Custom'])
+                ->allowOther('custom_other'),
+            MultiSelect::make('static_multi_with_sentinel')
+                ->options(['s1' => 'S1', '__other__' => 'Other'])
+                ->allowOther(),
+            Select::make('static_int_string_sentinel')
+                ->options([1 => 'One', 2 => 'Two'])
+                ->allowOther('1'),
         ];
     }
 
@@ -755,4 +827,51 @@ it('gates legacy GET query-param context token fallback off by default and allow
     $result = EditionContractSimpleForm::make()->submit($allowedReq);
     expect($result)->toBe(['title' => 'Legacy Allowed']);
     expect(EditionContractSimpleForm::$lastHandledPayload)->toBe(['title' => 'Legacy Allowed']);
+});
+
+it('prevents oneOf bare-sentinel overlap in JsonSchemaExporter::wrapWithAllowOther()', function (): void {
+    $schema = app(JsonSchemaExporter::class)->exportJsonSchema(EditionContractAllowOtherForm::make());
+    $props = $schema['properties'];
+
+    // Remote and custom option fields lack an enum allowlist, so oneOf[0] must exclude the bare sentinel.
+    expect($props['remote_select']['oneOf'][0])->toBe([
+        'type' => ['string', 'integer'],
+        'not' => ['const' => 'remote_other'],
+    ]);
+    expect($props['remote_multi']['items']['oneOf'][0])->toBe([
+        'type' => ['string', 'integer'],
+        'not' => ['const' => '__other__'],
+    ]);
+    expect($props['custom_combo']['oneOf'][0])->toBe([
+        'type' => 'string',
+        'not' => ['const' => 'combo_other'],
+    ]);
+    expect($props['custom_combo_multi']['items']['oneOf'][0])->toBe([
+        'type' => ['string', 'integer'],
+        'not' => ['const' => '__other__'],
+    ]);
+
+    // Static option fields whose enum does not strictly contain the sentinel stay clean.
+    expect($props['static_clean']['oneOf'][0])->toBe([
+        'type' => 'string',
+        'enum' => ['a', 'b'],
+    ]);
+    expect($props['static_clean']['oneOf'][0])->not->toHaveKey('not');
+    expect($props['static_int_string_sentinel']['oneOf'][0])->toBe([
+        'type' => 'integer',
+        'enum' => [1, 2],
+    ]);
+    expect($props['static_int_string_sentinel']['oneOf'][0])->not->toHaveKey('not');
+
+    // Static option fields whose enum strictly contains the sentinel exclude it from oneOf[0].
+    expect($props['static_with_sentinel']['oneOf'][0])->toBe([
+        'type' => 'string',
+        'enum' => ['a', 'custom_other'],
+        'not' => ['const' => 'custom_other'],
+    ]);
+    expect($props['static_multi_with_sentinel']['items']['oneOf'][0])->toBe([
+        'type' => 'string',
+        'enum' => ['s1', '__other__'],
+        'not' => ['const' => '__other__'],
+    ]);
 });

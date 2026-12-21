@@ -1348,6 +1348,11 @@ final class JsonSchemaExporter
      */
     private function wrapWithAllowOther(array $optionSchema, string $sentinel): array
     {
+        $enum = $optionSchema['enum'] ?? null;
+        if (! is_array($enum) || in_array($sentinel, $enum, true)) {
+            $optionSchema['not'] = ['const' => $sentinel];
+        }
+
         return [
             'oneOf' => [
                 $optionSchema,
