@@ -316,8 +316,10 @@ final class RuleCompiler
             $containerPath = $currentPrefix !== null && $currentPrefix !== ''
                 ? "{$currentPrefix}.{$ownSegment}"
                 : $ownSegment;
-            $containers[] = $containerPath;
-        } elseif ($container->getName() !== '') {
+            if (! $isHidden) {
+                $containers[] = $containerPath;
+            }
+        } elseif ($container->getName() !== '' && ! $isHidden) {
             $containers[] = $container->getName();
         }
 
@@ -733,16 +735,33 @@ final class RuleCompiler
             return true;
         }
 
-        if (isset($allSchemaPaths[$path])) {
+        $wildcard = preg_replace('/\.\d+(?=\.|\z)/', '.*', $path);
+        $normalized = is_string($wildcard) ? $wildcard : $path;
+
+        if ($normalized !== $path && isset($allowedSchemaPaths[$normalized])) {
+            return true;
+        }
+
+        if (isset($allSchemaPaths[$path]) || ($normalized !== $path && isset($allSchemaPaths[$normalized]))) {
             return false;
         }
 
-        $wildcard = preg_replace('/\.\d+(?=\.|$)/', '.*', $path);
-        if (is_string($wildcard) && $wildcard !== $path && isset($allSchemaPaths[$wildcard])) {
-            return false;
+        $segments = explode('.', $path);
+        for ($length = count($segments) - 1; $length >= 1; $length--) {
+            $prefix = implode('.', array_slice($segments, 0, $length));
+            $prefixWildcard = preg_replace('/\.\d+(?=\.|\z)/', '.*', $prefix);
+            $normalizedPrefix = is_string($prefixWildcard) ? $prefixWildcard : $prefix;
+
+            if (isset($allowedSchemaPaths[$prefix]) || ($normalizedPrefix !== $prefix && isset($allowedSchemaPaths[$normalizedPrefix]))) {
+                return true;
+            }
+
+            if (isset($allSchemaPaths[$prefix]) || ($normalizedPrefix !== $prefix && isset($allSchemaPaths[$normalizedPrefix]))) {
+                return false;
+            }
         }
 
-        return true;
+        return false;
     }
 
     private function wildcardToRegex(string $wildcard): string

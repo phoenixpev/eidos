@@ -74,13 +74,28 @@ final class FormValidationException extends ValidationException
 
         if ($exception->hasFeedback()) {
             $flashPayload = [
-                'warnings' => $exception->warnings,
-                'requiredWarnings' => $exception->requiredWarnings,
                 'warningsRequireAcknowledgement' => $exception->warningsRequireAcknowledgement,
-                'positive' => $exception->positive,
-                'info' => $exception->info,
-                'actionableErrors' => $exception->actionableErrors,
             ];
+
+            if ($exception->warnings !== []) {
+                $flashPayload['warnings'] = $exception->warnings;
+            }
+
+            if ($exception->requiredWarnings !== []) {
+                $flashPayload['requiredWarnings'] = $exception->requiredWarnings;
+            }
+
+            if ($exception->positive !== []) {
+                $flashPayload['positive'] = $exception->positive;
+            }
+
+            if ($exception->info !== []) {
+                $flashPayload['info'] = $exception->info;
+            }
+
+            if ($exception->actionableErrors !== []) {
+                $flashPayload['actionableErrors'] = $exception->actionableErrors;
+            }
 
             if ($formId !== null && $formId !== '') {
                 $flashPayload['formId'] = $formId;

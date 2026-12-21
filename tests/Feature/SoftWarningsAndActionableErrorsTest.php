@@ -2,10 +2,12 @@
 
 declare(strict_types=1);
 
+use Eidos\Forms\Enums\PostSubmitBehavior;
 use Eidos\Forms\Enums\SoftValidationMode;
 use Eidos\Forms\Enums\ValidationMode;
 use Eidos\Forms\Events\FormSubmitted;
 use Eidos\Forms\Exceptions\FormValidationException;
+use Eidos\Forms\Fields\DateRangePicker;
 use Eidos\Forms\Fields\FileUpload;
 use Eidos\Forms\Fields\NumberInput;
 use Eidos\Forms\Fields\TextInput;
@@ -22,6 +24,7 @@ use Eidos\Forms\Validation\ActionableError;
 use Eidos\Forms\Validation\RuleCompiler;
 use Eidos\Forms\Validation\SoftValidator;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Session\ArraySessionHandler;
@@ -171,6 +174,8 @@ it('emits informational soft warnings and positive/info feedback via 204 header 
                     ->label('Username')
                     ->rules(['required', 'min:3'])
                     ->positiveMessage('Username is available'),
+                TextInput::make('vat_number')
+                    ->label('VAT Number'),
             ];
         }
 
@@ -993,4 +998,418 @@ it('validates addExternalError() arguments and resets stale errors between pipel
         'errors' => [],
         'actionableErrors' => [],
     ]);
+});
+
+it('suppresses hidden containers, descendants of suppressed schema paths, and unknown non-schema keys in RuleCompiler and validationFeedback', function (): void {
+    $nodes = [
+        DateRangePicker::make('visible_dates')->label('Visible Dates'),
+        DateRangePicker::make('secret_dates')->label('Secret Dates')->canSee(false),
+        Section::make('hidden_section')
+            ->prefix('hidden_group')
+            ->visible(false)
+            ->schema([
+                TextInput::make('child')->label('Hidden Child'),
+            ]),
+        Section::make('unauth_section')
+            ->prefix('unauth_group')
+            ->canSee(false)
+            ->schema([
+                TextInput::make('secret')->label('Unauth Child'),
+            ]),
+    ];
+
+    $compiled = (new RuleCompiler)->compile(
+        nodes: $nodes,
+        state: [],
+        formId: 'suppression-test-form',
+        formSoftRules: [
+            '_form' => ['nullable'],
+            'visible_dates.start' => ['nullable'],
+            'secret_dates.start' => ['required'],
+            'hidden_group' => ['nullable'],
+            'hidden_group.child' => ['required'],
+            'hidden_group.unknown' => ['required'],
+            'unauth_group' => ['nullable'],
+            'unauth_group.secret' => ['required'],
+            'unauth_group.extra' => ['required'],
+            'undeclared_field' => ['required'],
+            'undeclared.sub' => ['required'],
+        ],
+        formActionableMessages: [
+            'secret_dates.start.required' => ActionableError::make('Leak')->action('Fix', '/fix'),
+            'hidden_group.child.required' => ActionableError::make('Leak')->action('Fix', '/fix'),
+            'undeclared_field.required' => ActionableError::make('Unknown')->action('Fix', '/fix'),
+            'visible_dates.start.date' => ActionableError::make('Bad date')->action('Fix', '/fix'),
+            '_form.required' => ActionableError::make('Form error')->action('Fix', '/fix'),
+        ],
+    );
+
+    expect($compiled['containers'])->not->toContain('hidden_group');
+    expect($compiled['containers'])->not->toContain('unauth_group');
+    expect($compiled['softRules'])->toHaveKeys(['_form', 'visible_dates.start']);
+    expect($compiled['softRules'])->not->toHaveKeys([
+        'secret_dates.start',
+        'hidden_group',
+        'hidden_group.child',
+        'hidden_group.unknown',
+        'unauth_group',
+        'unauth_group.secret',
+        'unauth_group.extra',
+        'undeclared_field',
+        'undeclared.sub',
+    ]);
+    expect($compiled['actionableMessages'])->toHaveKeys(['visible_dates.start', '_form']);
+    expect($compiled['actionableMessages'])->not->toHaveKeys([
+        'secret_dates.start',
+        'hidden_group.child',
+        'undeclared_field',
+    ]);
+
+    $user = TestUser::query()->create(['name' => 'Suppress User', 'email' => 'suppress@test.local']);
+    $form = new class extends AbstractForm
+    {
+        public function id(): string
+        {
+            return 'feedback-suppression-form';
+        }
+
+        public function schema(): array
+        {
+            return [
+                DateRangePicker::make('visible_dates')->label('Visible Dates'),
+                DateRangePicker::make('secret_dates')->label('Secret Dates')->canSee(false),
+                Section::make('hidden_section')
+                    ->prefix('hidden_group')
+                    ->visible(false)
+                    ->schema([
+                        TextInput::make('child')->label('Hidden Child'),
+                    ]),
+            ];
+        }
+
+        protected function validationFeedback(array $data, ?array $onlyKeys = null, array $errors = []): array
+        {
+            return [
+                'positive' => [
+                    '_form' => 'Form looks good.',
+                    'visible_dates.start' => 'Valid start date.',
+                    'secret_dates.start' => 'MUST NOT LEAK',
+                    'hidden_group.child' => 'MUST NOT LEAK',
+                    'hidden_group.unknown' => 'MUST NOT LEAK',
+                    'undeclared_field' => 'MUST NOT LEAK',
+                ],
+                'info' => [
+                    'secret_dates.start' => 'MUST NOT LEAK',
+                    'hidden_group.unknown' => 'MUST NOT LEAK',
+                    'undeclared_field' => 'MUST NOT LEAK',
+                    'visible_dates.end' => 'Valid end info.',
+                ],
+            ];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return $data;
+        }
+    };
+
+    $req = Request::create('/_form-builder/feedback-suppression-form/validate', 'POST', []);
+    $req->headers->set('Precognition', 'true');
+    $req->setUserResolver(static fn (): TestUser => $user);
+
+    $result = $form->validateRequest($req);
+    expect($result['positive'])->toBe([
+        '_form' => 'Form looks good.',
+        'visible_dates.start' => 'Valid start date.',
+    ]);
+    expect($result['info'])->toBe([
+        'visible_dates.end' => 'Valid end info.',
+    ]);
+});
+
+it('merges FormSubmissionResult feedback without stdClass in redirect flash or idempotency replay and omits empty FormValidationException flash keys', function (): void {
+    $user = TestUser::query()->create(['name' => 'Replay FB User', 'email' => 'replay-fb@test.local']);
+    $session = new Store('test', new ArraySessionHandler(120), 'sess_replay_fb_'.$user->id);
+    $session->start();
+
+    $form = new class extends AbstractForm
+    {
+        public int $handleCount = 0;
+
+        public function id(): string
+        {
+            return 'redirect-partial-fb-form';
+        }
+
+        public function configure(FormConfig $config): void
+        {
+            $config->endpoint('/redirect-partial-fb', 'POST')
+                ->softValidationMode(SoftValidationMode::Informational);
+        }
+
+        public function schema(): array
+        {
+            return [
+                NumberInput::make('discount')
+                    ->label('Discount')
+                    ->softRules(['lte:30'])
+                    ->softValidationMessages(['lte' => 'High discount noted.']),
+            ];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            $this->handleCount++;
+
+            return new FormSubmissionResult(
+                postSubmit: PostSubmitBehavior::StayAndRehydrate,
+                initialValues: $data,
+                message: 'Saved with warning.',
+                warnings: ['discount' => ['Handler note.']],
+            );
+        }
+    };
+
+    $token = $form->toInertiaProps(softWarningRequestFor($user))['contextToken'];
+
+    $req = Request::create('/redirect-partial-fb', 'POST', ['discount' => 45]);
+    $req->headers->set('X-Inertia', 'true');
+    $req->headers->set('X-Form-Context-Token', $token);
+    $req->setLaravelSession($session);
+    $req->setUserResolver(static fn (): TestUser => $user);
+    app()->instance('request', $req);
+
+    $first = $form->submit($req);
+    expect($first)->toBeInstanceOf(RedirectResponse::class);
+    $firstFlash = $session->get('formBuilder');
+    expect($firstFlash['warnings'])->toBe(['discount' => ['High discount noted.', 'Handler note.']]);
+    expect($firstFlash)->not->toHaveKey('positive');
+    expect($firstFlash)->not->toHaveKey('info');
+    expect($firstFlash['warnings'])->not->toBeInstanceOf(stdClass::class);
+
+    // Replayed redirect response restores identical plain-array partial feedback without stdClass.
+    $session->flush();
+    $replay = $form->submit($req);
+    expect($form->handleCount)->toBe(1);
+    expect($replay)->toBeInstanceOf(RedirectResponse::class);
+    $replayFlash = $session->get('formBuilder');
+    expect($replayFlash['warnings'])->toBe(['discount' => ['High discount noted.', 'Handler note.']]);
+    expect($replayFlash)->not->toHaveKey('positive');
+    expect($replayFlash)->not->toHaveKey('info');
+    expect($replayFlash['warnings'])->not->toBeInstanceOf(stdClass::class);
+
+    // FormValidationException flash omits empty maps/lists.
+    $session->flush();
+    FormValidationException::fromFeedback(
+        errors: ['_warnings' => ['Ack required.']],
+        errorBag: 'redirect-partial-fb-form',
+        warnings: ['discount' => ['High discount noted.']],
+        requiredWarnings: [SoftValidator::tokenFor('discount', 'High discount noted.')],
+        warningsRequireAcknowledgement: true,
+        positive: [],
+        info: [],
+        actionableErrors: [],
+        asJsonResponse: false,
+        formId: 'redirect-partial-fb-form',
+    );
+    $exceptionFlash = $session->get('formBuilder');
+    expect($exceptionFlash)->toHaveKeys(['warnings', 'requiredWarnings', 'warningsRequireAcknowledgement', 'formId']);
+    expect($exceptionFlash)->not->toHaveKey('positive');
+    expect($exceptionFlash)->not->toHaveKey('info');
+    expect($exceptionFlash)->not->toHaveKey('actionableErrors');
+
+    // Direct FormSubmissionResult::toFlashPayload() omits empty feedback buckets and emits non-empty plain arrays.
+    $plain = new FormSubmissionResult(
+        postSubmit: PostSubmitBehavior::StayAndRehydrate,
+        initialValues: ['discount' => 45],
+        warnings: ['discount' => ['Warn']],
+    );
+    $plainFlash = $plain->toFlashPayload('plain-form');
+    expect($plainFlash['warnings'])->toBe(['discount' => ['Warn']]);
+    expect($plainFlash)->not->toHaveKey('positive');
+    expect($plainFlash)->not->toHaveKey('info');
+});
+
+it('reads acknowledged_warnings only from the POST body and caps raw inspected elements at 200', function (): void {
+    $user = TestUser::query()->create(['name' => 'Ack Guard User', 'email' => 'ack-guard@test.local']);
+
+    $form = new class extends AbstractForm
+    {
+        public function id(): string
+        {
+            return 'ack-body-guard-form';
+        }
+
+        public function configure(FormConfig $config): void
+        {
+            $config->endpoint('/ack-body-guard', 'POST')
+                ->softValidationMode(SoftValidationMode::RequireAcknowledgement);
+        }
+
+        public function schema(): array
+        {
+            return [
+                NumberInput::make('discount')
+                    ->label('Discount')
+                    ->softRules(['lte:30'])
+                    ->softValidationMessages(['lte' => 'Ack required warning.']),
+            ];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return FormSubmissionResult::stayAndRehydrate(initialValues: $data);
+        }
+    };
+
+    $expectedToken = SoftValidator::tokenFor('discount', 'Ack required warning.');
+    $token = $form->toInertiaProps(softWarningRequestFor($user))['contextToken'];
+
+    // Query string token on POST MUST be ignored.
+    $queryReq = Request::create('/ack-body-guard?acknowledged_warnings[]='.urlencode($expectedToken), 'POST', [
+        'discount' => 45,
+    ]);
+    $queryReq->headers->set('Accept', 'application/json');
+    $queryReq->headers->set('X-Form-Context-Token', $token);
+    $queryReq->setUserResolver(static fn (): TestUser => $user);
+
+    expect(static fn () => $form->submit($queryReq))->toThrow(FormValidationException::class);
+
+    // 200 non-string leading elements push a trailing valid token past the raw inspection cap.
+    $paddedTokens = [...array_fill(0, 200, 123), $expectedToken];
+    $jsonReq = Request::create(
+        '/ack-body-guard',
+        'POST',
+        [],
+        [],
+        [],
+        ['CONTENT_TYPE' => 'application/json', 'HTTP_ACCEPT' => 'application/json'],
+        json_encode(['discount' => 45, 'acknowledged_warnings' => $paddedTokens], JSON_THROW_ON_ERROR),
+    );
+    $jsonReq->headers->set('X-Form-Context-Token', $token);
+    $jsonReq->setUserResolver(static fn (): TestUser => $user);
+
+    expect(static fn () => $form->submit($jsonReq))->toThrow(FormValidationException::class);
+
+    // JSON body token within the first 200 raw entries succeeds.
+    $validJsonReq = Request::create(
+        '/ack-body-guard',
+        'POST',
+        [],
+        [],
+        [],
+        ['CONTENT_TYPE' => 'application/json', 'HTTP_ACCEPT' => 'application/json'],
+        json_encode(['discount' => 45, 'acknowledged_warnings' => [$expectedToken]], JSON_THROW_ON_ERROR),
+    );
+    $validJsonReq->headers->set('X-Form-Context-Token', $token);
+    $validJsonReq->setUserResolver(static fn (): TestUser => $user);
+
+    expect($form->submit($validJsonReq)->getStatusCode())->toBe(200);
+});
+
+it('supports TestableForm 2D.2 feedback, acknowledgement, and actionable error assertions', function (): void {
+    $user = TestUser::query()->create(['name' => 'Testable 2D2', 'email' => 'testable-2d2@test.local']);
+
+    $formClass = new class extends AbstractForm
+    {
+        public function id(): string
+        {
+            return 'testable-2d2-form';
+        }
+
+        public function configure(FormConfig $config): void
+        {
+            $config->endpoint('/testable-2d2', 'POST')
+                ->softValidationMode(SoftValidationMode::RequireAcknowledgement);
+        }
+
+        public function schema(): array
+        {
+            return [
+                TextInput::make('email')
+                    ->label('Email')
+                    ->required()
+                    ->rules(['email'])
+                    ->actionableMessages([
+                        'email' => ActionableError::make('Enter a valid :attribute.')
+                            ->action('Sign in instead', '/login'),
+                    ]),
+                TextInput::make('username')
+                    ->label('Username')
+                    ->required()
+                    ->positiveMessage('Username is available')
+                    ->infoMessage('Shown publicly'),
+                NumberInput::make('discount')
+                    ->label('Discount')
+                    ->required()
+                    ->rules(['numeric'])
+                    ->softRules(['lte:30'])
+                    ->softValidationMessages(['lte' => 'Discount :input% exceeds 30%.']),
+            ];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            if (($data['username'] ?? '') === 'external_fail') {
+                $this->addExternalError(
+                    '_form',
+                    ActionableError::make('Gateway timeout.')
+                        ->eventAction('Retry payment', 'retry-payment'),
+                );
+            }
+
+            return FormSubmissionResult::stayAndRehydrate(initialValues: $data);
+        }
+    };
+
+    $testable = $formClass::test()->actingAs($user);
+
+    // Precognition validate captures actionable errors, warnings, positive, and info feedback.
+    $testable->fill([
+        'email' => 'bad',
+        'username' => 'alice',
+        'discount' => 45,
+    ])
+        ->validate()
+        ->assertHasErrors(['email'])
+        ->assertHasActionableError('email', 'Sign in instead', '/login', messageContains: 'valid email')
+        ->assertHasWarnings(['discount' => '45% exceeds 30%'])
+        ->assertHasPositiveFeedback(['username' => 'available'])
+        ->assertHasInfoFeedback(['username' => 'publicly']);
+
+    // First submit blocked by require_acknowledgement warning.
+    $testable->fill(['email' => 'alice@example.test'])
+        ->submit()
+        ->assertHasErrors(['_warnings'])
+        ->assertHasWarnings(['discount' => '45% exceeds 30%'])
+        ->assertHasPositiveFeedback(['username'])
+        ->assertHasInfoFeedback(['username']);
+
+    // Acknowledge warning for 45, edit to 60 -> stale token rejected!
+    $testable->acknowledgeWarnings()
+        ->fill(['discount' => 60])
+        ->submit()
+        ->assertHasErrors(['_warnings'])
+        ->assertHasWarnings(['discount' => '60% exceeds 30%']);
+
+    // Acknowledge fresh token for 60 -> succeeds and retains positive/info/warnings.
+    $testable->acknowledgeWarnings()
+        ->submit()
+        ->assertSuccessful()
+        ->assertHasNoErrors()
+        ->assertHasWarnings(['discount' => '60% exceeds 30%'])
+        ->assertHasPositiveFeedback(['username' => 'available'])
+        ->assertHasInfoFeedback(['username' => 'publicly']);
+
+    // External error captured inside TestableForm::submit().
+    $externalTestable = $formClass::test()->actingAs($user);
+    $externalTestable->fill([
+        'email' => 'alice@example.test',
+        'username' => 'external_fail',
+        'discount' => 10,
+    ])
+        ->submit()
+        ->assertHasNoWarnings()
+        ->assertHasErrors(['_form'])
+        ->assertHasActionableError('_form', 'Retry payment', actionEvent: 'retry-payment', messageContains: 'timeout');
 });

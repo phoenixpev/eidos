@@ -54,6 +54,8 @@ return [
         'use_precognition' => true,
         'debounce_ms' => 350,
         'bail_by_default' => false,
+        'soft_mode' => 'informational',
+        'precognition_feedback_max_bytes' => 4096,
     ],
 
     'drafts' => [
