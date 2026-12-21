@@ -494,12 +494,7 @@ final class TempUploadLedger implements TempUploadRepositoryContract
             return null;
         }
 
-        $manager = $this->container->make('db');
-        if ($manager instanceof ConnectionResolverInterface) {
-            return $manager->connection();
-        }
-
-        return null;
+        return $this->container->make('db')->connection();
     }
 
     private function dispatchEvent(object $event): void
