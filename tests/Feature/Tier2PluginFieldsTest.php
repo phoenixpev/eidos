@@ -814,17 +814,21 @@ it('round-trips KeyValue storeAsMap between model hydration and submit dehydrati
         ['key' => 'region', 'value' => 'us-east-1'],
     ]);
 
+    $emptyToken = (string) Tier2PluginKeyValueMapForm::make()
+        ->toInertiaProps(tier2RequestFor($user, '/tier2-plugin-kv-map-form', 'kv-submit-empty'))['contextToken'];
     $emptyReq = Request::create('/tier2-plugin-kv-map-form', 'POST', [
         'metadata' => [],
     ]);
-    $emptyReq->headers->set('X-Form-Context-Token', $token);
+    $emptyReq->headers->set('X-Form-Context-Token', $emptyToken);
     $emptyReq->setUserResolver(static fn (): TestUser => $user);
     expect(Tier2PluginKeyValueMapForm::make()->submit($emptyReq)['metadata'])->toBe([]);
 
+    $nullToken = (string) Tier2PluginKeyValueMapForm::make()
+        ->toInertiaProps(tier2RequestFor($user, '/tier2-plugin-kv-map-form', 'kv-submit-null'))['contextToken'];
     $nullReq = Request::create('/tier2-plugin-kv-map-form', 'POST', [
         'metadata' => null,
     ]);
-    $nullReq->headers->set('X-Form-Context-Token', $token);
+    $nullReq->headers->set('X-Form-Context-Token', $nullToken);
     $nullReq->setUserResolver(static fn (): TestUser => $user);
     expect(Tier2PluginKeyValueMapForm::make()->submit($nullReq)['metadata'])->toBeNull();
 });
@@ -1101,6 +1105,7 @@ it('authorizes RichText @Mentions HTTP POST via ContextTokenPayload allowedProvi
 
     // Missing context token returns 403.
     $this->actingAs($user)
+        ->withoutHeader('X-Form-Context-Token')
         ->postJson('/_form-builder/tier2-plugin-mentions-form/fields/body.__mentions/options', ['search' => 'Alice'])
         ->assertForbidden();
 });

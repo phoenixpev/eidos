@@ -1004,13 +1004,17 @@ namespace {
     {
         public ?IsolatedSpatieFileAdder \$lastAdder = null;
 
-        public function __construct(private IsolatedSpatieMediaItem \$item)
+        public function __construct(private ?IsolatedSpatieMediaItem \$item = null)
         {
             parent::__construct();
         }
 
         public function addMedia(string \$file): object
         {
+            if (\$this->item === null) {
+                throw new \LogicException('IsolatedHasMediaProject requires a media item before calling addMedia().');
+            }
+
             \$this->lastAdder = new IsolatedSpatieFileAdder(\$file, \$this->item);
 
             return \$this->lastAdder;
