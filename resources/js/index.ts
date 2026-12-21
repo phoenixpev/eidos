@@ -25,6 +25,9 @@ export * from './engine/urlSafety';
 export {
     FormHttpError,
     DEFAULT_FETCH_TIMEOUT_MS,
+    CONTEXT_TOKEN_HEADER,
+    LOCALE_HEADER,
+    SERVER_TIME_HEADER,
     PRECOGNITION_FEEDBACK_HEADER,
     MAX_PRECOGNITION_FEEDBACK_HEADER_BYTES,
     isAbortError,
@@ -39,6 +42,12 @@ export {
     type FormFetchOptions,
     type ResolvedErrorAction,
 } from './engine/http';
+export {
+    DEFAULT_VALIDATION_DEBOUNCE_MS,
+    createValidationCoalescer,
+    type ValidationCoalescer,
+    type ValidationCoalescerOptions,
+} from './engine/validationCoalescer';
 export * from './engine/shortcuts';
 export * from './engine/csvImport';
 export {
@@ -84,6 +93,15 @@ export {
 } from './composables/useFormHistory';
 export * from './composables/useFormPresence';
 export * from './composables/usePartialCapture';
+export {
+    RECOVERABLE_ERROR_CODES,
+    NON_RETRYABLE_ERROR_CODES,
+    isRecoverableSessionError,
+    parseServerTimeHeader,
+    useSessionRecovery,
+    type UseSessionRecoveryOptions,
+    type UseSessionRecoveryReturn,
+} from './composables/useSessionRecovery';
 export {
     useFormTelemetry,
     type UseFormTelemetryOptions,
