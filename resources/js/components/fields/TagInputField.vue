@@ -274,6 +274,15 @@ function handleBlur(event: FocusEvent): void {
     emit('blur', event);
 }
 
+function handleContainerFocusOut(event: FocusEvent): void {
+    const related = event.relatedTarget as Node | null;
+    const container = event.currentTarget as HTMLElement | null;
+    if (!related || !container || !container.contains(related)) {
+        showSuggestions.value = false;
+        activeIndex.value = -1;
+    }
+}
+
 watch(
     () => filteredSuggestions.value.length,
     (count) => {
@@ -316,7 +325,7 @@ watch(
         :hide-chrome="true"
     >
         <template #default="{ describedBy, invalid, required: ariaRequired, inputClasses }">
-            <div data-tag-container class="relative space-y-1.5">
+            <div data-tag-container class="relative space-y-1.5" @focusout="handleContainerFocusOut">
                 <TagsInputRoot
                     :model-value="tags"
                     :disabled="isControlDisabled"
