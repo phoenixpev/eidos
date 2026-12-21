@@ -2,7 +2,7 @@ const CONTROL_CHAR_RE = /[\x00-\x1F\x7F]/;
 const DATA_IMAGE_BASE64_RE = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
 const NUMERIC_DIMENSION_RE = /^\d+(?:\.\d+)?$/;
 const SAFE_COLOR_RE =
-    /^(?:none|currentcolor|transparent|#[0-9a-f]{3,4}|#[0-9a-f]{6}|#[0-9a-f]{8}|rgba?\(\s*\d{1,3}(?:\.\d+)?%?(?:\s*,\s*|\s+)\d{1,3}(?:\.\d+)?%?(?:\s*,\s*|\s+)\d{1,3}(?:\.\d+)?%?(?:\s*(?:,|\/)\s*(?:0|1|0?\.\d+|\d{1,3}%))?\s*\)|hsla?\(\s*-?\d+(?:\.\d+)?(?:deg|rad|grad|turn)?(?:\s*,\s*|\s+)\d{1,3}(?:\.\d+)?%(?:\s*,\s*|\s+)\d{1,3}(?:\.\d+)?%(?:\s*(?:,|\/)\s*(?:0|1|0?\.\d+|\d{1,3}%))?\s*\)|oklch\(\s*\d+(?:\.\d+)?%?\s+\d+(?:\.\d+)?%?\s+-?\d+(?:\.\d+)?(?:deg|rad|grad|turn)?(?:\s*\/\s*(?:0|1|0?\.\d+|\d{1,3}%))?\s*\))$/i;
+    /^(?:none|currentcolor|transparent|[a-z]{3,24}|#[0-9a-f]{3,4}|#[0-9a-f]{6}|#[0-9a-f]{8}|rgba?\(\s*\d{1,3}(?:\.\d+)?%?(?:\s*,\s*|\s+)\d{1,3}(?:\.\d+)?%?(?:\s*,\s*|\s+)\d{1,3}(?:\.\d+)?%?(?:\s*(?:,|\/)\s*(?:0|1|0?\.\d+|\d{1,3}%))?\s*\)|hsla?\(\s*-?\d+(?:\.\d+)?(?:deg|rad|grad|turn)?(?:\s*,\s*|\s+)\d{1,3}(?:\.\d+)?%(?:\s*,\s*|\s+)\d{1,3}(?:\.\d+)?%(?:\s*(?:,|\/)\s*(?:0|1|0?\.\d+|\d{1,3}%))?\s*\)|oklch\(\s*\d+(?:\.\d+)?%?\s+\d+(?:\.\d+)?%?\s+-?\d+(?:\.\d+)?(?:deg|rad|grad|turn)?(?:\s*\/\s*(?:0|1|0?\.\d+|\d{1,3}%))?\s*\))$/i;
 const SVG_VIEWBOX_RE = /^-?\d+(?:\.\d+)?[\s,]+-?\d+(?:\.\d+)?[\s,]+\d+(?:\.\d+)?[\s,]+\d+(?:\.\d+)?$/;
 const SVG_PATH_D_RE = /^[MmLlHhVvCcSsQqTtAaZz0-9eE.,\s+\-]+$/;
 const SVG_POINTS_RE = /^[0-9eE.,\s+\-]+$/;
@@ -630,18 +630,18 @@ function serializeSvgChildren(
             const y1 = sanitizeSvgNumber(el.getAttribute('y1'));
             const x2 = sanitizeSvgNumber(el.getAttribute('x2'));
             const y2 = sanitizeSvgNumber(el.getAttribute('y2'));
-            if (x1 === null && y1 === null && x2 === null && y2 === null) {
+            if (x1 === null || y1 === null || x2 === null || y2 === null) {
                 continue;
             }
-            if (x1 !== null) shapeAttrs.push(`x1="${escapeXmlAttr(x1)}"`);
-            if (y1 !== null) shapeAttrs.push(`y1="${escapeXmlAttr(y1)}"`);
-            if (x2 !== null) shapeAttrs.push(`x2="${escapeXmlAttr(x2)}"`);
-            if (y2 !== null) shapeAttrs.push(`y2="${escapeXmlAttr(y2)}"`);
+            shapeAttrs.push(`x1="${escapeXmlAttr(x1)}"`);
+            shapeAttrs.push(`y1="${escapeXmlAttr(y1)}"`);
+            shapeAttrs.push(`x2="${escapeXmlAttr(x2)}"`);
+            shapeAttrs.push(`y2="${escapeXmlAttr(y2)}"`);
         } else if (localName === 'circle') {
             const cx = sanitizeSvgNumber(el.getAttribute('cx'));
             const cy = sanitizeSvgNumber(el.getAttribute('cy'));
             const r = sanitizeSvgNumber(el.getAttribute('r'), 0, MAX_DIMENSION);
-            if (r === null) {
+            if (r === null || Number(r) <= 0) {
                 continue;
             }
             if (cx !== null) shapeAttrs.push(`cx="${escapeXmlAttr(cx)}"`);
@@ -654,7 +654,7 @@ function serializeSvgChildren(
             const height = sanitizeSvgNumber(el.getAttribute('height'), 0, MAX_DIMENSION);
             const rx = sanitizeSvgNumber(el.getAttribute('rx'), 0, MAX_DIMENSION);
             const ry = sanitizeSvgNumber(el.getAttribute('ry'), 0, MAX_DIMENSION);
-            if (width === null || height === null) {
+            if (width === null || Number(width) <= 0 || height === null || Number(height) <= 0) {
                 continue;
             }
             if (x !== null) shapeAttrs.push(`x="${escapeXmlAttr(x)}"`);

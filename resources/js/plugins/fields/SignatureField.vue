@@ -92,6 +92,7 @@ const activeTab = shallowRef<'draw' | 'type'>('draw');
 const strokes = ref<Stroke[]>([]);
 const typedName = shallowRef<string>(props.modelValue?.typedName ?? '');
 const isDrawing = shallowRef(false);
+const isMounted = shallowRef(false);
 let activePointerId: number | null = null;
 let isUnmounted = false;
 
@@ -181,6 +182,9 @@ const safeExistingPreviewUrl = computed<string | null>(() => {
         return null;
     }
     if (/^data:image\/svg\+xml;base64,/i.test(url)) {
+        if (!isMounted.value) {
+            return null;
+        }
         const commaIndex = url.indexOf(',');
         const base64 = commaIndex >= 0 ? url.slice(commaIndex + 1) : '';
         if (base64.length === 0 || base64.length > Math.ceil((MAX_SVG_BYTES * 4) / 3) + 4) {
@@ -637,6 +641,7 @@ watch(
 );
 
 onMounted(() => {
+    isMounted.value = true;
     redrawCanvas();
 });
 
@@ -698,7 +703,7 @@ onBeforeUnmount(() => {
                             ref="drawTabEl"
                             type="button"
                             role="tab"
-                            data-slot="field-input"
+                            :data-slot="activeTab === 'draw' ? 'field-input' : undefined"
                             :aria-selected="activeTab === 'draw' ? 'true' : 'false'"
                             :aria-controls="drawPanelId"
                             :tabindex="activeTab === 'draw' ? 0 : -1"
@@ -841,7 +846,7 @@ onBeforeUnmount(() => {
                         :aria-describedby="describedBy"
                         :aria-invalid="invalid"
                         :aria-required="ariaRequired"
-                        data-slot="field-input"
+                        :data-slot="activeTab === 'type' ? 'field-input' : undefined"
                         class="border-fb-border bg-fb-surface text-fb-foreground rounded-[var(--radius-fb-input)] border px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
                         @input="handleTypedSignatureInput"
                         @focus="emit('focus', $event)"

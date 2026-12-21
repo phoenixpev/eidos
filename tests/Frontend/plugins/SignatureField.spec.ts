@@ -111,7 +111,9 @@ describe('SignatureField', () => {
         );
 
         const drawTab = wrapper.findAll('[role="tab"]')[0];
-        expect(drawTab?.attributes('data-slot')).toBe('field-input');
+        const drawFieldInputs = wrapper.findAll('[data-slot="field-input"]');
+        expect(drawFieldInputs).toHaveLength(1);
+        expect(drawFieldInputs[0]?.element).toBe(drawTab?.element);
 
         const canvas = wrapper.find('[data-slot="signature-canvas"]');
         expect(canvas.attributes('role')).toBe('img');
@@ -201,6 +203,9 @@ describe('SignatureField', () => {
         await nextTick();
         expect(typeTab?.attributes('aria-selected')).toBe('true');
 
+        const typeFieldInputs = wrapper.findAll('[data-slot="field-input"]');
+        expect(typeFieldInputs).toHaveLength(1);
+        expect(typeFieldInputs[0]?.element.tagName).toBe('INPUT');
         const typedInput = wrapper.find('input[data-slot="field-input"]');
         expect(typedInput.exists()).toBe(true);
         const placeholderSpan = wrapper.find('[data-slot="signature-typed-preview"] span');
@@ -302,6 +307,10 @@ describe('SignatureField', () => {
                 loading: false,
             },
         });
+
+        // Before post-mount tick, SVG preview is deferred for SSR hydration parity
+        expect(hydratedWrapper.find('img').exists()).toBe(false);
+        await nextTick();
 
         const img = hydratedWrapper.find('img');
         expect(img.exists()).toBe(true);

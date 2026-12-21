@@ -292,6 +292,27 @@ function writeSanitizedDom(
     return clean;
 }
 
+function scrubAndEmitContent(): void {
+    const el = editorRef.value;
+    if (!el) {
+        return;
+    }
+    const clean = writeSanitizedDom(el, el.innerHTML, { scrubIfUnsafe: true });
+    emitNormalized(clean);
+}
+
+function scrubUnsafeAndEmit(): void {
+    const el = editorRef.value;
+    if (!el) {
+        return;
+    }
+    const comparableRaw = el.innerHTML.replace(/ data-selected="true"/g, '');
+    const clean = writeSanitizedDom(el, el.innerHTML, { scrubIfUnsafe: true });
+    if (comparableRaw !== clean) {
+        emitNormalized(clean);
+    }
+}
+
 function emitCurrentContent(): void {
     const el = editorRef.value;
     if (!el) {
@@ -466,36 +487,40 @@ function toggleFormat(key: FormatKey): void {
         return;
     }
     if (key === 'link') {
+        if (linkPanelOpen.value) {
+            closeLinkPanel(true);
+            return;
+        }
         saveCurrentSelection();
         imagePanelOpen.value = false;
         linkError.value = null;
-        linkPanelOpen.value = !linkPanelOpen.value;
-        if (linkPanelOpen.value) {
-            void nextTick(() => {
-                if (isUnmounted || !linkPanelOpen.value) {
-                    return;
-                }
-                document.getElementById(linkInputId.value)?.focus();
-            });
-        }
+        linkPanelOpen.value = true;
+        void nextTick(() => {
+            if (isUnmounted || !linkPanelOpen.value) {
+                return;
+            }
+            document.getElementById(linkInputId.value)?.focus();
+        });
         return;
     }
     if (key === 'image') {
         if (!allowImages.value) {
             return;
         }
+        if (imagePanelOpen.value) {
+            closeImagePanel(true);
+            return;
+        }
         saveCurrentSelection();
         linkPanelOpen.value = false;
         imageError.value = null;
-        imagePanelOpen.value = !imagePanelOpen.value;
-        if (imagePanelOpen.value) {
-            void nextTick(() => {
-                if (isUnmounted || !imagePanelOpen.value) {
-                    return;
-                }
-                document.getElementById(imageUrlInputId.value)?.focus();
-            });
-        }
+        imagePanelOpen.value = true;
+        void nextTick(() => {
+            if (isUnmounted || !imagePanelOpen.value) {
+                return;
+            }
+            document.getElementById(imageUrlInputId.value)?.focus();
+        });
         return;
     }
 
@@ -601,10 +626,14 @@ function toggleFormat(key: FormatKey): void {
     emitCurrentContent();
 }
 
-function closeLinkPanel(returnFocus = true): void {
+function closeLinkPanel(returnFocus = true, options: { skipScrub?: boolean } = {}): void {
+    savedSelectionRange = null;
     linkPanelOpen.value = false;
     linkError.value = null;
     linkUrlInput.value = '';
+    if (!options.skipScrub) {
+        scrubUnsafeAndEmit();
+    }
     if (returnFocus) {
         editorRef.value?.focus();
     }
@@ -647,15 +676,19 @@ function insertLink(): void {
     nextFormats.add('link');
     activeFormats.value = nextFormats;
 
-    closeLinkPanel(true);
-    emitCurrentContent();
+    closeLinkPanel(true, { skipScrub: true });
+    scrubAndEmitContent();
 }
 
-function closeImagePanel(returnFocus = true): void {
+function closeImagePanel(returnFocus = true, options: { skipScrub?: boolean } = {}): void {
+    savedSelectionRange = null;
     imagePanelOpen.value = false;
     imageError.value = null;
     imageUrlInput.value = '';
     imageAltInput.value = '';
+    if (!options.skipScrub) {
+        scrubUnsafeAndEmit();
+    }
     if (returnFocus) {
         editorRef.value?.focus();
     }
@@ -741,9 +774,9 @@ function insertImage(): void {
         el.appendChild(img);
     }
 
-    closeImagePanel(true);
+    closeImagePanel(true, { skipScrub: true });
     selectImageElement(img);
-    emitCurrentContent();
+    scrubAndEmitContent();
 }
 
 function applyImageWidth(nextRawWidth: number): void {
@@ -995,10 +1028,8 @@ function insertMention(option: OptionItem): void {
     emitCurrentContent();
 }
 
-function handleToolbarMouseDown(event: MouseEvent, key: FormatKey): void {
-    if (key !== 'link' && key !== 'image') {
-        event.preventDefault();
-    }
+function handleToolbarMouseDown(event: MouseEvent): void {
+    event.preventDefault();
 }
 
 function handleEditorInput(): void {
@@ -1124,7 +1155,7 @@ function handleEditorFocus(event: FocusEvent): void {
 function handleEditorBlur(event: FocusEvent): void {
     closeMentions();
     const el = editorRef.value;
-    if (el) {
+    if (el && !linkPanelOpen.value && !imagePanelOpen.value) {
         const clean = writeSanitizedDom(el, el.innerHTML, { scrubIfUnsafe: true });
         emitNormalized(clean);
     }
@@ -1250,7 +1281,7 @@ onBeforeUnmount(() => {
                             "
                             :disabled="!isEditable"
                             :data-toolbar-action="btn.key"
-                            @mousedown="handleToolbarMouseDown($event, btn.key)"
+                            @mousedown="handleToolbarMouseDown"
                             @click="toggleFormat(btn.key)"
                         >
                             {{ btn.shortLabel }}
