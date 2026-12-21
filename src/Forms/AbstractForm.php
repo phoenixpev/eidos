@@ -9,12 +9,17 @@ use Eidos\Forms\Actions\AbstractAction;
 use Eidos\Forms\Actions\ActionArea;
 use Eidos\Forms\Conditions\StepBranchEvaluator;
 use Eidos\Forms\Contracts\ContainerContract;
+use Eidos\Forms\Contracts\DestinationDriverContract;
 use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\DataProviders\OptionContext;
 use Eidos\Forms\DataProviders\OptionItem;
 use Eidos\Forms\Drivers\Autosave\AutosaveKey;
 use Eidos\Forms\Drivers\Autosave\AutosaveManager;
+use Eidos\Forms\Drivers\Destination\DestinationManager;
+use Eidos\Forms\Drivers\Destination\DestinationPayload;
+use Eidos\Forms\Drivers\Destination\DestinationResult;
+use Eidos\Forms\Drivers\Destination\EloquentDestinationDriver;
 use Eidos\Forms\Drivers\Draft\DraftKey;
 use Eidos\Forms\Drivers\Draft\DraftManager;
 use Eidos\Forms\Enums\FormMode;
@@ -32,18 +37,24 @@ use Eidos\Forms\Fields\DateRangePicker;
 use Eidos\Forms\Fields\FileUpload;
 use Eidos\Forms\Fields\MultiSelect;
 use Eidos\Forms\Fields\TagInput;
+use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Formulas\FormulaAst;
 use Eidos\Forms\Formulas\FormulaEvaluator;
 use Eidos\Forms\Formulas\FormulaParser;
+use Eidos\Forms\Jobs\ProcessDeferredSubmissionJob;
 use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
+use Eidos\Forms\Persistence\DeferredSubmissionStore;
 use Eidos\Forms\Persistence\DtoHydrator;
 use Eidos\Forms\Persistence\EloquentPersister;
 use Eidos\Forms\Persistence\FormTransactionManager;
 use Eidos\Forms\Persistence\IdempotencyStore;
 use Eidos\Forms\Persistence\OptimisticLockGuard;
+use Eidos\Forms\Persistence\RevisionStore;
 use Eidos\Forms\Persistence\TempUploadStore;
+use Eidos\Forms\Pipelines\SubmissionContext;
+use Eidos\Forms\Pipelines\SubmissionPipeline;
 use Eidos\Forms\SchemaSerializer;
 use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\ContextTokenPayload;
@@ -52,12 +63,14 @@ use Eidos\Forms\Support\IdHelper;
 use Eidos\Forms\Support\PathResolver;
 use Eidos\Forms\Support\Redactor;
 use Eidos\Forms\Support\SchemaPatcher;
+use Eidos\Forms\Support\StateDiffer;
 use Eidos\Forms\Support\TenantContext;
 use Eidos\Forms\Testing\TestableForm;
 use Eidos\Forms\Validation\ActionableError;
 use Eidos\Forms\Validation\FormValidator;
 use Eidos\Forms\Validation\SoftValidator;
 use Illuminate\Container\Container as IlluminateContainer;
+use Illuminate\Contracts\Bus\Dispatcher as BusDispatcher;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\Relation;
@@ -78,7 +91,7 @@ abstract class AbstractForm
 {
     public const INTERNAL_KEYS = ['contextToken', '_contextToken', '_action', '_method', '_token', 'acknowledged_warnings'];
 
-    private const CLIENT_ONLY_AUTOSAVE_DRIVERS = ['local_storage', 'session_storage', 'null'];
+    private const CLIENT_ONLY_AUTOSAVE_DRIVERS = ['local_storage', 'session_storage', 'indexed_db', 'null'];
 
     private const MAX_BULK_RECORDS = 1000;
 
@@ -109,6 +122,12 @@ abstract class AbstractForm
 
     /** @var array<string, list<array{message: string, action: array{label: string, url: string|null, method: string, event: string|null, external: bool}|null}>> */
     private array $externalActionableErrors = [];
+
+    /** @var array{record: Model, except: list<string>, includeSensitive: bool}|null */
+    private ?array $cloneSource = null;
+
+    /** @var array<string, array{old: mixed, new: mixed}> */
+    private array $currentChanges = [];
 
     public static function make(mixed ...$args): static
     {
@@ -351,6 +370,7 @@ abstract class AbstractForm
     public function forRecord(Model $record): static
     {
         $this->record = $record;
+        $this->cloneSource = null;
 
         return $this;
     }
@@ -358,6 +378,41 @@ abstract class AbstractForm
     public function getRecord(): ?Model
     {
         return $this->record;
+    }
+
+    /**
+     * Hydrate initial create-mode values from an existing model without binding `$this->record`.
+     *
+     * @param  list<string>  $except
+     */
+    public function fillFromRecord(Model $source, array $except = [], bool $includeSensitive = false): static
+    {
+        $this->record = null;
+        $this->cloneSource = [
+            'record' => $source,
+            'except' => $except,
+            'includeSensitive' => $includeSensitive,
+        ];
+
+        return $this;
+    }
+
+    /**
+     * @return array{record: Model, except: list<string>, includeSensitive: bool}|null
+     */
+    public function getCloneSource(): ?array
+    {
+        return $this->cloneSource;
+    }
+
+    /**
+     * Return structured redacted field diffs computed during the current submission.
+     *
+     * @return array<string, array{old: mixed, new: mixed}>
+     */
+    public function getChanges(): array
+    {
+        return $this->currentChanges;
     }
 
     public function withDraft(?string $draftId = null): static
@@ -868,6 +923,7 @@ abstract class AbstractForm
         $this->bulkRecordIds = [];
         $this->bulkModes = [];
         $this->lastValidatedData = null;
+        $this->currentChanges = [];
 
         $nodes = $this->resolvedSchema();
 
@@ -1035,80 +1091,46 @@ abstract class AbstractForm
         }
         $persistable = $this->beforeSave($persistable);
 
-        $transactions = $container->make(FormTransactionManager::class);
-
-        $result = $transactions->run(function () use ($container, $config, $payload, $transactions, $authContext, $nodes, &$persistable, $validated, $validation, $expectsPlainJson): mixed {
-            if ($this->record !== null && $this->record->exists && $config->usesOptimisticLock()) {
-                $guard = $container->make(OptimisticLockGuard::class);
-
-                $guard->assertUnchanged(
-                    model: $this->record,
-                    expectedHash: $payload->optimisticLockHash,
-                    column: $config->getOptimisticLockColumn(),
-                );
-            }
-
-            $this->promoteUploads($container, $persistable, $payload, $transactions, $nodes);
-
-            $dtoClass = $config->getDtoClass();
-            if ($dtoClass !== null) {
-                $hydrator = $container->make(DtoHydrator::class);
-
-                if ($this->record !== null) {
-                    $this->persistRecord($container, $persistable, $validated, $authContext, $nodes);
-                }
-
-                $dto = $hydrator->hydrate($dtoClass, $persistable);
-
-                $handled = $this->handle($dto);
-            } else {
-                if ($this->record !== null) {
-                    $this->persistRecord($container, $persistable, $validated, $authContext, $nodes);
-                }
-
-                $handled = $this->handle($persistable);
-            }
-
-            if ($this->hasExternalErrors()) {
-                $external = $this->getExternalErrors();
-                $this->clearExternalErrors();
-
-                throw FormValidationException::fromFeedback(
-                    errors: $external['errors'],
-                    errorBag: $this->errorBag(),
-                    warnings: $validation['warnings'],
-                    requiredWarnings: $validation['requiredWarnings'],
-                    warningsRequireAcknowledgement: false,
-                    positive: $validation['positive'],
-                    info: $validation['info'],
-                    actionableErrors: $external['actionableErrors'],
-                    asJsonResponse: $expectsPlainJson,
-                    formId: $this->id(),
-                );
-            }
-
-            return $handled;
-        }, $this->record?->getConnectionName());
-
-        // Isolate post-commit hooks so failures after commit never prevent IdempotencyStore
-        // from persisting the replay payload and triggering duplicate writes on retry.
-        try {
-            $this->afterSave($result, $persistable);
-        } catch (\Throwable $exception) {
-            $this->logPostCommitWarning($container, 'Form afterSave hook failed after transaction commit.', $payload, $exception);
+        if ($config->isQueued() || $config->isDeferred()) {
+            return $this->enqueueDeferredSubmission(
+                container: $container,
+                config: $config,
+                request: $request,
+                payload: $payload,
+                serializer: $serializer,
+                authContext: $authContext,
+                validated: $validated,
+                persistable: $persistable,
+                originalState: $originalState,
+                actionName: $actionName,
+                matchedAction: $matchedAction,
+                warnings: $validation['warnings'],
+                positive: $validation['positive'],
+                info: $validation['info'],
+            );
         }
 
-        try {
-            $this->purgeDraftsAndAutosaves($container, $config, $payload->ownerKey, $subjectId, $payload->tenantId);
-        } catch (\Throwable $exception) {
-            $this->logPostCommitWarning($container, 'Failed to purge form drafts or autosaves after transaction commit.', $payload, $exception);
-        }
+        $actorRawId = $request->user()?->getAuthIdentifier();
+        $actorId = is_scalar($actorRawId) ? (string) $actorRawId : null;
 
-        try {
-            $this->dispatchSubmittedEvent($container, $payload, $subjectId, $actionName, $persistable);
-        } catch (\Throwable $exception) {
-            $this->logPostCommitWarning($container, 'Failed to dispatch FormSubmitted event after transaction commit.', $payload, $exception);
-        }
+        $result = $this->executeCoreSubmission(
+            container: $container,
+            config: $config,
+            payload: $payload,
+            nodes: $nodes,
+            authContext: $authContext,
+            validated: $validated,
+            persistable: $persistable,
+            originalState: $originalState,
+            actionName: $actionName,
+            actorId: $actorId,
+            originalSubjectId: $subjectId,
+            warnings: $validation['warnings'],
+            positive: $validation['positive'],
+            info: $validation['info'],
+            expectsPlainJson: $expectsPlainJson,
+            failOnDestinationError: false,
+        );
 
         return $this->buildPostSubmitOutcome(
             request: $request,
@@ -1123,6 +1145,660 @@ abstract class AbstractForm
             positive: $validation['positive'],
             info: $validation['info'],
         );
+    }
+
+    /**
+     * Execute a claimed deferred submission row inside ProcessDeferredSubmissionJob.
+     *
+     * @internal
+     *
+     * @param  array<string, mixed>  $decodedEnvelope
+     * @return array{message: string|null, receipt: array<string, mixed>|null, redirect: string|null}
+     */
+    public function processDeferredSubmission(
+        Container $container,
+        object $row,
+        array $decodedEnvelope,
+    ): array {
+        $this->clearExternalErrors();
+        $this->earlyEndOutcome = null;
+        $this->bulkRecordIds = [];
+        $this->bulkModes = [];
+        $this->currentChanges = [];
+
+        $config = $this->getConfig();
+        $nodes = $this->resolvedSchema();
+
+        $validated = isset($decodedEnvelope['validated']) && is_array($decodedEnvelope['validated'])
+            ? $decodedEnvelope['validated']
+            : [];
+        $persistable = isset($decodedEnvelope['persistable']) && is_array($decodedEnvelope['persistable'])
+            ? $decodedEnvelope['persistable']
+            : $validated;
+        $originalState = isset($decodedEnvelope['originalState']) && is_array($decodedEnvelope['originalState'])
+            ? $decodedEnvelope['originalState']
+            : [];
+        /** @var array<string, mixed> $validated */
+        /** @var array<string, mixed> $persistable */
+        /** @var array<string, mixed> $originalState */
+        $this->lastValidatedData = $validated;
+
+        $allowedUploads = [];
+        if (isset($decodedEnvelope['allowedUploads']) && is_array($decodedEnvelope['allowedUploads'])) {
+            foreach ($decodedEnvelope['allowedUploads'] as $uploadPath) {
+                if (is_string($uploadPath) && $uploadPath !== '') {
+                    $allowedUploads[] = $uploadPath;
+                }
+            }
+        }
+
+        $optimisticLockHash = isset($decodedEnvelope['optimisticLockHash']) && is_string($decodedEnvelope['optimisticLockHash'])
+            ? $decodedEnvelope['optimisticLockHash']
+            : null;
+
+        $tenantId = DeferredSubmissionStore::stringProperty($row, 'tenant_id');
+        $ownerKey = DeferredSubmissionStore::stringProperty($row, 'owner_key') ?? 'guest:default';
+        $idempotencyKey = DeferredSubmissionStore::stringProperty($row, 'idempotency_key') ?? (string) Str::uuid();
+        $actionName = DeferredSubmissionStore::stringProperty($row, 'action_name');
+        $actorId = DeferredSubmissionStore::stringProperty($row, 'actor_id');
+        $subjectType = DeferredSubmissionStore::stringProperty($row, 'subject_type');
+        $subjectId = DeferredSubmissionStore::stringProperty($row, 'subject_id');
+        $rawVersion = property_exists($row, 'form_version') ? $row->form_version : $this->version();
+        $formVersion = is_int($rawVersion) ? $rawVersion : (is_numeric($rawVersion) ? (int) $rawVersion : $this->version());
+
+        $now = Carbon::now()->getTimestamp();
+        $payload = new ContextTokenPayload(
+            v: 1,
+            purpose: 'form',
+            formClass: static::class,
+            formId: $this->id(),
+            version: $formVersion,
+            subjectType: $this->record !== null ? $this->record::class : $subjectType,
+            subjectId: $subjectId,
+            tenantId: $tenantId,
+            ownerKey: $ownerKey,
+            idempotencyKey: $idempotencyKey,
+            optimisticLockHash: $optimisticLockHash,
+            allowedProviders: [],
+            allowedUploads: $allowedUploads,
+            issuedAt: $now,
+            expiresAt: $now + 3600,
+        );
+
+        $authContext = [
+            'user' => null,
+            'record' => $this->record,
+            'form' => $this,
+            'request' => null,
+        ];
+
+        $result = $this->executeCoreSubmission(
+            container: $container,
+            config: $config,
+            payload: $payload,
+            nodes: $nodes,
+            authContext: $authContext,
+            validated: $validated,
+            persistable: $persistable,
+            originalState: $originalState,
+            actionName: $actionName,
+            actorId: $actorId,
+            originalSubjectId: $subjectId,
+            warnings: [],
+            positive: [],
+            info: [],
+            expectsPlainJson: true,
+            failOnDestinationError: true,
+        );
+
+        if ($result instanceof FormSubmissionResult) {
+            return [
+                'message' => $result->message,
+                'receipt' => $result->receipt !== null ? FormSubmissionResult::sanitizeReceipt($result->receipt) : null,
+                'redirect' => $result->response instanceof RedirectResponse ? $result->response->getTargetUrl() : null,
+            ];
+        }
+
+        if ($result instanceof RedirectResponse) {
+            return [
+                'message' => null,
+                'receipt' => null,
+                'redirect' => $result->getTargetUrl(),
+            ];
+        }
+
+        return [
+            'message' => null,
+            'receipt' => null,
+            'redirect' => null,
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $authContext
+     * @param  array<string, mixed>  $validated
+     * @param  array<string, mixed>  $persistable
+     * @param  array<string, mixed>  $originalState
+     * @param  array<string, list<string>>  $warnings
+     * @param  array<string, string>  $positive
+     * @param  array<string, string>  $info
+     * @return array{response: mixed, replay: array<string, mixed>}
+     */
+    private function enqueueDeferredSubmission(
+        Container $container,
+        FormConfig $config,
+        Request $request,
+        ContextTokenPayload $payload,
+        SchemaSerializer $serializer,
+        array $authContext,
+        array $validated,
+        array $persistable,
+        array $originalState,
+        ?string $actionName,
+        ?AbstractAction $matchedAction,
+        array $warnings,
+        array $positive,
+        array $info,
+    ): array {
+        $scheduledFor = null;
+        $status = 'queued';
+
+        if ($config->isDeferred() && $config->getDeferredScheduledForField() !== null) {
+            $rawSchedule = PathResolver::get($validated, $config->getDeferredScheduledForField());
+            $parsedSchedule = $this->parseDeferredSchedule($rawSchedule, $config->getTimezone());
+            if ($parsedSchedule !== null && $parsedSchedule->greaterThan(CarbonImmutable::now('UTC'))) {
+                $scheduledFor = $parsedSchedule;
+                $status = 'scheduled';
+            }
+        }
+
+        $user = $request->user();
+        $actorType = $user !== null ? $user::class : null;
+        $actorRawId = $user?->getAuthIdentifier();
+        $actorId = is_scalar($actorRawId) ? (string) $actorRawId : null;
+
+        $rawSubjectKey = $this->record?->getKey();
+        $enqueueSubjectId = is_int($rawSubjectKey) || is_string($rawSubjectKey)
+            ? $rawSubjectKey
+            : $payload->subjectId;
+
+        $store = $container->make(DeferredSubmissionStore::class);
+        $enqueued = $store->createOrFind(
+            tenantId: $payload->tenantId,
+            formKey: $this->id(),
+            formClass: static::class,
+            formVersion: $this->version(),
+            ownerKey: $payload->ownerKey,
+            actorType: $actorType,
+            actorId: $actorId,
+            subjectType: $this->record !== null ? $this->record::class : $payload->subjectType,
+            subjectId: $enqueueSubjectId,
+            actionName: $actionName,
+            idempotencyKey: $payload->idempotencyKey,
+            status: $status,
+            queueConnection: $config->getDeferredConnection(),
+            queueName: $config->getDeferredQueue(),
+            scheduledFor: $scheduledFor,
+            maxAttempts: $config->getDeferredMaxAttempts(),
+            envelope: [
+                'validated' => $validated,
+                'persistable' => $persistable,
+                'originalState' => $originalState,
+                'optimisticLockHash' => $payload->optimisticLockHash,
+                'allowedUploads' => $payload->allowedUploads,
+            ],
+        );
+
+        $row = $enqueued['row'];
+        $created = $enqueued['created'];
+        $submissionId = DeferredSubmissionStore::stringProperty($row, 'id') ?? '';
+        $rowStatus = DeferredSubmissionStore::stringProperty($row, 'status') ?? $status;
+        $rowScheduledFor = DeferredSubmissionStore::stringProperty($row, 'scheduled_for');
+
+        if ($created && $submissionId !== '') {
+            $job = new ProcessDeferredSubmissionJob(
+                deferredSubmissionId: $submissionId,
+                tenantId: $payload->tenantId !== null ? (string) $payload->tenantId : null,
+                tries: $config->getDeferredMaxAttempts(),
+                backoffSeconds: $config->getDeferredBackoff(),
+                timeout: $config->getDeferredTimeoutSeconds(),
+            );
+
+            if ($config->getDeferredConnection() !== null) {
+                $job->onConnection($config->getDeferredConnection());
+            }
+
+            if ($config->getDeferredQueue() !== null) {
+                $job->onQueue($config->getDeferredQueue());
+            }
+
+            if ($scheduledFor !== null) {
+                $job->delay($scheduledFor);
+            }
+
+            $job->afterCommit();
+
+            $dispatcher = $container->make(BusDispatcher::class);
+            $dispatcher->dispatch($job);
+        }
+
+        $routePrefix = trim($config->getRoutePrefix(), '/');
+        $statusEndpoint = "/{$routePrefix}/{$this->id()}/submissions/{$submissionId}/status";
+        $receiptMessage = $rowStatus === 'scheduled'
+            ? $this->translatedError($container, 'form-builder::form-builder.receipt.scheduled_message', [], 'Your submission has been scheduled for processing.')
+            : $this->translatedError($container, 'form-builder::form-builder.receipt.queued_message', [], 'Your submission has been queued for processing.');
+
+        $receipt = [
+            'title' => $this->translatedError($container, 'form-builder::form-builder.receipt.queued_title', [], 'Submission received'),
+            'message' => $receiptMessage,
+            'status' => $rowStatus,
+            'submissionId' => $submissionId,
+            'statusEndpoint' => $statusEndpoint,
+            'scheduledFor' => $rowScheduledFor !== null && $rowScheduledFor !== ''
+                ? CarbonImmutable::parse($rowScheduledFor, 'UTC')->setTimezone('UTC')->format(\DateTimeInterface::ATOM)
+                : $scheduledFor?->format(\DateTimeInterface::ATOM),
+            'submittedAt' => CarbonImmutable::now('UTC')->format(\DateTimeInterface::ATOM),
+            'allowNewSubmission' => true,
+            'printable' => true,
+        ];
+
+        $receiptResult = FormSubmissionResult::showReceipt(
+            receipt: $receipt,
+            message: $receiptMessage,
+        );
+
+        return $this->buildPostSubmitOutcome(
+            request: $request,
+            config: $config,
+            payload: $payload,
+            serializer: $serializer,
+            authContext: $authContext,
+            validated: $validated,
+            matchedAction: $matchedAction,
+            result: $receiptResult,
+            warnings: $warnings,
+            positive: $positive,
+            info: $info,
+        );
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $authContext
+     * @param  array<string, mixed>  $validated
+     * @param  array<string, mixed>  $persistable
+     * @param  array<string, mixed>  $originalState
+     * @param  array<string, list<string>>  $warnings
+     * @param  array<string, string>  $positive
+     * @param  array<string, string>  $info
+     */
+    private function executeCoreSubmission(
+        Container $container,
+        FormConfig $config,
+        ContextTokenPayload $payload,
+        array $nodes,
+        array $authContext,
+        array $validated,
+        array &$persistable,
+        array $originalState,
+        ?string $actionName,
+        ?string $actorId,
+        int|string|null $originalSubjectId,
+        array $warnings,
+        array $positive,
+        array $info,
+        bool $expectsPlainJson,
+        bool $failOnDestinationError,
+    ): mixed {
+        $this->currentChanges = StateDiffer::diff($originalState, $persistable, $this->getRedactedPaths());
+
+        /** @var list<array{name: string, driver: DestinationDriverContract, config: array<string, mixed>}> $inlineDestinations */
+        $inlineDestinations = [];
+        /** @var list<array{name: string, driver: DestinationDriverContract, config: array<string, mixed>}> $outboundDestinations */
+        $outboundDestinations = [];
+        $hasEloquentDestination = false;
+
+        $configuredDestinations = $config->getDestinations();
+        if ($configuredDestinations !== []) {
+            $destinationManager = $this->resolveDestinationManager($container);
+            foreach ($configuredDestinations as $entry) {
+                /** @var DestinationDriverContract $driver */
+                $driver = $destinationManager->driver($entry['driver']);
+                $resolvedEntry = [
+                    'name' => $entry['driver'],
+                    'driver' => $driver,
+                    'config' => $entry['config'],
+                ];
+
+                if ($driver->isTransactional()) {
+                    $inlineDestinations[] = $resolvedEntry;
+                    if ($driver instanceof EloquentDestinationDriver) {
+                        $hasEloquentDestination = true;
+                    }
+                } else {
+                    $outboundDestinations[] = $resolvedEntry;
+                }
+            }
+        }
+
+        $pipelineSteps = $config->getPipelineSteps();
+        $pipelineTransactional = $config->isPipelineTransactional();
+        $pipelineRunner = $pipelineSteps !== []
+            ? ($container->bound(SubmissionPipeline::class)
+                ? $container->make(SubmissionPipeline::class)
+                : new SubmissionPipeline($container))
+            : null;
+
+        $transactions = $container->make(FormTransactionManager::class);
+
+        $result = $transactions->run(function () use (
+            $container,
+            $config,
+            $payload,
+            $transactions,
+            $authContext,
+            $nodes,
+            &$persistable,
+            $validated,
+            $warnings,
+            $positive,
+            $info,
+            $expectsPlainJson,
+            $inlineDestinations,
+            $hasEloquentDestination,
+            $pipelineSteps,
+            $pipelineTransactional,
+            $pipelineRunner,
+            $actionName,
+        ): mixed {
+            if ($this->record !== null && $this->record->exists && $config->usesOptimisticLock()) {
+                $guard = $container->make(OptimisticLockGuard::class);
+
+                $guard->assertUnchanged(
+                    model: $this->record,
+                    expectedHash: $payload->optimisticLockHash,
+                    column: $config->getOptimisticLockColumn(),
+                );
+            }
+
+            $this->promoteUploads($container, $persistable, $payload, $transactions, $nodes);
+
+            $dtoClass = $config->getDtoClass();
+            $destination = function (SubmissionContext $ctx) use (
+                $container,
+                $dtoClass,
+                $payload,
+                $authContext,
+                $nodes,
+                &$persistable,
+                $validated,
+                $inlineDestinations,
+                $hasEloquentDestination,
+                $actionName,
+            ): mixed {
+                if ($dtoClass === null && is_array($ctx->data)) {
+                    /** @var array<string, mixed> $updatedData */
+                    $updatedData = $ctx->data;
+                    $persistable = $updatedData;
+                }
+
+                if ($this->record !== null && ! $hasEloquentDestination) {
+                    $this->persistRecord($container, $persistable, $validated, $authContext, $nodes);
+                    $ctx->record = $this->record;
+                }
+
+                if ($inlineDestinations !== []) {
+                    foreach ($inlineDestinations as $entry) {
+                        $destPayload = $this->buildDestinationPayload(
+                            payload: $payload,
+                            data: $persistable,
+                            changes: $this->currentChanges,
+                            actionName: $actionName,
+                            meta: [
+                                'validated' => $validated,
+                                'authContext' => [...$authContext, 'record' => $this->record],
+                            ],
+                        );
+                        $destResult = $entry['driver']->deliver($this, $destPayload, $entry['config']);
+                        if (! $destResult->ok) {
+                            throw new \RuntimeException(
+                                $destResult->message ?? "Transactional destination [{$entry['name']}] failed.",
+                            );
+                        }
+                    }
+
+                    $ctx->record = $this->record;
+                }
+
+                if ($dtoClass !== null) {
+                    $handleArg = $ctx->data instanceof $dtoClass
+                        ? $ctx->data
+                        : $container->make(DtoHydrator::class)->hydrate($dtoClass, $persistable);
+                    $handled = $this->handle($handleArg);
+                } else {
+                    $handled = $this->handle($persistable);
+                }
+
+                $ctx->result = $handled;
+
+                return $handled;
+            };
+
+            $initialContextData = $dtoClass !== null
+                ? $container->make(DtoHydrator::class)->hydrate($dtoClass, $persistable)
+                : $persistable;
+
+            $submissionContext = new SubmissionContext(
+                form: $this,
+                data: $initialContextData,
+                validated: $validated,
+                changes: $this->currentChanges,
+                record: $this->record,
+                tenantId: $payload->tenantId,
+                ownerKey: $payload->ownerKey,
+                idempotencyKey: $payload->idempotencyKey,
+                actionName: $actionName,
+            );
+
+            if ($pipelineRunner !== null && $pipelineTransactional) {
+                $handled = $pipelineRunner->run($submissionContext, $pipelineSteps, $destination);
+            } else {
+                $handled = $destination($submissionContext);
+            }
+
+            if ($this->hasExternalErrors()) {
+                $external = $this->getExternalErrors();
+                $this->clearExternalErrors();
+
+                throw FormValidationException::fromFeedback(
+                    errors: $external['errors'],
+                    errorBag: $this->errorBag(),
+                    warnings: $warnings,
+                    requiredWarnings: [],
+                    warningsRequireAcknowledgement: false,
+                    positive: $positive,
+                    info: $info,
+                    actionableErrors: $external['actionableErrors'],
+                    asJsonResponse: $expectsPlainJson,
+                    formId: $this->id(),
+                );
+            }
+
+            return $handled;
+        }, $this->record?->getConnectionName());
+
+        // Post-commit hooks (isolated so failures after DB commit never prevent idempotency caching).
+        if ($pipelineRunner !== null && ! $pipelineTransactional) {
+            try {
+                $postCommitContext = new SubmissionContext(
+                    form: $this,
+                    data: $persistable,
+                    validated: $validated,
+                    changes: $this->currentChanges,
+                    record: $this->record,
+                    tenantId: $payload->tenantId,
+                    ownerKey: $payload->ownerKey,
+                    idempotencyKey: $payload->idempotencyKey,
+                    actionName: $actionName,
+                    result: $result,
+                );
+                $result = $pipelineRunner->run(
+                    $postCommitContext,
+                    $pipelineSteps,
+                    static fn (SubmissionContext $ctx): mixed => $ctx->result,
+                );
+            } catch (\Throwable $exception) {
+                $this->logPostCommitWarning($container, 'Non-transactional submission pipeline failed after transaction commit.', $payload, $exception);
+            }
+        }
+
+        if ($config->revisionsEnabled() && $container->bound(RevisionStore::class)) {
+            try {
+                $container->make(RevisionStore::class)->record(
+                    form: $this,
+                    payload: $payload,
+                    persistable: $persistable,
+                    changes: $this->currentChanges,
+                    actionName: $actionName,
+                    actorId: $actorId,
+                );
+            } catch (\Throwable $exception) {
+                $this->logPostCommitWarning($container, 'Failed to record form revision after transaction commit.', $payload, $exception);
+            }
+        }
+
+        foreach ($outboundDestinations as $entry) {
+            $destResult = null;
+
+            try {
+                $destPayload = $this->buildDestinationPayload(
+                    payload: $payload,
+                    data: $persistable,
+                    changes: $this->currentChanges,
+                    actionName: $actionName,
+                );
+                $destResult = $entry['driver']->deliver($this, $destPayload, $entry['config']);
+                if (! $destResult->ok) {
+                    $this->logDestinationWarning($container, $entry['name'], $payload, $destResult);
+                }
+            } catch (\Throwable $exception) {
+                $this->logPostCommitWarning($container, "Outbound destination [{$entry['name']}] threw after transaction commit.", $payload, $exception);
+                if ($failOnDestinationError && ($entry['config']['fail_on_destination_error'] ?? false) === true) {
+                    throw $exception;
+                }
+
+                continue;
+            }
+
+            if (
+                $failOnDestinationError
+                && ! $destResult->ok
+                && ($entry['config']['fail_on_destination_error'] ?? false) === true
+            ) {
+                throw new \RuntimeException(
+                    $destResult->message ?? "Outbound destination [{$entry['name']}] delivery failed.",
+                );
+            }
+        }
+
+        try {
+            $this->afterSave($result, $this->currentChanges);
+        } catch (\Throwable $exception) {
+            $this->logPostCommitWarning($container, 'Form afterSave hook failed after transaction commit.', $payload, $exception);
+        }
+
+        try {
+            $this->purgeDraftsAndAutosaves($container, $config, $payload->ownerKey, $originalSubjectId, $payload->tenantId);
+        } catch (\Throwable $exception) {
+            $this->logPostCommitWarning($container, 'Failed to purge form drafts or autosaves after transaction commit.', $payload, $exception);
+        }
+
+        try {
+            $this->dispatchSubmittedEvent($container, $payload, $originalSubjectId, $actionName, $persistable);
+        } catch (\Throwable $exception) {
+            $this->logPostCommitWarning($container, 'Failed to dispatch FormSubmitted event after transaction commit.', $payload, $exception);
+        }
+
+        return $result;
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     * @param  array<string, array{old: mixed, new: mixed}>  $changes
+     * @param  array<string, mixed>  $meta
+     */
+    private function buildDestinationPayload(
+        ContextTokenPayload $payload,
+        array $data,
+        array $changes,
+        ?string $actionName,
+        array $meta = [],
+    ): DestinationPayload {
+        $rawKey = $this->record?->getKey();
+        $subjectId = is_int($rawKey) || is_string($rawKey) ? $rawKey : $payload->subjectId;
+
+        return new DestinationPayload(
+            formId: $this->id(),
+            formClass: static::class,
+            formVersion: $this->version(),
+            data: $data,
+            changes: $changes,
+            idempotencyKey: $payload->idempotencyKey,
+            ownerKey: $payload->ownerKey,
+            tenantId: $payload->tenantId,
+            subjectType: $this->record !== null ? $this->record::class : $payload->subjectType,
+            subjectId: $subjectId,
+            actionName: $actionName,
+            excludedFields: [],
+            meta: $meta,
+        );
+    }
+
+    private function resolveDestinationManager(Container $container): DestinationManager
+    {
+        if ($container->bound(FormBuilderRegistry::class)) {
+            return $container->make(FormBuilderRegistry::class)->destinationManager();
+        }
+
+        return $container->make(DestinationManager::class);
+    }
+
+    private function parseDeferredSchedule(mixed $value, string $timezone): ?CarbonImmutable
+    {
+        if ($value instanceof \DateTimeInterface) {
+            return CarbonImmutable::instance($value)->setTimezone('UTC');
+        }
+
+        if (! is_string($value) || trim($value) === '') {
+            return null;
+        }
+
+        try {
+            return CarbonImmutable::parse($value, $timezone)->setTimezone('UTC');
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    private function logDestinationWarning(
+        Container $container,
+        string $driverName,
+        ContextTokenPayload $payload,
+        DestinationResult $result,
+    ): void {
+        try {
+            if ($container->bound('log')) {
+                Log::warning('Outbound form destination delivery failed.', [
+                    'form_id' => $this->id(),
+                    'driver' => $driverName,
+                    'status_code' => $result->statusCode,
+                    'message' => $result->message,
+                    'idempotency_key_hash' => hash('sha256', $payload->idempotencyKey),
+                ]);
+            }
+        } catch (\Throwable) {
+            // Logging failure must never override the committed submission outcome.
+        }
     }
 
     /**
@@ -1490,11 +2166,13 @@ abstract class AbstractForm
 
         $freshInitialValues = $result instanceof FormSubmissionResult ? $result->initialValues : null;
         if ($freshInitialValues === null) {
-            if ($postSubmit === PostSubmitBehavior::ResetAndStay) {
+            if ($postSubmit === PostSubmitBehavior::ResetAndStay || $postSubmit === PostSubmitBehavior::ShowReceipt) {
                 $freshInitialValues = $serializer->extractDefaults($this, $authContext);
-                foreach ($matchedAction?->getPreserveFields() ?? [] as $fieldPath) {
-                    if (PathResolver::exists($validated, $fieldPath)) {
-                        PathResolver::set($freshInitialValues, $fieldPath, PathResolver::get($validated, $fieldPath));
+                if ($postSubmit === PostSubmitBehavior::ResetAndStay) {
+                    foreach ($matchedAction?->getPreserveFields() ?? [] as $fieldPath) {
+                        if (PathResolver::exists($validated, $fieldPath)) {
+                            PathResolver::set($freshInitialValues, $fieldPath, PathResolver::get($validated, $fieldPath));
+                        }
                     }
                 }
             } else {
@@ -1524,6 +2202,10 @@ abstract class AbstractForm
             $mergedInfo = [...$mergedInfo, ...$result->info];
         }
 
+        $sanitizedReceipt = $result instanceof FormSubmissionResult && $result->receipt !== null
+            ? FormSubmissionResult::sanitizeReceipt($result->receipt)
+            : null;
+
         $submissionResult = new FormSubmissionResult(
             postSubmit: $postSubmit,
             response: $result instanceof FormSubmissionResult ? $result->response : null,
@@ -1537,6 +2219,7 @@ abstract class AbstractForm
             warnings: $mergedWarnings,
             positive: $mergedPositive,
             info: $mergedInfo,
+            receipt: $sanitizedReceipt,
         );
 
         $flashPayload = $submissionResult->toFlashPayload($this->id());

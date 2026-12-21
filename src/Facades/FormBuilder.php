@@ -8,10 +8,12 @@ use Closure;
 use Eidos\Forms\Actions\AbstractAction;
 use Eidos\Forms\Contracts\AutosaveDriverContract;
 use Eidos\Forms\Contracts\ContainerContract;
+use Eidos\Forms\Contracts\DestinationDriverContract;
 use Eidos\Forms\Contracts\DraftDriverContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\OptionProviderContract;
 use Eidos\Forms\Drivers\Autosave\AutosaveManager;
+use Eidos\Forms\Drivers\Destination\DestinationManager;
 use Eidos\Forms\Drivers\Draft\DraftManager;
 use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
@@ -35,14 +37,20 @@ use Illuminate\Support\Facades\Facade;
  * @method static array<string, class-string<OptionProviderContract>> getOptionProviders()
  * @method static FormBuilderRegistry registerDraftDriver(string $name, Closure $callback)
  * @method static FormBuilderRegistry registerAutosaveDriver(string $name, Closure $callback)
+ * @method static FormBuilderRegistry registerDestinationDriver(string $name, Closure $callback)
  * @method static array<string, Closure> getDraftDrivers()
  * @method static array<string, Closure> getAutosaveDrivers()
+ * @method static array<string, Closure> getDestinationDrivers()
  * @method static DraftManager draftManager()
  * @method static AutosaveManager autosaveManager()
+ * @method static DestinationManager destinationManager()
  * @method static DraftDriverContract draftDriver(?string $name = null)
  * @method static AutosaveDriverContract autosaveDriver(?string $name = null)
+ * @method static DestinationDriverContract destinationDriver(?string $name = null)
  * @method static FormBuilderRegistry resolveTenantUsing(?Closure $callback)
  * @method static Closure|null getTenantResolverCallback()
+ * @method static FormBuilderRegistry initializeTenantForJobUsing(?Closure $callback)
+ * @method static Closure|null getJobTenantInitializer()
  * @method static int|string|null resolveTenantId(?Request $request = null)
  * @method static string schemaToken(class-string<AbstractForm> $formClass, ?Model $subject = null, ?Request $request = null)
  * @method static TestableForm test(class-string<AbstractForm> $formClass)

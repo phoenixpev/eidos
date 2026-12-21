@@ -51,6 +51,8 @@ return [
         'ttl_hours' => 72,
         'table' => 'form_autosaves',
         'purge_on_submit' => true,
+        'offline_queue' => false,
+        'cross_tab_sync' => false,
     ],
 
     'uploads' => [
@@ -73,6 +75,8 @@ return [
             'autosave' => '60,1',
             'drafts' => '60,1',
             'uploads' => '30,1',
+            'templates' => '60,1',
+            'revisions' => '60,1',
         ],
     ],
 
@@ -99,5 +103,48 @@ return [
     'chains' => [
         'store' => null, // Laravel cache store name (null = app default store)
         'ttl_minutes' => 120,
+    ],
+
+    'revisions' => [
+        'enabled' => false,
+        'table' => 'form_revisions',
+        'max_per_subject' => 100,
+    ],
+
+    'templates' => [
+        'enabled' => false,
+        'table' => 'form_templates',
+        'allow_shared' => false,
+        'max_per_owner' => 50,
+    ],
+
+    'deferred_submissions' => [
+        'table' => 'form_deferred_submissions',
+        'queue_connection' => env('FORM_BUILDER_QUEUE_CONNECTION'),
+        'queue' => env('FORM_BUILDER_QUEUE'),
+        'max_attempts' => 3,
+        'backoff' => [10, 60, 300],
+        'job_timeout_seconds' => 120,
+    ],
+
+    'destinations' => [
+        'default' => 'eloquent',
+        'webhook' => [
+            'signature_header' => 'X-Form-Builder-Signature',
+            'timestamp_tolerance_seconds' => 300,
+            'timeout_seconds' => 10,
+            'connect_timeout_seconds' => 5,
+            'retries' => 2,
+            'retry_delay_ms' => 250,
+            'max_payload_bytes' => 1_048_576,
+            'allow_http' => false,
+            'allow_private_networks' => false,
+            'allowed_ports' => [443],
+            'allowed_hosts' => [],
+            'blocked_cidrs' => [],
+        ],
+        'mail' => [
+            'mailer' => null,
+        ],
     ],
 ];

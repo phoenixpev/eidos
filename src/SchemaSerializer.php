@@ -52,7 +52,7 @@ use stdClass;
 
 final class SchemaSerializer
 {
-    private const CLIENT_ONLY_AUTOSAVE_DRIVERS = ['local_storage', 'session_storage', 'null'];
+    private const CLIENT_ONLY_AUTOSAVE_DRIVERS = ['local_storage', 'session_storage', 'indexed_db', 'null'];
 
     private readonly Container $container;
 
@@ -117,11 +117,20 @@ final class SchemaSerializer
             }
         }
 
-        // Initial values priority: explicit draft/restored override -> bound model -> defaults -> beforeFill/afterFill.
+        // Initial values priority: explicit draft/restored override -> bound model (or clone source) -> defaults -> beforeFill/afterFill.
         $defaults = $this->extractDefaults($form, $authContext);
+        $cloneSource = $subject === null ? $form->getCloneSource() : null;
         $modelData = $subject !== null
             ? $this->hydrateRecordState($form, $subject, $authContext)
-            : [];
+            : ($cloneSource !== null
+                ? $this->hydrateCloneState(
+                    form: $form,
+                    source: $cloneSource['record'],
+                    context: $authContext,
+                    except: $cloneSource['except'],
+                    includeSensitive: $cloneSource['includeSensitive'],
+                )
+                : []);
         $modelData = $form->beforeFill($modelData);
 
         $initialValues = $this->mergeArraysRecursive($defaults, $modelData);
@@ -288,6 +297,7 @@ final class SchemaSerializer
                 'filter' => $config->getFilter(),
                 'bulkEdit' => $config->getBulkEdit(),
                 'conversational' => $config->getConversational(),
+                'history' => $config->getHistoryConfig(),
             ],
             'validation' => [
                 'mode' => $config->getValidationMode()->value,
@@ -303,6 +313,9 @@ final class SchemaSerializer
                 'endpoint' => "/{$routePrefix}/{$formId}/autosave",
                 'ttlHours' => $config->getAutosaveTtlHours(),
                 'storageScope' => TenantContext::browserStorageScope($tenantId),
+                'subjectKey' => $subjectId !== null ? (string) $subjectId : null,
+                'offlineQueue' => $config->hasOfflineQueue(),
+                'crossTabSync' => $config->hasCrossTabSync(),
                 'pendingRestore' => $pendingRestore,
             ],
             'drafts' => [
@@ -310,6 +323,15 @@ final class SchemaSerializer
                 'activeDraftId' => $activeDraftId,
                 'endpoint' => "/{$routePrefix}/{$formId}/drafts",
                 'availableDrafts' => $availableDrafts,
+            ],
+            'templates' => [
+                'enabled' => $config->templatesEnabled(),
+                'allowShared' => $config->templatesAllowShared(),
+                'endpoint' => $config->templatesEnabled() ? "/{$routePrefix}/{$formId}/templates" : null,
+            ],
+            'revisions' => [
+                'enabled' => $config->revisionsEnabled(),
+                'endpoint' => $config->revisionsEnabled() ? "/{$routePrefix}/{$formId}/revisions" : null,
             ],
             'initialValues' => $initialValues === [] ? new stdClass : $initialValues,
             'readOnlyValues' => $readOnlyValues === [] ? new stdClass : $readOnlyValues,
@@ -335,6 +357,60 @@ final class SchemaSerializer
         ];
 
         $this->stripUnauthorizedValuesFromNodes($form->resolvedSchema(), $authContext, $values);
+    }
+
+    /**
+     * Collect unauthorized (`canSee(false)`) exact and wildcard dot paths for pruning flat diff maps.
+     *
+     * @return list<string>
+     */
+    public function getUnauthorizedPaths(AbstractForm $form, ?Request $request = null): array
+    {
+        $authContext = [
+            'user' => $request?->user(),
+            'record' => $form->getRecord(),
+            'form' => $form,
+            'request' => $request,
+        ];
+
+        $paths = [];
+        $this->collectUnauthorizedPathPatterns($form->resolvedSchema(), $authContext, null, $paths);
+
+        return array_values(array_unique($paths));
+    }
+
+    /**
+     * Hydrate initial create-mode values by cloning a source Eloquent model without binding it to the form.
+     *
+     * @param  array<string, mixed>  $context
+     * @param  list<string>  $except
+     * @return array<string, mixed>
+     */
+    public function hydrateCloneState(
+        AbstractForm $form,
+        Model $source,
+        array $context = [],
+        array $except = [],
+        bool $includeSensitive = false,
+    ): array {
+        $state = $this->hydrateRecordState($form, $source, $context);
+
+        if ($except !== []) {
+            /** @var array<string, mixed> $state */
+            $state = PathResolver::forgetAtPaths($state, $except);
+        }
+
+        if (! $includeSensitive) {
+            $redactedPaths = $form->getRedactedPaths();
+            if ($redactedPaths !== []) {
+                /** @var array<string, mixed> $state */
+                $state = PathResolver::forgetAtPaths($state, $redactedPaths);
+            }
+        }
+
+        $this->stripRepeaterPrimaryKeys($form->resolvedSchema(), $source, $state, null);
+
+        return $state;
     }
 
     /**
@@ -1298,6 +1374,141 @@ final class SchemaSerializer
         }
 
         $this->stripUnauthorizedRepeaterChildValues($nodes, $authContext, $data, null);
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $authContext
+     * @param  list<string>  $paths
+     */
+    private function collectUnauthorizedPathPatterns(
+        array $nodes,
+        array $authContext,
+        ?string $prefix,
+        array &$paths,
+    ): void {
+        foreach ($nodes as $node) {
+            if (! $this->nodeCanBeSeen($node, $authContext)) {
+                $this->recordUnauthorizedPaths($node, $prefix, $paths);
+
+                continue;
+            }
+
+            if ($node instanceof BlockBuilder) {
+                $blockPrefix = $this->joinPath($prefix, $node->getName()).'.*.'.$node->getDataKey();
+                foreach ($node->getBlocks() as $block) {
+                    if ($block->canBeSeen($authContext)) {
+                        $this->collectUnauthorizedPathPatterns($block->getSchema(), $authContext, $blockPrefix, $paths);
+                    }
+                }
+
+                continue;
+            }
+
+            if ($node instanceof Repeater) {
+                $repeaterPrefix = $this->joinPath($prefix, $node->getName()).'.*';
+                $this->collectUnauthorizedPathPatterns([...$node->getChildren(), ...$node->getPivotSchema()], $authContext, $repeaterPrefix, $paths);
+
+                continue;
+            }
+
+            if ($node instanceof ContainerContract) {
+                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
+                    ? $this->joinPath($prefix, $groupPrefix)
+                    : $prefix;
+
+                $this->collectUnauthorizedPathPatterns($node->getChildren(), $authContext, $nextPrefix, $paths);
+            }
+        }
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $state
+     */
+    private function stripRepeaterPrimaryKeys(
+        array $nodes,
+        Model $source,
+        array &$state,
+        ?string $prefix,
+    ): void {
+        foreach ($nodes as $node) {
+            if ($node instanceof BlockBuilder) {
+                $containerPath = $this->joinPath($prefix, $node->getName());
+                $items = PathResolver::get($state, $containerPath);
+                if (! is_array($items)) {
+                    continue;
+                }
+
+                $typeKey = $node->getTypeKey();
+                $dataKey = $node->getDataKey();
+                foreach ($items as $index => $item) {
+                    if (! is_array($item)) {
+                        continue;
+                    }
+
+                    $blockType = $item[$typeKey] ?? null;
+                    if (! is_string($blockType)) {
+                        continue;
+                    }
+
+                    $block = $node->getBlock($blockType);
+                    if ($block === null) {
+                        continue;
+                    }
+
+                    $itemData = $item[$dataKey] ?? null;
+                    if (! is_array($itemData)) {
+                        continue;
+                    }
+
+                    /** @var array<string, mixed> $itemData */
+                    $this->stripRepeaterPrimaryKeys($block->getSchema(), $source, $itemData, null);
+                    $item[$dataKey] = $itemData;
+                    $items[$index] = $item;
+                }
+
+                PathResolver::set($state, $containerPath, $items);
+
+                continue;
+            }
+
+            if ($node instanceof Repeater) {
+                $containerPath = $this->joinPath($prefix, $node->getName());
+                $rows = PathResolver::get($state, $containerPath);
+                if (! is_array($rows)) {
+                    continue;
+                }
+
+                $keyName = $this->resolveRepeaterKeyName($node, $source) ?? 'id';
+                $childNodes = [...$node->getChildren(), ...$node->getPivotSchema()];
+
+                foreach ($rows as $index => $row) {
+                    if (! is_array($row)) {
+                        continue;
+                    }
+
+                    unset($row['id'], $row[$keyName]);
+                    /** @var array<string, mixed> $row */
+                    $this->stripRepeaterPrimaryKeys($childNodes, $source, $row, null);
+                    $rows[$index] = $row;
+                }
+
+                PathResolver::set($state, $containerPath, $rows);
+
+                continue;
+            }
+
+            if ($node instanceof ContainerContract) {
+                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
+                    ? $this->joinPath($prefix, $groupPrefix)
+                    : $prefix;
+
+                $this->stripRepeaterPrimaryKeys($node->getChildren(), $source, $state, $nextPrefix);
+            }
+        }
     }
 
     /**
