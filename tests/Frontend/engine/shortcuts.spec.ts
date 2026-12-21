@@ -85,14 +85,100 @@ describe('shortcuts engine', () => {
             expect(parseShortcut('Mod+UnknownKey')).toBeNull();
         });
 
-        it('supports literal plus shortcuts via Plus alias or trailing ++', () => {
+        it('supports literal plus shortcuts via Plus alias and rejects raw ++ segments', () => {
             expect(parseShortcut('Mod+Plus')?.key).toBe('+');
-            expect(parseShortcut('Mod++')?.key).toBe('+');
-            expect(parseShortcut('Mod+Shift++')).toMatchObject({
+            expect(parseShortcut('Mod+Shift+Plus')).toMatchObject({
                 mod: true,
                 shift: true,
                 key: '+',
             });
+
+            expect(parseShortcut('Mod++')).toBeNull();
+            expect(parseShortcut('Mod+Shift++')).toBeNull();
+            expect(parseShortcut('+')).toBeNull();
+        });
+
+        it('supports the Insert named key alias when modified and rejects bare Insert', () => {
+            expect(parseShortcut('Mod+Insert')).toMatchObject({
+                mod: true,
+                key: 'Insert',
+            });
+            expect(parseShortcut('Insert')).toBeNull();
+        });
+
+        it('rejects control chars, empty segments, duplicate/conflicting modifiers, modifier-after-key, and browser-reserved combos', () => {
+            // Control characters
+            expect(parseShortcut('Mod+\nS')).toBeNull();
+            expect(parseShortcut('Mod+\tS')).toBeNull();
+            expect(parseShortcut('Mod+\x00S')).toBeNull();
+            expect(parseShortcut('Mod+S\x7F')).toBeNull();
+
+            // Empty + segments
+            expect(parseShortcut('Mod+ +S')).toBeNull();
+            expect(parseShortcut('Mod++S')).toBeNull();
+            expect(parseShortcut('+S')).toBeNull();
+
+            // Duplicate modifiers
+            expect(parseShortcut('Mod+Mod+S')).toBeNull();
+            expect(parseShortcut('Ctrl+Control+S')).toBeNull();
+            expect(parseShortcut('Meta+Cmd+S')).toBeNull();
+            expect(parseShortcut('Alt+Option+S')).toBeNull();
+            expect(parseShortcut('Shift+Shift+S')).toBeNull();
+
+            // Conflicting Mod with Ctrl or Meta (Ctrl+Meta remains allowed)
+            expect(parseShortcut('Mod+Ctrl+S')).toBeNull();
+            expect(parseShortcut('Mod+Meta+S')).toBeNull();
+            expect(parseShortcut('Mod+Cmd+S')).toBeNull();
+            expect(parseShortcut('Ctrl+Meta+S')).toMatchObject({
+                mod: false,
+                ctrl: true,
+                meta: true,
+                key: 's',
+            });
+
+            // Modifier-after-key
+            expect(parseShortcut('S+Mod')).toBeNull();
+            expect(parseShortcut('Mod+S+Shift')).toBeNull();
+            expect(parseShortcut('A+Ctrl+S')).toBeNull();
+
+            // Browser-reserved with primary modifier (no Alt, no Shift)
+            for (const key of ['W', 'T', 'N', 'Q', 'R', 'L', 'Tab']) {
+                expect(parseShortcut(`Mod+${key}`)).toBeNull();
+                expect(parseShortcut(`Ctrl+${key}`)).toBeNull();
+                expect(parseShortcut(`Meta+${key}`)).toBeNull();
+            }
+
+            // Browser-reserved with primary modifier + Shift (no Alt)
+            for (const key of ['W', 'T', 'N', 'Q', 'R', 'Tab']) {
+                expect(parseShortcut(`Mod+Shift+${key}`)).toBeNull();
+                expect(parseShortcut(`Ctrl+Shift+${key}`)).toBeNull();
+                expect(parseShortcut(`Meta+Shift+${key}`)).toBeNull();
+            }
+            // Mod+Shift+L is not reserved
+            expect(parseShortcut('Mod+Shift+L')).toMatchObject({
+                mod: true,
+                shift: true,
+                key: 'l',
+            });
+
+            // Mod+Alt+W (macOS Close All Windows) vs safe Mod+Alt+S / Ctrl+Alt+S
+            expect(parseShortcut('Mod+Alt+W')).toBeNull();
+            expect(parseShortcut('Mod+Alt+S')).toMatchObject({
+                mod: true,
+                alt: true,
+                key: 's',
+            });
+            expect(parseShortcut('Ctrl+Alt+S')).toMatchObject({
+                ctrl: true,
+                alt: true,
+                key: 's',
+            });
+
+            // Alt-only reserved OS/browser combos
+            expect(parseShortcut('Alt+Tab')).toBeNull();
+            expect(parseShortcut('Alt+Shift+Tab')).toBeNull();
+            expect(parseShortcut('Alt+F4')).toBeNull();
+            expect(parseShortcut('Alt+Shift+F4')).toBeNull();
         });
     });
 
@@ -158,6 +244,9 @@ describe('shortcuts engine', () => {
                 'Control+Shift+Enter Meta+Shift+Enter',
             );
             expect(toAriaKeyShortcuts('Mod+Space')).toBe('Control+Space Meta+Space');
+            expect(toAriaKeyShortcuts('Mod+Plus')).toBe('Control+Plus Meta+Plus');
+            expect(toAriaKeyShortcuts('Ctrl+Plus')).toBe('Control+Plus');
+            expect(toAriaKeyShortcuts('Mod+Insert')).toBe('Control+Insert Meta+Insert');
         });
 
         it('formats explicit modifiers and bare allowlisted keys', () => {
@@ -188,6 +277,9 @@ describe('shortcuts engine', () => {
             expect(formatShortcutDisplay('Escape', false)).toBe('Esc');
             expect(formatShortcutDisplay('Mod+Space', true)).toBe('⌘Space');
             expect(formatShortcutDisplay('Mod+Space', false)).toBe('Ctrl+Space');
+            expect(formatShortcutDisplay('Mod+Plus', true)).toBe('⌘+');
+            expect(formatShortcutDisplay('Mod+Plus', false)).toBe('Ctrl+Plus');
+            expect(formatShortcutDisplay('Mod+Insert', false)).toBe('Ctrl+Insert');
             expect(formatShortcutDisplay('s', false)).toBe('');
         });
     });

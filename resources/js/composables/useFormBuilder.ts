@@ -365,6 +365,7 @@ export function useFormBuilder(
     const activeActionName = shallowRef<string | null>(null);
     const activeStep = shallowRef<string | null>(null);
     const pendingConfirmAction = shallowRef<ActionSchema | null>(null);
+    let pendingConfirmCallback: (() => void) | null = null;
     let confirmingPending = false;
 
     const liveValidationTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -946,6 +947,7 @@ export function useFormBuilder(
         dirtyGuard.resetBypass();
         if (!confirmingPending) {
             pendingConfirmAction.value = null;
+            pendingConfirmCallback = null;
         }
     }
 
@@ -1341,14 +1343,22 @@ export function useFormBuilder(
         reset();
     }
 
-    async function requestAction(action: ActionSchema): Promise<void> {
+    async function requestAction(
+        action: ActionSchema,
+        requestOptions?: { onConfirmed?: () => void },
+    ): Promise<void> {
+        if (schema.value.mode === 'view') {
+            return;
+        }
         if (action.confirm) {
             if (pendingConfirmAction.value !== null) {
                 return;
             }
             pendingConfirmAction.value = action;
+            pendingConfirmCallback = requestOptions?.onConfirmed ?? null;
             return;
         }
+        requestOptions?.onConfirmed?.();
         await executeAction(action);
     }
 
@@ -1357,8 +1367,11 @@ export function useFormBuilder(
         if (!action || confirmingPending) {
             return;
         }
+        const onConfirmed = pendingConfirmCallback;
+        pendingConfirmCallback = null;
         confirmingPending = true;
         try {
+            onConfirmed?.();
             await executeAction(action);
         } finally {
             confirmingPending = false;
@@ -1373,6 +1386,7 @@ export function useFormBuilder(
             return;
         }
         pendingConfirmAction.value = null;
+        pendingConfirmCallback = null;
     }
 
     async function executeAction(action: ActionSchema): Promise<void> {
@@ -1454,6 +1468,7 @@ export function useFormBuilder(
             }
             pendingDraftAborts.clear();
             pendingConfirmAction.value = null;
+            pendingConfirmCallback = null;
         });
     }
 

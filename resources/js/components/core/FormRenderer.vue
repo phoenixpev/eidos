@@ -34,6 +34,7 @@ import {
     FORM_SLOTS_KEY,
     FORM_VIEW_MODE_KEY,
     createMergedRegistry,
+    handleFormSubmit,
 } from './FormProvider.vue';
 import FormView from './FormView.vue';
 import FormWizard from './FormWizard.vue';
@@ -299,7 +300,7 @@ defineExpose({
             :data-density="effectiveDensity"
             :class="rootClasses"
             novalidate
-            @submit.prevent="runtime.submit()"
+            @submit.prevent="handleFormSubmit(runtime)"
         >
             <AutosaveBanner />
 
@@ -343,7 +344,7 @@ defineExpose({
         :data-density="effectiveDensity"
         :class="rootClasses"
         novalidate
-        @submit.prevent="runtime.submit()"
+        @submit.prevent="handleFormSubmit(runtime)"
     >
         <slot v-if="props.schema.mode === 'freeform'" v-bind="slotScope" />
 
