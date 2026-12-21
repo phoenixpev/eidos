@@ -17,6 +17,7 @@ use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Validation\Factory as ValidatorFactory;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Session\Store;
 
 final class OptionsController
 {
@@ -27,6 +28,14 @@ final class OptionsController
 
     public function __invoke(Request $request, string $formKey, string $field): JsonResponse
     {
+        if ($request->hasSession()) {
+            $session = $request->session();
+            if ($session instanceof Store) {
+                // Keep flash data from a concurrent 302 submit intact for the follow-up GET.
+                $session->reflash();
+            }
+        }
+
         $context = $request->attributes->get(VerifyFormContextToken::CONTEXT_ATTRIBUTE);
         if (! $context instanceof ContextTokenPayload) {
             return new JsonResponse([
