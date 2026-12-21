@@ -65,6 +65,7 @@ return new class extends Migration
             $table->index(['tenant_id', 'form_key', 'status', 'submitted_at'], 'fb_submissions_status_idx');
             $table->index(['processing_status', 'release_at'], 'fb_submissions_proc_idx');
             $table->index(['submitter_type', 'submitter_id'], 'fb_submissions_submitter_idx');
+            $table->index(['transient', 'submitted_at'], 'fb_submissions_transient_idx');
 
             if (in_array($driver, ['mysql', 'mariadb'], true)) {
                 $table->fullText('search_text', 'fb_submissions_search_ft');
@@ -112,7 +113,7 @@ return new class extends Migration
             return 'simple';
         }
 
-        if (! is_string($config) || preg_match('/\A[a-z_][a-z0-9_]*\z/', $config) !== 1) {
+        if (! is_string($config) || preg_match('/\A[a-z][a-z0-9_]{0,62}\z/', $config) !== 1) {
             throw new InvalidArgumentException(
                 'Configured form-builder.submissions.search.postgres_config must be a valid lowercase PostgreSQL text search configuration identifier.',
             );

@@ -26,6 +26,7 @@ return new class extends Migration
             $table->timestamps();
 
             $table->index(['form_key', 'form_version'], 'fb_schema_versions_key_ver_idx');
+            $table->index(['first_seen_at', 'id'], 'fb_schema_versions_seen_id_idx');
         });
     }
 
