@@ -9,17 +9,20 @@ The repository ships a Composer package (`eidos/laravel-forms`) and a companion 
 `eidos/laravel-forms` ships:
 
 - 21 input fields (`text`, `password`, `textarea`, `number`, `currency`, `hidden`, `select`, `multi-select`, `combobox`, `checkbox`, `checkbox-group`, `radio-group`, `toggle`, `segmented-control`, `tag-input`, `date`, `time`, `datetime`, `date-range`, `file`, `image`) and 5 display elements (`alert`, `heading`, `paragraph`, `divider`, `summary`)
-- 10 layout containers (`grid`, `columns`, `flex`, `section`, `fieldset`, `group`, `tabs`, `step`, `repeater`, `table_repeater`)
-- Single-page, multi-step wizard, modal, slide-over, view, and freeform rendering modes
-- Conditional visibility, disabled/readonly/required rules, dynamic overrides, and remote option providers
-- Laravel Precognition validation (`on_submit`, `on_blur`, `per_field`, `blur_then_live`, `per_step`) with per-form error bags
-- Explicit drafts, browser and server autosave, asynchronous temporary uploads with transactional rollback cleanup, optimistic locking, idempotent submissions, and encrypted context tokens
-- Multi-tenant isolation across context tokens, drafts, autosaves, browser storage, temporary uploads, idempotency keys, rate limiters, and events
+- 11 layout containers (`grid`, `columns`, `flex`, `section`, `fieldset`, `group`, `tabs`, `step`, `repeater`, `table_repeater`, `block_builder`)
+- 9 rendering modes (`single_page`, `multi_step`, `modal`, `slide_over`, `view`, `freeform`, `filter`, `bulk_edit`, `conversational`), plus `split_preview` layout and `outlineSidebar` navigation
+- Conditional visibility, disabled/readonly/required rules, dynamic overrides, reactive formulas, answer piping (`{{ field }}`), remote option providers, field lookups, and nested inline create-option modals
+- Laravel Precognition validation (`on_submit`, `on_blur`, `per_field`, `blur_then_live`, `per_step`) with per-form error bags, soft warnings, positive/informational feedback, and actionable/external errors
+- Explicit drafts, browser (`local_storage`, `session_storage`, `indexed_db`) and server autosave, offline queue, cross-tab sync, client undo/redo history, CSV/TSV repeater import, asynchronous temporary uploads with transactional rollback cleanup, optimistic locking, idempotent submissions, and encrypted context tokens
+- Record cloning (`fillFromRecord`), structured change diffs (`getChanges`), server-side revisions, reusable form templates, receipt screens, composable submission pipelines, multi-destination delivery (`eloquent`, SSRF-hardened `webhook`, `mail`), and queued/deferred background jobs
+- Schema patching (`SchemaPatcher` / `mergeSchema`), cross-form chains (`FormChain`), inline single-field editing (`<FormFieldInline>`), routable modals (`useFormModal`), and deep-link field spotlight (`useFieldSpotlight`)
+- Multi-tenant isolation across context tokens, drafts, autosaves, browser storage, temporary uploads, chains, templates, revisions, deferred submissions, idempotency keys, rate limiters, and events
 - Form-scoped keyboard shortcuts (`Mod+Enter`, `Mod+S`, `Escape`, and per-action bindings) with WCAG 2.1.4 validation and `aria-keyshortcuts`
 - JSON Schema Draft 2020-12 and OpenAPI 3.1.0 schema export (`toJsonSchema()`, `toOpenApiSchema()`, `toOpenApiDocument()`, and `form-builder:export-schema`)
+- DX tooling (`form-builder:check`, `form-builder:types`, `form-builder:publish-component`, `AbstractForm::fakeData()`, `@eidos/laravel-forms/dev` inspector & playground, optional `@tanstack/vue-virtual` option virtualization, and `<FormSkeleton>`)
 - Eloquent model persistence, DTO hydration, the `TestableForm` Pest/PHPUnit helper, and Playwright E2E coverage
 
-### Out of scope for v1
+### Out of scope
 
 - Rich-text and specialized editor fields, visual drag-and-drop form builders, and enterprise workflow extensions are deferred to later phases.
 
@@ -27,14 +30,15 @@ The repository ships a Composer package (`eidos/laravel-forms`) and a companion 
 
 | Dependency | Constraint | Verified Version | Notes |
 | --- | --- | --- | --- |
-| PHP | `^8.4` | `8.4.28` | Requires `ext-fileinfo` and `ext-json` |
-| Laravel (`illuminate/*`) | `^11.0 \|\| ^12.0` | `12.77.0` | Verified against `laravel/framework` |
+| PHP | `^8.4` | `8.4.28` | Requires `ext-fileinfo` and `ext-json`; suggests `ext-curl` (SSRF-safe webhook DNS IP pinning & proxy disabling) and `ext-intl` (IDN/punycode normalization) |
+| Laravel (`illuminate/*`) | `^11.0 \|\| ^12.0` | `12.77.0` | Verified against `laravel/framework`; package requires `illuminate/{bus,cache,console,contracts,database,filesystem,http,mail,queue,routing,session,support,translation,validation}` |
 | `inertiajs/inertia-laravel` | `^2.0` | `2.0.28` | Server-side Inertia v2 adapter |
 | `@inertiajs/vue3` | `>=2.3.0 <3.0.0` | `2.3.29` | Pinned below v3 |
 | `vue` | `^3.5.0` | `3.5.48` | Composition API + `<script setup>` |
 | `reka-ui` | `^2.12.0` | `2.12.0` | Reka UI v2 primitives (`2.12.x`) |
 | `tailwindcss` | `^4.0.0` | `4.3.5` | Tailwind CSS v4 (`4.x`) |
 | `@lucide/vue` | `^1.0.0` | `1.94.0` | Optional peer dependency for `@eidos/laravel-forms/icons/lucide` |
+| `@tanstack/vue-virtual` | `^3.13.0` | `3.14.4` | Optional peer dependency for option-list virtualization (`> 50` options) |
 | `typescript` | `^5.9.3` | `5.9.3` | Keep below TypeScript 7.x; TS 7.x breaks `vue-tsc` (`@vue/language-core` requires `typescript: <7`) |
 
 ## Installation & Quickstart
@@ -46,13 +50,15 @@ composer require eidos/laravel-forms
 pnpm add @eidos/laravel-forms
 # Optional: icon support via resolveLucideIcon
 pnpm add @lucide/vue
+# Optional: virtualized option lists when > 50 options are rendered
+pnpm add @tanstack/vue-virtual
 ```
 
 *(Replace `pnpm add` with `npm install` if your application uses npm.)*
 
 ### 2. Publish migrations, config, and translations
 
-The service provider registers migrations via `publishesMigrations()`. Publish what you need and run migrations:
+The service provider registers 5 migration stubs via `publishesMigrations()` (`form_drafts`, `form_autosaves`, plus additive tables `form_revisions`, `form_templates`, and `form_deferred_submissions`). Publish what you need and run migrations:
 
 ```bash
 php artisan vendor:publish --tag=form-builder-migrations
@@ -351,7 +357,192 @@ $openApiDocument = $form->toOpenApiDocument($request, title: 'Projects API', api
 ```
 
 - **Sensitive field defaults:** `toJsonSchema()` defaults to `includeSensitive: false` (omitting `PasswordInput` and fields marked `->sensitive()`, `->redacted()`, or `->encrypted()`). `toOpenApiSchema()` and `toOpenApiDocument()` default to `includeSensitive: true`, emitting sensitive fields with `writeOnly: true` and always stripping `default` and `examples`.
-- **Omissions & static safety:** Nodes failing `canSee($context)`, `AbstractDisplayElement` nodes, and `AbstractForm::INTERNAL_KEYS` (`contextToken`, `_contextToken`, `_action`, `_method`, `_token`) are omitted. `OptionProviderContract` implementations are never invoked during export — remote option fields emit `x-remote-options: true` with `type: ['string', 'integer']` instead of running queries.
+- **Omissions & static safety:** Nodes failing `canSee($context)`, `AbstractDisplayElement` nodes, and `AbstractForm::INTERNAL_KEYS` (`contextToken`, `_contextToken`, `_action`, `_method`, `_token`, `acknowledged_warnings`) are omitted. `OptionProviderContract` implementations are never invoked during export — remote option fields emit `x-remote-options: true` with `type: ['string', 'integer']` instead of running queries.
+
+## Reactive Logic: Formulas, Answer Piping, Lookups & Inline Create Modals
+
+### Formula engine (`formula()`, `defaultFrom()`, `defaultFromFormula()`, `computedVariable()`)
+
+Declare reactive calculations that evaluate identically on PHP (`FormulaEvaluator`) and Vue (`evaluateFormula`):
+
+- **`$field->formula($expression)`** binds a read-only computed field whose value recomputes live in the browser and is re-evaluated authoritatively on the server before validation and persistence. Cannot be combined with `defaultFrom()` / `defaultFromFormula()`.
+- **`$field->defaultFrom($sourceField, $map, $fallback, $showResetAction)`** and **`$field->defaultFromFormula($expression, $showResetAction)`** keep an editable field synced to another field, `$variable`, or expression until the user edits it (with an optional reset action).
+- **`$config->computedVariable('subtotal', 'sum(items.*.line_total)')`** defines form-level computed variables referenced as `$subtotal` in formulas, conditions, or answer piping without adding a form field.
+- Supported operators (`+`, `-`, `*`, `/`, `%`, `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `||`, `!`), repeater relative/wildcard paths (`$.qty * $.unit_price`, `sum(items.*.total)`), and pure functions: `round`, `floor`, `ceil`, `abs`, `min`, `max`, `clamp`, `sum`, `avg`, `count`, `countfilled`, `iif`, `coalesce`, `ifempty`, `today`, `adddays`, `diffdays`, `concat`, `lower`, `upper`, `len`.
+
+### Answer piping (`{{ field | filter }}`)
+
+Embed live state values inside labels, hints, section titles, display elements, and summaries using `{{ path }}` or `{{ $variable | filter }}`. Both PHP (`Eidos\Forms\Support\AnswerPiper::interpolate()` / `interpolateHtml()`) and Vue (`interpolate()`) perform single-pass plain-text interpolation — substituted values are never re-parsed or rendered as raw HTML, redacted/sensitive paths are masked, and `\{{` emits literal braces.
+
+Supported filters: `fallback` / `default`, `upper`, `lower`, `title`, `trim`, `number`, `currency`, `date`, `join`, `count`.
+
+### Field lookups (`lookup()`)
+
+Populate multiple target fields from an external or database lookup by implementing `Eidos\Forms\Contracts\LookupProviderContract` (returning `LookupResult::found([...])` or `LookupResult::notFound(...)`) and calling `lookup()` on any field:
+
+- Triggers (`Eidos\Forms\Enums\LookupTrigger`): `ActionButton` (`action_button`, default), `OnBlur` (`on_blur`), or `DebouncedChange` (`debounced_change`).
+- Requires a non-empty `mapsTo` allowlist of target field paths; respects `overwriteDirty: false` by default and accepts `dependsOn`, `debounceMs`, and `minChars`.
+- Served via `POST /_form-builder/{formKey}/fields/{field}/lookup`.
+
+### Nested inline create modals (`createOptionForm()`)
+
+Attach a creation form directly to any `AbstractOptionField` (`Select`, `MultiSelect`, `Combobox`):
+
+```php
+use App\Forms\CreateCustomerForm;
+use App\Lookups\PostalCodeLookupProvider;
+use Eidos\Forms\DataProviders\OptionItem;
+use Eidos\Forms\Enums\LookupTrigger;
+use Eidos\Forms\Fields\CurrencyInput;
+use Eidos\Forms\Fields\Select;
+use Eidos\Forms\Fields\TextInput;
+use Eidos\Forms\Forms\FormConfig;
+use Eidos\Forms\Forms\FormSubmissionResult;
+
+// Inside Form::configure():
+$config->computedVariable('tax_rate', 'iif(tax_exempt, 0, 0.08)');
+
+// Inside Form::schema():
+TextInput::make('postal_code')
+    ->lookup(
+        provider: PostalCodeLookupProvider::class,
+        trigger: LookupTrigger::OnBlur,
+        mapsTo: ['city', 'state'],
+    ),
+Select::make('customer_id')
+    ->remoteOptions(CustomerOptionProvider::class)
+    ->createOptionForm(
+        formClass: CreateCustomerForm::class,
+        buttonLabel: 'New customer',
+        modalTitle: 'Create customer',
+        prefillField: 'name',
+    ),
+CurrencyInput::make('grand_total')
+    ->label('Total for {{ company_name | fallback:"Customer" }}')
+    ->formula('round(subtotal * (1 + $tax_rate), 2)'),
+
+// Inside CreateCustomerForm::handle():
+return FormSubmissionResult::createdOption(
+    new OptionItem(value: $customer->id, label: $customer->name),
+    message: 'Customer created.',
+);
+```
+
+`<FormModal>` submits nested create-option forms in `submitMode: 'json'` (guarded by `MAX_MODAL_NESTING_DEPTH`) and automatically selects the returned `createdOption` in the parent option field.
+
+## Soft Validation, Positive Feedback & Actionable / External Errors
+
+- **Soft validation (`softRules()` & `SoftValidationMode`):** Declare non-blocking advisory rules per field (`$field->softRules(...)`, `->softValidationMessages(...)`, `->softValidationMode(...)`) or on the form (`public function softRules(): array`, `softMessages(): array`). Configure form or default behavior with `SoftValidationMode::Informational` (`informational`, allows submit immediately) or `SoftValidationMode::RequireAcknowledgement` (`require_acknowledgement`, blocks submit until the user acknowledges active warning tokens via `acknowledged_warnings`).
+- **Positive & informational feedback (`validationFeedback()`):** Return field-level confirmation messages via `$field->positiveMessage(...)` / `->infoMessage(...)` (static string or closure) or form-level `protected function validationFeedback(array $data, ?array $onlyKeys = null, array $errors = []): array` returning `['positive' => [...], 'info' => [...]]`. Positive feedback is automatically suppressed on paths with hard errors or soft warnings; informational feedback is suppressed on paths with hard errors.
+- **Actionable errors (`ActionableError`):** Attach safe recovery links or client events to validation failures via field or form `actionableMessages()`:
+  - `ActionableError::make('Email already registered.')->action(label: 'Sign in', url: '/login')` (only relative single-slash paths or `http(s)` URLs without credentials; `method: 'post'` enforces same-origin).
+  - `ActionableError::make('Plan limit reached.')->eventAction(label: 'Upgrade plan', event: 'billing:upgrade')`.
+- **External API errors (`addExternalError()`):** Inside `handle()`, call `$this->addExternalError($field, $messageOrActionableError, $actionLabel, $actionUrl, $actionMethod, $actionEvent, $actionExternal)` targeting any field path or `'_form'`. When external errors are present, `AbstractForm` rolls back the active DB transaction and promoted temp uploads, then returns the errors and actionable metadata in the form's isolated error bag.
+- **Precognition feedback header (`X-Form-Precognition-Feedback`):** Passing (`204`) Precognition responses serialize `warnings`, `requiredWarnings`, `positive`, and `info` as RFC 4648 Base64 UTF-8 JSON in `X-Form-Precognition-Feedback`, strictly capped at `4096` bytes (`validation.precognition_feedback_max_bytes`, with deterministic truncation and warning logs if exceeded). Failing (`422`) Precognition responses include those keys plus `actionableErrors` in the JSON body.
+
+## Extended Modes, Responsive Layouts, Block Builder & Orchestration
+
+### Extended modes & page layouts
+
+- **`FormMode::Filter`** (`$config->filter(debounceMs: 300, syncQuery: true, only: ['items'], preserveScroll: true, autoSubmit: true)`) renders `<FormFilterBar>` and `<ActiveFilterChips>`, syncing filter state to URL query parameters and triggering partial Inertia reloads.
+- **`FormMode::BulkEdit`** (`$config->bulkEdit(recordIdsKey: '_record_ids', modesKey: '_bulk_modes')`) renders `<FormBulkEdit>` with per-field `unchanged` / `set` / `clear` toggles (up to 1000 record IDs). Read selected IDs and field modes inside `handle()` via `$this->getBulkRecordIds()` and `$this->getBulkModes()`.
+- **`FormMode::Conversational`** (`$config->conversational(showQuestionNumbers: true, allowKeyboardEnter: true, groupByStep: false)`) renders one question (or step) at a time with `<FormConversational>`.
+- **`FormLayout::SplitPreview`** (`$config->splitPreview(ratio: '50/50', previewPosition: 'right', sticky: true)`) renders `<FormSplitPreview>` (`'40/60'`, `'50/50'`, `'60/40'`, `'65/35'`).
+- **Outline sidebar (`$config->outlineSidebar(enabled: true, position: 'right')`)** renders `<FormOutlineSidebar>` for jumping between sections/steps with error indicators.
+- **Conditional wizard branching:** On `Step`, chain `->jumpToStep('target_step', Condition::...)` and `->endFormEarly(Condition::..., outcome: 'disqualified', message: '...', submitAction: ...)` (first matching rule wins; read the outcome inside `handle()` with `$this->getEarlyEndOutcome()`).
+- **Responsive containers:** `Tabs::collapseToAccordionOn('sm' | 'md' | 'lg' | 'xl' | null)` switches tabs to a Reka UI accordion below the breakpoint; `TableRepeater::stackOnMobile(true | false | 'sm' | 'md' | 'lg' | 'xl')` stacks table rows into mobile cards (`true` defaults to `'md'`).
+
+### Polymorphic blocks (`BlockBuilder`, `Block`, `BlockContract`)
+
+Build ordered heterogeneous content blocks stored as `[{ "type": "...", "data": { ... } }]` envelopes (keys customizable via `typeKey()` and `dataKey()`):
+
+```php
+use Eidos\Forms\Fields\Textarea;
+use Eidos\Forms\Fields\TextInput;
+use Eidos\Forms\Layouts\Block;
+use Eidos\Forms\Layouts\BlockBuilder;
+
+BlockBuilder::make('content_blocks')
+    ->reorderable()
+    ->collapsible()
+    ->cloneable()
+    ->blocks([
+        Block::make('hero', 'Hero Banner')->maxInstances(1)->schema([
+            TextInput::make('headline')->required(),
+        ]),
+        Block::make('rich_note', 'Note')->schema([
+            Textarea::make('body')->rows(4),
+        ]),
+    ]);
+```
+
+> **Contract note (`BlockContract::getSchema()`):** Custom block classes implementing `Eidos\Forms\Contracts\BlockContract` must implement **`getSchema(): array`** (matching `Block::getSchema()`; `Block::schema(array $nodes)` is the fluent setter on `Block`).
+
+### Schema patching & merging (`SchemaPatcher`, `patchSchema()`, `mergeSchema()`)
+
+Override `protected function patchSchema(SchemaPatcher $patch): void` on a subclass (or call `$config->mergeSchema($nodes, into: 'section_name')`) to transform a deep-cloned schema tree without mutating base definitions. `SchemaPatcher` supports `insertBefore()`, `insertAfter()`, `append()`, `prepend()`, `modifyField()` / `modifyNode()`, `replaceNode()`, `removeField()` / `removeNode()`, `moveField($target, before|after|into)`, and `ignoreMissing()` (capped at `256` queued operations).
+
+### Cross-form chains (`FormChain`)
+
+Orchestrate multiple independent `AbstractForm` classes in sequence using `Eidos\Forms\Forms\FormChain`:
+
+```php
+use Eidos\Forms\Forms\FormChain;
+
+$chain = FormChain::make('checkout')
+    ->forSubject($order->id)
+    ->step('shipping', ShippingForm::class, label: 'Shipping')
+    ->step('tax', TaxExemptionForm::class, when: fn (array $ctx): bool => ($ctx['shipping']['tax_exempt'] ?? false) === true)
+    ->step('payment', PaymentForm::class, label: 'Payment')
+    ->onComplete(fn (array $context, array $results) => /* finalize */ null);
+```
+
+Expose `toInertiaProps($request, $stepKey)` on `GET`, handle step posts via `submitCurrent($request, $stepKey)`, and inspect or manage progress with `state()`, `currentForm()`, `goToStep()`, `mergeContext()`, and `reset()`. Chain state is persisted in Laravel cache (`chains.store`, `chains.ttl_minutes`), scope-bound to tenant/owner/subject, with excluded paths stripped and encrypted paths encrypted at rest.
+
+### Inline field editing, routable modals & field spotlight
+
+- **`<FormFieldInline>`:** Click-to-edit single-field popover (`placement="popover"`) or inline editor (`placement="inline"`) supporting `submitMode: 'json' | 'inertia'` (default `method="PATCH"`). Sends the `X-Form-Inline-Field` header so `AbstractForm::submit()` validates and persists only that authorized field path (returning `403 forbidden_inline_field` for unauthorized, hidden, readonly, or bulk-mode targets).
+- **Routable modals (`useFormModal`):** Pass `routable: { url, baseUrl, historyMode, openOnMatch, queryParam, queryValue }` to synchronize modal open/close state with the browser History API (`pushState`/`replaceState` and `popstate`), restricted to same-origin URLs.
+- **Field spotlight (`useFieldSpotlight`):** Reads `?focus=field.path` (configurable via `queryParam`), switches to the owning wizard step if needed, scrolls the target field or section into view, focuses the input, and applies a temporary highlight ring.
+
+## Offline Resilience, History, CSV Import, Receipts & Submission Pipelines
+
+### Browser offline storage, sync & undo/redo history
+
+- **IndexedDB autosave (`indexed_db`):** Set `autosave.driver => 'indexed_db'` (or `$config->autosave(driver: 'indexed_db')`) to store larger autosave snapshots via `indexedDbAutosaveDriver` instead of `localStorage`.
+- **Offline queue (`$config->offlineQueue()`):** Buffers failed/offline server autosaves in browser storage and flushes them automatically once the browser reconnects (`autosave.offline_queue`).
+- **Cross-tab sync (`$config->crossTabSync()`):** Broadcasts form updates across tabs of the same origin via `BroadcastChannel` (`useCrossTabSync`, `autosave.cross_tab_sync`).
+- **Undo/redo history (`$config->history(enabled: true, maxEntries: 50, debounceMs: 300)`):** Tracks debounced client-side state snapshots via `useFormHistory` (`maxEntries` clamped `1`–`200`).
+
+### Repeater CSV/TSV paste import (`csvImportable()`)
+
+Enable clipboard CSV/TSV pasting on any `Repeater` or `TableRepeater` via `->csvImportable(enabled: true, maxRows: 200)`. `parseCsvText()` auto-detects `,`, `\t`, or `;` delimiters, maps header columns to child fields (skipping `password` and display nodes), enforces hard bounds (`1 MB`, `500` rows, `100` columns, `10,000` chars/cell, `50,000` total cells), and neutralizes spreadsheet formula injection (`=`, `+`, `-`, `@`, `\t`, `\r` prefixes) using `sanitizeCsvCell()` (default `formulaPolicy: 'strip'`; also supports `'prefix'`, `'reject'`, `'allow'`, while preserving signed numbers/currencies).
+
+### Cloning, diffs, revisions & templates
+
+- **Record cloning (`fillFromRecord()`):** `$form->fillFromRecord($sourceModel, except: ['slug'], includeSensitive: false)` pre-fills create-mode initial values from an existing model without binding `$this->record`.
+- **Change diffs (`getChanges()`):** Inside `handle()` or `afterSave()`, call `$this->getChanges()` to read redacted `['field' => ['old' => ..., 'new' => ...]]` diffs computed against the initial state.
+- **Revisions (`$config->revisions(enabled: true, maxPerSubject: 100)`):** Persists submission snapshots in `form_revisions`, queryable at `GET /_form-builder/{formKey}/revisions` and `GET /_form-builder/{formKey}/revisions/{revisionId}`.
+- **Templates (`$config->templates(enabled: true, allowShared: false, maxPerOwner: 50)`):** Lets users save and reapply named form presets in `form_templates` via `GET/POST /_form-builder/{formKey}/templates` and `GET/DELETE /_form-builder/{formKey}/templates/{templateId}`.
+
+### Submission pipelines, destinations, queued/deferred jobs & receipts
+
+- **Pipelines (`SubmissionPipeline`):** Configure ordered middleware-style submission steps via `$config->pipeline([EnrichStep::class, AuditStep::class], transactional: true)`. Steps implement `SubmissionStepContract` (`handle(SubmissionContext $context, Closure $next)`), or can be closures/invokables.
+- **Destinations (`DestinationManager`):** Route validated submissions to one or more targets via `$config->destination($driver, $config)` or `$config->destinations([...])`:
+  - `eloquent`: default Eloquent persistence via `EloquentDestinationDriver`.
+  - `webhook`: SSRF-hardened HTTP delivery via `WebhookDestinationDriver` + `WebhookUrlGuard` with HMAC-SHA256 signing (`X-Form-Builder-Signature`, `X-Form-Builder-Timestamp`, `Idempotency-Key`), configurable retries, and automatic exclusion of sensitive/redacted paths unless `include_sensitive => true`.
+  - `mail`: summary or custom `Mailable` delivery via `MailDestinationDriver` (`to`, `cc`, `bcc`, `subject`, `reply_to` / `reply_to_field`, sensitive fields redacted by default).
+- **Queued & deferred submissions (`ProcessDeferredSubmissionJob`):** Enable background execution with `$config->queued(queue: 'forms', maxAttempts: 3, backoff: [10, 60, 300])` or scheduled execution with `$config->deferred(scheduledForField: 'publish_at', ...)`. Submissions are stored in `form_deferred_submissions`, processed by `ProcessDeferredSubmissionJob`, and polled via `GET /_form-builder/{formKey}/submissions/{submissionId}/status`.
+- **Receipt screen (`PostSubmitBehavior::ShowReceipt`):** Return `FormSubmissionResult::showReceipt(receipt: [...], message: '...')` to render `<FormReceiptView>` with reference number, summary items, sanitized action links, print button, "new submission" trigger, and automatic exponential-backoff polling of `receipt.statusEndpoint` while status is `queued` or `processing`.
+
+## DX Tooling, Dev Inspector, Playground, Virtualization & Skeletons
+
+- **Environment-gated dev tools (`config('form-builder.dev')`):** Both `inspector_enabled` (`FORM_BUILDER_INSPECTOR_ENABLED`) and `playground_enabled` (`FORM_BUILDER_PLAYGROUND_ENABLED`) default to `false` and are checked through `Eidos\Forms\Support\DevToolsGate` against `dev.environments` (default `['local', 'testing']`). **`'production'` and `'prod'` are always blocked**, even if added to `dev.environments`, and dev routes are not registered when disabled.
+- **Separate dev bundle (`@eidos/laravel-forms/dev`):** Import `<FormDebugInspector>`, `<FieldPlayground>`, and redaction helpers (`redactValues`, `collectRedactedPaths`, `isPathRedacted`, `isEncryptedEnvelope`, `REDACTED_MASK`) from `@eidos/laravel-forms/dev` so production bundles exclude dev UI.
+- **Playground & fake data:** When enabled, `GET /_form-builder/playground` renders your configured `dev.playground_inertia_component` (or a self-contained HTML summary / JSON for `Accept: application/json`), and `POST /_form-builder/{formKey}/dev/fake-data` generates deterministic sample payloads. Programmatically, call `MyForm::fakeData($seed, $overrides)` or `$form->generateFakeData(...)` (backed by `FakeDataGenerator`).
+- **Static linter, TypeScript generator & component ejection:** See [`form-builder:check`, `form-builder:types`, and `form-builder:publish-component`](#artisan-commands) below.
+- **Optional option-list virtualization (`@tanstack/vue-virtual`):** `useVirtualOptions` activates automatically whenever an option list exceeds `50` items (`DEFAULT_VIRTUAL_THRESHOLD = 50`; 50 items render standard DOM, 51+ virtualize). If `@tanstack/vue-virtual` is not installed, option fields fall back silently to standard DOM rendering (or register a custom adapter via `registerVirtualizer()`).
+- **Loading skeletons (`<FormSkeleton>`):** Render `<FormSkeleton :schema="schema" />`, `<FormSkeleton :layout="hints" />`, or `<FormSkeleton :rows="4" :columns="12" density="comfortable" />` with `role="status"` and `aria-busy="true"` while lazy forms or modals load.
 
 ## Configuration, Routes & Artisan Commands
 
@@ -362,7 +553,7 @@ $openApiDocument = $form->toOpenApiDocument($request, title: 'Projects API', api
 | `route_prefix` | `'_form-builder'` | URL prefix for all package endpoints |
 | `middleware` | `['web']` | Base middleware applied to package routes |
 | `forms` | `[]` | Optional list or `key => FormClass::class` map pre-registered in `FormBuilderRegistry` |
-| `defaults.mode` | `'single_page'` | Default `FormMode` (`single_page`, `multi_step`, `modal`, `slide_over`, `view`, `freeform`) |
+| `defaults.mode` | `'single_page'` | Default `FormMode` (`single_page`, `multi_step`, `modal`, `slide_over`, `view`, `freeform`, `filter`, `bulk_edit`, `conversational`) |
 | `defaults.columns` | `12` | Default grid column count (`1`–`12`) |
 | `defaults.gap` | `4` | Default grid gap scale |
 | `defaults.density` | `'comfortable'` | Default `Density` (`compact`, `comfortable`, `spacious`) |
@@ -377,17 +568,21 @@ $openApiDocument = $form->toOpenApiDocument($request, title: 'Projects API', api
 | `validation.use_precognition` | `true` | Enable Laravel Precognition requests |
 | `validation.debounce_ms` | `350` | Debounce window for live Precognition validation |
 | `validation.bail_by_default` | `false` | Prepend `bail` to field validation rules |
+| `validation.soft_mode` | `'informational'` | Default `SoftValidationMode` (`informational`, `require_acknowledgement`) |
+| `validation.precognition_feedback_max_bytes` | `4096` | Hard cap (`<= 4096`) in bytes on encoded `X-Form-Precognition-Feedback` header |
 | `drafts.enabled` | `false` | Enable explicit drafts globally |
 | `drafts.driver` | `env('FORM_BUILDER_DRAFT_DRIVER', 'database')` | Built-in drivers: `database`, `cache`, `session`, `null` |
 | `drafts.ttl_days` | `30` | Default draft expiration in days |
 | `drafts.table` | `'form_drafts'` | Database table name for `DatabaseDraftDriver` |
 | `drafts.purge_on_submit` | `true` | Delete matching draft(s) after a successful submission |
 | `autosave.enabled` | `false` | Enable autosave globally |
-| `autosave.driver` | `env('FORM_BUILDER_AUTOSAVE_DRIVER', 'local_storage')` | Built-in drivers: `local_storage`, `session_storage`, `database`, `cache`, `null` |
+| `autosave.driver` | `env('FORM_BUILDER_AUTOSAVE_DRIVER', 'local_storage')` | Built-in drivers: `local_storage`, `session_storage`, `indexed_db`, `database`, `cache`, `null` |
 | `autosave.debounce_ms` | `1500` | Debounce window before saving changes |
 | `autosave.ttl_hours` | `72` | Autosave entry TTL in hours |
 | `autosave.table` | `'form_autosaves'` | Database table name for `DatabaseAutosaveDriver` |
 | `autosave.purge_on_submit` | `true` | Delete server autosave record after a successful submission |
+| `autosave.offline_queue` | `false` | Buffer failed/offline autosaves and replay on reconnect |
+| `autosave.cross_tab_sync` | `false` | Broadcast autosave state changes across same-origin tabs via `BroadcastChannel` |
 | `uploads.temp_disk` | `env('FORM_BUILDER_TEMP_DISK', 'local')` | Filesystem disk for temporary uploads and `.meta.json` sidecars |
 | `uploads.temp_directory` | `'form-builder/tmp'` | Directory on `temp_disk` for temporary uploads |
 | `uploads.max_size_kb` | `10240` | Default upload limit in KB; enforced server-side and serialized as `props.maxFileSize` whenever a `FileUpload`/`ImageUpload` omits `->maxFileSize()` |
@@ -398,7 +593,7 @@ $openApiDocument = $form->toOpenApiDocument($request, title: 'Projects API', api
 | `security.idempotency_ttl_seconds` | `86400` | Replay cache TTL in seconds |
 | `security.idempotency_lock_seconds` | `30` | Atomic lock lease duration while a submission runs |
 | `security.idempotency_wait_seconds` | `5` | Seconds a duplicate in-flight submission waits for the lock before returning `409` |
-| `security.rate_limits` | `options: '120,1'`, `validate: '60,1'`, `autosave: '60,1'`, `drafts: '60,1'`, `uploads: '30,1'` | Per-bucket `maxAttempts,decayMinutes` strings keyed by `tenant\|actor\|formKey` (or `actor\|formKey` in single-tenant mode) |
+| `security.rate_limits` | `options: '120,1'`, `validate: '60,1'`, `autosave: '60,1'`, `drafts: '60,1'`, `uploads: '30,1'`, `templates: '60,1'`, `revisions: '60,1'` | Per-bucket `maxAttempts,decayMinutes` strings keyed by `tenant\|actor\|formKey` (or `actor\|formKey` in single-tenant mode) |
 | `tenancy.resolver` | `NullTenantResolver::class` | Class-string implementing `TenantResolverContract` (or `null` for single-tenant mode; overridden by `FormBuilder::resolveTenantUsing()`) |
 | `tenancy.strict` | `false` | Reject requests with `403 invalid_tenant_context` when a configured resolver returns `null` |
 | `tenancy.allow_stateless_signed_previews` | `false` | Opt in to resolving signed temp upload preview URLs via `?ts=` when no request tenant is present |
@@ -406,6 +601,28 @@ $openApiDocument = $form->toOpenApiDocument($request, title: 'Projects API', api
 | `shortcuts.submit` | `'Mod+Enter'` | Default submit / wizard next-step shortcut (`false` clears) |
 | `shortcuts.save_draft` | `'Mod+S'` | Default save-draft shortcut (`false` clears; prevents browser default only when `drafts.enabled` is `true`) |
 | `shortcuts.escape` | `'auto'` | Escape key policy: `'auto'` (delegate to Reka UI), `'cancel'` (trigger cancel action), or `false` |
+| `chains.store` | `null` | Cache store name for `FormChain` state (`null` uses app default cache store) |
+| `chains.ttl_minutes` | `120` | Default `FormChain` state TTL in minutes |
+| `revisions.enabled` | `false` | Record form submission revisions globally |
+| `revisions.table` | `'form_revisions'` | Database table for `RevisionStore` |
+| `revisions.max_per_subject` | `100` | Maximum revisions retained per subject |
+| `templates.enabled` | `false` | Enable reusable form templates globally |
+| `templates.table` | `'form_templates'` | Database table for `TemplateStore` |
+| `templates.allow_shared` | `false` | Allow tenant-wide shared templates |
+| `templates.max_per_owner` | `50` | Maximum templates retained per owner |
+| `deferred_submissions.table` | `'form_deferred_submissions'` | Database table for queued/deferred submissions |
+| `deferred_submissions.queue_connection` | `env('FORM_BUILDER_QUEUE_CONNECTION')` | Queue connection for `ProcessDeferredSubmissionJob` |
+| `deferred_submissions.queue` | `env('FORM_BUILDER_QUEUE')` | Queue name for `ProcessDeferredSubmissionJob` |
+| `deferred_submissions.max_attempts` | `3` | Default max job attempts |
+| `deferred_submissions.backoff` | `[10, 60, 300]` | Retry backoff schedule in seconds |
+| `deferred_submissions.job_timeout_seconds` | `120` | Job timeout in seconds |
+| `destinations.default` | `'eloquent'` | Default `DestinationManager` driver (`eloquent`, `webhook`, `mail`) |
+| `destinations.webhook.*` | `signature_header: 'X-Form-Builder-Signature'`, `timestamp_tolerance_seconds: 300`, `timeout_seconds: 10`, `connect_timeout_seconds: 5`, `retries: 2`, `retry_delay_ms: 250`, `max_payload_bytes: 1_048_576`, `allow_http: false`, `allow_private_networks: false`, `allowed_ports: [443]`, `allowed_hosts: []`, `blocked_cidrs: []` | SSRF, signing, timeout, and retry defaults for `WebhookDestinationDriver` |
+| `destinations.mail.mailer` | `null` | Laravel mailer name for `MailDestinationDriver` (`null` uses default mailer) |
+| `dev.inspector_enabled` | `(bool) env('FORM_BUILDER_INSPECTOR_ENABLED', false)` | Enable `<FormDebugInspector>` metadata and `/{formKey}/dev/fake-data` in allowed non-production environments |
+| `dev.playground_enabled` | `(bool) env('FORM_BUILDER_PLAYGROUND_ENABLED', false)` | Register `GET /_form-builder/playground` in allowed non-production environments |
+| `dev.environments` | `['local', 'testing']` | Allowed non-production environments (`production` and `prod` are always rejected) |
+| `dev.playground_inertia_component` | `null` | Optional Inertia page component name for browser visits to `/_form-builder/playground` |
 
 Transactional rollback cleanup for promoted uploads is always active in `FormTransactionManager` — there is no `uploads.transactional_cleanup` toggle. If a database transaction rolls back after promoting temporary files, every tracked target file is deleted automatically; if it commits, the temporary file and sidecar are deleted in `afterCommit()`.
 
@@ -418,6 +635,7 @@ All routes share the `form-builder.route_prefix` (`_form-builder`), `form-builde
 | `GET` | `/_form-builder/{formKey}/schema` | `form-builder.schema` | `VerifyFormContextToken:schema_load`, `RunFormMiddleware`, `options` | Lazy-load a modal or slide-over schema |
 | `POST` | `/_form-builder/{formKey}/validate` | `form-builder.validate` | `VerifyFormContextToken`, `RunFormMiddleware`, `validate` | Laravel Precognition validation |
 | `POST` | `/_form-builder/{formKey}/fields/{field}/options` | `form-builder.options` | `VerifyFormContextToken`, `RunFormMiddleware`, `options` | Remote option search and selection hydration |
+| `POST` | `/_form-builder/{formKey}/fields/{field}/lookup` | `form-builder.lookup` | `VerifyFormContextToken`, `RunFormMiddleware`, `options` | Field lookup provider execution (`mapsTo` auto-fill) |
 | `GET` | `/_form-builder/{formKey}/drafts` | `form-builder.drafts.index` | `VerifyFormContextToken`, `RunFormMiddleware`, `drafts` | List drafts for current form/owner/subject |
 | `POST` | `/_form-builder/{formKey}/drafts` | `form-builder.drafts.store` | `VerifyFormContextToken`, `RunFormMiddleware`, `drafts` | Create or update a draft |
 | `GET` | `/_form-builder/{formKey}/drafts/{draftId}` | `form-builder.drafts.show` | `VerifyFormContextToken`, `RunFormMiddleware`, `drafts` | Load and hydrate a draft |
@@ -427,6 +645,15 @@ All routes share the `form-builder.route_prefix` (`_form-builder`), `form-builde
 | `POST` | `/_form-builder/{formKey}/uploads/temp` | `form-builder.uploads.store` | `VerifyFormContextToken`, `RunFormMiddleware`, `uploads` | Store a temporary file upload |
 | `GET` | `/_form-builder/{formKey}/uploads/temp/{token}/preview` | `form-builder.uploads.preview` | `signed`, `options` | Serve a temporary upload via signed URL |
 | `DELETE` | `/_form-builder/{formKey}/uploads/temp/{token}` | `form-builder.uploads.destroy` | `VerifyFormContextToken`, `RunFormMiddleware`, `uploads` | Delete a temporary upload |
+| `GET` | `/_form-builder/{formKey}/templates` | `form-builder.templates.index` | `VerifyFormContextToken`, `RunFormMiddleware`, `templates` | List saved templates for the current form/owner |
+| `POST` | `/_form-builder/{formKey}/templates` | `form-builder.templates.store` | `VerifyFormContextToken`, `RunFormMiddleware`, `templates` | Save a reusable template |
+| `GET` | `/_form-builder/{formKey}/templates/{templateId}` | `form-builder.templates.show` | `VerifyFormContextToken`, `RunFormMiddleware`, `templates` | Load and hydrate a saved template |
+| `DELETE` | `/_form-builder/{formKey}/templates/{templateId}` | `form-builder.templates.destroy` | `VerifyFormContextToken`, `RunFormMiddleware`, `templates` | Delete a saved template |
+| `GET` | `/_form-builder/{formKey}/revisions` | `form-builder.revisions.index` | `VerifyFormContextToken`, `RunFormMiddleware`, `revisions` | List submission revisions for the current subject |
+| `GET` | `/_form-builder/{formKey}/revisions/{revisionId}` | `form-builder.revisions.show` | `VerifyFormContextToken`, `RunFormMiddleware`, `revisions` | Fetch a single revision snapshot and change diff |
+| `GET` | `/_form-builder/{formKey}/submissions/{submissionId}/status` | `form-builder.submissions.status` | `VerifyFormContextToken`, `RunFormMiddleware`, `options` | Poll queued or deferred submission status |
+| `GET` | `/_form-builder/playground` | `form-builder.playground` | Registered only when `DevToolsGate::isPlaygroundEnabled()` | Dev field & form playground |
+| `POST` | `/_form-builder/{formKey}/dev/fake-data` | `form-builder.dev.fake-data` | `VerifyFormContextToken`, `RunFormMiddleware`, `options` (registered only when `DevToolsGate::isInspectorEnabled()`) | Generate deterministic fake data for dev inspector autofill |
 
 ### Artisan Commands
 
@@ -434,18 +661,23 @@ All routes share the `form-builder.route_prefix` (`_form-builder`), `form-builde
 - **`php artisan make:form-field {name} {--vue} {--options} {--force}`** — Generates a custom field under `app/Forms/Fields/`. `--options` extends `AbstractOptionField` instead of `AbstractField`; `--vue` also scaffolds `resources/js/components/forms/{Name}.vue`.
 - **`php artisan make:option-provider {name} {--model=} {--force}`** — Generates a remote option provider under `app/Forms/OptionProviders/`.
 - **`php artisan form-builder:prune-uploads {--hours=}`** — Deletes temporary uploads (and orphan files) older than `--hours` (positive integer) or `form-builder.uploads.prune_after_hours`.
-- **`php artisan form-builder:prune-drafts {--driver=}`** — Prunes expired server-side drafts and autosaves (for the specified `--driver`, or both configured default drivers). This command only prunes server-side stores (`database`, `cache`, etc.); it does not touch browser `local_storage` or `session_storage` entries (when the default autosave driver is client-only, it warns and skips server-side autosave pruning).
+- **`php artisan form-builder:prune-drafts {--driver=}`** — Prunes expired server-side drafts and autosaves (for the specified `--driver`, or both configured default drivers). This command only prunes server-side stores (`database`, `cache`, etc.); it does not touch browser `local_storage`, `session_storage`, or `indexed_db` entries (when the default autosave driver is client-only, it warns and skips server-side autosave pruning).
 - **`php artisan form-builder:export-schema {form?} {--all} {--format=json-schema} {--output=} {--include-sensitive} {--exclude-sensitive} {--compact}`** — Exports one form (by registered key or FQCN) or all registered forms (`--all`) as Draft 2020-12 JSON Schema (`--format=json-schema`) or OpenAPI 3.1.0 (`--format=openapi`). `--output=` writes to a file (or a directory of `{slug}.json` files for `--all --format=json-schema`) instead of stdout. `--include-sensitive` and `--exclude-sensitive` are mutually exclusive (passing both exits `1`; omitting both defaults to excluding sensitive fields for `json-schema` and including them as `writeOnly: true` for `openapi`). `--compact` emits single-line JSON. Any filename slug collision, duplicate form ID, or duplicate OpenAPI schema/operation fails with exit code `1`.
+- **`php artisan form-builder:check {--form=*} {--all} {--json} {--strict}`** — Statically lints registered forms (`--form=` repeatable by key or FQCN, mutually exclusive with `--all`; defaults to all registered forms when omitted) without running database queries or HTTP calls. `--json` emits machine-readable diagnostics; `--strict` treats warnings as exit code `1`.
+- **`php artisan form-builder:types {--form=*} {--all} {--output=resources/js/types/forms.d.ts} {--stdout} {--exclude-sensitive} {--check}`** — Generates deterministic TypeScript payload and Inertia prop interfaces for registered forms. `--exclude-sensitive` omits redacted/encrypted/sensitive fields; `--stdout` prints without writing; `--check` verifies the existing file matches generated output (exit `1` on drift or missing file) for CI.
+- **`php artisan form-builder:publish-component {component?} {--list} {--path=components/forms} {--force}`** — Ejects any of **47** allowlisted self-contained built-in Vue components (by component name or alias, e.g. `SelectField`, `Select`, `select`, `BlockBuilderLayout`, `FormSkeleton`, `FieldWrapper`) into `resources/js/{path}` with imports rewritten to `@eidos/laravel-forms`. Use `--list` to print all 47 publishable components. Dev-only components and core wrappers (`FormModal`, `FormProvider`, `FormRenderer`) are excluded.
 
 ## Security & Operational Notes
 
-- **Header-only context tokens on `GET` routes:** `VerifyFormContextToken` accepts `X-Form-Context-Token` only via HTTP header on `GET` and `HEAD` package endpoints (`/schema`, `/drafts`, `/drafts/{draftId}`). Passing `?token=` or `?contextToken=` in the query string is ignored and rejected with `403` (`error: "invalid_context_token"`). Mutating routes (`POST`, `DELETE`) accept either the `X-Form-Context-Token` header or `contextToken` / `_contextToken` in the JSON/POST body.
+- **Header-only context tokens on `GET` routes:** `VerifyFormContextToken` accepts `X-Form-Context-Token` only via HTTP header on `GET` and `HEAD` package endpoints (`/schema`, `/drafts`, `/drafts/{draftId}`, `/templates`, `/templates/{templateId}`, `/revisions`, `/revisions/{revisionId}`, `/submissions/{submissionId}/status`). Passing `?token=` or `?contextToken=` in the query string is ignored and rejected with `403` (`error: "invalid_context_token"`). Mutating routes (`POST`, `DELETE`) accept either the `X-Form-Context-Token` header or `contextToken` / `_contextToken` in the JSON/POST body.
 - **Upload XSS and active-file hardening:** `TempUploadStore::BLOCKED_EXTENSIONS` rejects `.svg`, `.svgz`, `.xml`, `.html`/`.htm`/`.xhtml`/`.shtml`, `.js`/`.mjs`/`.cjs`, PHP extensions, shell/script/binary extensions, and `.htaccess`/`.htpasswd`/`.user.ini`. Signed preview responses only serve raster images (`image/jpeg`, `image/png`, `image/gif`, `image/webp`, `image/avif`) with `Content-Disposition: inline`; all other types are forced to `attachment` with `Content-Security-Policy: sandbox`, `X-Content-Type-Options: nosniff`, and `Referrer-Policy: no-referrer`.
 - **Scope-bound field encryption (`FieldEncryption`):** Fields marked `->encrypted()` are stored inside draft and autosave payloads as `{"__fb_enc": "..."}` ciphertexts containing a `__fb_ctx` / `__fb_val` envelope bound to `FieldEncryption::scopeContext($key->scopeHash())`. Ciphertexts cannot be replayed across users, forms, or records. If you have pre-existing un-enveloped rows from earlier local development, encrypted fields in those rows will decrypt to `null` until re-saved or cleared.
 - **Optimistic locking (`OptimisticLockGuard`):** `OptimisticLockGuard::computeHash()` hashes the lock timestamp column (`updated_at` by default) together with the model's `version` attribute. On a newly created Eloquent model whose `version` column comes from a SQL default (e.g. `DEFAULT 1`), `version` is `null` in PHP memory until loaded. Either call `->refresh()` after `Model::create(...)` or declare `protected $attributes = ['version' => 1];` on the model so the initial token hash matches the database row.
 - **Guest `ownerKey` derivation:** Authenticated users are scoped as `user:{authId}`. Guests are scoped as `guest:{hmac}` using `hash_hmac('sha256', $sessionId, config('app.key'))`. Raw session IDs are never embedded in context tokens or persisted to `form_drafts` / `form_autosaves`. Guest forms require an active session and a non-empty `app.key`.
-- **Browser autosave storage (`local_storage` / `session_storage`):** Client-side autosave writes non-excluded values **unencrypted** to browser storage under `fb:autosave:{formId}` (or `fb:autosave:{storageScope}:{formId}` when tenant-scoped). `PasswordInput` (which sets `excludeFromAutosave(true)` automatically) and any field marked `->excludeFromAutosave()` are stripped before saving, including fields nested inside prefixed `Group`s within repeaters (`items.*.creds.secret`). Explicit drafts (`POST /_form-builder/{formKey}/drafts`) likewise strip `PasswordInput` and `excludeFromDrafts()` fields both client-side before sending and server-side in `DraftController::store()`. Use the `database` autosave driver with `->encrypted()` when autosaving sensitive data.
+- **Browser autosave storage (`local_storage` / `session_storage` / `indexed_db`):** Client-side autosave writes non-excluded values **unencrypted** to browser storage — `fb:autosave:{formId}` (or `fb:autosave:{storageScope}:{formId}` when tenant-scoped) for `local_storage`/`session_storage`, and `fb:idb:{storageScope|'default'}:{formId}:{subjectKey|'new'}` inside the `eidos_form_builder_autosave` IndexedDB store for `indexed_db`. `PasswordInput` (which sets `excludeFromAutosave(true)` automatically) and any field marked `->excludeFromAutosave()` are stripped before saving, including fields nested inside prefixed `Group`s within repeaters (`items.*.creds.secret`). Explicit drafts (`POST /_form-builder/{formKey}/drafts`) likewise strip `PasswordInput` and `excludeFromDrafts()` fields both client-side before sending and server-side in `DraftController::store()`. Use the `database` autosave driver with `->encrypted()` when autosaving sensitive data.
 - **Browser storage error handling (`storageAutosaveDriver`):** Corrupt JSON or malformed stored entries are automatically removed on `load()`, and `QuotaExceededError` (or `NS_ERROR_DOM_QUOTA_REACHED`) pauses further storage writes until `clear()` runs while `useAutosave` transitions `status` to `'error'`.
+- **Webhook SSRF hardening (`WebhookUrlGuard`):** `WebhookDestinationDriver` enforces HTTPS (`allow_http: false`), port `443` (`allowed_ports: [443]`), and blocks loopback/private/link-local/metadata networks (`allow_private_networks: false`) by default. Install PHP `ext-curl` so outgoing requests pin resolved DNS IPs (`CURLOPT_RESOLVE`) with proxies disabled (`CURLOPT_PROXY`) to prevent DNS rebinding, and `ext-intl` for IDN/punycode normalization.
+- **DevTools production guard (`DevToolsGate`):** Dev inspector and playground flags default to `false`, routes are omitted when inactive, and `'production'` / `'prod'` environments are hard-banned regardless of `form-builder.dev.environments`.
 
 ## Testing & Development
 
@@ -502,11 +734,11 @@ it('validates steps, checks visibility, and submits cleanly', function (): void 
 });
 ```
 
-`TestableForm` also supports `->forRecord($model)`, `->forTenant($tenantId)`, `->withDraft($draftId)`, `->set($path, $value)`, `->assertFieldReadonly($path)`, `->assertFieldOptionsAvailable($path, [...])`, `->validate([...])`, `->errors()`, and `->response()`.
+`TestableForm` also supports `->forRecord($model)`, `->forTenant($tenantId)`, `->withDraft($draftId)`, `->set($path, $value)`, `->assertFieldReadonly($path)`, `->assertFieldOptionsAvailable($path, [...])`, `->validate([...])`, `->errors()`, and `->response()`, plus soft-validation and feedback assertions: `->acknowledgeWarnings(?array $tokens = null)`, `->assertHasWarnings($keysOrMessages)`, `->assertHasNoWarnings($keys)`, `->assertHasPositiveFeedback($keysOrMessages)`, `->assertHasInfoFeedback($keysOrMessages)`, and `->assertHasActionableError($key, $actionLabel, $actionUrl, $actionEvent, $messageContains)`. Generate deterministic fixture payloads for tests with `MyForm::fakeData($seed, $overrides)`.
 
 ### E2E Testing & CI
 
-Playwright E2E tests live in `e2e/*.spec.ts` (7 specs: `encrypted-drafts.spec.ts`, `modals-lazy-token.spec.ts`, `precognition.spec.ts`, `repeaters-focus.spec.ts`, `select-remote-a11y.spec.ts`, `shortcuts.spec.ts`, and `wizard-confirm.spec.ts`).
+Playwright E2E tests live in `e2e/*.spec.ts` (8 specs: `dx-inspector-and-playground.spec.ts`, `encrypted-drafts.spec.ts`, `modals-lazy-token.spec.ts`, `precognition.spec.ts`, `repeaters-focus.spec.ts`, `select-remote-a11y.spec.ts`, `shortcuts.spec.ts`, and `wizard-confirm.spec.ts`).
 
 - Before running `pnpm run test:e2e` (or `pnpm run test:e2e:ui`), build the demo frontend once with `pnpm --dir demo run build`.
 - `playwright.config.ts` launches `scripts/e2e-setup.mjs` and serves `demo/` on `http://127.0.0.1:8099` (configurable via `E2E_PORT` / `E2E_DB_PATH`) backed by an isolated `demo/database/e2e.sqlite` database. `scripts/e2e-setup.mjs` runs `migrate:fresh --seed` on `e2e.sqlite` and refuses to modify `demo/database/database.sqlite`.
