@@ -63,12 +63,13 @@ export function useField<TValue = unknown>(
 
     const hasError = computed(() => rawErrors.value.length > 0);
     const touched = computed(() => runtime.isTouched(path.value));
+    const isTouchedByUser = computed(() => runtime.isTouchedByUser(path.value));
     const dirty = computed(() => runtime.isFieldDirty(path.value));
 
     const value = computed<TValue>({
         get: () => runtime.getValue(path.value) as TValue,
         set: (nextValue: TValue) => {
-            runtime.setValue(path.value, nextValue, field.value);
+            runtime.setValue(path.value, nextValue, field.value, { source: 'user' });
         },
     });
 
@@ -81,12 +82,12 @@ export function useField<TValue = unknown>(
     function onMaskedInput(rawInput: string): void {
         const mask = field.value.inputMask;
         if (!mask) {
-            runtime.setValue(path.value, rawInput, field.value);
+            runtime.setValue(path.value, rawInput, field.value, { source: 'user' });
             return;
         }
         const masked = applyMask(rawInput, mask);
         const stored = field.value.unmaskOnSubmit ? unmaskValue(masked, mask) : masked;
-        runtime.setValue(path.value, stored, field.value);
+        runtime.setValue(path.value, stored, field.value, { source: 'user' });
     }
 
     const ariaDescribedBy = computed<string | undefined>(() => {
@@ -117,6 +118,10 @@ export function useField<TValue = unknown>(
         return runtime.validateFields([path.value]);
     }
 
+    function resetToDefault(): void {
+        runtime.resetFieldToDefault(path.value, field.value, rowScope.value);
+    }
+
     return {
         field,
         path,
@@ -133,6 +138,7 @@ export function useField<TValue = unknown>(
         errorDisplay,
         hasError,
         touched,
+        isTouchedByUser,
         dirty,
         ariaDescribedBy,
         ariaInvalid,
@@ -140,5 +146,6 @@ export function useField<TValue = unknown>(
         labelPosition,
         onBlur,
         validate,
+        resetToDefault,
     };
 }
