@@ -16,7 +16,6 @@ use Eidos\Forms\Conditions\Condition;
 use Eidos\Forms\Contracts\BlockContract;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\FieldContract;
-use Eidos\Forms\Contracts\LookupProviderContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\OptionProviderContract;
 use Eidos\Forms\DataProviders\OptionContext;
@@ -57,6 +56,7 @@ use Eidos\Forms\Persistence\EloquentPersister;
 use Eidos\Forms\Persistence\OptimisticLockGuard;
 use Eidos\Forms\Security\InertiaHistoryEncryptor;
 use Eidos\Forms\Security\SpamGuard;
+use Eidos\Forms\Support\CapabilityAllowlistCollector;
 use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\ContextTokenPayload;
 use Eidos\Forms\Support\DevToolsGate;
@@ -218,32 +218,14 @@ final class SchemaSerializer
         $this->stripPrunedValuesWithNodes($rawNodes, $initialValues, $featureGate, $featureScope);
         $this->stripUnauthorizedValuesFromNodes($nodes, $authContext, $initialValues);
 
-        // Collect serialized nodes + allowlists.
-        /** @var array<string, class-string<OptionProviderContract>> $allowedProviders */
-        $allowedProviders = [];
-        /** @var list<string> $allowedUploads */
-        $allowedUploads = [];
-        /** @var array<string, array{provider: class-string<LookupProviderContract>, mapsTo: list<string>}> $allowedLookups */
-        $allowedLookups = [];
-        /** @var array<string, class-string<AbstractForm>> $allowedCreateForms */
-        $allowedCreateForms = [];
+        // Collect capability allowlists and fail-closed field editability, then serialize nodes.
+        $allowlists = CapabilityAllowlistCollector::collect($nodes, $authContext);
         /** @var array<string, mixed> $readOnlyValues */
         $readOnlyValues = [];
         /** @var array<string, string> $deprecatedFields */
         $deprecatedFields = [];
         /** @var list<string> $unauthorizedPaths */
         $unauthorizedPaths = $featurePrunedPaths;
-
-        /** @var array<string, bool> $fieldEditability */
-        $fieldEditability = [];
-        $this->collectFieldEditability(
-            nodes: $nodes,
-            authContext: $authContext,
-            trackingPrefix: null,
-            ancestorCannotSee: false,
-            ancestorCannotEdit: false,
-            editability: $fieldEditability,
-        );
 
         $now = Carbon::now()->getTimestamp();
         $ttlMinutes = $this->contextTtlMinutes();
@@ -272,11 +254,7 @@ final class SchemaSerializer
             inBlockBuilder: false,
             ancestorCannotSee: false,
             ancestorCannotEdit: false,
-            allowedProviders: $allowedProviders,
-            allowedUploads: $allowedUploads,
-            allowedLookups: $allowedLookups,
-            allowedCreateForms: $allowedCreateForms,
-            fieldEditability: $fieldEditability,
+            fieldEditability: $allowlists['fieldEditability'],
             readOnlyValues: $readOnlyValues,
             deprecatedFields: $deprecatedFields,
             unauthorizedPaths: $unauthorizedPaths,
@@ -373,13 +351,13 @@ final class SchemaSerializer
             ownerKey: $tokenOwnerKey,
             idempotencyKey: (string) Str::uuid(),
             optimisticLockHash: $optimisticLockHash,
-            allowedProviders: $allowedProviders,
-            allowedUploads: array_values(array_unique($allowedUploads)),
+            allowedProviders: $allowlists['allowedProviders'],
+            allowedUploads: $allowlists['allowedUploads'],
             issuedAt: $now,
             expiresAt: $tokenExpiresAt,
             meta: $tokenMeta,
-            allowedLookups: $allowedLookups,
-            allowedCreateForms: $allowedCreateForms,
+            allowedLookups: $allowlists['allowedLookups'],
+            allowedCreateForms: $allowlists['allowedCreateForms'],
         ));
 
         $payload = [
@@ -1014,10 +992,6 @@ final class SchemaSerializer
      * @param  array<string, mixed>  $initialValues
      * @param  array<string, mixed>  $modelData
      * @param  list<string>  $repeaterFramePrefixes
-     * @param  array<string, class-string<OptionProviderContract>>  $allowedProviders
-     * @param  list<string>  $allowedUploads
-     * @param  array<string, array{provider: class-string<LookupProviderContract>, mapsTo: list<string>}>  $allowedLookups
-     * @param  array<string, class-string<AbstractForm>>  $allowedCreateForms
      * @param  array<string, bool>  $fieldEditability
      * @param  array<string, mixed>  $readOnlyValues
      * @param  array<string, string>  $deprecatedFields
@@ -1049,10 +1023,6 @@ final class SchemaSerializer
         bool $inBlockBuilder,
         bool $ancestorCannotSee,
         bool $ancestorCannotEdit,
-        array &$allowedProviders,
-        array &$allowedUploads,
-        array &$allowedLookups,
-        array &$allowedCreateForms,
         array $fieldEditability,
         array &$readOnlyValues,
         array &$deprecatedFields,
@@ -1138,10 +1108,6 @@ final class SchemaSerializer
                             inBlockBuilder: true,
                             ancestorCannotSee: false,
                             ancestorCannotEdit: ! $containerCanEdit,
-                            allowedProviders: $allowedProviders,
-                            allowedUploads: $allowedUploads,
-                            allowedLookups: $allowedLookups,
-                            allowedCreateForms: $allowedCreateForms,
                             fieldEditability: $fieldEditability,
                             readOnlyValues: $readOnlyValues,
                             deprecatedFields: $deprecatedFields,
@@ -1218,10 +1184,6 @@ final class SchemaSerializer
                         inBlockBuilder: $inBlockBuilder,
                         ancestorCannotSee: false,
                         ancestorCannotEdit: ! $containerCanEdit,
-                        allowedProviders: $allowedProviders,
-                        allowedUploads: $allowedUploads,
-                        allowedLookups: $allowedLookups,
-                        allowedCreateForms: $allowedCreateForms,
                         fieldEditability: $fieldEditability,
                         readOnlyValues: $readOnlyValues,
                         deprecatedFields: $deprecatedFields,
@@ -1288,10 +1250,6 @@ final class SchemaSerializer
                     inBlockBuilder: $inBlockBuilder,
                     ancestorCannotSee: false,
                     ancestorCannotEdit: ! $containerCanEdit,
-                    allowedProviders: $allowedProviders,
-                    allowedUploads: $allowedUploads,
-                    allowedLookups: $allowedLookups,
-                    allowedCreateForms: $allowedCreateForms,
                     fieldEditability: $fieldEditability,
                     readOnlyValues: $readOnlyValues,
                     deprecatedFields: $deprecatedFields,
@@ -1350,12 +1308,6 @@ final class SchemaSerializer
 
                 if ($node instanceof AbstractOptionField && $node->getOptionProvider() !== null) {
                     $provider = $node->getOptionProvider();
-                    $providerClass = $provider instanceof OptionProviderContract ? $provider::class : $provider;
-
-                    if ($fieldCanEdit) {
-                        $allowedProviders[$trackingPath] = $providerClass;
-                    }
-
                     $fieldContext['remoteEndpoint'] = $this->routeUrl($routePrefix, "{$formId}/fields/{$trackingPath}/options");
 
                     $selectedValues = $repeaterPath !== null
@@ -1391,18 +1343,9 @@ final class SchemaSerializer
                 }
 
                 if ($node instanceof RichText && $node->getMentionsProvider() !== null) {
-                    $mentionsProvider = $node->getMentionsProvider();
-                    $mentionsProviderClass = $mentionsProvider instanceof OptionProviderContract
-                        ? $mentionsProvider::class
-                        : $mentionsProvider;
-
-                    if (! class_exists($mentionsProviderClass) || ! is_a($mentionsProviderClass, OptionProviderContract::class, true)) {
-                        throw new \InvalidArgumentException("Mention provider [{$mentionsProviderClass}] must implement ".OptionProviderContract::class.'.');
-                    }
-
-                    $mentionsKey = "{$trackingPath}.__mentions";
-                    if ($fieldCanEdit) {
-                        $allowedProviders[$mentionsKey] = $mentionsProviderClass;
+                    $mentionsProviderClass = CapabilityAllowlistCollector::resolveMentionsProviderClass($node, throwOnInvalid: true);
+                    if ($mentionsProviderClass !== null && $fieldCanEdit) {
+                        $mentionsKey = "{$trackingPath}.__mentions";
                         $fieldContext['mentionsEndpoint'] = $this->routeUrl(
                             $routePrefix,
                             "{$formId}/fields/".rawurlencode($mentionsKey).'/options',
@@ -1414,9 +1357,6 @@ final class SchemaSerializer
                 if ($node instanceof FileUpload) {
                     $uploadTrackingPath = $this->joinPath($uploadTrackingPrefix, $node->getName());
                     $fieldContext['uploadEndpoint'] = $this->routeUrl($routePrefix, "{$formId}/uploads/temp");
-                    if ($fieldCanEdit && ! in_array($uploadTrackingPath, $allowedUploads, true)) {
-                        $allowedUploads[] = $uploadTrackingPath;
-                    }
                 }
 
                 $serializedField = $node->toArray($fieldContext);
@@ -1445,7 +1385,6 @@ final class SchemaSerializer
                     routePrefix: $routePrefix,
                     repeaterFramePrefixes: $repeaterFramePrefixes,
                     fieldEditability: $fieldEditability,
-                    allowedLookups: $allowedLookups,
                 );
 
                 $serializedField['createOptionForm'] = $this->serializeCreateOptionForm(
@@ -1458,7 +1397,6 @@ final class SchemaSerializer
                     tenantId: $tenantId,
                     issuedAt: $issuedAt,
                     ttlMinutes: $ttlMinutes,
-                    allowedCreateForms: $allowedCreateForms,
                 );
 
                 if (! $fieldCanEdit) {
@@ -2759,11 +2697,7 @@ final class SchemaSerializer
      */
     private function nodeCanBeSeen(NodeContract $node, array $context): bool
     {
-        if (method_exists($node, 'canBeSeen')) {
-            return $node->canBeSeen($context) !== false;
-        }
-
-        return true;
+        return CapabilityAllowlistCollector::nodeCanBeSeen($node, $context);
     }
 
     /**
@@ -2771,11 +2705,7 @@ final class SchemaSerializer
      */
     private function nodeCanBeEdited(NodeContract $node, array $context): bool
     {
-        if (method_exists($node, 'canBeEdited')) {
-            return $node->canBeEdited($context) !== false;
-        }
-
-        return true;
+        return CapabilityAllowlistCollector::nodeCanBeEdited($node, $context);
     }
 
     /**
@@ -2936,15 +2866,7 @@ final class SchemaSerializer
 
     private function joinPath(?string $prefix, string $segment): string
     {
-        if ($prefix === null || $prefix === '') {
-            return $segment;
-        }
-
-        if ($segment === '') {
-            return $prefix;
-        }
-
-        return "{$prefix}.{$segment}";
+        return CapabilityAllowlistCollector::joinPath($prefix, $segment);
     }
 
     /**
@@ -3834,7 +3756,6 @@ final class SchemaSerializer
     /**
      * @param  list<string>  $repeaterFramePrefixes
      * @param  array<string, bool>  $fieldEditability
-     * @param  array<string, array{provider: class-string<LookupProviderContract>, mapsTo: list<string>}>  $allowedLookups
      * @return array{endpoint: string, trigger: string, buttonLabel: string, mapsTo: list<string>, dependsOn: list<string>, overwriteDirty: bool, debounceMs: int, minChars: int}|null
      */
     private function serializeFieldLookup(
@@ -3845,7 +3766,6 @@ final class SchemaSerializer
         string $routePrefix,
         array $repeaterFramePrefixes,
         array $fieldEditability,
-        array &$allowedLookups,
     ): ?array {
         if (! $node instanceof AbstractField || ! $fieldCanEdit) {
             return null;
@@ -3856,36 +3776,10 @@ final class SchemaSerializer
             return null;
         }
 
-        $prunedMapsTo = [];
-        foreach ($lookup['mapsTo'] as $target) {
-            $resolvedTarget = PathResolver::resolveAbsolutePath($target, $repeaterFramePrefixes);
-            if ($resolvedTarget === null) {
-                continue;
-            }
-
-            $normalizedTarget = preg_replace('/\.\d+(?=\.)/', '', $resolvedTarget) ?? $resolvedTarget;
-            $isEditable = array_key_exists($resolvedTarget, $fieldEditability)
-                ? $fieldEditability[$resolvedTarget] === true
-                : (array_key_exists($normalizedTarget, $fieldEditability) && $fieldEditability[$normalizedTarget] === true);
-
-            if (! $isEditable) {
-                continue;
-            }
-
-            $prunedMapsTo[] = $target;
-        }
-
-        if ($prunedMapsTo === []) {
+        $capability = CapabilityAllowlistCollector::resolveLookupCapability($node, $repeaterFramePrefixes, $fieldEditability);
+        if ($capability === null) {
             return null;
         }
-
-        $provider = $lookup['provider'];
-        $providerClass = $provider instanceof LookupProviderContract ? $provider::class : $provider;
-
-        $allowedLookups[$trackingPath] = [
-            'provider' => $providerClass,
-            'mapsTo' => $prunedMapsTo,
-        ];
 
         $rawButtonLabel = $lookup['buttonLabel'];
         $buttonLabel = $rawButtonLabel !== null && $rawButtonLabel !== ''
@@ -3896,7 +3790,7 @@ final class SchemaSerializer
             'endpoint' => $this->routeUrl($routePrefix, "{$formId}/fields/{$trackingPath}/lookup"),
             'trigger' => $lookup['trigger']->value,
             'buttonLabel' => $buttonLabel,
-            'mapsTo' => $prunedMapsTo,
+            'mapsTo' => $capability['mapsTo'],
             'dependsOn' => $lookup['dependsOn'],
             'overwriteDirty' => $lookup['overwriteDirty'],
             'debounceMs' => $lookup['debounceMs'],
@@ -3905,7 +3799,6 @@ final class SchemaSerializer
     }
 
     /**
-     * @param  array<string, class-string<AbstractForm>>  $allowedCreateForms
      * @return array{formId: string, endpoint: string, schemaToken: string, buttonLabel: string, modalTitle: string, prefillField: string|null, modalSize: string, modalMode: string}|null
      */
     private function serializeCreateOptionForm(
@@ -3918,7 +3811,6 @@ final class SchemaSerializer
         int|string|null $tenantId,
         int $issuedAt,
         int $ttlMinutes,
-        array &$allowedCreateForms,
     ): ?array {
         if (! $node instanceof AbstractOptionField || ! $fieldCanEdit) {
             return null;
@@ -3936,7 +3828,6 @@ final class SchemaSerializer
         }
 
         $childFormId = $childForm->id();
-        $allowedCreateForms[$trackingPath] = $childFormClass;
         $childVersion = $this->resolveChildFormVersion($childForm, $tenantId);
 
         $schemaToken = ContextSigner::issue(new ContextTokenPayload(
@@ -3985,87 +3876,6 @@ final class SchemaSerializer
             'modalSize' => $modalSize,
             'modalMode' => $modalMode,
         ];
-    }
-
-    /**
-     * Build a fail-closed authorization map of trackingPath => (canSee && canEdit)
-     * across the full schema tree (including unauthorized subtrees) for lookup mapsTo pruning.
-     *
-     * @param  list<NodeContract>  $nodes
-     * @param  array<string, mixed>  $authContext
-     * @param  array<string, bool>  $editability
-     */
-    private function collectFieldEditability(
-        array $nodes,
-        array $authContext,
-        ?string $trackingPrefix,
-        bool $ancestorCannotSee,
-        bool $ancestorCannotEdit,
-        array &$editability,
-    ): void {
-        foreach ($nodes as $node) {
-            $cannotSee = $ancestorCannotSee || ! $this->nodeCanBeSeen($node, $authContext);
-
-            if ($node instanceof ContainerContract) {
-                $cannotEdit = $ancestorCannotEdit || ! $this->nodeCanBeEdited($node, $authContext);
-
-                if ($node instanceof BlockBuilder) {
-                    $containerPath = $this->joinPath($trackingPrefix, $node->getName());
-                    $dataKey = $node->getDataKey();
-                    foreach ($node->getBlocks() as $block) {
-                        $this->collectFieldEditability(
-                            nodes: $block->getSchema(),
-                            authContext: $authContext,
-                            trackingPrefix: "{$containerPath}.{$block->getType()}.{$dataKey}",
-                            ancestorCannotSee: $cannotSee || ! $block->canBeSeen($authContext),
-                            ancestorCannotEdit: $cannotEdit,
-                            editability: $editability,
-                        );
-                    }
-
-                    continue;
-                }
-
-                if ($node instanceof Repeater) {
-                    $containerPath = $this->joinPath($trackingPrefix, $node->getName());
-                    $this->collectFieldEditability(
-                        nodes: [...$node->getChildren(), ...$node->getPivotSchema()],
-                        authContext: $authContext,
-                        trackingPrefix: $containerPath,
-                        ancestorCannotSee: $cannotSee,
-                        ancestorCannotEdit: $cannotEdit,
-                        editability: $editability,
-                    );
-
-                    continue;
-                }
-
-                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
-                $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
-                    ? $this->joinPath($trackingPrefix, $groupPrefix)
-                    : $trackingPrefix;
-
-                $this->collectFieldEditability(
-                    nodes: $node->getChildren(),
-                    authContext: $authContext,
-                    trackingPrefix: $nextPrefix,
-                    ancestorCannotSee: $cannotSee,
-                    ancestorCannotEdit: $cannotEdit,
-                    editability: $editability,
-                );
-
-                continue;
-            }
-
-            if ($node instanceof FieldContract) {
-                $cannotEdit = $ancestorCannotEdit || ! $this->nodeCanBeEdited($node, $authContext);
-                $path = $this->joinPath($trackingPrefix, $node->getName());
-                if ($path !== '') {
-                    $allowed = ! $cannotSee && ! $cannotEdit;
-                    $editability[$path] = ($editability[$path] ?? true) && $allowed;
-                }
-            }
-        }
     }
 
     /**
