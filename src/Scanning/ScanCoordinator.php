@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Eidos\Forms\Scanning;
 
 use Carbon\CarbonImmutable;
+use Eidos\Forms\Contracts\FileScannerContract;
 use Eidos\Forms\Contracts\TempUploadRepositoryContract;
 use Eidos\Forms\Enums\OversizePolicy;
 use Eidos\Forms\Enums\ScanMode;
@@ -55,6 +56,15 @@ final class ScanCoordinator
     private const int UNHEALTHY_THRESHOLD = 3;
 
     private const int UNHEALTHY_WINDOW_SECONDS = 60;
+
+    /**
+     * @var list<string>
+     */
+    private const array DAEMON_FAILURE_REASONS = [
+        'connection_refused',
+        'timeout',
+        'connection_error',
+    ];
 
     private const int MAX_SCAN_ATTEMPTS_COLUMN = 255;
 
@@ -111,7 +121,7 @@ final class ScanCoordinator
             return $upload;
         }
 
-        $scanner = $this->scanners->driver($settings['driver']);
+        $scanner = $this->resolveScanner($settings);
         if ($scanner->name() === 'null') {
             return $this->handleNullScanner($upload, $settings);
         }
@@ -172,25 +182,32 @@ final class ScanCoordinator
         }
 
         if ($current->status === TempUploadStatus::Infected) {
-            $quarantined = $this->quarantineUpload(
-                upload: $current,
-                result: ScanResult::infected(
-                    signatures: $current->scan_signatures ?? [],
-                    engine: $current->scan_driver,
-                    engineVersion: $current->scan_engine_version,
-                ),
-                driver: $current->scan_driver ?? $settings['driver'],
-                attempt: $this->clampAttempts($current->scan_attempts),
-                scannedAt: $current->scanned_at ?? CarbonImmutable::now('UTC'),
-            );
-
-            return ['upload' => $quarantined, 'retry' => false];
+            try {
+                return $this->quarantineUpload(
+                    upload: $current,
+                    result: ScanResult::infected(
+                        signatures: $current->scan_signatures ?? [],
+                        engine: $current->scan_driver,
+                        engineVersion: $current->scan_engine_version,
+                    ),
+                    driver: $current->scan_driver ?? $settings['driver'],
+                    attempt: $this->clampAttempts(max($attempt, $current->scan_attempts)),
+                    scannedAt: $current->scanned_at ?? CarbonImmutable::now('UTC'),
+                    canReleaseForRetry: $canReleaseForRetry,
+                    maxAttempts: $settings['max_attempts'],
+                );
+            } catch (InvalidUploadTransitionException) {
+                return [
+                    'upload' => $this->findByIdAndTenant($upload->id, $upload->tenant_id),
+                    'retry' => false,
+                ];
+            }
         }
 
         if ($current->status === TempUploadStatus::Uploaded || $current->status === TempUploadStatus::ScanFailed) {
             try {
                 $current = $this->ledger->transition($current, TempUploadStatus::Scanning, [
-                    'scan_driver' => $this->truncate($this->scanners->driver($settings['driver'])->name(), self::MAX_DRIVER_LENGTH),
+                    'scan_driver' => $this->truncate($this->resolveScanner($settings)->name(), self::MAX_DRIVER_LENGTH),
                     'scan_status' => 'pending',
                 ]);
             } catch (InvalidUploadTransitionException) {
@@ -198,12 +215,19 @@ final class ScanCoordinator
             }
         }
 
-        return $this->executeAndApply(
-            upload: $current,
-            settings: $settings,
-            attempt: $this->clampAttempts($attempt),
-            canReleaseForRetry: $canReleaseForRetry,
-        );
+        try {
+            return $this->executeAndApply(
+                upload: $current,
+                settings: $settings,
+                attempt: $this->clampAttempts($attempt),
+                canReleaseForRetry: $canReleaseForRetry,
+            );
+        } catch (InvalidUploadTransitionException) {
+            return [
+                'upload' => $this->findByIdAndTenant($upload->id, $upload->tenant_id),
+                'retry' => false,
+            ];
+        }
     }
 
     /**
@@ -264,8 +288,9 @@ final class ScanCoordinator
             sha256: $failed->checksum_sha256,
         ));
 
-        $this->logWarning('Queued upload scan job entered failed() handler.', [
+        $this->logError('Queued upload scan job entered failed() handler.', [
             'upload_id' => $failed->id,
+            'tenant_id' => $failed->tenant_id,
             'form_key' => $failed->form_key,
             'field_path' => $failed->field_path,
             'driver' => $effectiveDriver,
@@ -273,6 +298,56 @@ final class ScanCoordinator
             'attempts' => $attempts,
             'exception' => $exception::class,
         ]);
+    }
+
+    /**
+     * Validate and optionally await scan completion for multiple uploads before entering a DB transaction,
+     * sharing a single aggregate monotonic wait deadline across all items.
+     *
+     * @param  array<int|string, array{
+     *     upload: TempUpload,
+     *     fieldPath: string,
+     *     config?: ?FileScanningConfig,
+     *     overrides?: ?array<string, mixed>,
+     * }>  $items
+     *
+     * @throws InvalidUploadTokenException
+     * @throws UploadScanBlockedException
+     */
+    public function preflightPromotable(array $items, ?int $waitSecondsOverride = null): void
+    {
+        if ($items === []) {
+            return;
+        }
+
+        if ($waitSecondsOverride !== null) {
+            $budgetSeconds = min(self::MAX_PROMOTION_WAIT_SECONDS, max(0, $waitSecondsOverride));
+            $enforceItemCap = false;
+        } else {
+            $maxConfiguredWait = 0;
+            foreach ($items as $item) {
+                $settings = $this->resolveSettings($item['config'] ?? null, $item['overrides'] ?? null);
+                if ($settings['enabled'] && $settings['promotion_wait_seconds'] > $maxConfiguredWait) {
+                    $maxConfiguredWait = $settings['promotion_wait_seconds'];
+                }
+            }
+
+            $budgetSeconds = min(self::MAX_PROMOTION_WAIT_SECONDS, max(0, $maxConfiguredWait));
+            $enforceItemCap = true;
+        }
+
+        $sharedDeadline = hrtime(true) + ($budgetSeconds * 1_000_000_000);
+
+        foreach ($items as $item) {
+            $this->assertPromotableWithDeadline(
+                upload: $item['upload'],
+                fieldPath: $item['fieldPath'],
+                config: $item['config'] ?? null,
+                overrides: $item['overrides'] ?? null,
+                sharedDeadline: $sharedDeadline,
+                enforceItemCap: $enforceItemCap,
+            );
+        }
     }
 
     /**
@@ -289,9 +364,33 @@ final class ScanCoordinator
         ?FileScanningConfig $config = null,
         ?array $overrides = null,
     ): TempUpload {
+        return $this->assertPromotableWithDeadline(
+            upload: $upload,
+            fieldPath: $fieldPath,
+            config: $config,
+            overrides: $overrides,
+            sharedDeadline: null,
+            enforceItemCap: true,
+        );
+    }
+
+    /**
+     * @param  array<string, mixed>|null  $overrides
+     *
+     * @throws InvalidUploadTokenException
+     * @throws UploadScanBlockedException
+     */
+    private function assertPromotableWithDeadline(
+        TempUpload $upload,
+        string $fieldPath,
+        ?FileScanningConfig $config,
+        ?array $overrides,
+        int|float|null $sharedDeadline,
+        bool $enforceItemCap,
+    ): TempUpload {
         $settings = $this->resolveSettings($config, $overrides);
         $current = $this->findByIdAndTenant($upload->id, $upload->tenant_id);
-        if ($current === null) {
+        if ($current === null || $current->expires_at->isPast()) {
             throw new InvalidUploadTokenException('The requested upload could not be found.');
         }
 
@@ -299,16 +398,33 @@ final class ScanCoordinator
             return $this->guardDisabledPromotionStatus($current, $fieldPath);
         }
 
+        $itemWaitSeconds = min(self::MAX_PROMOTION_WAIT_SECONDS, max(0, $settings['promotion_wait_seconds']));
+        if ($sharedDeadline === null) {
+            $waitDeadline = $itemWaitSeconds > 0
+                ? hrtime(true) + ($itemWaitSeconds * 1_000_000_000)
+                : null;
+        } elseif ($enforceItemCap) {
+            $waitDeadline = $itemWaitSeconds > 0
+                ? min($sharedDeadline, hrtime(true) + ($itemWaitSeconds * 1_000_000_000))
+                : null;
+        } else {
+            $waitDeadline = $sharedDeadline;
+        }
+
         if ($current->status === TempUploadStatus::Uploaded) {
             if ($settings['scan_on'] === 'promotion') {
                 $current = $this->scanInlineForPromotion($current, $settings);
             } elseif ($current->scan_status === ScanStatus::Skipped->value && ! $settings['require_clean']) {
                 return $current;
-            } elseif ($settings['promotion_wait_seconds'] > 0) {
-                $current = $this->waitForScanCompletion($current, $settings['promotion_wait_seconds']);
+            } elseif ($waitDeadline !== null) {
+                $current = $this->waitForScanCompletionUntil($current, $waitDeadline);
             }
-        } elseif ($current->status === TempUploadStatus::Scanning && $settings['promotion_wait_seconds'] > 0) {
-            $current = $this->waitForScanCompletion($current, $settings['promotion_wait_seconds']);
+        } elseif ($current->status === TempUploadStatus::Scanning && $waitDeadline !== null) {
+            $current = $this->waitForScanCompletionUntil($current, $waitDeadline);
+        }
+
+        if ($current->expires_at->isPast()) {
+            throw new InvalidUploadTokenException('The requested upload could not be found.');
         }
 
         if ($current->status === TempUploadStatus::Clean) {
@@ -317,6 +433,10 @@ final class ScanCoordinator
             } else {
                 return $current;
             }
+        }
+
+        if ($current->expires_at->isPast()) {
+            throw new InvalidUploadTokenException('The requested upload could not be found.');
         }
 
         return $this->evaluatePromotableStatus($current, $fieldPath, $settings['require_clean']);
@@ -336,11 +456,11 @@ final class ScanCoordinator
     ): TempUpload {
         $settings = $this->resolveSettings($config, $overrides);
         $current = $this->findByIdAndTenant($upload->id, $upload->tenant_id);
-        if ($current === null) {
+        if ($current === null || $current->expires_at->isPast()) {
             throw new InvalidUploadTokenException('The requested upload could not be found.');
         }
 
-        if ($current->status !== TempUploadStatus::ScanFailed) {
+        if ($current->status !== TempUploadStatus::ScanFailed || $current->scan_status === ScanStatus::Infected->value) {
             throw new FormBuilderException(
                 message: 'This upload cannot be rescanned in its current state.',
                 errorCode: self::RESCAN_NOT_ALLOWED_ERROR,
@@ -348,6 +468,7 @@ final class ScanCoordinator
                 context: [
                     'upload_id' => $current->id,
                     'status' => $current->status->value,
+                    'reason' => $current->scan_status === ScanStatus::Infected->value ? 'infected' : 'invalid_status',
                 ],
             );
         }
@@ -368,7 +489,7 @@ final class ScanCoordinator
 
         try {
             $scanning = $this->ledger->transition($current, TempUploadStatus::Scanning, [
-                'scan_driver' => $this->truncate($this->scanners->driver($settings['driver'])->name(), self::MAX_DRIVER_LENGTH),
+                'scan_driver' => $this->truncate($this->resolveScanner($settings)->name(), self::MAX_DRIVER_LENGTH),
                 'scan_status' => 'pending',
             ]);
         } catch (InvalidUploadTransitionException $exception) {
@@ -397,8 +518,31 @@ final class ScanCoordinator
         $health = $this->scanners->driver($driver)->health();
 
         if ($health->healthy) {
-            $this->resetConnectionRefusedCounter($health->driver, $tenantId);
+            $this->resetConnectionRefusedCounter($health->driver);
+
+            return $health;
         }
+
+        $reason = $health->reason !== null && $health->reason !== '' ? $health->reason : 'scanner_error';
+        $normalizedTenant = TenantContext::normalize($tenantId);
+        $failures = in_array($reason, self::DAEMON_FAILURE_REASONS, true)
+            ? ($this->incrementDaemonFailureCounter($health->driver) ?? 1)
+            : 1;
+
+        $this->logError('File scanner health probe failed.', [
+            'driver' => $health->driver,
+            'reason' => $reason,
+            'consecutive_failures' => $failures,
+            'tenant_id' => $normalizedTenant,
+        ]);
+
+        $this->dispatchEvent(new ScannerUnhealthy(
+            driver: $health->driver,
+            reason: $reason,
+            consecutiveFailures: $failures,
+            engineVersion: $health->engineVersion,
+            tenantId: $normalizedTenant,
+        ));
 
         return $health;
     }
@@ -602,6 +746,16 @@ final class ScanCoordinator
             sha256: $failed->checksum_sha256,
         ));
 
+        $this->logError('Upload scan ended in scan_failed because null driver is disallowed with require_clean.', [
+            'upload_id' => $failed->id,
+            'tenant_id' => $failed->tenant_id,
+            'form_key' => $failed->form_key,
+            'field_path' => $failed->field_path,
+            'driver' => 'null',
+            'reason' => 'scan_skipped',
+            'attempts' => $attempts,
+        ]);
+
         return $failed;
     }
 
@@ -629,7 +783,7 @@ final class ScanCoordinator
         int $attempt,
         bool $canReleaseForRetry,
     ): array {
-        $scanner = $this->scanners->driver($settings['driver']);
+        $scanner = $this->resolveScanner($settings);
         $driverName = $this->truncate($scanner->name(), self::MAX_DRIVER_LENGTH);
         $maxScanBytes = $scanner->maxScanBytes();
 
@@ -650,6 +804,7 @@ final class ScanCoordinator
             } catch (Throwable $exception) {
                 $this->logWarning('File scanner driver threw an unexpected exception.', [
                     'upload_id' => $upload->id,
+                    'tenant_id' => $upload->tenant_id,
                     'form_key' => $upload->form_key,
                     'field_path' => $upload->field_path,
                     'driver' => $driverName,
@@ -674,10 +829,16 @@ final class ScanCoordinator
                 'upload' => $this->applyCleanResult($upload, $effectiveDriver, $engineVersion, $attempt, $now),
                 'retry' => false,
             ],
-            ScanStatus::Infected => [
-                'upload' => $this->applyInfectedResult($upload, $result, $effectiveDriver, $engineVersion, $attempt, $now),
-                'retry' => false,
-            ],
+            ScanStatus::Infected => $this->applyInfectedResult(
+                upload: $upload,
+                result: $result,
+                driver: $effectiveDriver,
+                engineVersion: $engineVersion,
+                attempt: $attempt,
+                scannedAt: $now,
+                settings: $settings,
+                canReleaseForRetry: $canReleaseForRetry,
+            ),
             ScanStatus::Error => $this->applyErrorResult(
                 upload: $upload,
                 result: $result,
@@ -688,10 +849,16 @@ final class ScanCoordinator
                 settings: $settings,
                 canReleaseForRetry: $canReleaseForRetry,
             ),
-            ScanStatus::Unscannable => [
-                'upload' => $this->applyUnscannableResult($upload, $result, $effectiveDriver, $engineVersion, $attempt, $now, $settings),
-                'retry' => false,
-            ],
+            ScanStatus::Unscannable => $this->applyUnscannableResult(
+                upload: $upload,
+                result: $result,
+                driver: $effectiveDriver,
+                engineVersion: $engineVersion,
+                attempt: $attempt,
+                scannedAt: $now,
+                settings: $settings,
+                canReleaseForRetry: $canReleaseForRetry,
+            ),
             ScanStatus::Skipped => [
                 'upload' => $this->applySkippedResult($upload, $effectiveDriver, $engineVersion, $attempt, $now, $settings),
                 'retry' => false,
@@ -706,7 +873,7 @@ final class ScanCoordinator
         int $attempt,
         CarbonImmutable $scannedAt,
     ): TempUpload {
-        $this->resetConnectionRefusedCounter($driver, $upload->tenant_id);
+        $this->resetConnectionRefusedCounter($driver);
 
         $clean = $this->ledger->transition($upload, TempUploadStatus::Clean, [
             'scan_driver' => $driver,
@@ -731,6 +898,24 @@ final class ScanCoordinator
         return $clean;
     }
 
+    /**
+     * @param  array{
+     *     enabled: bool,
+     *     driver: string,
+     *     mode: ScanMode,
+     *     sync_max_bytes: int,
+     *     timeout_seconds: int,
+     *     queue: string|null,
+     *     max_attempts: int,
+     *     require_clean: bool,
+     *     on_error: 'reject'|'allow',
+     *     on_oversize: OversizePolicy,
+     *     scan_on: 'temp'|'promotion'|'both',
+     *     rescan_after_minutes: int,
+     *     promotion_wait_seconds: int,
+     * }  $settings
+     * @return array{upload: TempUpload|null, retry: bool}
+     */
     private function applyInfectedResult(
         TempUpload $upload,
         ScanResult $result,
@@ -738,7 +923,11 @@ final class ScanCoordinator
         ?string $engineVersion,
         int $attempt,
         CarbonImmutable $scannedAt,
-    ): TempUpload {
+        array $settings,
+        bool $canReleaseForRetry,
+    ): array {
+        $this->resetConnectionRefusedCounter($driver);
+
         $infected = $this->ledger->transition($upload, TempUploadStatus::Infected, [
             'scan_driver' => $driver,
             'scan_status' => ScanStatus::Infected->value,
@@ -766,6 +955,8 @@ final class ScanCoordinator
             driver: $driver,
             attempt: $attempt,
             scannedAt: $scannedAt,
+            canReleaseForRetry: $canReleaseForRetry,
+            maxAttempts: $settings['max_attempts'],
         );
     }
 
@@ -799,8 +990,8 @@ final class ScanCoordinator
     ): array {
         $reason = $result->reason ?? 'scanner_error';
 
-        if ($reason === 'connection_refused') {
-            $this->recordConnectionRefusedFailure($driver, $upload->tenant_id, $engineVersion);
+        if (in_array($reason, self::DAEMON_FAILURE_REASONS, true)) {
+            $this->recordDaemonFailure($driver, $reason, $upload->tenant_id, $engineVersion, $upload->id);
         }
 
         if ($settings['on_error'] === 'allow') {
@@ -818,6 +1009,7 @@ final class ScanCoordinator
 
             $this->logWarning('Upload scan failed and was bypassed under on_error=allow policy.', [
                 'upload_id' => $clean->id,
+                'tenant_id' => $clean->tenant_id,
                 'form_key' => $clean->form_key,
                 'field_path' => $clean->field_path,
                 'driver' => $driver,
@@ -852,7 +1044,7 @@ final class ScanCoordinator
         }
 
         if ($canReleaseForRetry && $attempt < $settings['max_attempts']) {
-            $this->newTempUploadModel()->newQuery()
+            $affected = $this->newTempUploadModel()->newQuery()
                 ->where('id', $upload->id)
                 ->where('status', TempUploadStatus::Scanning->value)
                 ->toBase()
@@ -865,8 +1057,16 @@ final class ScanCoordinator
                     'updated_at' => $scannedAt->toDateTimeString(),
                 ]);
 
+            if ($affected !== 1) {
+                return [
+                    'upload' => $this->findByIdAndTenant($upload->id, $upload->tenant_id),
+                    'retry' => false,
+                ];
+            }
+
             $this->logWarning('Upload scan encountered a transient error and will retry.', [
                 'upload_id' => $upload->id,
+                'tenant_id' => $upload->tenant_id,
                 'form_key' => $upload->form_key,
                 'field_path' => $upload->field_path,
                 'driver' => $driver,
@@ -887,6 +1087,16 @@ final class ScanCoordinator
             'scan_engine_version' => $engineVersion,
             'scan_attempts' => $attempt,
             'scanned_at' => $scannedAt,
+        ]);
+
+        $this->logError('Upload scan ended in terminal scan_failed state.', [
+            'upload_id' => $failed->id,
+            'tenant_id' => $failed->tenant_id,
+            'form_key' => $failed->form_key,
+            'field_path' => $failed->field_path,
+            'driver' => $driver,
+            'reason' => $reason,
+            'attempts' => $attempt,
         ]);
 
         $this->dispatchEvent(new UploadScanned(
@@ -932,6 +1142,7 @@ final class ScanCoordinator
      *     rescan_after_minutes: int,
      *     promotion_wait_seconds: int,
      * }  $settings
+     * @return array{upload: TempUpload|null, retry: bool}
      */
     private function applyUnscannableResult(
         TempUpload $upload,
@@ -941,8 +1152,10 @@ final class ScanCoordinator
         int $attempt,
         CarbonImmutable $scannedAt,
         array $settings,
-    ): TempUpload {
+        bool $canReleaseForRetry,
+    ): array {
         $reason = $result->reason ?? 'size_limit';
+        $this->resetConnectionRefusedCounter($driver);
 
         if ($settings['on_oversize'] === OversizePolicy::Allow) {
             $bypassedMeta = is_array($upload->meta) ? $upload->meta : [];
@@ -959,6 +1172,7 @@ final class ScanCoordinator
 
             $this->logWarning('Unscannable upload bypassed under on_oversize=allow policy.', [
                 'upload_id' => $clean->id,
+                'tenant_id' => $clean->tenant_id,
                 'form_key' => $clean->form_key,
                 'field_path' => $clean->field_path,
                 'driver' => $driver,
@@ -990,7 +1204,7 @@ final class ScanCoordinator
                 sha256: $clean->checksum_sha256,
             ));
 
-            return $clean;
+            return ['upload' => $clean, 'retry' => false];
         }
 
         if ($settings['on_oversize'] === OversizePolicy::Quarantine) {
@@ -1012,10 +1226,15 @@ final class ScanCoordinator
                 driver: $driver,
                 attempt: $attempt,
                 scannedAt: $scannedAt,
+                canReleaseForRetry: $canReleaseForRetry,
+                maxAttempts: $settings['max_attempts'],
             );
         }
 
         $this->deleteTempArtifacts($upload);
+
+        $rejectedMeta = is_array($upload->meta) ? $upload->meta : [];
+        $rejectedMeta['reject_reason'] = $reason;
 
         $rejected = $this->ledger->transition($upload, TempUploadStatus::Rejected, [
             'scan_driver' => $driver,
@@ -1023,6 +1242,7 @@ final class ScanCoordinator
             'scan_engine_version' => $engineVersion,
             'scan_attempts' => $attempt,
             'scanned_at' => $scannedAt,
+            'meta' => $rejectedMeta,
         ]);
 
         $this->dispatchEvent(new UploadScanned(
@@ -1037,7 +1257,7 @@ final class ScanCoordinator
             reason: $reason,
         ));
 
-        return $rejected;
+        return ['upload' => $rejected, 'retry' => false];
     }
 
     /**
@@ -1121,16 +1341,31 @@ final class ScanCoordinator
             sha256: $failed->checksum_sha256,
         ));
 
+        $this->logError('Upload scan ended in scan_failed because driver skipped scan with require_clean.', [
+            'upload_id' => $failed->id,
+            'tenant_id' => $failed->tenant_id,
+            'form_key' => $failed->form_key,
+            'field_path' => $failed->field_path,
+            'driver' => $driver,
+            'reason' => 'scan_skipped',
+            'attempts' => $attempt,
+        ]);
+
         return $failed;
     }
 
+    /**
+     * @return array{upload: TempUpload|null, retry: bool}
+     */
     private function quarantineUpload(
         TempUpload $upload,
         ScanResult $result,
         string $driver,
         int $attempt,
         CarbonImmutable $scannedAt,
-    ): TempUpload {
+        bool $canReleaseForRetry,
+        int $maxAttempts,
+    ): array {
         $quarantineDisk = $this->resolveQuarantineDisk();
         $quarantineDirectory = $this->resolveQuarantineDirectory();
         $tenantSegment = TenantContext::pathSegment($upload->tenant_id);
@@ -1145,37 +1380,132 @@ final class ScanCoordinator
 
         $sourceStorage = Storage::disk($upload->disk);
         $quarantineStorage = Storage::disk($quarantineDisk);
-        $copied = $this->copyObject($sourceStorage, $upload->path, $quarantineStorage, $quarantinePath);
-
-        if (! $copied) {
-            $this->logError('Failed to copy upload into private quarantine storage.', [
-                'upload_id' => $upload->id,
-                'form_key' => $upload->form_key,
-                'field_path' => $upload->field_path,
-                'driver' => $driver,
-                'status' => $upload->status->value,
-                'reason' => 'quarantine_move_failed',
-            ]);
-
-            return $upload;
-        }
-
-        $this->deleteTempArtifacts($upload);
+        $copyResult = $this->copyObject($sourceStorage, $upload->path, $quarantineStorage, $quarantinePath);
 
         $engineVersion = $result->engineVersion !== null
             ? $this->truncate($result->engineVersion, self::MAX_ENGINE_VERSION_LENGTH)
             : null;
 
-        $quarantined = $this->ledger->transition($upload, TempUploadStatus::Quarantined, [
-            'scan_driver' => $driver,
-            'scan_status' => $result->status->value,
-            'scan_signatures' => $result->signatures !== [] ? $result->signatures : null,
-            'scan_engine_version' => $engineVersion,
-            'scan_attempts' => $attempt,
-            'scanned_at' => $scannedAt,
-            'quarantine_disk' => $quarantineDisk,
-            'quarantine_path' => $quarantinePath,
-        ]);
+        if (! $copyResult['copied']) {
+            $logContext = [
+                'upload_id' => $upload->id,
+                'tenant_id' => $upload->tenant_id,
+                'form_key' => $upload->form_key,
+                'field_path' => $upload->field_path,
+                'driver' => $driver,
+                'source_disk' => $upload->disk,
+                'quarantine_disk' => $quarantineDisk,
+                'status' => $upload->status->value,
+                'reason' => 'quarantine_move_failed',
+                'attempts' => $attempt,
+            ];
+            if ($copyResult['exception'] !== null) {
+                $logContext['exception'] = $copyResult['exception'];
+            }
+
+            if ($canReleaseForRetry && $attempt < $maxAttempts) {
+                $affected = $this->newTempUploadModel()->newQuery()
+                    ->where('id', $upload->id)
+                    ->where('status', $upload->status->value)
+                    ->toBase()
+                    ->update([
+                        'scan_driver' => $driver,
+                        'scan_status' => $result->status->value,
+                        'scan_engine_version' => $engineVersion,
+                        'scan_attempts' => $attempt,
+                        'scanned_at' => $scannedAt->toDateTimeString(),
+                        'updated_at' => $scannedAt->toDateTimeString(),
+                    ]);
+
+                if ($affected !== 1) {
+                    return [
+                        'upload' => $this->findByIdAndTenant($upload->id, $upload->tenant_id),
+                        'retry' => false,
+                    ];
+                }
+
+                $this->logError('Failed to copy upload into private quarantine storage; will retry.', $logContext);
+
+                return [
+                    'upload' => $this->findByIdAndTenant($upload->id, $upload->tenant_id),
+                    'retry' => true,
+                ];
+            }
+
+            $this->deleteTempArtifacts($upload);
+            $this->logCritical('Failed to copy upload into private quarantine storage; temp artifacts deleted.', $logContext);
+
+            if ($upload->status === TempUploadStatus::Scanning) {
+                $rejectedMeta = is_array($upload->meta) ? $upload->meta : [];
+                $rejectedMeta['reject_reason'] = 'quarantine_move_failed';
+
+                $rejected = $this->ledger->transition($upload, TempUploadStatus::Rejected, [
+                    'scan_driver' => $driver,
+                    'scan_status' => $result->status->value,
+                    'scan_engine_version' => $engineVersion,
+                    'scan_attempts' => $attempt,
+                    'scanned_at' => $scannedAt,
+                    'meta' => $rejectedMeta,
+                ]);
+
+                return ['upload' => $rejected, 'retry' => false];
+            }
+
+            $failed = $this->ledger->transition($upload, TempUploadStatus::ScanFailed, [
+                'scan_driver' => $driver,
+                'scan_status' => $result->status->value,
+                'scan_engine_version' => $engineVersion,
+                'scan_attempts' => $attempt,
+                'scanned_at' => $scannedAt,
+            ]);
+
+            $this->dispatchEvent(new UploadScanFailed(
+                uploadId: $failed->id,
+                formKey: $failed->form_key,
+                fieldPath: $failed->field_path,
+                tenantId: $failed->tenant_id,
+                driver: $driver,
+                status: $result->status,
+                reason: 'quarantine_move_failed',
+                attempts: $attempt,
+                sha256: $failed->checksum_sha256,
+            ));
+
+            return ['upload' => $failed, 'retry' => false];
+        }
+
+        $this->deleteTempArtifacts($upload);
+
+        try {
+            $quarantined = $this->ledger->transition($upload, TempUploadStatus::Quarantined, [
+                'scan_driver' => $driver,
+                'scan_status' => $result->status->value,
+                'scan_signatures' => $result->signatures !== [] ? $result->signatures : null,
+                'scan_engine_version' => $engineVersion,
+                'scan_attempts' => $attempt,
+                'scanned_at' => $scannedAt,
+                'quarantine_disk' => $quarantineDisk,
+                'quarantine_path' => $quarantinePath,
+            ]);
+        } catch (InvalidUploadTransitionException $exception) {
+            $refreshed = $this->findByIdAndTenant($upload->id, $upload->tenant_id);
+            if (
+                $refreshed === null
+                || $refreshed->status !== TempUploadStatus::Quarantined
+                || $refreshed->quarantine_path !== $quarantinePath
+            ) {
+                self::safeDelete(
+                    $quarantineStorage,
+                    $quarantinePath,
+                    $upload->form_key,
+                    'quarantine_orphan',
+                    $upload->tenant_id,
+                    $upload->id,
+                );
+            }
+
+            throw $exception;
+        }
 
         $this->dispatchEvent(new UploadQuarantined(
             uploadId: $quarantined->id,
@@ -1190,24 +1520,27 @@ final class ScanCoordinator
             reason: $result->reason,
         ));
 
-        return $quarantined;
+        return ['upload' => $quarantined, 'retry' => false];
     }
 
+    /**
+     * @return array{copied: bool, exception: string|null}
+     */
     private function copyObject(
         Filesystem $sourceStorage,
         string $sourcePath,
         Filesystem $targetStorage,
         string $targetPath,
-    ): bool {
+    ): array {
         try {
             if (! $sourceStorage->exists($sourcePath)) {
-                return false;
+                return ['copied' => false, 'exception' => null];
             }
 
             $stream = $sourceStorage->readStream($sourcePath);
             if (is_resource($stream)) {
                 try {
-                    return $targetStorage->writeStream($targetPath, $stream);
+                    return ['copied' => $targetStorage->writeStream($targetPath, $stream), 'exception' => null];
                 } finally {
                     fclose($stream);
                 }
@@ -1215,12 +1548,12 @@ final class ScanCoordinator
 
             $contents = $sourceStorage->get($sourcePath);
             if (! is_string($contents)) {
-                return false;
+                return ['copied' => false, 'exception' => null];
             }
 
-            return $targetStorage->put($targetPath, $contents);
-        } catch (Throwable) {
-            return false;
+            return ['copied' => $targetStorage->put($targetPath, $contents), 'exception' => null];
+        } catch (Throwable $exception) {
+            return ['copied' => false, 'exception' => $exception::class];
         }
     }
 
@@ -1229,13 +1562,13 @@ final class ScanCoordinator
         $sourceStorage = Storage::disk($upload->disk);
         $normalizedPath = $this->normalizePath($upload->path);
 
-        self::safeDelete($sourceStorage, $normalizedPath, $upload->form_key, 'temp_object');
+        self::safeDelete($sourceStorage, $normalizedPath, $upload->form_key, 'temp_object', $upload->tenant_id, $upload->id);
 
         $baseName = pathinfo($normalizedPath, PATHINFO_FILENAME);
         if (preg_match(self::UUID_PATTERN, $baseName) === 1) {
             $dir = dirname($normalizedPath);
             $sidecarPath = ($dir !== '' && $dir !== '.' ? $dir.'/' : '').strtolower($baseName).'.meta.json';
-            self::safeDelete($sourceStorage, $sidecarPath, $upload->form_key, 'temp_sidecar');
+            self::safeDelete($sourceStorage, $sidecarPath, $upload->form_key, 'temp_sidecar', $upload->tenant_id, $upload->id);
         }
     }
 
@@ -1258,7 +1591,7 @@ final class ScanCoordinator
      */
     private function scanInlineForPromotion(TempUpload $upload, array $settings): TempUpload
     {
-        $scanner = $this->scanners->driver($settings['driver']);
+        $scanner = $this->resolveScanner($settings);
         if ($scanner->name() === 'null' && $upload->status === TempUploadStatus::Uploaded) {
             return $this->handleNullScanner($upload, $settings);
         }
@@ -1279,17 +1612,22 @@ final class ScanCoordinator
         return $outcome['upload'] ?? $scanning;
     }
 
-    private function waitForScanCompletion(TempUpload $upload, int $waitSeconds): TempUpload
+    private function waitForScanCompletionUntil(TempUpload $upload, int|float $deadline): TempUpload
     {
-        $cappedSeconds = min(self::MAX_PROMOTION_WAIT_SECONDS, max(0, $waitSeconds));
-        $deadline = hrtime(true) + ($cappedSeconds * 1_000_000_000);
         $current = $upload;
 
-        while (
-            in_array($current->status, [TempUploadStatus::Scanning, TempUploadStatus::Uploaded, TempUploadStatus::Processing], true)
-            && hrtime(true) < $deadline
-        ) {
-            usleep(self::PROMOTION_POLL_INTERVAL_MICROSECONDS);
+        while (in_array($current->status, [TempUploadStatus::Scanning, TempUploadStatus::Uploaded, TempUploadStatus::Processing], true)) {
+            $remainingNs = $deadline - hrtime(true);
+            if ($remainingNs <= 0) {
+                break;
+            }
+
+            $sleepUs = (int) min(
+                self::PROMOTION_POLL_INTERVAL_MICROSECONDS,
+                max(1_000, intdiv((int) $remainingNs, 1_000)),
+            );
+            usleep($sleepUs);
+
             $refreshed = $this->findByIdAndTenant($current->id, $current->tenant_id);
             if ($refreshed === null) {
                 throw new InvalidUploadTokenException('The requested upload could not be found.');
@@ -1307,7 +1645,10 @@ final class ScanCoordinator
             TempUploadStatus::Uploaded, TempUploadStatus::Clean => $upload,
             TempUploadStatus::Processing, TempUploadStatus::Scanning => throw UploadScanBlockedException::pending($fieldPath, $upload->id),
             TempUploadStatus::Infected, TempUploadStatus::Quarantined => throw UploadScanBlockedException::infected($fieldPath, $upload->id),
-            TempUploadStatus::ScanFailed, TempUploadStatus::Rejected => throw UploadScanBlockedException::failed($fieldPath, $upload->id, $upload->scan_status ?? $upload->status->value),
+            TempUploadStatus::ScanFailed => $upload->scan_status === ScanStatus::Infected->value
+                ? throw UploadScanBlockedException::infected($fieldPath, $upload->id)
+                : throw UploadScanBlockedException::failed($fieldPath, $upload->id, $upload->scan_status ?? $upload->status->value),
+            TempUploadStatus::Rejected => throw UploadScanBlockedException::failed($fieldPath, $upload->id, $upload->scan_status ?? $upload->status->value),
             TempUploadStatus::Promoted => throw UploadScanBlockedException::failed($fieldPath, $upload->id, 'already_promoted'),
             TempUploadStatus::Expired, TempUploadStatus::Deleted => throw new InvalidUploadTokenException('The requested upload could not be found.'),
         };
@@ -1322,7 +1663,10 @@ final class ScanCoordinator
         return match ($upload->status) {
             TempUploadStatus::Processing, TempUploadStatus::Uploaded, TempUploadStatus::Scanning => throw UploadScanBlockedException::pending($fieldPath, $upload->id),
             TempUploadStatus::Infected, TempUploadStatus::Quarantined => throw UploadScanBlockedException::infected($fieldPath, $upload->id),
-            TempUploadStatus::ScanFailed, TempUploadStatus::Rejected => throw UploadScanBlockedException::failed($fieldPath, $upload->id, $upload->scan_status ?? $upload->status->value),
+            TempUploadStatus::ScanFailed => $upload->scan_status === ScanStatus::Infected->value
+                ? throw UploadScanBlockedException::infected($fieldPath, $upload->id)
+                : throw UploadScanBlockedException::failed($fieldPath, $upload->id, $upload->scan_status ?? $upload->status->value),
+            TempUploadStatus::Rejected => throw UploadScanBlockedException::failed($fieldPath, $upload->id, $upload->scan_status ?? $upload->status->value),
             TempUploadStatus::Promoted => throw UploadScanBlockedException::failed($fieldPath, $upload->id, 'already_promoted'),
             TempUploadStatus::Expired, TempUploadStatus::Deleted => throw new InvalidUploadTokenException('The requested upload could not be found.'),
             TempUploadStatus::Clean => $upload,
@@ -1358,14 +1702,34 @@ final class ScanCoordinator
      */
     private function dispatchScanJob(TempUpload $upload, array $settings, ?array $overrides): void
     {
+        $effectiveOverrides = [
+            ...($overrides ?? []),
+            'enabled' => $settings['enabled'],
+            'driver' => $settings['driver'],
+            'mode' => $settings['mode']->value,
+            'sync_max_bytes' => $settings['sync_max_bytes'],
+            'timeout_seconds' => $settings['timeout_seconds'],
+            'max_attempts' => $settings['max_attempts'],
+            'require_clean' => $settings['require_clean'],
+            'on_error' => $settings['on_error'],
+            'on_oversize' => $settings['on_oversize']->value,
+            'scan_on' => $settings['scan_on'],
+            'rescan_after_minutes' => $settings['rescan_after_minutes'],
+            'promotion_wait_seconds' => $settings['promotion_wait_seconds'],
+        ];
+
+        $effectiveReadTimeout = $this->effectiveReadTimeoutSeconds($settings);
+        $connectTimeout = $this->scanners->clamavConnectTimeoutSeconds();
+        $jobTimeout = max(1, $effectiveReadTimeout + $connectTimeout + 5);
+
         $job = new ScanTempUploadJob(
             uploadId: $upload->id,
             tenantId: $upload->tenant_id,
             driver: $settings['driver'],
-            scanOverrides: $overrides ?? [],
+            scanOverrides: $effectiveOverrides,
             tries: $settings['max_attempts'],
             backoffSeconds: [10, 30, 90],
-            timeout: max(1, $settings['timeout_seconds']),
+            timeout: $jobTimeout,
         );
 
         if ($settings['queue'] !== null) {
@@ -1381,35 +1745,120 @@ final class ScanCoordinator
         dispatch($job);
     }
 
-    private function recordConnectionRefusedFailure(string $driver, ?string $tenantId, ?string $engineVersion): void
+    /**
+     * @param  array{
+     *     enabled: bool,
+     *     driver: string,
+     *     mode: ScanMode,
+     *     sync_max_bytes: int,
+     *     timeout_seconds: int,
+     *     queue: string|null,
+     *     max_attempts: int,
+     *     require_clean: bool,
+     *     on_error: 'reject'|'allow',
+     *     on_oversize: OversizePolicy,
+     *     scan_on: 'temp'|'promotion'|'both',
+     *     rescan_after_minutes: int,
+     *     promotion_wait_seconds: int,
+     * }  $settings
+     */
+    private function resolveScanner(array $settings): FileScannerContract
     {
-        $cache = $this->resolveCache();
-        if ($cache === null) {
-            return;
+        return $this->scanners->driverWithTimeout(
+            $settings['driver'],
+            $this->effectiveReadTimeoutSeconds($settings),
+        );
+    }
+
+    /**
+     * @param  array{
+     *     enabled: bool,
+     *     driver: string,
+     *     mode: ScanMode,
+     *     sync_max_bytes: int,
+     *     timeout_seconds: int,
+     *     queue: string|null,
+     *     max_attempts: int,
+     *     require_clean: bool,
+     *     on_error: 'reject'|'allow',
+     *     on_oversize: OversizePolicy,
+     *     scan_on: 'temp'|'promotion'|'both',
+     *     rescan_after_minutes: int,
+     *     promotion_wait_seconds: int,
+     * }  $settings
+     */
+    private function effectiveReadTimeoutSeconds(array $settings): int
+    {
+        if (strtolower($settings['driver']) === 'clamav') {
+            return $this->scanners->effectiveClamavReadTimeoutSeconds($settings['timeout_seconds']);
         }
 
-        $key = $this->connectionRefusedCacheKey($driver, $tenantId);
+        return max(1, $settings['timeout_seconds']);
+    }
 
-        try {
-            $current = $cache->get($key);
-            $count = is_int($current) ? $current + 1 : 1;
-            $cache->put($key, $count, self::UNHEALTHY_WINDOW_SECONDS);
-        } catch (Throwable) {
+    private function recordDaemonFailure(
+        string $driver,
+        string $reason,
+        ?string $tenantId,
+        ?string $engineVersion,
+        ?string $uploadId = null,
+    ): void {
+        $count = $this->incrementDaemonFailureCounter($driver);
+        if ($count === null) {
             return;
         }
 
         if ($count === self::UNHEALTHY_THRESHOLD) {
+            $normalizedTenant = TenantContext::normalize($tenantId);
+            $logContext = [
+                'driver' => $driver,
+                'reason' => $reason,
+                'consecutive_failures' => $count,
+                'tenant_id' => $normalizedTenant,
+            ];
+            if ($uploadId !== null) {
+                $logContext['upload_id'] = $uploadId;
+            }
+
+            $this->logError('File scanner reported repeated daemon failures and is marked unhealthy.', $logContext);
+
             $this->dispatchEvent(new ScannerUnhealthy(
                 driver: $driver,
-                reason: 'connection_refused',
+                reason: $reason,
                 consecutiveFailures: $count,
                 engineVersion: $engineVersion,
-                tenantId: $tenantId,
+                tenantId: $normalizedTenant,
             ));
         }
     }
 
-    private function resetConnectionRefusedCounter(string $driver, int|string|null $tenantId): void
+    private function incrementDaemonFailureCounter(string $driver): ?int
+    {
+        $cache = $this->resolveCache();
+        if ($cache === null) {
+            return null;
+        }
+
+        $key = $this->connectionRefusedCacheKey($driver);
+
+        try {
+            $cache->add($key, 0, self::UNHEALTHY_WINDOW_SECONDS);
+            $incremented = $cache->increment($key);
+            if (is_int($incremented)) {
+                return $incremented;
+            }
+
+            $current = $cache->get($key);
+            $count = is_int($current) ? $current + 1 : 1;
+            $cache->put($key, $count, self::UNHEALTHY_WINDOW_SECONDS);
+
+            return $count;
+        } catch (Throwable) {
+            return null;
+        }
+    }
+
+    private function resetConnectionRefusedCounter(string $driver): void
     {
         $cache = $this->resolveCache();
         if ($cache === null) {
@@ -1417,19 +1866,17 @@ final class ScanCoordinator
         }
 
         try {
-            $normalizedTenant = TenantContext::normalize($tenantId);
-            $cache->forget($this->connectionRefusedCacheKey($driver, $normalizedTenant));
+            $cache->forget($this->connectionRefusedCacheKey($driver));
         } catch (Throwable) {
             // Cache failures must never break scanning or health checks.
         }
     }
 
-    private function connectionRefusedCacheKey(string $driver, ?string $tenantId): string
+    private function connectionRefusedCacheKey(string $driver): string
     {
         $safeDriver = preg_replace('/[^a-zA-Z0-9_-]/', '_', $driver) ?? 'default';
-        $tenantScope = $tenantId !== null ? hash('sha256', $tenantId) : 'global';
 
-        return "fb:scanner:conn_refused:{$safeDriver}:{$tenantScope}";
+        return "fb:scanner:conn_refused:{$safeDriver}";
     }
 
     private function resolveQuarantineDisk(): string
@@ -1524,8 +1971,14 @@ final class ScanCoordinator
         $this->container->make('events')->dispatch($event);
     }
 
-    private static function safeDelete(Filesystem $storage, string $path, string $formKey, string $kind): void
-    {
+    private static function safeDelete(
+        Filesystem $storage,
+        string $path,
+        string $formKey,
+        string $kind,
+        ?string $tenantId,
+        string $uploadId,
+    ): void {
         if ($path === '') {
             return;
         }
@@ -1537,12 +1990,16 @@ final class ScanCoordinator
 
             if (! $storage->delete($path)) {
                 self::staticLogWarning('Failed to delete temporary upload artifact.', [
+                    'upload_id' => $uploadId,
+                    'tenant_id' => $tenantId,
                     'form_key' => $formKey,
                     'artifact' => $kind,
                 ]);
             }
         } catch (Throwable $exception) {
             self::staticLogWarning('Exception while deleting temporary upload artifact.', [
+                'upload_id' => $uploadId,
+                'tenant_id' => $tenantId,
                 'form_key' => $formKey,
                 'artifact' => $kind,
                 'exception' => $exception::class,
@@ -1566,6 +2023,20 @@ final class ScanCoordinator
         try {
             if ($this->container->bound('log')) {
                 Log::error($message, $context);
+            }
+        } catch (Throwable) {
+            // Logging failure must never mask the primary scan outcome.
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $context
+     */
+    private function logCritical(string $message, array $context): void
+    {
+        try {
+            if ($this->container->bound('log')) {
+                Log::critical($message, $context);
             }
         } catch (Throwable) {
             // Logging failure must never mask the primary scan outcome.

@@ -6,8 +6,9 @@ namespace Eidos\Forms\Events;
 
 use Eidos\Forms\Enums\TempUploadStatus;
 use Eidos\Forms\Models\TempUpload;
+use Illuminate\Contracts\Events\ShouldDispatchAfterCommit;
 
-final readonly class TempUploadPromoted
+final readonly class TempUploadPromoted implements ShouldDispatchAfterCommit
 {
     public function __construct(
         public string $uploadId,
