@@ -1229,8 +1229,8 @@ async function handleCopy(): Promise<void> {
         </div>
 
         <div :class="cn('flex min-w-0 flex-col gap-1', resolvedLabelPosition === 'left' && !inlineLabel && positionStyles.control)">
-            <div :class="cn('min-w-0', showInlineReviewRow && 'flex items-start justify-between gap-2')">
-                <div :class="cn('min-w-0', showInlineReviewRow && 'flex-1')" @focusout="handleControlFocusOut">
+            <div :class="cn('min-w-0', showInlineReviewRow && 'flex flex-wrap items-start justify-between gap-2 sm:flex-nowrap')">
+                <div :class="cn('min-w-0', showInlineReviewRow && 'flex-auto sm:flex-1')" @focusout="handleControlFocusOut">
                 <div v-if="hasAddonChrome" :class="chromeClasses">
                     <span
                         v-if="resolvedIcon"
