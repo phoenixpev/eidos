@@ -1,4 +1,27 @@
-import type { ApiErrorPayload } from '../types';
+import type {
+    ActionableErrorAction,
+    ActionableErrorMethod,
+    ActionableErrorPayload,
+    ApiErrorPayload,
+    PrecognitionFeedbackPayload,
+} from '../types';
+import { isPlainObject, isSafeKey } from './path';
+
+export const PRECOGNITION_FEEDBACK_HEADER = 'x-form-precognition-feedback' as const;
+export const MAX_PRECOGNITION_FEEDBACK_HEADER_BYTES = 4096 as const;
+
+export type ResolvedErrorAction =
+    | { kind: 'inertia'; label: string; url: string; method: ActionableErrorMethod }
+    | { kind: 'external'; label: string; url: string }
+    | { kind: 'event'; label: string; event: string };
+
+const MAX_ACTION_URL_LENGTH = 2048;
+const MAX_ACTION_LABEL_LENGTH = 120;
+const CONTROL_CHAR_RE = /[\x00-\x1F\x7F]/;
+const HTTP_SCHEME_RE = /^https?:\/\//i;
+const EVENT_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
+const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/;
+const WHITESPACE_RE = /\s/;
 
 export class FormHttpError extends Error {
     public readonly status: number;
@@ -198,4 +221,345 @@ export async function formFetch<T = unknown>(
     }
 
     return parsed as T;
+}
+
+function createEmptyFeedback(): PrecognitionFeedbackPayload {
+    return {
+        warnings: {},
+        requiredWarnings: [],
+        positive: {},
+        info: {},
+        actionableErrors: {},
+        warningsRequireAcknowledgement: false,
+        truncated: false,
+    };
+}
+
+function firstDelimiterIndex(value: string, delimiters: readonly string[]): number {
+    let min = value.length;
+    for (const delimiter of delimiters) {
+        const idx = value.indexOf(delimiter);
+        if (idx !== -1 && idx < min) {
+            min = idx;
+        }
+    }
+    return min;
+}
+
+export function isSafeActionUrl(url: string | null | undefined): boolean {
+    if (typeof url !== 'string' || url.length === 0 || url.length > MAX_ACTION_URL_LENGTH) {
+        return false;
+    }
+    if (url.trim() !== url) {
+        return false;
+    }
+    if (CONTROL_CHAR_RE.test(url)) {
+        return false;
+    }
+    if (typeof TextEncoder !== 'undefined' && new TextEncoder().encode(url).byteLength > MAX_ACTION_URL_LENGTH) {
+        return false;
+    }
+
+    if (url.startsWith('/')) {
+        if (url.startsWith('//') || url.startsWith('/\\')) {
+            return false;
+        }
+        const pathPart = url.slice(0, firstDelimiterIndex(url, ['?', '#']));
+        return !pathPart.includes('\\');
+    }
+
+    if (!HTTP_SCHEME_RE.test(url)) {
+        return false;
+    }
+
+    const schemeEnd = url.indexOf('://');
+    if (schemeEnd === -1) {
+        return false;
+    }
+    const withoutScheme = url.slice(schemeEnd + 3);
+    const authority = withoutScheme.slice(0, firstDelimiterIndex(withoutScheme, ['/', '?', '#']));
+    if (
+        authority.length === 0 ||
+        authority.includes('\\') ||
+        authority.includes('@') ||
+        WHITESPACE_RE.test(authority)
+    ) {
+        return false;
+    }
+
+    try {
+        const parsed = new URL(url);
+        const protocol = parsed.protocol.toLowerCase();
+        if (protocol !== 'http:' && protocol !== 'https:') {
+            return false;
+        }
+        if (!parsed.hostname) {
+            return false;
+        }
+        if (parsed.username !== '' || parsed.password !== '') {
+            return false;
+        }
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+function sanitizeActionableErrorAction(raw: unknown): ActionableErrorAction | null {
+    if (!isPlainObject(raw)) {
+        return null;
+    }
+
+    const label = typeof raw.label === 'string' ? raw.label.trim() : '';
+    if (label.length === 0 || [...label].length > MAX_ACTION_LABEL_LENGTH) {
+        return null;
+    }
+
+    const rawMethod = typeof raw.method === 'string' ? raw.method.trim().toLowerCase() : 'get';
+    if (rawMethod !== 'get' && rawMethod !== 'post') {
+        return null;
+    }
+    const method: ActionableErrorMethod = rawMethod;
+    const external = raw.external === true;
+    if (external && method !== 'get') {
+        return null;
+    }
+
+    const rawUrl = typeof raw.url === 'string' && raw.url.length > 0 ? raw.url : null;
+    const rawEvent = typeof raw.event === 'string' && raw.event.length > 0 ? raw.event : null;
+
+    let url: string | null = null;
+    if (rawUrl !== null) {
+        if (!isSafeActionUrl(rawUrl)) {
+            return null;
+        }
+        url = rawUrl;
+    }
+
+    let event: string | null = null;
+    if (rawEvent !== null) {
+        if (!EVENT_NAME_RE.test(rawEvent)) {
+            return null;
+        }
+        event = rawEvent;
+    }
+
+    if (url === null && event === null) {
+        return null;
+    }
+
+    return {
+        label,
+        url,
+        method,
+        event,
+        external,
+    };
+}
+
+export function resolveSafeErrorAction(
+    action: ActionableErrorAction | null | undefined,
+): ResolvedErrorAction | null {
+    const sanitized = sanitizeActionableErrorAction(action);
+    if (sanitized === null) {
+        return null;
+    }
+
+    const method: ActionableErrorMethod = sanitized.method ?? 'get';
+    const external = sanitized.external === true;
+
+    if (sanitized.url) {
+        if (sanitized.url.startsWith('/')) {
+            return external
+                ? { kind: 'external', label: sanitized.label, url: sanitized.url }
+                : { kind: 'inertia', label: sanitized.label, url: sanitized.url, method };
+        }
+
+        try {
+            const parsed = new URL(sanitized.url);
+            const isSameOrigin =
+                typeof window !== 'undefined' &&
+                window.location !== undefined &&
+                window.location.origin !== 'null' &&
+                parsed.origin === window.location.origin;
+
+            if (!external && isSameOrigin) {
+                return { kind: 'inertia', label: sanitized.label, url: sanitized.url, method };
+            }
+            if (method === 'get') {
+                return { kind: 'external', label: sanitized.label, url: sanitized.url };
+            }
+            return null;
+        } catch {
+            return null;
+        }
+    }
+
+    if (sanitized.event) {
+        return { kind: 'event', label: sanitized.label, event: sanitized.event };
+    }
+
+    return null;
+}
+
+export function readResponseHeader(headers: unknown, name: string): string | null {
+    if (typeof headers !== 'object' || headers === null || !name) {
+        return null;
+    }
+
+    const lowerName = name.toLowerCase();
+    const maybeGetter = (headers as { get?: unknown }).get;
+    if (typeof maybeGetter === 'function') {
+        const direct: unknown = (maybeGetter as (key: string) => unknown).call(headers, name);
+        if (typeof direct === 'string') {
+            return direct;
+        }
+        const lowered: unknown = (maybeGetter as (key: string) => unknown).call(headers, lowerName);
+        if (typeof lowered === 'string') {
+            return lowered;
+        }
+        if (typeof Headers !== 'undefined' && headers instanceof Headers) {
+            return null;
+        }
+    }
+
+    for (const [key, value] of Object.entries(headers as Record<string, unknown>)) {
+        if (key.toLowerCase() !== lowerName) {
+            continue;
+        }
+        if (typeof value === 'string') {
+            return value;
+        }
+        if (Array.isArray(value)) {
+            const first = value.find((item): item is string => typeof item === 'string');
+            return first ?? null;
+        }
+    }
+
+    return null;
+}
+
+export function normalizePrecognitionFeedback(raw: unknown): PrecognitionFeedbackPayload {
+    const out = createEmptyFeedback();
+    if (!isPlainObject(raw)) {
+        return out;
+    }
+
+    if (isPlainObject(raw.warnings)) {
+        for (const [key, value] of Object.entries(raw.warnings)) {
+            if (!isSafeKey(key)) {
+                continue;
+            }
+            if (Array.isArray(value)) {
+                const list = value.filter(
+                    (item): item is string => typeof item === 'string' && item.length > 0,
+                );
+                if (list.length > 0) {
+                    out.warnings[key] = list;
+                }
+            } else if (typeof value === 'string' && value.length > 0) {
+                out.warnings[key] = [value];
+            }
+        }
+    }
+
+    if (Array.isArray(raw.requiredWarnings)) {
+        const seen = new Set<string>();
+        for (const token of raw.requiredWarnings) {
+            if (typeof token === 'string' && token.length > 0 && !seen.has(token)) {
+                seen.add(token);
+                out.requiredWarnings.push(token);
+            }
+        }
+    }
+
+    if (isPlainObject(raw.positive)) {
+        for (const [key, value] of Object.entries(raw.positive)) {
+            if (isSafeKey(key) && typeof value === 'string' && value.length > 0) {
+                out.positive[key] = value;
+            }
+        }
+    }
+
+    if (isPlainObject(raw.info)) {
+        for (const [key, value] of Object.entries(raw.info)) {
+            if (isSafeKey(key) && typeof value === 'string' && value.length > 0) {
+                out.info[key] = value;
+            }
+        }
+    }
+
+    if (isPlainObject(raw.actionableErrors)) {
+        for (const [key, value] of Object.entries(raw.actionableErrors)) {
+            if (!isSafeKey(key) || !Array.isArray(value)) {
+                continue;
+            }
+            const items: ActionableErrorPayload[] = [];
+            for (const entry of value) {
+                if (!isPlainObject(entry) || typeof entry.message !== 'string' || entry.message.length === 0) {
+                    continue;
+                }
+                const sanitizedAction = sanitizeActionableErrorAction(entry.action);
+                items.push({
+                    message: entry.message,
+                    action: sanitizedAction,
+                });
+            }
+            if (items.length > 0) {
+                out.actionableErrors[key] = items;
+            }
+        }
+    }
+
+    out.warningsRequireAcknowledgement = raw.warningsRequireAcknowledgement === true;
+    out.truncated = raw.truncated === true;
+
+    return out;
+}
+
+export function decodePrecognitionFeedbackHeader(
+    rawHeader: string | null | undefined,
+): PrecognitionFeedbackPayload | null {
+    if (typeof rawHeader !== 'string') {
+        return null;
+    }
+
+    const trimmed = rawHeader.trim();
+    if (
+        trimmed.length === 0 ||
+        trimmed.length > MAX_PRECOGNITION_FEEDBACK_HEADER_BYTES * 2 ||
+        trimmed.length % 4 !== 0 ||
+        !BASE64_RE.test(trimmed)
+    ) {
+        return null;
+    }
+
+    if (typeof atob !== 'function' || typeof TextDecoder === 'undefined') {
+        return null;
+    }
+
+    let jsonText: string;
+    try {
+        const binary = atob(trimmed);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) {
+            bytes[i] = binary.charCodeAt(i);
+        }
+        jsonText = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch {
+        return null;
+    }
+
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(jsonText);
+    } catch {
+        return null;
+    }
+
+    if (!isPlainObject(parsed)) {
+        return null;
+    }
+
+    return normalizePrecognitionFeedback(parsed);
 }

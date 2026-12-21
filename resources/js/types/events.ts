@@ -7,6 +7,21 @@ export interface FormBuilderEvents {
     'validation-failed': [
         payload: { errors: Record<string, string[]>; source: 'precognition' | 'submit' },
     ];
+    'warnings-received': [
+        payload: {
+            warnings: Record<string, string[]>;
+            requiredWarnings: string[];
+            requiresAcknowledgement: boolean;
+            source: 'precognition' | 'submit';
+        },
+    ];
+    'error-action': [
+        payload: {
+            path: string;
+            event: string;
+            label: string;
+        },
+    ];
     'draft-saved': [payload: { draft: DraftRecord }];
     'autosave-status': [
         payload: { status: AutosaveStatusState; savedAt: string | null; error?: string },

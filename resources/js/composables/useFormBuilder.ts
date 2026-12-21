@@ -24,7 +24,15 @@ import {
     MAX_WILDCARD_ITEMS,
     evaluateFormula,
 } from '../engine/evaluateFormula';
-import { formFetch, FormHttpError, isAbortError } from '../engine/http';
+import {
+    PRECOGNITION_FEEDBACK_HEADER,
+    decodePrecognitionFeedbackHeader,
+    formFetch,
+    FormHttpError,
+    isAbortError,
+    normalizePrecognitionFeedback,
+    readResponseHeader,
+} from '../engine/http';
 import { interpolate as interpolateEngine } from '../engine/interpolate';
 import {
     cloneValue,
@@ -39,6 +47,7 @@ import {
     setByPathMutable,
 } from '../engine/path';
 import type {
+    ActionableErrorPayload,
     ActionSchema,
     ContainerEffectiveState,
     ContainerSchema,
@@ -59,6 +68,7 @@ import type {
     OptionItem,
     PendingAutosaveRestore,
     PostSubmitBehavior,
+    PrecognitionFeedbackPayload,
     RepeaterRowScope,
     SchemaNode,
     SetValueOptions,
@@ -93,8 +103,16 @@ interface InertiaMethodPair {
 interface PrecognitionValidateOptions {
     only?: string[];
     headers?: Record<string, string>;
-    onPrecognitionSuccess?: () => void;
-    onValidationError?: (response: { status?: number; data?: { errors?: RawFormErrors } }) => void;
+    onPrecognitionSuccess?: (response?: {
+        status?: number;
+        headers?: unknown;
+        data?: unknown;
+    }) => void;
+    onValidationError?: (response: {
+        status?: number;
+        headers?: unknown;
+        data?: unknown;
+    }) => void;
     onForbidden?: (response: { status?: number }) => void;
     onUnauthorized?: (response: { status?: number }) => void;
     onFinish?: () => void;
@@ -153,6 +171,64 @@ function normalizeErrorsMap(raw: Record<string, unknown>): Record<string, string
 }
 
 const VARIABLE_REF_RE = /^\$([A-Za-z_][A-Za-z0-9_]*)$/;
+const WARNING_TOKEN_HASH_RE = /^[0-9a-f]{12}$/;
+
+function extractPathFromWarningToken(token: string): string | null {
+    const separator = token.lastIndexOf(':');
+    if (separator <= 0) {
+        return null;
+    }
+    const hash = token.slice(separator + 1);
+    if (!WARNING_TOKEN_HASH_RE.test(hash)) {
+        return null;
+    }
+    return token.slice(0, separator);
+}
+
+function matchesEditedWarningPath(candidatePath: string, editedPath: string): boolean {
+    if (candidatePath === '_form') {
+        return true;
+    }
+    return isDescendantPath(candidatePath, editedPath) || isDescendantPath(editedPath, candidatePath);
+}
+
+function hasFeedbackBuckets(feedback: PrecognitionFeedbackPayload): boolean {
+    return (
+        Object.keys(feedback.warnings).length > 0 ||
+        feedback.requiredWarnings.length > 0 ||
+        Object.keys(feedback.positive).length > 0 ||
+        Object.keys(feedback.info).length > 0 ||
+        Object.keys(feedback.actionableErrors).length > 0 ||
+        feedback.warningsRequireAcknowledgement
+    );
+}
+
+function hasRawFeedbackFields(raw: Record<string, unknown> | FormFlashPayload | null): boolean {
+    if (!raw) {
+        return false;
+    }
+    return (
+        raw.warnings !== undefined ||
+        raw.requiredWarnings !== undefined ||
+        raw.warningsRequireAcknowledgement !== undefined ||
+        raw.positive !== undefined ||
+        raw.info !== undefined ||
+        raw.actionableErrors !== undefined
+    );
+}
+
+function filterRecordOut<T>(
+    source: Record<string, T>,
+    shouldRemove: (key: string) => boolean,
+): Record<string, T> {
+    const next: Record<string, T> = {};
+    for (const [key, value] of Object.entries(source)) {
+        if (!shouldRemove(key)) {
+            next[key] = value;
+        }
+    }
+    return next;
+}
 
 const POST_SUBMIT_BEHAVIORS = new Set<PostSubmitBehavior>([
     'redirect',
@@ -414,6 +490,8 @@ function readFlashPayload(pageInput: unknown, formId: string): FormFlashPayload 
         }
 
         const createdOption = normalizeCreatedOption(raw.createdOption);
+        const includeFeedback = hasRawFeedbackFields(raw);
+        const feedback = includeFeedback ? normalizePrecognitionFeedback(raw) : null;
 
         return {
             formId: raw.formId,
@@ -425,6 +503,25 @@ function readFlashPayload(pageInput: unknown, formId: string): FormFlashPayload 
                 ? raw.reloadOnly.filter((item): item is string => typeof item === 'string')
                 : undefined,
             ...(createdOption !== null ? { createdOption } : {}),
+            ...(feedback !== null
+                ? {
+                      ...(raw.warnings !== undefined ? { warnings: feedback.warnings } : {}),
+                      ...(raw.requiredWarnings !== undefined
+                          ? { requiredWarnings: feedback.requiredWarnings }
+                          : {}),
+                      ...(raw.warningsRequireAcknowledgement !== undefined
+                          ? {
+                                warningsRequireAcknowledgement:
+                                    feedback.warningsRequireAcknowledgement,
+                            }
+                          : {}),
+                      ...(raw.positive !== undefined ? { positive: feedback.positive } : {}),
+                      ...(raw.info !== undefined ? { info: feedback.info } : {}),
+                      ...(raw.actionableErrors !== undefined
+                          ? { actionableErrors: feedback.actionableErrors }
+                          : {}),
+                  }
+                : {}),
         };
     };
 
@@ -648,6 +745,13 @@ export function useFormBuilder(
         ...schema.value.drafts.availableDrafts,
     ]);
     const localErrors = ref<Record<string, string[]>>({});
+    const warningsState = shallowRef<Record<string, string[]>>({});
+    const requiredWarningsState = shallowRef<readonly string[]>([]);
+    const positiveFeedbackState = shallowRef<Record<string, string>>({});
+    const infoFeedbackState = shallowRef<Record<string, string>>({});
+    const actionableErrorsState = shallowRef<Record<string, ActionableErrorPayload[]>>({});
+    const acknowledgedWarningsSet = shallowRef<Set<string>>(new Set());
+    const warningsRequireAcknowledgementState = shallowRef(false);
     const activeActionName = shallowRef<string | null>(null);
     const activeStep = shallowRef<string | null>(null);
     const pendingConfirmAction = shallowRef<ActionSchema | null>(null);
@@ -701,6 +805,9 @@ export function useFormBuilder(
         if (activeActionName.value) {
             snapshot._action = activeActionName.value;
         }
+        if (acknowledgedWarningsSet.value.size > 0) {
+            snapshot.acknowledged_warnings = Array.from(acknowledgedWarningsSet.value);
+        }
         return snapshot;
     }
 
@@ -725,6 +832,10 @@ export function useFormBuilder(
     });
 
     const hasErrors = computed(() => Object.keys(errors.value).length > 0);
+    const hasWarnings = computed(() => Object.keys(warningsState.value).length > 0);
+    const hasUnacknowledgedRequiredWarnings = computed(() =>
+        requiredWarningsState.value.some((token) => !acknowledgedWarningsSet.value.has(token)),
+    );
 
     const dirtyFields = computed<string[]>(() => {
         const keys = new Set<string>([
@@ -950,15 +1061,370 @@ export function useFormBuilder(
     function clearErrors(...paths: string[]): void {
         if (paths.length === 0) {
             localErrors.value = {};
+            actionableErrorsState.value = {};
             activeForm.clearErrors();
             return;
         }
         const nextLocal = { ...localErrors.value };
+        const nextActionable = { ...actionableErrorsState.value };
         for (const path of paths) {
             delete nextLocal[path];
+            delete nextActionable[path];
         }
         localErrors.value = nextLocal;
+        actionableErrorsState.value = nextActionable;
         activeForm.clearErrors(...paths);
+    }
+
+    function getWarnings(path: string): string[] {
+        return warningsState.value[path] ?? [];
+    }
+
+    function getPositiveFeedback(path: string): string | null {
+        return positiveFeedbackState.value[path] ?? null;
+    }
+
+    function getInfoFeedback(path: string): string | null {
+        return infoFeedbackState.value[path] ?? null;
+    }
+
+    function getActionableErrors(path: string): ActionableErrorPayload[] {
+        return actionableErrorsState.value[path] ?? [];
+    }
+
+    function clearFeedback(...paths: string[]): void {
+        if (paths.length === 0) {
+            warningsState.value = {};
+            requiredWarningsState.value = [];
+            positiveFeedbackState.value = {};
+            infoFeedbackState.value = {};
+            actionableErrorsState.value = {};
+            acknowledgedWarningsSet.value = new Set();
+            warningsRequireAcknowledgementState.value = false;
+            return;
+        }
+
+        const matchesTarget = (key: string): boolean =>
+            paths.some((target) => isDescendantPath(key, target));
+
+        warningsState.value = filterRecordOut(warningsState.value, matchesTarget);
+        positiveFeedbackState.value = filterRecordOut(positiveFeedbackState.value, matchesTarget);
+        infoFeedbackState.value = filterRecordOut(infoFeedbackState.value, matchesTarget);
+        actionableErrorsState.value = filterRecordOut(actionableErrorsState.value, matchesTarget);
+
+        const nextRequired = requiredWarningsState.value.filter((token) => {
+            const tokenPath = extractPathFromWarningToken(token);
+            return tokenPath === null || !matchesTarget(tokenPath);
+        });
+        requiredWarningsState.value = nextRequired;
+
+        const nextAck = new Set<string>();
+        for (const token of acknowledgedWarningsSet.value) {
+            const tokenPath = extractPathFromWarningToken(token);
+            if (tokenPath === null || !matchesTarget(tokenPath)) {
+                nextAck.add(token);
+            }
+        }
+        acknowledgedWarningsSet.value = nextAck;
+
+        if (!nextRequired.some((token) => !nextAck.has(token))) {
+            warningsRequireAcknowledgementState.value = false;
+        }
+    }
+
+    function acknowledgeWarnings(tokens?: string[]): void {
+        const toAdd = tokens ?? requiredWarningsState.value;
+        const nextAck = new Set(acknowledgedWarningsSet.value);
+        for (const token of toAdd) {
+            if (typeof token === 'string' && token.length > 0) {
+                nextAck.add(token);
+            }
+        }
+        acknowledgedWarningsSet.value = nextAck;
+
+        if (!requiredWarningsState.value.some((token) => !nextAck.has(token))) {
+            warningsRequireAcknowledgementState.value = false;
+            if (errors.value._warnings) {
+                clearErrors('_warnings');
+            }
+        }
+    }
+
+    function clearWarningAcknowledgements(paths?: string[]): void {
+        if (!paths || paths.length === 0) {
+            acknowledgedWarningsSet.value = new Set();
+            return;
+        }
+        const nextAck = new Set<string>();
+        for (const token of acknowledgedWarningsSet.value) {
+            const tokenPath = extractPathFromWarningToken(token);
+            const matches =
+                tokenPath !== null &&
+                paths.some(
+                    (target) =>
+                        isDescendantPath(tokenPath, target) || isDescendantPath(target, tokenPath),
+                );
+            if (!matches) {
+                nextAck.add(token);
+            }
+        }
+        acknowledgedWarningsSet.value = nextAck;
+    }
+
+    function applyScopedFeedback(
+        targetPaths: string[],
+        feedback: PrecognitionFeedbackPayload,
+        responseErrors: Record<string, string[]>,
+        source: 'precognition' | 'submit',
+    ): void {
+        const matchesTarget = (key: string): boolean =>
+            targetPaths.some((target) => isDescendantPath(key, target));
+        const hasHardError = (key: string): boolean => {
+            if (key === '_warnings') {
+                return false;
+            }
+            const list = responseErrors[key];
+            return Array.isArray(list) && list.length > 0;
+        };
+
+        const nextWarnings = filterRecordOut(warningsState.value, matchesTarget);
+        const nextPositive = filterRecordOut(positiveFeedbackState.value, matchesTarget);
+        const nextInfo = filterRecordOut(infoFeedbackState.value, matchesTarget);
+        const nextActionable = filterRecordOut(actionableErrorsState.value, matchesTarget);
+
+        for (const [key, list] of Object.entries(feedback.warnings)) {
+            if (!hasHardError(key) && list.length > 0) {
+                nextWarnings[key] = list;
+            }
+        }
+
+        const retainedRequired = requiredWarningsState.value.filter((token) => {
+            const tokenPath = extractPathFromWarningToken(token);
+            return tokenPath !== null && !matchesTarget(tokenPath) && !hasHardError(tokenPath);
+        });
+        const nextRequiredSet = new Set(retainedRequired);
+        const nextRequired = [...retainedRequired];
+        for (const token of feedback.requiredWarnings) {
+            const tokenPath = extractPathFromWarningToken(token);
+            const blockedByError = tokenPath !== null && hasHardError(tokenPath);
+            if (!blockedByError && !nextRequiredSet.has(token)) {
+                nextRequiredSet.add(token);
+                nextRequired.push(token);
+            }
+        }
+
+        for (const [key, message] of Object.entries(feedback.positive)) {
+            if (!hasHardError(key) && !nextWarnings[key]) {
+                nextPositive[key] = message;
+            }
+        }
+
+        for (const [key, message] of Object.entries(feedback.info)) {
+            if (!hasHardError(key)) {
+                nextInfo[key] = message;
+            }
+        }
+
+        for (const [key, items] of Object.entries(feedback.actionableErrors)) {
+            if (items.length > 0) {
+                nextActionable[key] = items;
+            }
+        }
+
+        const nextAck = new Set<string>();
+        for (const token of acknowledgedWarningsSet.value) {
+            if (nextRequiredSet.has(token)) {
+                nextAck.add(token);
+            }
+        }
+
+        warningsState.value = nextWarnings;
+        requiredWarningsState.value = nextRequired;
+        positiveFeedbackState.value = nextPositive;
+        infoFeedbackState.value = nextInfo;
+        actionableErrorsState.value = nextActionable;
+        acknowledgedWarningsSet.value = nextAck;
+
+        if (!nextRequired.some((token) => !nextAck.has(token))) {
+            warningsRequireAcknowledgementState.value = false;
+        }
+
+        const eventWarnings = filterRecordOut(feedback.warnings, hasHardError);
+        if (Object.keys(eventWarnings).length > 0) {
+            const eventRequired = feedback.requiredWarnings.filter((token) => {
+                const tokenPath = extractPathFromWarningToken(token);
+                return tokenPath === null || !hasHardError(tokenPath);
+            });
+            emitEvent('warnings-received', {
+                warnings: eventWarnings,
+                requiredWarnings: eventRequired,
+                requiresAcknowledgement:
+                    feedback.warningsRequireAcknowledgement ||
+                    eventRequired.some((token) => !nextAck.has(token)),
+                source,
+            });
+        }
+    }
+
+    function applyFullFeedback(
+        feedback: PrecognitionFeedbackPayload,
+        responseErrors: Record<string, string[]>,
+        source: 'precognition' | 'submit',
+    ): void {
+        const hasHardError = (key: string): boolean => {
+            if (key === '_warnings') {
+                return false;
+            }
+            const list = responseErrors[key];
+            return Array.isArray(list) && list.length > 0;
+        };
+
+        const nextWarnings: Record<string, string[]> = {};
+        for (const [key, list] of Object.entries(feedback.warnings)) {
+            if (!hasHardError(key) && list.length > 0) {
+                nextWarnings[key] = list;
+            }
+        }
+
+        const nextRequired: string[] = [];
+        const nextRequiredSet = new Set<string>();
+        for (const token of feedback.requiredWarnings) {
+            const tokenPath = extractPathFromWarningToken(token);
+            if ((tokenPath === null || !hasHardError(tokenPath)) && !nextRequiredSet.has(token)) {
+                nextRequiredSet.add(token);
+                nextRequired.push(token);
+            }
+        }
+
+        const nextPositive: Record<string, string> = {};
+        for (const [key, message] of Object.entries(feedback.positive)) {
+            if (!hasHardError(key) && !nextWarnings[key]) {
+                nextPositive[key] = message;
+            }
+        }
+
+        const nextInfo: Record<string, string> = {};
+        for (const [key, message] of Object.entries(feedback.info)) {
+            if (!hasHardError(key)) {
+                nextInfo[key] = message;
+            }
+        }
+
+        const nextActionable: Record<string, ActionableErrorPayload[]> = {};
+        for (const [key, items] of Object.entries(feedback.actionableErrors)) {
+            if (items.length > 0) {
+                nextActionable[key] = items;
+            }
+        }
+
+        const nextAck = new Set<string>();
+        if (!feedback.warningsRequireAcknowledgement) {
+            for (const token of acknowledgedWarningsSet.value) {
+                if (nextRequiredSet.has(token)) {
+                    nextAck.add(token);
+                }
+            }
+        }
+
+        warningsState.value = nextWarnings;
+        requiredWarningsState.value = nextRequired;
+        positiveFeedbackState.value = nextPositive;
+        infoFeedbackState.value = nextInfo;
+        actionableErrorsState.value = nextActionable;
+        acknowledgedWarningsSet.value = nextAck;
+        warningsRequireAcknowledgementState.value =
+            feedback.warningsRequireAcknowledgement && nextRequired.length > 0;
+
+        if (
+            Object.keys(nextWarnings).length > 0 ||
+            feedback.warningsRequireAcknowledgement
+        ) {
+            emitEvent('warnings-received', {
+                warnings: nextWarnings,
+                requiredWarnings: nextRequired,
+                requiresAcknowledgement:
+                    feedback.warningsRequireAcknowledgement ||
+                    nextRequired.some((token) => !nextAck.has(token)),
+                source,
+            });
+        }
+    }
+
+    function applySuccessFeedback(
+        rawFeedback: unknown,
+        source: 'precognition' | 'submit',
+    ): void {
+        const feedback = normalizePrecognitionFeedback(rawFeedback);
+        warningsState.value = feedback.warnings;
+        requiredWarningsState.value = [];
+        positiveFeedbackState.value = Object.fromEntries(
+            Object.entries(feedback.positive).filter(([key]) => !feedback.warnings[key]),
+        );
+        infoFeedbackState.value = feedback.info;
+        actionableErrorsState.value = {};
+        acknowledgedWarningsSet.value = new Set();
+        warningsRequireAcknowledgementState.value = false;
+
+        if (Object.keys(feedback.warnings).length > 0) {
+            emitEvent('warnings-received', {
+                warnings: feedback.warnings,
+                requiredWarnings: [],
+                requiresAcknowledgement: false,
+                source,
+            });
+        }
+    }
+
+    function clearFeedbackOnUserEdit(path: string): void {
+        if (
+            Object.keys(positiveFeedbackState.value).length === 0 &&
+            Object.keys(infoFeedbackState.value).length === 0 &&
+            Object.keys(warningsState.value).length === 0 &&
+            requiredWarningsState.value.length === 0 &&
+            acknowledgedWarningsSet.value.size === 0
+        ) {
+            return;
+        }
+
+        const matchesPositiveInfo = (key: string): boolean => isDescendantPath(key, path);
+        const matchesWarning = (key: string): boolean => matchesEditedWarningPath(key, path);
+
+        const nextPositive = filterRecordOut(positiveFeedbackState.value, matchesPositiveInfo);
+        if (Object.keys(nextPositive).length !== Object.keys(positiveFeedbackState.value).length) {
+            positiveFeedbackState.value = nextPositive;
+        }
+        const nextInfo = filterRecordOut(infoFeedbackState.value, matchesPositiveInfo);
+        if (Object.keys(nextInfo).length !== Object.keys(infoFeedbackState.value).length) {
+            infoFeedbackState.value = nextInfo;
+        }
+        const nextWarnings = filterRecordOut(warningsState.value, matchesWarning);
+        if (Object.keys(nextWarnings).length !== Object.keys(warningsState.value).length) {
+            warningsState.value = nextWarnings;
+        }
+        const nextRequired = requiredWarningsState.value.filter((token) => {
+            const tokenPath = extractPathFromWarningToken(token);
+            return tokenPath !== null && !matchesWarning(tokenPath);
+        });
+        if (nextRequired.length !== requiredWarningsState.value.length) {
+            requiredWarningsState.value = nextRequired;
+        }
+        const nextAck = new Set<string>();
+        for (const token of acknowledgedWarningsSet.value) {
+            const tokenPath = extractPathFromWarningToken(token);
+            if (tokenPath !== null && !matchesWarning(tokenPath)) {
+                nextAck.add(token);
+            }
+        }
+        if (nextAck.size !== acknowledgedWarningsSet.value.size) {
+            acknowledgedWarningsSet.value = nextAck;
+        }
+
+        if (!nextRequired.some((token) => !nextAck.has(token))) {
+            warningsRequireAcknowledgementState.value = false;
+            if (errors.value._warnings) {
+                clearErrors('_warnings');
+            }
+        }
     }
 
     function markTouched(path: string): void {
@@ -1495,6 +1961,7 @@ export function useFormBuilder(
         if (source === 'user') {
             markTouched(path);
             markTouchedByUser(path);
+            clearFeedbackOnUserEdit(path);
         }
 
         emitEvent('field-change', { path, value: nextValue, previousValue });
@@ -1632,7 +2099,7 @@ export function useFormBuilder(
             const config: PrecognitionValidateOptions = {
                 only: targetPaths,
                 headers,
-                onPrecognitionSuccess: () => {
+                onPrecognitionSuccess: (response) => {
                     // Clear stale local errors for validated fields and descendants on success
                     const nextLocal = { ...localErrors.value };
                     for (const key of Object.keys(nextLocal)) {
@@ -1641,13 +2108,25 @@ export function useFormBuilder(
                         }
                     }
                     localErrors.value = nextLocal;
+                    const rawHeader = readResponseHeader(
+                        response?.headers,
+                        PRECOGNITION_FEEDBACK_HEADER,
+                    );
+                    const decoded = decodePrecognitionFeedbackHeader(rawHeader);
+                    applyScopedFeedback(
+                        targetPaths,
+                        decoded ?? normalizePrecognitionFeedback(null),
+                        {},
+                        'precognition',
+                    );
                     passed = true;
                 },
                 onValidationError: (response) => {
                     passed = false;
-                    const responseErrors = normalizeErrorsMap(
-                        (response?.data?.errors ?? {}) as Record<string, unknown>,
-                    );
+                    const rawData = isPlainObject(response?.data) ? response.data : null;
+                    const rawErrors =
+                        rawData && isPlainObject(rawData.errors) ? rawData.errors : {};
+                    const responseErrors = normalizeErrorsMap(rawErrors);
                     const nextLocal = { ...localErrors.value };
                     for (const key of Object.keys(nextLocal)) {
                         if (targetPaths.some((path) => isDescendantPath(key, path))) {
@@ -1655,6 +2134,13 @@ export function useFormBuilder(
                         }
                     }
                     localErrors.value = { ...nextLocal, ...responseErrors };
+                    const bodyFeedback = normalizePrecognitionFeedback(rawData);
+                    const feedback = hasFeedbackBuckets(bodyFeedback)
+                        ? bodyFeedback
+                        : (decodePrecognitionFeedbackHeader(
+                              readResponseHeader(response?.headers, PRECOGNITION_FEEDBACK_HEADER),
+                          ) ?? bodyFeedback);
+                    applyScopedFeedback(targetPaths, feedback, responseErrors, 'precognition');
                     emitEvent('validation-failed', {
                         errors: errors.value,
                         source: 'precognition',
@@ -1712,6 +2198,7 @@ export function useFormBuilder(
             runStabilization({ isMount: true, skipClearHidden: true });
         }
         clearErrors();
+        clearFeedback();
         if (allSteps.value.length > 0) {
             const firstVisible = visibleSteps.value[0];
             if (firstVisible) {
@@ -1738,6 +2225,13 @@ export function useFormBuilder(
 
         void autosave.clear();
         clearErrors();
+        if (behavior !== 'reset_and_stay') {
+            if (flash && hasRawFeedbackFields(flash)) {
+                applySuccessFeedback(flash, 'submit');
+            } else {
+                clearFeedback();
+            }
+        }
         dirtyGuard.bypass();
 
         let didReload = false;
@@ -1835,6 +2329,14 @@ export function useFormBuilder(
             const behavior: PostSubmitBehavior =
                 parsePostSubmitBehavior(payload.postSubmit) ?? defaultPostSubmit;
 
+            if (behavior !== 'reset_and_stay') {
+                if (hasRawFeedbackFields(payload)) {
+                    applySuccessFeedback(payload, 'submit');
+                } else {
+                    clearFeedback();
+                }
+            }
+
             if (behavior === 'stay_and_rehydrate') {
                 if (isPlainObject(payload.initialValues)) {
                     initialSnapshot.value = cloneValue(payload.initialValues);
@@ -1883,18 +2385,30 @@ export function useFormBuilder(
                             ? err.payload.errors
                             : null;
                     const normalized = rawErrors ? normalizeErrorsMap(rawErrors) : {};
-                    if (Object.keys(normalized).length > 0) {
+                    const feedback = normalizePrecognitionFeedback(err.payload);
+                    const suppressWarningsError =
+                        feedback.warningsRequireAcknowledgement &&
+                        feedback.requiredWarnings.length > 0;
+                    if (suppressWarningsError) {
+                        delete normalized._warnings;
+                    }
+                    if (Object.keys(normalized).length > 0 || suppressWarningsError) {
                         setErrors(normalized);
+                    }
+                    if (hasRawFeedbackFields(isPlainObject(err.payload) ? err.payload : null)) {
+                        applyFullFeedback(feedback, normalized, 'submit');
+                    }
+                    if (Object.keys(normalized).length > 0) {
                         emitEvent('validation-failed', {
                             errors: normalized,
                             source: 'submit',
                         });
+                        emitEvent('submit-error', {
+                            formId: schema.value.id,
+                            errors: normalized,
+                            status: 422,
+                        });
                     }
-                    emitEvent('submit-error', {
-                        formId: schema.value.id,
-                        errors: normalized,
-                        status: 422,
-                    });
                     return;
                 }
                 emitEvent('submit-error', {
@@ -1917,6 +2431,16 @@ export function useFormBuilder(
 
     function submit(action: ActionSchema | null = null): Promise<void> {
         clearLiveValidationTimers();
+        if (hasUnacknowledgedRequiredWarnings.value) {
+            warningsRequireAcknowledgementState.value = true;
+            emitEvent('warnings-received', {
+                warnings: warningsState.value,
+                requiredWarnings: [...requiredWarningsState.value],
+                requiresAcknowledgement: true,
+                source: 'submit',
+            });
+            return Promise.resolve();
+        }
         const targetUrl = action?.url ?? schema.value.endpoint.url;
         const method = normalizeHttpMethod(schema.value.endpoint.method);
         const defaultPostSubmit: PostSubmitBehavior = action?.postSubmit ?? 'redirect';
@@ -1993,6 +2517,32 @@ export function useFormBuilder(
                     }
 
                     const normalized = normalizeErrorsMap(rawErrors);
+                    const flash = readFlashPayload(undefined, schema.value.id);
+                    if (flash && hasRawFeedbackFields(flash)) {
+                        const feedback = normalizePrecognitionFeedback(flash);
+                        const suppressWarningsError =
+                            feedback.warningsRequireAcknowledgement &&
+                            feedback.requiredWarnings.length > 0;
+                        if (suppressWarningsError) {
+                            delete normalized._warnings;
+                            activeForm.clearErrors('_warnings');
+                        }
+                        localErrors.value = normalized;
+                        applyFullFeedback(feedback, normalized, 'submit');
+                        if (Object.keys(normalized).length > 0) {
+                            emitEvent('validation-failed', {
+                                errors: normalized,
+                                source: 'submit',
+                            });
+                            emitEvent('submit-error', {
+                                formId: schema.value.id,
+                                errors: normalized,
+                                status: 422,
+                            });
+                        }
+                        return;
+                    }
+
                     localErrors.value = normalized;
                     emitEvent('validation-failed', {
                         errors: normalized,
@@ -2430,6 +2980,17 @@ export function useFormBuilder(
         dirtyFields,
         errors,
         hasErrors,
+        warnings: computed<Record<string, string[]>>(() => warningsState.value),
+        requiredWarnings: computed<readonly string[]>(() => requiredWarningsState.value),
+        positiveFeedback: computed<Record<string, string>>(() => positiveFeedbackState.value),
+        infoFeedback: computed<Record<string, string>>(() => infoFeedbackState.value),
+        actionableErrors: computed<Record<string, ActionableErrorPayload[]>>(
+            () => actionableErrorsState.value,
+        ),
+        acknowledgedWarnings: readonly(acknowledgedWarningsSet),
+        hasWarnings,
+        hasUnacknowledgedRequiredWarnings,
+        warningsRequireAcknowledgement: readonly(warningsRequireAcknowledgementState),
         computedVariables,
         touched: readonly(touchedSet),
         touchedByUser: readonly(touchedByUserSet),
@@ -2454,6 +3015,13 @@ export function useFormBuilder(
         setErrors,
         setSingleError,
         clearErrors,
+        getWarnings,
+        getPositiveFeedback,
+        getInfoFeedback,
+        getActionableErrors,
+        acknowledgeWarnings,
+        clearWarningAcknowledgements,
+        clearFeedback,
         markTouched,
         isTouched,
         isTouchedByUser,

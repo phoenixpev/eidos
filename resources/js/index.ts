@@ -20,7 +20,23 @@ export { interpolate, type InterpolateOptions } from './engine/interpolate';
 export * from './engine/clearHidden';
 export * from './engine/mask';
 export * from './engine/theme';
-export * from './engine/http';
+export {
+    FormHttpError,
+    DEFAULT_FETCH_TIMEOUT_MS,
+    PRECOGNITION_FEEDBACK_HEADER,
+    MAX_PRECOGNITION_FEEDBACK_HEADER_BYTES,
+    isAbortError,
+    getCsrfHeaders,
+    getFormHeaders,
+    formFetch,
+    readResponseHeader,
+    decodePrecognitionFeedbackHeader,
+    normalizePrecognitionFeedback,
+    isSafeActionUrl,
+    resolveSafeErrorAction,
+    type FormFetchOptions,
+    type ResolvedErrorAction,
+} from './engine/http';
 export * from './engine/shortcuts';
 
 // Autosave drivers
