@@ -5,6 +5,7 @@ import {
     useFormBuilderRegistry,
     useFormRuntime,
     useNextHeadingLevel,
+    useRepeaterRow,
 } from '../../composables/context';
 import { cn } from '../../engine/cn';
 import { resolveGapClass, resolveGridColsClass } from '../../engine/theme';
@@ -32,6 +33,10 @@ const props = withDefaults(
 const runtime = useFormRuntime();
 const registry = useFormBuilderRegistry();
 const headingLevel = useNextHeadingLevel();
+const injectedRowScope = useRepeaterRow();
+const effectiveRowScope = computed<RepeaterRowScope | null>(() =>
+    props.rowScope !== undefined ? props.rowScope : injectedRowScope.value,
+);
 const isViewMode = inject(
     FORM_VIEW_MODE_KEY,
     computed(() => false),
@@ -49,24 +54,44 @@ const containerState = computed(() =>
 
 const headingTag = computed<string>(() => `h${headingLevel.value}`);
 
+const resolvedTabsLabel = computed<string>(() => {
+    const raw = props.node.label;
+    if (!raw) {
+        return 'Form sections';
+    }
+    const interpolated = runtime.interpolate(raw, effectiveRowScope.value);
+    return interpolated.length > 0 ? interpolated : 'Form sections';
+});
+
 const tabEntries = computed(() => {
     return props.node.children
         .filter(
             (child): child is ContainerSchema =>
                 child.nodeType === 'container' && child.component === 'tab',
         )
-        .map((tab) => ({
-            node: tab,
-            state: runtime.getContainerState(
-                tab,
-                props.rowScope ?? null,
-                containerState.value.visible,
-                containerState.value.disabled,
-                containerState.value.readonly,
-            ),
-            icon: registry.resolveIcon(tab.icon),
-            key: tab.name || tab.path,
-        }))
+        .map((tab) => {
+            const interpolatedLabel = tab.label
+                ? runtime.interpolate(tab.label, effectiveRowScope.value)
+                : '';
+            const interpolatedDescription = tab.description
+                ? runtime.interpolate(tab.description, effectiveRowScope.value)
+                : '';
+
+            return {
+                node: tab,
+                state: runtime.getContainerState(
+                    tab,
+                    props.rowScope ?? null,
+                    containerState.value.visible,
+                    containerState.value.disabled,
+                    containerState.value.readonly,
+                ),
+                icon: registry.resolveIcon(tab.icon),
+                key: tab.name || tab.path,
+                label: interpolatedLabel.length > 0 ? interpolatedLabel : tab.name,
+                description: interpolatedDescription.length > 0 ? interpolatedDescription : null,
+            };
+        })
         .filter((entry) => entry.state.visible);
 });
 
@@ -151,11 +176,11 @@ function handleTabChange(next: string | number): void {
                         aria-hidden="true"
                     />
                     <component :is="headingTag" class="text-sm font-semibold text-fb-foreground">
-                        {{ tab.node.label ?? tab.node.name }}
+                        {{ tab.label }}
                     </component>
                 </div>
-                <p v-if="tab.node.description" class="text-start text-sm text-fb-muted">
-                    {{ tab.node.description }}
+                <p v-if="tab.description" class="text-start text-sm text-fb-muted">
+                    {{ tab.description }}
                 </p>
                 <div :class="getTabGridClasses(tab.node)">
                     <FormNode
@@ -180,7 +205,7 @@ function handleTabChange(next: string | number): void {
         >
             <TabsList
                 class="flex flex-wrap gap-1 border-b border-fb-border pb-px print:hidden"
-                :aria-label="props.node.label ?? 'Form sections'"
+                :aria-label="resolvedTabsLabel"
             >
                 <TabsTrigger
                     v-for="tab in tabEntries"
@@ -203,7 +228,7 @@ function handleTabChange(next: string | number): void {
                         class="size-4 shrink-0"
                         aria-hidden="true"
                     />
-                    <span>{{ tab.node.label ?? tab.node.name }}</span>
+                    <span>{{ tab.label }}</span>
                     <span
                         v-if="tab.state.isDirty"
                         class="inline-block size-1.5 rounded-full bg-fb-warning"
@@ -231,12 +256,12 @@ function handleTabChange(next: string | number): void {
             >
                 <div class="hidden items-center gap-2 text-start print:flex">
                     <component :is="headingTag" class="text-sm font-semibold text-fb-foreground">
-                        {{ tab.node.label ?? tab.node.name }}
+                        {{ tab.label }}
                     </component>
                 </div>
 
-                <p v-if="tab.node.description" class="text-start text-sm text-fb-muted">
-                    {{ tab.node.description }}
+                <p v-if="tab.description" class="text-start text-sm text-fb-muted">
+                    {{ tab.description }}
                 </p>
 
                 <div
