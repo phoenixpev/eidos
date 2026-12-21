@@ -86,6 +86,7 @@ describe('SignatureField', () => {
         );
 
         const wrapper = mount(SignatureField, {
+            attachTo: document.body,
             props: {
                 field: makeSignatureField({
                     props: {
@@ -109,9 +110,14 @@ describe('SignatureField', () => {
             'legally binding',
         );
 
+        const drawTab = wrapper.findAll('[role="tab"]')[0];
+        expect(drawTab?.attributes('data-slot')).toBe('field-input');
+
         const canvas = wrapper.find('[data-slot="signature-canvas"]');
         expect(canvas.attributes('role')).toBe('img');
         expect(canvas.attributes('aria-label')).toContain('Applicant Signature');
+        expect(canvas.attributes('aria-required')).toBeUndefined();
+        expect(canvas.attributes('aria-invalid')).toBeUndefined();
 
         canvas.element.dispatchEvent(
             new PointerEvent('pointerdown', { pointerId: 1, clientX: 20, clientY: 30 }),
@@ -143,7 +149,9 @@ describe('SignatureField', () => {
 
         await undoBtn?.trigger('click');
         await nextTick();
+        await nextTick();
         expect(emissions?.[emissions.length - 1]?.[0]).toBeNull();
+        expect(document.activeElement).toBe(drawTab?.element);
 
         // Draw again then clear
         canvas.element.dispatchEvent(
@@ -155,7 +163,9 @@ describe('SignatureField', () => {
         await nextTick();
         await clearBtn?.trigger('click');
         await nextTick();
+        await nextTick();
         expect(emissions?.[emissions.length - 1]?.[0]).toBeNull();
+        expect(document.activeElement).toBe(drawTab?.element);
 
         wrapper.unmount();
     });
@@ -191,7 +201,11 @@ describe('SignatureField', () => {
         await nextTick();
         expect(typeTab?.attributes('aria-selected')).toBe('true');
 
-        const typedInput = wrapper.find('[data-slot="signature-typed-input"]');
+        const typedInput = wrapper.find('input[data-slot="field-input"]');
+        expect(typedInput.exists()).toBe(true);
+        const placeholderSpan = wrapper.find('[data-slot="signature-typed-preview"] span');
+        expect(placeholderSpan.classes()).not.toContain('text-fb-muted');
+        expect(placeholderSpan.attributes('style')).toMatch(/#4b5563|rgb\(75,\s*85,\s*99\)/i);
         await typedInput.setValue('Jane Doe');
         await nextTick();
 
@@ -211,17 +225,19 @@ describe('SignatureField', () => {
         expect(decodedSvg).not.toContain('<text');
         expect(sanitizeSignatureSvg(decodedSvg)).toBe(decodedSvg);
 
-        // Switch back to Draw tab and verify requireTypedName field renders
+        // Switch back to Draw tab and verify requireTypedName field and persistent live region render
         await typeTab?.trigger('keydown', { key: 'ArrowLeft' });
         await nextTick();
         expect(drawTab?.attributes('aria-selected')).toBe('true');
         expect(wrapper.find('#sig-svg-signer-name').exists()).toBe(true);
+        const liveRegion = wrapper.find('.sr-only[role="status"][aria-live="polite"]');
+        expect(liveRegion.exists()).toBe(true);
 
         wrapper.unmount();
     });
 
-    it('rejects unsafe preview URLs in incoming modelValue', () => {
-        const wrapper = mount(SignatureField, {
+    it('rejects unsafe preview URLs and re-sanitizes SVG previews while showing hydrated typedName preview on Draw tab', async () => {
+        const unsafeWrapper = mount(SignatureField, {
             props: {
                 field: makeSignatureField(),
                 modelValue: {
@@ -239,7 +255,69 @@ describe('SignatureField', () => {
             },
         });
 
-        expect(wrapper.find('img').exists()).toBe(false);
-        wrapper.unmount();
+        expect(unsafeWrapper.find('img').exists()).toBe(false);
+        unsafeWrapper.unmount();
+
+        // Script-only SVG data URL must be rejected completely
+        const scriptOnlySvg = btoa('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+        const scriptWrapper = mount(SignatureField, {
+            props: {
+                field: makeSignatureField(),
+                modelValue: {
+                    format: 'svg',
+                    dataUrl: `data:image/svg+xml;base64,${scriptOnlySvg}`,
+                    strokesCount: 1,
+                    signedAt: '2026-01-01T00:00:00.000Z',
+                },
+                id: 'sig-script-svg',
+                errors: [],
+                disabled: false,
+                readonly: false,
+                required: false,
+                loading: false,
+            },
+        });
+        expect(scriptWrapper.find('img').exists()).toBe(false);
+        scriptWrapper.unmount();
+
+        // Mixed SVG preview is decoded, re-sanitized, and shown on Draw tab even when typedName is hydrated
+        const mixedSvg = btoa(
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 40" onload="evil()"><script>alert(1)</script><path d="M5 20 L80 20" stroke="#111827" /></svg>',
+        );
+        const hydratedWrapper = mount(SignatureField, {
+            props: {
+                field: makeSignatureField(),
+                modelValue: {
+                    format: 'svg',
+                    dataUrl: `data:image/svg+xml;base64,${mixedSvg}`,
+                    strokesCount: 1,
+                    typedName: 'Alice Smith',
+                    signedAt: '2026-01-01T00:00:00.000Z',
+                },
+                id: 'sig-hydrated',
+                errors: [],
+                disabled: false,
+                readonly: false,
+                required: false,
+                loading: false,
+            },
+        });
+
+        const img = hydratedWrapper.find('img');
+        expect(img.exists()).toBe(true);
+        const src = img.attributes('src') ?? '';
+        expect(src.startsWith('data:image/svg+xml;base64,')).toBe(true);
+        const decodedPreview = atob(src.slice('data:image/svg+xml;base64,'.length));
+        expect(decodedPreview).toContain('<path d="M5 20 L80 20" stroke="#111827" />');
+        expect(decodedPreview).not.toContain('<script');
+        expect(decodedPreview).not.toContain('onload');
+
+        // Switching to Type tab hides the Draw-tab saved preview
+        const typeTab = hydratedWrapper.findAll('[role="tab"]')[1];
+        await typeTab?.trigger('click');
+        await nextTick();
+        expect(hydratedWrapper.find('img').exists()).toBe(false);
+
+        hydratedWrapper.unmount();
     });
 });

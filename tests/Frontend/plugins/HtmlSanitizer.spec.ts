@@ -8,13 +8,17 @@ import {
 } from '@/plugins/rich-text';
 
 describe('sanitizeHtml', () => {
-    it('strips dangerous elements and their subtrees completely', () => {
+    it('strips dangerous elements and their subtrees completely including PHP parity tags', () => {
         const payload = [
             '<script>alert("xss")</script>',
             '<style>body{display:none}</style>',
             '<iframe src="https://evil.example">fallback</iframe>',
             '<object data="evil.swf"><param name="x" value="1"></object>',
             '<embed src="evil.swf">',
+            '<audio src="a.mp3">audio fallback</audio>',
+            '<video src="v.mp4"><source src="v.webm"><track src="t.vtt"></video>',
+            '<canvas>canvas fallback</canvas>',
+            '<select><optgroup label="g"><option>1</option></optgroup></select>',
             // Keep nested <svg><script> in its own assertion below: happy-dom 21's HTML parser
             // swallows trailing siblings after <script> inside <svg>.
             '<svg><circle r="5"/></svg>',
@@ -33,10 +37,20 @@ describe('sanitizeHtml', () => {
         expect(clean).not.toContain('<iframe');
         expect(clean).not.toContain('<object');
         expect(clean).not.toContain('<embed');
+        expect(clean).not.toContain('<audio');
+        expect(clean).not.toContain('<video');
+        expect(clean).not.toContain('<source');
+        expect(clean).not.toContain('<track');
+        expect(clean).not.toContain('<canvas');
+        expect(clean).not.toContain('<optgroup');
         expect(clean).not.toContain('<svg');
         expect(clean).not.toContain('<math');
         expect(clean).not.toContain('<form');
         expect(clean).not.toContain('<!--');
+
+        expect(sanitizeHtml('<p>Before</p><frame src="https://evil.example">')).toBe('<p>Before</p>');
+        expect(sanitizeHtml('<p>Before</p><frameset><frame src="x"></frameset>')).toBe('<p>Before</p>');
+        expect(sanitizeHtml('<p>Before</p><plaintext><b>raw</b>')).toBe('<p>Before</p>');
 
         const nestedSvgScript = sanitizeHtml(
             '<p>Before</p><svg><script>alert(1)</script><circle r="5"/></svg>',
@@ -61,18 +75,30 @@ describe('sanitizeHtml', () => {
         expect(clean.toLowerCase()).not.toContain('formaction');
     });
 
-    it('validates anchor hrefs and enforces rel="noopener noreferrer" for target="_blank"', () => {
+    it('validates anchor hrefs including relative links, target="_self", rel="sponsored", and unwraps bare anchors', () => {
         expect(sanitizeLinkUrl('https://example.com/docs')).toBe('https://example.com/docs');
         expect(sanitizeLinkUrl('http://example.com')).toBe('http://example.com/');
         expect(sanitizeLinkUrl('mailto:team@example.com')).toBe('mailto:team@example.com');
+        expect(sanitizeLinkUrl('/docs')).toBe('/docs');
+        expect(sanitizeLinkUrl('#anchor')).toBe('#anchor');
+        expect(sanitizeLinkUrl('./guide')).toBe('./guide');
+        expect(sanitizeLinkUrl('?tab=1')).toBe('?tab=1');
         expect(sanitizeLinkUrl('javascript:alert(1)')).toBeNull();
+        expect(sanitizeLinkUrl('java script:alert(1)')).toBeNull();
         expect(sanitizeLinkUrl('vbscript:msgbox(1)')).toBeNull();
         expect(sanitizeLinkUrl('data:text/html,<script>alert(1)</script>')).toBeNull();
         expect(sanitizeLinkUrl('java\tscript:alert(1)')).toBeNull();
         expect(sanitizeLinkUrl('//evil.example/path')).toBeNull();
+        expect(sanitizeLinkUrl('/\\evil.example/path')).toBeNull();
+        expect(sanitizeLinkUrl('\\evil')).toBeNull();
+        expect(sanitizeLinkUrl('https://user:pass@example.com')).toBeNull();
+        expect(sanitizeLinkUrl('user:pass@example.com')).toBeNull();
 
         const clean = sanitizeHtml(
             '<a href="https://example.com" target="_blank" onclick="x()">Docs</a>' +
+                '<a href="/docs" target="_self" rel="sponsored nofollow evil">Internal</a>' +
+                '<a href="#section">Jump</a>' +
+                '<a target="_blank" rel="noopener">BareAnchor</a>' +
                 '<a href="javascript:alert(1)">Bad</a>' +
                 '<a href="vbscript:evil()">VbBad</a>' +
                 '<a href="data:text/html;base64,PHNjcmlwdD4=">DataBad</a>',
@@ -81,6 +107,10 @@ describe('sanitizeHtml', () => {
         expect(clean).toContain('href="https://example.com/"');
         expect(clean).toContain('target="_blank"');
         expect(clean).toContain('rel="noopener noreferrer"');
+        expect(clean).toContain('href="/docs" target="_self" rel="sponsored nofollow"');
+        expect(clean).toContain('href="#section"');
+        expect(clean).toContain('BareAnchor');
+        expect(clean).not.toContain('<a target="_blank"');
         expect(clean).toContain('Bad');
         expect(clean).toContain('VbBad');
         expect(clean).toContain('DataBad');
@@ -90,7 +120,7 @@ describe('sanitizeHtml', () => {
         expect(clean).not.toContain('onclick');
     });
 
-    it('validates image src URLs and clamps width/height to 1..4096', () => {
+    it('preserves hr and img[title], validates image src URLs, and clamps width/height to 1..4096', () => {
         expect(sanitizeImageUrl('https://example.com/a.png')).toBe('https://example.com/a.png');
         expect(sanitizeImageUrl('http://example.com/a.jpg')).toBe('http://example.com/a.jpg');
         expect(sanitizeImageUrl('/uploads/photo.webp')).toBe('/uploads/photo.webp');
@@ -103,16 +133,19 @@ describe('sanitizeHtml', () => {
         expect(sanitizeImageUrl('//evil.example/pic.png')).toBeNull();
 
         const clean = sanitizeHtml(
-            '<img src="javascript:alert(1)" onerror="evil()">' +
+            '<hr>' +
+                '<img src="javascript:alert(1)" onerror="evil()">' +
                 '<img src="data:image/svg+xml;base64,PHN2Zz4=" alt="svg">' +
-                '<img src="/images/ok.png" alt="Logo" width="99999" height="0" onerror="x()">' +
+                '<img src="/images/ok.png" alt="Logo" title="Company logo" width="99999" height="0" onerror="x()">' +
                 '<img src="https://example.com/pic.webp" width="not-a-number" height="240">',
         );
 
+        expect(clean).toContain('<hr>');
         expect(clean).not.toContain('javascript:');
         expect(clean).not.toContain('svg+xml');
         expect(clean).not.toContain('onerror');
         expect(clean).toContain('src="/images/ok.png"');
+        expect(clean).toContain('title="Company logo"');
         expect(clean).toContain('width="4096"');
         expect(clean).toContain('height="1"');
         expect(clean).toContain('src="https://example.com/pic.webp"');
@@ -120,13 +153,14 @@ describe('sanitizeHtml', () => {
         expect(clean).not.toContain('not-a-number');
     });
 
-    it('preserves mention chips only and strips disallowed span attributes', () => {
+    it('preserves mention chips only when both class and id are present and caps label at 200 chars', () => {
+        const longLabel = 'A'.repeat(250);
         const clean = sanitizeHtml(
-            '<p>Hi <span class="fb-mention evil" data-mention-id="u-42" data-mention-label="Alice" onclick="evil()"><strong>@Alice</strong></span> and <span class="fake" onclick="evil()">Bob</span></p>',
+            `<p>Hi <span class="fb-mention evil" data-mention-id="u-42" data-mention-label="${longLabel}" onclick="evil()"><strong>@Alice</strong></span> and <span class="fb-mention">NoId</span> and <span data-mention-id="u-9">NoClass</span> and <span class="fake" onclick="evil()">Bob</span></p>`,
         );
 
         expect(clean).toBe(
-            '<p>Hi <span class="fb-mention" data-mention-id="u-42" data-mention-label="Alice">@Alice</span> and Bob</p>',
+            `<p>Hi <span class="fb-mention" data-mention-id="u-42" data-mention-label="${'A'.repeat(200)}">@Alice</span> and NoId and NoClass and Bob</p>`,
         );
         expect(clean).not.toContain('onclick');
         expect(clean).not.toContain('evil');
@@ -142,14 +176,20 @@ describe('sanitizeHtml', () => {
 });
 
 describe('sanitizeSignatureSvg', () => {
-    it('keeps valid path-only SVG attributes and strips unsafe elements and attributes', () => {
+    it('keeps valid vector shapes, g groups, accessibility attrs, opacities, and oklch/CSS4 colors', () => {
         const mixed =
-            '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="120" viewBox="0 0 320 120" onload="alert(1)">' +
+            '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="120" viewBox="0 0 320 120" role="img" aria-label="Applicant signature" onload="alert(1)">' +
             '<script>alert(1)</script>' +
             '<foreignObject><div>evil</div></foreignObject>' +
             '<use href="https://evil.example/sprite.svg#a" />' +
             '<text x="10" y="20">spoof</text>' +
+            '<g stroke="oklch(0.6 0.2 250 / 0.8)" stroke-opacity="1.5" fill-opacity="0.25">' +
             '<path d="M10 10 L100 50" fill="none" stroke="#111827" stroke-width="2" stroke-linecap="round" onclick="evil()" href="javascript:alert(1)" xlink:href="#x" />' +
+            '<circle cx="50" cy="40" r="8" fill="rgb(17 24 39 / 0.5)" />' +
+            '<rect x="10" y="20" width="30" height="15" rx="2" ry="2" fill="hsl(210deg 80% 40% / 50%)" />' +
+            '<line x1="0" y1="0" x2="20" y2="20" stroke="#000" />' +
+            '<polyline points="0,0 10,15 25,5" fill="none" stroke="#111" />' +
+            '</g>' +
             '<path d="M0 0 L20 20" fill="url(#evil)" stroke="url(https://evil.example/x)" />' +
             '</svg>';
 
@@ -157,8 +197,15 @@ describe('sanitizeSignatureSvg', () => {
 
         expect(clean).toContain('<svg xmlns="http://www.w3.org/2000/svg"');
         expect(clean).toContain('viewBox="0 0 320 120"');
+        expect(clean).toContain('role="img"');
+        expect(clean).toContain('aria-label="Applicant signature"');
+        expect(clean).toContain('<g stroke="oklch(0.6 0.2 250 / 0.8)" stroke-opacity="1" fill-opacity="0.25">');
         expect(clean).toContain('d="M10 10 L100 50"');
         expect(clean).toContain('stroke="#111827"');
+        expect(clean).toContain('<circle cx="50" cy="40" r="8" fill="rgb(17 24 39 / 0.5)" />');
+        expect(clean).toContain('<rect x="10" y="20" width="30" height="15" rx="2" ry="2" fill="hsl(210deg 80% 40% / 50%)" />');
+        expect(clean).toContain('<line x1="0" y1="0" x2="20" y2="20" stroke="#000" />');
+        expect(clean).toContain('<polyline points="0,0 10,15 25,5" fill="none" stroke="#111" />');
         expect(clean).not.toContain('<script');
         expect(clean).not.toContain('<foreignObject');
         expect(clean).not.toContain('<use');
@@ -169,13 +216,23 @@ describe('sanitizeSignatureSvg', () => {
         expect(clean).not.toContain('url(');
     });
 
-    it('rejects SVGs with no valid paths, doctypes, or malformed XML', () => {
+    it('rejects empty SVGs, empty groups, excessive nesting, doctypes, and malformed XML', () => {
+        expect(sanitizeSignatureSvg('<svg xmlns="http://www.w3.org/2000/svg"></svg>')).toBe('');
+        expect(sanitizeSignatureSvg('<svg><g></g></svg>')).toBe('');
+        expect(sanitizeSignatureSvg('<svg><g><script>alert(1)</script></g></svg>')).toBe('');
         expect(sanitizeSignatureSvg('<svg><script>alert(1)</script></svg>')).toBe('');
         expect(sanitizeSignatureSvg('<svg><foreignObject><p>x</p></foreignObject></svg>')).toBe('');
         expect(sanitizeSignatureSvg('<svg><use xlink:href="#x"/></svg>')).toBe('');
+        const deep = `${'<g>'.repeat(33)}<path d="M0 0 L1 1"/>${'</g>'.repeat(33)}`;
+        expect(sanitizeSignatureSvg(`<svg>${deep}</svg>`)).toBe('');
         expect(
             sanitizeSignatureSvg(
                 '<!DOCTYPE svg [<!ENTITY xxe "boom">]><svg><path d="M0 0 L1 1"/></svg>',
+            ),
+        ).toBe('');
+        expect(
+            sanitizeSignatureSvg(
+                '<?xml-stylesheet type="text/xsl" href="evil.xsl"?><svg><path d="M0 0 L1 1"/></svg>',
             ),
         ).toBe('');
         expect(sanitizeSignatureSvg('<svg><path d="M0 0 L1 1"')).toBe('');
