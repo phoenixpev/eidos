@@ -842,4 +842,52 @@ describe('Spam and Telemetry Integration', () => {
         expect(dropBatch.headers.get('X-Form-Context-Token')).toBe('tok-initial');
         expect(dropBatch.events).toEqual([{ event_type: 'step_dropped', step_name: 'details' }]);
     });
+
+    it('emits zero step_dropped events on pagehide and unmount in view mode with steps', async () => {
+        const fetchMock = vi
+            .fn<typeof fetch>()
+            .mockImplementation(async () => new Response(null, { status: 204 }));
+        vi.stubGlobal('fetch', fetchMock);
+
+        let runtime!: FormBuilderRuntime;
+        const ViewHost = defineComponent({
+            setup() {
+                runtime = useFormBuilder(() =>
+                    makeSchema({
+                        id: 'view-wizard-form',
+                        mode: 'view',
+                        schema: [
+                            {
+                                nodeType: 'container',
+                                component: 'step',
+                                name: 'details',
+                                path: 'details',
+                                label: 'Details',
+                                description: null,
+                                icon: null,
+                                columnSpan: { default: 12 },
+                                columnStart: null,
+                                disabled: false,
+                                readonly: false,
+                                conditions: { visible: null, disabled: null, readonly: null },
+                                props: {},
+                                children: [makeField('email')],
+                            },
+                        ],
+                    }),
+                );
+                return () => h('div');
+            },
+        });
+        const wrapper = mount(ViewHost);
+        await flushPromises();
+        expect(runtime.activeStep.value).toBe('details');
+        fetchMock.mockClear();
+
+        window.dispatchEvent(new Event('pagehide'));
+        wrapper.unmount();
+        await flushPromises();
+
+        expect(fetchMock).not.toHaveBeenCalled();
+    });
 });
