@@ -1199,6 +1199,17 @@ abstract class AbstractForm
             ? $result->contextToken
             : $this->rotateContextToken($payload, $config);
 
+        $mergedWarnings = $warnings;
+        $mergedPositive = $positive;
+        $mergedInfo = $info;
+        if ($result instanceof FormSubmissionResult) {
+            foreach ($result->warnings as $path => $messages) {
+                $mergedWarnings[$path] = array_values(array_unique([...($mergedWarnings[$path] ?? []), ...$messages]));
+            }
+            $mergedPositive = [...$mergedPositive, ...$result->positive];
+            $mergedInfo = [...$mergedInfo, ...$result->info];
+        }
+
         $submissionResult = new FormSubmissionResult(
             postSubmit: $postSubmit,
             response: $result instanceof FormSubmissionResult ? $result->response : null,
@@ -1209,14 +1220,12 @@ abstract class AbstractForm
                 ? $result->reloadOnly
                 : ($matchedAction?->getReloadOnly() ?? []),
             createdOption: $result instanceof FormSubmissionResult ? $result->createdOption : null,
+            warnings: $mergedWarnings,
+            positive: $mergedPositive,
+            info: $mergedInfo,
         );
 
         $flashPayload = $submissionResult->toFlashPayload($this->id());
-        if ($warnings !== [] || $positive !== [] || $info !== []) {
-            $flashPayload['warnings'] = $warnings === [] ? new stdClass : $warnings;
-            $flashPayload['positive'] = $positive === [] ? new stdClass : $positive;
-            $flashPayload['info'] = $info === [] ? new stdClass : $info;
-        }
 
         if ($submissionResult->response instanceof RedirectResponse) {
             $response = $submissionResult->response->with('formBuilder', $flashPayload);
@@ -1231,9 +1240,9 @@ abstract class AbstractForm
             $response = new JsonResponse([
                 'status' => 'ok',
                 ...$flashPayload,
-                'warnings' => $warnings === [] ? new stdClass : $warnings,
-                'positive' => $positive === [] ? new stdClass : $positive,
-                'info' => $info === [] ? new stdClass : $info,
+                'warnings' => $mergedWarnings === [] ? new stdClass : $mergedWarnings,
+                'positive' => $mergedPositive === [] ? new stdClass : $mergedPositive,
+                'info' => $mergedInfo === [] ? new stdClass : $mergedInfo,
                 'warningsRequireAcknowledgement' => false,
             ]);
 
@@ -1668,17 +1677,16 @@ abstract class AbstractForm
      */
     private function extractAcknowledgedWarnings(Request $request): array
     {
-        $raw = $request->input('acknowledged_warnings', []);
+        $raw = in_array($request->getMethod(), ['GET', 'HEAD'], true)
+            ? $request->query('acknowledged_warnings', [])
+            : ($request->isJson() ? $request->json('acknowledged_warnings', []) : $request->post('acknowledged_warnings', []));
+
         if (! is_array($raw)) {
             return [];
         }
 
         $tokens = [];
-        foreach ($raw as $item) {
-            if (count($tokens) >= 200) {
-                break;
-            }
-
+        foreach (array_slice($raw, 0, 200) as $item) {
             if (! is_string($item)) {
                 continue;
             }

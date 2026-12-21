@@ -12,6 +12,9 @@ final readonly class FormSubmissionResult
     /**
      * @param  array<string, mixed>|null  $initialValues
      * @param  list<string>  $reloadOnly
+     * @param  array<string, list<string>>  $warnings
+     * @param  array<string, string>  $positive
+     * @param  array<string, string>  $info
      */
     public function __construct(
         public PostSubmitBehavior $postSubmit,
@@ -21,6 +24,9 @@ final readonly class FormSubmissionResult
         public ?string $message = null,
         public array $reloadOnly = [],
         public ?OptionItem $createdOption = null,
+        public array $warnings = [],
+        public array $positive = [],
+        public array $info = [],
     ) {}
 
     public static function redirect(mixed $response, ?string $message = null): self
@@ -123,11 +129,14 @@ final readonly class FormSubmissionResult
      *         disabled?: bool,
      *         meta?: array<string, mixed>,
      *     }|null,
+     *     warnings?: array<string, list<string>>,
+     *     positive?: array<string, string>,
+     *     info?: array<string, string>,
      * }
      */
     public function toFlashPayload(string $formId): array
     {
-        return [
+        $payload = [
             'formId' => $formId,
             'postSubmit' => $this->postSubmit->value,
             'initialValues' => $this->initialValues === [] ? new \stdClass : $this->initialValues,
@@ -136,5 +145,19 @@ final readonly class FormSubmissionResult
             'reloadOnly' => $this->reloadOnly,
             'createdOption' => $this->createdOption?->toArray(),
         ];
+
+        if ($this->warnings !== []) {
+            $payload['warnings'] = $this->warnings;
+        }
+
+        if ($this->positive !== []) {
+            $payload['positive'] = $this->positive;
+        }
+
+        if ($this->info !== []) {
+            $payload['info'] = $this->info;
+        }
+
+        return $payload;
     }
 }

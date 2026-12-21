@@ -42,7 +42,7 @@ final class ValidateFormController
 
         $result = $form->validateRequest($request, isSubmit: false);
 
-        return PrecognitionResponse::make($request, $result);
+        return PrecognitionResponse::make($request, $result, formId: $form->id());
     }
 
     private function resolveForm(Request $request): ?AbstractForm
