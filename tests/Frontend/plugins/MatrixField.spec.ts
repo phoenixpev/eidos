@@ -854,7 +854,7 @@ describe('MatrixField component', () => {
                 ],
                 allowAddRows: false,
                 expandableDetailSchema: [
-                    makeField({ component: 'text', name: 'notes', path: 'notes', label: 'Notes' }),
+                    makeField({ component: 'text', name: 'notes', path: 'notes', label: 'Notes', default: null }),
                 ],
             },
         });
