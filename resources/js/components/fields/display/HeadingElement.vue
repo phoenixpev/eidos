@@ -1,6 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { clampHeadingLevel, useHeadingLevel } from '../../../composables/context';
+import {
+    clampHeadingLevel,
+    useHeadingLevel,
+    useOptionalFormRuntime,
+    useRepeaterRow,
+} from '../../../composables/context';
 import { cn } from '../../../engine/cn';
 import type { DisplaySchema } from '../../../types';
 
@@ -9,6 +14,8 @@ const props = defineProps<{
 }>();
 
 const inheritedLevel = useHeadingLevel();
+const runtime = useOptionalFormRuntime();
+const rowScope = useRepeaterRow();
 
 const HEADING_CLASSES: Record<number, string> = {
     2: 'text-xl font-semibold tracking-tight',
@@ -31,13 +38,20 @@ const headingTag = computed(() => `h${resolvedLevel.value}`);
 const headingText = computed(() => {
     const p = props.node.props;
     const raw = p.text ?? p.content ?? p.title ?? p.label;
-    return typeof raw === 'string' ? raw : '';
+    if (typeof raw !== 'string') {
+        return '';
+    }
+    return runtime ? runtime.interpolate(raw, rowScope.value) : raw;
 });
 
 const description = computed<string | null>(() => {
     const p = props.node.props;
     const raw = p.description ?? p.subtitle;
-    return typeof raw === 'string' && raw.length > 0 ? raw : null;
+    if (typeof raw !== 'string' || raw.length === 0) {
+        return null;
+    }
+    const interpolated = runtime ? runtime.interpolate(raw, rowScope.value) : raw;
+    return interpolated.length > 0 ? interpolated : null;
 });
 </script>
 

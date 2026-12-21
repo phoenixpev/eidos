@@ -4,6 +4,7 @@ import {
     useFormBuilderRegistry,
     useFormRuntime,
     useNextHeadingLevel,
+    useRepeaterRow,
 } from '../../composables/context';
 import { cn } from '../../engine/cn';
 import {
@@ -35,6 +36,28 @@ const props = withDefaults(
 const runtime = useFormRuntime();
 const registry = useFormBuilderRegistry();
 const headingLevel = useNextHeadingLevel();
+const injectedRowScope = useRepeaterRow();
+const effectiveRowScope = computed<RepeaterRowScope | null>(() =>
+    props.rowScope !== undefined ? props.rowScope : injectedRowScope.value,
+);
+
+const resolvedLabel = computed<string | null>(() => {
+    const raw = props.node.label;
+    if (!raw) {
+        return null;
+    }
+    const interpolated = runtime.interpolate(raw, effectiveRowScope.value);
+    return interpolated.length > 0 ? interpolated : null;
+});
+
+const resolvedDescription = computed<string | null>(() => {
+    const raw = props.node.description;
+    if (!raw) {
+        return null;
+    }
+    const interpolated = runtime.interpolate(raw, effectiveRowScope.value);
+    return interpolated.length > 0 ? interpolated : null;
+});
 
 const containerState = computed(() =>
     runtime.getContainerState(
@@ -82,7 +105,7 @@ const bodyGridClasses = computed<string>(() =>
         :data-dirty="containerState.isDirty ? 'true' : undefined"
         :class="fieldsetClasses"
     >
-        <legend v-if="props.node.label" class="flex items-center gap-2 px-1 text-start">
+        <legend v-if="resolvedLabel" class="flex items-center gap-2 px-1 text-start">
             <component
                 :is="iconComponent"
                 v-if="iconComponent"
@@ -90,7 +113,7 @@ const bodyGridClasses = computed<string>(() =>
                 aria-hidden="true"
             />
             <component :is="headingTag" class="text-sm font-semibold text-fb-foreground">
-                {{ props.node.label }}
+                {{ resolvedLabel }}
             </component>
             <span
                 v-if="containerState.isDirty"
@@ -110,8 +133,8 @@ const bodyGridClasses = computed<string>(() =>
             </span>
         </legend>
 
-        <p v-if="props.node.description" class="text-start text-sm text-fb-muted">
-            {{ props.node.description }}
+        <p v-if="resolvedDescription" class="text-start text-sm text-fb-muted">
+            {{ resolvedDescription }}
         </p>
 
         <div

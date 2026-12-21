@@ -1,11 +1,15 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import { useOptionalFormRuntime, useRepeaterRow } from '../../../composables/context';
 import { cn } from '../../../engine/cn';
 import type { DisplaySchema } from '../../../types';
 
 const props = defineProps<{
     node: DisplaySchema;
 }>();
+
+const runtime = useOptionalFormRuntime();
+const rowScope = useRepeaterRow();
 
 const SIZE_CLASSES: Record<string, string> = {
     sm: 'text-xs',
@@ -16,7 +20,10 @@ const SIZE_CLASSES: Record<string, string> = {
 const text = computed(() => {
     const p = props.node.props;
     const raw = p.text ?? p.body ?? p.content;
-    return typeof raw === 'string' ? raw : '';
+    if (typeof raw !== 'string') {
+        return '';
+    }
+    return runtime ? runtime.interpolate(raw, rowScope.value) : raw;
 });
 
 const muted = computed(() => props.node.props.muted === true);

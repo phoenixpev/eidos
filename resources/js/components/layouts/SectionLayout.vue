@@ -11,6 +11,7 @@ import {
     useFormBuilderRegistry,
     useFormRuntime,
     useNextHeadingLevel,
+    useRepeaterRow,
 } from '../../composables/context';
 import { cn } from '../../engine/cn';
 import {
@@ -43,6 +44,10 @@ const props = withDefaults(
 const runtime = useFormRuntime();
 const registry = useFormBuilderRegistry();
 const headingLevel = useNextHeadingLevel();
+const injectedRowScope = useRepeaterRow();
+const effectiveRowScope = computed<RepeaterRowScope | null>(() =>
+    props.rowScope !== undefined ? props.rowScope : injectedRowScope.value,
+);
 const isViewMode = inject(
     FORM_VIEW_MODE_KEY,
     computed(() => false),
@@ -102,7 +107,25 @@ const paddingClasses = computed<string>(() => DENSITY_CLASSES[density.value].sec
 const bodyGridClasses = computed<string>(() =>
     cn('grid', resolveGridColsClass(columns.value), resolveGapClass(gap.value)),
 );
-const hasHeader = computed<boolean>(() => Boolean(props.node.label || props.node.description));
+const resolvedLabel = computed<string | null>(() => {
+    const raw = props.node.label;
+    if (!raw) {
+        return null;
+    }
+    const interpolated = runtime.interpolate(raw, effectiveRowScope.value);
+    return interpolated.length > 0 ? interpolated : null;
+});
+
+const resolvedDescription = computed<string | null>(() => {
+    const raw = props.node.description;
+    if (!raw) {
+        return null;
+    }
+    const interpolated = runtime.interpolate(raw, effectiveRowScope.value);
+    return interpolated.length > 0 ? interpolated : null;
+});
+
+const hasHeader = computed<boolean>(() => Boolean(resolvedLabel.value || resolvedDescription.value));
 </script>
 
 <template>
@@ -141,8 +164,11 @@ const hasHeader = computed<boolean>(() => Boolean(props.node.label || props.node
                             />
                             <div class="min-w-0">
                                 <div class="flex flex-wrap items-center gap-2">
-                                    <span class="text-base font-semibold text-fb-foreground">
-                                        {{ props.node.label }}
+                                    <span
+                                        v-if="resolvedLabel"
+                                        class="text-base font-semibold text-fb-foreground"
+                                    >
+                                        {{ resolvedLabel }}
                                     </span>
                                     <span
                                         v-if="containerState.isDirty"
@@ -162,10 +188,10 @@ const hasHeader = computed<boolean>(() => Boolean(props.node.label || props.node
                                     </span>
                                 </div>
                                 <p
-                                    v-if="props.node.description"
+                                    v-if="resolvedDescription"
                                     class="mt-0.5 text-sm font-normal text-fb-muted"
                                 >
-                                    {{ props.node.description }}
+                                    {{ resolvedDescription }}
                                 </p>
                             </div>
                         </div>
@@ -252,10 +278,10 @@ const hasHeader = computed<boolean>(() => Boolean(props.node.label || props.node
                         <div class="flex flex-wrap items-center gap-2">
                             <component
                                 :is="headingTag"
-                                v-if="props.node.label"
+                                v-if="resolvedLabel"
                                 class="text-base font-semibold text-fb-foreground"
                             >
-                                {{ props.node.label }}
+                                {{ resolvedLabel }}
                             </component>
                             <span
                                 v-if="containerState.isDirty"
@@ -274,8 +300,8 @@ const hasHeader = computed<boolean>(() => Boolean(props.node.label || props.node
                                 </span>
                             </span>
                         </div>
-                        <p v-if="props.node.description" class="mt-0.5 text-sm text-fb-muted">
-                            {{ props.node.description }}
+                        <p v-if="resolvedDescription" class="mt-0.5 text-sm text-fb-muted">
+                            {{ resolvedDescription }}
                         </p>
                     </div>
                 </div>

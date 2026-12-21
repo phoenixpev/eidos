@@ -1,6 +1,10 @@
 <script setup lang="ts">
 import { computed, shallowRef } from 'vue';
-import { useFormBuilderRegistry } from '../../../composables/context';
+import {
+    useFormBuilderRegistry,
+    useOptionalFormRuntime,
+    useRepeaterRow,
+} from '../../../composables/context';
 import { cn } from '../../../engine/cn';
 import type { DisplaySchema } from '../../../types';
 
@@ -11,6 +15,8 @@ const props = defineProps<{
 }>();
 
 const registry = useFormBuilderRegistry();
+const runtime = useOptionalFormRuntime();
+const rowScope = useRepeaterRow();
 const dismissed = shallowRef(false);
 
 const VARIANT_CLASSES: Record<AlertVariant, string> = {
@@ -42,13 +48,21 @@ const variant = computed<AlertVariant>(() => {
 
 const title = computed<string | null>(() => {
     const raw = props.node.props.title;
-    return typeof raw === 'string' && raw.length > 0 ? raw : null;
+    if (typeof raw !== 'string' || raw.length === 0) {
+        return null;
+    }
+    const interpolated = runtime ? runtime.interpolate(raw, rowScope.value) : raw;
+    return interpolated.length > 0 ? interpolated : null;
 });
 
 const body = computed<string | null>(() => {
     const p = props.node.props;
     const raw = p.body ?? p.content ?? p.message ?? p.text;
-    return typeof raw === 'string' && raw.length > 0 ? raw : null;
+    if (typeof raw !== 'string' || raw.length === 0) {
+        return null;
+    }
+    const interpolated = runtime ? runtime.interpolate(raw, rowScope.value) : raw;
+    return interpolated.length > 0 ? interpolated : null;
 });
 
 const dismissible = computed(() => props.node.props.dismissible === true);
