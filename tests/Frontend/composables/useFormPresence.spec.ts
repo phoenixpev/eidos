@@ -501,12 +501,16 @@ describe('useFormPresence', () => {
 });
 
 describe('FormPresenceBanner', () => {
-    it('renders nothing when peers is empty', () => {
+    it('renders no visual banner when peers is empty while keeping the persistent sr-only live region', () => {
         const wrapper = mount(FormPresenceBanner, {
             props: { peers: [] },
         });
         expect(wrapper.find('[data-slot="presence-banner"]').exists()).toBe(false);
-        expect(wrapper.html()).toBe('<!--v-if-->');
+        const liveRegion = wrapper.find('[role="status"][aria-live="polite"]');
+        expect(liveRegion.exists()).toBe(true);
+        expect(liveRegion.attributes('aria-atomic')).toBe('true');
+        expect(liveRegion.classes()).toContain('sr-only');
+        expect(liveRegion.text()).toBe('');
     });
 
     it('renders accessible live status text for 1, 2, and 3+ peers plus optional soft-locked fields', async () => {
@@ -516,11 +520,15 @@ describe('FormPresenceBanner', () => {
             },
         });
 
-        const banner = wrapper.find('[role="status"]');
-        expect(banner.exists()).toBe(true);
-        expect(banner.attributes('aria-live')).toBe('polite');
-        expect(banner.find('svg').attributes('aria-hidden')).toBe('true');
-        expect(banner.text()).toContain('Alice is also viewing this form');
+        const visualBanner = wrapper.find('[data-slot="presence-banner"]');
+        const liveRegion = wrapper.find('[role="status"][aria-live="polite"]');
+        expect(visualBanner.exists()).toBe(true);
+        expect(visualBanner.attributes('role')).toBeUndefined();
+        expect(visualBanner.find('svg').attributes('aria-hidden')).toBe('true');
+        expect(visualBanner.text()).toContain('Alice is also viewing this form');
+        expect(liveRegion.exists()).toBe(true);
+        expect(liveRegion.classes()).toContain('sr-only');
+        expect(liveRegion.text()).toContain('Alice is also viewing this form');
 
         await wrapper.setProps({
             peers: [
@@ -529,7 +537,8 @@ describe('FormPresenceBanner', () => {
             ],
         });
         await nextTick();
-        expect(banner.text()).toContain('Alice and Bob are viewing this form');
+        expect(visualBanner.text()).toContain('Alice and Bob are viewing this form');
+        expect(liveRegion.text()).toContain('Alice and Bob are viewing this form');
 
         await wrapper.setProps({
             peers: [
@@ -540,7 +549,9 @@ describe('FormPresenceBanner', () => {
             softLockedFields: ['email', 'phone'],
         });
         await nextTick();
-        expect(banner.text()).toContain('Alice and 2 others are viewing this form');
-        expect(banner.text()).toContain('email, phone');
+        expect(visualBanner.text()).toContain('Alice and 2 others are viewing this form');
+        expect(visualBanner.text()).toContain('email, phone');
+        expect(liveRegion.text()).toContain('Alice and 2 others are viewing this form');
+        expect(liveRegion.text()).toContain('email, phone');
     });
 });
