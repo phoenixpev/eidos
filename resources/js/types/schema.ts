@@ -622,7 +622,7 @@ export interface FormSpamConfig {
         token: string;
     } | null;
     captcha?: {
-        provider: 'turnstile' | 'hcaptcha' | 'recaptcha';
+        provider: 'turnstile' | 'hcaptcha' | 'recaptcha' | (string & {});
         siteKey: string;
         version?: 'v2' | 'v3';
         action?: string;

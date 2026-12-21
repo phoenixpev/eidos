@@ -1,38 +1,48 @@
 import { flushPromises, mount } from '@vue/test-utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { defineComponent, h, ref } from 'vue';
+import { defineComponent, effectScope, h, onScopeDispose, ref } from 'vue';
 import {
     useFormTelemetry,
     type UseFormTelemetryOptions,
+    type UseFormTelemetryReturn,
 } from '@/composables/useFormTelemetry';
-import type { FormTelemetryController } from '@/types';
 
 function okNoContent(): Response {
     return new Response(null, { status: 204 });
 }
 
-function parseFetchCall(mock: ReturnType<typeof vi.fn<typeof fetch>>, index = 0): {
+interface ParsedBatchCall {
     url: string;
     method: string;
     headers: Headers;
+    keepalive: boolean | undefined;
+    events: Array<Record<string, unknown>>;
     body: Record<string, unknown>;
-} {
+}
+
+function parseFetchCall(mock: ReturnType<typeof vi.fn<typeof fetch>>, index = 0): ParsedBatchCall {
     const call = mock.mock.calls[index];
     expect(call).toBeDefined();
     const [rawUrl, init] = call ?? ['', undefined];
+    const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+    const events = Array.isArray(body.events)
+        ? (body.events as Array<Record<string, unknown>>)
+        : [];
     return {
         url: String(rawUrl),
         method: init?.method ?? 'GET',
         headers: new Headers(init?.headers),
-        body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>,
+        keepalive: init?.keepalive,
+        events,
+        body,
     };
 }
 
 function mountTelemetry(options: UseFormTelemetryOptions): {
-    telemetry: FormTelemetryController;
+    telemetry: UseFormTelemetryReturn;
     unmount: () => void;
 } {
-    let telemetry!: FormTelemetryController;
+    let telemetry!: UseFormTelemetryReturn;
     const Host = defineComponent({
         setup() {
             telemetry = useFormTelemetry(options);
@@ -52,15 +62,16 @@ describe('useFormTelemetry', () => {
         vi.restoreAllMocks();
     });
 
-    it('fires form_viewed only once per formId within the same instance and sends X-Form-Context-Token', async () => {
+    it('fires form_viewed only once per formId and batches into { events: [...] } with X-Form-Context-Token', async () => {
         const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => okNoContent());
         vi.stubGlobal('fetch', fetchMock);
 
         const formId = ref('contact-form');
+        const token = ref('ctx-tok-abc');
         const { telemetry, unmount } = mountTelemetry({
             config: { enabled: true, endpoint: '/_form-builder/contact/telemetry' },
             formId,
-            getContextToken: () => 'ctx-tok-abc',
+            getContextToken: () => token.value,
             enabled: true,
         });
 
@@ -73,17 +84,26 @@ describe('useFormTelemetry', () => {
         expect(first.url).toBe('/_form-builder/contact/telemetry');
         expect(first.method).toBe('POST');
         expect(first.headers.get('X-Form-Context-Token')).toBe('ctx-tok-abc');
-        expect(first.body).toEqual({ event_type: 'form_viewed' });
-        expect(Object.keys(first.body)).toEqual(['event_type']);
+        expect(first.body).toEqual({ events: [{ event_type: 'form_viewed' }] });
 
-        // Distinct formId fires once for that form, then dedupes again
+        // Switching formId and token synchronously flushes distinct batches without token bleed
+        telemetry.trackValidationFailed('email', 'required');
         formId.value = 'support-form';
+        token.value = 'ctx-tok-support';
         telemetry.trackFormViewed();
         telemetry.trackFormViewed();
         await flushPromises();
 
-        expect(fetchMock).toHaveBeenCalledTimes(2);
-        expect(parseFetchCall(fetchMock, 1).body).toEqual({ event_type: 'form_viewed' });
+        expect(fetchMock).toHaveBeenCalledTimes(3);
+        const second = parseFetchCall(fetchMock, 1);
+        expect(second.headers.get('X-Form-Context-Token')).toBe('ctx-tok-abc');
+        expect(second.events).toEqual([
+            { event_type: 'validation_failed', field_path: 'email', rule_name: 'required' },
+        ]);
+
+        const third = parseFetchCall(fetchMock, 2);
+        expect(third.headers.get('X-Form-Context-Token')).toBe('ctx-tok-support');
+        expect(third.events).toEqual([{ event_type: 'form_viewed' }]);
 
         unmount();
     });
@@ -114,6 +134,7 @@ describe('useFormTelemetry', () => {
             telemetry.trackStepDropped('step-1');
             telemetry.trackValidationFailed('email', 'required');
             telemetry.trackFormSubmitted(5000);
+            telemetry.flush({ keepalive: true });
             unmount();
         }
 
@@ -138,7 +159,7 @@ describe('useFormTelemetry', () => {
         unmount();
     });
 
-    it('sends strictly allowlisted non-PII keys for every telemetry method', async () => {
+    it('batches strictly allowlisted non-PII keys and clamps duration_ms to [0, 86_400_000]', async () => {
         const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => okNoContent());
         vi.stubGlobal('fetch', fetchMock);
 
@@ -154,44 +175,29 @@ describe('useFormTelemetry', () => {
         telemetry.trackValidationFailed('email', 'email');
         telemetry.trackFormSubmitted(8920.2);
 
-        // Invalid optional fields are omitted rather than sent malformed
+        // Invalid optional fields omitted; huge duration clamped to 86_400_000
         telemetry.trackStepCompleted('review', -10);
+        telemetry.trackStepCompleted('huge', 999_999_999);
         telemetry.trackValidationFailed('phone', '');
         telemetry.trackFormSubmitted(Number.NaN);
+        telemetry.trackFormSubmitted(Number.POSITIVE_INFINITY);
 
         await flushPromises();
-        expect(fetchMock).toHaveBeenCalledTimes(8);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
 
-        expect(parseFetchCall(fetchMock, 0).body).toEqual({ event_type: 'form_viewed' });
-        expect(parseFetchCall(fetchMock, 1).body).toEqual({
-            event_type: 'step_completed',
-            step_name: 'details',
-            duration_ms: 1535,
-        });
-        expect(parseFetchCall(fetchMock, 2).body).toEqual({
-            event_type: 'step_dropped',
-            step_name: 'billing',
-        });
-        expect(parseFetchCall(fetchMock, 3).body).toEqual({
-            event_type: 'validation_failed',
-            field_path: 'email',
-            rule_name: 'email',
-        });
-        expect(parseFetchCall(fetchMock, 4).body).toEqual({
-            event_type: 'form_submitted',
-            duration_ms: 8920,
-        });
-        expect(parseFetchCall(fetchMock, 5).body).toEqual({
-            event_type: 'step_completed',
-            step_name: 'review',
-        });
-        expect(parseFetchCall(fetchMock, 6).body).toEqual({
-            event_type: 'validation_failed',
-            field_path: 'phone',
-        });
-        expect(parseFetchCall(fetchMock, 7).body).toEqual({
-            event_type: 'form_submitted',
-        });
+        const batch = parseFetchCall(fetchMock, 0);
+        expect(batch.events).toEqual([
+            { event_type: 'form_viewed' },
+            { event_type: 'step_completed', step_name: 'details', duration_ms: 1535 },
+            { event_type: 'step_dropped', step_name: 'billing' },
+            { event_type: 'validation_failed', field_path: 'email', rule_name: 'email' },
+            { event_type: 'form_submitted', duration_ms: 8920 },
+            { event_type: 'step_completed', step_name: 'review' },
+            { event_type: 'step_completed', step_name: 'huge', duration_ms: 86_400_000 },
+            { event_type: 'validation_failed', field_path: 'phone' },
+            { event_type: 'form_submitted' },
+            { event_type: 'form_submitted' },
+        ]);
 
         const allowedKeys = new Set([
             'event_type',
@@ -200,13 +206,110 @@ describe('useFormTelemetry', () => {
             'rule_name',
             'duration_ms',
         ]);
-        for (let i = 0; i < 8; i += 1) {
-            for (const key of Object.keys(parseFetchCall(fetchMock, i).body)) {
+        for (const event of batch.events) {
+            for (const key of Object.keys(event)) {
                 expect(allowedKeys.has(key)).toBe(true);
             }
         }
 
         unmount();
+    });
+
+    it('chunks batches at max 25 events per POST', async () => {
+        const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => okNoContent());
+        vi.stubGlobal('fetch', fetchMock);
+
+        const { telemetry, unmount } = mountTelemetry({
+            config: { enabled: true, endpoint: '/_form-builder/bulk/telemetry' },
+            formId: 'bulk-form',
+            getContextToken: () => 'ctx-bulk',
+        });
+
+        for (let i = 0; i < 28; i += 1) {
+            telemetry.trackValidationFailed(`field_${i}`, 'validation');
+        }
+        await flushPromises();
+
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        const first = parseFetchCall(fetchMock, 0);
+        const second = parseFetchCall(fetchMock, 1);
+        expect(first.events).toHaveLength(25);
+        expect(second.events).toHaveLength(3);
+        expect(first.events[0]?.field_path).toBe('field_0');
+        expect(first.events[24]?.field_path).toBe('field_24');
+        expect(second.events[0]?.field_path).toBe('field_25');
+        expect(second.events[2]?.field_path).toBe('field_27');
+
+        unmount();
+    });
+
+    it('flushes immediately with keepalive: true on flush() and pagehide', async () => {
+        const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => okNoContent());
+        vi.stubGlobal('fetch', fetchMock);
+
+        const { telemetry, unmount } = mountTelemetry({
+            config: { enabled: true, endpoint: '/_form-builder/contact/telemetry' },
+            formId: 'contact-form',
+            getContextToken: () => 'ctx-keepalive',
+        });
+
+        telemetry.trackFormViewed();
+        telemetry.flush();
+
+        // Synchronous dispatch before microtask checkpoint
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        const flushCall = parseFetchCall(fetchMock, 0);
+        expect(flushCall.keepalive).toBe(true);
+        expect(flushCall.events).toEqual([{ event_type: 'form_viewed' }]);
+
+        telemetry.trackStepDropped('details');
+        window.dispatchEvent(new Event('pagehide'));
+
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        const pageHideCall = parseFetchCall(fetchMock, 1);
+        expect(pageHideCall.keepalive).toBe(true);
+        expect(pageHideCall.events).toEqual([
+            { event_type: 'step_dropped', step_name: 'details' },
+        ]);
+
+        await flushPromises();
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        unmount();
+    });
+
+    it('allows trackStepDropped from sibling FIFO onScopeDispose hooks while blocking post-unmount form_submitted', async () => {
+        const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => okNoContent());
+        vi.stubGlobal('fetch', fetchMock);
+
+        const scope = effectScope();
+        let telemetry!: UseFormTelemetryReturn;
+        scope.run(() => {
+            telemetry = useFormTelemetry({
+                config: { enabled: true, endpoint: '/_form-builder/wizard/telemetry' },
+                formId: 'wizard-form',
+                getContextToken: () => 'ctx-wizard',
+            });
+            onScopeDispose(() => {
+                // Runs AFTER useFormTelemetry's own onScopeDispose due to Vue FIFO ordering
+                telemetry.trackStepDropped('payment');
+            });
+        });
+
+        scope.stop();
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        const dropCall = parseFetchCall(fetchMock, 0);
+        expect(dropCall.keepalive).toBe(true);
+        expect(dropCall.events).toEqual([{ event_type: 'step_dropped', step_name: 'payment' }]);
+
+        // Non-drop events after dispose are dropped
+        telemetry.trackFormSubmitted(500);
+        await flushPromises();
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+
+        // After the microtask turn, permanentlyClosed blocks late step_dropped calls too
+        telemetry.trackStepDropped('late');
+        await flushPromises();
+        expect(fetchMock).toHaveBeenCalledTimes(1);
     });
 
     it('swallows rejected and synchronous fetch errors silently without throwing', async () => {
@@ -225,7 +328,9 @@ describe('useFormTelemetry', () => {
         });
 
         expect(() => telemetry.trackFormViewed()).not.toThrow();
+        expect(() => telemetry.flush()).not.toThrow();
         expect(() => telemetry.trackFormSubmitted(200)).not.toThrow();
+        expect(() => telemetry.flush()).not.toThrow();
         await flushPromises();
 
         expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -290,6 +395,7 @@ describe('useFormTelemetry', () => {
         expect(() => telemetry.trackStepDropped('s1')).not.toThrow();
         expect(() => telemetry.trackValidationFailed('name', 'required')).not.toThrow();
         expect(() => telemetry.trackFormSubmitted(100)).not.toThrow();
+        expect(() => telemetry.flush({ keepalive: true })).not.toThrow();
         expect(fetchMock).not.toHaveBeenCalled();
     });
 });

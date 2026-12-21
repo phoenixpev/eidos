@@ -1,20 +1,28 @@
 <script lang="ts">
+import { isSafeKey } from '../../engine/path';
+import { DATA_SLOT } from '../../registry/constants';
 import type { FormSpamConfig } from '../../types';
+
+export const DEFAULT_CUSTOM_CAPTCHA_FIELD = '_spam_token' as const;
 
 export const CAPTCHA_FIELD_NAMES = {
     turnstile: 'cf-turnstile-response',
     hcaptcha: 'h-captcha-response',
     recaptcha: 'g-recaptcha-response',
-} as const satisfies Record<NonNullable<FormSpamConfig['captcha']>['provider'], string>;
+} as const satisfies Record<'turnstile' | 'hcaptcha' | 'recaptcha', string>;
 
 export function getCaptchaFieldName(provider: string | null | undefined): string | null {
-    if (!provider) {
+    if (typeof provider !== 'string') {
         return null;
     }
-    if (Object.prototype.hasOwnProperty.call(CAPTCHA_FIELD_NAMES, provider)) {
-        return CAPTCHA_FIELD_NAMES[provider as keyof typeof CAPTCHA_FIELD_NAMES];
+    const normalized = provider.trim();
+    if (!normalized || !isSafeKey(normalized)) {
+        return null;
     }
-    return null;
+    if (Object.prototype.hasOwnProperty.call(CAPTCHA_FIELD_NAMES, normalized)) {
+        return CAPTCHA_FIELD_NAMES[normalized as keyof typeof CAPTCHA_FIELD_NAMES];
+    }
+    return DEFAULT_CUSTOM_CAPTCHA_FIELD;
 }
 </script>
 
@@ -40,15 +48,30 @@ const emit = defineEmits<{
 
 const honeypot = computed(() => {
     const config = props.spam?.honeypot;
-    if (!config || !config.fieldName || !config.tokenField) {
+    if (!config) {
         return null;
     }
-    return config;
+    const fieldName = typeof config.fieldName === 'string' ? config.fieldName.trim() : '';
+    const tokenField = typeof config.tokenField === 'string' ? config.tokenField.trim() : '';
+    if (
+        !fieldName ||
+        !tokenField ||
+        !isSafeKey(fieldName) ||
+        !isSafeKey(tokenField) ||
+        fieldName === tokenField
+    ) {
+        return null;
+    }
+    return {
+        ...config,
+        fieldName,
+        tokenField,
+    };
 });
 
 const captcha = computed(() => {
     const config = props.spam?.captcha;
-    if (!config || !config.provider) {
+    if (!config || typeof config.provider !== 'string') {
         return null;
     }
     return config;
@@ -74,7 +97,7 @@ function handleSetCaptchaToken(token: string): void {
     <div
         v-if="honeypot"
         aria-hidden="true"
-        data-slot="spam-honeypot"
+        :data-slot="DATA_SLOT.SPAM_HONEYPOT"
         style="position:absolute;inset-inline-start:-9999px;width:1px;height:1px;overflow:hidden;"
     >
         <input
@@ -83,6 +106,10 @@ function handleSetCaptchaToken(token: string): void {
             :value="props.honeypotValue"
             tabindex="-1"
             autocomplete="new-password"
+            data-1p-ignore
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
             aria-hidden="true"
             @input="handleHoneypotInput"
         />
@@ -95,7 +122,7 @@ function handleSetCaptchaToken(token: string): void {
 
     <div
         v-if="captcha && captchaFieldName"
-        data-slot="spam-captcha"
+        :data-slot="DATA_SLOT.SPAM_CAPTCHA"
         :data-form-captcha-provider="captcha.provider"
         :data-form-captcha-sitekey="captcha.siteKey"
         :data-form-captcha-version="captcha.version ?? undefined"
