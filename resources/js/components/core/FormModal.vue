@@ -15,7 +15,7 @@ import {
     useHeadingLevel,
     useOptionalFormRuntime,
 } from '../../composables/context';
-import { didSubmitActionReload } from '../../composables/useFormBuilder';
+import { didSubmitActionReload } from '../../composables/internal/formModalSync';
 import { useFormModal, type LazySchemaRequest } from '../../composables/useFormModal';
 import { cn } from '../../engine/cn';
 import {

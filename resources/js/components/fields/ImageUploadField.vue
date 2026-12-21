@@ -539,8 +539,8 @@ function mergeDescribedBy(base: string | undefined): string | undefined {
                                 :disabled="isControlDisabled"
                                 :aria-label="
                                     items.length > 0
-                                        ? `Change ${field.label}`
-                                        : `Upload ${field.label}`
+                                        ? `Change photo for ${field.label}`
+                                        : `Upload photo for ${field.label}`
                                 "
                                 :aria-describedby="mergeDescribedBy(describedBy)"
                                 :aria-invalid="invalid"

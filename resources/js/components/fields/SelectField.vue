@@ -484,7 +484,6 @@ watch(
                             aria-haspopup="dialog"
                             :aria-describedby="describedBy"
                             :aria-invalid="invalid"
-                            :aria-required="ariaRequired"
                             data-slot="field-input"
                             :class="
                                 cn(
@@ -559,6 +558,7 @@ watch(
                                     :aria-expanded="open"
                                     :aria-controls="listboxId"
                                     :aria-activedescendant="activeOptionId"
+                                    :aria-required="ariaRequired"
                                     :value="localSearch"
                                     placeholder="Search options..."
                                     aria-label="Search options"
@@ -875,28 +875,28 @@ watch(
                                         </SelectItemIndicator>
                                     </SelectItem>
                                 </SelectGroup>
-
-                                <RemoteOptionsFooter
-                                    v-if="isRemote"
-                                    :loading="remote.loading.value"
-                                    :loading-more="remote.loadingMore.value"
-                                    :error="remote.error.value"
-                                    :has-more="remote.hasMore.value"
-                                    :empty="allOptions.length === 0"
-                                    :count="allOptions.length"
-                                    :is-waiting="remote.isWaiting.value"
-                                    :waiting-placeholder="remote.waitingPlaceholder.value"
-                                    :has-loaded="remote.hasLoaded.value"
-                                    @retry="remote.retry"
-                                    @load-more="remote.loadMore"
-                                />
-                                <p
-                                    v-else-if="allOptions.length === 0"
-                                    class="text-fb-muted px-3 py-2.5 text-center text-xs"
-                                >
-                                    No options found.
-                                </p>
                             </SelectViewport>
+
+                            <RemoteOptionsFooter
+                                v-if="isRemote"
+                                :loading="remote.loading.value"
+                                :loading-more="remote.loadingMore.value"
+                                :error="remote.error.value"
+                                :has-more="remote.hasMore.value"
+                                :empty="allOptions.length === 0"
+                                :count="allOptions.length"
+                                :is-waiting="remote.isWaiting.value"
+                                :waiting-placeholder="remote.waitingPlaceholder.value"
+                                :has-loaded="remote.hasLoaded.value"
+                                @retry="remote.retry"
+                                @load-more="remote.loadMore"
+                            />
+                            <p
+                                v-else-if="allOptions.length === 0"
+                                class="text-fb-muted px-3 py-2.5 text-center text-xs"
+                            >
+                                No options found.
+                            </p>
                         </SelectContent>
                     </SelectPortal>
                 </SelectRoot>
