@@ -2269,6 +2269,8 @@ describe('useFormBuilder (2D.1)', () => {
             return btoa(binary);
         };
 
+        mockedState.capturedRequests = [];
+        vi.stubGlobal('XMLHttpRequest', FakeXMLHttpRequest);
         mockedState.precogHandler = (req) => {
             const only = req.headers['precognition-validate-only'];
             if (only === 'discount') {
@@ -2426,6 +2428,8 @@ describe('useFormBuilder (2D.1)', () => {
             ]);
         } finally {
             unmount();
+            mockedState.precogHandler = null;
+            mockedState.capturedRequests = [];
         }
     });
 });
