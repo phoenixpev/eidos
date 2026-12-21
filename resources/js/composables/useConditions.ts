@@ -18,9 +18,14 @@ export interface EvaluatedContainerConditions {
 export function useConditions(
     stateSource: MaybeRefOrGetter<Record<string, unknown>>,
     rowScopeSource?: MaybeRefOrGetter<RepeaterRowScope | null>,
+    variablesSource?: MaybeRefOrGetter<Record<string, unknown>>,
 ) {
     function getState(): Record<string, unknown> {
         return toValue(stateSource);
+    }
+
+    function getVariables(): Record<string, unknown> {
+        return variablesSource ? toValue(variablesSource) : {};
     }
 
     function getRowScope(override?: RepeaterRowScope | null): RepeaterRowScope | null {
@@ -35,7 +40,13 @@ export function useConditions(
         defaultWhenNull = true,
         rowScope?: RepeaterRowScope | null,
     ): boolean {
-        return evaluateCondition(condition, getState(), getRowScope(rowScope), defaultWhenNull);
+        return evaluateCondition(
+            condition,
+            getState(),
+            getRowScope(rowScope),
+            defaultWhenNull,
+            getVariables(),
+        );
     }
 
     function evaluateField(
@@ -49,6 +60,7 @@ export function useConditions(
     ): FieldEffectiveState {
         const state = getState();
         const scope = getRowScope(options.rowScope);
+        const variables = getVariables();
         const parentVisible = options.parentVisible ?? true;
         const parentDisabled = options.parentDisabled ?? false;
         const parentReadonly = options.parentReadonly ?? false;
@@ -68,7 +80,7 @@ export function useConditions(
         let readonly = field.readonly;
 
         for (const override of field.overrides) {
-            if (!evaluateCondition(override.when, state, scope, false)) {
+            if (!evaluateCondition(override.when, state, scope, false, variables)) {
                 continue;
             }
             const attrs = override.attributes;
@@ -88,12 +100,37 @@ export function useConditions(
         }
 
         const visible =
-            parentVisible && evaluateCondition(field.conditions.visible, state, scope, true);
+            parentVisible &&
+            evaluateCondition(field.conditions.visible, state, scope, true, variables);
 
-        const condDisabled = evaluateCondition(field.conditions.disabled, state, scope, false);
-        const condReadonly = evaluateCondition(field.conditions.readonly, state, scope, false);
-        const condRequired = evaluateCondition(field.conditions.required, state, scope, false);
-        const fetchAllowed = evaluateCondition(field.conditions.fetch, state, scope, true);
+        const condDisabled = evaluateCondition(
+            field.conditions.disabled,
+            state,
+            scope,
+            false,
+            variables,
+        );
+        const condReadonly = evaluateCondition(
+            field.conditions.readonly,
+            state,
+            scope,
+            false,
+            variables,
+        );
+        const condRequired = evaluateCondition(
+            field.conditions.required,
+            state,
+            scope,
+            false,
+            variables,
+        );
+        const fetchAllowed = evaluateCondition(
+            field.conditions.fetch,
+            state,
+            scope,
+            true,
+            variables,
+        );
 
         return {
             visible,
@@ -125,6 +162,7 @@ export function useConditions(
     ): EvaluatedContainerConditions {
         const state = getState();
         const scope = getRowScope(options.rowScope);
+        const variables = getVariables();
         const parentVisible = options.parentVisible ?? true;
         const parentDisabled = options.parentDisabled ?? false;
         const parentReadonly = options.parentReadonly ?? false;
@@ -132,15 +170,15 @@ export function useConditions(
         return {
             visible:
                 parentVisible &&
-                evaluateCondition(container.conditions.visible, state, scope, true),
+                evaluateCondition(container.conditions.visible, state, scope, true, variables),
             disabled:
                 parentDisabled ||
                 container.disabled ||
-                evaluateCondition(container.conditions.disabled, state, scope, false),
+                evaluateCondition(container.conditions.disabled, state, scope, false, variables),
             readonly:
                 parentReadonly ||
                 container.readonly ||
-                evaluateCondition(container.conditions.readonly, state, scope, false),
+                evaluateCondition(container.conditions.readonly, state, scope, false, variables),
         };
     }
 
@@ -150,13 +188,14 @@ export function useConditions(
     ): { visible: boolean; props: Record<string, unknown> } {
         const state = getState();
         const scope = getRowScope(options.rowScope);
+        const variables = getVariables();
         const parentVisible = options.parentVisible ?? true;
 
         let mergedProps: Record<string, unknown> = node.props;
         if (node.overrides.length > 0) {
             mergedProps = { ...node.props };
             for (const override of node.overrides) {
-                if (evaluateCondition(override.when, state, scope, false)) {
+                if (evaluateCondition(override.when, state, scope, false, variables)) {
                     Object.assign(mergedProps, override.attributes);
                 }
             }
@@ -164,7 +203,8 @@ export function useConditions(
 
         return {
             visible:
-                parentVisible && evaluateCondition(node.conditions.visible, state, scope, true),
+                parentVisible &&
+                evaluateCondition(node.conditions.visible, state, scope, true, variables),
             props: mergedProps,
         };
     }

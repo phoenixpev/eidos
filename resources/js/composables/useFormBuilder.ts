@@ -18,14 +18,24 @@ import {
     applyClearHiddenToSnapshot,
     collectHiddenFieldsToClear,
 } from '../engine/clearHidden';
-import { formFetch, FormHttpError } from '../engine/http';
+import { evaluateCondition, isEmptyValue } from '../engine/evaluateCondition';
+import {
+    FormulaError,
+    MAX_WILDCARD_ITEMS,
+    evaluateFormula,
+} from '../engine/evaluateFormula';
+import { formFetch, FormHttpError, isAbortError } from '../engine/http';
+import { interpolate as interpolateEngine } from '../engine/interpolate';
 import {
     cloneValue,
     collectFieldNodes,
     deepEqual,
     getByPath,
+    getWildcardByPath,
     isDescendantPath,
     isPlainObject,
+    isSafeKey,
+    resolveFieldModelPath,
     setByPathMutable,
 } from '../engine/path';
 import type {
@@ -34,18 +44,24 @@ import type {
     ContainerSchema,
     DraftRecord,
     DraftSummary,
+    FieldDefaultFromConfig,
     FieldEffectiveState,
     FieldSchema,
+    FieldValueSource,
     FormBuilderEventEmitter,
     FormBuilderEvents,
     FormBuilderRuntime,
     FormFlashPayload,
     FormSchema,
     FormState,
+    FormSubmitMode,
+    FormulaAst,
+    OptionItem,
     PendingAutosaveRestore,
     PostSubmitBehavior,
     RepeaterRowScope,
     SchemaNode,
+    SetValueOptions,
     StepRuntimeState,
     StepStatus,
 } from '../types';
@@ -65,6 +81,7 @@ export interface UseFormBuilderOptions {
     ) => void;
     onCloseModal?: () => void;
     referenceUpdatedAt?: MaybeRefOrGetter<string | null>;
+    submitMode?: MaybeRefOrGetter<FormSubmitMode>;
 }
 
 type RawFormErrors = Record<string, string | string[] | undefined>;
@@ -135,6 +152,240 @@ function normalizeErrorsMap(raw: Record<string, unknown>): Record<string, string
     return out;
 }
 
+const VARIABLE_REF_RE = /^\$([A-Za-z_][A-Za-z0-9_]*)$/;
+
+function normalizeCreatedOption(raw: unknown): OptionItem | null {
+    if (!isPlainObject(raw)) {
+        return null;
+    }
+    const { value, label } = raw;
+    if ((typeof value !== 'string' && typeof value !== 'number') || typeof label !== 'string') {
+        return null;
+    }
+    return {
+        value,
+        label,
+        ...(typeof raw.description === 'string' ? { description: raw.description } : {}),
+        ...(typeof raw.group === 'string' ? { group: raw.group } : {}),
+        ...(typeof raw.disabled === 'boolean' ? { disabled: raw.disabled } : {}),
+        ...(isPlainObject(raw.meta) ? { meta: raw.meta } : {}),
+    };
+}
+
+function formatUtcIsoDate(date: Date): string {
+    const year = String(date.getUTCFullYear()).padStart(4, '0');
+    const month = String(date.getUTCMonth() + 1).padStart(2, '0');
+    const day = String(date.getUTCDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+}
+
+function resolveTodayInTimezone(timezone: string | null | undefined): string {
+    const now = new Date();
+    const tz = timezone?.trim();
+    if (!tz || tz.toUpperCase() === 'UTC') {
+        return formatUtcIsoDate(now);
+    }
+    try {
+        const parts = new Intl.DateTimeFormat('en-CA', {
+            timeZone: tz,
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+        }).formatToParts(now);
+        const year = parts.find((part) => part.type === 'year')?.value;
+        const month = parts.find((part) => part.type === 'month')?.value;
+        const day = parts.find((part) => part.type === 'day')?.value;
+        if (year && month && day) {
+            return `${year.padStart(4, '0')}-${month}-${day}`;
+        }
+    } catch {
+        // Invalid IANA timezone string — fall back to UTC ISO date.
+    }
+    return formatUtcIsoDate(now);
+}
+
+function readVariableSafe(variables: Record<string, unknown>, name: string): unknown {
+    if (!isSafeKey(name) || !Object.prototype.hasOwnProperty.call(variables, name)) {
+        return null;
+    }
+    const value = variables[name];
+    return value === undefined ? null : value;
+}
+
+function evaluateFormulaSafely(
+    ast: FormulaAst,
+    state: Record<string, unknown>,
+    evalOptions: {
+        rowScope: RepeaterRowScope | null;
+        variables: Record<string, unknown>;
+        today: string;
+    },
+): unknown {
+    try {
+        return evaluateFormula(ast, state, evalOptions);
+    } catch (err) {
+        if (err instanceof FormulaError) {
+            return null;
+        }
+        throw err;
+    }
+}
+
+function inspectReactiveFeatures(nodes: SchemaNode[]): {
+    hasFormulas: boolean;
+    hasDefaults: boolean;
+} {
+    let hasFormulas = false;
+    let hasDefaults = false;
+
+    const walk = (list: SchemaNode[]): void => {
+        for (const node of list) {
+            if (node.nodeType === 'field') {
+                if (node.formula?.ast) {
+                    hasFormulas = true;
+                }
+                if (node.defaultFrom) {
+                    hasDefaults = true;
+                }
+            } else if (node.nodeType === 'container') {
+                walk(node.children);
+            }
+            if (hasFormulas && hasDefaults) {
+                return;
+            }
+        }
+    };
+
+    walk(nodes);
+    return { hasFormulas, hasDefaults };
+}
+
+function readDefaultFromSourceValue(
+    source: string,
+    state: Record<string, unknown>,
+    rowScope: RepeaterRowScope | null,
+    variables: Record<string, unknown>,
+): unknown {
+    const varMatch = VARIABLE_REF_RE.exec(source);
+    if (varMatch && varMatch[1] !== undefined) {
+        return readVariableSafe(variables, varMatch[1]);
+    }
+    return getByPath(state, source, rowScope);
+}
+
+function getDefaultFromDeps(
+    config: FieldDefaultFromConfig,
+    state: Record<string, unknown>,
+    rowScope: RepeaterRowScope | null,
+    variables: Record<string, unknown>,
+): unknown[] {
+    if (config.kind === 'field') {
+        return [cloneValue(readDefaultFromSourceValue(config.source, state, rowScope, variables))];
+    }
+
+    const deps: unknown[] = [];
+    for (const fieldPath of config.dependencies.fields) {
+        const val = fieldPath.includes('*')
+            ? getWildcardByPath(state, fieldPath, rowScope, MAX_WILDCARD_ITEMS)
+            : getByPath(state, fieldPath, rowScope);
+        deps.push(cloneValue(val));
+    }
+    for (const varName of config.dependencies.variables) {
+        deps.push(cloneValue(readVariableSafe(variables, varName)));
+    }
+    return deps;
+}
+
+function computeDefaultFromValue(
+    config: FieldDefaultFromConfig,
+    state: Record<string, unknown>,
+    rowScope: RepeaterRowScope | null,
+    variables: Record<string, unknown>,
+    today: string,
+): unknown {
+    if (config.kind === 'formula') {
+        return cloneValue(
+            evaluateFormulaSafely(config.ast, state, {
+                rowScope,
+                variables,
+                today,
+            }),
+        );
+    }
+
+    const rawSource = readDefaultFromSourceValue(config.source, state, rowScope, variables);
+    const fallbackValue = config.fallback !== undefined ? cloneValue(config.fallback) : null;
+
+    if (config.map !== null) {
+        if (rawSource === null || rawSource === undefined || typeof rawSource === 'object') {
+            return fallbackValue;
+        }
+        const key = String(rawSource);
+        if (!isSafeKey(key) || !Object.prototype.hasOwnProperty.call(config.map, key)) {
+            return fallbackValue;
+        }
+        const mapped = config.map[key];
+        return mapped !== undefined ? cloneValue(mapped) : fallbackValue;
+    }
+
+    return isEmptyValue(rawSource) ? fallbackValue : cloneValue(rawSource);
+}
+
+function findFieldAndScopeByPath(
+    nodes: SchemaNode[],
+    targetPath: string,
+    state: Record<string, unknown>,
+    rowScope: RepeaterRowScope | null = null,
+): { field: FieldSchema; rowScope: RepeaterRowScope | null } | null {
+    for (const node of nodes) {
+        if (node.nodeType === 'display') {
+            continue;
+        }
+        if (node.nodeType === 'field') {
+            if (resolveFieldModelPath(node.path, rowScope) === targetPath) {
+                return { field: node, rowScope };
+            }
+            continue;
+        }
+        if (REPEATER_COMPONENTS.has(node.component)) {
+            const containerPath = rowScope
+                ? resolveFieldModelPath(node.path, rowScope)
+                : node.path;
+            const prefix = `${containerPath}.`;
+            if (!targetPath.startsWith(prefix)) {
+                continue;
+            }
+            const indexMatch = targetPath.slice(prefix.length).match(/^(\d+)(?:\.|$)/);
+            if (!indexMatch || indexMatch[1] === undefined) {
+                continue;
+            }
+            const idx = Number(indexMatch[1]);
+            const rows = getByPath(state, containerPath, null);
+            const rawRow = Array.isArray(rows) ? rows[idx] : null;
+            if (!isPlainObject(rawRow)) {
+                continue;
+            }
+            const nextScope: RepeaterRowScope = {
+                path: `${containerPath}.${idx}`,
+                index: idx,
+                row: rawRow,
+                parent: rowScope,
+            };
+            const found = findFieldAndScopeByPath(node.children, targetPath, state, nextScope);
+            if (found) {
+                return found;
+            }
+            continue;
+        }
+        const found = findFieldAndScopeByPath(node.children, targetPath, state, rowScope);
+        if (found) {
+            return found;
+        }
+    }
+
+    return null;
+}
+
 function readFlashPayload(pageInput: unknown, formId: string): FormFlashPayload | null {
     const extractFromPage = (candidate: unknown): FormFlashPayload | null => {
         if (!isPlainObject(candidate)) {
@@ -149,6 +400,8 @@ function readFlashPayload(pageInput: unknown, formId: string): FormFlashPayload 
             return null;
         }
 
+        const createdOption = normalizeCreatedOption(raw.createdOption);
+
         return {
             formId: raw.formId,
             postSubmit:
@@ -161,6 +414,7 @@ function readFlashPayload(pageInput: unknown, formId: string): FormFlashPayload 
             reloadOnly: Array.isArray(raw.reloadOnly)
                 ? raw.reloadOnly.filter((item): item is string => typeof item === 'string')
                 : undefined,
+            ...(createdOption !== null ? { createdOption } : {}),
         };
     };
 
@@ -345,6 +599,10 @@ export function useFormBuilder(
     const contextToken = shallowRef(schema.value.contextToken);
 
     const touchedSet = shallowRef<Set<string>>(new Set());
+    const touchedByUserSet = shallowRef<Set<string>>(new Set());
+    const computedVariablesRef = shallowRef<Record<string, unknown>>({});
+    const computedVariables = computed<Record<string, unknown>>(() => computedVariablesRef.value);
+    const lastDefaultDeps = new Map<string, unknown[]>();
     const visitedSteps = ref<Set<string>>(new Set());
     const blurValidatedFields = new Set<string>();
     const fieldIndexMap = computed(() => {
@@ -353,6 +611,24 @@ export function useFormBuilder(
             map.set(field.path, field);
         }
         return map;
+    });
+    const reactiveFeatures = computed(() => inspectReactiveFeatures(schema.value.schema));
+    const hasComputedVariables = computed(
+        () => (schema.value.computedVariables?.length ?? 0) > 0,
+    );
+    const hasReactiveDerivations = computed(
+        () =>
+            reactiveFeatures.value.hasFormulas ||
+            reactiveFeatures.value.hasDefaults ||
+            hasComputedVariables.value,
+    );
+    const redactedPaths = computed<ReadonlySet<string>>(() => {
+        return new Set(
+            collectExcludedPaths(
+                schema.value.schema,
+                (field) => field.component === 'password' || field.props.sensitive === true,
+            ),
+        );
     });
 
     const submitting = shallowRef(false);
@@ -372,14 +648,20 @@ export function useFormBuilder(
     const pendingValidateResolvers = new Set<(ok: boolean) => void>();
     const pendingSubmitSettles = new Set<() => void>();
     const pendingDraftAborts = new Set<AbortController>();
+    const pendingSubmitAborts = new Set<AbortController>();
     let loadDraftSeq = 0;
+    let isCascading = false;
     let disposed = false;
 
     const emitEvent: FormBuilderEventEmitter = (event, ...args) => {
         options.onEvent?.(event, ...args);
     };
 
-    const conditions = useConditions(() => values);
+    const conditions = useConditions(
+        () => values,
+        undefined,
+        () => computedVariablesRef.value,
+    );
 
     // Initialize Inertia form (+ native Precognition when enabled)
     const usePrecognition =
@@ -398,8 +680,7 @@ export function useFormBuilder(
 
     const activeForm = precogForm ?? rawInertiaForm;
 
-    // Seed payload transformer so full reactive `values` + `contextToken` + `clearWhenHidden(on_submit)` are always sent
-    activeForm.transform(() => {
+    function buildSubmitSnapshot(): Record<string, unknown> {
         const snapshot = applyClearHiddenToSnapshot(
             schema.value.schema,
             values,
@@ -409,8 +690,11 @@ export function useFormBuilder(
         if (activeActionName.value) {
             snapshot._action = activeActionName.value;
         }
-        return snapshot as InertiaFormData;
-    });
+        return snapshot;
+    }
+
+    // Seed payload transformer so full reactive `values` + `contextToken` + `clearWhenHidden(on_submit)` are always sent
+    activeForm.transform(() => buildSubmitSnapshot() as InertiaFormData);
 
     const validating = computed(() => Boolean(precogForm?.validating));
 
@@ -522,6 +806,10 @@ export function useFormBuilder(
                 ...cloneValue(initialSnapshot.value),
                 ...cloneValue(entry.values),
             });
+            lastDefaultDeps.clear();
+            if (hasReactiveDerivations.value) {
+                runStabilization({ isMount: true, skipClearHidden: true });
+            }
             if (entry.lastActiveStep) {
                 activeStep.value = entry.lastActiveStep;
             }
@@ -545,7 +833,7 @@ export function useFormBuilder(
     });
 
     const dirtyGuard = useDirtyGuard({
-        enabled: () => schema.value.ui.dirtyGuard,
+        enabled: () => toValue(options.submitMode) !== 'json' && schema.value.ui.dirtyGuard,
         isDirty,
         shouldBypass: () => submitting.value,
     });
@@ -675,6 +963,39 @@ export function useFormBuilder(
         return touchedSet.value.has(path);
     }
 
+    function markTouchedByUser(path: string): void {
+        if (touchedByUserSet.value.has(path)) {
+            return;
+        }
+        const next = new Set(touchedByUserSet.value);
+        next.add(path);
+        touchedByUserSet.value = next;
+    }
+
+    function clearTouchedByUser(path: string): void {
+        if (!touchedByUserSet.value.has(path)) {
+            return;
+        }
+        const next = new Set(touchedByUserSet.value);
+        next.delete(path);
+        touchedByUserSet.value = next;
+    }
+
+    function isTouchedByUser(path: string): boolean {
+        return touchedByUserSet.value.has(path);
+    }
+
+    function interpolate(
+        template: string | null | undefined,
+        rowScope: RepeaterRowScope | null = null,
+    ): string {
+        return interpolateEngine(template, values, {
+            rowScope,
+            variables: computedVariablesRef.value,
+            redactedPaths: redactedPaths.value,
+        });
+    }
+
     function isFieldDirty(path: string): boolean {
         return !deepEqual(getByPath(values, path), getByPath(initialSnapshot.value, path));
     }
@@ -720,7 +1041,312 @@ export function useFormBuilder(
         };
     }
 
-    function runLiveClearHidden(): void {
+    function evaluateFormulaNodes(
+        nodes: SchemaNode[],
+        inRepeaterTarget: boolean,
+        rowScope: RepeaterRowScope | null,
+        parentVisible: boolean,
+        variables: Record<string, unknown>,
+        today: string,
+    ): boolean {
+        let changed = false;
+
+        for (const node of nodes) {
+            if (node.nodeType === 'display') {
+                continue;
+            }
+
+            if (node.nodeType === 'container') {
+                const effectiveVisible =
+                    parentVisible &&
+                    evaluateCondition(node.conditions.visible, values, rowScope, true, variables);
+                if (!effectiveVisible) {
+                    continue;
+                }
+
+                if (REPEATER_COMPONENTS.has(node.component)) {
+                    if (!inRepeaterTarget) {
+                        continue;
+                    }
+                    const containerPath = rowScope
+                        ? resolveFieldModelPath(node.path, rowScope)
+                        : node.path;
+                    const rows = getByPath(values, containerPath, null);
+                    if (Array.isArray(rows)) {
+                        for (let idx = 0; idx < rows.length; idx += 1) {
+                            const rawRow = rows[idx];
+                            if (!isPlainObject(rawRow)) {
+                                continue;
+                            }
+                            const nextScope: RepeaterRowScope = {
+                                path: `${containerPath}.${idx}`,
+                                index: idx,
+                                row: rawRow,
+                                parent: rowScope,
+                            };
+                            if (
+                                evaluateFormulaNodes(
+                                    node.children,
+                                    true,
+                                    nextScope,
+                                    effectiveVisible,
+                                    variables,
+                                    today,
+                                )
+                            ) {
+                                changed = true;
+                            }
+                        }
+                    }
+                    continue;
+                }
+
+                if (
+                    evaluateFormulaNodes(
+                        node.children,
+                        inRepeaterTarget,
+                        rowScope,
+                        effectiveVisible,
+                        variables,
+                        today,
+                    )
+                ) {
+                    changed = true;
+                }
+                continue;
+            }
+
+            const isInRepeater = rowScope !== null;
+            if (isInRepeater !== inRepeaterTarget || !node.formula?.ast) {
+                continue;
+            }
+
+            const fieldVisible =
+                parentVisible &&
+                evaluateCondition(node.conditions.visible, values, rowScope, true, variables);
+            if (!fieldVisible) {
+                continue;
+            }
+
+            const concretePath = resolveFieldModelPath(node.path, rowScope);
+            const nextVal = evaluateFormulaSafely(node.formula.ast, values, {
+                rowScope,
+                variables,
+                today,
+            });
+            const currentVal = getByPath(values, concretePath, null);
+            if (!deepEqual(currentVal, nextVal)) {
+                setByPathMutable(values, concretePath, cloneValue(nextVal));
+                changed = true;
+            }
+        }
+
+        return changed;
+    }
+
+    function runFormulaCascade(today: string): boolean {
+        if (!reactiveFeatures.value.hasFormulas && !hasComputedVariables.value) {
+            if (Object.keys(computedVariablesRef.value).length > 0) {
+                computedVariablesRef.value = {};
+            }
+            return false;
+        }
+
+        let anyChanged = false;
+        const nextVars: Record<string, unknown> = { ...computedVariablesRef.value };
+        const varsList = schema.value.computedVariables ?? [];
+
+        // Deterministic pass order locked with PHP FormValidator / AbstractForm (Addendum §3.1.7):
+        // 1. Repeater row field formulas -> 2. Top-level computedVariables (topological order)
+        // -> 3. Non-repeater field formulas -> early exit when unchanged.
+        for (let pass = 0; pass < MAX_CASCADE_PASSES; pass += 1) {
+            let passChanged = false;
+
+            if (
+                reactiveFeatures.value.hasFormulas &&
+                evaluateFormulaNodes(schema.value.schema, true, null, true, nextVars, today)
+            ) {
+                passChanged = true;
+            }
+
+            const computedNow: Record<string, unknown> = {};
+            for (const variable of varsList) {
+                if (!isSafeKey(variable.name)) {
+                    continue;
+                }
+                computedNow[variable.name] = evaluateFormulaSafely(variable.ast, values, {
+                    rowScope: null,
+                    variables: computedNow,
+                    today,
+                });
+            }
+            if (!deepEqual(nextVars, computedNow)) {
+                for (const key of Object.keys(nextVars)) {
+                    delete nextVars[key];
+                }
+                Object.assign(nextVars, computedNow);
+                passChanged = true;
+            }
+
+            if (
+                reactiveFeatures.value.hasFormulas &&
+                evaluateFormulaNodes(schema.value.schema, false, null, true, nextVars, today)
+            ) {
+                passChanged = true;
+            }
+
+            if (!passChanged) {
+                break;
+            }
+            anyChanged = true;
+        }
+
+        if (!deepEqual(computedVariablesRef.value, nextVars)) {
+            computedVariablesRef.value = nextVars;
+        }
+
+        return anyChanged;
+    }
+
+    function evaluateDefaultFromNodes(
+        nodes: SchemaNode[],
+        rowScope: RepeaterRowScope | null,
+        parentVisible: boolean,
+        variables: Record<string, unknown>,
+        today: string,
+        isMount: boolean,
+        seenPaths: Set<string>,
+    ): boolean {
+        let changed = false;
+
+        for (const node of nodes) {
+            if (node.nodeType === 'display') {
+                continue;
+            }
+
+            if (node.nodeType === 'container') {
+                const effectiveVisible =
+                    parentVisible &&
+                    evaluateCondition(node.conditions.visible, values, rowScope, true, variables);
+                const containerPath = rowScope
+                    ? resolveFieldModelPath(node.path, rowScope)
+                    : node.path;
+
+                if (REPEATER_COMPONENTS.has(node.component)) {
+                    const rows = getByPath(values, containerPath, null);
+                    if (Array.isArray(rows)) {
+                        for (let idx = 0; idx < rows.length; idx += 1) {
+                            const rawRow = rows[idx];
+                            if (!isPlainObject(rawRow)) {
+                                continue;
+                            }
+                            const nextScope: RepeaterRowScope = {
+                                path: `${containerPath}.${idx}`,
+                                index: idx,
+                                row: rawRow,
+                                parent: rowScope,
+                            };
+                            if (
+                                evaluateDefaultFromNodes(
+                                    node.children,
+                                    nextScope,
+                                    effectiveVisible,
+                                    variables,
+                                    today,
+                                    isMount,
+                                    seenPaths,
+                                )
+                            ) {
+                                changed = true;
+                            }
+                        }
+                    }
+                    continue;
+                }
+
+                if (
+                    evaluateDefaultFromNodes(
+                        node.children,
+                        rowScope,
+                        effectiveVisible,
+                        variables,
+                        today,
+                        isMount,
+                        seenPaths,
+                    )
+                ) {
+                    changed = true;
+                }
+                continue;
+            }
+
+            if (!node.defaultFrom) {
+                continue;
+            }
+
+            const concretePath = resolveFieldModelPath(node.path, rowScope);
+            seenPaths.add(concretePath);
+
+            const fieldVisible =
+                parentVisible &&
+                evaluateCondition(node.conditions.visible, values, rowScope, true, variables);
+            if (!fieldVisible) {
+                if (isMount && !lastDefaultDeps.has(concretePath)) {
+                    lastDefaultDeps.set(
+                        concretePath,
+                        getDefaultFromDeps(node.defaultFrom, values, rowScope, variables),
+                    );
+                }
+                continue;
+            }
+
+            const currentDeps = getDefaultFromDeps(node.defaultFrom, values, rowScope, variables);
+            const hasPrev = lastDefaultDeps.has(concretePath);
+            const prevDeps = lastDefaultDeps.get(concretePath);
+
+            if (isMount || !hasPrev) {
+                lastDefaultDeps.set(concretePath, currentDeps);
+                const currentVal = getByPath(values, concretePath, null);
+                if (isEmptyValue(currentVal) && !isTouchedByUser(concretePath)) {
+                    const nextDefault = computeDefaultFromValue(
+                        node.defaultFrom,
+                        values,
+                        rowScope,
+                        variables,
+                        today,
+                    );
+                    if (!deepEqual(currentVal, nextDefault)) {
+                        setByPathMutable(values, concretePath, nextDefault);
+                        changed = true;
+                    }
+                }
+                continue;
+            }
+
+            if (!deepEqual(prevDeps, currentDeps)) {
+                lastDefaultDeps.set(concretePath, currentDeps);
+                if (!isTouchedByUser(concretePath)) {
+                    const currentVal = getByPath(values, concretePath, null);
+                    const nextDefault = computeDefaultFromValue(
+                        node.defaultFrom,
+                        values,
+                        rowScope,
+                        variables,
+                        today,
+                    );
+                    if (!deepEqual(currentVal, nextDefault)) {
+                        setByPathMutable(values, concretePath, nextDefault);
+                        changed = true;
+                    }
+                }
+            }
+        }
+
+        return changed;
+    }
+
+    function runLiveClearHidden(): boolean {
+        let anyChanged = false;
         for (let pass = 0; pass < MAX_CASCADE_PASSES; pass += 1) {
             const toClear = collectHiddenFieldsToClear(schema.value.schema, values, {
                 formDefault: schema.value.ui.clearWhenHidden,
@@ -739,6 +1365,80 @@ export function useFormBuilder(
             if (!changed) {
                 break;
             }
+            anyChanged = true;
+        }
+        return anyChanged;
+    }
+
+    function runStabilization(
+        stabilizeOptions: { isMount?: boolean; skipClearHidden?: boolean } = {},
+    ): boolean {
+        if (isCascading || disposed) {
+            return false;
+        }
+        const hasDerivations = hasReactiveDerivations.value;
+        if (!hasDerivations && stabilizeOptions.skipClearHidden) {
+            return false;
+        }
+
+        isCascading = true;
+        let anyChanged = false;
+        try {
+            const today = resolveTodayInTimezone(schema.value.ui.timezone);
+            const maxPasses = hasDerivations ? MAX_CASCADE_PASSES : 1;
+
+            for (let pass = 0; pass < maxPasses; pass += 1) {
+                let passChanged = false;
+
+                if (hasDerivations) {
+                    if (runFormulaCascade(today)) {
+                        passChanged = true;
+                    }
+                    if (reactiveFeatures.value.hasDefaults) {
+                        const seenPaths = new Set<string>();
+                        if (
+                            evaluateDefaultFromNodes(
+                                schema.value.schema,
+                                null,
+                                true,
+                                computedVariablesRef.value,
+                                today,
+                                Boolean(stabilizeOptions.isMount && pass === 0),
+                                seenPaths,
+                            )
+                        ) {
+                            passChanged = true;
+                        }
+                        for (const trackedPath of Array.from(lastDefaultDeps.keys())) {
+                            if (!seenPaths.has(trackedPath)) {
+                                lastDefaultDeps.delete(trackedPath);
+                            }
+                        }
+                    }
+                }
+
+                if (!stabilizeOptions.skipClearHidden && runLiveClearHidden()) {
+                    passChanged = true;
+                }
+
+                if (!passChanged) {
+                    break;
+                }
+                anyChanged = true;
+            }
+        } finally {
+            isCascading = false;
+        }
+
+        return anyChanged;
+    }
+
+    // Run initial mount-time formula/variable/empty-default stabilization and keep
+    // freshly hydrated forms pristine (isDirty === false).
+    if (hasReactiveDerivations.value) {
+        const mountChanged = runStabilization({ isMount: true, skipClearHidden: true });
+        if (mountChanged) {
+            initialSnapshot.value = cloneValue(values);
         }
     }
 
@@ -771,31 +1471,92 @@ export function useFormBuilder(
         return field?.validateOn ?? schema.value.validation.mode;
     }
 
-    function setValue(path: string, nextValue: unknown, field?: FieldSchema): void {
+    function setValue(
+        path: string,
+        nextValue: unknown,
+        field?: FieldSchema,
+        setOptions?: SetValueOptions,
+    ): void {
+        const source: FieldValueSource = setOptions?.source ?? 'user';
         const previousValue = cloneValue(getByPath(values, path));
         setByPathMutable(values, path, nextValue);
-        markTouched(path);
+        if (source === 'user') {
+            markTouched(path);
+            markTouchedByUser(path);
+        }
 
         emitEvent('field-change', { path, value: nextValue, previousValue });
 
-        runLiveClearHidden();
+        runStabilization();
 
         const targetField = field ?? fieldIndexMap.value.get(path);
         const mode = resolveEffectiveValidationMode(targetField);
 
-        if (mode === 'per_field') {
-            scheduleLiveValidation(path, targetField);
-        } else if (
-            mode === 'blur_then_live' &&
-            blurValidatedFields.has(path) &&
-            getErrors(path).length > 0
-        ) {
-            scheduleLiveValidation(path, targetField);
+        if (source === 'user' || source === 'lookup') {
+            if (mode === 'per_field') {
+                scheduleLiveValidation(path, targetField);
+            } else if (
+                mode === 'blur_then_live' &&
+                blurValidatedFields.has(path) &&
+                getErrors(path).length > 0
+            ) {
+                scheduleLiveValidation(path, targetField);
+            }
         }
 
-        if (schema.value.autosave.enabled) {
+        if (schema.value.autosave.enabled && source !== 'formula') {
             autosave.scheduleSave();
         }
+    }
+
+    function resetFieldToDefault(
+        path: string,
+        field?: FieldSchema,
+        rowScope: RepeaterRowScope | null = null,
+    ): void {
+        const resolvedPath = rowScope ? resolveFieldModelPath(path, rowScope) : path;
+        clearTouchedByUser(resolvedPath);
+
+        const matched =
+            field && (rowScope !== null || !/\.\d+(?:\.|$)/.test(resolvedPath))
+                ? { field, rowScope }
+                : (findFieldAndScopeByPath(schema.value.schema, resolvedPath, values) ?? {
+                      field,
+                      rowScope,
+                  });
+
+        const targetField = field ?? matched.field;
+        const effectiveScope = rowScope ?? matched.rowScope;
+
+        if (targetField?.formula?.ast) {
+            runStabilization();
+            return;
+        }
+
+        let nextValue: unknown = null;
+        if (targetField?.defaultFrom) {
+            const today = resolveTodayInTimezone(schema.value.ui.timezone);
+            lastDefaultDeps.set(
+                resolvedPath,
+                getDefaultFromDeps(
+                    targetField.defaultFrom,
+                    values,
+                    effectiveScope,
+                    computedVariablesRef.value,
+                ),
+            );
+            nextValue = computeDefaultFromValue(
+                targetField.defaultFrom,
+                values,
+                effectiveScope,
+                computedVariablesRef.value,
+                today,
+            );
+        } else if (targetField && targetField.default !== undefined) {
+            nextValue = cloneValue(targetField.default);
+        }
+
+        setValue(resolvedPath, nextValue, targetField, { source: 'default' });
     }
 
     function handleFieldBlur(path: string, field?: FieldSchema): void {
@@ -932,7 +1693,12 @@ export function useFormBuilder(
 
         replaceReactiveObject(values, fresh);
         touchedSet.value = new Set();
+        touchedByUserSet.value = new Set();
+        lastDefaultDeps.clear();
         blurValidatedFields.clear();
+        if (hasReactiveDerivations.value) {
+            runStabilization({ isMount: true, skipClearHidden: true });
+        }
         clearErrors();
         if (allSteps.value.length > 0) {
             const firstVisible = visibleSteps.value[0];
@@ -972,7 +1738,15 @@ export function useFormBuilder(
                 initialSnapshot.value = cloneValue(values);
             }
             touchedSet.value = new Set();
+            touchedByUserSet.value = new Set();
+            lastDefaultDeps.clear();
             blurValidatedFields.clear();
+            if (hasReactiveDerivations.value) {
+                const mountChanged = runStabilization({ isMount: true, skipClearHidden: true });
+                if (mountChanged) {
+                    initialSnapshot.value = cloneValue(values);
+                }
+            }
             dirtyGuard.resetBypass();
         } else if (behavior === 'reset_and_stay') {
             if (flash?.initialValues) {
@@ -994,14 +1768,137 @@ export function useFormBuilder(
             markSubmitActionReloaded(schema.value.id);
         }
         try {
+            const createdOption = flash?.createdOption ?? null;
             emitEvent('submit-success', {
                 formId: schema.value.id,
                 postSubmit: behavior,
+                ...(createdOption !== null ? { createdOption } : {}),
             });
         } finally {
             if (didReload) {
                 clearSubmitActionReloaded(schema.value.id);
             }
+        }
+    }
+
+    async function submitJson(
+        action: ActionSchema | null,
+        targetUrl: string,
+        method: InertiaMethodPair['method'],
+        defaultPostSubmit: PostSubmitBehavior,
+    ): Promise<void> {
+        const controller = new AbortController();
+        pendingSubmitAborts.add(controller);
+        submitting.value = true;
+
+        try {
+            const upperMethod = method.toUpperCase() as
+                | 'GET'
+                | 'POST'
+                | 'PUT'
+                | 'PATCH'
+                | 'DELETE';
+            const response = await formFetch<Record<string, unknown>>(targetUrl, {
+                method: upperMethod,
+                contextToken: contextToken.value,
+                signal: controller.signal,
+                body: upperMethod === 'GET' ? undefined : buildSubmitSnapshot(),
+            });
+
+            if (disposed) {
+                return;
+            }
+
+            const payload = isPlainObject(response) ? response : {};
+            if (typeof payload.contextToken === 'string' && payload.contextToken.length > 0) {
+                contextToken.value = payload.contextToken;
+            }
+
+            void autosave.clear();
+            clearErrors();
+
+            const behavior: PostSubmitBehavior =
+                typeof payload.postSubmit === 'string'
+                    ? (payload.postSubmit as PostSubmitBehavior)
+                    : defaultPostSubmit;
+
+            if (behavior === 'stay_and_rehydrate') {
+                if (isPlainObject(payload.initialValues)) {
+                    initialSnapshot.value = cloneValue(payload.initialValues);
+                    replaceReactiveObject(values, payload.initialValues);
+                } else {
+                    initialSnapshot.value = cloneValue(values);
+                }
+                touchedSet.value = new Set();
+                touchedByUserSet.value = new Set();
+                lastDefaultDeps.clear();
+                blurValidatedFields.clear();
+                if (hasReactiveDerivations.value) {
+                    const mountChanged = runStabilization({
+                        isMount: true,
+                        skipClearHidden: true,
+                    });
+                    if (mountChanged) {
+                        initialSnapshot.value = cloneValue(values);
+                    }
+                }
+            } else if (behavior === 'reset_and_stay') {
+                if (isPlainObject(payload.initialValues)) {
+                    initialSnapshot.value = cloneValue(payload.initialValues);
+                }
+                reset(action?.preserveFields ?? []);
+            } else if (behavior === 'close_and_refresh_parent') {
+                // Intentionally skip router.reload() and dirtyGuard.bypass() in JSON mode
+                // so nested createOptionForm modals never reload or unlock the parent form.
+                options.onCloseModal?.();
+            }
+
+            const createdOption = normalizeCreatedOption(payload.createdOption);
+            emitEvent('submit-success', {
+                formId: schema.value.id,
+                postSubmit: behavior,
+                ...(createdOption !== null ? { createdOption } : {}),
+            });
+        } catch (err) {
+            if (disposed || isAbortError(err)) {
+                return;
+            }
+            if (err instanceof FormHttpError) {
+                if (err.status === 422) {
+                    const rawErrors =
+                        isPlainObject(err.payload) && isPlainObject(err.payload.errors)
+                            ? err.payload.errors
+                            : null;
+                    const normalized = rawErrors ? normalizeErrorsMap(rawErrors) : {};
+                    if (Object.keys(normalized).length > 0) {
+                        setErrors(normalized);
+                        emitEvent('validation-failed', {
+                            errors: normalized,
+                            source: 'submit',
+                        });
+                    }
+                    emitEvent('submit-error', {
+                        formId: schema.value.id,
+                        errors: normalized,
+                        status: 422,
+                    });
+                    return;
+                }
+                emitEvent('submit-error', {
+                    formId: schema.value.id,
+                    errors: errors.value,
+                    status: err.status,
+                });
+                return;
+            }
+            emitEvent('submit-error', {
+                formId: schema.value.id,
+                errors: errors.value,
+            });
+        } finally {
+            pendingSubmitAborts.delete(controller);
+            submitting.value = false;
+            activeActionName.value = null;
         }
     }
 
@@ -1011,6 +1908,10 @@ export function useFormBuilder(
         const method = normalizeHttpMethod(schema.value.endpoint.method);
         const defaultPostSubmit: PostSubmitBehavior = action?.postSubmit ?? 'redirect';
         activeActionName.value = action?.name ?? null;
+
+        if (toValue(options.submitMode) === 'json') {
+            return submitJson(action, targetUrl, method, defaultPostSubmit);
+        }
 
         return new Promise<void>((resolve) => {
             let settled = false;
@@ -1291,6 +2192,10 @@ export function useFormBuilder(
                     ...cloneValue(initialSnapshot.value),
                     ...cloneValue(draft.values),
                 });
+                lastDefaultDeps.clear();
+                if (hasReactiveDerivations.value) {
+                    runStabilization({ isMount: true, skipClearHidden: true });
+                }
                 if (draft.lastActiveStep) {
                     activeStep.value = draft.lastActiveStep;
                 }
@@ -1451,6 +2356,33 @@ export function useFormBuilder(
         },
     );
 
+    watch(
+        values,
+        () => {
+            if (!isCascading && !disposed && hasReactiveDerivations.value) {
+                runStabilization();
+            }
+        },
+        { deep: true },
+    );
+
+    watch(
+        () => [schema.value.computedVariables, reactiveFeatures.value] as const,
+        () => {
+            if (disposed) {
+                return;
+            }
+            if (!hasReactiveDerivations.value) {
+                if (Object.keys(computedVariablesRef.value).length > 0) {
+                    computedVariablesRef.value = {};
+                }
+                lastDefaultDeps.clear();
+                return;
+            }
+            runStabilization({ isMount: true, skipClearHidden: true });
+        },
+    );
+
     if (getCurrentScope()) {
         onScopeDispose(() => {
             disposed = true;
@@ -1467,6 +2399,10 @@ export function useFormBuilder(
                 controller.abort();
             }
             pendingDraftAborts.clear();
+            for (const controller of pendingSubmitAborts) {
+                controller.abort();
+            }
+            pendingSubmitAborts.clear();
             pendingConfirmAction.value = null;
             pendingConfirmCallback = null;
         });
@@ -1481,7 +2417,9 @@ export function useFormBuilder(
         dirtyFields,
         errors,
         hasErrors,
+        computedVariables,
         touched: readonly(touchedSet),
+        touchedByUser: readonly(touchedByUserSet),
         submitting: readonly(submitting),
         validating,
         savingDraft: readonly(savingDraft),
@@ -1505,6 +2443,11 @@ export function useFormBuilder(
         clearErrors,
         markTouched,
         isTouched,
+        isTouchedByUser,
+        markTouchedByUser,
+        clearTouchedByUser,
+        resetFieldToDefault,
+        interpolate,
         isFieldDirty,
         isContainerDirty,
         getFieldState,
