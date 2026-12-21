@@ -13,6 +13,7 @@ export interface ThemeConfig {
 }
 
 export interface FormBuilderRegistry {
+    components: Map<string, Component>;
     fields: Map<string, Component>;
     display: Map<string, Component>;
     layouts: Map<string, Component>;
@@ -20,11 +21,13 @@ export interface FormBuilderRegistry {
     autosaveDrivers: Map<string, AutosaveDriver>;
     iconResolver: IconResolver;
     theme: ThemeConfig;
+    registerComponent: (name: string, component: Component) => void;
     registerField: (name: string, component: Component) => void;
     registerDisplay: (name: string, component: Component) => void;
     registerLayout: (name: string, component: Component) => void;
     registerAction: (name: string, component: Component) => void;
     registerAutosaveDriver: (name: string, driver: AutosaveDriver) => void;
+    resolveComponent: (name: string) => Component | null;
     resolveField: (name: string) => Component | null;
     resolveDisplay: (name: string) => Component | null;
     resolveLayout: (name: string) => Component | null;
@@ -34,6 +37,7 @@ export interface FormBuilderRegistry {
 }
 
 export interface FormBuilderPluginOptions {
+    components?: Record<string, Component>;
     fields?: Record<string, Component>;
     display?: Record<string, Component>;
     layouts?: Record<string, Component>;
@@ -42,6 +46,8 @@ export interface FormBuilderPluginOptions {
     iconResolver?: IconResolver;
     theme?: Partial<ThemeConfig>;
 }
+
+export type CreateRegistryOptions = FormBuilderPluginOptions;
 
 export interface FormBuilderPluginContext {
     registry: FormBuilderRegistry;

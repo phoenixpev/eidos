@@ -253,6 +253,13 @@ export interface UploadedFilePayload {
     previewUrl?: string | null;
 }
 
+export interface FormImageCropProps {
+    aspectRatio?: number | null;
+    aspectRatioLabel?: string | null;
+    aspectRatioTolerance?: number;
+    cropper?: boolean;
+}
+
 export interface DateRangeValue {
     start: string;
     end: string;
