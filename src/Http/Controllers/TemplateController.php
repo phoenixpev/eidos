@@ -104,18 +104,6 @@ final class TemplateController
         }
 
         $maxPerOwner = $config->getMaxTemplatesPerOwner();
-        $currentCount = $this->templates->countByOwner($context->tenantId, $context->formId, $context->ownerKey);
-        if ($currentCount >= $maxPerOwner) {
-            $translated = trans('form-builder::form-builder.errors.templates_limit_reached', ['max' => (string) $maxPerOwner]);
-            $message = is_string($translated) && $translated !== 'form-builder::form-builder.errors.templates_limit_reached'
-                ? $translated
-                : "Maximum number of templates ({$maxPerOwner}) reached for this form.";
-
-            return new JsonResponse([
-                'message' => $message,
-                'errors' => ['name' => [$message]],
-            ], 422);
-        }
 
         /** @var array<string, mixed> $values */
         $values = [];
@@ -135,7 +123,7 @@ final class TemplateController
         $serializer = $this->container->make(SchemaSerializer::class);
         $cleanValues = $this->templates->sanitizeForSave($form, $values, $serializer, $request);
 
-        $row = $this->templates->create(
+        $row = $this->templates->createWithinLimit(
             tenantId: $context->tenantId,
             formKey: $context->formId,
             ownerKey: $context->ownerKey,
@@ -144,7 +132,20 @@ final class TemplateController
             isShared: $isShared,
             version: $form->version(),
             payload: $cleanValues,
+            maxPerOwner: $maxPerOwner,
         );
+
+        if ($row === null) {
+            $translated = trans('form-builder::form-builder.errors.templates_limit_reached', ['max' => (string) $maxPerOwner]);
+            $message = is_string($translated) && $translated !== 'form-builder::form-builder.errors.templates_limit_reached'
+                ? $translated
+                : "Maximum number of templates ({$maxPerOwner}) reached for this form.";
+
+            return new JsonResponse([
+                'message' => $message,
+                'errors' => ['name' => [$message]],
+            ], 422);
+        }
 
         return new JsonResponse([
             'template' => [

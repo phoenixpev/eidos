@@ -9,6 +9,8 @@ use Eidos\Forms\Enums\PostSubmitBehavior;
 
 final readonly class FormSubmissionResult
 {
+    private const MAX_URL_LENGTH = 2048;
+
     /**
      * @param  array<string, mixed>|null  $initialValues
      * @param  list<string>  $reloadOnly
@@ -134,13 +136,25 @@ final readonly class FormSubmissionResult
     }
 
     /**
-     * Sanitize receipt action URLs to allow only safe relative (`/…`, non-`//`), `http://`, or `https://` targets.
+     * Sanitize receipt statusEndpoint and action URLs to allow only safe targets.
      *
      * @param  array<string, mixed>  $receipt
      * @return array<string, mixed>
      */
     public static function sanitizeReceipt(array $receipt): array
     {
+        if (array_key_exists('statusEndpoint', $receipt) && $receipt['statusEndpoint'] !== null) {
+            $sanitizedStatusEndpoint = is_string($receipt['statusEndpoint'])
+                ? self::sanitizeRelativePath($receipt['statusEndpoint'])
+                : null;
+
+            if ($sanitizedStatusEndpoint === null) {
+                unset($receipt['statusEndpoint']);
+            } else {
+                $receipt['statusEndpoint'] = $sanitizedStatusEndpoint;
+            }
+        }
+
         if (! isset($receipt['actions']) || ! is_array($receipt['actions'])) {
             return $receipt;
         }
@@ -152,10 +166,16 @@ final readonly class FormSubmissionResult
             }
 
             $url = $action['url'] ?? null;
-            if (! is_string($url) || ! self::isSafeActionUrl($url)) {
+            if (! is_string($url)) {
                 continue;
             }
 
+            $sanitizedUrl = self::sanitizeActionUrl($url);
+            if ($sanitizedUrl === null) {
+                continue;
+            }
+
+            $action['url'] = $sanitizedUrl;
             $sanitizedActions[] = $action;
         }
 
@@ -214,31 +234,83 @@ final readonly class FormSubmissionResult
         return $payload;
     }
 
-    private static function isSafeActionUrl(string $url): bool
+    private static function sanitizeRelativePath(string $url): ?string
     {
+        if (preg_match('/[\x00-\x1F\x7F]/', $url) === 1) {
+            return null;
+        }
+
         $trimmed = trim($url);
         if (
             $trimmed === ''
-            || preg_match('/[\x00-\x1F\x7F]/', $trimmed) === 1
+            || strlen($trimmed) > self::MAX_URL_LENGTH
+            || str_contains($trimmed, '\\')
+            || ! str_starts_with($trimmed, '/')
+            || str_starts_with($trimmed, '//')
+        ) {
+            return null;
+        }
+
+        return $trimmed;
+    }
+
+    private static function sanitizeActionUrl(string $url): ?string
+    {
+        if (preg_match('/[\x00-\x1F\x7F]/', $url) === 1) {
+            return null;
+        }
+
+        $trimmed = trim($url);
+        if (
+            $trimmed === ''
+            || strlen($trimmed) > self::MAX_URL_LENGTH
             || str_contains($trimmed, '\\')
         ) {
-            return false;
+            return null;
         }
 
         if (str_starts_with($trimmed, '/')) {
-            return ! str_starts_with($trimmed, '//');
+            return str_starts_with($trimmed, '//') ? null : $trimmed;
         }
 
-        $scheme = parse_url($trimmed, PHP_URL_SCHEME);
+        $schemeSeparator = strpos($trimmed, '://');
+        if ($schemeSeparator === false) {
+            return null;
+        }
+
+        $authorityStart = $schemeSeparator + 3;
+        $authorityEnd = strcspn($trimmed, '/?#', $authorityStart);
+        $authority = substr($trimmed, $authorityStart, $authorityEnd);
+        if (
+            $authority === ''
+            || str_contains($authority, '@')
+            || preg_match('/\s/', $authority) === 1
+        ) {
+            return null;
+        }
+
+        $parts = parse_url($trimmed);
+        if (
+            ! is_array($parts)
+            || ! isset($parts['host'])
+            || ! is_string($parts['host'])
+            || $parts['host'] === ''
+            || isset($parts['user'])
+            || isset($parts['pass'])
+        ) {
+            return null;
+        }
+
+        $scheme = $parts['scheme'] ?? null;
         if (! is_string($scheme)) {
-            return false;
+            return null;
         }
 
         $lowerScheme = strtolower($scheme);
         if ($lowerScheme !== 'http' && $lowerScheme !== 'https') {
-            return false;
+            return null;
         }
 
-        return filter_var($trimmed, FILTER_VALIDATE_URL) !== false;
+        return filter_var($trimmed, FILTER_VALIDATE_URL) !== false ? $trimmed : null;
     }
 }
