@@ -624,72 +624,108 @@ abstract class AbstractForm
         $nodes = $this->resolvedSchema();
         $rawInput = $this->extractRequestPayload($request);
         $input = $rawInput;
-
-        if ($config->getMode() === FormMode::BulkEdit) {
-            $bulkConfig = $config->getBulkEdit();
-            $rawModes = $rawInput[$bulkConfig['modesKey']] ?? null;
-            unset($input[$bulkConfig['recordIdsKey']], $input[$bulkConfig['modesKey']]);
-
-            if (is_array($rawModes)) {
-                $authContext = [
-                    'user' => $request->user(),
-                    'record' => $this->record,
-                    'form' => $this,
-                    'request' => $request,
-                ];
-                $editableMap = [];
-                $this->collectBulkEditableFields($nodes, $authContext, null, false, false, false, false, $editableMap);
-
-                $bulkInput = [];
-                $activeKeys = [];
-                $clearedPaths = [];
-                foreach ($rawModes as $fieldPath => $mode) {
-                    if (! is_string($fieldPath) || ! isset($editableMap[$fieldPath])) {
-                        continue;
-                    }
-
-                    if ($mode === 'clear') {
-                        $activeKeys[] = $fieldPath;
-                        $clearedPaths[$fieldPath] = $editableMap[$fieldPath]['multi'] ? [] : null;
-                        PathResolver::set($bulkInput, $fieldPath, $clearedPaths[$fieldPath]);
-                    } elseif ($mode === 'set') {
-                        $activeKeys[] = $fieldPath;
-                        if (PathResolver::exists($input, $fieldPath)) {
-                            PathResolver::set($bulkInput, $fieldPath, PathResolver::get($input, $fieldPath));
-                        }
-                    }
-                }
-
-                $input = $this->beforeValidate($bulkInput);
-                foreach ($clearedPaths as $clearedPath => $clearedValue) {
-                    PathResolver::set($input, $clearedPath, $clearedValue);
-                }
-
-                if ($onlyKeys === null && $activeKeys !== []) {
-                    $onlyKeys = $activeKeys;
-                }
-            } else {
-                $input = $this->beforeValidate($input);
-            }
-        } else {
-            $input = $this->beforeValidate($input);
-        }
-
-        if ($onlyKeys === null && $request->hasHeader('Precognition-Validate-Only')) {
-            $header = (string) $request->header('Precognition-Validate-Only', '');
-            $parsed = array_values(array_filter(
-                array_map('trim', explode(',', $header)),
-                static fn (string $key): bool => $key !== '',
-            ));
-            $onlyKeys = $parsed !== [] ? $parsed : null;
-        }
-
         $authContext = [
             'user' => $request->user(),
             'record' => $this->record,
             'form' => $this,
             'request' => $request,
         ];
+
+        $requestedOnlyKeys = $onlyKeys;
+        if ($requestedOnlyKeys === null && $request->hasHeader('Precognition-Validate-Only')) {
+            $header = (string) $request->header('Precognition-Validate-Only', '');
+            $parsed = array_values(array_filter(
+                array_map('trim', explode(',', $header)),
+                static fn (string $key): bool => $key !== '',
+            ));
+            $requestedOnlyKeys = $parsed !== [] ? $parsed : null;
+        }
+
+        /** @var array<string, list<string>> $modeErrors */
+        $modeErrors = [];
+
+        if ($config->getMode() === FormMode::BulkEdit) {
+            $bulkConfig = $config->getBulkEdit();
+            $modesKey = $bulkConfig['modesKey'];
+            $rawModes = $rawInput[$modesKey] ?? null;
+            unset($input[$bulkConfig['recordIdsKey']], $input[$modesKey]);
+
+            /** @var array<string, array{multi: bool, mappedKeys: array{start: string, end: string}|null}> $editableMap */
+            $editableMap = [];
+            $this->collectBulkEditableFields($nodes, $authContext, null, false, false, false, false, $editableMap);
+
+            $parsedModes = $this->parseBulkModes(
+                container: $container,
+                modesKey: $modesKey,
+                rawModes: is_array($rawModes) ? $rawModes : [],
+                editableMap: $editableMap,
+            );
+            $modeErrors = $parsedModes['errors'];
+            $modes = $parsedModes['modes'];
+            $activeKeys = $parsedModes['activeKeys'];
+
+            if ($activeKeys === []) {
+                if ($isSubmit) {
+                    $modeErrors['_bulk'][] = $this->translatedError(
+                        $container,
+                        'form-builder::form-builder.errors.bulk_no_fields',
+                        [],
+                        'Choose at least one field to update or clear.',
+                    );
+                }
+
+                return [
+                    'data' => [],
+                    'errors' => $modeErrors,
+                    'valid' => $modeErrors === [],
+                    'warnings' => [],
+                    'requiredWarnings' => [],
+                    'warningModes' => [],
+                    'positive' => [],
+                    'info' => [],
+                    'actionableErrors' => [],
+                ];
+            }
+
+            if ($requestedOnlyKeys !== null) {
+                $onlyKeys = array_values(array_intersect($requestedOnlyKeys, $activeKeys));
+                if ($onlyKeys === []) {
+                    return [
+                        'data' => [],
+                        'errors' => $modeErrors,
+                        'valid' => $modeErrors === [],
+                        'warnings' => [],
+                        'requiredWarnings' => [],
+                        'warningModes' => [],
+                        'positive' => [],
+                        'info' => [],
+                        'actionableErrors' => [],
+                    ];
+                }
+            } else {
+                $onlyKeys = $activeKeys;
+            }
+
+            $bulkInput = [];
+            $clearedPaths = [];
+            foreach ($activeKeys as $activePath) {
+                if ($modes[$activePath] === 'clear') {
+                    $clearedValue = $editableMap[$activePath]['multi'] ? [] : null;
+                    $clearedPaths[$activePath] = $clearedValue;
+                    PathResolver::set($bulkInput, $activePath, $clearedValue);
+                } elseif (PathResolver::exists($input, $activePath)) {
+                    PathResolver::set($bulkInput, $activePath, PathResolver::get($input, $activePath));
+                }
+            }
+
+            $input = $this->beforeValidate($bulkInput);
+            foreach ($clearedPaths as $clearedPath => $clearedValue) {
+                PathResolver::set($input, $clearedPath, $clearedValue);
+            }
+        } else {
+            $onlyKeys = $requestedOnlyKeys;
+            $input = $this->beforeValidate($input);
+        }
 
         $originalState = $this->record !== null
             ? $this->resolveSerializer($container)->hydrateRecordState($this, $this->record, $authContext)
@@ -713,7 +749,7 @@ abstract class AbstractForm
 
         $validator = $container->make(FormValidator::class);
 
-        return $validator->validate(
+        $result = $validator->validate(
             nodes: $nodes,
             data: $input,
             formId: $this->id(),
@@ -732,6 +768,13 @@ abstract class AbstractForm
             softValidationMode: $config->getSoftValidationMode(),
             feedbackResolver: fn (array $data, ?array $keys, array $errors): array => $this->validationFeedback($data, $keys, $errors),
         );
+
+        if ($modeErrors !== []) {
+            $result['errors'] = [...$modeErrors, ...$result['errors']];
+            $result['valid'] = false;
+        }
+
+        return $result;
     }
 
     /**
@@ -1150,7 +1193,7 @@ abstract class AbstractForm
         foreach ($nodes as $node) {
             if ($node instanceof BlockBuilder) {
                 $containerPath = $this->joinPath($dataPrefix, $node->getName());
-                $containerTracking = $this->joinPath($trackingPrefix, $node->getName()).'.'.$node->getDataKey();
+                $containerTracking = $this->joinPath($trackingPrefix, $node->getName());
                 $items = PathResolver::get($data, $containerPath);
                 if (! is_array($items)) {
                     continue;
@@ -1178,8 +1221,9 @@ abstract class AbstractForm
                         continue;
                     }
 
+                    $blockTrackingPrefix = "{$containerTracking}.{$blockType}.{$dataKey}";
                     /** @var array<string, mixed> $itemData */
-                    $this->promoteNodeUploads($block->getSchema(), $itemData, $payload, $uploadStore, $transactions, null, $containerTracking);
+                    $this->promoteNodeUploads($block->getSchema(), $itemData, $payload, $uploadStore, $transactions, null, $blockTrackingPrefix);
                     $item[$dataKey] = $itemData;
                     $items[$index] = $item;
                 }
@@ -2074,7 +2118,29 @@ abstract class AbstractForm
             /** @var array<string, true> $seenIds */
             $seenIds = [];
             foreach ($rawRecordIds as $rawId) {
-                if (! is_int($rawId) && (! is_string($rawId) || trim($rawId) === '')) {
+                if (is_int($rawId)) {
+                    $normalizedId = $rawId;
+                    $dedupeKey = (string) $rawId;
+                } elseif (is_string($rawId)) {
+                    $trimmed = trim($rawId);
+                    if (
+                        $trimmed === ''
+                        || strlen($rawId) > 128
+                        || preg_match('/[\x00-\x1F\x7F]/', $rawId) === 1
+                    ) {
+                        $errors[$recordIdsKey][] = $this->translatedError(
+                            $container,
+                            'form-builder::form-builder.errors.bulk_invalid_record_id',
+                            [],
+                            'One or more selected record identifiers are invalid.',
+                        );
+
+                        break;
+                    }
+
+                    $normalizedId = $trimmed;
+                    $dedupeKey = $trimmed;
+                } else {
                     $errors[$recordIdsKey][] = $this->translatedError(
                         $container,
                         'form-builder::form-builder.errors.bulk_invalid_record_id',
@@ -2085,10 +2151,9 @@ abstract class AbstractForm
                     break;
                 }
 
-                $dedupeKey = (is_int($rawId) ? 'i:' : 's:').$rawId;
                 if (! isset($seenIds[$dedupeKey])) {
                     $seenIds[$dedupeKey] = true;
-                    $recordIds[] = $rawId;
+                    $recordIds[] = $normalizedId;
                 }
             }
         }
@@ -2098,41 +2163,16 @@ abstract class AbstractForm
         $this->collectBulkEditableFields($nodes, $authContext, null, false, false, false, false, $editableMap);
 
         $rawModes = $rawInput[$modesKey] ?? null;
-        /** @var array<string, 'unchanged'|'set'|'clear'> $modes */
-        $modes = [];
-        /** @var list<string> $activeKeys */
-        $activeKeys = [];
-
-        if (is_array($rawModes)) {
-            foreach ($rawModes as $fieldPath => $mode) {
-                if (! is_string($fieldPath) || ! $this->isValidFieldPath($fieldPath) || ! isset($editableMap[$fieldPath])) {
-                    $safeField = is_string($fieldPath) ? $fieldPath : get_debug_type($fieldPath);
-                    $errors["{$modesKey}.{$safeField}"][] = $this->translatedError(
-                        $container,
-                        'form-builder::form-builder.errors.bulk_invalid_field',
-                        ['field' => $safeField],
-                        "You are not allowed to bulk edit field {$safeField}.",
-                    );
-
-                    continue;
-                }
-
-                if ($mode !== 'unchanged' && $mode !== 'set' && $mode !== 'clear') {
-                    $errors["{$modesKey}.{$fieldPath}"][] = $this->translatedError(
-                        $container,
-                        'form-builder::form-builder.errors.bulk_invalid_mode',
-                        ['field' => $fieldPath],
-                        "Invalid bulk edit mode for field {$fieldPath}.",
-                    );
-
-                    continue;
-                }
-
-                $modes[$fieldPath] = $mode;
-                if ($mode === 'set' || $mode === 'clear') {
-                    $activeKeys[] = $fieldPath;
-                }
-            }
+        $parsedModes = $this->parseBulkModes(
+            container: $container,
+            modesKey: $modesKey,
+            rawModes: is_array($rawModes) ? $rawModes : [],
+            editableMap: $editableMap,
+        );
+        $modes = $parsedModes['modes'];
+        $activeKeys = $parsedModes['activeKeys'];
+        foreach ($parsedModes['errors'] as $errorKey => $messages) {
+            $errors[$errorKey] = [...($errors[$errorKey] ?? []), ...$messages];
         }
 
         if ($activeKeys === []) {
@@ -2172,6 +2212,65 @@ abstract class AbstractForm
             'input' => $bulkInput,
             'clearedPaths' => $clearedPaths,
             'editableMap' => $editableMap,
+        ];
+    }
+
+    /**
+     * @param  array<mixed, mixed>  $rawModes
+     * @param  array<string, array{multi: bool, mappedKeys: array{start: string, end: string}|null}>  $editableMap
+     * @return array{
+     *     modes: array<string, 'unchanged'|'set'|'clear'>,
+     *     activeKeys: list<string>,
+     *     errors: array<string, list<string>>,
+     * }
+     */
+    private function parseBulkModes(
+        Container $container,
+        string $modesKey,
+        array $rawModes,
+        array $editableMap,
+    ): array {
+        /** @var array<string, 'unchanged'|'set'|'clear'> $modes */
+        $modes = [];
+        /** @var list<string> $activeKeys */
+        $activeKeys = [];
+        /** @var array<string, list<string>> $errors */
+        $errors = [];
+
+        foreach ($rawModes as $fieldPath => $mode) {
+            if (! is_string($fieldPath) || ! $this->isValidFieldPath($fieldPath) || ! isset($editableMap[$fieldPath])) {
+                $safeField = is_string($fieldPath) ? $fieldPath : get_debug_type($fieldPath);
+                $errors["{$modesKey}.{$safeField}"][] = $this->translatedError(
+                    $container,
+                    'form-builder::form-builder.errors.bulk_invalid_field',
+                    ['field' => $safeField],
+                    "You are not allowed to bulk edit field {$safeField}.",
+                );
+
+                continue;
+            }
+
+            if ($mode !== 'unchanged' && $mode !== 'set' && $mode !== 'clear') {
+                $errors["{$modesKey}.{$fieldPath}"][] = $this->translatedError(
+                    $container,
+                    'form-builder::form-builder.errors.bulk_invalid_mode',
+                    ['field' => $fieldPath],
+                    "Invalid bulk edit mode for field {$fieldPath}.",
+                );
+
+                continue;
+            }
+
+            $modes[$fieldPath] = $mode;
+            if ($mode === 'set' || $mode === 'clear') {
+                $activeKeys[] = $fieldPath;
+            }
+        }
+
+        return [
+            'modes' => $modes,
+            'activeKeys' => $activeKeys,
+            'errors' => $errors,
         ];
     }
 

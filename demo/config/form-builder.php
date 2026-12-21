@@ -97,4 +97,9 @@ return [
             'uploads' => '30,1',
         ],
     ],
+
+    'chains' => [
+        'store' => null,
+        'ttl_minutes' => 120,
+    ],
 ];
