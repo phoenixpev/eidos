@@ -318,6 +318,45 @@ final class McpBridgeMatrixForm extends AbstractForm
     }
 }
 
+final class McpBridgeDisabledMatrixForm extends AbstractForm
+{
+    public function id(): string
+    {
+        return 'mcp-bridge-disabled-matrix';
+    }
+
+    public function configure(FormConfig $config): void
+    {
+        $config
+            ->endpoint('/api/mcp-bridge-disabled-matrix', 'POST')
+            ->drafts(enabled: true, driver: 'database')
+            ->exposeToMcp(true, 'Disabled matrix MCP form');
+    }
+
+    public function schema(): array
+    {
+        return [
+            MatrixField::make('scores')
+                ->label('Scores')
+                ->disabled()
+                ->columns([
+                    ['key' => 'score', 'type' => 'number', 'required' => true],
+                ])
+                ->expandableDetailSchema([
+                    TextInput::make('detail_note')->label('Detail Note'),
+                    Select::make('detail_account_id')
+                        ->label('Detail Account')
+                        ->remoteOptions(McpBridgeOptionProvider::class),
+                ]),
+        ];
+    }
+
+    public function handle(mixed $data): mixed
+    {
+        return $data;
+    }
+}
+
 final class McpBridgeGuardedForm extends AbstractForm
 {
     public function id(): string
@@ -1172,6 +1211,60 @@ it('supports MatrixField expandableDetailSchema for metadata, queryOptions, feat
         ]);
         expect($stored['scores'][0])->not->toHaveKeys(['hidden_detail', 'beta_detail', 'smuggled_col']);
         expect(FieldEncryption::isEncrypted($stored['scores'][0]['secret_detail']))->toBeTrue();
+    } finally {
+        $restore();
+    }
+});
+
+it('propagates disabled MatrixField status as readOnly and non-queryable to expandable detail fields', function (): void {
+    $router = $this->app->make(Router::class);
+    $registry = $this->app->make(FormBuilderRegistry::class);
+    $registry->register(McpBridgeDisabledMatrixForm::class);
+
+    config()->set('form-builder.mcp.enabled', true);
+    $restore = reloadMcpRoutes($router);
+
+    try {
+        $user = createMcpTestUser('disabled-matrix@test.local');
+
+        $describeRes = $this->actingAs($user)->postJson('/_form-builder/mcp', [
+            'jsonrpc' => '2.0',
+            'id' => 1,
+            'method' => 'tools/call',
+            'params' => [
+                'name' => 'forms_describe',
+                'arguments' => ['formKey' => 'mcp-bridge-disabled-matrix'],
+            ],
+        ]);
+
+        $describeRes->assertOk()->assertJsonPath('result.isError', false);
+
+        $fieldsByPath = [];
+        foreach ($describeRes->json('result.structuredContent.fields') as $field) {
+            $fieldsByPath[$field['path']] = $field;
+        }
+
+        expect($fieldsByPath)->toHaveKeys(['scores', 'scores.*.detail_note', 'scores.*.detail_account_id']);
+        expect($fieldsByPath['scores']['readOnly'])->toBeTrue();
+        expect($fieldsByPath['scores.*.detail_note']['readOnly'])->toBeTrue();
+        expect($fieldsByPath['scores.*.detail_account_id']['readOnly'])->toBeTrue();
+
+        $optRes = $this->actingAs($user)->postJson('/_form-builder/mcp', [
+            'jsonrpc' => '2.0',
+            'id' => 2,
+            'method' => 'tools/call',
+            'params' => [
+                'name' => 'forms_query_options',
+                'arguments' => [
+                    'formKey' => 'mcp-bridge-disabled-matrix',
+                    'fieldPath' => 'scores.0.detail_account_id',
+                    'search' => 'acme',
+                ],
+            ],
+        ]);
+
+        $optRes->assertOk()->assertJsonPath('error.code', McpFormServer::ERROR_INVALID_PARAMS);
+        expect(McpBridgeOptionProvider::$callCount)->toBe(0);
     } finally {
         $restore();
     }

@@ -26,7 +26,7 @@ class MatrixField extends AbstractField implements ProvidesFakeData, ProvidesJso
     private const array FORBIDDEN_KEYS = ['__proto__', 'constructor', 'prototype'];
 
     /** @var list<string> */
-    private const array ALLOWED_ROW_META_KEYS = ['key', '_rowKey', 'label'];
+    public const array ALLOWED_ROW_META_KEYS = ['key', '_rowKey', 'label'];
 
     private const string NUMERIC_STRING_PATTERN = '/^[+-]?(?:\d+\.?\d*|\.\d+)\z/';
 
@@ -70,6 +70,23 @@ class MatrixField extends AbstractField implements ProvidesFakeData, ProvidesJso
         $this->columns = $normalized;
 
         return $this;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getColumnKeys(): array
+    {
+        $keys = [];
+
+        foreach ($this->columns as $column) {
+            $key = $column['key'] ?? null;
+            if (is_string($key) && $key !== '' && ! in_array($key, self::FORBIDDEN_KEYS, true) && ! in_array($key, $keys, true)) {
+                $keys[] = $key;
+            }
+        }
+
+        return $keys;
     }
 
     /**
