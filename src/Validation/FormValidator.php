@@ -5,9 +5,18 @@ declare(strict_types=1);
 namespace Eidos\Forms\Validation;
 
 use Eidos\Forms\Conditions\HiddenStateCleaner;
+use Eidos\Forms\Contracts\ContainerContract;
+use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\OptionProviderContract;
 use Eidos\Forms\DataProviders\OptionContext;
+use Eidos\Forms\Exceptions\FormulaException;
+use Eidos\Forms\Fields\AbstractField;
+use Eidos\Forms\Formulas\FormulaAst;
+use Eidos\Forms\Formulas\FormulaEvaluator;
+use Eidos\Forms\Formulas\FormulaParser;
+use Eidos\Forms\Layouts\Group;
+use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Support\PathResolver;
 use Eidos\Forms\Support\Sanitizer;
 use Illuminate\Container\Container as IlluminateContainer;
@@ -22,10 +31,12 @@ final class FormValidator
         private readonly HiddenStateCleaner $cleaner = new HiddenStateCleaner,
         private readonly ?ValidatorFactory $validatorFactory = null,
         private readonly ?Container $container = null,
+        private readonly ?FormulaParser $formulaParser = null,
+        private readonly ?FormulaEvaluator $formulaEvaluator = null,
     ) {}
 
     /**
-     * Clean, sanitize, and validate form state, optionally scoped to Precognition-Validate-Only keys.
+     * Clean, sanitize, evaluate authoritative formulas, and validate form state, optionally scoped to Precognition-Validate-Only keys.
      *
      * @param  list<NodeContract>  $nodes
      * @param  array<string, mixed>  $data
@@ -33,6 +44,7 @@ final class FormValidator
      * @param  array<string, mixed>  $originalState
      * @param  array<string, mixed>  $context
      * @param  list<string>|null  $onlyKeys  Field or container paths (null validates all).
+     * @param  array<string, string>  $computedVariables  Map of variable name (without `$`) => formula expression.
      * @return array{data: array<string, mixed>, errors: array<string, list<string>>, valid: bool}
      */
     public function validate(
@@ -46,6 +58,8 @@ final class FormValidator
         bool $bailByDefault = false,
         ?OptionContext $optionContext = null,
         bool $isSubmit = true,
+        array $computedVariables = [],
+        ?string $today = null,
     ): array {
         $cleaned = $this->cleaner->clean(
             nodes: $nodes,
@@ -65,6 +79,16 @@ final class FormValidator
         );
 
         $sanitized = $this->sanitizer->sanitizePayload($cleaned, $compiled['sanitizers']);
+
+        if ($computedVariables !== [] || $this->hasFormulaFields($nodes)) {
+            $sanitized = $this->evaluateFormulas(
+                nodes: $nodes,
+                state: $sanitized,
+                computedVariables: $computedVariables,
+                context: $context,
+                today: $today,
+            );
+        }
 
         $validator = $this->resolveValidatorFactory()->make(
             $sanitized,
@@ -226,6 +250,628 @@ final class FormValidator
         }
 
         return 'The selected option is invalid.';
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
+     */
+    private function hasFormulaFields(array $nodes): bool
+    {
+        foreach ($nodes as $node) {
+            if ($node instanceof Repeater) {
+                if ($this->hasFormulaFields([...$node->getChildren(), ...$node->getPivotSchema()])) {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if ($node instanceof ContainerContract) {
+                if ($this->hasFormulaFields($node->getChildren())) {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if ($node instanceof AbstractField && $node->getFormula() !== null) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Deterministic multi-pass formula evaluation (bounded by MAX_CASCADE_PASSES):
+     * 1) repeater row field formulas -> 2) top-level computedVariables in topological order
+     * -> 3) non-repeater field formulas -> early exit when unchanged.
+     *
+     * Authoritatively overwrites client-supplied values for visible, authorized formula fields.
+     *
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $state
+     * @param  array<string, string>  $computedVariables
+     * @param  array<string, mixed>  $context
+     * @return array<string, mixed>
+     */
+    private function evaluateFormulas(
+        array $nodes,
+        array $state,
+        array $computedVariables,
+        array $context,
+        ?string $today,
+    ): array {
+        $parser = $this->resolveFormulaParser();
+        $evaluator = $this->resolveFormulaEvaluator($parser);
+
+        $sortedVariables = $this->sortComputedVariables($computedVariables, $parser);
+        /** @var \SplObjectStorage<AbstractField, FormulaAst> $fieldAsts */
+        $fieldAsts = new \SplObjectStorage;
+        $this->parseFieldFormulas($nodes, $parser, $fieldAsts);
+
+        /** @var array<string, mixed> $variables */
+        $variables = [];
+
+        for ($pass = 0; $pass < FormulaAst::MAX_CASCADE_PASSES; $pass++) {
+            $previousState = $state;
+            $previousVariables = $variables;
+
+            // Pass step 1: repeater row field formulas.
+            $this->evaluateRepeaterFormulas(
+                nodes: $nodes,
+                state: $state,
+                variables: $variables,
+                context: $context,
+                fieldAsts: $fieldAsts,
+                evaluator: $evaluator,
+                today: $today,
+                currentPrefix: null,
+                ancestorCannotSee: false,
+                ancestorCannotEdit: false,
+                ancestorHidden: false,
+            );
+
+            // Pass step 2: top-level computed variables in topological order.
+            foreach ($sortedVariables as $entry) {
+                $variables[$entry['name']] = $evaluator->evaluate(
+                    formula: $entry['ast'],
+                    state: $state,
+                    frames: [],
+                    variables: $variables,
+                    today: $today,
+                );
+            }
+
+            // Pass step 3: non-repeater field formulas.
+            $this->evaluateRootFieldFormulas(
+                nodes: $nodes,
+                state: $state,
+                variables: $variables,
+                context: $context,
+                fieldAsts: $fieldAsts,
+                evaluator: $evaluator,
+                today: $today,
+                currentPrefix: null,
+                ancestorCannotSee: false,
+                ancestorCannotEdit: false,
+                ancestorHidden: false,
+            );
+
+            if ($state === $previousState && $variables === $previousVariables) {
+                break;
+            }
+        }
+
+        return $state;
+    }
+
+    /**
+     * @param  array<string, string>  $computedVariables
+     * @return list<array{name: string, ast: FormulaAst}>
+     */
+    private function sortComputedVariables(array $computedVariables, FormulaParser $parser): array
+    {
+        if ($computedVariables === []) {
+            return [];
+        }
+
+        /** @var array<string, array{name: string, ast: FormulaAst, variables: list<string>}> $parsed */
+        $parsed = [];
+        foreach ($computedVariables as $name => $expression) {
+            $ast = $parser->parse($expression);
+            $parsed[$name] = [
+                'name' => $name,
+                'ast' => $ast,
+                'variables' => $ast->getDependencies()['variables'],
+            ];
+        }
+
+        /** @var array<string, 0|1|2> $visitState */
+        $visitState = [];
+        /** @var list<string> $stack */
+        $stack = [];
+        /** @var list<array{name: string, ast: FormulaAst}> $sorted */
+        $sorted = [];
+
+        foreach (array_keys($parsed) as $name) {
+            $this->visitComputedVariable($name, $parsed, $visitState, $stack, $sorted);
+        }
+
+        return $sorted;
+    }
+
+    /**
+     * @param  array<string, array{name: string, ast: FormulaAst, variables: list<string>}>  $parsed
+     * @param  array<string, 0|1|2>  $visitState
+     * @param  list<string>  $stack
+     * @param  list<array{name: string, ast: FormulaAst}>  $sorted
+     */
+    private function visitComputedVariable(
+        string $name,
+        array $parsed,
+        array &$visitState,
+        array &$stack,
+        array &$sorted,
+    ): void {
+        $status = $visitState[$name] ?? 0;
+        if ($status === 2) {
+            return;
+        }
+
+        if ($status === 1) {
+            $cycleStart = array_search($name, $stack, true);
+            $cycle = $cycleStart !== false
+                ? [...array_slice($stack, $cycleStart), $name]
+                : [$name, $name];
+
+            throw FormulaException::circularVariable($name, $cycle);
+        }
+
+        $visitState[$name] = 1;
+        $stack[] = $name;
+
+        foreach ($parsed[$name]['variables'] as $dependency) {
+            if ($dependency === $name) {
+                throw FormulaException::circularVariable($name, [$name, $name]);
+            }
+
+            if (! array_key_exists($dependency, $parsed)) {
+                continue;
+            }
+
+            $this->visitComputedVariable($dependency, $parsed, $visitState, $stack, $sorted);
+        }
+
+        array_pop($stack);
+        $visitState[$name] = 2;
+        $sorted[] = [
+            'name' => $parsed[$name]['name'],
+            'ast' => $parsed[$name]['ast'],
+        ];
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
+     * @param  \SplObjectStorage<AbstractField, FormulaAst>  $fieldAsts
+     */
+    private function parseFieldFormulas(array $nodes, FormulaParser $parser, \SplObjectStorage $fieldAsts): void
+    {
+        foreach ($nodes as $node) {
+            if ($node instanceof Repeater) {
+                $this->parseFieldFormulas([...$node->getChildren(), ...$node->getPivotSchema()], $parser, $fieldAsts);
+
+                continue;
+            }
+
+            if ($node instanceof ContainerContract) {
+                $this->parseFieldFormulas($node->getChildren(), $parser, $fieldAsts);
+
+                continue;
+            }
+
+            if ($node instanceof AbstractField && $node->getFormula() !== null) {
+                $fieldAsts[$node] = $parser->parse($node->getFormula());
+            }
+        }
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $variables
+     * @param  array<string, mixed>  $context
+     * @param  \SplObjectStorage<AbstractField, FormulaAst>  $fieldAsts
+     */
+    private function evaluateRepeaterFormulas(
+        array $nodes,
+        array &$state,
+        array $variables,
+        array $context,
+        \SplObjectStorage $fieldAsts,
+        FormulaEvaluator $evaluator,
+        ?string $today,
+        ?string $currentPrefix,
+        bool $ancestorCannotSee,
+        bool $ancestorCannotEdit,
+        bool $ancestorHidden,
+    ): void {
+        foreach ($nodes as $node) {
+            if (! $node instanceof ContainerContract) {
+                continue;
+            }
+
+            $canSee = ! $ancestorCannotSee && $this->nodeCanBeSeen($node, $context);
+            $canEdit = ! $ancestorCannotEdit && $this->nodeCanBeEdited($node, $context);
+            if (! $canSee || ! $canEdit) {
+                continue;
+            }
+
+            $isHidden = $ancestorHidden || ! $node->isVisible($state, $context);
+
+            if ($node instanceof Repeater) {
+                if ($isHidden) {
+                    continue;
+                }
+
+                $repeaterPath = $this->joinPath($currentPrefix, $node->getName());
+                if ($repeaterPath === '') {
+                    continue;
+                }
+
+                $rows = PathResolver::get($state, $repeaterPath);
+                if (! is_array($rows)) {
+                    continue;
+                }
+
+                $repeaterNodes = [...$node->getChildren(), ...$node->getPivotSchema()];
+                foreach ($rows as $index => $row) {
+                    if (! is_array($row)) {
+                        continue;
+                    }
+
+                    /** @var array<string, mixed> $rowData */
+                    $rowData = $row;
+                    $this->evaluateRepeaterRowNodes(
+                        nodes: $repeaterNodes,
+                        state: $state,
+                        row: $rowData,
+                        frames: [$rowData],
+                        variables: $variables,
+                        context: $context,
+                        fieldAsts: $fieldAsts,
+                        evaluator: $evaluator,
+                        today: $today,
+                        rowAbsolutePrefix: "{$repeaterPath}.{$index}",
+                        rowLocalPrefix: null,
+                        ancestorCannotSee: false,
+                        ancestorCannotEdit: false,
+                        ancestorHidden: false,
+                    );
+                }
+
+                continue;
+            }
+
+            $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+            $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
+                ? $this->joinPath($currentPrefix, $groupPrefix)
+                : $currentPrefix;
+
+            $this->evaluateRepeaterFormulas(
+                nodes: $node->getChildren(),
+                state: $state,
+                variables: $variables,
+                context: $context,
+                fieldAsts: $fieldAsts,
+                evaluator: $evaluator,
+                today: $today,
+                currentPrefix: $nextPrefix,
+                ancestorCannotSee: false,
+                ancestorCannotEdit: false,
+                ancestorHidden: $isHidden,
+            );
+        }
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $row
+     * @param  non-empty-list<array<string, mixed>>  $frames
+     * @param  array<string, mixed>  $variables
+     * @param  array<string, mixed>  $context
+     * @param  \SplObjectStorage<AbstractField, FormulaAst>  $fieldAsts
+     */
+    private function evaluateRepeaterRowNodes(
+        array $nodes,
+        array &$state,
+        array &$row,
+        array $frames,
+        array $variables,
+        array $context,
+        \SplObjectStorage $fieldAsts,
+        FormulaEvaluator $evaluator,
+        ?string $today,
+        string $rowAbsolutePrefix,
+        ?string $rowLocalPrefix,
+        bool $ancestorCannotSee,
+        bool $ancestorCannotEdit,
+        bool $ancestorHidden,
+    ): void {
+        $evalContext = [...$context, HiddenStateCleaner::CONTEXT_FRAMES_KEY => $frames];
+
+        foreach ($nodes as $node) {
+            $canSee = ! $ancestorCannotSee && $this->nodeCanBeSeen($node, $context);
+            $canEdit = ! $ancestorCannotEdit && $this->nodeCanBeEdited($node, $context);
+            if (! $canSee || ! $canEdit) {
+                continue;
+            }
+
+            if ($node instanceof Repeater) {
+                $isHidden = $ancestorHidden || ! $node->isVisible($state, $evalContext);
+                if ($isHidden) {
+                    continue;
+                }
+
+                $nestedAbsolutePath = $this->joinPath($rowAbsolutePrefix, $node->getName());
+                $nestedLocalPath = $this->joinPath($rowLocalPrefix, $node->getName());
+                $nestedRows = PathResolver::get($state, $nestedAbsolutePath);
+                if (! is_array($nestedRows)) {
+                    continue;
+                }
+
+                $repeaterNodes = [...$node->getChildren(), ...$node->getPivotSchema()];
+                foreach ($nestedRows as $nestedIndex => $nestedRow) {
+                    if (! is_array($nestedRow)) {
+                        continue;
+                    }
+
+                    /** @var array<string, mixed> $nestedRowData */
+                    $nestedRowData = $nestedRow;
+                    $this->evaluateRepeaterRowNodes(
+                        nodes: $repeaterNodes,
+                        state: $state,
+                        row: $nestedRowData,
+                        frames: [...$frames, $nestedRowData],
+                        variables: $variables,
+                        context: $context,
+                        fieldAsts: $fieldAsts,
+                        evaluator: $evaluator,
+                        today: $today,
+                        rowAbsolutePrefix: "{$nestedAbsolutePath}.{$nestedIndex}",
+                        rowLocalPrefix: null,
+                        ancestorCannotSee: false,
+                        ancestorCannotEdit: false,
+                        ancestorHidden: false,
+                    );
+                    $nestedLocalItemPath = "{$nestedLocalPath}.{$nestedIndex}";
+                    PathResolver::set($row, $nestedLocalItemPath, $nestedRowData);
+                    $frames[count($frames) - 1] = $row;
+                    $evalContext[HiddenStateCleaner::CONTEXT_FRAMES_KEY] = $frames;
+                }
+
+                continue;
+            }
+
+            if ($node instanceof ContainerContract) {
+                $isHidden = $ancestorHidden || ! $node->isVisible($state, $evalContext);
+                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                $nextAbsolutePrefix = $groupPrefix !== null && $groupPrefix !== ''
+                    ? $this->joinPath($rowAbsolutePrefix, $groupPrefix)
+                    : $rowAbsolutePrefix;
+                $nextLocalPrefix = $groupPrefix !== null && $groupPrefix !== ''
+                    ? $this->joinPath($rowLocalPrefix, $groupPrefix)
+                    : $rowLocalPrefix;
+
+                $this->evaluateRepeaterRowNodes(
+                    nodes: $node->getChildren(),
+                    state: $state,
+                    row: $row,
+                    frames: $frames,
+                    variables: $variables,
+                    context: $context,
+                    fieldAsts: $fieldAsts,
+                    evaluator: $evaluator,
+                    today: $today,
+                    rowAbsolutePrefix: $nextAbsolutePrefix,
+                    rowLocalPrefix: $nextLocalPrefix,
+                    ancestorCannotSee: false,
+                    ancestorCannotEdit: false,
+                    ancestorHidden: $isHidden,
+                );
+
+                continue;
+            }
+
+            if (! $node instanceof AbstractField) {
+                continue;
+            }
+
+            $ast = $fieldAsts[$node] ?? null;
+            if (! $ast instanceof FormulaAst) {
+                continue;
+            }
+
+            if ($ancestorHidden || ! $node->isVisible($state, $evalContext)) {
+                continue;
+            }
+
+            $fieldPath = $this->joinPath($rowAbsolutePrefix, $node->getName());
+            $localPath = $this->joinPath($rowLocalPrefix, $node->getName());
+
+            $computed = $evaluator->evaluate(
+                formula: $ast,
+                state: $state,
+                frames: $frames,
+                variables: $variables,
+                today: $today,
+            );
+
+            PathResolver::set($state, $fieldPath, $computed);
+            PathResolver::set($row, $localPath, $computed);
+            $frames[count($frames) - 1] = $row;
+            $evalContext[HiddenStateCleaner::CONTEXT_FRAMES_KEY] = $frames;
+        }
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $variables
+     * @param  array<string, mixed>  $context
+     * @param  \SplObjectStorage<AbstractField, FormulaAst>  $fieldAsts
+     */
+    private function evaluateRootFieldFormulas(
+        array $nodes,
+        array &$state,
+        array $variables,
+        array $context,
+        \SplObjectStorage $fieldAsts,
+        FormulaEvaluator $evaluator,
+        ?string $today,
+        ?string $currentPrefix,
+        bool $ancestorCannotSee,
+        bool $ancestorCannotEdit,
+        bool $ancestorHidden,
+    ): void {
+        foreach ($nodes as $node) {
+            if ($node instanceof Repeater) {
+                continue;
+            }
+
+            $canSee = ! $ancestorCannotSee && $this->nodeCanBeSeen($node, $context);
+            $canEdit = ! $ancestorCannotEdit && $this->nodeCanBeEdited($node, $context);
+            if (! $canSee || ! $canEdit) {
+                continue;
+            }
+
+            if ($node instanceof ContainerContract) {
+                $isHidden = $ancestorHidden || ! $node->isVisible($state, $context);
+                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
+                    ? $this->joinPath($currentPrefix, $groupPrefix)
+                    : $currentPrefix;
+
+                $this->evaluateRootFieldFormulas(
+                    nodes: $node->getChildren(),
+                    state: $state,
+                    variables: $variables,
+                    context: $context,
+                    fieldAsts: $fieldAsts,
+                    evaluator: $evaluator,
+                    today: $today,
+                    currentPrefix: $nextPrefix,
+                    ancestorCannotSee: false,
+                    ancestorCannotEdit: false,
+                    ancestorHidden: $isHidden,
+                );
+
+                continue;
+            }
+
+            if (! $node instanceof AbstractField) {
+                continue;
+            }
+
+            $ast = $fieldAsts[$node] ?? null;
+            if (! $ast instanceof FormulaAst) {
+                continue;
+            }
+
+            if ($ancestorHidden || ! $node->isVisible($state, $context)) {
+                continue;
+            }
+
+            $path = $currentPrefix !== null && $currentPrefix !== ''
+                ? "{$currentPrefix}.".$node->getName()
+                : ($node->getPath() !== '' ? $node->getPath() : $node->getName());
+
+            if ($path === '') {
+                continue;
+            }
+
+            $computed = $evaluator->evaluate(
+                formula: $ast,
+                state: $state,
+                frames: [],
+                variables: $variables,
+                today: $today,
+            );
+
+            PathResolver::set($state, $path, $computed);
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $context
+     */
+    private function nodeCanBeSeen(NodeContract $node, array $context): bool
+    {
+        if (method_exists($node, 'canBeSeen')) {
+            return $node->canBeSeen($context) !== false;
+        }
+
+        return true;
+    }
+
+    /**
+     * @param  array<string, mixed>  $context
+     */
+    private function nodeCanBeEdited(NodeContract $node, array $context): bool
+    {
+        if (method_exists($node, 'canBeEdited')) {
+            return $node->canBeEdited($context) !== false;
+        }
+
+        return true;
+    }
+
+    private function joinPath(?string $prefix, string $segment): string
+    {
+        if ($prefix === null || $prefix === '') {
+            return $segment;
+        }
+
+        if ($segment === '') {
+            return $prefix;
+        }
+
+        return "{$prefix}.{$segment}";
+    }
+
+    private function resolveFormulaParser(): FormulaParser
+    {
+        if ($this->formulaParser !== null) {
+            return $this->formulaParser;
+        }
+
+        $container = $this->resolveContainer();
+        if ($container->bound(FormulaParser::class)) {
+            $parser = $container->make(FormulaParser::class);
+            if ($parser instanceof FormulaParser) {
+                return $parser;
+            }
+        }
+
+        return new FormulaParser;
+    }
+
+    private function resolveFormulaEvaluator(FormulaParser $parser): FormulaEvaluator
+    {
+        if ($this->formulaEvaluator !== null) {
+            return $this->formulaEvaluator;
+        }
+
+        $container = $this->resolveContainer();
+        if ($container->bound(FormulaEvaluator::class)) {
+            $evaluator = $container->make(FormulaEvaluator::class);
+            if ($evaluator instanceof FormulaEvaluator) {
+                return $evaluator;
+            }
+        }
+
+        return new FormulaEvaluator($parser);
     }
 
     private function resolveValidatorFactory(): ValidatorFactory
