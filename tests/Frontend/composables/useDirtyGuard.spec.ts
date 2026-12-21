@@ -191,4 +191,61 @@ describe('useDirtyGuard', () => {
             scopeB.stop();
         }
     });
+
+    it('returns early on non-GET before events when any sibling guard bypasses, while still prompting on GET', () => {
+        let beforeCallback:
+            | ((event?: { detail?: { visit?: { method?: string } } }) => boolean | void)
+            | null = null;
+        const routerOnSpy = vi.spyOn(router, 'on').mockImplementation((event, callback) => {
+            if (event === 'before') {
+                beforeCallback = callback as (event?: {
+                    detail?: { visit?: { method?: string } };
+                }) => boolean | void;
+            }
+            return vi.fn();
+        });
+
+        const scopeA = effectScope();
+        const scopeB = effectScope();
+        try {
+            scopeA.run(() =>
+                useDirtyGuard({
+                    enabled: true,
+                    isDirty: true,
+                    message: 'Leave form A?',
+                    shouldBypass: () => false,
+                }),
+            );
+            scopeB.run(() =>
+                useDirtyGuard({
+                    enabled: true,
+                    isDirty: true,
+                    message: 'Leave form B?',
+                    shouldBypass: () => true,
+                }),
+            );
+
+            expect(routerOnSpy).toHaveBeenCalledTimes(1);
+            expect(beforeCallback).not.toBeNull();
+
+            // POST bypasses all guards when sibling Guard B signals bypass
+            expect(beforeCallback!({ detail: { visit: { method: 'POST' } } })).toBeUndefined();
+            expect(confirmMock).not.toHaveBeenCalled();
+
+            // GET navigation still prompts once for dirty Guard A
+            confirmMock.mockReturnValueOnce(false);
+            expect(beforeCallback!({ detail: { visit: { method: 'GET' } } })).toBe(false);
+            expect(confirmMock).toHaveBeenCalledTimes(1);
+            expect(confirmMock).toHaveBeenCalledWith('Leave form A?');
+
+            confirmMock.mockClear();
+            confirmMock.mockReturnValueOnce(true);
+            expect(beforeCallback!({ detail: { visit: { method: 'GET' } } })).toBeUndefined();
+            expect(confirmMock).toHaveBeenCalledTimes(1);
+            expect(confirmMock).toHaveBeenCalledWith('Leave form A?');
+        } finally {
+            scopeA.stop();
+            scopeB.stop();
+        }
+    });
 });

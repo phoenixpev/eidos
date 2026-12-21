@@ -1493,4 +1493,93 @@ describe('useFormBuilder (Gate 1b FE Precognition + ErrorBag + Post-Submit)', ()
         expect(form.getValue('outer.0.meta.credentials.0.auth.pin')).toBe('nested-excluded-pin');
         unmount();
     });
+
+    it('cancels pending debounced live validation timers when submit() starts', async () => {
+        mockedState.precogHandler = () => make204();
+        let capturedOpts: InertiaPostOptions | null = null;
+        const postSpy = vi.spyOn(router, 'post').mockImplementation((_url, _data, opts) => {
+            capturedOpts = opts ?? null;
+        });
+
+        const { form, unmount } = mountFormBuilder(
+            makeSchema({
+                validation: {
+                    mode: 'per_field',
+                    usePrecognition: true,
+                    endpoint: '/_form-builder/profile-form/validate',
+                    debounceMs: 200,
+                },
+            }),
+        );
+
+        try {
+            form.setValue('email', 'pending@example.com');
+            await vi.advanceTimersByTimeAsync(100);
+            expect(mockedState.capturedRequests).toHaveLength(0);
+
+            const submitPromise = form.submit();
+            expect(postSpy).toHaveBeenCalledTimes(1);
+            expect(form.submitting.value).toBe(true);
+            expect(form.formState.value).toBe('submitting');
+
+            // Past the original debounce window while submit is still in flight
+            await vi.advanceTimersByTimeAsync(500);
+            await flushMicrotasks();
+            expect(mockedState.capturedRequests).toHaveLength(0);
+
+            // Settle via onFinish without onSuccess so only submit()'s timer clear is exercised
+            capturedOpts!.onFinish?.(makeInertiaVisit());
+            await submitPromise;
+
+            await vi.advanceTimersByTimeAsync(500);
+            await flushMicrotasks();
+            expect(mockedState.capturedRequests).toHaveLength(0);
+        } finally {
+            unmount();
+        }
+    });
+
+    it('resets submitting and formState to idle when an external inertia:before listener prevents submit', async () => {
+        const visit = makeInertiaVisit();
+        const postSpy = vi.spyOn(router, 'post').mockImplementationOnce((_url, _data, opts) => {
+            if (opts?.onBefore?.(visit) === false) {
+                return;
+            }
+            const beforeEvent = new CustomEvent('inertia:before', {
+                cancelable: true,
+                detail: { visit },
+            });
+            if (!document.dispatchEvent(beforeEvent)) {
+                return;
+            }
+            opts?.onStart?.(visit);
+        });
+
+        const externalBefore = (event: Event): void => {
+            event.preventDefault();
+        };
+        document.addEventListener('inertia:before', externalBefore);
+
+        const { form, unmount } = mountFormBuilder(makeSchema());
+        try {
+            const canceledSubmit = form.submit();
+            expect(form.submitting.value).toBe(false);
+            expect(form.formState.value).toBe('idle');
+            await canceledSubmit;
+
+            // Subsequent submit after removing the external listener still succeeds cleanly
+            document.removeEventListener('inertia:before', externalBefore);
+            postSpy.mockImplementationOnce((_url, _data, opts) => {
+                opts?.onSuccess?.(makeInertiaPage());
+                opts?.onFinish?.(makeInertiaVisit());
+            });
+            await form.submit();
+            expect(postSpy).toHaveBeenCalledTimes(2);
+            expect(form.submitting.value).toBe(false);
+            expect(form.formState.value).toBe('idle');
+        } finally {
+            document.removeEventListener('inertia:before', externalBefore);
+            unmount();
+        }
+    });
 });
