@@ -52,7 +52,7 @@ final class McpSchemaInspector
             onField: null,
         );
 
-        return $tree;
+        return $tree ?? [];
     }
 
     /**
