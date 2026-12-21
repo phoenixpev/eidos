@@ -45,11 +45,16 @@ final class ContextSigner
         bool $allowSchemaLoad = false,
         int|string|null $expectedTenantId = null,
         bool $allowConsumedGuestLink = false,
+        bool $allowPreview = false,
     ): ContextTokenPayload {
         $payload = self::decodeAndValidateBase($token, $expectedFormKey, $expectedTenantId);
 
-        // 5. Purpose check (strict: never accept purpose='guest' on regular endpoints).
+        // 5. Purpose check (strict: never accept purpose='guest' on regular endpoints,
+        //    and only accept purpose='preview' when the caller explicitly opts in).
         $allowedPurposes = $allowSchemaLoad ? ['schema_load', 'form'] : ['form'];
+        if ($allowPreview) {
+            $allowedPurposes[] = 'preview';
+        }
         if (! in_array($payload->purpose, $allowedPurposes, true)) {
             throw new InvalidContextTokenException('The form context token purpose is not valid for this endpoint.');
         }
@@ -60,6 +65,58 @@ final class ContextSigner
             self::assertGuestLinkBinding($payload, $request, $expectedFormKey, $expectedTenantId, $allowConsumedGuestLink);
         } elseif (! hash_equals($payload->ownerKey, self::resolveOwnerKey($request))) {
             throw new InvalidContextTokenException('The form context token does not match the current user or session.');
+        }
+
+        return $payload;
+    }
+
+    /**
+     * Verify a `purpose === 'form'` context token for refresh, permitting tokens expired
+     * within `$graceMinutes` past `expiresAt` while preserving all binding and single-use checks.
+     */
+    public static function verifyForRefresh(
+        string $token,
+        string $expectedFormClass,
+        string $expectedFormId,
+        string $expectedOwnerKey,
+        int|string|null $expectedTenantId = null,
+        int $graceMinutes = 60,
+        ?Request $request = null,
+    ): ContextTokenPayload {
+        $graceSeconds = $graceMinutes <= 0
+            ? 0
+            : ($graceMinutes > intdiv(PHP_INT_MAX, 60) ? PHP_INT_MAX : $graceMinutes * 60);
+
+        $payload = self::decodeAndValidateBase($token, $expectedFormId, $expectedTenantId, $graceSeconds);
+
+        if ($payload->purpose !== 'form') {
+            throw new InvalidContextTokenException('The form context token purpose is not valid for refresh.');
+        }
+
+        if (! hash_equals($expectedFormClass, $payload->formClass)) {
+            throw new InvalidContextTokenException('The form context token does not match this form class.');
+        }
+
+        if (! hash_equals($expectedOwnerKey, $payload->ownerKey)) {
+            throw new InvalidContextTokenException('The form context token does not match the current user or session.');
+        }
+
+        if (str_starts_with($payload->ownerKey, self::GUEST_LINK_PREFIX)) {
+            if ($request !== null) {
+                self::assertGuestLinkBinding($payload, $request, $expectedFormId, $expectedTenantId, false);
+            } else {
+                $linkId = self::extractGuestLinkId($payload->ownerKey);
+                if ($linkId === null) {
+                    throw new InvalidContextTokenException('The guest form context token is invalid.');
+                }
+
+                if (
+                    ($payload->meta['singleUse'] ?? false) === true
+                    && self::isGuestLinkConsumed($expectedFormId, $linkId, $expectedTenantId)
+                ) {
+                    throw new InvalidContextTokenException('This guest link has already been used.');
+                }
+            }
         }
 
         return $payload;
@@ -210,6 +267,7 @@ final class ContextSigner
         string $token,
         string $expectedFormKey,
         int|string|null $expectedTenantId,
+        int $graceSeconds = 0,
     ): ContextTokenPayload {
         // 1. Non-empty token & Crypt decryption.
         if (trim($token) === '') {
@@ -235,8 +293,9 @@ final class ContextSigner
 
         $payload = ContextTokenPayload::fromArray($decoded);
 
-        // 3. Expiration check.
-        if ($payload->expiresAt < Carbon::now()->getTimestamp()) {
+        // 3. Expiration check (with optional refresh grace window).
+        $now = Carbon::now()->getTimestamp();
+        if ($payload->expiresAt < $now && ($now - $payload->expiresAt) > $graceSeconds) {
             throw new InvalidContextTokenException('The form context token has expired.');
         }
 
