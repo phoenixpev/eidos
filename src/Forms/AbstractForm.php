@@ -18,6 +18,7 @@ use Eidos\Forms\Enums\PostSubmitBehavior;
 use Eidos\Forms\Events\FormSubmitted;
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Exceptions\OptimisticLockException;
+use Eidos\Forms\Export\JsonSchemaExporter;
 use Eidos\Forms\Fields\AbstractField;
 use Eidos\Forms\Fields\DateRangePicker;
 use Eidos\Forms\Fields\FileUpload;
@@ -56,7 +57,7 @@ use Symfony\Component\HttpFoundation\Response;
 
 abstract class AbstractForm
 {
-    private const INTERNAL_KEYS = ['contextToken', '_contextToken', '_action', '_method', '_token'];
+    public const INTERNAL_KEYS = ['contextToken', '_contextToken', '_action', '_method', '_token'];
 
     private const CLIENT_ONLY_AUTOSAVE_DRIVERS = ['local_storage', 'session_storage', 'null'];
 
@@ -260,6 +261,62 @@ abstract class AbstractForm
     public function toArray(?Request $request = null): array
     {
         return $this->toInertiaProps($request);
+    }
+
+    /**
+     * Export this form as a Draft 2020-12 JSON Schema object.
+     * Sensitive/redacted/encrypted fields are omitted by default.
+     *
+     * @return array<string, mixed>
+     */
+    public function toJsonSchema(?Request $request = null, bool $includeSensitive = false): array
+    {
+        return $this->resolveJsonSchemaExporter()->exportJsonSchema(
+            form: $this,
+            request: $request,
+            includeSensitive: $includeSensitive,
+            internalKeys: self::INTERNAL_KEYS,
+        );
+    }
+
+    /**
+     * Export this form's payload schema for OpenAPI 3.1.0 components.schemas.
+     * Sensitive/redacted/encrypted fields are included as writeOnly: true by default
+     * with default/examples always stripped.
+     *
+     * @return array<string, mixed>
+     */
+    public function toOpenApiSchema(?Request $request = null, bool $includeSensitive = true): array
+    {
+        return $this->resolveJsonSchemaExporter()->exportOpenApiSchema(
+            form: $this,
+            request: $request,
+            includeSensitive: $includeSensitive,
+            internalKeys: self::INTERNAL_KEYS,
+        );
+    }
+
+    /**
+     * Export this form as a standalone OpenAPI 3.1.0 document.
+     * Sensitive/redacted/encrypted fields are included as writeOnly: true by default
+     * with default/examples always stripped.
+     *
+     * @return array<string, mixed>
+     */
+    public function toOpenApiDocument(
+        ?Request $request = null,
+        bool $includeSensitive = true,
+        ?string $title = null,
+        string $apiVersion = '1.0.0',
+    ): array {
+        return $this->resolveJsonSchemaExporter()->exportOpenApiDocument(
+            forms: [$this],
+            request: $request,
+            includeSensitive: $includeSensitive,
+            title: $title ?? 'Eidos Forms API',
+            apiVersion: $apiVersion,
+            internalKeys: self::INTERNAL_KEYS,
+        );
     }
 
     /**
@@ -1484,6 +1541,11 @@ abstract class AbstractForm
     private function resolveSerializer(Container $container): SchemaSerializer
     {
         return $container->make(SchemaSerializer::class);
+    }
+
+    private function resolveJsonSchemaExporter(): JsonSchemaExporter
+    {
+        return $this->resolveContainer()->make(JsonSchemaExporter::class);
     }
 
     private function optimisticLockMessage(Container $container, OptimisticLockException $exception): string
