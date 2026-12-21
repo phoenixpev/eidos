@@ -1,6 +1,6 @@
 import { mount } from '@vue/test-utils';
 import { describe, expect, it } from 'vitest';
-import { defineComponent, h, nextTick } from 'vue';
+import { defineComponent, h, nextTick, ref } from 'vue';
 import FormRenderer from '@/components/core/FormRenderer.vue';
 import {
     MatrixField,
@@ -255,6 +255,10 @@ describe('MatrixField component', () => {
         const scrollContainer = wrapper.find('[data-matrix-scroll]');
         expect(scrollContainer.exists()).toBe(true);
         expect(scrollContainer.classes()).toContain('overflow-x-auto');
+        expect(scrollContainer.attributes('tabindex')).toBe('0');
+        expect(scrollContainer.attributes('role')).toBe('region');
+        expect(scrollContainer.attributes('aria-label')).toBe('Evaluation Matrix table');
+        expect(scrollContainer.classes()).toContain('focus-visible:ring-fb-ring');
 
         const table = wrapper.find('table');
         expect(table.exists()).toBe(true);
@@ -721,6 +725,222 @@ describe('MatrixField component', () => {
         expect(emitted).toHaveLength(2);
         expect(emitted[0]).toEqual({ rating: null });
         expect(emitted[1]).toEqual({ rating: 2 });
+
+        wrapper.unmount();
+    });
+
+    it('preserves row DOM identity, input focus, and expanded detail panel when editing a cell', async () => {
+        const rowsModel = ref<Array<Record<string, unknown>>>([
+            { title: 'Alpha', notes: 'Detail note' },
+        ]);
+        const field = makeField({
+            props: {
+                columns: [{ key: 'title', label: 'Title', type: 'text' }],
+                rows: [],
+                allowAddRows: true,
+                expandableDetailSchema: [
+                    makeField({ component: 'text', name: 'notes', path: 'notes', label: 'Notes' }),
+                ],
+            },
+        });
+
+        const Host = defineComponent({
+            setup() {
+                return () =>
+                    h(MatrixField, {
+                        field,
+                        modelValue: rowsModel.value,
+                        id: 'fb-matrix-focus',
+                        errors: [],
+                        disabled: false,
+                        readonly: false,
+                        required: false,
+                        loading: false,
+                        'onUpdate:modelValue': (next: Array<Record<string, unknown>> | null) => {
+                            rowsModel.value = next ?? [];
+                        },
+                    });
+            },
+        });
+
+        const wrapper = mount(Host, { attachTo: document.body });
+        await nextTick();
+
+        const toggleBtn = wrapper.get('button[data-matrix-action="toggle-detail"]');
+        await toggleBtn.trigger('click');
+        expect(toggleBtn.attributes('aria-expanded')).toBe('true');
+
+        const rowElBefore = wrapper.get('[data-matrix-row="0"]').element;
+        const inputWrapper = wrapper.get('[data-matrix-row="0"] input[type="text"]');
+        const inputElBefore = inputWrapper.element as HTMLInputElement;
+        inputElBefore.focus();
+        expect(document.activeElement).toBe(inputElBefore);
+
+        await inputWrapper.setValue('Alpha edited');
+        await nextTick();
+
+        expect(rowsModel.value[0]?.title).toBe('Alpha edited');
+        expect(wrapper.get('[data-matrix-row="0"]').element).toBe(rowElBefore);
+        expect(wrapper.get('[data-matrix-row="0"] input[type="text"]').element).toBe(inputElBefore);
+        expect(document.activeElement).toBe(inputElBefore);
+        expect(wrapper.get('button[data-matrix-action="toggle-detail"]').attributes('aria-expanded')).toBe('true');
+        expect(wrapper.get('[data-matrix-detail="0"]').attributes('hidden')).toBeUndefined();
+
+        wrapper.unmount();
+    });
+
+    it('computes footer summaries from predefined fallback rows immediately', () => {
+        const wrapper = mountMatrix(
+            {
+                columns: [
+                    { key: 'score', label: 'Score', type: 'number', summary: 'sum' },
+                    { key: 'weight', label: 'Weight', type: 'number', summary: 'avg' },
+                ],
+                rows: [
+                    { key: 'r0', label: 'Row 1', default: { score: 10, weight: 2 } },
+                    { key: 'r1', label: 'Row 2', default: { score: 25, weight: 4 } },
+                ],
+                allowAddRows: false,
+            },
+            [],
+        );
+
+        expect(wrapper.find('[data-matrix-summary="score"] [data-matrix-summary-value]').text()).toBe('35');
+        expect(wrapper.find('[data-matrix-summary="weight"] [data-matrix-summary-value]').text()).toBe('3');
+        wrapper.unmount();
+    });
+
+    it('strips key, _rowKey, and label when copying last entry and applies next rowDef key if present', async () => {
+        const wrapper = mountMatrix(
+            {
+                columns: [{ key: 'title', label: 'Title', type: 'text' }],
+                rows: [
+                    { key: 'first', label: 'First' },
+                    { key: 'second', label: 'Second' },
+                ],
+                allowAddRows: true,
+                copyDefaultValueFromLastEntry: true,
+            },
+            [{ key: 'first', _rowKey: 'rk-1', label: 'Custom First', title: 'Copied' }],
+        );
+
+        await wrapper.find('button[data-matrix-action="add"]').trigger('click');
+        const withDefKey = wrapper.emitted('update:modelValue')?.at(-1)?.[0] as Array<Record<string, unknown>>;
+        expect(withDefKey).toHaveLength(2);
+        expect(withDefKey[1]).toEqual({ key: 'second', title: 'Copied' });
+        expect('_rowKey' in (withDefKey[1] ?? {})).toBe(false);
+        expect('label' in (withDefKey[1] ?? {})).toBe(false);
+
+        await wrapper.setProps({ modelValue: withDefKey });
+        await wrapper.find('button[data-matrix-action="add"]').trigger('click');
+        const withoutDefKey = wrapper.emitted('update:modelValue')?.at(-1)?.[0] as Array<Record<string, unknown>>;
+        expect(withoutDefKey).toHaveLength(3);
+        expect(withoutDefKey[2]).toEqual({ title: 'Copied' });
+        expect('key' in (withoutDefKey[2] ?? {})).toBe(false);
+        expect('_rowKey' in (withoutDefKey[2] ?? {})).toBe(false);
+        expect('label' in (withoutDefKey[2] ?? {})).toBe(false);
+
+        wrapper.unmount();
+    });
+
+    it('materializes full dense array and preserves expanded panel when expanding row i > 0 on predefined fallback', async () => {
+        const rowsModel = ref<Array<Record<string, unknown>>>([]);
+        const field = makeField({
+            props: {
+                columns: [{ key: 'score', label: 'Score', type: 'number', default: 5 }],
+                rows: [
+                    { key: 'speed', label: 'Speed' },
+                    { key: 'quality', label: 'Quality' },
+                ],
+                allowAddRows: false,
+                expandableDetailSchema: [
+                    makeField({ component: 'text', name: 'notes', path: 'notes', label: 'Notes' }),
+                ],
+            },
+        });
+
+        const Host = defineComponent({
+            setup() {
+                return () =>
+                    h(MatrixField, {
+                        field,
+                        modelValue: rowsModel.value,
+                        id: 'fb-matrix-fallback-expand',
+                        errors: [],
+                        disabled: false,
+                        readonly: false,
+                        required: false,
+                        loading: false,
+                        'onUpdate:modelValue': (next: Array<Record<string, unknown>> | null) => {
+                            rowsModel.value = next ?? [];
+                        },
+                    });
+            },
+        });
+
+        const wrapper = mount(Host);
+        await nextTick();
+
+        const secondToggle = wrapper.findAll('button[data-matrix-action="toggle-detail"]')[1]!;
+        await secondToggle.trigger('click');
+        await nextTick();
+
+        expect(rowsModel.value).toHaveLength(2);
+        expect(0 in rowsModel.value).toBe(true);
+        expect(1 in rowsModel.value).toBe(true);
+        expect(rowsModel.value[0]).toEqual({ score: 5, notes: null });
+        expect(rowsModel.value[1]).toEqual({ score: 5, notes: null });
+        expect(wrapper.findAll('button[data-matrix-action="toggle-detail"]')[1]!.attributes('aria-expanded')).toBe('true');
+        expect(wrapper.get('[data-matrix-detail="1"]').attributes('hidden')).toBeUndefined();
+
+        wrapper.unmount();
+    });
+
+    it('applies invalid border on scrollable region, wraps fallback detail checkbox in fb-touch-target, and forwards feedback props', async () => {
+        const wrapper = mount(MatrixField, {
+            props: {
+                field: makeField({
+                    props: {
+                        columns: [{ key: 'score', label: 'Score', type: 'number' }],
+                        rows: [{ key: 'r0', label: 'Row 1' }],
+                        allowAddRows: false,
+                        expandableDetailSchema: [
+                            makeField({
+                                component: 'checkbox',
+                                name: 'verified',
+                                path: 'verified',
+                                label: 'Verified',
+                            }),
+                        ],
+                    },
+                }),
+                modelValue: [{ score: 1, verified: false }],
+                id: 'fb-matrix-a11y',
+                errors: ['Fix row score'],
+                warnings: ['Check outlier'],
+                positiveMessage: 'Looks good',
+                infoMessage: 'Weighted scoring',
+                disabled: false,
+                readonly: false,
+                required: false,
+                loading: false,
+            },
+        });
+
+        const scrollContainer = wrapper.get('[data-matrix-scroll]');
+        expect(scrollContainer.classes()).toContain('border-fb-danger');
+        expect(wrapper.text()).toContain('Fix row score');
+
+        await wrapper.get('button[data-matrix-action="toggle-detail"]').trigger('click');
+        const checkbox = wrapper.get('[data-matrix-detail="0"] input[type="checkbox"]');
+        expect(checkbox.element.closest('.fb-touch-target')).not.toBeNull();
+
+        await wrapper.setProps({ errors: [] });
+        expect(wrapper.text()).toContain('Check outlier');
+        expect(wrapper.text()).toContain('Weighted scoring');
+
+        await wrapper.setProps({ warnings: [] });
+        expect(wrapper.text()).toContain('Looks good');
 
         wrapper.unmount();
     });
