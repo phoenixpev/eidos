@@ -145,6 +145,7 @@ import { useFormShortcuts } from '../../composables/useFormShortcuts';
 import { DATA_SLOT, DEFAULT_BASE_HEADING_LEVEL } from '../../registry/constants';
 import type { FormBuilderEvents, FormSchema, FormSubmitMode } from '../../types';
 import ConfirmModal from '../actions/ConfirmModal.vue';
+import FormSpamField from './FormSpamField.vue';
 
 const props = defineProps<{
     schema: FormSchema;
@@ -282,6 +283,16 @@ function onFormSubmit(): void {
     handleFormSubmit(runtime);
 }
 
+const hasCaptchaSlot = computed<boolean>(() => Boolean(slots.captcha));
+
+function handleHoneypotUpdate(value: string): void {
+    runtime.setHoneypotValue?.(value);
+}
+
+function handleCaptchaTokenUpdate(token: string): void {
+    runtime.setCaptchaToken?.(token);
+}
+
 const slotScope = computed(() => ({
     form: runtime,
     state: runtime.formState.value,
@@ -312,6 +323,19 @@ defineExpose({
         @submit.prevent="onFormSubmit()"
     >
         <slot v-bind="slotScope" />
+
+        <FormSpamField
+            v-if="props.schema.mode !== 'view' && props.schema.spam"
+            :spam="props.schema.spam"
+            :honeypot-value="runtime.spamState?.honeypotValue ?? ''"
+            :captcha-token="runtime.spamState?.captchaToken ?? ''"
+            @update:honeypot-value="handleHoneypotUpdate"
+            @update:captcha-token="handleCaptchaTokenUpdate"
+        >
+            <template v-if="hasCaptchaSlot" #captcha="captchaScope">
+                <slot name="captcha" v-bind="captchaScope" />
+            </template>
+        </FormSpamField>
 
         <ConfirmModal
             v-if="props.schema.mode !== 'view'"
