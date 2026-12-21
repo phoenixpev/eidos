@@ -213,6 +213,12 @@ describe('Upload scan integration (FileUploadField & ImageUploadField)', () => {
         const schemaRef = shallowRef({
             id: 'demo',
             validation: { endpoint: '/_form-builder/demo/validate' },
+            ui: {
+                theme: 'default',
+                density: 'comfortable',
+                labelPosition: 'top',
+                errorDisplay: { strategy: 'all', placement: 'inline' },
+            },
         });
         const onSubmit = options.onSubmit ?? vi.fn();
         const runtimeKey: symbol = FORM_RUNTIME_KEY;
@@ -271,6 +277,11 @@ describe('Upload scan integration (FileUploadField & ImageUploadField)', () => {
                     [runtimeKey]: {
                         schema: readonly(schemaRef),
                         contextToken: readonly(contextToken),
+                        interpolate: (text: string | null | undefined) => text ?? '',
+                        getWarnings: () => [],
+                        getPositiveFeedback: () => null,
+                        getInfoFeedback: () => null,
+                        getActionableErrors: () => [],
                     },
                 },
             },
