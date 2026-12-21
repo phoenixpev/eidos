@@ -60,6 +60,11 @@ final class DxTestCountingOptionProvider implements OptionProviderContract
     {
         return [];
     }
+
+    public function validateValues(array $values, OptionContext $context): bool
+    {
+        return true;
+    }
 }
 
 final class DxTestCleanForm extends AbstractForm
@@ -183,7 +188,7 @@ final class DxTestAllFieldsForm extends AbstractForm
     public function schema(): array
     {
         return [
-            Heading::make('intro')->content('All Fields'),
+            Heading::make('intro')->text('All Fields'),
             TextInput::make('email')->email()->required(),
             PasswordInput::make('password')->required(),
             Textarea::make('bio'),

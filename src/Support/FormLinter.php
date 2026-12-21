@@ -107,7 +107,7 @@ final class FormLinter
                     path: '$'.$varName,
                     message: "Computed variable [\${$varName}] has an invalid formula: {$exception->getMessage()}",
                     meta: [
-                        'errorCode' => $exception->getErrorCode(),
+                        'errorCode' => $exception->errorCode,
                         'variable' => $varName,
                     ],
                 );
@@ -340,7 +340,9 @@ final class FormLinter
                         );
                     }
 
-                    $scopes[$scopeId]['blockBuilderScopes'][$builderPath] = $blockScopeIds;
+                    $scope = $scopes[$scopeId];
+                    $scope['blockBuilderScopes'][$builderPath] = $blockScopeIds;
+                    $scopes[$scopeId] = $scope;
 
                     continue;
                 }
@@ -362,7 +364,9 @@ final class FormLinter
                         'repeaterScopes' => [],
                         'blockBuilderScopes' => [],
                     ];
-                    $scopes[$scopeId]['repeaterScopes'][$repeaterPath] = $childScopeId;
+                    $scope = $scopes[$scopeId];
+                    $scope['repeaterScopes'][$repeaterPath] = $childScopeId;
+                    $scopes[$scopeId] = $scope;
 
                     $this->collectNodes(
                         nodes: [...$node->getChildren(), ...$node->getPivotSchema()],
@@ -380,7 +384,9 @@ final class FormLinter
                 $nextPrefix = $groupPrefix;
                 if ($node instanceof Group && $node->getPrefix() !== null && $node->getPrefix() !== '') {
                     $nextPrefix = $this->joinPath($groupPrefix, $node->getPrefix());
-                    $scopes[$scopeId]['prefixPaths'][$nextPrefix] = true;
+                    $scope = $scopes[$scopeId];
+                    $scope['prefixPaths'][$nextPrefix] = true;
+                    $scopes[$scopeId] = $scope;
                 }
 
                 $childGridColumns = $this->resolveChildGridColumns($node, $gridColumns);
@@ -474,8 +480,10 @@ final class FormLinter
             return;
         }
 
-        $scopes[$scopeId]['dataPaths'][$path] = true;
-        $this->recordAncestorPrefixes($scopes[$scopeId]['prefixPaths'], $path);
+        $scope = $scopes[$scopeId];
+        $scope['dataPaths'][$path] = true;
+        $this->recordAncestorPrefixes($scope['prefixPaths'], $path);
+        $scopes[$scopeId] = $scope;
     }
 
     /**
@@ -822,7 +830,7 @@ final class FormLinter
                     path: $path,
                     message: "Field [{$path}] has an invalid {$formulaKind}: {$exception->getMessage()}",
                     meta: [
-                        'errorCode' => $exception->getErrorCode(),
+                        'errorCode' => $exception->errorCode,
                         'source' => $formulaKind,
                     ],
                 );
@@ -881,7 +889,7 @@ final class FormLinter
     {
         if ($field instanceof AbstractOptionField) {
             $provider = $field->getOptionProvider();
-            if (is_string($provider) && (! class_exists($provider) || ! is_a($provider, OptionProviderContract::class, true))) {
+            if (is_string($provider) && ! $this->isValidProviderClass($provider, OptionProviderContract::class)) {
                 $diagnostics[] = $this->diagnostic(
                     rule: 'missing_option_provider',
                     severity: 'error',
@@ -915,7 +923,7 @@ final class FormLinter
         $lookup = $field->getLookup();
         if ($lookup !== null) {
             $provider = $lookup['provider'];
-            if (is_string($provider) && (! class_exists($provider) || ! is_a($provider, LookupProviderContract::class, true))) {
+            if (is_string($provider) && ! $this->isValidProviderClass($provider, LookupProviderContract::class)) {
                 $diagnostics[] = $this->diagnostic(
                     rule: 'missing_option_provider',
                     severity: 'error',
@@ -928,6 +936,14 @@ final class FormLinter
                 );
             }
         }
+    }
+
+    /**
+     * @param  class-string  $contract
+     */
+    private function isValidProviderClass(string $className, string $contract): bool
+    {
+        return class_exists($className) && is_a($className, $contract, true);
     }
 
     /**

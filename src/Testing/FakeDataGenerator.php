@@ -11,7 +11,6 @@ use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\OptionProviderContract;
 use Eidos\Forms\DataProviders\OptionContext;
-use Eidos\Forms\DataProviders\OptionItem;
 use Eidos\Forms\DataProviders\OptionQuery;
 use Eidos\Forms\Fields\AbstractDisplayElement;
 use Eidos\Forms\Fields\AbstractField;
@@ -71,7 +70,7 @@ final class FakeDataGenerator
     /**
      * Generate deterministic, constraint-aware sample data for all visible editable fields.
      *
-     * @param  array<string, mixed>  $overrides
+     * @param  array<array-key, mixed>  $overrides
      * @return array<string, mixed>
      */
     public function generate(
@@ -1300,7 +1299,7 @@ final class FakeDataGenerator
             ));
 
             foreach ($collection->items as $item) {
-                if ($item instanceof OptionItem && ! $item->disabled) {
+                if (! $item->disabled) {
                     $pool[] = $item->value;
                 }
             }
@@ -1522,7 +1521,7 @@ final class FakeDataGenerator
     private function parseTimeSeconds(string $time): int
     {
         $parts = explode(':', trim($time));
-        $hours = isset($parts[0]) && is_numeric($parts[0]) ? max(0, min(23, (int) $parts[0])) : 0;
+        $hours = is_numeric($parts[0]) ? max(0, min(23, (int) $parts[0])) : 0;
         $minutes = isset($parts[1]) && is_numeric($parts[1]) ? max(0, min(59, (int) $parts[1])) : 0;
         $seconds = isset($parts[2]) && is_numeric($parts[2]) ? max(0, min(59, (int) $parts[2])) : 0;
 
