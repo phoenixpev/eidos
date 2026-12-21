@@ -402,10 +402,13 @@ test.describe('Keyboard shortcuts and overlay Escape precedence', () => {
         const priorityTrigger = modalDialog.getByRole('combobox', { name: 'Priority' });
         await expect(priorityTrigger).toContainText('Medium');
         await priorityTrigger.click();
-        await expect(priorityTrigger).toHaveAttribute('aria-expanded', 'true');
 
         const listbox = page.getByRole('listbox');
         await expect(listbox).toBeVisible();
+        // Reka UI SelectContent marks sibling dialog content aria-hidden="true" while open.
+        await expect(
+            modalDialog.locator('button[role="combobox"]').filter({ hasText: 'Medium' }),
+        ).toHaveAttribute('aria-expanded', 'true');
         await expect(listbox.getByRole('option', { name: 'High' })).toBeVisible();
 
         // First Escape closes only the SelectField popover; dirty modal and values remain intact
