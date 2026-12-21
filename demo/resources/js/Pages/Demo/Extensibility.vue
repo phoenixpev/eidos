@@ -490,11 +490,14 @@ function handleSubmitError(payload: FormBuilderEvents['submit-error'][0]): void 
                     </button>
 
                     <p
-                        v-if="pdfError"
                         role="alert"
-                        class="rounded-[var(--radius-fb-input)] border border-fb-danger/40 bg-fb-danger/5 px-3 py-2 text-xs text-fb-danger"
+                        :class="
+                            pdfError
+                                ? 'rounded-[var(--radius-fb-input)] border border-fb-danger/40 bg-fb-danger/5 px-3 py-2 text-xs text-fb-danger'
+                                : 'sr-only'
+                        "
                     >
-                        {{ pdfError }}
+                        {{ pdfError ?? '' }}
                     </p>
 
                     <p
