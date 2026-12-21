@@ -1,12 +1,11 @@
 import type {
-    ConditionAst,
     ContainerSchema,
     StepEarlyEndState,
     StepJumpRule,
     StepStatus,
 } from '../types';
 import { evaluateCondition } from './evaluateCondition';
-import { isPlainObject } from './path';
+import { isConditionAst, isPlainObject } from './path';
 
 export const MAX_STEP_TRANSITIONS = 32;
 
@@ -37,10 +36,10 @@ function parseStepJumpRules(raw: unknown): StepJumpRule[] {
 
     const rules: StepJumpRule[] = [];
     for (const item of raw) {
-        if (!isPlainObject(item) || !isPlainObject(item.when)) {
+        if (!isPlainObject(item) || !isConditionAst(item.when)) {
             continue;
         }
-        const when = item.when as unknown as ConditionAst;
+        const when = item.when;
         if (item.type === 'jump' && typeof item.target === 'string' && item.target.trim() !== '') {
             rules.push({
                 type: 'jump',

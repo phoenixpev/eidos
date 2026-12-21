@@ -512,6 +512,29 @@ export function getBlockBuilderKeys(node: ContainerSchema): {
     return { typeKey, dataKey };
 }
 
+export function isConditionAst(value: unknown): value is ConditionAst {
+    return isConditionAstNode(value, 0);
+}
+
+function isConditionAstNode(value: unknown, depth: number): value is ConditionAst {
+    if (depth > 32 || !isPlainObject(value)) {
+        return false;
+    }
+    if (typeof value.op === 'string') {
+        return true;
+    }
+    if (Array.isArray(value.and)) {
+        return value.and.every((child) => isConditionAstNode(child, depth + 1));
+    }
+    if (Array.isArray(value.or)) {
+        return value.or.every((child) => isConditionAstNode(child, depth + 1));
+    }
+    if (isPlainObject(value.not)) {
+        return isConditionAstNode(value.not, depth + 1);
+    }
+    return false;
+}
+
 export function getBlockDefinitions(node: ContainerSchema): BlockDefinitionSchema[] {
     const rawBlocks = node.props.blocks;
     if (!Array.isArray(rawBlocks)) {
@@ -525,8 +548,8 @@ export function getBlockDefinitions(node: ContainerSchema): BlockDefinitionSchem
         }
         const conditionsObj = isPlainObject(item.conditions) ? item.conditions : null;
         const visibleCond =
-            conditionsObj && isPlainObject(conditionsObj.visible)
-                ? (conditionsObj.visible as unknown as ConditionAst)
+            conditionsObj && isConditionAst(conditionsObj.visible)
+                ? conditionsObj.visible
                 : null;
         definitions.push({
             type: item.type,

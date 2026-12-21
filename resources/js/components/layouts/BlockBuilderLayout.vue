@@ -15,10 +15,12 @@ import {
     defineComponent,
     inject,
     nextTick,
+    onScopeDispose,
     ref,
     shallowRef,
     toRaw,
     useTemplateRef,
+    watch,
     type PropType,
 } from 'vue';
 import {
@@ -352,9 +354,47 @@ const blockItems = computed(() =>
     }),
 );
 
-if (isCollapsible.value && !defaultCollapsed.value && blockItems.value.length > 0) {
-    expandedKeys.value = blockItems.value.map((entry) => entry.key);
-}
+const seenBlockKeys = new Set<string>();
+let isDisposed = false;
+
+onScopeDispose(() => {
+    isDisposed = true;
+});
+
+watch(
+    blockItems,
+    (items) => {
+        const currentKeys = new Set(items.map((entry) => entry.key));
+        const pruned = expandedKeys.value.filter((key) => currentKeys.has(key));
+        const nextExpanded = [...pruned];
+        let changed = pruned.length !== expandedKeys.value.length;
+
+        for (const entry of items) {
+            if (!seenBlockKeys.has(entry.key)) {
+                seenBlockKeys.add(entry.key);
+                if (
+                    isCollapsible.value &&
+                    !defaultCollapsed.value &&
+                    !nextExpanded.includes(entry.key)
+                ) {
+                    nextExpanded.push(entry.key);
+                    changed = true;
+                }
+            }
+        }
+
+        for (const key of Array.from(seenBlockKeys)) {
+            if (!currentKeys.has(key)) {
+                seenBlockKeys.delete(key);
+            }
+        }
+
+        if (changed) {
+            expandedKeys.value = nextExpanded;
+        }
+    },
+    { immediate: true },
+);
 
 function applyRemappedErrors(mapIndex: (oldIndex: number) => number | null): void {
     const { nextErrors, changed } = remapRepeaterErrors(
@@ -369,7 +409,10 @@ function applyRemappedErrors(mapIndex: (oldIndex: number) => number | null): voi
 
 function restoreFocusAfterMove(targetIndex: number, preferred: 'move-up' | 'move-down'): void {
     void nextTick(() => {
-        const el = rootRef.value?.querySelector<HTMLElement>(
+        if (isDisposed || !rootRef.value) {
+            return;
+        }
+        const el = rootRef.value.querySelector<HTMLElement>(
             `[data-repeater-index="${targetIndex}"]`,
         );
         if (!el) {
@@ -392,7 +435,7 @@ function restoreFocusAfterMove(targetIndex: number, preferred: 'move-up' | 'move
 
 function restoreFocusAfterRemove(removedIndex: number, nextLength: number): void {
     void nextTick(() => {
-        if (!rootRef.value) {
+        if (isDisposed || !rootRef.value) {
             return;
         }
         if (nextLength === 0) {
@@ -419,7 +462,7 @@ function restoreFocusAfterRemove(removedIndex: number, nextLength: number): void
 
 function restoreFocusAfterAdd(newIndex: number): void {
     void nextTick(() => {
-        if (!rootRef.value) {
+        if (isDisposed || !rootRef.value) {
             return;
         }
         const el = rootRef.value.querySelector<HTMLElement>(`[data-repeater-index="${newIndex}"]`);
@@ -606,12 +649,11 @@ const iconButtonClasses =
                         :style="portalStyle"
                         class="w-64 rounded-[var(--radius-fb-card)] border border-fb-border bg-fb-surface p-1 text-fb-foreground shadow-md focus:outline-none"
                     >
-                        <div role="menu" :aria-label="addLabel" class="space-y-0.5">
+                        <div class="space-y-0.5">
                             <button
                                 v-for="option in pickerOptions"
                                 :key="option.def.type"
                                 type="button"
-                                role="menuitem"
                                 :data-block-option="option.def.type"
                                 :disabled="!option.selectable"
                                 class="flex w-full items-start gap-2.5 rounded-[var(--radius-fb-input)] px-2.5 py-2 text-start text-sm fb-touch-target motion-safe:transition-colors hover:bg-fb-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring disabled:cursor-not-allowed disabled:opacity-50"
@@ -698,12 +740,11 @@ const iconButtonClasses =
                         :style="portalStyle"
                         class="w-64 rounded-[var(--radius-fb-card)] border border-fb-border bg-fb-surface p-1 text-fb-foreground shadow-md focus:outline-none"
                     >
-                        <div role="menu" :aria-label="addLabel" class="space-y-0.5">
+                        <div class="space-y-0.5">
                             <button
                                 v-for="option in pickerOptions"
                                 :key="option.def.type"
                                 type="button"
-                                role="menuitem"
                                 :data-block-option="option.def.type"
                                 :disabled="!option.selectable"
                                 class="flex w-full items-start gap-2.5 rounded-[var(--radius-fb-input)] px-2.5 py-2 text-start text-sm fb-touch-target motion-safe:transition-colors hover:bg-fb-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring disabled:cursor-not-allowed disabled:opacity-50"

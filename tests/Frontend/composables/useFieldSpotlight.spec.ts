@@ -349,4 +349,94 @@ describe('useFieldSpotlight', () => {
         expect(await spotlightCtrl.spotlight('a'.repeat(300))).toBe(false);
         expect(querySpy).not.toHaveBeenCalled();
     });
+
+    it('jumps to step 2 in a linear per_step wizard even when step 1 has an empty required field', async () => {
+        const linearSchema = makeNestedSchema();
+        linearSchema.ui.wizardNavigation = 'linear';
+        linearSchema.validation.mode = 'per_step';
+        const step1 = linearSchema.schema[0];
+        if (step1 && step1.nodeType === 'container' && step1.children[0]?.nodeType === 'field') {
+            step1.children[0].required = true;
+        }
+        window.history.replaceState({}, '', '/settings?focus=billing.tax_id');
+
+        const SpotlightHost = defineComponent({
+            setup() {
+                const runtime = useFormRuntime();
+                useFieldSpotlight({ runtime, highlightDurationMs: 2000 });
+                return () => h(FormWizard);
+            },
+        });
+
+        const mounted = track(
+            mount(
+                {
+                    components: { FormProvider, SpotlightHost },
+                    props: { schema: { type: Object, required: true } },
+                    template: `
+                        <FormProvider :schema="schema">
+                            <SpotlightHost />
+                        </FormProvider>
+                    `,
+                },
+                {
+                    props: { schema: linearSchema },
+                    attachTo: document.body,
+                },
+            ),
+        );
+        await flush();
+
+        expect(mounted.findComponent(FormProvider).vm.runtime.activeStep.value).toBe('settings');
+        expect(document.activeElement).toBe(mounted.get('input[name="billing.tax_id"]').element);
+    });
+
+    it('attaches and cleans up tabindex="-1" on fallback scrollTarget for disabled non-section fields and ignores sr-only inputs', async () => {
+        const schema = makeNestedSchema();
+        const step1 = schema.schema[0];
+        if (step1 && step1.nodeType === 'container' && step1.children[0]?.nodeType === 'field') {
+            step1.children[0].disabled = true;
+        }
+        let spotlightCtrl!: UseFieldSpotlightReturn;
+
+        const SpotlightHost = defineComponent({
+            setup() {
+                const runtime = useFormRuntime();
+                spotlightCtrl = useFieldSpotlight({ runtime, queryParam: null });
+                return () => h(FormNode, { node: runtime.schema.value.schema[0]! });
+            },
+        });
+
+        const mounted = track(
+            mount(
+                {
+                    components: { FormProvider, SpotlightHost },
+                    props: { schema: { type: Object, required: true } },
+                    template: `
+                        <FormProvider :schema="schema">
+                            <SpotlightHost />
+                        </FormProvider>
+                    `,
+                },
+                {
+                    props: { schema },
+                    attachTo: document.body,
+                },
+            ),
+        );
+        await flush();
+
+        const wrapperEl = mounted.get('[data-slot="field-wrapper"]').element as HTMLElement;
+        const srOnlyProbe = document.createElement('input');
+        srOnlyProbe.className = 'sr-only';
+        wrapperEl.appendChild(srOnlyProbe);
+
+        expect(await spotlightCtrl.spotlight('full_name')).toBe(true);
+        expect(document.activeElement).not.toBe(srOnlyProbe);
+        expect(document.activeElement).toBe(wrapperEl);
+        expect(wrapperEl.getAttribute('tabindex')).toBe('-1');
+
+        spotlightCtrl.clearSpotlight();
+        expect(wrapperEl.getAttribute('tabindex')).toBeNull();
+    });
 });

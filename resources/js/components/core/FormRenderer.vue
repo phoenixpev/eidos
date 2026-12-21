@@ -456,21 +456,9 @@ defineExpose({
 
             <FormErrorSummary />
 
-            <ActionArea
-                v-if="showHeaderActions"
-                :actions="props.schema.actions"
-                :sticky="false"
-            />
-
             <FormBulkEdit :record-ids="props.recordIds" />
 
             <slot v-if="isCustomActions" name="actions" v-bind="slotScope" />
-
-            <ActionArea
-                v-if="showFooterActions"
-                :actions="props.schema.actions"
-                :sticky="actionPosition === 'footer_sticky'"
-            />
         </template>
 
         <template v-else-if="props.schema.mode === 'conversational'">
@@ -611,7 +599,7 @@ defineExpose({
             >
                 <aside
                     v-if="outlineSidebarConfig.position === 'left'"
-                    class="w-full lg:sticky lg:top-6 lg:col-span-3"
+                    class="hidden w-full print:hidden lg:sticky lg:top-6 lg:col-span-3 lg:block"
                 >
                     <FormOutlineSidebar :position="outlineSidebarConfig.position" />
                 </aside>
@@ -649,7 +637,7 @@ defineExpose({
 
                 <aside
                     v-if="outlineSidebarConfig.position !== 'left'"
-                    class="w-full lg:sticky lg:top-6 lg:col-span-3"
+                    class="hidden w-full print:hidden lg:sticky lg:top-6 lg:col-span-3 lg:block"
                 >
                     <FormOutlineSidebar :position="outlineSidebarConfig.position" />
                 </aside>
