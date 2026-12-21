@@ -3,6 +3,7 @@ import {
     computed,
     getCurrentInstance,
     getCurrentScope,
+    onBeforeUnmount,
     onMounted,
     onScopeDispose,
     reactive,
@@ -85,7 +86,6 @@ import type {
     FormSpamState,
     FormState,
     FormSubmitMode,
-    FormTelemetryController,
     FormulaAst,
     OptionItem,
     PendingAutosaveRestore,
@@ -101,6 +101,7 @@ import type {
     StepRuntimeState,
     StepStatus,
 } from '../types';
+import { getCaptchaFieldName } from '../components/core/FormSpamField.vue';
 import {
     clearSubmitActionReloaded,
     markSubmitActionReloaded,
@@ -176,19 +177,6 @@ function normalizeHttpMethod(method: string): InertiaMethodPair['method'] {
         return lower;
     }
     return 'post';
-}
-
-function resolveCaptchaFieldName(provider: string | null | undefined): string | null {
-    switch (provider) {
-        case 'turnstile':
-            return 'cf-turnstile-response';
-        case 'hcaptcha':
-            return 'h-captcha-response';
-        case 'recaptcha':
-            return 'g-recaptcha-response';
-        default:
-            return null;
-    }
 }
 
 function normalizeErrorValue(value: unknown): string[] {
@@ -1095,30 +1083,39 @@ export function useFormBuilder(
         }
         const payload: Record<string, string> = {};
         const hp = spamConfig.honeypot;
-        if (hp && hp.fieldName && hp.tokenField) {
-            if (isSafeKey(hp.fieldName)) {
-                payload[hp.fieldName] = spamState.honeypotValue;
-            }
-            if (isSafeKey(hp.tokenField)) {
-                payload[hp.tokenField] = hp.token;
+        if (hp) {
+            const fieldName = typeof hp.fieldName === 'string' ? hp.fieldName.trim() : '';
+            const tokenField = typeof hp.tokenField === 'string' ? hp.tokenField.trim() : '';
+            if (
+                fieldName &&
+                tokenField &&
+                isSafeKey(fieldName) &&
+                isSafeKey(tokenField) &&
+                fieldName !== tokenField
+            ) {
+                payload[fieldName] = spamState.honeypotValue;
+                payload[tokenField] = hp.token;
             }
         }
-        const captchaField = resolveCaptchaFieldName(spamConfig.captcha?.provider);
+        const captchaField = getCaptchaFieldName(spamConfig.captcha?.provider);
         if (captchaField) {
             payload[captchaField] = spamState.captchaToken;
         }
         return payload;
     }
 
-    const telemetry: FormTelemetryController = useFormTelemetry({
+    const telemetry = useFormTelemetry({
         config: () => schema.value.telemetry,
         formId: () => schema.value.id,
         getContextToken: () => contextToken.value,
         enabled: () => schema.value.telemetry?.enabled === true,
     });
 
+    const NON_FIELD_ERROR_KEYS = new Set<string>(['_form', '_spam', '_warnings']);
     let formMountedAtMs = getNowMs();
     let stepEnteredAtMs = formMountedAtMs;
+    let hasSubmittedForm = false;
+    let stepDropTracked = false;
 
     function getElapsedMs(sinceMs: number): number {
         return Math.max(0, Math.round(getNowMs() - sinceMs));
@@ -1126,10 +1123,10 @@ export function useFormBuilder(
 
     function trackValidationErrors(errorMap: Record<string, string[]>): void {
         for (const [fieldPath, list] of Object.entries(errorMap)) {
-            if (fieldPath === '_warnings' || list.length === 0) {
+            if (NON_FIELD_ERROR_KEYS.has(fieldPath) || list.length === 0) {
                 continue;
             }
-            telemetry.trackValidationFailed(fieldPath);
+            telemetry.trackValidationFailed(fieldPath, 'validation');
         }
     }
 
@@ -1219,9 +1216,14 @@ export function useFormBuilder(
         return snapshot;
     }
 
-    // Seed payload transformer so full reactive `values` + `contextToken` + `clearWhenHidden(on_submit)` are always sent.
-    // Spam fields are strictly excluded from Precognition validation payloads and added only during final submit.
-    activeForm.transform(() => buildSubmitSnapshot(false) as InertiaFormData);
+    // Register a single permanent transformer; spam fields are gated by a one-shot flag
+    // that resets immediately on read so Precognition payloads never carry honeypot/captcha fields.
+    let includeSpamInNextTransform = false;
+    activeForm.transform(() => {
+        const includeSpam = includeSpamInNextTransform;
+        includeSpamInNextTransform = false;
+        return buildSubmitSnapshot(includeSpam) as InertiaFormData;
+    });
 
     const validating = computed(() => Boolean(precogForm?.validating));
 
@@ -2913,6 +2915,8 @@ export function useFormBuilder(
         replaceReactiveObject(values, fresh);
         spamState.honeypotValue = '';
         spamState.captchaToken = '';
+        formMountedAtMs = getNowMs();
+        stepEnteredAtMs = formMountedAtMs;
         touchedSet.value = new Set();
         touchedByUserSet.value = new Set();
         lastDefaultDeps.clear();
@@ -2924,7 +2928,6 @@ export function useFormBuilder(
         clearFeedback();
         if (allSteps.value.length > 0) {
             earlyEnd.value = null;
-            stepEnteredAtMs = getNowMs();
             const firstVisible = visibleSteps.value[0];
             if (firstVisible) {
                 activeStep.value = firstVisible.name;
@@ -2972,6 +2975,7 @@ export function useFormBuilder(
             } else {
                 initialSnapshot.value = cloneValue(values);
             }
+            spamState.captchaToken = '';
             touchedSet.value = new Set();
             touchedByUserSet.value = new Set();
             lastDefaultDeps.clear();
@@ -3010,8 +3014,8 @@ export function useFormBuilder(
             });
         }
 
+        hasSubmittedForm = true;
         crossTabSync.broadcast('form_submitted');
-        telemetry.trackFormSubmitted(getElapsedMs(formMountedAtMs));
         formMountedAtMs = getNowMs();
         stepEnteredAtMs = formMountedAtMs;
 
@@ -3101,6 +3105,7 @@ export function useFormBuilder(
                 } else {
                     initialSnapshot.value = cloneValue(values);
                 }
+                spamState.captchaToken = '';
                 touchedSet.value = new Set();
                 touchedByUserSet.value = new Set();
                 lastDefaultDeps.clear();
@@ -3140,8 +3145,8 @@ export function useFormBuilder(
                 });
             }
 
+            hasSubmittedForm = true;
             crossTabSync.broadcast('form_submitted');
-            telemetry.trackFormSubmitted(getElapsedMs(formMountedAtMs));
             formMountedAtMs = getNowMs();
             stepEnteredAtMs = formMountedAtMs;
 
@@ -3407,13 +3412,13 @@ export function useFormBuilder(
             if (typeof document !== 'undefined') {
                 document.addEventListener('inertia:before', onInertiaBefore);
             }
-            activeForm.transform(() => buildSubmitSnapshot(true) as InertiaFormData);
+            includeSpamInNextTransform = true;
             try {
                 activeForm.submit(method, targetUrl, callbacks);
             } catch {
                 finishSubmit();
             } finally {
-                activeForm.transform(() => buildSubmitSnapshot(false) as InertiaFormData);
+                includeSpamInNextTransform = false;
                 if (typeof document !== 'undefined') {
                     document.removeEventListener('inertia:before', onInertiaBefore);
                 }
@@ -3490,10 +3495,12 @@ export function useFormBuilder(
         stepHistory.value = nextHistory;
         visitedSteps.value = new Set(nextHistory);
 
-        const stepDurationMs = getElapsedMs(stepEnteredAtMs);
-        stepEnteredAtMs = getNowMs();
-        if (movingForward && from) {
-            telemetry.trackStepCompleted(from, stepDurationMs);
+        if (from !== stepName) {
+            const stepDurationMs = getElapsedMs(stepEnteredAtMs);
+            stepEnteredAtMs = getNowMs();
+            if (movingForward && from) {
+                telemetry.trackStepCompleted(from, stepDurationMs);
+            }
         }
 
         emitEvent('step-change', { from, to: stepName, index: targetIdx });
@@ -4007,25 +4014,30 @@ export function useFormBuilder(
 
     // React to external schema prop replacement (e.g., Inertia re-render with updated token/values)
     watch(
-        () => schema.value.id,
-        () => {
-            receiptState.value = null;
-            spamState.honeypotValue = '';
-            spamState.captchaToken = '';
-            formMountedAtMs = getNowMs();
-            stepEnteredAtMs = formMountedAtMs;
-            dismissRemoteTabUpdate();
-            if (!disposed && typeof window !== 'undefined') {
-                telemetry.trackFormViewed();
+        () => schema.value.contextToken,
+        (nextToken) => {
+            if (nextToken && nextToken !== contextToken.value) {
+                contextToken.value = nextToken;
             }
         },
     );
 
     watch(
-        () => schema.value.contextToken,
-        (nextToken) => {
-            if (nextToken && nextToken !== contextToken.value) {
-                contextToken.value = nextToken;
+        () => schema.value.id,
+        () => {
+            receiptState.value = null;
+            spamState.honeypotValue = '';
+            spamState.captchaToken = '';
+            hasSubmittedForm = false;
+            stepDropTracked = false;
+            formMountedAtMs = getNowMs();
+            stepEnteredAtMs = formMountedAtMs;
+            dismissRemoteTabUpdate();
+            if (schema.value.contextToken) {
+                contextToken.value = schema.value.contextToken;
+            }
+            if (!disposed && typeof window !== 'undefined') {
+                telemetry.trackFormViewed();
             }
         },
     );
@@ -4064,6 +4076,24 @@ export function useFormBuilder(
         },
     );
 
+    function reportStepAbandonment(): void {
+        if (
+            hasSubmittedForm ||
+            stepDropTracked ||
+            allSteps.value.length === 0 ||
+            !activeStep.value
+        ) {
+            return;
+        }
+        stepDropTracked = true;
+        telemetry.trackStepDropped(activeStep.value);
+        telemetry.flush({ keepalive: true });
+    }
+
+    const onAbandonmentPageHide = (): void => {
+        reportStepAbandonment();
+    };
+
     if (getCurrentInstance()) {
         onMounted(() => {
             if (disposed || typeof window === 'undefined') {
@@ -4072,11 +4102,22 @@ export function useFormBuilder(
             formMountedAtMs = getNowMs();
             stepEnteredAtMs = formMountedAtMs;
             telemetry.trackFormViewed();
+            window.addEventListener('pagehide', onAbandonmentPageHide);
+        });
+        onBeforeUnmount(() => {
+            if (typeof window !== 'undefined') {
+                window.removeEventListener('pagehide', onAbandonmentPageHide);
+            }
+            reportStepAbandonment();
         });
     }
 
     if (getCurrentScope()) {
         onScopeDispose(() => {
+            if (typeof window !== 'undefined') {
+                window.removeEventListener('pagehide', onAbandonmentPageHide);
+            }
+            reportStepAbandonment();
             disposed = true;
             clearLiveValidationTimers();
             for (const settlePrior of pendingValidateResolvers) {
