@@ -73,9 +73,7 @@ final class FormValidationException extends ValidationException
         }
 
         if ($exception->hasFeedback()) {
-            $flashPayload = [
-                'warningsRequireAcknowledgement' => $exception->warningsRequireAcknowledgement,
-            ];
+            $flashPayload = [];
 
             if ($exception->warnings !== []) {
                 $flashPayload['warnings'] = $exception->warnings;
@@ -84,6 +82,8 @@ final class FormValidationException extends ValidationException
             if ($exception->requiredWarnings !== []) {
                 $flashPayload['requiredWarnings'] = $exception->requiredWarnings;
             }
+
+            $flashPayload['warningsRequireAcknowledgement'] = $exception->warningsRequireAcknowledgement;
 
             if ($exception->positive !== []) {
                 $flashPayload['positive'] = $exception->positive;

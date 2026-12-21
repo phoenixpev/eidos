@@ -194,6 +194,41 @@ final class PrecognitionResponse
             }
         };
 
+        // Prune orphaned requiredWarnings tokens against exact (path, message) membership before
+        // dropping real feedback buckets, and re-check fit immediately if any were removed.
+        if ($requiredWarnings !== []) {
+            /** @var array<string, true> $validTokens */
+            $validTokens = [];
+            foreach ($warnings as $path => $messages) {
+                foreach ($messages as $message) {
+                    $validTokens[SoftValidator::tokenFor($path, $message)] = true;
+                }
+            }
+
+            $prunedTokenBucket = array_values(array_filter(
+                $requiredWarnings,
+                static fn (string $token): bool => isset($validTokens[$token]),
+            ));
+
+            if (count($prunedTokenBucket) !== count($requiredWarnings)) {
+                self::syncRequiredWarnings($candidate, $prunedTokenBucket);
+
+                if (self::hasFeedbackBucket($candidate)) {
+                    $encoded = self::base64JsonEncode($candidate);
+                    if (strlen($encoded) <= $effectiveMax) {
+                        return [
+                            'header' => $encoded,
+                            'truncated' => true,
+                            'omitted' => false,
+                            'originalBytes' => $originalBytes,
+                            'finalBytes' => strlen($encoded),
+                            'droppedBuckets' => $droppedBuckets,
+                        ];
+                    }
+                }
+            }
+        }
+
         // Step 1: Trim `info` tail-first.
         if (isset($candidate['info']) && is_array($candidate['info'])) {
             /** @var array<string, string> $infoBucket */
@@ -252,27 +287,8 @@ final class PrecognitionResponse
             }
         }
 
-        // Step 3: Prune orphaned requiredWarnings tokens against exact (path, message) membership,
-        // then trim `warnings` tail-first, keep only the first message of the sole remaining warning,
+        // Step 3: Trim `warnings` tail-first, keep only the first message of the sole remaining warning,
         // and finally truncate that message on a UTF-8 boundary (stripping its token for informed consent).
-        if (! isset($candidate['warnings']) && isset($candidate['requiredWarnings'])) {
-            self::syncRequiredWarnings($candidate, []);
-
-            if (self::hasFeedbackBucket($candidate)) {
-                $encoded = self::base64JsonEncode($candidate);
-                if (strlen($encoded) <= $effectiveMax) {
-                    return [
-                        'header' => $encoded,
-                        'truncated' => true,
-                        'omitted' => false,
-                        'originalBytes' => $originalBytes,
-                        'finalBytes' => strlen($encoded),
-                        'droppedBuckets' => $droppedBuckets,
-                    ];
-                }
-            }
-        }
-
         if (isset($candidate['warnings']) && is_array($candidate['warnings'])) {
             /** @var array<string, list<string>> $warningBucket */
             $warningBucket = $candidate['warnings'];
@@ -280,37 +296,6 @@ final class PrecognitionResponse
             $tokenBucket = isset($candidate['requiredWarnings']) && is_array($candidate['requiredWarnings'])
                 ? array_values($candidate['requiredWarnings'])
                 : [];
-
-            /** @var array<string, true> $validTokens */
-            $validTokens = [];
-            foreach ($warningBucket as $path => $messages) {
-                foreach ($messages as $message) {
-                    $validTokens[SoftValidator::tokenFor($path, $message)] = true;
-                }
-            }
-
-            // Never leave orphaned tokens that do not match an exact remaining (path, message) pair.
-            $prunedTokenBucket = array_values(array_filter(
-                $tokenBucket,
-                static fn (string $token): bool => isset($validTokens[$token]),
-            ));
-            $tokensPruned = count($prunedTokenBucket) !== count($tokenBucket);
-            $tokenBucket = $prunedTokenBucket;
-            self::syncRequiredWarnings($candidate, $tokenBucket);
-
-            if ($tokensPruned && self::hasFeedbackBucket($candidate)) {
-                $encoded = self::base64JsonEncode($candidate);
-                if (strlen($encoded) <= $effectiveMax) {
-                    return [
-                        'header' => $encoded,
-                        'truncated' => true,
-                        'omitted' => false,
-                        'originalBytes' => $originalBytes,
-                        'finalBytes' => strlen($encoded),
-                        'droppedBuckets' => $droppedBuckets,
-                    ];
-                }
-            }
 
             while (count($warningBucket) > 1) {
                 $lastKey = array_key_last($warningBucket);
