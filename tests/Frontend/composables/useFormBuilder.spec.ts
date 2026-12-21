@@ -2257,4 +2257,175 @@ describe('useFormBuilder (2D.1)', () => {
             unmount();
         }
     });
+
+    it('hydrates 204 feedback headers, blocks unacknowledged require_acknowledgement submits, omits empty acknowledged_warnings, and revokes on user edit', async () => {
+        const events: Array<{ event: string; payload: unknown }> = [];
+        const encodeHeader = (payload: unknown): string => {
+            const bytes = new TextEncoder().encode(JSON.stringify(payload));
+            let binary = '';
+            for (const byte of bytes) {
+                binary += String.fromCharCode(byte);
+            }
+            return btoa(binary);
+        };
+
+        mockedState.precogHandler = (req) => {
+            const only = req.headers['precognition-validate-only'];
+            if (only === 'discount') {
+                return {
+                    status: 204,
+                    statusText: 'No Content',
+                    headers: {
+                        precognition: 'true',
+                        'precognition-success': 'true',
+                        'x-form-precognition-feedback': encodeHeader({
+                            warnings: { discount: ['Exceeds 30% — approval needed.'] },
+                            requiredWarnings: ['discount:a1b2c3d4e5f6'],
+                        }),
+                    },
+                    body: '',
+                };
+            }
+            return {
+                status: 204,
+                statusText: 'No Content',
+                headers: {
+                    precognition: 'true',
+                    'precognition-success': 'true',
+                    'x-form-precognition-feedback': encodeHeader({
+                        positive: { name: 'Looks great — café!' },
+                    }),
+                },
+                body: '',
+            };
+        };
+
+        const postSpy = vi.spyOn(router, 'post').mockImplementation((_url, _data, opts) => {
+            opts?.onSuccess?.(makeInertiaPage());
+            opts?.onFinish?.(makeInertiaVisit());
+        });
+
+        const { form, unmount } = mountFormBuilder(
+            makeSchema({
+                initialValues: { email: 'alice@example.com', name: 'Alice', discount: 45 },
+                schema: [
+                    makeField({ name: 'email', path: 'email', label: 'Email' }),
+                    makeField({ name: 'name', path: 'name', label: 'Name' }),
+                    makeField({
+                        component: 'number',
+                        name: 'discount',
+                        path: 'discount',
+                        label: 'Discount',
+                        softValidationMode: 'require_acknowledgement',
+                    }),
+                ],
+            }),
+            {
+                onEvent: (event, ...args) => {
+                    events.push({ event, payload: args[0] });
+                },
+            },
+        );
+
+        try {
+            // 1. Validate discount -> 204 header sets warning + requiredWarnings
+            expect(await form.validateFields(['discount'])).toBe(true);
+            expect(form.getWarnings('discount')).toEqual(['Exceeds 30% — approval needed.']);
+            expect(form.requiredWarnings.value).toEqual(['discount:a1b2c3d4e5f6']);
+            expect(form.hasUnacknowledgedRequiredWarnings.value).toBe(true);
+            expect(events.some((e) => e.event === 'warnings-received')).toBe(true);
+
+            // 2. Partial Precognition on sibling field preserves discount warning
+            expect(await form.validateFields(['name'])).toBe(true);
+            expect(form.getPositiveFeedback('name')).toBe('Looks great — café!');
+            expect(form.getWarnings('discount')).toEqual(['Exceeds 30% — approval needed.']);
+            expect(form.requiredWarnings.value).toEqual(['discount:a1b2c3d4e5f6']);
+
+            // 3. Submit blocked while required warning is unacknowledged (no POST)
+            await form.submit();
+            expect(postSpy).not.toHaveBeenCalled();
+            expect(form.warningsRequireAcknowledgement.value).toBe(true);
+
+            // 4. Editing discount clears warning & acknowledgement, omitting acknowledged_warnings
+            form.acknowledgeWarnings();
+            expect(form.acknowledgedWarnings.value.has('discount:a1b2c3d4e5f6')).toBe(true);
+            form.setValue('discount', 10, undefined, { source: 'user' });
+            expect(form.getWarnings('discount')).toEqual([]);
+            expect(form.requiredWarnings.value).toEqual([]);
+            expect(form.acknowledgedWarnings.value.size).toBe(0);
+            expect(form.warningsRequireAcknowledgement.value).toBe(false);
+
+            await form.submit();
+            expect(postSpy).toHaveBeenCalledTimes(1);
+            expect(postSpy.mock.calls[0]?.[1]).not.toHaveProperty('acknowledged_warnings');
+            expect(mockedState.capturedRequests.length).toBeGreaterThanOrEqual(2);
+
+            // 5. Re-validate discount warning, acknowledge, and verify acknowledged_warnings is sent
+            expect(await form.validateFields(['discount'])).toBe(true);
+            form.acknowledgeWarnings();
+            await form.submit();
+            expect(postSpy).toHaveBeenCalledTimes(2);
+            expect(postSpy.mock.calls[1]?.[1]).toMatchObject({
+                acknowledged_warnings: ['discount:a1b2c3d4e5f6'],
+            });
+
+            // 6. 422 Precognition body hydrates actionableErrors/warnings/positive and suppresses warning on errored field
+            mockedState.precogHandler = () => ({
+                status: 422,
+                statusText: 'Unprocessable Content',
+                headers: {
+                    precognition: 'true',
+                    'content-type': 'application/json',
+                },
+                body: JSON.stringify({
+                    message: 'Validation failed.',
+                    errors: { email: ['Email is already registered.'] },
+                    warnings: {
+                        email: ['Suppressed warning on errored field.'],
+                        discount: ['High discount warning from 422 body.'],
+                    },
+                    requiredWarnings: ['discount:f6e5d4c3b2a1'],
+                    positive: {
+                        email: 'Suppressed positive on errored field.',
+                        name: 'Name verified',
+                    },
+                    info: { name: 'Profile active' },
+                    actionableErrors: {
+                        email: [
+                            {
+                                message: 'Email is already registered.',
+                                action: {
+                                    label: 'Sign in',
+                                    url: '/login',
+                                    method: 'get',
+                                    event: null,
+                                    external: false,
+                                },
+                            },
+                        ],
+                    },
+                }),
+            });
+            expect(await form.validateFields(['email', 'discount', 'name'])).toBe(false);
+            expect(form.getWarnings('email')).toEqual([]);
+            expect(form.getPositiveFeedback('email')).toBeNull();
+            expect(form.getWarnings('discount')).toEqual(['High discount warning from 422 body.']);
+            expect(form.getPositiveFeedback('name')).toBe('Name verified');
+            expect(form.getInfoFeedback('name')).toBe('Profile active');
+            expect(form.getActionableErrors('email')).toEqual([
+                {
+                    message: 'Email is already registered.',
+                    action: {
+                        label: 'Sign in',
+                        url: '/login',
+                        method: 'get',
+                        event: null,
+                        external: false,
+                    },
+                },
+            ]);
+        } finally {
+            unmount();
+        }
+    });
 });

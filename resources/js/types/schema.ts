@@ -13,6 +13,33 @@ export type ValidationMode =
     | 'on_blur'
     | 'blur_then_live';
 
+export type SoftValidationMode = 'informational' | 'require_acknowledgement';
+
+export type ActionableErrorMethod = 'get' | 'post';
+
+export interface ActionableErrorAction {
+    label: string;
+    url?: string | null;
+    method?: ActionableErrorMethod;
+    event?: string | null;
+    external?: boolean;
+}
+
+export interface ActionableErrorPayload {
+    message: string;
+    action?: ActionableErrorAction | null;
+}
+
+export interface PrecognitionFeedbackPayload {
+    warnings: Record<string, string[]>;
+    requiredWarnings: string[];
+    positive: Record<string, string>;
+    info: Record<string, string>;
+    actionableErrors: Record<string, ActionableErrorPayload[]>;
+    warningsRequireAcknowledgement: boolean;
+    truncated: boolean;
+}
+
 export type ClearWhenHidden = 'on_hidden' | 'on_hidden_container' | 'on_submit' | 'never';
 
 export type DependencyBehavior = 'clear_and_refetch' | 'keep_valid_only' | 'refetch_only';
@@ -331,6 +358,7 @@ export interface FieldSchema {
     clearWhenHidden: ClearWhenHidden | null;
     validateOn: ValidationMode | null;
     validationDebounceMs: number | null;
+    softValidationMode?: SoftValidationMode | null;
     errorDisplay: ErrorDisplayConfig | null;
     inputMask: string | null;
     unmaskOnSubmit: boolean;
@@ -466,6 +494,7 @@ export interface FormValidationConfig {
     usePrecognition: boolean;
     endpoint: string;
     debounceMs: number;
+    softMode?: SoftValidationMode;
 }
 
 export interface FormAutosaveConfig {
@@ -517,6 +546,12 @@ export interface FormFlashPayload {
     message?: string;
     reloadOnly?: string[];
     createdOption?: OptionItem | null;
+    warnings?: Record<string, string[]>;
+    requiredWarnings?: string[];
+    warningsRequireAcknowledgement?: boolean;
+    positive?: Record<string, string>;
+    info?: Record<string, string>;
+    actionableErrors?: Record<string, ActionableErrorPayload[]>;
 }
 
 export interface FieldComponentProps<TValue = unknown> {
@@ -524,6 +559,10 @@ export interface FieldComponentProps<TValue = unknown> {
     modelValue: TValue;
     id: string;
     errors: string[];
+    warnings?: string[];
+    positiveMessage?: string | null;
+    infoMessage?: string | null;
+    actionableErrors?: ActionableErrorPayload[];
     disabled: boolean;
     readonly: boolean;
     required: boolean;
