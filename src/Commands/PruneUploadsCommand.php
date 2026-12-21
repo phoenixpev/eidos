@@ -14,6 +14,7 @@ use Illuminate\Console\Command;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\Eloquent\Builder as EloquentBuilder;
 use Illuminate\Database\Query\Builder as QueryBuilder;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Throwable;
 
@@ -64,6 +65,7 @@ final class PruneUploadsCommand extends Command
         $deleted = $uploads->pruneExpired($hours);
         $this->info("Pruned {$deleted} expired temporary upload(s).");
 
+        $failedQuarantineDeletes = 0;
         $ledger = $uploads->getLedger();
         if ($ledger !== null && $ledger->isAvailable()) {
             $now = CarbonImmutable::now('UTC');
@@ -80,24 +82,27 @@ final class PruneUploadsCommand extends Command
                 self::DEFAULT_QUARANTINE_RETENTION_DAYS,
             );
             $quarantineCutoff = $now->subDays($retentionDays);
-            $quarantinedDeleted = $this->pruneQuarantinedWithObjects($ledger, $quarantineCutoff);
+            $quarantineResult = $this->pruneQuarantinedWithObjects($ledger, $quarantineCutoff);
+            $quarantinedDeleted = $quarantineResult['deleted'];
+            $failedQuarantineDeletes = $quarantineResult['failed'];
 
             if ($quarantinedDeleted > 0) {
                 $this->info("Pruned {$quarantinedDeleted} expired quarantined upload(s).");
             }
         }
 
-        return self::SUCCESS;
+        return $failedQuarantineDeletes === 0 ? self::SUCCESS : self::FAILURE;
     }
 
     private function deleteExpiredLedgerObjects(TempUploadRepositoryContract $ledger, CarbonImmutable $now): void
     {
         $cutoffString = $now->utc()->toDateTimeString();
         $lastId = '';
+        $failedDeletes = 0;
 
         while (true) {
             $query = $this->newQuery($ledger)
-                ->select(['id', 'disk', 'path'])
+                ->select(['id', 'tenant_id', 'disk', 'path'])
                 ->whereIn('status', self::PRUNABLE_STATUSES)
                 ->where('expires_at', '<=', $cutoffString)
                 ->orderBy('id')
@@ -114,21 +119,34 @@ final class PruneUploadsCommand extends Command
 
             foreach ($rows as $row) {
                 $lastId = $row->id;
-                $this->deleteObjectWithSidecar($row->disk, $row->path);
+                if (! $this->deleteObjectWithSidecar($row->disk, $row->path)) {
+                    $failedDeletes++;
+                    Log::warning('Failed to delete expired temporary upload artifact during prune.', [
+                        'upload_id' => $row->id,
+                        'tenant_id' => $row->tenant_id,
+                        'disk' => $row->disk,
+                    ]);
+                }
             }
 
             if ($rows->count() < self::CHUNK_SIZE) {
                 break;
             }
         }
+
+        if ($failedDeletes > 0) {
+            $this->warn("Failed to delete {$failedDeletes} expired temporary upload artifact(s).");
+        }
     }
 
-    private function pruneQuarantinedWithObjects(TempUploadRepositoryContract $ledger, CarbonImmutable $cutoff): int
+    /**
+     * @return array{deleted: int, failed: int}
+     */
+    private function pruneQuarantinedWithObjects(TempUploadRepositoryContract $ledger, CarbonImmutable $cutoff): array
     {
         $cutoffString = $cutoff->utc()->toDateTimeString();
         $lastId = '';
-        /** @var list<string> $removableIds */
-        $removableIds = [];
+        $deleted = 0;
         $failedDeletes = 0;
 
         while (true) {
@@ -149,13 +167,24 @@ final class PruneUploadsCommand extends Command
                 break;
             }
 
+            /** @var list<string> $chunkRemovableIds */
+            $chunkRemovableIds = [];
             foreach ($rows as $row) {
                 $lastId = $row->id;
                 if ($this->deleteStorageObject($row->quarantine_disk, $row->quarantine_path)) {
-                    $removableIds[] = $row->id;
+                    $chunkRemovableIds[] = $row->id;
                 } else {
                     $failedDeletes++;
                 }
+            }
+
+            if ($chunkRemovableIds !== []) {
+                $deleteQuery = $this->newQuery($ledger)
+                    ->whereIn('id', $chunkRemovableIds)
+                    ->where('status', TempUploadStatus::Quarantined->value)
+                    ->toBase();
+                $this->applyQuarantineCutoff($deleteQuery, $cutoffString);
+                $deleted += $deleteQuery->delete();
             }
 
             if ($rows->count() < self::CHUNK_SIZE) {
@@ -163,40 +192,32 @@ final class PruneUploadsCommand extends Command
             }
         }
 
-        if ($failedDeletes === 0) {
-            return $ledger->pruneQuarantined($cutoff);
+        if ($failedDeletes > 0) {
+            $this->warn("Skipped {$failedDeletes} quarantined upload(s) whose underlying objects could not be deleted.");
         }
 
-        $deleted = 0;
-        foreach (array_chunk($removableIds, self::CHUNK_SIZE) as $idChunk) {
-            $deleteQuery = $this->newQuery($ledger)
-                ->whereIn('id', $idChunk)
-                ->where('status', TempUploadStatus::Quarantined->value)
-                ->toBase();
-            $this->applyQuarantineCutoff($deleteQuery, $cutoffString);
-            $deleted += $deleteQuery->delete();
-        }
-
-        $this->warn("Skipped {$failedDeletes} quarantined upload(s) whose underlying objects could not be deleted.");
-
-        return $deleted;
+        return ['deleted' => $deleted, 'failed' => $failedDeletes];
     }
 
-    private function deleteObjectWithSidecar(?string $disk, ?string $path): void
+    private function deleteObjectWithSidecar(?string $disk, ?string $path): bool
     {
         if ($disk === null || trim($disk) === '' || $path === null || trim($path) === '') {
-            return;
+            return true;
         }
 
         $normalizedPath = $this->normalizePath($path);
-        $this->deleteStorageObject($disk, $normalizedPath);
+        $objectDeleted = $this->deleteStorageObject($disk, $normalizedPath);
 
         $baseName = pathinfo($normalizedPath, PATHINFO_FILENAME);
         if (preg_match(self::UUID_PATTERN, $baseName) === 1) {
             $dir = dirname($normalizedPath);
             $sidecarPath = ($dir !== '' && $dir !== '.' ? $dir.'/' : '').strtolower($baseName).'.meta.json';
-            $this->deleteStorageObject($disk, $sidecarPath);
+            $sidecarDeleted = $this->deleteStorageObject($disk, $sidecarPath);
+
+            return $objectDeleted && $sidecarDeleted;
         }
+
+        return $objectDeleted;
     }
 
     private function deleteStorageObject(?string $disk, ?string $path): bool

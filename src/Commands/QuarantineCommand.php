@@ -101,6 +101,16 @@ final class QuarantineCommand extends Command
             $tableRows,
         );
 
+        if ($rows->count() === self::LIST_LIMIT) {
+            $totalCount = $this->newQuery($ledger)
+                ->where('status', TempUploadStatus::Quarantined->value)
+                ->count();
+
+            if ($totalCount > $rows->count()) {
+                $this->warn("Output truncated: showing {$rows->count()} of {$totalCount} quarantined upload(s).");
+            }
+        }
+
         return self::SUCCESS;
     }
 
@@ -116,8 +126,7 @@ final class QuarantineCommand extends Command
         $cutoff = CarbonImmutable::now('UTC')->subDays($days);
         $cutoffString = $cutoff->toDateTimeString();
         $lastId = '';
-        /** @var list<string> $removableIds */
-        $removableIds = [];
+        $deleted = 0;
         $failedObjectDeletes = 0;
 
         while (true) {
@@ -138,13 +147,24 @@ final class QuarantineCommand extends Command
                 break;
             }
 
+            /** @var list<string> $chunkRemovableIds */
+            $chunkRemovableIds = [];
             foreach ($rows as $row) {
                 $lastId = $row->id;
                 if ($this->deleteQuarantineObject($row->quarantine_disk, $row->quarantine_path)) {
-                    $removableIds[] = $row->id;
+                    $chunkRemovableIds[] = $row->id;
                 } else {
                     $failedObjectDeletes++;
                 }
+            }
+
+            if ($chunkRemovableIds !== []) {
+                $deleteQuery = $this->newQuery($ledger)
+                    ->whereIn('id', $chunkRemovableIds)
+                    ->where('status', TempUploadStatus::Quarantined->value)
+                    ->toBase();
+                $this->applyQuarantineCutoff($deleteQuery, $cutoffString);
+                $deleted += $deleteQuery->delete();
             }
 
             if ($rows->count() < self::CHUNK_SIZE) {
@@ -152,19 +172,7 @@ final class QuarantineCommand extends Command
             }
         }
 
-        if ($failedObjectDeletes === 0) {
-            $deleted = $ledger->pruneQuarantined($cutoff);
-        } else {
-            $deleted = 0;
-            foreach (array_chunk($removableIds, self::CHUNK_SIZE) as $idChunk) {
-                $deleteQuery = $this->newQuery($ledger)
-                    ->whereIn('id', $idChunk)
-                    ->where('status', TempUploadStatus::Quarantined->value)
-                    ->toBase();
-                $this->applyQuarantineCutoff($deleteQuery, $cutoffString);
-                $deleted += $deleteQuery->delete();
-            }
-
+        if ($failedObjectDeletes > 0) {
             $this->warn("Skipped {$failedObjectDeletes} quarantined upload(s) whose underlying objects could not be deleted.");
         }
 
