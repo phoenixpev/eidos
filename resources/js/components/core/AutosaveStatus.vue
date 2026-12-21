@@ -31,6 +31,7 @@ const currentError = computed<string | null>(
 
 const loaderIcon = computed(() => registry.resolveIcon('loader-circle'));
 const checkIcon = computed(() => registry.resolveIcon('check-circle'));
+const wifiOffIcon = computed(() => registry.resolveIcon('wifi-off'));
 const alertIcon = computed(() => registry.resolveIcon('alert-circle'));
 
 const label = computed<string>(() => {
@@ -39,6 +40,8 @@ const label = computed<string>(() => {
             return 'Saving changes...';
         case 'saved':
             return 'All changes saved';
+        case 'offline':
+            return 'Offline — saved locally';
         case 'error':
             return currentError.value || 'Could not save changes';
         default:
@@ -51,9 +54,11 @@ const statusClasses = computed<string>(() =>
         'inline-flex items-center gap-1.5 text-xs motion-safe:transition-colors print:hidden',
         currentStatus.value === 'error'
             ? 'text-fb-danger'
-            : currentStatus.value === 'saved'
-              ? 'text-fb-success'
-              : 'text-fb-muted',
+            : currentStatus.value === 'offline'
+              ? 'text-fb-warning'
+              : currentStatus.value === 'saved'
+                ? 'text-fb-success'
+                : 'text-fb-muted',
     ),
 );
 </script>
@@ -107,6 +112,35 @@ const statusClasses = computed<string>(() =>
             >
                 <circle cx="12" cy="12" r="9" />
                 <path d="m8.5 12 2.5 2.5 4.5-5" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span>{{ label }}</span>
+        </template>
+
+        <template v-else-if="currentStatus === 'offline'">
+            <component
+                :is="wifiOffIcon"
+                v-if="wifiOffIcon"
+                class="size-3.5"
+                aria-hidden="true"
+            />
+            <svg
+                v-else
+                class="size-3.5"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+            >
+                <path d="M12 20h.01" />
+                <path d="M8.5 16.429a5 5 0 0 1 7 0" />
+                <path d="M5 12.859a10 10 0 0 1 5.17-2.69" />
+                <path d="M19 12.859a10 10 0 0 0-2.007-1.523" />
+                <path d="M2 8.82a15 15 0 0 1 4.177-2.643" />
+                <path d="M22 8.82a15 15 0 0 0-11.288-3.764" />
+                <path d="m2 2 20 20" />
             </svg>
             <span>{{ label }}</span>
         </template>

@@ -10,19 +10,9 @@ import {
     type Ref,
 } from 'vue';
 import { isPlainObject } from '../engine/path';
+import type { CrossTabEventType, CrossTabMessage } from '../types';
 
-export type CrossTabEventType = 'autosave_updated' | 'draft_saved' | 'form_submitted';
-
-export interface CrossTabMessage {
-    v: 1;
-    type: CrossTabEventType;
-    tabId: string;
-    formId: string;
-    timestamp: string;
-    lastActiveStep?: string | null;
-    draftId?: string | null;
-    values?: Record<string, unknown> | null;
-}
+export type { CrossTabEventType, CrossTabMessage };
 
 export interface CrossTabBroadcastPayload {
     lastActiveStep?: string | null;

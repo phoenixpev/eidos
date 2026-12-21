@@ -1,9 +1,20 @@
 import { mount } from '@vue/test-utils';
 import { defineComponent, h, nextTick, ref } from 'vue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import AutosaveStatus from '@/components/core/AutosaveStatus.vue';
+import { provideFormBuilderPlugin } from '@/composables/context';
 import { useAutosave, type UseAutosaveOptions } from '@/composables/useAutosave';
 import { createStorageAutosaveDriver } from '@/drivers/storageAutosaveDriver';
-import type { AutosaveController, FormAutosaveConfig, PendingAutosaveRestore } from '@/types';
+import { FormHttpError } from '@/engine/http';
+import { createRegistry } from '@/registry/createRegistry';
+import type {
+    AutosaveController,
+    AutosaveDriver,
+    AutosaveDriverContext,
+    AutosaveStoredEntry,
+    FormAutosaveConfig,
+    PendingAutosaveRestore,
+} from '@/types';
 
 function makeAutosaveConfig(overrides: Partial<FormAutosaveConfig> = {}): FormAutosaveConfig {
     return {
@@ -17,15 +28,32 @@ function makeAutosaveConfig(overrides: Partial<FormAutosaveConfig> = {}): FormAu
     };
 }
 
-function mountAutosave(options: UseAutosaveOptions): {
+function mountAutosave(
+    options: UseAutosaveOptions,
+    indexedDbDriver?: AutosaveDriver,
+): {
     autosave: AutosaveController;
     unmount: () => void;
 } {
     let controller!: AutosaveController;
-    const Host = defineComponent({
+    const Consumer = defineComponent({
         setup() {
             controller = useAutosave(options);
             return () => h('div');
+        },
+    });
+    const Host = defineComponent({
+        setup() {
+            if (indexedDbDriver) {
+                provideFormBuilderPlugin({
+                    registry: createRegistry({
+                        autosaveDrivers: {
+                            indexed_db: indexedDbDriver,
+                        },
+                    }),
+                });
+            }
+            return () => h(Consumer);
         },
     });
     const wrapper = mount(Host);
@@ -33,6 +61,32 @@ function mountAutosave(options: UseAutosaveOptions): {
         autosave: controller,
         unmount: () => wrapper.unmount(),
     };
+}
+
+function makeMemoryDriver(): AutosaveDriver & {
+    entries: Map<string, AutosaveStoredEntry>;
+    save: ReturnType<typeof vi.fn<AutosaveDriver['save']>>;
+    load: ReturnType<typeof vi.fn<AutosaveDriver['load']>>;
+    clear: ReturnType<typeof vi.fn<AutosaveDriver['clear']>>;
+} {
+    const entries = new Map<string, AutosaveStoredEntry>();
+    const keyFor = (ctx: AutosaveDriverContext): string =>
+        `${ctx.storageScope ?? 'default'}:${ctx.formId}:${ctx.subjectKey ?? 'new'}`;
+
+    const driver = {
+        entries,
+        save: vi.fn<AutosaveDriver['save']>(async (entry, ctx) => {
+            entries.set(keyFor(ctx), entry);
+            return { savedAt: entry.savedAt, version: entry.version };
+        }),
+        load: vi.fn<AutosaveDriver['load']>(async (ctx) => {
+            return entries.get(keyFor(ctx)) ?? null;
+        }),
+        clear: vi.fn<AutosaveDriver['clear']>(async (ctx) => {
+            entries.delete(keyFor(ctx));
+        }),
+    };
+    return driver;
 }
 
 async function flushAsync(): Promise<void> {
@@ -463,4 +517,224 @@ describe('useAutosave', () => {
             tenantAReloaded.unmount();
         },
     );
+
+    describe('offline queue fallback and reconnect flush', () => {
+        const originalOnLineDescriptor = Object.getOwnPropertyDescriptor(
+            window.navigator,
+            'onLine',
+        );
+
+        function setNavigatorOnLine(online: boolean): void {
+            Object.defineProperty(window.navigator, 'onLine', {
+                configurable: true,
+                get: () => online,
+            });
+        }
+
+        afterEach(() => {
+            if (originalOnLineDescriptor) {
+                Object.defineProperty(window.navigator, 'onLine', originalOnLineDescriptor);
+            } else {
+                delete (window.navigator as { onLine?: boolean }).onLine;
+            }
+        });
+
+        it('passes subjectKey, queues to indexed_db when navigator.onLine is false, and flushes on online event', async () => {
+            setNavigatorOnLine(false);
+            const queueDriver = makeMemoryDriver();
+            const serverDriver: AutosaveDriver = {
+                save: vi.fn<AutosaveDriver['save']>(async (entry) => ({
+                    savedAt: entry.savedAt,
+                    version: entry.version,
+                })),
+                load: vi.fn<AutosaveDriver['load']>(async () => null),
+                clear: vi.fn<AutosaveDriver['clear']>(async () => undefined),
+            };
+            const onSaved = vi.fn();
+
+            const { autosave, unmount } = mountAutosave(
+                {
+                    formId: 'order-form',
+                    version: 3,
+                    config: makeAutosaveConfig({
+                        driver: 'database',
+                        endpoint: '/_form-builder/order-form/autosave',
+                        storageScope: 'scope-t1',
+                        subjectKey: '42',
+                        offlineQueue: true,
+                    }),
+                    contextToken: 'tok_off',
+                    driver: serverDriver,
+                    getValues: () => ({ customer: 'Offline Corp' }),
+                    excludePaths: ['secret'],
+                    onSaved,
+                },
+                queueDriver,
+            );
+
+            await autosave.saveNow();
+
+            expect(serverDriver.save).not.toHaveBeenCalled();
+            expect(queueDriver.save).toHaveBeenCalledTimes(1);
+            expect(queueDriver.save.mock.calls[0]?.[1]).toMatchObject({
+                storageScope: 'scope-t1',
+                subjectKey: '42',
+            });
+            expect(autosave.status.value).toBe('offline');
+            expect(onSaved).toHaveBeenCalledTimes(1);
+
+            const statusWrapper = mount(AutosaveStatus, {
+                props: { status: autosave.status.value, savedAt: autosave.savedAt.value },
+            });
+            expect(statusWrapper.attributes('data-state')).toBe('offline');
+            expect(statusWrapper.text()).toContain('Offline — saved locally');
+            expect(statusWrapper.attributes('role')).toBe('status');
+            expect(statusWrapper.attributes('aria-live')).toBe('polite');
+            expect(statusWrapper.classes()).toContain('text-fb-warning');
+            statusWrapper.unmount();
+
+            // Reconnect triggers automatic flush to server and clears offline queue
+            setNavigatorOnLine(true);
+            window.dispatchEvent(new Event('online'));
+            await flushAsync();
+            await flushAsync();
+
+            expect(serverDriver.save).toHaveBeenCalledTimes(1);
+            expect(serverDriver.save).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    version: 3,
+                    values: { customer: 'Offline Corp' },
+                }),
+                expect.objectContaining({
+                    storageScope: 'scope-t1',
+                    subjectKey: '42',
+                }),
+            );
+            expect(queueDriver.clear).toHaveBeenCalledTimes(1);
+            expect(autosave.status.value).toBe('saved');
+
+            unmount();
+        });
+
+        it('queues on network TypeError but NOT on FormHttpError or AbortError', async () => {
+            setNavigatorOnLine(true);
+            const queueDriver = makeMemoryDriver();
+            const serverSave = vi
+                .fn<AutosaveDriver['save']>()
+                .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+                .mockRejectedValueOnce(new FormHttpError('Unprocessable', 422, 'validation'))
+                .mockRejectedValueOnce(new DOMException('Aborted', 'AbortError'));
+            const serverDriver: AutosaveDriver = {
+                save: serverSave,
+                load: vi.fn(async () => null),
+                clear: vi.fn(async () => undefined),
+            };
+
+            const { autosave, unmount } = mountAutosave(
+                {
+                    formId: 'invoice-form',
+                    version: 1,
+                    config: makeAutosaveConfig({
+                        driver: 'database',
+                        endpoint: '/_form-builder/invoice-form/autosave',
+                        offlineQueue: true,
+                    }),
+                    contextToken: 'tok_net',
+                    driver: serverDriver,
+                    getValues: () => ({ title: 'Draft' }),
+                },
+                queueDriver,
+            );
+
+            // 1. Network TypeError -> queued offline
+            await autosave.saveNow();
+            expect(queueDriver.save).toHaveBeenCalledTimes(1);
+            expect(autosave.status.value).toBe('offline');
+
+            // 2. HTTP 422 FormHttpError -> NOT queued, error status
+            await autosave.saveNow();
+            expect(queueDriver.save).toHaveBeenCalledTimes(1);
+            expect(autosave.status.value).toBe('error');
+
+            // 3. AbortError -> NOT queued and never flips to offline
+            await autosave.saveNow();
+            expect(queueDriver.save).toHaveBeenCalledTimes(1);
+            expect(autosave.status.value).not.toBe('offline');
+
+            unmount();
+        });
+
+        it('surfaces restore conflict instead of overwriting when server referenceUpdatedAt is newer than queued entry', async () => {
+            setNavigatorOnLine(false);
+            const queueDriver = makeMemoryDriver();
+            const serverDriver: AutosaveDriver = {
+                save: vi.fn<AutosaveDriver['save']>(async (entry) => ({
+                    savedAt: entry.savedAt,
+                    version: entry.version,
+                })),
+                load: vi.fn(async () => null),
+                clear: vi.fn(async () => undefined),
+            };
+            const referenceUpdatedAt = ref<string | null>('2026-12-20T11:00:00.000Z');
+
+            const { autosave, unmount } = mountAutosave(
+                {
+                    formId: 'conflict-form',
+                    version: 1,
+                    config: makeAutosaveConfig({
+                        driver: 'database',
+                        endpoint: '/_form-builder/conflict-form/autosave',
+                        offlineQueue: true,
+                    }),
+                    contextToken: 'tok_conf',
+                    driver: serverDriver,
+                    referenceUpdatedAt,
+                    getValues: () => ({ title: 'Local offline edit' }),
+                },
+                queueDriver,
+            );
+
+            await autosave.saveNow();
+            expect(autosave.status.value).toBe('offline');
+
+            // Server record updated after offline edit
+            referenceUpdatedAt.value = '2026-12-20T13:00:00.000Z';
+            setNavigatorOnLine(true);
+            window.dispatchEvent(new Event('online'));
+            await flushAsync();
+            await flushAsync();
+
+            expect(serverDriver.save).not.toHaveBeenCalled();
+            expect(autosave.pendingRestore.value?.values).toEqual({
+                title: 'Local offline edit',
+            });
+            expect(autosave.status.value).toBe('idle');
+
+            unmount();
+        });
+
+        it('removes window online/offline listeners on unmount', async () => {
+            const removeSpy = vi.spyOn(window, 'removeEventListener');
+            const { unmount } = mountAutosave(
+                {
+                    formId: 'cleanup-form',
+                    version: 1,
+                    config: makeAutosaveConfig({
+                        driver: 'database',
+                        endpoint: '/_form-builder/cleanup-form/autosave',
+                        offlineQueue: true,
+                    }),
+                    contextToken: 'tok_clean',
+                    getValues: () => ({}),
+                },
+                makeMemoryDriver(),
+            );
+
+            unmount();
+            const removedEvents = removeSpy.mock.calls.map(([eventName]) => eventName);
+            expect(removedEvents).toContain('online');
+            expect(removedEvents).toContain('offline');
+            removeSpy.mockRestore();
+        });
+    });
 });

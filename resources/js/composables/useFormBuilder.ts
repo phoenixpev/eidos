@@ -31,6 +31,7 @@ import {
     formFetch,
     FormHttpError,
     isAbortError,
+    isSafeActionUrl,
     normalizePrecognitionFeedback,
     readResponseHeader,
 } from '../engine/http';
@@ -58,8 +59,11 @@ import {
 import type {
     ActionableErrorPayload,
     ActionSchema,
+    ActionVariant,
     ContainerEffectiveState,
     ContainerSchema,
+    CrossTabMessage,
+    DeferredSubmissionStatus,
     DraftRecord,
     DraftSummary,
     FieldDefaultFromConfig,
@@ -71,6 +75,7 @@ import type {
     FormBuilderRuntime,
     FormFlashPayload,
     FormPayloadTransformer,
+    FormReceiptPayload,
     FormSchema,
     FormState,
     FormSubmitMode,
@@ -79,6 +84,8 @@ import type {
     PendingAutosaveRestore,
     PostSubmitBehavior,
     PrecognitionFeedbackPayload,
+    ReceiptActionItem,
+    ReceiptSummaryItem,
     RepeaterRowScope,
     RevealPathRequest,
     SchemaNode,
@@ -94,7 +101,9 @@ import {
 import { stripExcludedPaths } from './internal/stripExcludedPaths';
 import { useAutosave } from './useAutosave';
 import { useConditions } from './useConditions';
+import { useCrossTabSync } from './useCrossTabSync';
 import { useDirtyGuard } from './useDirtyGuard';
+import { useFormHistory } from './useFormHistory';
 
 export interface UseFormBuilderOptions {
     onEvent?: <K extends keyof FormBuilderEvents>(
@@ -247,12 +256,130 @@ const POST_SUBMIT_BEHAVIORS = new Set<PostSubmitBehavior>([
     'stay_and_rehydrate',
     'reset_and_stay',
     'close_and_refresh_parent',
+    'show_receipt',
+]);
+
+const DEFERRED_SUBMISSION_STATUSES = new Set<DeferredSubmissionStatus>([
+    'queued',
+    'scheduled',
+    'processing',
+    'completed',
+    'failed',
+    'cancelled',
+]);
+
+const ACTION_VARIANTS = new Set<ActionVariant>([
+    'primary',
+    'secondary',
+    'outline',
+    'ghost',
+    'destructive',
+    'link',
 ]);
 
 function parsePostSubmitBehavior(value: unknown): PostSubmitBehavior | undefined {
     return typeof value === 'string' && POST_SUBMIT_BEHAVIORS.has(value as PostSubmitBehavior)
         ? (value as PostSubmitBehavior)
         : undefined;
+}
+
+function normalizeReceiptPayload(raw: unknown): FormReceiptPayload | null {
+    if (!isPlainObject(raw)) {
+        return null;
+    }
+    const title = typeof raw.title === 'string' && raw.title.trim().length > 0 ? raw.title : null;
+    if (!title) {
+        return null;
+    }
+
+    const status =
+        typeof raw.status === 'string' &&
+        DEFERRED_SUBMISSION_STATUSES.has(raw.status as DeferredSubmissionStatus)
+            ? (raw.status as DeferredSubmissionStatus)
+            : undefined;
+
+    const statusEndpoint =
+        typeof raw.statusEndpoint === 'string' && isSafeActionUrl(raw.statusEndpoint)
+            ? raw.statusEndpoint
+            : raw.statusEndpoint === null
+              ? null
+              : undefined;
+
+    const summary: ReceiptSummaryItem[] | undefined = Array.isArray(raw.summary)
+        ? raw.summary.filter(
+              (item): item is ReceiptSummaryItem =>
+                  isPlainObject(item) &&
+                  typeof item.label === 'string' &&
+                  typeof item.value === 'string',
+          )
+        : undefined;
+
+    const actions: ReceiptActionItem[] | undefined = Array.isArray(raw.actions)
+        ? raw.actions.flatMap((item): ReceiptActionItem[] => {
+              if (
+                  !isPlainObject(item) ||
+                  typeof item.label !== 'string' ||
+                  item.label.trim().length === 0 ||
+                  typeof item.url !== 'string' ||
+                  !isSafeActionUrl(item.url)
+              ) {
+                  return [];
+              }
+              const variant =
+                  typeof item.variant === 'string' &&
+                  ACTION_VARIANTS.has(item.variant as ActionVariant)
+                      ? (item.variant as ActionVariant)
+                      : undefined;
+              return [
+                  {
+                      label: item.label,
+                      url: item.url,
+                      ...(variant !== undefined ? { variant } : {}),
+                      ...(typeof item.external === 'boolean' ? { external: item.external } : {}),
+                  },
+              ];
+          })
+        : undefined;
+
+    return {
+        title,
+        ...(typeof raw.message === 'string' || raw.message === null
+            ? { message: raw.message }
+            : {}),
+        ...(typeof raw.reference === 'string' || raw.reference === null
+            ? { reference: raw.reference }
+            : {}),
+        ...(typeof raw.submittedAt === 'string' || raw.submittedAt === null
+            ? { submittedAt: raw.submittedAt }
+            : {}),
+        ...(status !== undefined ? { status } : {}),
+        ...(typeof raw.submissionId === 'string' || raw.submissionId === null
+            ? { submissionId: raw.submissionId }
+            : {}),
+        ...(statusEndpoint !== undefined ? { statusEndpoint } : {}),
+        ...(typeof raw.scheduledFor === 'string' || raw.scheduledFor === null
+            ? { scheduledFor: raw.scheduledFor }
+            : {}),
+        ...(summary !== undefined ? { summary } : {}),
+        ...(actions !== undefined ? { actions } : {}),
+        ...(typeof raw.allowNewSubmission === 'boolean'
+            ? { allowNewSubmission: raw.allowNewSubmission }
+            : {}),
+        ...(typeof raw.printable === 'boolean' ? { printable: raw.printable } : {}),
+    };
+}
+
+function createFallbackReceipt(message?: string | null): FormReceiptPayload {
+    return {
+        title:
+            typeof message === 'string' && message.trim().length > 0
+                ? message
+                : 'Submission received',
+        status: 'completed',
+        submittedAt: new Date().toISOString(),
+        allowNewSubmission: true,
+        printable: true,
+    };
 }
 
 function normalizeCreatedOption(raw: unknown): OptionItem | null {
@@ -550,6 +677,7 @@ function readFlashPayload(pageInput: unknown, formId: string): FormFlashPayload 
         }
 
         const createdOption = normalizeCreatedOption(raw.createdOption);
+        const receipt = normalizeReceiptPayload(raw.receipt);
         const includeFeedback = hasRawFeedbackFields(raw);
         const feedback = includeFeedback ? normalizePrecognitionFeedback(raw) : null;
 
@@ -562,6 +690,7 @@ function readFlashPayload(pageInput: unknown, formId: string): FormFlashPayload 
             reloadOnly: Array.isArray(raw.reloadOnly)
                 ? raw.reloadOnly.filter((item): item is string => typeof item === 'string')
                 : undefined,
+            ...(receipt !== null ? { receipt } : {}),
             ...(createdOption !== null ? { createdOption } : {}),
             ...(feedback !== null
                 ? {
@@ -817,6 +946,8 @@ export function useFormBuilder(
     const availableDrafts = shallowRef<readonly DraftSummary[]>([
         ...schema.value.drafts.availableDrafts,
     ]);
+    const receiptState = shallowRef<FormReceiptPayload | null>(null);
+    const remoteTabUpdate = shallowRef<CrossTabMessage | null>(null);
     const localErrors = ref<Record<string, string[]>>({});
     const warningsState = shallowRef<Record<string, string[]>>({});
     const requiredWarningsState = shallowRef<readonly string[]>([]);
@@ -994,11 +1125,33 @@ export function useFormBuilder(
         );
     });
 
+    const crossTabExcludedPaths = computed<string[]>(() => {
+        const passwordPaths = collectExcludedPaths(
+            schema.value.schema,
+            (field) => field.component === 'password',
+        );
+        return Array.from(new Set([...excludeFromAutosavePaths.value, ...passwordPaths]));
+    });
+
     const excludeFromDraftPaths = computed<string[]>(() => {
         return collectExcludedPaths(
             schema.value.schema,
             (field) => field.excludeFromDrafts === true || field.component === 'password',
         );
+    });
+
+    const crossTabSync = useCrossTabSync({
+        formId: () => schema.value.id,
+        enabled: () => schema.value.autosave.crossTabSync === true,
+        storageScope: () => schema.value.autosave.storageScope ?? null,
+        subjectKey: () => schema.value.autosave.subjectKey ?? null,
+        onMessage: (message) => {
+            if (disposed) {
+                return;
+            }
+            remoteTabUpdate.value = message;
+            emitEvent('cross-tab-update', { message });
+        },
     });
 
     const autosave = useAutosave({
@@ -1024,6 +1177,15 @@ export function useFormBuilder(
                 stepHistory.value = [entry.lastActiveStep];
                 visitedSteps.value = new Set([entry.lastActiveStep]);
                 earlyEnd.value = null;
+            }
+            history.clear(values);
+        },
+        onSaved: (entry) => {
+            if (!disposed && schema.value.autosave.crossTabSync === true) {
+                crossTabSync.broadcast('autosave_updated', {
+                    lastActiveStep: entry.lastActiveStep,
+                    values: stripExcludedPaths(entry.values, crossTabExcludedPaths.value),
+                });
             }
         },
         onStatusChange: (payload) => {
@@ -2151,6 +2313,68 @@ export function useFormBuilder(
         }
     }
 
+    const history = useFormHistory({
+        getSnapshot: () => values,
+        applySnapshot: (snapshot) => {
+            replaceReactiveObject(values, snapshot);
+            lastDefaultDeps.clear();
+            if (hasReactiveDerivations.value) {
+                runStabilization({ skipClearHidden: true });
+            }
+            if (schema.value.autosave.enabled) {
+                autosave.scheduleSave();
+            }
+        },
+        enabled: () => schema.value.ui.history?.enabled === true,
+        maxEntries: () => schema.value.ui.history?.maxEntries ?? 50,
+        debounceMs: () => schema.value.ui.history?.debounceMs ?? 300,
+    });
+
+    function clearReceipt(): void {
+        receiptState.value = null;
+    }
+
+    function dismissRemoteTabUpdate(): void {
+        remoteTabUpdate.value = null;
+        crossTabSync.clearLastMessage();
+    }
+
+    function applyRemoteTabUpdate(): void {
+        const message = remoteTabUpdate.value;
+        if (!message) {
+            return;
+        }
+        dismissRemoteTabUpdate();
+
+        if (message.type === 'draft_saved' && message.draftId) {
+            void loadDraft(message.draftId);
+            return;
+        }
+
+        if (
+            message.type === 'autosave_updated' &&
+            message.values &&
+            isPlainObject(message.values)
+        ) {
+            history.recordImmediate();
+            replaceReactiveObject(values, {
+                ...cloneValue(values),
+                ...cloneValue(message.values),
+            });
+            lastDefaultDeps.clear();
+            if (hasReactiveDerivations.value) {
+                runStabilization({ isMount: true, skipClearHidden: true });
+            }
+            if (message.lastActiveStep) {
+                activeStep.value = message.lastActiveStep;
+                stepHistory.value = [message.lastActiveStep];
+                visitedSteps.value = new Set([message.lastActiveStep]);
+                earlyEnd.value = null;
+            }
+            history.recordImmediate();
+        }
+    }
+
     function clearLiveValidationTimers(): void {
         for (const timer of liveValidationTimers.values()) {
             clearTimeout(timer);
@@ -2216,6 +2440,10 @@ export function useFormBuilder(
 
         if (schema.value.autosave.enabled && source !== 'formula') {
             autosave.scheduleSave();
+        }
+
+        if (source === 'user' || source === 'lookup') {
+            history.record();
         }
     }
 
@@ -2448,6 +2676,7 @@ export function useFormBuilder(
             pendingConfirmAction.value = null;
             pendingConfirmCallback = null;
         }
+        history.clear(values);
     }
 
     function applyPostSubmit(behavior: PostSubmitBehavior, action: ActionSchema | null | undefined, pageArg: unknown): void {
@@ -2458,6 +2687,7 @@ export function useFormBuilder(
         }
 
         void autosave.clear();
+        dismissRemoteTabUpdate();
         clearErrors();
         if (behavior !== 'reset_and_stay') {
             if (flash && hasRawFeedbackFields(flash)) {
@@ -2487,6 +2717,7 @@ export function useFormBuilder(
                     initialSnapshot.value = cloneValue(values);
                 }
             }
+            history.clear(values);
             dirtyGuard.resetBypass();
         } else if (behavior === 'reset_and_stay') {
             if (flash?.initialValues) {
@@ -2503,6 +2734,18 @@ export function useFormBuilder(
                 didReload = true;
             }
         }
+
+        const flashReceipt = flash?.receipt ?? null;
+        if (behavior === 'show_receipt' || flashReceipt !== null) {
+            const resolvedReceipt = flashReceipt ?? createFallbackReceipt(flash?.message);
+            receiptState.value = resolvedReceipt;
+            emitEvent('receipt-shown', {
+                formId: schema.value.id,
+                receipt: resolvedReceipt,
+            });
+        }
+
+        crossTabSync.broadcast('form_submitted');
 
         if (didReload) {
             markSubmitActionReloaded(schema.value.id);
@@ -2558,6 +2801,7 @@ export function useFormBuilder(
             }
 
             void autosave.clear();
+            dismissRemoteTabUpdate();
             clearErrors();
 
             const behavior: PostSubmitBehavior =
@@ -2591,6 +2835,7 @@ export function useFormBuilder(
                         initialSnapshot.value = cloneValue(values);
                     }
                 }
+                history.clear(values);
             } else if (behavior === 'reset_and_stay') {
                 if (isPlainObject(payload.initialValues)) {
                     initialSnapshot.value = cloneValue(payload.initialValues);
@@ -2601,6 +2846,22 @@ export function useFormBuilder(
                 // so nested createOptionForm modals never reload or unlock the parent form.
                 options.onCloseModal?.();
             }
+
+            const payloadReceipt = normalizeReceiptPayload(payload.receipt);
+            if (behavior === 'show_receipt' || payloadReceipt !== null) {
+                const resolvedReceipt =
+                    payloadReceipt ??
+                    createFallbackReceipt(
+                        typeof payload.message === 'string' ? payload.message : null,
+                    );
+                receiptState.value = resolvedReceipt;
+                emitEvent('receipt-shown', {
+                    formId: schema.value.id,
+                    receipt: resolvedReceipt,
+                });
+            }
+
+            crossTabSync.broadcast('form_submitted');
 
             const createdOption = normalizeCreatedOption(payload.createdOption);
             emitEvent('submit-success', {
@@ -3066,6 +3327,10 @@ export function useFormBuilder(
                     availableDrafts.value = [summary, ...availableDrafts.value];
                 }
                 emitEvent('draft-saved', { draft });
+                crossTabSync.broadcast('draft_saved', {
+                    draftId: draft.id,
+                    lastActiveStep: draft.lastActiveStep,
+                });
             }
             return draft;
         } catch (err) {
@@ -3118,6 +3383,7 @@ export function useFormBuilder(
                     visitedSteps.value = new Set([draft.lastActiveStep]);
                     earlyEnd.value = null;
                 }
+                history.clear(values);
             }
             return draft;
         } catch {
@@ -3288,6 +3554,14 @@ export function useFormBuilder(
 
     // React to external schema prop replacement (e.g., Inertia re-render with updated token/values)
     watch(
+        () => schema.value.id,
+        () => {
+            receiptState.value = null;
+            dismissRemoteTabUpdate();
+        },
+    );
+
+    watch(
         () => schema.value.contextToken,
         (nextToken) => {
             if (nextToken && nextToken !== contextToken.value) {
@@ -3398,6 +3672,12 @@ export function useFormBuilder(
         activeDraftId: readonly(activeDraftId),
         pendingConfirmAction: computed(() => pendingConfirmAction.value),
         autosave,
+        receipt: computed<FormReceiptPayload | null>(() => receiptState.value),
+        clearReceipt,
+        history,
+        remoteTabUpdate: computed<CrossTabMessage | null>(() => remoteTabUpdate.value),
+        applyRemoteTabUpdate,
+        dismissRemoteTabUpdate,
         emitEvent,
         getValue,
         setValue,

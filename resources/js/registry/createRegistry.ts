@@ -1,5 +1,6 @@
 import type { Component } from 'vue';
 import {
+    indexedDbAutosaveDriver,
     localStorageAutosaveDriver,
     nullAutosaveDriver,
     serverAutosaveDriver,
@@ -50,6 +51,7 @@ export function createRegistry(options: FormBuilderPluginOptions = {}): FormBuil
     const autosaveDrivers = new Map<string, AutosaveDriver>([
         ['local_storage', localStorageAutosaveDriver],
         ['session_storage', sessionStorageAutosaveDriver],
+        ['indexed_db', indexedDbAutosaveDriver],
         ['database', serverAutosaveDriver],
         ['cache', serverAutosaveDriver],
         ['null', nullAutosaveDriver],

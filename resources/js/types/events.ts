@@ -1,5 +1,5 @@
-import type { AutosaveStatusState } from './runtime';
-import type { DraftRecord, OptionItem, PostSubmitBehavior } from './schema';
+import type { AutosaveStatusState, CrossTabMessage } from './runtime';
+import type { DraftRecord, FormReceiptPayload, OptionItem, PostSubmitBehavior } from './schema';
 
 export interface FormBuilderEvents {
     'field-change': [payload: { path: string; value: unknown; previousValue: unknown }];
@@ -55,6 +55,8 @@ export interface FormBuilderEvents {
             action: 'submit' | 'next_step' | 'save_draft' | 'cancel' | string;
         },
     ];
+    'cross-tab-update': [payload: { message: CrossTabMessage }];
+    'receipt-shown': [payload: { formId: string; receipt: FormReceiptPayload }];
 }
 
 export type FormBuilderEventName = keyof FormBuilderEvents;

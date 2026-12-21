@@ -60,4 +60,6 @@ export const DATA_SLOT = {
     fieldInline: 'field-inline',
     blockBuilder: 'block-builder',
     blockBuilderItem: 'block-builder-item',
+    receiptView: 'receipt-view',
+    crossTabBanner: 'cross-tab-banner',
 } as const;

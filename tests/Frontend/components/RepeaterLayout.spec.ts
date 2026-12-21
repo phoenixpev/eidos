@@ -1,12 +1,14 @@
 import { mount, type VueWrapper } from '@vue/test-utils';
 import { nextTick } from 'vue';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import FormRenderer from '@/components/core/FormRenderer.vue';
 import type { FormSchema } from '@/types';
 
 function makeRepeaterSchema(
     initialItems: Array<Record<string, unknown>>,
     propsOverrides: Record<string, unknown> = {},
+    component: 'repeater' | 'table_repeater' = 'repeater',
+    historyEnabled = false,
 ): FormSchema {
     return {
         id: 'invoice-form',
@@ -28,6 +30,7 @@ function makeRepeaterSchema(
             wizardNavigation: 'linear',
             errorDisplay: { strategy: 'first', placement: 'inline' },
             modal: { size: 'lg', side: 'right', hideTitle: false },
+            history: { enabled: historyEnabled, maxEntries: 50, debounceMs: 300 },
         },
         validation: {
             mode: 'on_submit',
@@ -58,7 +61,7 @@ function makeRepeaterSchema(
         schema: [
             {
                 nodeType: 'container',
-                component: 'repeater',
+                component,
                 name: 'items',
                 path: 'items',
                 label: 'Line Items',
@@ -312,4 +315,106 @@ describe('RepeaterLayout', () => {
         expect(strip.text()).toContain('At least two items are required.');
         expect(wrapper.get('[data-slot="repeater"]').attributes('data-invalid')).toBe('true');
     });
+
+    it.each(['repeater', 'table_repeater'] as const)(
+        'imports CSV file rows in %s, caps at maxItems, announces status politely, and records one undoable history step',
+        async (component) => {
+            const wrapper = track(
+                mount(FormRenderer, {
+                    props: {
+                        schema: makeRepeaterSchema(
+                            [{ title: 'Existing Row', usd_note: '' }],
+                            { csvImportable: true, maxItems: 3 },
+                            component,
+                            true,
+                        ),
+                    },
+                }),
+            );
+            await flush();
+
+            const importBtn = wrapper.find('[data-repeater-action="import-csv"]');
+            expect(importBtn.exists()).toBe(true);
+
+            const csvText = 'title,usd_note\nRow A,=SUM(1+1)\nRow B,Note B\nRow C,Skipped\n';
+            const csvFile = {
+                name: 'rows.csv',
+                size: csvText.length,
+                type: 'text/csv',
+                text: vi.fn(async () => csvText),
+            };
+
+            const fileInput = wrapper.get<HTMLInputElement>('[data-repeater-csv-input]');
+            Object.defineProperty(fileInput.element, 'files', {
+                configurable: true,
+                value: [csvFile],
+            });
+            await fileInput.trigger('change');
+            await flush();
+            await flush();
+
+            const runtime = wrapper.vm.runtime;
+            const rows = runtime.getValue('items') as Array<Record<string, unknown>>;
+            expect(rows).toHaveLength(3);
+            expect(rows[1]).toMatchObject({ title: 'Row A', usd_note: 'SUM(1+1)' });
+            expect(rows[2]).toMatchObject({ title: 'Row B', usd_note: 'Note B' });
+
+            const status = wrapper.get('[data-repeater-csv-status]');
+            expect(status.attributes('role')).toBe('status');
+            expect(status.attributes('aria-live')).toBe('polite');
+            expect(status.text()).toContain('Imported 2 rows.');
+            expect(status.text()).toContain('1 row was skipped due to the row limit.');
+            expect(status.text()).toContain('Sanitized 1 potential formula cell.');
+
+            // Entire CSV import reverts in one atomic undo step
+            expect(runtime.history.undo()).toBe(true);
+            await flush();
+            expect(runtime.getValue('items')).toEqual([{ title: 'Existing Row', usd_note: '' }]);
+        },
+    );
+
+    it.each(['repeater', 'table_repeater'] as const)(
+        'handles multi-cell TSV paste while ignoring single-cell paste in %s',
+        async (component) => {
+            const wrapper = track(
+                mount(FormRenderer, {
+                    props: {
+                        schema: makeRepeaterSchema(
+                            [{ title: 'Row 0', usd_note: '' }],
+                            { csvImportable: true, maxItems: 5, csvMaxRows: 2 },
+                            component,
+                        ),
+                    },
+                }),
+            );
+            await flush();
+
+            const input = wrapper.get('[data-repeater-index="0"] input[name="items.0.title"]');
+
+            // Single-cell plain paste (no \t or \n) must NOT be intercepted
+            const singleEvent = new Event('paste', { bubbles: true, cancelable: true });
+            Object.defineProperty(singleEvent, 'clipboardData', {
+                value: { getData: () => 'Acme Corp, Inc.' },
+            });
+            input.element.dispatchEvent(singleEvent);
+            await flush();
+            expect(singleEvent.defaultPrevented).toBe(false);
+            expect(wrapper.vm.runtime.getValue('items')).toHaveLength(1);
+
+            // Multi-cell TSV paste IS intercepted and appended (capped by csvMaxRows: 2)
+            const multiEvent = new Event('paste', { bubbles: true, cancelable: true });
+            Object.defineProperty(multiEvent, 'clipboardData', {
+                value: { getData: () => 'Alpha\tNote 1\nBeta\tNote 2\nGamma\tSkipped' },
+            });
+            input.element.dispatchEvent(multiEvent);
+            await flush();
+            expect(multiEvent.defaultPrevented).toBe(true);
+
+            const rows = wrapper.vm.runtime.getValue('items') as Array<Record<string, unknown>>;
+            expect(rows).toHaveLength(3);
+            expect(rows[1]).toMatchObject({ title: 'Alpha', usd_note: 'Note 1' });
+            expect(rows[2]).toMatchObject({ title: 'Beta', usd_note: 'Note 2' });
+            expect(wrapper.get('[data-repeater-csv-status]').text()).toContain('Imported 2 rows.');
+        },
+    );
 });

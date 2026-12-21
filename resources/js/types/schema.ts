@@ -98,7 +98,8 @@ export type PostSubmitBehavior =
     | 'redirect'
     | 'stay_and_rehydrate'
     | 'reset_and_stay'
-    | 'close_and_refresh_parent';
+    | 'close_and_refresh_parent'
+    | 'show_receipt';
 
 export type WizardNavigation = 'linear' | 'free';
 
@@ -143,6 +144,7 @@ export type HttpMethod =
 export type AutosaveDriverType =
     | 'local_storage'
     | 'session_storage'
+    | 'indexed_db'
     | 'database'
     | 'cache'
     | 'null';
@@ -544,6 +546,12 @@ export interface BlockItemPayload {
     [key: string]: unknown;
 }
 
+export interface FormHistoryUiConfig {
+    enabled: boolean;
+    maxEntries: number;
+    debounceMs: number;
+}
+
 export interface FormUiConfig {
     theme: ThemePreset;
     density: Density;
@@ -564,6 +572,7 @@ export interface FormUiConfig {
     filter?: FormFilterConfig;
     bulkEdit?: FormBulkEditConfig;
     conversational?: FormConversationalConfig;
+    history?: FormHistoryUiConfig;
 }
 
 export interface FormValidationConfig {
@@ -581,7 +590,21 @@ export interface FormAutosaveConfig {
     endpoint: string | null;
     ttlHours: number;
     storageScope?: string | null;
+    subjectKey?: string | null;
+    offlineQueue?: boolean;
+    crossTabSync?: boolean;
     pendingRestore: PendingAutosaveRestore | null;
+}
+
+export interface FormTemplatesConfig {
+    enabled: boolean;
+    allowShared: boolean;
+    endpoint: string | null;
+}
+
+export interface FormRevisionsConfig {
+    enabled: boolean;
+    endpoint: string | null;
 }
 
 export interface FormDraftsConfig {
@@ -613,6 +636,43 @@ export interface FormSchema {
     schema: SchemaNode[];
     actions: ActionAreaSchema;
     computedVariables?: ComputedVariableSchema[];
+    templates?: FormTemplatesConfig;
+    revisions?: FormRevisionsConfig;
+}
+
+export type DeferredSubmissionStatus =
+    | 'queued'
+    | 'scheduled'
+    | 'processing'
+    | 'completed'
+    | 'failed'
+    | 'cancelled';
+
+export interface ReceiptSummaryItem {
+    label: string;
+    value: string;
+}
+
+export interface ReceiptActionItem {
+    label: string;
+    url: string;
+    variant?: ActionVariant;
+    external?: boolean;
+}
+
+export interface FormReceiptPayload {
+    title: string;
+    message?: string | null;
+    reference?: string | null;
+    submittedAt?: string | null;
+    status?: DeferredSubmissionStatus;
+    submissionId?: string | null;
+    statusEndpoint?: string | null;
+    scheduledFor?: string | null;
+    summary?: ReceiptSummaryItem[];
+    actions?: ReceiptActionItem[];
+    allowNewSubmission?: boolean;
+    printable?: boolean;
 }
 
 export interface FormFlashPayload {
@@ -622,6 +682,7 @@ export interface FormFlashPayload {
     contextToken?: string;
     message?: string;
     reloadOnly?: string[];
+    receipt?: FormReceiptPayload | null;
     createdOption?: OptionItem | null;
     warnings?: Record<string, string[]>;
     requiredWarnings?: string[];
