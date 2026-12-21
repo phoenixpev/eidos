@@ -1150,7 +1150,7 @@ describe('FieldReviewBadge', () => {
                         FieldWrapper,
                         { field, id: 'accept-terms-id', inlineLabel: true },
                         {
-                            default: ({ id }) =>
+                            default: ({ id }: { id: string }) =>
                                 h('input', {
                                     id,
                                     type: 'checkbox',
