@@ -1243,6 +1243,16 @@ describe('SelectField', () => {
             expect(document.body.querySelector('[role="listbox"]')).not.toBeNull();
         });
         expect(document.body.querySelector('[data-slot="create-option-button"]')).not.toBeNull();
+        expect(
+            (document.body.querySelector('[role="dialog"]') as HTMLElement | null)?.style.zIndex,
+        ).toBe('68');
+        expect(
+            (
+                document.body.querySelector(
+                    '[data-reka-popper-content-wrapper]',
+                ) as HTMLElement | null
+            )?.style.zIndex,
+        ).toBe('68');
     });
 
     it('hides + Create new when createOptionForm is null, disabled, or readonly (canEdit false)', async () => {
