@@ -328,7 +328,7 @@ it('records an append-only consent snapshot with hashed IP, sanitized/truncated 
     ]);
 
     // Model-bound form records subject_type and subject_id accurately while keeping consent checkbox dehydrated(false).
-    $project = Project::query()->create(['title' => 'Original Project']);
+    $project = Project::query()->create(['title' => 'Original Project'])->refresh();
     $projectToken = ConsentTestProjectForm::make()
         ->forRecord($project)
         ->toInertiaProps(consentTestRequestFor($user, 'tenant-a'))['contextToken'];
