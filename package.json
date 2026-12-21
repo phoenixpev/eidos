@@ -25,7 +25,8 @@
     "scripts": {
         "build": "vite build",
         "typecheck": "vue-tsc --noEmit",
-        "test": "vitest run"
+        "test": "vitest run",
+        "prepublishOnly": "pnpm exec vue-tsc --noEmit && pnpm run build"
     },
     "dependencies": {
         "clsx": "^2.1.1",
