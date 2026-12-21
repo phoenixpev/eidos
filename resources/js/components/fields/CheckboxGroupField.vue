@@ -500,6 +500,7 @@ watch(selectedScalarValues, (next) => {
 
                 <span
                     v-if="exclusiveOptions.size > 0"
+                    data-slot="exclusive-status"
                     class="sr-only"
                     role="status"
                     aria-live="polite"
