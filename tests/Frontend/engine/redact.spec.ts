@@ -243,6 +243,72 @@ describe('collectRedactedPaths', () => {
 
         expect(collectRedactedPaths(schema)).toEqual(['pw']);
     });
+
+    it('collects fields marked with props.sensitive === true across top-level, repeaters, and block_builder', () => {
+        const schema = makeSchema({
+            schema: [
+                makeField({
+                    name: 'api_key',
+                    path: 'api_key',
+                    component: 'text',
+                    props: { sensitive: true },
+                }),
+                makeField({
+                    name: 'public_note',
+                    path: 'public_note',
+                    component: 'text',
+                    props: { sensitive: false },
+                }),
+                makeContainer({
+                    component: 'repeater',
+                    name: 'tokens',
+                    path: 'tokens',
+                    children: [
+                        makeField({
+                            name: 'value',
+                            path: '$.value',
+                            component: 'text',
+                            props: { sensitive: true },
+                        }),
+                    ],
+                }),
+                makeContainer({
+                    component: 'block_builder',
+                    name: 'blocks',
+                    path: 'blocks',
+                    props: {
+                        typeKey: 'type',
+                        dataKey: 'data',
+                        blocks: [
+                            {
+                                type: 'auth',
+                                label: 'Auth',
+                                description: null,
+                                icon: null,
+                                maxInstances: null,
+                                conditions: { visible: null },
+                                children: [
+                                    makeField({
+                                        name: 'bearer',
+                                        path: '$.bearer',
+                                        component: 'text',
+                                        props: { sensitive: true },
+                                    }),
+                                ],
+                            },
+                        ],
+                    },
+                    children: [],
+                }),
+            ],
+        });
+
+        expect(collectRedactedPaths(schema)).toEqual([
+            'api_key',
+            'tokens.*.value',
+            'blocks.*.data.bearer',
+        ]);
+    });
 });
 
 describe('isPathRedacted', () => {

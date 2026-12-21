@@ -110,7 +110,11 @@ export {
 export { default as FormField } from './components/core/FormField.vue';
 export { default as FormNode } from './components/core/FormNode.vue';
 export { default as FormWizard } from './components/core/FormWizard.vue';
-export { default as FormModal } from './components/core/FormModal.vue';
+export {
+    default as FormModal,
+    FORM_MODAL_DEPTH_KEY,
+    MAX_MODAL_NESTING_DEPTH,
+} from './components/core/FormModal.vue';
 export { default as FormView } from './components/core/FormView.vue';
 export { default as AutosaveBanner } from './components/core/AutosaveBanner.vue';
 export { default as AutosaveStatus } from './components/core/AutosaveStatus.vue';

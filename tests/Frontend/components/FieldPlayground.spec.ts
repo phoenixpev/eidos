@@ -1,6 +1,6 @@
 import { mount } from '@vue/test-utils';
 import { describe, expect, it } from 'vitest';
-import { defineComponent, h } from 'vue';
+import { defineComponent, h, nextTick } from 'vue';
 import FieldPlayground, {
     type PlaygroundFieldEntry,
     type PlaygroundPayload,
@@ -169,29 +169,45 @@ describe('FieldPlayground', () => {
 
     it('filters by search, category, and state, and supports empty-state reset', async () => {
         const wrapper = mount(FieldPlayground, {
+            attachTo: document.body,
             props: { payload: makePayload() },
             global: { plugins: [createFormBuilder()] },
         });
 
-        await wrapper.find('[data-slot="playground-category"]').setValue('custom');
-        expect(wrapper.findAll('[data-playground-field]')).toHaveLength(2);
+        try {
+            await wrapper.find('[data-slot="playground-category"]').setValue('custom');
+            expect(wrapper.findAll('[data-playground-field]')).toHaveLength(2);
 
-        await wrapper.find('[data-slot="playground-search"]').setValue('no-such-field-xyz');
-        expect(wrapper.findAll('[data-playground-field]')).toHaveLength(0);
-        expect(wrapper.text()).toContain('No fields match your current filters.');
+            await wrapper.find('[data-slot="playground-search"]').setValue('no-such-field-xyz');
+            expect(wrapper.findAll('[data-playground-field]')).toHaveLength(0);
+            expect(wrapper.text()).toContain('No fields match your current filters.');
 
-        // Click explicit Reset filters button inside empty state
-        const resetBtn = wrapper.findAll('button').find((b) => b.text() === 'Reset filters');
-        expect(resetBtn).toBeDefined();
-        await resetBtn!.trigger('click');
-        expect(wrapper.findAll('[data-playground-field]')).toHaveLength(4);
+            // Click explicit Reset filters button inside empty state and verify focus returns to search input
+            const resetBtn = wrapper.findAll('button').find((b) => b.text() === 'Reset filters');
+            expect(resetBtn).toBeDefined();
+            await resetBtn!.trigger('click');
+            await nextTick();
+            expect(wrapper.findAll('[data-playground-field]')).toHaveLength(4);
+            expect(document.activeElement).toBe(
+                wrapper.find('[data-slot="playground-search"]').element,
+            );
 
-        await wrapper.find('[data-slot="playground-state-filter"]').setValue('error');
-        const textStates = wrapper
-            .find('[data-slot="playground-field-text"]')
-            .findAll('[data-playground-state]');
-        expect(textStates).toHaveLength(1);
-        expect(textStates[0]?.attributes('data-playground-state')).toBe('error');
+            await wrapper.find('[data-slot="playground-state-filter"]').setValue('error');
+            const textStates = wrapper
+                .find('[data-slot="playground-field-text"]')
+                .findAll('[data-playground-state]');
+            expect(textStates).toHaveLength(1);
+            expect(textStates[0]?.attributes('data-playground-state')).toBe('error');
+
+            // Verify every <th> in Registered Forms table has scope="col"
+            const headers = wrapper.findAll('section[aria-label="Registered forms"] th');
+            expect(headers.length).toBe(5);
+            for (const th of headers) {
+                expect(th.attributes('scope')).toBe('col');
+            }
+        } finally {
+            wrapper.unmount();
+        }
     });
 
     it('switches theme, density, and scoped dark preview without mutating documentElement', async () => {

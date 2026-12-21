@@ -5,6 +5,18 @@ import { computed, effectScope, nextTick, onScopeDispose, shallowRef } from 'vue
 import MultiSelectField from '@/components/fields/MultiSelectField.vue';
 import SelectField from '@/components/fields/SelectField.vue';
 import {
+    FORM_MODAL_DEPTH_KEY as MODAL_DEPTH_KEY_FROM_SFC,
+    MAX_MODAL_NESTING_DEPTH as MAX_DEPTH_FROM_SFC,
+} from '@/components/core/FormModal.vue';
+import {
+    FORM_MODAL_DEPTH_KEY,
+    MAX_MODAL_NESTING_DEPTH,
+    SelectField as SelectFieldFromIndex,
+    MultiSelectField as MultiSelectFieldFromIndex,
+    ComboboxField as ComboboxFieldFromIndex,
+    BlockBuilderLayout as BlockBuilderLayoutFromIndex,
+} from '@/index';
+import {
     DEFAULT_VIRTUAL_THRESHOLD,
     registerVirtualizer,
     resetVirtualizerCacheForTests,
@@ -570,5 +582,195 @@ describe('useVirtualOptions', () => {
         );
         expect(loadMoreBtn).toBeDefined();
         expect(listbox.contains(loadMoreBtn!)).toBe(false);
+    });
+
+    it('re-exports FORM_MODAL_DEPTH_KEY and MAX_MODAL_NESTING_DEPTH from package index', () => {
+        expect(FORM_MODAL_DEPTH_KEY).toBe(MODAL_DEPTH_KEY_FROM_SFC);
+        expect(MAX_MODAL_NESTING_DEPTH).toBe(MAX_DEPTH_FROM_SFC);
+        expect(SelectFieldFromIndex).toBe(SelectField);
+        expect(MultiSelectFieldFromIndex).toBe(MultiSelectField);
+        expect(ComboboxFieldFromIndex).toBeDefined();
+        expect(BlockBuilderLayoutFromIndex).toBeDefined();
+    });
+
+    it('recovers virtualized focus via requestAnimationFrame when option mounts late and cancels pending RAF on unmount', async () => {
+        const queuedRafs = new Map<number, FrameRequestCallback>();
+        let rafSeq = 1;
+        vi.stubGlobal(
+            'requestAnimationFrame',
+            vi.fn((cb: FrameRequestCallback) => {
+                const id = rafSeq++;
+                queuedRafs.set(id, cb);
+                return id;
+            }),
+        );
+        const cancelSpy = vi.fn((id: number) => {
+            queuedRafs.delete(id);
+        });
+        vi.stubGlobal('cancelAnimationFrame', cancelSpy);
+
+        // Return a virtualizer that initially omits index 0, then renders it on demand.
+        let renderOptionRow = false;
+        const dynamicVirt: UseVirtualizerFn = (options) =>
+            computed(() => ({
+                getVirtualItems: () =>
+                    renderOptionRow
+                        ? [
+                              {
+                                  key: 0,
+                                  index: 0,
+                                  start: 0,
+                                  end: 36,
+                                  size: 36,
+                              },
+                          ]
+                        : [],
+                getTotalSize: () => options.value.count * 36,
+                scrollToIndex: vi.fn(),
+                measure: vi.fn(),
+            }));
+
+        registerVirtualizer(dynamicVirt);
+        mockElementLayout(320, 240);
+
+        const wrapper = track(
+            mount(SelectField, {
+                attachTo: document.body,
+                props: {
+                    field: makeField('select', makeOptions(80), {
+                        props: { searchable: false },
+                    }),
+                    modelValue: null,
+                    id: 'sel-virt-focus',
+                    errors: [],
+                    disabled: false,
+                    readonly: false,
+                    required: false,
+                    loading: false,
+                },
+            }),
+        );
+
+        await wrapper.get('button#sel-virt-focus').trigger('click');
+        await flushMicrotasks();
+
+        // Drain initial open RAFs while option 0 is not rendered yet; focusActiveOption should schedule a retry RAF.
+        const initialIds = Array.from(queuedRafs.keys());
+        for (const id of initialIds) {
+            const cb = queuedRafs.get(id);
+            queuedRafs.delete(id);
+            cb?.(performance.now());
+        }
+        await flushMicrotasks();
+
+        expect(queuedRafs.size).toBeGreaterThan(0);
+
+        // Option 0 mounts before retry RAF fires; running the retry focuses it.
+        renderOptionRow = true;
+        wrapper.vm.$forceUpdate();
+        const retryIds = Array.from(queuedRafs.keys());
+        expect(retryIds.length).toBeGreaterThan(0);
+        // Trigger a re-measure by updating active options via ArrowDown or mounting directly.
+        const optEl = document.createElement('button');
+        optEl.id = 'sel-virt-focus-listbox-opt-0';
+        const listbox = document.body.querySelector('[role="listbox"]') as HTMLElement;
+        listbox.appendChild(optEl);
+
+        for (const id of retryIds) {
+            const cb = queuedRafs.get(id);
+            queuedRafs.delete(id);
+            cb?.(performance.now());
+        }
+        expect(document.activeElement).toBe(optEl);
+
+        // Trigger another missing-element retry on ArrowDown and verify unmount cancels pending RAF.
+        optEl.remove();
+        renderOptionRow = false;
+        const listboxEvt = new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true });
+        listbox.dispatchEvent(listboxEvt);
+        await flushMicrotasks();
+
+        const pendingBeforeUnmount = queuedRafs.size;
+        expect(pendingBeforeUnmount).toBeGreaterThan(0);
+        wrapper.unmount();
+        expect(cancelSpy).toHaveBeenCalled();
+        expect(queuedRafs.size).toBe(0);
+    });
+
+    it('recovers MultiSelectField focus when virtualization activates while open and non-searchable', async () => {
+        const queuedRafs = new Map<number, FrameRequestCallback>();
+        let rafSeq = 1;
+        vi.stubGlobal(
+            'requestAnimationFrame',
+            vi.fn((cb: FrameRequestCallback) => {
+                const id = rafSeq++;
+                queuedRafs.set(id, cb);
+                return id;
+            }),
+        );
+        const cancelSpy = vi.fn((id: number) => {
+            queuedRafs.delete(id);
+        });
+        vi.stubGlobal('cancelAnimationFrame', cancelSpy);
+
+        const fakeVirt = createFakeVirtualizer();
+        registerVirtualizer(fakeVirt.fn);
+        mockElementLayout(320, 240);
+
+        const wrapper = track(
+            mount(MultiSelectField, {
+                attachTo: document.body,
+                props: {
+                    // Start at 50 options (non-virtualized)
+                    field: makeField('multi-select', makeOptions(50), {
+                        props: { searchable: false },
+                    }),
+                    modelValue: [],
+                    id: 'multi-virt-focus',
+                    errors: [],
+                    disabled: false,
+                    readonly: false,
+                    required: false,
+                    loading: false,
+                },
+            }),
+        );
+
+        await wrapper.get('button#multi-virt-focus').trigger('click');
+        await flushMicrotasks();
+
+        // Drain initial open RAFs
+        for (const id of Array.from(queuedRafs.keys())) {
+            const cb = queuedRafs.get(id);
+            queuedRafs.delete(id);
+            cb?.(performance.now());
+        }
+        await flushMicrotasks();
+
+        // Drop focus to body and cross the threshold (50 -> 80) so virtual.isVirtualized flips true
+        (document.activeElement as HTMLElement | null)?.blur?.();
+        expect(document.activeElement).toBe(document.body);
+
+        await wrapper.setProps({
+            field: makeField('multi-select', makeOptions(80), {
+                props: { searchable: false },
+            }),
+        });
+        await flushMicrotasks();
+
+        // Drain any retry RAFs scheduled after virtualization activated
+        for (const id of Array.from(queuedRafs.keys())) {
+            const cb = queuedRafs.get(id);
+            queuedRafs.delete(id);
+            cb?.(performance.now());
+        }
+        await flushMicrotasks();
+
+        const firstVirtualOpt = document.getElementById('multi-virt-focus-listbox-opt-0');
+        expect(firstVirtualOpt).not.toBeNull();
+        expect(document.activeElement).toBe(firstVirtualOpt);
+
+        wrapper.unmount();
+        expect(queuedRafs.size).toBe(0);
     });
 });
