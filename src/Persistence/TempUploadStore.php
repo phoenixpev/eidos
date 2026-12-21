@@ -640,7 +640,12 @@ final class TempUploadStore
             return null;
         }
 
-        return $ledger->findByToken($token, $owner);
+        $record = $ledger->findByToken($token, $owner);
+        if (! $record instanceof TempUpload || $record->expires_at->isPast()) {
+            return null;
+        }
+
+        return $record;
     }
 
     /**
@@ -693,6 +698,7 @@ final class TempUploadStore
             || ! hash_equals($tokenHash, $record->token_hash)
             || ! hash_equals($ownerKeyHash, $record->owner_key_hash)
             || ! hash_equals($formId, $record->form_key)
+            || $record->expires_at->isPast()
         ) {
             return null;
         }
@@ -735,7 +741,7 @@ final class TempUploadStore
                 ->where('form_key', $formId)
                 ->first();
 
-            if (! $record instanceof TempUpload || $record->tenant_id === null) {
+            if (! $record instanceof TempUpload || $record->tenant_id === null || $record->expires_at->isPast()) {
                 return null;
             }
 
@@ -779,7 +785,12 @@ final class TempUploadStore
             ? $record->tenant_id === null
             : ($record->tenant_id !== null && hash_equals($normalizedTenantId, $record->tenant_id));
 
-        if (! $tenantMatches || ! hash_equals($tokenHash, $record->token_hash) || ! hash_equals($formId, $record->form_key)) {
+        if (
+            ! $tenantMatches
+            || ! hash_equals($tokenHash, $record->token_hash)
+            || ! hash_equals($formId, $record->form_key)
+            || $record->expires_at->isPast()
+        ) {
             return null;
         }
 
