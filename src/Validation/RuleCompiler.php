@@ -651,7 +651,7 @@ final class RuleCompiler
 
             $normalizedRules = is_string($rawRules)
                 ? array_values(array_filter(explode('|', $rawRules), static fn (string $rule): bool => $rule !== ''))
-                : array_values($rawRules);
+                : $rawRules;
 
             if ($normalizedRules === []) {
                 continue;
@@ -877,9 +877,7 @@ final class RuleCompiler
             return null;
         }
 
-        $translator = $container->make('translator');
-
-        return $translator instanceof Translator ? $translator : null;
+        return $container->make('translator');
     }
 
     /**

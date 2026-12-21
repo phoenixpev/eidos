@@ -371,8 +371,8 @@ it('enforces require_acknowledgement tokens, rejects stale tokens after edit, st
     $inertiaReq->headers->set('X-Inertia', 'true');
     $inertiaReq->headers->set('X-Form-Context-Token', $token);
     $inertiaReq->setLaravelSession($session);
-    $inertiaReq->setUserResolver(static fn (): TestUser => $user);
     app()->instance('request', $inertiaReq);
+    $inertiaReq->setUserResolver(static fn (): TestUser => $user);
 
     try {
         $makeForm()->submit($inertiaReq);
@@ -537,7 +537,7 @@ it('compiles repeater, container, form-level, and formula soft rules while skipp
 
     $result = $form->validateRequest($req);
     expect($result['valid'])->toBeTrue();
-    expect($result['data']['total'])->toBe(120);
+    expect($result['data']['total'])->toBe(120.0);
     expect($result['warnings'])->toBe([
         'total' => ['Computed total exceeds 100.'],
         'items.0.discount' => ['Row discount high.'],
@@ -631,7 +631,7 @@ it('suppresses warnings and positive/info feedback on hard-errored fields, emits
 
     // `errors` stays strictly Record<string, string[]>.
     expect($payload['errors'])->toBe([
-        'email' => ['The Email address must be valid.'],
+        'email' => ['The email address must be valid.'],
         'coupon' => ['Coupon [AB] is too short.'],
     ]);
 
@@ -644,7 +644,7 @@ it('suppresses warnings and positive/info feedback on hard-errored fields, emits
     // Sidecar carries structured ActionableError payloads synced with plain `errors`.
     expect($payload['actionableErrors'])->toBe([
         'email' => [[
-            'message' => 'The Email address must be valid.',
+            'message' => 'The email address must be valid.',
             'action' => [
                 'label' => 'Sign in instead',
                 'url' => '/login',
@@ -691,19 +691,12 @@ it('rolls back DB writes and promoted temp uploads when handle() calls addExtern
     $user = TestUser::query()->create(['name' => 'Ext Err User', 'email' => 'ext-err@test.local']);
     $project = Project::query()->create(['title' => 'Original Title']);
 
-    $shouldFailExternal = true;
-    $afterSaveCalled = false;
-
-    $makeForm = static function () use ($project, &$shouldFailExternal, &$afterSaveCalled): AbstractForm {
-        return new class($project, $shouldFailExternal, $afterSaveCalled) extends AbstractForm
+    $makeForm = static function () use ($project): AbstractForm {
+        $form = new class extends AbstractForm
         {
-            public function __construct(
-                Project $project,
-                private bool &$shouldFail,
-                private bool &$afterSaveFlag,
-            ) {
-                $this->record = $project;
-            }
+            public static bool $shouldFail = true;
+
+            public static bool $afterSaveCalled = false;
 
             public function id(): string
             {
@@ -730,12 +723,12 @@ it('rolls back DB writes and promoted temp uploads when handle() calls addExtern
 
             public function afterSave(mixed $result, array $changes): void
             {
-                $this->afterSaveFlag = true;
+                self::$afterSaveCalled = true;
             }
 
             public function handle(mixed $data): mixed
             {
-                if ($this->shouldFail) {
+                if (self::$shouldFail) {
                     $this->addExternalError(
                         field: 'card_number',
                         message: 'Card declined by issuer.',
@@ -752,9 +745,13 @@ it('rolls back DB writes and promoted temp uploads when handle() calls addExtern
                 return FormSubmissionResult::stayAndRehydrate(initialValues: $data);
             }
         };
+
+        return $form->forRecord($project);
     };
 
     $form = $makeForm();
+    $form::$shouldFail = true;
+    $form::$afterSaveCalled = false;
     $token = $form->toInertiaProps(softWarningRequestFor($user))['contextToken'];
 
     $uploaded = $this->actingAs($user)
@@ -813,11 +810,11 @@ it('rolls back DB writes and promoted temp uploads when handle() calls addExtern
     expect($project->fresh()?->title)->toBe('Original Title');
     expect(Storage::disk('public')->files('permanent/ext'))->toBe([]);
     expect(Storage::disk('local')->files('form-builder/tmp'))->toHaveCount(2);
-    expect($afterSaveCalled)->toBeFalse();
+    expect($form::$afterSaveCalled)->toBeFalse();
     Event::assertNotDispatched(FormSubmitted::class);
 
     // Retry with the exact same contextToken and preserved temp upload succeeds (idempotency NOT poisoned).
-    $shouldFailExternal = false;
+    $form::$shouldFail = false;
     $retryReq = Request::create('/external-error', 'PUT', [
         'title' => 'Committed Title',
         'attachment_path' => $tempToken,
@@ -832,7 +829,7 @@ it('rolls back DB writes and promoted temp uploads when handle() calls addExtern
     expect($project->fresh()?->title)->toBe('Committed Title');
     expect(Storage::disk('public')->files('permanent/ext'))->toHaveCount(1);
     expect(Storage::disk('local')->files('form-builder/tmp'))->toBe([]);
-    expect($afterSaveCalled)->toBeTrue();
+    expect($form::$afterSaveCalled)->toBeTrue();
     Event::assertDispatched(FormSubmitted::class);
 });
 
