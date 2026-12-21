@@ -20,6 +20,7 @@ use Eidos\Forms\Http\Controllers\TelemetryController;
 use Eidos\Forms\Http\Controllers\TemplateController;
 use Eidos\Forms\Http\Controllers\TempUploadController;
 use Eidos\Forms\Http\Controllers\ValidateFormController;
+use Eidos\Forms\Http\Middleware\EnsureMcpEnabled;
 use Eidos\Forms\Http\Middleware\FormRateLimiter;
 use Eidos\Forms\Http\Middleware\RunFormMiddleware;
 use Eidos\Forms\Http\Middleware\VerifyFormContextToken;
@@ -27,26 +28,33 @@ use Eidos\Forms\Support\DevToolsGate;
 use Illuminate\Support\Facades\Route;
 
 $prefix = config('form-builder.route_prefix', '_form-builder');
+$resolvedPrefix = is_string($prefix) ? $prefix : '_form-builder';
 $middleware = config('form-builder.middleware', ['web']);
 
-Route::prefix(is_string($prefix) ? $prefix : '_form-builder')
-    ->middleware(is_array($middleware) ? $middleware : ['web'])
-    ->name('form-builder.')
-    ->group(static function (): void {
-        if (config('form-builder.mcp.enabled') === true) {
-            $mcpMiddleware = config('form-builder.mcp.middleware', ['auth']);
-            $resolvedMcpMiddleware = is_array($mcpMiddleware)
-                ? array_values($mcpMiddleware)
-                : (is_string($mcpMiddleware) && trim($mcpMiddleware) !== '' ? [trim($mcpMiddleware)] : ['auth']);
+// Register MCP outside form-builder.middleware (web/CSRF) so stateless bearer-token clients never hit 419.
+if (config('form-builder.mcp.enabled') === true) {
+    $mcpMiddleware = config('form-builder.mcp.middleware', ['auth']);
+    $resolvedMcpMiddleware = is_array($mcpMiddleware)
+        ? array_values($mcpMiddleware)
+        : (is_string($mcpMiddleware) && trim($mcpMiddleware) !== '' ? [trim($mcpMiddleware)] : ['auth']);
 
+    Route::prefix($resolvedPrefix)
+        ->name('form-builder.')
+        ->group(static function () use ($resolvedMcpMiddleware): void {
             Route::post('/mcp', McpController::class)
                 ->middleware([
+                    EnsureMcpEnabled::class,
                     ...$resolvedMcpMiddleware,
                     FormRateLimiter::class.':mcp',
                 ])
                 ->name('mcp');
-        }
+        });
+}
 
+Route::prefix($resolvedPrefix)
+    ->middleware(is_array($middleware) ? $middleware : ['web'])
+    ->name('form-builder.')
+    ->group(static function (): void {
         // Static-prefixed signed routes registered before wildcard /{formKey}/... routes.
         Route::get('/guest/{formKey}/{token}', [GuestFormController::class, 'show'])
             ->middleware([

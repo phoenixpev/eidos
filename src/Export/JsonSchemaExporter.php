@@ -71,6 +71,7 @@ final class JsonSchemaExporter
      * Sensitive/redacted/encrypted fields are omitted by default (OQ #1).
      *
      * @param  list<string>|null  $internalKeys
+     * @param  list<NodeContract>|null  $nodes
      * @return array<string, mixed>
      */
     public function exportJsonSchema(
@@ -78,17 +79,21 @@ final class JsonSchemaExporter
         ?Request $request = null,
         bool $includeSensitive = false,
         ?array $internalKeys = null,
+        ?array $nodes = null,
+        ?int $version = null,
     ): array {
+        $effectiveVersion = $version ?? $form->version();
         $objectSchema = $this->compileFormObjectSchema(
             form: $form,
             request: $request,
             includeSensitive: $includeSensitive,
             internalKeys: $internalKeys ?? self::DEFAULT_INTERNAL_KEYS,
+            nodes: $nodes,
         );
 
         return [
             '$schema' => self::JSON_SCHEMA_DRAFT,
-            '$id' => "urn:eidos:forms:{$form->id()}:v{$form->version()}",
+            '$id' => "urn:eidos:forms:{$form->id()}:v{$effectiveVersion}",
             ...$objectSchema,
         ];
     }
@@ -275,6 +280,7 @@ final class JsonSchemaExporter
 
     /**
      * @param  list<string>  $internalKeys
+     * @param  list<NodeContract>|null  $nodes
      * @return array<string, mixed>
      */
     private function compileFormObjectSchema(
@@ -282,6 +288,7 @@ final class JsonSchemaExporter
         ?Request $request,
         bool $includeSensitive,
         array $internalKeys,
+        ?array $nodes = null,
     ): array {
         $authContext = [
             'user' => $request?->user(),
@@ -294,7 +301,7 @@ final class JsonSchemaExporter
         $required = [];
 
         $this->collectNodes(
-            nodes: $form->resolvedSchema(),
+            nodes: $nodes ?? $form->resolvedSchema(),
             authContext: $authContext,
             includeSensitive: $includeSensitive,
             internalKeys: $internalKeys,

@@ -14,7 +14,7 @@ use Throwable;
 
 final class McpFormServer
 {
-    public const PROTOCOL_VERSION = '2024-11-05';
+    public const PROTOCOL_VERSION = '2025-06-18';
 
     public const DEFAULT_SERVER_NAME = 'eidos-laravel-forms';
 
@@ -47,6 +47,14 @@ final class McpFormServer
         'mcp_form_not_exposed',
         'mcp_field_not_queryable',
         'mcp_invalid_params',
+    ];
+
+    /** @var list<string> */
+    private const KNOWN_TOOLS = [
+        'forms_list',
+        'forms_describe',
+        'forms_query_options',
+        'forms_create_draft',
     ];
 
     public function __construct(
@@ -245,10 +253,11 @@ final class McpFormServer
      */
     private function dispatchObject(stdClass $requestObject, Request $request): ?array
     {
-        $id = null;
-        if (property_exists($requestObject, 'id')) {
-            $rawId = $requestObject->id;
-            if (! is_string($rawId) && ! is_int($rawId) && ! is_float($rawId) && $rawId !== null) {
+        $jsonrpc = property_exists($requestObject, 'jsonrpc') ? $requestObject->jsonrpc : null;
+        $method = property_exists($requestObject, 'method') ? $requestObject->method : null;
+
+        if (! property_exists($requestObject, 'id')) {
+            if ($jsonrpc !== '2.0' || ! is_string($method) || $method === '') {
                 return $this->errorResponse(
                     id: null,
                     code: self::ERROR_INVALID_REQUEST,
@@ -256,13 +265,30 @@ final class McpFormServer
                 );
             }
 
-            $id = $rawId;
+            // Notifications omit `id`: return HTTP 204 without side effects or -32601 errors.
+            return null;
         }
 
-        $jsonrpc = property_exists($requestObject, 'jsonrpc') ? $requestObject->jsonrpc : null;
-        $method = property_exists($requestObject, 'method') ? $requestObject->method : null;
+        $rawId = $requestObject->id;
+        if (! is_string($rawId) && ! is_int($rawId)) {
+            return $this->errorResponse(
+                id: null,
+                code: self::ERROR_INVALID_REQUEST,
+                message: $this->translatedMessage('form-builder::form-builder.errors.mcp_invalid_request', 'Invalid JSON-RPC 2.0 request.'),
+            );
+        }
+
+        $id = $rawId;
 
         if ($jsonrpc !== '2.0' || ! is_string($method) || $method === '') {
+            return $this->errorResponse(
+                id: $id,
+                code: self::ERROR_INVALID_REQUEST,
+                message: $this->translatedMessage('form-builder::form-builder.errors.mcp_invalid_request', 'Invalid JSON-RPC 2.0 request.'),
+            );
+        }
+
+        if (str_starts_with($method, 'notifications/')) {
             return $this->errorResponse(
                 id: $id,
                 code: self::ERROR_INVALID_REQUEST,
@@ -285,6 +311,11 @@ final class McpFormServer
             }
         }
 
+        $activeTool = null;
+        if ($method === 'tools/call' && property_exists($params, 'name') && is_string($params->name) && in_array($params->name, self::KNOWN_TOOLS, true)) {
+            $activeTool = $params->name;
+        }
+
         try {
             return match ($method) {
                 'initialize' => $this->resultResponse($id, [
@@ -297,7 +328,6 @@ final class McpFormServer
                         'version' => $this->serverVersion,
                     ],
                 ]),
-                'notifications/initialized' => null,
                 'tools/list' => $this->resultResponse($id, [
                     'tools' => $this->toolDefinitions(),
                 ]),
@@ -321,7 +351,7 @@ final class McpFormServer
                 );
             }
 
-            $this->logInternalError($method, $exception);
+            $this->logInternalError($method, $exception, $activeTool, $exception->errorCode);
 
             return $this->errorResponse(
                 id: $id,
@@ -329,7 +359,7 @@ final class McpFormServer
                 message: $this->translatedMessage('form-builder::form-builder.errors.mcp_internal_error', 'An internal error occurred while processing the MCP request.'),
             );
         } catch (Throwable $exception) {
-            $this->logInternalError($method, $exception);
+            $this->logInternalError($method, $exception, $activeTool, null);
 
             return $this->errorResponse(
                 id: $id,
@@ -342,7 +372,7 @@ final class McpFormServer
     /**
      * @return array<string, mixed>
      */
-    private function handleToolCall(string|int|float|null $id, stdClass $params, Request $request): array
+    private function handleToolCall(string|int $id, stdClass $params, Request $request): array
     {
         $toolName = property_exists($params, 'name') ? $params->name : null;
         if (! is_string($toolName) || trim($toolName) === '') {
@@ -420,7 +450,11 @@ final class McpFormServer
 
         $search = '';
         if (property_exists($arguments, 'search')) {
-            if (! is_string($arguments->search) || mb_strlen($arguments->search) > self::MAX_SEARCH_LENGTH) {
+            if (
+                ! is_string($arguments->search)
+                || preg_match('/[\x00-\x1F\x7F]/', $arguments->search) === 1
+                || mb_strlen($arguments->search) > self::MAX_SEARCH_LENGTH
+            ) {
                 throw $this->invalidParamsException();
             }
 
@@ -540,9 +574,9 @@ final class McpFormServer
 
     /**
      * @param  array<string, mixed>  $result
-     * @return array{jsonrpc: '2.0', id: string|int|float|null, result: array<string, mixed>}
+     * @return array{jsonrpc: '2.0', id: string|int, result: array<string, mixed>}
      */
-    private function resultResponse(string|int|float|null $id, array $result): array
+    private function resultResponse(string|int $id, array $result): array
     {
         return [
             'jsonrpc' => '2.0',
@@ -552,9 +586,9 @@ final class McpFormServer
     }
 
     /**
-     * @return array{jsonrpc: '2.0', id: string|int|float|null, error: array{code: int, message: string}}
+     * @return array{jsonrpc: '2.0', id: string|int|null, error: array{code: int, message: string}}
      */
-    private function errorResponse(string|int|float|null $id, int $code, string $message): array
+    private function errorResponse(string|int|null $id, int $code, string $message): array
     {
         return [
             'jsonrpc' => '2.0',
@@ -579,17 +613,29 @@ final class McpFormServer
     {
         $translated = trans($key);
 
-        return is_string($translated) ? $translated : $fallback;
+        return is_string($translated) && $translated !== '' && $translated !== $key
+            ? $translated
+            : $fallback;
     }
 
-    private function logInternalError(string $method, Throwable $exception): void
+    private function logInternalError(string $method, Throwable $exception, ?string $tool = null, ?string $errorCode = null): void
     {
         try {
             if (IlluminateContainer::getInstance()->bound('log')) {
-                Log::error('MCP form server internal error.', [
+                $context = [
                     'method' => $method,
                     'exception' => $exception::class,
-                ]);
+                ];
+
+                if ($tool !== null) {
+                    $context['tool'] = $tool;
+                }
+
+                if ($errorCode !== null) {
+                    $context['error_code'] = $errorCode;
+                }
+
+                Log::error('MCP form server internal error.', $context);
             }
         } catch (Throwable) {
             // Logging failures must never break JSON-RPC error responses.
