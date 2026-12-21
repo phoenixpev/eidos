@@ -869,13 +869,21 @@ final class TempUploadStore
                         'This file was blocked because a threat was detected.',
                     ),
                 ],
-            TempUploadStatus::ScanFailed => [
-                'status' => ScanStatus::Error->value,
-                'message' => $this->translatedUploadMessage(
-                    'form-builder::form-builder.upload.scan_failed',
-                    'This file could not be checked for viruses. Please retry the check or upload again.',
-                ),
-            ],
+            TempUploadStatus::ScanFailed => $record->scan_status === ScanStatus::Infected->value
+                ? [
+                    'status' => ScanStatus::Infected->value,
+                    'message' => $this->translatedUploadMessage(
+                        'form-builder::form-builder.upload.infected',
+                        'This file was blocked because a threat was detected.',
+                    ),
+                ]
+                : [
+                    'status' => ScanStatus::Error->value,
+                    'message' => $this->translatedUploadMessage(
+                        'form-builder::form-builder.upload.scan_failed',
+                        'This file could not be checked for viruses. Please retry the check or upload again.',
+                    ),
+                ],
             TempUploadStatus::Rejected => $record->scan_status === ScanStatus::Unscannable->value
                 ? [
                     'status' => ScanStatus::Unscannable->value,
