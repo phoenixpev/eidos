@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Eidos\Forms\Security;
 
 use Illuminate\Container\Container as IlluminateContainer;
+use ReflectionMethod;
 
 final class FormLogRedactionTap
 {
@@ -32,9 +33,9 @@ final class FormLogRedactionTap
             return;
         }
 
-        $pushProcessor = [$target, 'pushProcessor'];
-        if (is_callable($pushProcessor)) {
-            $pushProcessor($processor);
+        $pushProcessor = new ReflectionMethod($target, 'pushProcessor');
+        if ($pushProcessor->isPublic()) {
+            $pushProcessor->invoke($target, $processor);
         }
     }
 
@@ -59,9 +60,9 @@ final class FormLogRedactionTap
         }
 
         if (method_exists($logger, 'getLogger')) {
-            $getLogger = [$logger, 'getLogger'];
-            if (is_callable($getLogger)) {
-                $inner = $getLogger();
+            $getLogger = new ReflectionMethod($logger, 'getLogger');
+            if ($getLogger->isPublic()) {
+                $inner = $getLogger->invoke($logger);
                 if (is_object($inner) && method_exists($inner, 'pushProcessor')) {
                     return $inner;
                 }
@@ -79,10 +80,7 @@ final class FormLogRedactionTap
 
         $container = IlluminateContainer::getInstance();
         if ($container->bound(RedactingLogProcessor::class)) {
-            $resolved = $container->make(RedactingLogProcessor::class);
-            if ($resolved instanceof RedactingLogProcessor) {
-                return $resolved;
-            }
+            return $container->make(RedactingLogProcessor::class);
         }
 
         return new RedactingLogProcessor;
@@ -94,12 +92,12 @@ final class FormLogRedactionTap
             return false;
         }
 
-        $getProcessors = [$target, 'getProcessors'];
-        if (! is_callable($getProcessors)) {
+        $getProcessors = new ReflectionMethod($target, 'getProcessors');
+        if (! $getProcessors->isPublic()) {
             return false;
         }
 
-        $existing = $getProcessors();
+        $existing = $getProcessors->invoke($target);
         if (! is_array($existing)) {
             return false;
         }

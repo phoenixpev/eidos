@@ -7,7 +7,6 @@ namespace Eidos\Forms\Security;
 use Eidos\Forms\Contracts\SpamDriverContract;
 use Eidos\Forms\Drivers\Spam\SpamManager;
 use Eidos\Forms\Exceptions\FormValidationException;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Http\Request;
 use UnexpectedValueException;
 
@@ -252,9 +251,6 @@ final class SpamGuard
         }
 
         $config = $container->make('config');
-        if (! $config instanceof ConfigRepository) {
-            return [];
-        }
 
         $raw = $config->get('form-builder.spam.honeypot', []);
 

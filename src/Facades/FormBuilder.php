@@ -10,13 +10,19 @@ use Eidos\Forms\Contracts\AutosaveDriverContract;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\DestinationDriverContract;
 use Eidos\Forms\Contracts\DraftDriverContract;
+use Eidos\Forms\Contracts\FormPluginContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\OptionProviderContract;
 use Eidos\Forms\Drivers\Autosave\AutosaveManager;
 use Eidos\Forms\Drivers\Destination\DestinationManager;
 use Eidos\Forms\Drivers\Draft\DraftManager;
+use Eidos\Forms\Drivers\Pdf\PdfManager;
+use Eidos\Forms\Drivers\Schema\SchemaManager;
+use Eidos\Forms\Drivers\Spam\SpamManager;
+use Eidos\Forms\Drivers\Telemetry\TelemetryManager;
 use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
+use Eidos\Forms\Plugins\PluginRegistry;
 use Eidos\Forms\Testing\TestableForm;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
@@ -41,6 +47,22 @@ use Illuminate\Support\Facades\Facade;
  * @method static array<string, Closure> getDraftDrivers()
  * @method static array<string, Closure> getAutosaveDrivers()
  * @method static array<string, Closure> getDestinationDrivers()
+ * @method static FormBuilderRegistry plugin(FormPluginContract|class-string<FormPluginContract> $plugin)
+ * @method static FormBuilderRegistry registerPlugin(FormPluginContract|class-string<FormPluginContract> $plugin)
+ * @method static array<string, FormPluginContract> getPlugins()
+ * @method static PluginRegistry pluginRegistry()
+ * @method static FormBuilderRegistry registerSchemaDriver(string $name, Closure $callback)
+ * @method static FormBuilderRegistry registerSpamDriver(string $name, Closure $callback)
+ * @method static FormBuilderRegistry registerPdfDriver(string $name, Closure $callback)
+ * @method static FormBuilderRegistry registerTelemetryDriver(string $name, Closure $callback)
+ * @method static array<string, Closure> getSchemaDrivers()
+ * @method static array<string, Closure> getSpamDrivers()
+ * @method static array<string, Closure> getPdfDrivers()
+ * @method static array<string, Closure> getTelemetryDrivers()
+ * @method static SchemaManager schemaManager()
+ * @method static SpamManager spamManager()
+ * @method static PdfManager pdfManager()
+ * @method static TelemetryManager telemetryManager()
  * @method static DraftManager draftManager()
  * @method static AutosaveManager autosaveManager()
  * @method static DestinationManager destinationManager()

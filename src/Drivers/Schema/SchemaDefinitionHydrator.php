@@ -560,11 +560,11 @@ final class SchemaDefinitionHydrator
     }
 
     /**
-     * @return array<string, array{class: class-string<NodeContract>, isBuiltin: bool}>
+     * @return array<string, array{class: class-string, isBuiltin: bool}>
      */
     private function buildAllowlist(): array
     {
-        /** @var array<string, array{class: class-string<NodeContract>, isBuiltin: bool}> $allowlist */
+        /** @var array<string, array{class: class-string, isBuiltin: bool}> $allowlist */
         $allowlist = [];
 
         foreach (self::BUILTIN_FIELDS as $alias => $class) {
@@ -649,10 +649,6 @@ final class SchemaDefinitionHydrator
             $instance = $reflection->newInstance($name);
         } else {
             throw new InvalidSchemaDefinitionException("Custom component [{$alias}] cannot be safely instantiated at [{$path}].");
-        }
-
-        if (! $instance instanceof NodeContract) {
-            throw new InvalidSchemaDefinitionException("Custom component [{$alias}] did not resolve to a NodeContract at [{$path}].");
         }
 
         return $instance;

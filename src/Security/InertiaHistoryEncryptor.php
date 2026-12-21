@@ -12,11 +12,10 @@ use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Http\Request;
+use Inertia\Inertia;
 
 final class InertiaHistoryEncryptor
 {
-    private const INERTIA_CLASS = 'Inertia\\Inertia';
-
     /** @var list<string> */
     private const EXCLUDED_ROUTE_PATTERNS = [
         'form-builder.schema',
@@ -68,7 +67,7 @@ final class InertiaHistoryEncryptor
             return false;
         }
 
-        return $this->invokeEncryptHistory($this->inertiaClass());
+        return $this->invokeEncryptHistory();
     }
 
     /**
@@ -194,43 +193,23 @@ final class InertiaHistoryEncryptor
         ];
     }
 
-    private function invokeEncryptHistory(string $inertiaClass): bool
+    private function invokeEncryptHistory(): bool
     {
-        if (! class_exists($inertiaClass)) {
-            return false;
-        }
-
-        if (method_exists($inertiaClass, 'encryptHistory')) {
-            $staticCallable = [$inertiaClass, 'encryptHistory'];
-            if (is_callable($staticCallable)) {
-                $staticCallable();
-
-                return true;
-            }
-        }
-
-        $getRoot = [$inertiaClass, 'getFacadeRoot'];
-        if (! is_callable($getRoot)) {
+        if (! class_exists(Inertia::class)) {
             return false;
         }
 
         try {
-            $root = $getRoot();
+            $root = Inertia::getFacadeRoot();
         } catch (\Throwable) {
             return false;
         }
 
-        // Check method_exists first because ResponseFactory uses Macroable::__call.
-        if (! is_object($root) || ! method_exists($root, 'encryptHistory')) {
+        if (! is_object($root)) {
             return false;
         }
 
-        $instanceCallable = [$root, 'encryptHistory'];
-        if (! is_callable($instanceCallable)) {
-            return false;
-        }
-
-        $instanceCallable();
+        Inertia::encryptHistory();
 
         return true;
     }
@@ -242,9 +221,7 @@ final class InertiaHistoryEncryptor
             return null;
         }
 
-        $request = $container->make('request');
-
-        return $request instanceof Request ? $request : null;
+        return $container->make('request');
     }
 
     private function readConfig(string $key, mixed $default): mixed
@@ -255,11 +232,5 @@ final class InertiaHistoryEncryptor
         }
 
         return $container->make('config')->get($key, $default);
-    }
-
-    // Returned as plain string so PHPStan does not trigger alreadyNarrowedType / impossibleType on Inertia facade checks.
-    private function inertiaClass(): string
-    {
-        return self::INERTIA_CLASS;
     }
 }

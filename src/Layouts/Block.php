@@ -32,6 +32,11 @@ final class Block implements BlockContract
 
     private bool|Closure $canSee = true;
 
+    /** @var string|list<string>|null */
+    private string|array|null $featureFlag = null;
+
+    private bool $featureFlagNegated = false;
+
     /** @var list<NodeContract> */
     private array $nodes = [];
 
@@ -115,6 +120,41 @@ final class Block implements BlockContract
         $this->canSee = $condition;
 
         return $this;
+    }
+
+    /**
+     * @param  string|array<array-key, string>  $feature
+     */
+    public function whenFeature(string|array $feature): static
+    {
+        $this->featureFlag = is_array($feature) ? array_values($feature) : $feature;
+        $this->featureFlagNegated = false;
+
+        return $this;
+    }
+
+    /**
+     * @param  string|array<array-key, string>  $feature
+     */
+    public function unlessFeature(string|array $feature): static
+    {
+        $this->featureFlag = is_array($feature) ? array_values($feature) : $feature;
+        $this->featureFlagNegated = true;
+
+        return $this;
+    }
+
+    /**
+     * @return string|list<string>|null
+     */
+    public function getFeatureFlag(): string|array|null
+    {
+        return $this->featureFlag;
+    }
+
+    public function isFeatureFlagNegated(): bool
+    {
+        return $this->featureFlagNegated;
     }
 
     /**

@@ -85,6 +85,10 @@ return [
         'revisions_disabled' => 'Revisions are not enabled for this form.',
         'revision_not_found' => 'The requested revision could not be found.',
         'submission_not_found' => 'The requested submission could not be found.',
+        'pdf_export_disabled' => 'PDF export is not enabled for this form.',
+        'pdf_driver_not_configured' => 'PDF export driver is not configured.',
+        'spam_verification_failed' => 'The spam verification check could not be completed. Please try again.',
+        'invalid_schema_definition' => 'The stored form schema definition is invalid.',
     ],
 
     'deferred_errors' => [

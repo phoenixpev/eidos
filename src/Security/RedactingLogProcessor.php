@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Eidos\Forms\Security;
 
 use Eidos\Forms\Support\Redactor;
+use ReflectionMethod;
 use ReflectionReference;
 use stdClass;
 
@@ -126,9 +127,11 @@ final class RedactingLogProcessor
                 return $record;
             }
 
-            $withCallable = [$record, 'with'];
-            if (is_callable($withCallable)) {
-                return $withCallable(...$args);
+            if (method_exists($record, 'with')) {
+                $withMethod = new ReflectionMethod($record, 'with');
+                if ($withMethod->isPublic()) {
+                    return $withMethod->invokeArgs($record, $args);
+                }
             }
         }
 

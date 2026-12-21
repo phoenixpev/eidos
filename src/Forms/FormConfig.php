@@ -19,6 +19,7 @@ use Eidos\Forms\Enums\SoftValidationMode;
 use Eidos\Forms\Enums\ThemePreset;
 use Eidos\Forms\Enums\ValidationMode;
 use Eidos\Forms\Enums\WizardNavigation;
+use Eidos\Forms\Forms\Concerns\HasEnterpriseConfig;
 use Eidos\Forms\Formulas\FormulaAst;
 use Eidos\Forms\Pipelines\SubmissionContext;
 use Eidos\Forms\Support\ShortcutValidator;
@@ -27,6 +28,8 @@ use Illuminate\Contracts\Config\Repository as ConfigRepository;
 
 final class FormConfig
 {
+    use HasEnterpriseConfig;
+
     private const ALLOWED_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'];
 
     private const ALLOWED_MODAL_SIZES = ['sm', 'md', 'lg', 'xl', '2xl', 'full'];

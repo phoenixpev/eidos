@@ -10,19 +10,26 @@ use Eidos\Forms\Contracts\AutosaveDriverContract;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\DestinationDriverContract;
 use Eidos\Forms\Contracts\DraftDriverContract;
+use Eidos\Forms\Contracts\FormPluginContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\OptionProviderContract;
 use Eidos\Forms\Drivers\Autosave\AutosaveManager;
 use Eidos\Forms\Drivers\Destination\DestinationManager;
 use Eidos\Forms\Drivers\Draft\DraftManager;
+use Eidos\Forms\Drivers\Pdf\PdfManager;
+use Eidos\Forms\Drivers\Schema\SchemaManager;
+use Eidos\Forms\Drivers\Spam\SpamManager;
+use Eidos\Forms\Drivers\Telemetry\TelemetryManager;
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Forms\AbstractForm;
+use Eidos\Forms\Plugins\PluginRegistry;
 use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\ContextTokenPayload;
 use Eidos\Forms\Support\TenantContext;
 use Eidos\Forms\Testing\TestableForm;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Container\Container;
+use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
@@ -55,6 +62,20 @@ final class FormBuilderRegistry
 
     /** @var array<string, Closure> */
     private array $destinationDrivers = [];
+
+    /** @var array<string, Closure> */
+    private array $schemaDrivers = [];
+
+    /** @var array<string, Closure> */
+    private array $spamDrivers = [];
+
+    /** @var array<string, Closure> */
+    private array $pdfDrivers = [];
+
+    /** @var array<string, Closure> */
+    private array $telemetryDrivers = [];
+
+    private ?PluginRegistry $fallbackPluginRegistry = null;
 
     private ?Closure $tenantResolver = null;
 
@@ -295,6 +316,187 @@ final class FormBuilderRegistry
     public function getDestinationDrivers(): array
     {
         return $this->destinationDrivers;
+    }
+
+    /**
+     * @param  FormPluginContract|class-string<FormPluginContract>  $plugin
+     */
+    public function plugin(FormPluginContract|string $plugin): self
+    {
+        $plugins = $this->pluginRegistry();
+        $plugins->register($plugin);
+
+        if ($this->container instanceof Application && $this->container->isBooted()) {
+            $plugins->registerAll($this);
+            $plugins->bootAll($this);
+        }
+
+        return $this;
+    }
+
+    /**
+     * @param  FormPluginContract|class-string<FormPluginContract>  $plugin
+     */
+    public function registerPlugin(FormPluginContract|string $plugin): self
+    {
+        return $this->plugin($plugin);
+    }
+
+    /**
+     * @return array<string, FormPluginContract>
+     */
+    public function getPlugins(): array
+    {
+        return $this->pluginRegistry()->all();
+    }
+
+    public function pluginRegistry(): PluginRegistry
+    {
+        if ($this->container->bound(PluginRegistry::class)) {
+            return $this->container->make(PluginRegistry::class);
+        }
+
+        return $this->fallbackPluginRegistry ??= new PluginRegistry($this->container);
+    }
+
+    public function registerSchemaDriver(string $name, Closure $callback): self
+    {
+        if ($name === '') {
+            throw new \InvalidArgumentException('Schema driver name cannot be empty.');
+        }
+
+        $this->schemaDrivers[$name] = $callback;
+
+        if ($this->container->resolved(SchemaManager::class)) {
+            $manager = $this->container->make(SchemaManager::class);
+            $manager->extend($name, $callback);
+        }
+
+        return $this;
+    }
+
+    public function registerSpamDriver(string $name, Closure $callback): self
+    {
+        if ($name === '') {
+            throw new \InvalidArgumentException('Spam driver name cannot be empty.');
+        }
+
+        $this->spamDrivers[$name] = $callback;
+
+        if ($this->container->resolved(SpamManager::class)) {
+            $manager = $this->container->make(SpamManager::class);
+            $manager->extend($name, $callback);
+        }
+
+        return $this;
+    }
+
+    public function registerPdfDriver(string $name, Closure $callback): self
+    {
+        if ($name === '') {
+            throw new \InvalidArgumentException('PDF driver name cannot be empty.');
+        }
+
+        $this->pdfDrivers[$name] = $callback;
+
+        if ($this->container->resolved(PdfManager::class)) {
+            $manager = $this->container->make(PdfManager::class);
+            $manager->extend($name, $callback);
+        }
+
+        return $this;
+    }
+
+    public function registerTelemetryDriver(string $name, Closure $callback): self
+    {
+        if ($name === '') {
+            throw new \InvalidArgumentException('Telemetry driver name cannot be empty.');
+        }
+
+        $this->telemetryDrivers[$name] = $callback;
+
+        if ($this->container->resolved(TelemetryManager::class)) {
+            $manager = $this->container->make(TelemetryManager::class);
+            $manager->extend($name, $callback);
+        }
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function getSchemaDrivers(): array
+    {
+        return $this->schemaDrivers;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function getSpamDrivers(): array
+    {
+        return $this->spamDrivers;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function getPdfDrivers(): array
+    {
+        return $this->pdfDrivers;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function getTelemetryDrivers(): array
+    {
+        return $this->telemetryDrivers;
+    }
+
+    public function schemaManager(): SchemaManager
+    {
+        $manager = $this->container->make(SchemaManager::class);
+
+        foreach ($this->schemaDrivers as $name => $callback) {
+            $manager->extend($name, $callback);
+        }
+
+        return $manager;
+    }
+
+    public function spamManager(): SpamManager
+    {
+        $manager = $this->container->make(SpamManager::class);
+
+        foreach ($this->spamDrivers as $name => $callback) {
+            $manager->extend($name, $callback);
+        }
+
+        return $manager;
+    }
+
+    public function pdfManager(): PdfManager
+    {
+        $manager = $this->container->make(PdfManager::class);
+
+        foreach ($this->pdfDrivers as $name => $callback) {
+            $manager->extend($name, $callback);
+        }
+
+        return $manager;
+    }
+
+    public function telemetryManager(): TelemetryManager
+    {
+        $manager = $this->container->make(TelemetryManager::class);
+
+        foreach ($this->telemetryDrivers as $name => $callback) {
+            $manager->extend($name, $callback);
+        }
+
+        return $manager;
     }
 
     public function draftManager(): DraftManager

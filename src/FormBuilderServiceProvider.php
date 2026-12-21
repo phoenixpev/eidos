@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Eidos\Forms;
 
+use Eidos\Forms\Caching\SchemaCache;
 use Eidos\Forms\Commands\CheckFormsCommand;
 use Eidos\Forms\Commands\ExportSchemaCommand;
 use Eidos\Forms\Commands\GenerateTypesCommand;
@@ -13,11 +14,19 @@ use Eidos\Forms\Commands\MakeOptionProviderCommand;
 use Eidos\Forms\Commands\PruneDraftsCommand;
 use Eidos\Forms\Commands\PruneUploadsCommand;
 use Eidos\Forms\Commands\PublishComponentCommand;
+use Eidos\Forms\Contracts\FeatureFlagResolverContract;
+use Eidos\Forms\Contracts\FormPluginContract;
 use Eidos\Forms\Contracts\TenantResolverContract;
 use Eidos\Forms\Drivers\Autosave\AutosaveManager;
 use Eidos\Forms\Drivers\Destination\DestinationManager;
 use Eidos\Forms\Drivers\Draft\DraftManager;
+use Eidos\Forms\Drivers\Pdf\PdfManager;
+use Eidos\Forms\Drivers\Schema\SchemaDefinitionHydrator;
+use Eidos\Forms\Drivers\Schema\SchemaManager;
+use Eidos\Forms\Drivers\Spam\SpamManager;
+use Eidos\Forms\Drivers\Telemetry\TelemetryManager;
 use Eidos\Forms\Exceptions\InvalidTenantContextException;
+use Eidos\Forms\Export\FormHtmlRenderer;
 use Eidos\Forms\Export\JsonSchemaExporter;
 use Eidos\Forms\Formulas\FormulaEvaluator;
 use Eidos\Forms\Formulas\FormulaParser;
@@ -31,9 +40,17 @@ use Eidos\Forms\Persistence\RevisionStore;
 use Eidos\Forms\Persistence\TemplateStore;
 use Eidos\Forms\Persistence\TempUploadStore;
 use Eidos\Forms\Pipelines\SubmissionPipeline;
+use Eidos\Forms\Plugins\PluginRegistry;
+use Eidos\Forms\Security\FormLogRedactionTap;
+use Eidos\Forms\Security\InertiaHistoryEncryptor;
+use Eidos\Forms\Security\RedactingLogProcessor;
+use Eidos\Forms\Security\SpamGuard;
 use Eidos\Forms\Support\ContextSigner;
+use Eidos\Forms\Support\FeatureFlagGate;
 use Eidos\Forms\Support\FormLinter;
 use Eidos\Forms\Support\NullTenantResolver;
+use Eidos\Forms\Support\PennantFeatureFlagResolver;
+use Eidos\Forms\Support\SchemaDefinitionResolver;
 use Eidos\Forms\Support\TenantContext;
 use Eidos\Forms\Support\WebhookUrlGuard;
 use Eidos\Forms\Testing\FakeDataGenerator;
@@ -59,6 +76,8 @@ final class FormBuilderServiceProvider extends ServiceProvider
         'uploads' => '30,1',
         'templates' => '60,1',
         'revisions' => '60,1',
+        'pdf' => '15,1',
+        'telemetry' => '120,1',
     ];
 
     public function register(): void
@@ -95,6 +114,152 @@ final class FormBuilderServiceProvider extends ServiceProvider
         $this->app->singleton(
             FormBuilderRegistry::class,
             static fn (Application $app): FormBuilderRegistry => new FormBuilderRegistry($app),
+        );
+
+        $this->app->singleton(
+            PluginRegistry::class,
+            static fn (Application $app): PluginRegistry => new PluginRegistry($app),
+        );
+
+        $this->app->singleton(
+            SchemaDefinitionHydrator::class,
+            static fn (Application $app): SchemaDefinitionHydrator => new SchemaDefinitionHydrator(
+                $app->make(FormBuilderRegistry::class),
+            ),
+        );
+
+        $this->app->scoped(
+            SchemaManager::class,
+            static function (Application $app): SchemaManager {
+                $manager = new SchemaManager($app);
+
+                if ($app->bound(FormBuilderRegistry::class)) {
+                    foreach ($app->make(FormBuilderRegistry::class)->getSchemaDrivers() as $name => $callback) {
+                        $manager->extend($name, $callback);
+                    }
+                }
+
+                return $manager;
+            },
+        );
+
+        $this->app->scoped(
+            SchemaDefinitionResolver::class,
+            static fn (Application $app): SchemaDefinitionResolver => new SchemaDefinitionResolver(
+                $app->make(SchemaManager::class),
+            ),
+        );
+
+        $this->app->singleton(
+            SchemaCache::class,
+            static function (Application $app): SchemaCache {
+                $config = $app->bound('config') ? $app->make('config') : null;
+
+                return new SchemaCache(
+                    cacheFactory: $app->make('cache'),
+                    config: $config instanceof ConfigRepository ? $config : null,
+                );
+            },
+        );
+
+        $this->app->bind(FeatureFlagResolverContract::class, static function (Application $app): FeatureFlagResolverContract {
+            $config = $app->bound('config') ? $app->make('config') : null;
+            $resolverClass = $config instanceof ConfigRepository
+                ? $config->get('form-builder.features.resolver', PennantFeatureFlagResolver::class)
+                : PennantFeatureFlagResolver::class;
+
+            if ($resolverClass === null || $resolverClass === '') {
+                return new PennantFeatureFlagResolver($app);
+            }
+
+            if (! is_string($resolverClass) || ! class_exists($resolverClass) || ! is_a($resolverClass, FeatureFlagResolverContract::class, true)) {
+                throw new \InvalidArgumentException('Configured form-builder.features.resolver must be a class-string implementing '.FeatureFlagResolverContract::class.'.');
+            }
+
+            $resolver = $app->make($resolverClass);
+            if (! $resolver instanceof FeatureFlagResolverContract) {
+                throw new \InvalidArgumentException('Configured form-builder.features.resolver must implement '.FeatureFlagResolverContract::class.'.');
+            }
+
+            return $resolver;
+        });
+
+        $this->app->scoped(
+            FeatureFlagGate::class,
+            static fn (Application $app): FeatureFlagGate => new FeatureFlagGate(
+                $app->make(FeatureFlagResolverContract::class),
+            ),
+        );
+
+        $this->app->singleton(
+            InertiaHistoryEncryptor::class,
+            static fn (Application $app): InertiaHistoryEncryptor => new InertiaHistoryEncryptor($app),
+        );
+
+        $this->app->scoped(
+            RedactingLogProcessor::class,
+            static fn (): RedactingLogProcessor => new RedactingLogProcessor,
+        );
+
+        $this->app->scoped(
+            FormLogRedactionTap::class,
+            static fn (Application $app): FormLogRedactionTap => new FormLogRedactionTap(
+                $app->make(RedactingLogProcessor::class),
+            ),
+        );
+
+        $this->app->scoped(
+            SpamManager::class,
+            static function (Application $app): SpamManager {
+                $manager = new SpamManager($app);
+
+                if ($app->bound(FormBuilderRegistry::class)) {
+                    foreach ($app->make(FormBuilderRegistry::class)->getSpamDrivers() as $name => $callback) {
+                        $manager->extend($name, $callback);
+                    }
+                }
+
+                return $manager;
+            },
+        );
+
+        $this->app->scoped(
+            SpamGuard::class,
+            static fn (Application $app): SpamGuard => new SpamGuard(
+                $app->make(SpamManager::class),
+            ),
+        );
+
+        $this->app->scoped(
+            PdfManager::class,
+            static function (Application $app): PdfManager {
+                $manager = new PdfManager($app);
+
+                if ($app->bound(FormBuilderRegistry::class)) {
+                    foreach ($app->make(FormBuilderRegistry::class)->getPdfDrivers() as $name => $callback) {
+                        $manager->extend($name, $callback);
+                    }
+                }
+
+                return $manager;
+            },
+        );
+
+        $this->app->singleton(FormHtmlRenderer::class);
+
+        $this->app->scoped(
+            TelemetryManager::class,
+            static function (Application $app): TelemetryManager {
+                $manager = new TelemetryManager($app);
+
+                if ($app->bound(FormBuilderRegistry::class)) {
+                    foreach ($app->make(FormBuilderRegistry::class)->getTelemetryDrivers() as $name => $callback) {
+                        $manager->extend($name, $callback);
+                    }
+                }
+
+                return $manager;
+            },
         );
 
         $this->app->singleton(
@@ -290,6 +455,8 @@ final class FormBuilderServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
+        $this->bootPlugins();
+
         $this->loadRoutesFrom(__DIR__.'/../routes/form-builder.php');
         $this->loadTranslationsFrom(__DIR__.'/../lang', 'form-builder');
 
@@ -308,6 +475,8 @@ final class FormBuilderServiceProvider extends ServiceProvider
                 __DIR__.'/../database/migrations/create_form_revisions_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 2).'_create_form_revisions_table.php'),
                 __DIR__.'/../database/migrations/create_form_templates_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 3).'_create_form_templates_table.php'),
                 __DIR__.'/../database/migrations/create_form_deferred_submissions_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 4).'_create_form_deferred_submissions_table.php'),
+                __DIR__.'/../database/migrations/create_form_schema_definitions_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 5).'_create_form_schema_definitions_table.php'),
+                __DIR__.'/../database/migrations/create_form_telemetry_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 6).'_create_form_telemetry_table.php'),
             ], 'form-builder-migrations');
 
             $this->publishes([
@@ -330,6 +499,29 @@ final class FormBuilderServiceProvider extends ServiceProvider
                 PublishComponentCommand::class,
             ]);
         }
+    }
+
+    private function bootPlugins(): void
+    {
+        $config = $this->app->bound('config') ? $this->app->make('config') : null;
+        $configuredPlugins = $config instanceof ConfigRepository
+            ? $config->get('form-builder.plugins', [])
+            : [];
+
+        $pluginRegistry = $this->app->make(PluginRegistry::class);
+        $registry = $this->app->make(FormBuilderRegistry::class);
+
+        if (is_array($configuredPlugins)) {
+            foreach ($configuredPlugins as $plugin) {
+                if ($plugin instanceof FormPluginContract || is_string($plugin)) {
+                    /** @var FormPluginContract|class-string<FormPluginContract> $plugin */
+                    $pluginRegistry->register($plugin);
+                }
+            }
+        }
+
+        $pluginRegistry->registerAll($registry);
+        $pluginRegistry->bootAll($registry);
     }
 
     private function registerRateLimiters(): void

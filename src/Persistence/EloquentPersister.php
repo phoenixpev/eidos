@@ -13,13 +13,16 @@ use Eidos\Forms\Fields\DateRangePicker;
 use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
+use Eidos\Forms\Support\FieldEncryption;
 use Eidos\Forms\Support\PathResolver;
+use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Illuminate\Database\Eloquent\Relations\MorphOne;
+use Illuminate\Support\Facades\Crypt;
 
 final class EloquentPersister
 {
@@ -36,10 +39,13 @@ final class EloquentPersister
         $execute = function () use ($record, $data, $schema, $state, $context): Model {
             $effectiveState = $state !== [] ? $state : $data;
             $attributes = [];
+            /** @var list<string> $encryptedAttributes */
+            $encryptedAttributes = [];
             /** @var list<Closure(Model): bool> $relationCallbacks */
             $relationCallbacks = [];
 
-            $this->collectPersistencePlan($schema, $data, $effectiveState, $attributes, $relationCallbacks, $context);
+            $this->collectPersistencePlan($schema, $data, $effectiveState, $attributes, $relationCallbacks, $context, $encryptedAttributes);
+            $this->applyModelEncryption($record, $attributes, $encryptedAttributes);
 
             $record->fill($attributes);
             $parentChanged = ! $record->exists || $record->isDirty();
@@ -77,6 +83,7 @@ final class EloquentPersister
      * @param  array<string, mixed>  $attributes
      * @param  list<Closure(Model): bool>  $relationCallbacks
      * @param  array<string, mixed>  $context
+     * @param  list<string>  $encryptedAttributes
      */
     private function collectPersistencePlan(
         array $nodes,
@@ -85,6 +92,7 @@ final class EloquentPersister
         array &$attributes,
         array &$relationCallbacks,
         array $context,
+        array &$encryptedAttributes = [],
     ): void {
         foreach ($nodes as $node) {
             if (! $this->nodeCanBeSeen($node, $context) || ! $this->nodeCanBeEdited($node, $context)) {
@@ -107,13 +115,13 @@ final class EloquentPersister
             }
 
             if ($node instanceof Group) {
-                $this->planGroup($node, $data, $state, $attributes, $relationCallbacks, $context);
+                $this->planGroup($node, $data, $state, $attributes, $relationCallbacks, $context, $encryptedAttributes);
 
                 continue;
             }
 
             if ($node instanceof ContainerContract) {
-                $this->collectPersistencePlan($node->getChildren(), $data, $state, $attributes, $relationCallbacks, $context);
+                $this->collectPersistencePlan($node->getChildren(), $data, $state, $attributes, $relationCallbacks, $context, $encryptedAttributes);
 
                 continue;
             }
@@ -137,6 +145,9 @@ final class EloquentPersister
             $name = $node->getName();
             if ($name !== '' && array_key_exists($name, $data)) {
                 $attributes[$name] = $data[$name];
+                if ($this->shouldEncryptFieldOnModel($node) && ! in_array($name, $encryptedAttributes, true)) {
+                    $encryptedAttributes[] = $name;
+                }
             }
         }
     }
@@ -147,6 +158,7 @@ final class EloquentPersister
      * @param  array<string, mixed>  $attributes
      * @param  list<Closure(Model): bool>  $relationCallbacks
      * @param  array<string, mixed>  $context
+     * @param  list<string>  $encryptedAttributes
      */
     private function planGroup(
         Group $group,
@@ -155,6 +167,7 @@ final class EloquentPersister
         array &$attributes,
         array &$relationCallbacks,
         array $context,
+        array &$encryptedAttributes = [],
     ): void {
         $relationship = $group->getRelationship();
         $prefix = $group->getPrefix();
@@ -196,7 +209,7 @@ final class EloquentPersister
             return;
         }
 
-        $this->collectPersistencePlan($group->getChildren(), $data, $state, $attributes, $relationCallbacks, $context);
+        $this->collectPersistencePlan($group->getChildren(), $data, $state, $attributes, $relationCallbacks, $context, $encryptedAttributes);
     }
 
     /**
@@ -285,18 +298,23 @@ final class EloquentPersister
         }
 
         $childAttributes = [];
+        /** @var list<string> $childEncrypted */
+        $childEncrypted = [];
         /** @var list<Closure(Model): bool> $nestedCallbacks */
         $nestedCallbacks = [];
 
-        $this->collectPersistencePlan($children, $groupData, $state, $childAttributes, $nestedCallbacks, $context);
+        $this->collectPersistencePlan($children, $groupData, $state, $childAttributes, $nestedCallbacks, $context, $childEncrypted);
 
         $related = $relation->first();
         if ($related instanceof Model) {
+            $this->applyModelEncryption($related, $childAttributes, $childEncrypted);
             $related->fill($childAttributes);
             $changed = $related->isDirty();
             $related->save();
         } else {
-            $related = $relation->make($childAttributes);
+            $related = $relation->make([]);
+            $this->applyModelEncryption($related, $childAttributes, $childEncrypted);
+            $related->fill($childAttributes);
             $relation->save($related);
             $changed = true;
         }
@@ -374,10 +392,12 @@ final class EloquentPersister
 
             /** @var array<string, mixed> $row */
             $rowAttributes = [];
+            /** @var list<string> $rowEncrypted */
+            $rowEncrypted = [];
             /** @var list<Closure(Model): bool> $nestedCallbacks */
             $nestedCallbacks = [];
 
-            $this->collectPersistencePlan($children, $row, $state, $rowAttributes, $nestedCallbacks, $context);
+            $this->collectPersistencePlan($children, $row, $state, $rowAttributes, $nestedCallbacks, $context, $rowEncrypted);
 
             // Never allow mass-assignment to mutate the primary key.
             unset($rowAttributes[$relatedKeyName]);
@@ -391,6 +411,7 @@ final class EloquentPersister
 
             if ($incomingKeyString !== '' && isset($existingByKey[$incomingKeyString])) {
                 $model = $existingByKey[$incomingKeyString];
+                $this->applyModelEncryption($model, $rowAttributes, $rowEncrypted);
                 $model->fill($rowAttributes);
                 if ($model->isDirty()) {
                     $changed = true;
@@ -398,7 +419,9 @@ final class EloquentPersister
                 $model->save();
                 $retainedKeys[$incomingKeyString] = true;
             } else {
-                $model = $relation->make($rowAttributes);
+                $model = $relation->make([]);
+                $this->applyModelEncryption($model, $rowAttributes, $rowEncrypted);
+                $model->fill($rowAttributes);
                 $relation->save($model);
                 $changed = true;
                 $newKey = $model->getKey();
@@ -584,5 +607,71 @@ final class EloquentPersister
         }
 
         return true;
+    }
+
+    private function shouldEncryptFieldOnModel(FieldContract $node): bool
+    {
+        if (! $node->isEncrypted()) {
+            return false;
+        }
+
+        if (method_exists($node, 'shouldEncryptOnModel') && $node->shouldEncryptOnModel()) {
+            return true;
+        }
+
+        $container = IlluminateContainer::getInstance();
+        if (! $container->bound('config')) {
+            return false;
+        }
+
+        return $container->make('config')->get('form-builder.security.encrypt_eloquent_attributes', false) === true;
+    }
+
+    /**
+     * Encrypt opt-in encrypted attributes unless the model already defines a native Laravel encrypted cast.
+     *
+     * @param  array<string, mixed>  $attributes
+     * @param  list<string>  $encryptedAttributes
+     */
+    private function applyModelEncryption(Model $model, array &$attributes, array $encryptedAttributes): void
+    {
+        if ($encryptedAttributes === []) {
+            return;
+        }
+
+        foreach ($encryptedAttributes as $attribute) {
+            if (! array_key_exists($attribute, $attributes)) {
+                continue;
+            }
+
+            $value = $attributes[$attribute];
+            if ($value === null || FieldEncryption::isEncrypted($value)) {
+                continue;
+            }
+
+            if ($this->hasNativeEncryptedCast($model, $attribute)) {
+                continue;
+            }
+
+            $plaintext = is_string($value) ? $value : json_encode($value, JSON_THROW_ON_ERROR);
+            $attributes[$attribute] = Crypt::encryptString($plaintext);
+        }
+    }
+
+    private function hasNativeEncryptedCast(Model $model, string $attribute): bool
+    {
+        $casts = $model->getCasts();
+        $cast = $casts[$attribute] ?? null;
+
+        if (! is_string($cast) || trim($cast) === '') {
+            return false;
+        }
+
+        $base = explode(':', trim($cast), 2)[0];
+        if (strtolower($base) === 'encrypted') {
+            return true;
+        }
+
+        return str_starts_with(class_basename($base), 'AsEncrypted');
     }
 }
