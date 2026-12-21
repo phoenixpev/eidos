@@ -10,6 +10,7 @@ use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Fields\AbstractOptionField;
 use Eidos\Forms\Fields\DateRangePicker;
+use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Support\PathResolver;
@@ -92,6 +93,15 @@ final class EloquentPersister
 
             if ($node instanceof Repeater) {
                 $this->planRepeater($node, $data, $state, $attributes, $relationCallbacks, $context);
+
+                continue;
+            }
+
+            if ($node instanceof BlockBuilder) {
+                $name = $node->getName();
+                if ($name !== '' && array_key_exists($name, $data) && is_array($data[$name])) {
+                    $attributes[$name] = array_values($data[$name]);
+                }
 
                 continue;
             }

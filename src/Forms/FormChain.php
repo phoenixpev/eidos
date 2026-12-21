@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Eidos\Forms\Forms;
 
 use Closure;
+use Eidos\Forms\Exceptions\FormBuilderException;
+use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\FieldEncryption;
 use Eidos\Forms\Support\PathResolver;
@@ -16,6 +18,7 @@ use Illuminate\Contracts\Cache\Factory as CacheFactory;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Str;
@@ -177,7 +180,7 @@ final class FormChain
      *     completed: bool,
      * }
      */
-    public function state(?Request $request = null): array
+    public function state(?Request $request = null, bool $redact = true): array
     {
         $scope = $this->resolveScope($request);
         $stored = $this->loadStoredState($scope);
@@ -190,7 +193,7 @@ final class FormChain
             'chainId' => $this->id,
             'currentStepKey' => $currentStepKey,
             'completedSteps' => $completedSteps,
-            'context' => $context,
+            'context' => $redact ? $this->redactContext($context) : $context,
             'completed' => $activeSteps !== [] && $currentStepKey === null,
         ];
     }
@@ -209,12 +212,7 @@ final class FormChain
         $targetKey = $this->resolveAccessibleStepKey($activeSteps, $currentStepKey, $completedSteps, $stepKey);
         $stepDef = $this->findStep($targetKey);
 
-        $form = $this->instantiateForm($stepDef['formClass']);
-        if ($stepDef['configure'] !== null) {
-            ($stepDef['configure'])($form, $context);
-        }
-
-        return $form;
+        return $this->instantiateStepForm($stepDef, $context);
     }
 
     /**
@@ -245,10 +243,7 @@ final class FormChain
 
         $targetKey = $this->resolveAccessibleStepKey($activeSteps, $currentStepKey, $completedSteps, $stepKey);
         $stepDef = $this->findStep($targetKey);
-        $form = $this->instantiateForm($stepDef['formClass']);
-        if ($stepDef['configure'] !== null) {
-            ($stepDef['configure'])($form, $context);
-        }
+        $form = $this->instantiateStepForm($stepDef, $context);
 
         /** @var array<string, true> $activeKeyMap */
         $activeKeyMap = [];
@@ -326,10 +321,7 @@ final class FormChain
         $targetKey = $this->resolveAccessibleStepKey($activeSteps, $currentStepKey, $completedSteps, $stepKey);
         $stepDef = $this->findStep($targetKey);
 
-        $form = $this->instantiateForm($stepDef['formClass']);
-        if ($stepDef['configure'] !== null) {
-            ($stepDef['configure'])($form, $context);
-        }
+        $form = $this->instantiateStepForm($stepDef, $context);
 
         $stepResult = $form->submit($request);
 
@@ -341,7 +333,7 @@ final class FormChain
                 'nextStep' => $currentStepKey ?? $targetKey,
                 'stepResult' => $stepResult,
                 'completionResult' => null,
-                'context' => $context,
+                'context' => $this->redactContext($context),
             ];
         }
 
@@ -361,6 +353,10 @@ final class FormChain
             ? PathResolver::forgetAtPaths($rawValidated, $excludedPaths)
             : $rawValidated;
 
+        $strippedPayload = FieldEncryption::stripMarkers($stepPayload);
+        /** @var array<string, mixed> $stepPayload */
+        $stepPayload = is_array($strippedPayload) ? $strippedPayload : [];
+
         $context[$targetKey] = $stepPayload;
         if (! in_array($targetKey, $completedSteps, true)) {
             $completedSteps[] = $targetKey;
@@ -370,12 +366,14 @@ final class FormChain
 
         $this->pruneInactiveSteps($context, $completedSteps, $stepResults);
 
+        $normalizedResults = $this->normalizeCacheableResults($stepResults);
+
         $nextActiveSteps = $this->resolveActiveSteps($context);
         $nextStepKey = $this->resolveCurrentStepKey($nextActiveSteps, $completedSteps);
 
         if ($nextStepKey === null) {
             $completionResult = $this->onComplete !== null
-                ? ($this->onComplete)($context, $stepResults)
+                ? ($this->onComplete)($context, $normalizedResults)
                 : null;
 
             $this->resolveCache()->forget($scope['cacheKey']);
@@ -387,7 +385,7 @@ final class FormChain
                 'nextStep' => null,
                 'stepResult' => $stepResult,
                 'completionResult' => $completionResult,
-                'context' => $context,
+                'context' => $this->redactContext($context),
             ];
         }
 
@@ -395,7 +393,7 @@ final class FormChain
             scope: $scope,
             completedSteps: $completedSteps,
             context: $context,
-            stepResults: $this->normalizeCacheableResults($stepResults),
+            stepResults: $normalizedResults,
         );
 
         return [
@@ -405,7 +403,7 @@ final class FormChain
             'nextStep' => $nextStepKey,
             'stepResult' => $stepResult,
             'completionResult' => null,
-            'context' => $context,
+            'context' => $this->redactContext($context),
         ];
     }
 
@@ -563,7 +561,11 @@ final class FormChain
         }
 
         if (! $this->isStepAccessible($activeSteps, $currentStepKey, $completedSteps, $requestedStepKey)) {
-            throw new InvalidArgumentException("Form chain step [{$requestedStepKey}] cannot be accessed out of order.");
+            throw new FormBuilderException(
+                "Form chain step [{$requestedStepKey}] cannot be accessed out of order.",
+                'forbidden_chain_step',
+                403,
+            );
         }
 
         return $requestedStepKey;
@@ -634,8 +636,12 @@ final class FormChain
     private function resolveScope(?Request $request): array
     {
         $request ??= $this->resolveCurrentRequest();
+        if ($request === null) {
+            throw new InvalidContextTokenException('A request context is required to resolve FormChain scope.');
+        }
+
         $tenantId = $this->resolveTenantContext()->resolveNormalized($request);
-        $ownerKey = $request !== null ? ContextSigner::resolveOwnerKey($request) : 'guest:default';
+        $ownerKey = ContextSigner::resolveOwnerKey($request);
         $subjectId = $this->subjectId !== null ? (string) $this->subjectId : null;
         $scopeHash = ScopeHash::make($tenantId, "chain:{$this->id}", $ownerKey, $subjectId);
 
@@ -721,7 +727,7 @@ final class FormChain
                 continue;
             }
 
-            $form = $this->instantiateForm($step['formClass']);
+            $form = $this->instantiateStepForm($step, $context);
             /** @var array<string, mixed> $stepData */
             $stepData = $sanitized[$stepKey];
 
@@ -732,7 +738,7 @@ final class FormChain
 
             $encrypted = $form->getEncryptedPaths();
             if ($encrypted !== []) {
-                $stepData = FieldEncryption::encryptPayload($stepData, $encrypted, $encryptionContext, skipEncrypted: true);
+                $stepData = FieldEncryption::encryptPayload($stepData, $encrypted, $encryptionContext);
             }
 
             $sanitized[$stepKey] = $stepData;
@@ -755,7 +761,7 @@ final class FormChain
                 continue;
             }
 
-            $form = $this->instantiateForm($step['formClass']);
+            $form = $this->instantiateStepForm($step, $decrypted);
             $encrypted = $form->getEncryptedPaths();
             if ($encrypted === []) {
                 continue;
@@ -783,7 +789,7 @@ final class FormChain
                 continue;
             }
 
-            $form = $this->instantiateForm($step['formClass']);
+            $form = $this->instantiateStepForm($step, $context);
             $redactedPaths = $form->getRedactedPaths();
             if ($redactedPaths === []) {
                 continue;
@@ -808,6 +814,9 @@ final class FormChain
         foreach ($stepResults as $key => $value) {
             if ($value === null || is_scalar($value) || is_array($value)) {
                 $normalized[$key] = $value;
+            } elseif ($value instanceof JsonResponse) {
+                $decoded = $value->getData(true);
+                $normalized[$key] = ($decoded === null || is_scalar($decoded) || is_array($decoded)) ? $decoded : null;
             } elseif ($value instanceof Model) {
                 $normalized[$key] = $value->toArray();
             } else {
@@ -816,6 +825,20 @@ final class FormChain
         }
 
         return $normalized;
+    }
+
+    /**
+     * @param  array{key: string, formClass: class-string<AbstractForm>, label: ?string, when: ?Closure, configure: ?Closure}  $step
+     * @param  array<string, mixed>  $context
+     */
+    private function instantiateStepForm(array $step, array $context): AbstractForm
+    {
+        $form = $this->instantiateForm($step['formClass']);
+        if ($step['configure'] !== null) {
+            ($step['configure'])($form, $context);
+        }
+
+        return $form;
     }
 
     /**
@@ -883,7 +906,9 @@ final class FormChain
             return null;
         }
 
-        return $container->make('request');
+        $request = $container->make('request');
+
+        return $request instanceof Request ? $request : null;
     }
 
     private function resolveContainer(): Container
