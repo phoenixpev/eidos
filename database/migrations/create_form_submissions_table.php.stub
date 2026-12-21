@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
+use InvalidArgumentException;
 
 return new class extends Migration
 {
@@ -113,7 +114,7 @@ return new class extends Migration
         }
 
         if (! is_string($config) || preg_match('/\A[a-z_][a-z0-9_]*\z/', $config) !== 1) {
-            throw new \InvalidArgumentException(
+            throw new InvalidArgumentException(
                 'Configured form-builder.submissions.search.postgres_config must be a valid lowercase PostgreSQL text search configuration identifier.',
             );
         }

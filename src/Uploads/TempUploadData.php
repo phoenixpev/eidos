@@ -155,18 +155,6 @@ final readonly class TempUploadData
             throw new InvalidArgumentException('Temporary upload scan attempts must be non-negative.');
         }
 
-        $normalizedSignatures = null;
-        if ($scanSignatures !== null) {
-            $normalizedSignatures = [];
-            foreach ($scanSignatures as $signature) {
-                if (! is_string($signature)) {
-                    throw new InvalidArgumentException('Scan signatures must be strings.');
-                }
-
-                $normalizedSignatures[] = $signature;
-            }
-        }
-
         $this->tenantId = TenantContext::normalize($tenantId);
         $this->tokenHash = hash('sha256', $token);
         $this->formKey = $formKey;
@@ -187,7 +175,7 @@ final readonly class TempUploadData
         $this->derivedFromId = $derivedFromId;
         $this->scanDriver = $scanDriver;
         $this->scanStatus = $scanStatus;
-        $this->scanSignatures = $normalizedSignatures;
+        $this->scanSignatures = $scanSignatures;
         $this->scanEngineVersion = $scanEngineVersion;
         $this->scanAttempts = $scanAttempts;
         $this->scannedAt = $scannedAt !== null ? CarbonImmutable::instance($scannedAt)->utc() : null;

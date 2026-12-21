@@ -49,7 +49,7 @@ final class FormSchemaVersion extends Model
 
     protected static function booted(): void
     {
-        static::updating(static function (self $model): never {
+        self::updating(static function (self $model): never {
             $rawHash = $model->getAttribute('schema_hash');
             $hash = is_string($rawHash) ? $rawHash : '';
 
@@ -67,7 +67,7 @@ final class FormSchemaVersion extends Model
             }
         }
 
-        return $this->table;
+        return is_string($this->table) && $this->table !== '' ? $this->table : 'form_schema_versions';
     }
 
     /**
