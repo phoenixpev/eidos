@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, provide, shallowRef, useSlots, watch, type Component } from 'vue';
+import { computed, provide, shallowRef, useSlots, useTemplateRef, watch, type Component } from 'vue';
 import {
     provideFormBuilderPlugin,
     provideFormRuntime,
@@ -7,6 +7,7 @@ import {
     useFormBuilderRegistry,
 } from '../../composables/context';
 import { useFormBuilder } from '../../composables/useFormBuilder';
+import { useFormShortcuts } from '../../composables/useFormShortcuts';
 import { cn } from '../../engine/cn';
 import {
     DENSITY_CLASSES,
@@ -23,6 +24,7 @@ import type {
     ThemePreset,
 } from '../../types';
 import ActionArea from '../actions/ActionArea.vue';
+import ConfirmModal from '../actions/ConfirmModal.vue';
 import AutosaveBanner from './AutosaveBanner.vue';
 import AutosaveStatus from './AutosaveStatus.vue';
 import FormErrorSummary from './FormErrorSummary.vue';
@@ -143,11 +145,50 @@ const runtime = useFormBuilder(() => props.schema, {
             case 'submit-error':
                 emit('submit-error', args[0] as FormBuilderEvents['submit-error'][0]);
                 break;
+            case 'shortcut-triggered':
+                emit('shortcut-triggered', args[0] as FormBuilderEvents['shortcut-triggered'][0]);
+                break;
         }
     },
 });
 
 provideFormRuntime(runtime);
+
+const formEl = useTemplateRef<HTMLFormElement>('formEl');
+
+useFormShortcuts({
+    target: formEl,
+    runtime,
+});
+
+const pendingConfirmAction = computed(() => runtime.pendingConfirmAction.value);
+
+const isPendingConfirmLoading = computed<boolean>(() => {
+    const action = pendingConfirmAction.value;
+    if (!action) {
+        return false;
+    }
+    if (action.type === 'submit' || (action.type === 'custom' && action.url)) {
+        return runtime.submitting.value;
+    }
+    if (action.type === 'save_draft' || action.type === 'discard_draft') {
+        return runtime.savingDraft.value;
+    }
+    if (action.type === 'next_step') {
+        return runtime.validating.value;
+    }
+    return false;
+});
+
+function handleConfirmOpenChange(nextOpen: boolean): void {
+    if (!nextOpen) {
+        runtime.cancelPendingAction();
+    }
+}
+
+function handleConfirmPendingAction(): void {
+    void runtime.confirmPendingAction();
+}
 
 const effectivePreset = computed<ThemePreset>(
     () => props.theme?.preset ?? props.schema.ui.theme ?? 'default',
@@ -250,6 +291,7 @@ defineExpose({
         @update:open="handleModalOpenChange"
     >
         <form
+            ref="formEl"
             :data-form-id="props.schema.id"
             :data-form-state="runtime.formState.value"
             :data-slot="DATA_SLOT.formRoot"
@@ -293,6 +335,7 @@ defineExpose({
 
     <form
         v-else
+        ref="formEl"
         :data-form-id="props.schema.id"
         :data-form-state="runtime.formState.value"
         :data-slot="DATA_SLOT.formRoot"
@@ -336,4 +379,18 @@ defineExpose({
             <AutosaveStatus />
         </template>
     </form>
+
+    <ConfirmModal
+        v-if="props.schema.mode !== 'view'"
+        :open="pendingConfirmAction !== null"
+        :title="pendingConfirmAction?.confirm?.title ?? ''"
+        :description="pendingConfirmAction?.confirm?.description ?? ''"
+        :confirm-label="pendingConfirmAction?.confirm?.confirmLabel ?? 'Confirm'"
+        :cancel-label="pendingConfirmAction?.confirm?.cancelLabel ?? 'Cancel'"
+        :destructive="pendingConfirmAction?.confirm?.destructive ?? false"
+        :loading="isPendingConfirmLoading"
+        @update:open="handleConfirmOpenChange"
+        @confirm="handleConfirmPendingAction"
+        @cancel="runtime.cancelPendingAction()"
+    />
 </template>

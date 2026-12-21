@@ -12,6 +12,7 @@ export * from './engine/clearHidden';
 export * from './engine/mask';
 export * from './engine/theme';
 export * from './engine/http';
+export * from './engine/shortcuts';
 
 // Autosave drivers
 export * from './drivers';
@@ -30,6 +31,7 @@ export * from './composables/useRemoteOptions';
 export * from './composables/useAutosave';
 export * from './composables/useFormModal';
 export * from './composables/useDirtyGuard';
+export * from './composables/useFormShortcuts';
 
 // Plugin
 export { createFormBuilder, createFormBuilderContext } from './plugin';

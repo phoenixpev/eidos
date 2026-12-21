@@ -6,6 +6,7 @@ import {
 } from '../../composables/context';
 import { cn } from '../../engine/cn';
 import { evaluateCondition } from '../../engine/evaluateCondition';
+import { toAriaKeyShortcuts } from '../../engine/shortcuts';
 import { ACTION_VARIANT_CLASSES } from '../../engine/theme';
 import { DATA_SLOT } from '../../registry/constants';
 import type { ActionSchema, RepeaterRowScope } from '../../types';
@@ -155,11 +156,41 @@ const buttonClasses = computed<string>(() =>
     ),
 );
 
-async function runAction(): Promise<void> {
-    emit('trigger', action);
-    if (runtime) {
-        await runtime.executeAction(action);
+const ariaKeyShortcuts = computed<string | undefined>(() => {
+    if (!action.shortcut) {
+        return undefined;
     }
+    if (runtime && !(runtime.schema.value.ui.shortcuts?.enabled ?? true)) {
+        return undefined;
+    }
+    if (
+        runtime &&
+        (action.type === 'save_draft' || action.type === 'discard_draft') &&
+        !runtime.schema.value.drafts.enabled
+    ) {
+        return undefined;
+    }
+    const formatted = toAriaKeyShortcuts(action.shortcut);
+    return formatted || undefined;
+});
+
+async function runStandaloneAction(): Promise<void> {
+    emit('trigger', action);
+}
+
+function triggerAction(): void {
+    if (runtime) {
+        if (!action.confirm) {
+            emit('trigger', action);
+        }
+        void runtime.requestAction(action);
+        return;
+    }
+    if (action.confirm) {
+        confirmOpen.value = true;
+        return;
+    }
+    void runStandaloneAction();
 }
 
 function handleClick(event: MouseEvent): void {
@@ -167,22 +198,24 @@ function handleClick(event: MouseEvent): void {
         event.preventDefault();
         return;
     }
-    if (action.confirm) {
+    // Always prevent default submit so the exact ActionSchema (name, url, postSubmit, confirm)
+    // is routed through runtime.requestAction() instead of a generic form submit.
+    if (runtime || action.confirm) {
         event.preventDefault();
-        confirmOpen.value = true;
+    }
+    triggerAction();
+}
+
+function handleCustomTrigger(): void {
+    if (effectiveDisabled.value) {
         return;
     }
-    // Always prevent default submit so the exact ActionSchema (name, url, postSubmit)
-    // is forwarded to runtime.executeAction() instead of a generic form submit.
-    if (runtime) {
-        event.preventDefault();
-    }
-    void runAction();
+    triggerAction();
 }
 
 async function handleConfirmed(): Promise<void> {
     try {
-        await runAction();
+        await runStandaloneAction();
     } finally {
         confirmOpen.value = false;
     }
@@ -197,10 +230,11 @@ async function handleConfirmed(): Promise<void> {
             :action="action"
             :disabled="effectiveDisabled"
             :loading="isRuntimeLoading"
+            :aria-keyshortcuts="ariaKeyShortcuts"
             :data-slot="DATA_SLOT.actionButton"
             :data-form-action="action.name"
             :data-state="dataState"
-            @trigger="runAction"
+            @trigger="handleCustomTrigger"
         />
 
         <button
@@ -208,6 +242,7 @@ async function handleConfirmed(): Promise<void> {
             :type="buttonType"
             :disabled="effectiveDisabled"
             :aria-busy="isRuntimeLoading ? 'true' : undefined"
+            :aria-keyshortcuts="ariaKeyShortcuts"
             :data-slot="DATA_SLOT.actionButton"
             :data-form-action="action.name"
             :data-state="dataState"
@@ -242,7 +277,7 @@ async function handleConfirmed(): Promise<void> {
         </button>
 
         <ConfirmModal
-            v-if="action.confirm"
+            v-if="!runtime && action.confirm"
             v-model:open="confirmOpen"
             :title="action.confirm.title"
             :description="action.confirm.description"
