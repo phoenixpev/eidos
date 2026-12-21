@@ -60,7 +60,7 @@ const resolvedTabsLabel = computed<string>(() => {
         return 'Form sections';
     }
     const interpolated = runtime.interpolate(raw, effectiveRowScope.value);
-    return interpolated.length > 0 ? interpolated : 'Form sections';
+    return interpolated.trim().length > 0 ? interpolated : 'Form sections';
 });
 
 const tabEntries = computed(() => {
@@ -88,8 +88,8 @@ const tabEntries = computed(() => {
                 ),
                 icon: registry.resolveIcon(tab.icon),
                 key: tab.name || tab.path,
-                label: interpolatedLabel.length > 0 ? interpolatedLabel : tab.name,
-                description: interpolatedDescription.length > 0 ? interpolatedDescription : null,
+                label: interpolatedLabel.trim().length > 0 ? interpolatedLabel : tab.name,
+                description: interpolatedDescription.trim().length > 0 ? interpolatedDescription : null,
             };
         })
         .filter((entry) => entry.state.visible);

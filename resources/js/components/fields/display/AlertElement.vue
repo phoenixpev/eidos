@@ -52,7 +52,7 @@ const title = computed<string | null>(() => {
         return null;
     }
     const interpolated = runtime ? runtime.interpolate(raw, rowScope.value) : raw;
-    return interpolated.length > 0 ? interpolated : null;
+    return interpolated.trim().length > 0 ? interpolated : null;
 });
 
 const body = computed<string | null>(() => {
@@ -62,7 +62,7 @@ const body = computed<string | null>(() => {
         return null;
     }
     const interpolated = runtime ? runtime.interpolate(raw, rowScope.value) : raw;
-    return interpolated.length > 0 ? interpolated : null;
+    return interpolated.trim().length > 0 ? interpolated : null;
 });
 
 const dismissible = computed(() => props.node.props.dismissible === true);
@@ -78,7 +78,7 @@ const ariaRole = computed(() =>
 
 <template>
     <div
-        v-if="!dismissed"
+        v-if="!dismissed && (title !== null || body !== null)"
         :role="ariaRole"
         :data-form-field="node.path"
         :class="

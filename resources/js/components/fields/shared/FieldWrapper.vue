@@ -6,7 +6,7 @@ import {
     TooltipRoot,
     TooltipTrigger,
 } from 'reka-ui';
-import { computed, onBeforeUnmount, shallowRef, useSlots, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, shallowRef, useSlots, useTemplateRef, watch } from 'vue';
 import {
     useFormBuilderRegistry,
     useOptionalFormRuntime,
@@ -30,6 +30,8 @@ import type {
     ErrorDisplayConfig,
     ErrorPlacement,
     FieldSchema,
+    FormBuilderEvents,
+    FormBuilderRuntime,
     LabelPosition,
 } from '../../../types';
 
@@ -103,10 +105,48 @@ const runtime = useOptionalFormRuntime();
 const registry = useFormBuilderRegistry();
 const rowScope = useRepeaterRow();
 
+const wrapperEl = useTemplateRef<HTMLElement>('wrapperEl');
 const concretePath = computed(() => resolveFieldModelPath(props.field.path, rowScope.value));
 
 const lookupConfig = computed(() => props.field.lookup ?? null);
 const hasLookup = computed(() => Boolean(runtime && lookupConfig.value));
+const lookupFallbackAnnouncement = shallowRef<string | null>(null);
+
+function createLookupRuntime(baseRuntime: FormBuilderRuntime): FormBuilderRuntime {
+    function emitLookupEvent<K extends keyof FormBuilderEvents>(
+        event: K,
+        ...args: FormBuilderEvents[K]
+    ): void {
+        if (event === 'lookup-completed') {
+            const candidate: unknown = args[0];
+            if (
+                typeof candidate === 'object' &&
+                candidate !== null &&
+                'found' in candidate &&
+                'appliedFields' in candidate &&
+                'message' in candidate
+            ) {
+                const hasMessage =
+                    typeof candidate.message === 'string' && candidate.message.trim().length > 0;
+                lookupFallbackAnnouncement.value =
+                    candidate.found === true &&
+                    Array.isArray(candidate.appliedFields) &&
+                    candidate.appliedFields.length > 0 &&
+                    !hasMessage
+                        ? 'Record found and fields updated.'
+                        : null;
+            } else {
+                lookupFallbackAnnouncement.value = null;
+            }
+        }
+        baseRuntime.emitEvent(event, ...args);
+    }
+
+    return {
+        ...baseRuntime,
+        emitEvent: emitLookupEvent,
+    };
+}
 
 const lookupCtrl = runtime
     ? useLookup({
@@ -116,9 +156,22 @@ const lookupCtrl = runtime
           visible: () => true,
           disabled: () => props.disabled,
           readonly: () => props.readonly,
-          runtime,
+          runtime: createLookupRuntime(runtime),
       })
     : null;
+
+if (lookupCtrl) {
+    watch([() => lookupCtrl.loading.value, hasLookup], ([isLoading, enabled]) => {
+        if (isLoading || !enabled) {
+            lookupFallbackAnnouncement.value = null;
+        }
+    });
+}
+
+const lookupButtonLabel = computed<string>(() => {
+    const raw = lookupConfig.value?.buttonLabel;
+    return raw && raw.trim().length > 0 ? raw : 'Lookup';
+});
 
 const lookupFieldValue = computed(() => {
     if (!runtime || !lookupConfig.value) {
@@ -153,8 +206,24 @@ const lookupFeedbackText = computed<string | null>(() => {
     return null;
 });
 
+const lookupLiveAnnouncement = computed<string>(() => {
+    if (!lookupCtrl || lookupCtrl.loading.value) {
+        return '';
+    }
+    if (lookupCtrl.error.value) {
+        return lookupCtrl.error.value;
+    }
+    if (lookupCtrl.statusMessage.value && lookupCtrl.statusMessage.value.trim().length > 0) {
+        return lookupCtrl.statusMessage.value;
+    }
+    if (lookupCtrl.notFound.value) {
+        return 'No matching record found.';
+    }
+    return lookupFallbackAnnouncement.value ?? '';
+});
+
 function handleLookupClick(): void {
-    if (!lookupCtrl || props.disabled || props.readonly) {
+    if (!lookupCtrl || props.disabled || props.readonly || lookupCtrl.loading.value) {
         return;
     }
     void lookupCtrl.triggerLookup();
@@ -172,6 +241,10 @@ function handleControlFocusOut(event: FocusEvent): void {
     lookupCtrl.onBlurLookup();
 }
 
+const hasResetAction = computed<boolean>(() =>
+    Boolean(runtime && props.field.defaultFrom?.showResetAction === true),
+);
+
 const showResetToDefault = computed<boolean>(() => {
     if (!runtime || props.disabled || props.readonly) {
         return false;
@@ -182,27 +255,94 @@ const showResetToDefault = computed<boolean>(() => {
     return runtime.isTouchedByUser(concretePath.value);
 });
 
+const copied = shallowRef(false);
+const errorTooltipOpen = shallowRef(false);
+const resetAnnouncement = shallowRef('');
+let copyTimer: ReturnType<typeof setTimeout> | null = null;
+let resetAnnouncementTimer: ReturnType<typeof setTimeout> | null = null;
+let isUnmounted = false;
+
+watch(showResetToDefault, (shown) => {
+    if (shown && resetAnnouncement.value !== '') {
+        resetAnnouncement.value = '';
+        if (resetAnnouncementTimer !== null) {
+            clearTimeout(resetAnnouncementTimer);
+            resetAnnouncementTimer = null;
+        }
+    }
+});
+
+onBeforeUnmount(() => {
+    isUnmounted = true;
+    if (copyTimer !== null) {
+        clearTimeout(copyTimer);
+        copyTimer = null;
+    }
+    if (resetAnnouncementTimer !== null) {
+        clearTimeout(resetAnnouncementTimer);
+        resetAnnouncementTimer = null;
+    }
+});
+
+function isFocusableFieldControl(el: Element | null): el is HTMLElement {
+    if (!(el instanceof HTMLElement)) {
+        return false;
+    }
+    if (
+        el.hasAttribute('disabled') ||
+        el.getAttribute('aria-disabled') === 'true' ||
+        el.getAttribute('tabindex') === '-1' ||
+        el.classList.contains('sr-only') ||
+        el.hidden ||
+        (el instanceof HTMLInputElement && el.type === 'hidden')
+    ) {
+        return false;
+    }
+    return true;
+}
+
+function restoreFocusAfterReset(): void {
+    void nextTick(() => {
+        if (isUnmounted) {
+            return;
+        }
+        const byId = typeof document !== 'undefined' ? document.getElementById(props.id) : null;
+        if (isFocusableFieldControl(byId)) {
+            byId.focus();
+            return;
+        }
+        const candidates = wrapperEl.value?.querySelectorAll('[data-slot="field-input"]') ?? [];
+        for (const candidate of candidates) {
+            if (isFocusableFieldControl(candidate)) {
+                candidate.focus();
+                return;
+            }
+        }
+    });
+}
+
 function handleResetToDefault(): void {
     if (!runtime) {
         return;
     }
     runtime.resetFieldToDefault(concretePath.value, props.field, rowScope.value);
+    const fieldName = trimmedLabel.value;
+    resetAnnouncement.value = fieldName
+        ? `${fieldName} reset to default.`
+        : 'Field reset to default.';
+    if (resetAnnouncementTimer !== null) {
+        clearTimeout(resetAnnouncementTimer);
+    }
+    resetAnnouncementTimer = setTimeout(() => {
+        resetAnnouncement.value = '';
+        resetAnnouncementTimer = null;
+    }, 1800);
+    restoreFocusAfterReset();
 }
 
 function interpolateText(text: string): string {
     return runtime ? runtime.interpolate(text, rowScope.value) : text;
 }
-
-const copied = shallowRef(false);
-const errorTooltipOpen = shallowRef(false);
-let copyTimer: ReturnType<typeof setTimeout> | null = null;
-
-onBeforeUnmount(() => {
-    if (copyTimer !== null) {
-        clearTimeout(copyTimer);
-        copyTimer = null;
-    }
-});
 
 const themePreset = computed(() => runtime?.schema.value.ui.theme ?? registry.theme.preset);
 const density = computed(() => runtime?.schema.value.ui.density ?? registry.theme.density);
@@ -211,6 +351,7 @@ const presetStyles = computed(() => THEME_PRESET_CLASSES[themePreset.value]);
 const densityStyles = computed(() => DENSITY_CLASSES[density.value]);
 
 const resolvedLabel = computed(() => interpolateText(props.label ?? props.field.label));
+const trimmedLabel = computed(() => resolvedLabel.value.trim());
 const resolvedHint = computed(() => {
     const raw = props.hint !== undefined ? props.hint : props.field.hint;
     return raw === null ? null : interpolateText(raw);
@@ -439,6 +580,7 @@ async function handleCopy(): Promise<void> {
 <template>
     <component
         :is="useFieldset ? 'fieldset' : 'div'"
+        ref="wrapperEl"
         :data-slot="DATA_SLOT.fieldWrapper"
         :data-form-field="field.path"
         :data-state="dataState"
@@ -776,9 +918,11 @@ async function handleCopy(): Promise<void> {
                     <button
                         v-if="lookupConfig && lookupConfig.trigger === 'action_button'"
                         type="button"
-                        :disabled="disabled || readonly || lookupCtrl?.loading.value"
+                        :disabled="disabled || readonly"
+                        :aria-disabled="lookupCtrl?.loading.value ? 'true' : undefined"
                         :aria-busy="lookupCtrl?.loading.value ? 'true' : undefined"
-                        class="fb-touch-target border-fb-border bg-fb-surface text-fb-foreground hover:bg-fb-surface-muted focus-visible:ring-fb-ring inline-flex items-center gap-1.5 rounded-[var(--radius-fb-input)] border px-2.5 py-1 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2"
+                        :aria-label="trimmedLabel ? `${lookupButtonLabel} for ${trimmedLabel}` : undefined"
+                        class="fb-touch-target border-fb-border bg-fb-surface text-fb-foreground hover:bg-fb-surface-muted focus-visible:ring-fb-ring inline-flex items-center gap-1.5 rounded-[var(--radius-fb-input)] border px-2.5 py-1 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-60 aria-disabled:cursor-not-allowed aria-disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2"
                         @click="handleLookupClick"
                     >
                         <svg
@@ -793,13 +937,11 @@ async function handleCopy(): Promise<void> {
                         >
                             <path d="M21 12a9 9 0 1 1-6.219-8.56" />
                         </svg>
-                        <span>{{ lookupConfig.buttonLabel || 'Look up' }}</span>
+                        <span>{{ lookupButtonLabel }}</span>
                     </button>
 
                     <p
                         v-if="lookupFeedbackText"
-                        role="status"
-                        aria-live="polite"
                         :class="
                             cn(
                                 'text-start text-xs leading-relaxed',
@@ -818,12 +960,21 @@ async function handleCopy(): Promise<void> {
                 <button
                     v-if="showResetToDefault"
                     type="button"
+                    :aria-label="trimmedLabel ? `Reset to default for ${trimmedLabel}` : undefined"
                     class="fb-touch-target text-fb-muted hover:text-fb-foreground focus-visible:ring-fb-ring ms-auto inline-flex items-center gap-1 rounded-[var(--radius-fb-input)] px-1.5 py-0.5 text-xs underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2"
                     @click="handleResetToDefault"
                 >
                     Reset to default
                 </button>
             </div>
+
+            <span v-if="hasLookup" class="sr-only" aria-live="polite">
+                {{ lookupLiveAnnouncement }}
+            </span>
+
+            <span v-if="hasResetAction" class="sr-only" aria-live="polite">
+                {{ resetAnnouncement }}
+            </span>
 
             <span v-if="field.copyable" class="sr-only" aria-live="polite">
                 {{ copied ? 'Copied to clipboard' : '' }}

@@ -575,34 +575,6 @@ const singleModelValue = computed<string | number | undefined>(() => {
                                     @load-more="remote.loadMore"
                                 />
                             </ComboboxViewport>
-
-                            <div
-                                v-if="canCreateOption && createConfig"
-                                class="border-fb-border border-t p-1.5"
-                            >
-                                <button
-                                    type="button"
-                                    data-slot="create-option-button"
-                                    class="fb-touch-target text-fb-primary hover:bg-fb-surface-muted focus-visible:ring-fb-ring flex w-full items-center gap-1.5 rounded-[var(--radius-fb-input)] px-2.5 py-1.5 text-start text-xs font-medium focus-visible:outline-none focus-visible:ring-2"
-                                    @click="openCreateModal"
-                                >
-                                    <svg
-                                        v-if="showCreatePlusIcon"
-                                        aria-hidden="true"
-                                        class="size-3.5 shrink-0"
-                                        viewBox="0 0 24 24"
-                                        fill="none"
-                                        stroke="currentColor"
-                                        stroke-width="2"
-                                        stroke-linecap="round"
-                                        stroke-linejoin="round"
-                                    >
-                                        <path d="M12 5v14" />
-                                        <path d="M5 12h14" />
-                                    </svg>
-                                    <span>{{ createButtonLabel }}</span>
-                                </button>
-                            </div>
                         </ComboboxContent>
                     </ComboboxPortal>
                 </ComboboxRoot>
@@ -723,42 +695,40 @@ const singleModelValue = computed<string | number | undefined>(() => {
                                     @load-more="remote.loadMore"
                                 />
                             </ComboboxViewport>
-
-                            <div
-                                v-if="canCreateOption && createConfig"
-                                class="border-fb-border border-t p-1.5"
-                            >
-                                <button
-                                    type="button"
-                                    data-slot="create-option-button"
-                                    class="fb-touch-target text-fb-primary hover:bg-fb-surface-muted focus-visible:ring-fb-ring flex w-full items-center gap-1.5 rounded-[var(--radius-fb-input)] px-2.5 py-1.5 text-start text-xs font-medium focus-visible:outline-none focus-visible:ring-2"
-                                    @click="openCreateModal"
-                                >
-                                    <svg
-                                        v-if="showCreatePlusIcon"
-                                        aria-hidden="true"
-                                        class="size-3.5 shrink-0"
-                                        viewBox="0 0 24 24"
-                                        fill="none"
-                                        stroke="currentColor"
-                                        stroke-width="2"
-                                        stroke-linecap="round"
-                                        stroke-linejoin="round"
-                                    >
-                                        <path d="M12 5v14" />
-                                        <path d="M5 12h14" />
-                                    </svg>
-                                    <span>{{ createButtonLabel }}</span>
-                                </button>
-                            </div>
                         </ComboboxContent>
                     </ComboboxPortal>
                 </ComboboxRoot>
 
+                <button
+                    v-if="canCreateOption && createConfig"
+                    type="button"
+                    data-slot="create-option-button"
+                    class="fb-touch-target text-fb-primary hover:bg-fb-surface-muted focus-visible:ring-fb-ring inline-flex items-center gap-1.5 rounded-[var(--radius-fb-input)] px-2.5 py-1.5 text-start text-xs font-medium focus-visible:outline-none focus-visible:ring-2"
+                    @click="openCreateModal"
+                >
+                    <svg
+                        v-if="showCreatePlusIcon"
+                        aria-hidden="true"
+                        class="size-3.5 shrink-0"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"
+                    >
+                        <path d="M12 5v14" />
+                        <path d="M5 12h14" />
+                    </svg>
+                    <span>{{ createButtonLabel }}</span>
+                </button>
+
+                <span v-if="canCreateOption" class="sr-only" aria-live="polite">
+                    {{ createStatusMessage ?? '' }}
+                </span>
+
                 <p
                     v-if="createStatusMessage"
-                    role="status"
-                    aria-live="polite"
                     class="text-fb-muted text-start text-xs"
                 >
                     {{ createStatusMessage }}
