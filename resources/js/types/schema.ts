@@ -299,6 +299,15 @@ export interface ConfirmDialogSchema {
     destructive: boolean;
 }
 
+export type ShortcutEscapeBehavior = 'auto' | 'cancel' | false;
+
+export interface FormShortcutsConfig {
+    enabled: boolean;
+    submit: string | null;
+    saveDraft: string | null;
+    escape: ShortcutEscapeBehavior;
+}
+
 export interface ActionSchema {
     type: ActionType;
     name: string;
@@ -307,6 +316,7 @@ export interface ActionSchema {
     variant: ActionVariant;
     icon: string | null;
     disabled: boolean;
+    shortcut?: string | null;
     conditions: ActionConditions;
     confirm: ConfirmDialogSchema | null;
     url: string | null;
@@ -361,6 +371,7 @@ export interface FormUiConfig {
     wizardNavigation: WizardNavigation;
     errorDisplay: ErrorDisplayConfig;
     modal: FormModalUiConfig;
+    shortcuts?: FormShortcutsConfig;
 }
 
 export interface FormValidationConfig {
