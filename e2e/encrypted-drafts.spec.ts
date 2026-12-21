@@ -54,12 +54,35 @@ test.describe('Encrypted drafts and database autosave round-trip', () => {
 
         const dbForm = page.locator(`form[data-form-id="${FORM_ID}"]`);
 
-        // Prepare autosave listener BEFORE typing
-        const autosavePromise = page.waitForResponse(
-            (res) =>
-                res.url().includes(`/_form-builder/${FORM_ID}/autosave`) &&
-                res.request().method() === 'POST',
-        );
+        // Prepare autosave listener BEFORE typing and require the final persisted values so slow CI
+        // (>800ms between fills) cannot resolve early on an intermediate debounced autosave.
+        const autosavePromise = page.waitForResponse((res) => {
+            if (
+                !res.url().includes(`/_form-builder/${FORM_ID}/autosave`) ||
+                res.request().method() !== 'POST'
+            ) {
+                return false;
+            }
+            let payload: unknown;
+            try {
+                payload = res.request().postDataJSON();
+            } catch {
+                return false;
+            }
+            if (!payload || typeof payload !== 'object') {
+                return false;
+            }
+            const values = (payload as { values?: unknown }).values;
+            if (!values || typeof values !== 'object') {
+                return false;
+            }
+            const record = values as Record<string, unknown>;
+            return (
+                record.title === 'Q1 Encrypted Plan' &&
+                record.recovery_note === PLAINTEXT_NOTE &&
+                record.body === 'Draft body content'
+            );
+        });
 
         await dbForm.getByLabel('Document Title').fill('Q1 Encrypted Plan');
         await dbForm.getByLabel('Recovery Note (Encrypted)').fill(PLAINTEXT_NOTE);
