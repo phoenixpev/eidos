@@ -52,7 +52,9 @@ import type {
     FormBuilderEvents,
     FormBuilderRuntime,
     LabelPosition,
+    ReviewCommentStatus,
 } from '../../../types';
+import FieldReviewBadge from './FieldReviewBadge.vue';
 
 interface VisibleErrorItem {
     message: string;
@@ -144,6 +146,50 @@ const tooltipContentStyle = computed(() => ({ zIndex: 48 + Math.max(0, modalDept
 
 const wrapperEl = useTemplateRef<HTMLElement>('wrapperEl');
 const concretePath = computed(() => resolveFieldModelPath(props.field.path, rowScope.value));
+
+const reviewsEnabled = computed<boolean>(
+    () => runtime?.schema.value.reviews?.enabled === true,
+);
+const canReviewField = computed<boolean>(
+    () => reviewsEnabled.value && runtime?.schema.value.reviews?.canReview === true,
+);
+const fieldReviewComments = computed(() =>
+    reviewsEnabled.value && runtime
+        ? (runtime.getFieldReviews?.(concretePath.value) ?? [])
+        : [],
+);
+const isFieldReviewLocked = computed<boolean>(() =>
+    reviewsEnabled.value && runtime
+        ? (runtime.isFieldLocked?.(concretePath.value) ?? false)
+        : false,
+);
+const showReviewBadge = computed<boolean>(
+    () =>
+        reviewsEnabled.value &&
+        (isFieldReviewLocked.value ||
+            fieldReviewComments.value.length > 0 ||
+            canReviewField.value),
+);
+
+function handleReviewAddComment(payload: {
+    fieldPath: string;
+    body: string;
+    status: ReviewCommentStatus;
+}): void {
+    void runtime?.submitReviewComment?.(payload.fieldPath, payload.body, payload.status);
+}
+
+function handleReviewUpdateStatus(payload: {
+    fieldPath: string;
+    commentId: string | null;
+    status: ReviewCommentStatus;
+}): void {
+    if (payload.commentId !== null) {
+        void runtime?.updateReviewStatus?.(payload.commentId, payload.status);
+        return;
+    }
+    void runtime?.submitReviewComment?.(payload.fieldPath, '', payload.status);
+}
 
 const lookupConfig = computed(() => props.field.lookup ?? null);
 const hasLookup = computed(() => Boolean(runtime && lookupConfig.value));
@@ -805,6 +851,16 @@ async function handleCopy(): Promise<void> {
                     </TooltipRoot>
                 </TooltipProvider>
             </span>
+
+            <FieldReviewBadge
+                v-if="showReviewBadge && resolvedLabelPosition !== 'hidden'"
+                :field-path="concretePath"
+                :comments="fieldReviewComments"
+                :can-review="canReviewField"
+                :locked="isFieldReviewLocked"
+                @add-comment="handleReviewAddComment"
+                @update-status="handleReviewUpdateStatus"
+            />
         </legend>
 
         <div
@@ -883,9 +939,23 @@ async function handleCopy(): Promise<void> {
             </div>
 
             <div
-                v-if="showTooltipErrors && !inlineLabel"
-                class="inline-flex shrink-0 items-center"
+                v-if="showReviewBadge || (showTooltipErrors && !inlineLabel)"
+                class="inline-flex shrink-0 items-center gap-1.5"
             >
+                <FieldReviewBadge
+                    v-if="showReviewBadge"
+                    :field-path="concretePath"
+                    :comments="fieldReviewComments"
+                    :can-review="canReviewField"
+                    :locked="isFieldReviewLocked"
+                    @add-comment="handleReviewAddComment"
+                    @update-status="handleReviewUpdateStatus"
+                />
+
+                <div
+                    v-if="showTooltipErrors && !inlineLabel"
+                    class="inline-flex shrink-0 items-center"
+                >
                 <PopoverRoot v-if="hasActionableTooltipErrors" v-model:open="errorTooltipOpen">
                     <PopoverTrigger as-child>
                         <button
@@ -1000,7 +1070,22 @@ async function handleCopy(): Promise<void> {
                 <span :id="errorId" role="alert" class="sr-only">
                     {{ visibleErrors.join(' ') }}
                 </span>
+                </div>
             </div>
+        </div>
+
+        <div
+            v-if="showReviewBadge && (!showHeaderLabel || (useFieldset && resolvedLabelPosition === 'hidden'))"
+            class="flex items-center justify-end"
+        >
+            <FieldReviewBadge
+                :field-path="concretePath"
+                :comments="fieldReviewComments"
+                :can-review="canReviewField"
+                :locked="isFieldReviewLocked"
+                @add-comment="handleReviewAddComment"
+                @update-status="handleReviewUpdateStatus"
+            />
         </div>
 
         <div

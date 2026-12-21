@@ -5,34 +5,20 @@ import {
     readonly,
     shallowRef,
     toValue,
-    type ComputedRef,
     type MaybeRefOrGetter,
-    type Ref,
 } from 'vue';
 import { getPathSegments, isSafeKey } from '../engine/path';
+import type {
+    FormPresenceConfig,
+    FormPresenceController,
+    PresenceEditor,
+    PresencePeer,
+} from '../types';
+
+export type { FormPresenceConfig, PresenceEditor, PresencePeer };
 
 const DEFAULT_LOCK_TTL_MS = 30_000;
 const MAX_FIELD_PATH_LENGTH = 256;
-
-export interface FormPresenceConfig {
-    enabled: boolean;
-    channel: string;
-    softLock: boolean;
-    currentUserId: string | number | null;
-}
-
-export interface PresencePeer {
-    id: string | number;
-    name: string;
-    avatar?: string | null;
-}
-
-export interface PresenceEditor {
-    userId: string;
-    userName: string;
-    fieldPath: string;
-    expiresAt: number;
-}
 
 export interface PresenceWhisperPayload {
     userId: string | number | null;
@@ -58,14 +44,7 @@ export interface UseFormPresenceOptions {
     lockTtlMs?: number;
 }
 
-export interface UseFormPresenceReturn {
-    peers: Readonly<Ref<readonly PresencePeer[]>>;
-    connected: Readonly<Ref<boolean>>;
-    activeEditorsByField: ComputedRef<Record<string, PresenceEditor>>;
-    isFieldSoftLocked: (fieldPath: string) => boolean;
-    announceEditing: (fieldPath: string | null) => void;
-    leave: () => void;
-}
+export type UseFormPresenceReturn = FormPresenceController;
 
 function resolveEcho(): EchoLike | null {
     if (typeof window === 'undefined') {
