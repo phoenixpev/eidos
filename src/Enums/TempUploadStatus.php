@@ -28,7 +28,7 @@ enum TempUploadStatus: string
             self::Uploaded => [self::Scanning, self::Promoted, self::Expired, self::Deleted],
             self::Scanning => [self::Clean, self::Infected, self::ScanFailed, self::Rejected, self::Quarantined, self::Deleted],
             self::Clean => [self::Promoted, self::Scanning, self::Expired, self::Deleted],
-            self::Infected => [self::Quarantined],
+            self::Infected => [self::Quarantined, self::ScanFailed],
             self::Quarantined => [self::Deleted],
             self::ScanFailed => [self::Scanning, self::Expired, self::Deleted],
             self::Rejected => [self::Deleted],

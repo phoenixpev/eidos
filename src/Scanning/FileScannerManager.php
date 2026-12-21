@@ -45,6 +45,45 @@ final class FileScannerManager extends Manager
         return $resolved;
     }
 
+    /**
+     * Resolve a scanner driver applying an effective read timeout override for clamav.
+     */
+    public function driverWithTimeout(?string $driver, int $readTimeoutSeconds): FileScannerContract
+    {
+        if ($this->faking && $this->fakeInstance !== null) {
+            return $this->fakeInstance;
+        }
+
+        $effectiveDriver = $driver !== null && trim($driver) !== ''
+            ? trim($driver)
+            : $this->getDefaultDriver();
+
+        if (strtolower($effectiveDriver) !== 'clamav' || array_key_exists($effectiveDriver, $this->customCreators)) {
+            return $this->driver($effectiveDriver);
+        }
+
+        $normalizedTimeout = max(1, $readTimeoutSeconds);
+        $configured = $this->clamavConfig();
+
+        if ($normalizedTimeout === $configured['read_timeout_seconds']) {
+            return $this->driver($effectiveDriver);
+        }
+
+        return $this->buildClamavDriver($normalizedTimeout);
+    }
+
+    public function clamavConnectTimeoutSeconds(): int
+    {
+        return $this->clamavConfig()['connect_timeout_seconds'];
+    }
+
+    public function effectiveClamavReadTimeoutSeconds(int $policyTimeoutSeconds): int
+    {
+        $configuredReadTimeout = $this->clamavConfig()['read_timeout_seconds'];
+
+        return max(1, min($configuredReadTimeout, max(1, $policyTimeoutSeconds)));
+    }
+
     public function fake(?FakeFileScanner $scanner = null): FakeFileScanner
     {
         $fake = $scanner ?? new FakeFileScanner;
@@ -70,40 +109,62 @@ final class FileScannerManager extends Manager
 
     public function createClamavDriver(): FileScannerContract
     {
+        return $this->buildClamavDriver();
+    }
+
+    private function buildClamavDriver(?int $readTimeoutOverride = null): FileScannerContract
+    {
+        $clamav = $this->clamavConfig();
+        $readTimeout = $readTimeoutOverride !== null ? max(1, $readTimeoutOverride) : $clamav['read_timeout_seconds'];
+
+        return new ClamAvFileScanner(
+            new ClamdClient(
+                socket: $clamav['socket'],
+                connectTimeoutSeconds: $clamav['connect_timeout_seconds'],
+                readTimeoutSeconds: $readTimeout,
+                chunkBytes: $clamav['chunk_bytes'],
+                streamMaxLength: $clamav['stream_max_length'],
+            ),
+        );
+    }
+
+    /**
+     * @return array{
+     *     socket: string,
+     *     connect_timeout_seconds: int,
+     *     read_timeout_seconds: int,
+     *     chunk_bytes: int,
+     *     stream_max_length: int,
+     * }
+     */
+    private function clamavConfig(): array
+    {
         $rawConfig = $this->config->get('form-builder.file_scanning.drivers.clamav', []);
         /** @var array<string, mixed> $clamav */
         $clamav = is_array($rawConfig) ? $rawConfig : [];
 
-        $socket = $this->nonEmptyString(
-            $clamav['socket'] ?? null,
-            self::DEFAULT_CLAMAV_SOCKET,
-        );
-        $connectTimeout = $this->positiveInt(
-            $clamav['connect_timeout_seconds'] ?? null,
-            self::DEFAULT_CONNECT_TIMEOUT_SECONDS,
-        );
-        $readTimeout = $this->positiveInt(
-            $clamav['read_timeout_seconds'] ?? null,
-            self::DEFAULT_READ_TIMEOUT_SECONDS,
-        );
-        $chunkBytes = $this->positiveInt(
-            $clamav['chunk_bytes'] ?? null,
-            self::DEFAULT_CHUNK_BYTES,
-        );
-        $streamMaxLength = $this->positiveInt(
-            $clamav['stream_max_length'] ?? null,
-            self::DEFAULT_STREAM_MAX_LENGTH,
-        );
-
-        return new ClamAvFileScanner(
-            new ClamdClient(
-                socket: $socket,
-                connectTimeoutSeconds: $connectTimeout,
-                readTimeoutSeconds: $readTimeout,
-                chunkBytes: $chunkBytes,
-                streamMaxLength: $streamMaxLength,
+        return [
+            'socket' => $this->nonEmptyString(
+                $clamav['socket'] ?? null,
+                self::DEFAULT_CLAMAV_SOCKET,
             ),
-        );
+            'connect_timeout_seconds' => $this->positiveInt(
+                $clamav['connect_timeout_seconds'] ?? null,
+                self::DEFAULT_CONNECT_TIMEOUT_SECONDS,
+            ),
+            'read_timeout_seconds' => $this->positiveInt(
+                $clamav['read_timeout_seconds'] ?? null,
+                self::DEFAULT_READ_TIMEOUT_SECONDS,
+            ),
+            'chunk_bytes' => $this->positiveInt(
+                $clamav['chunk_bytes'] ?? null,
+                self::DEFAULT_CHUNK_BYTES,
+            ),
+            'stream_max_length' => $this->positiveInt(
+                $clamav['stream_max_length'] ?? null,
+                self::DEFAULT_STREAM_MAX_LENGTH,
+            ),
+        ];
     }
 
     public function createNullDriver(): FileScannerContract

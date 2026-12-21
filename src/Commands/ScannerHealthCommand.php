@@ -7,7 +7,7 @@ namespace Eidos\Forms\Commands;
 use Eidos\Forms\Scanning\ScanCoordinator;
 use Illuminate\Console\Command;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
-use InvalidArgumentException;
+use Throwable;
 
 final class ScannerHealthCommand extends Command
 {
@@ -38,7 +38,19 @@ final class ScannerHealthCommand extends Command
 
         try {
             $health = $coordinator->health($driver);
-        } catch (InvalidArgumentException $exception) {
+        } catch (Throwable $exception) {
+            $driverLabel = $driver;
+            if ($driverLabel === null) {
+                $configuredDriver = $config->get('form-builder.file_scanning.driver', 'clamav');
+                $driverLabel = is_string($configuredDriver) && trim($configuredDriver) !== ''
+                    ? trim($configuredDriver)
+                    : 'clamav';
+            }
+
+            $this->line("Driver: {$driverLabel}");
+            $this->line('Version: unknown');
+            $this->line('Latency: n/a');
+            $this->error('Status: unhealthy');
             $this->error($exception->getMessage());
 
             return self::FAILURE;
@@ -47,6 +59,15 @@ final class ScannerHealthCommand extends Command
         $this->line("Driver: {$health->driver}");
         $this->line('Version: '.($health->engineVersion ?? 'unknown'));
         $this->line('Latency: '.($health->latencyMs !== null ? "{$health->latencyMs} ms" : 'n/a'));
+
+        $explicitNullOverride = $driver !== null && strtolower($driver) === 'null';
+        if ($enabled && ! $explicitNullOverride && strtolower($health->driver) === 'null') {
+            $this->warn('File scanning is enabled but resolved to the null driver; uploads are not being scanned.');
+            $this->error('Status: unhealthy');
+            $this->line('Reason: null_driver_enabled');
+
+            return self::FAILURE;
+        }
 
         if ($health->healthy) {
             $this->info('Status: healthy');
