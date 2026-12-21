@@ -1017,11 +1017,19 @@ export function useFormBuilder(
     }
 
     function scrubDebugUrl(rawUrl: string): string {
+        let scrubbed = rawUrl;
         const token = contextToken.value;
-        if (!token || token.length < 4 || !rawUrl.includes(token)) {
-            return rawUrl;
+        if (token && token.length >= 4) {
+            const encodedToken = encodeURIComponent(token);
+            if (encodedToken !== token) {
+                scrubbed = scrubbed.split(encodedToken).join(REDACTED_MASK);
+            }
+            scrubbed = scrubbed.split(token).join(REDACTED_MASK);
         }
-        return rawUrl.split(token).join(REDACTED_MASK);
+        return scrubbed.replace(
+            /([?&](?:token|contextToken)=)[^&#]+/gi,
+            `$1${REDACTED_MASK}`,
+        );
     }
 
     function recordDebugLog(entry: Omit<FormDebugLogEntry, 'id' | 'timestamp'>): void {

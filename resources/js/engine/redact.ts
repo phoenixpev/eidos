@@ -68,8 +68,8 @@ export function isEncryptedEnvelope(value: unknown): value is EncryptedEnvelope 
 
 /**
  * Merges server-provided `schema.dev.redactedPaths` with every recursive
- * `component === 'password'` field path (emitting `*` wildcard segments inside
- * repeaters and `block_builder` containers).
+ * `component === 'password'` or `props.sensitive === true` field path (emitting `*`
+ * wildcard segments inside repeaters and `block_builder` containers).
  */
 export function collectRedactedPaths(schema: FormSchemaWithDev): string[] {
     const collected = new Set<string>();
@@ -99,7 +99,7 @@ export function collectRedactedPaths(schema: FormSchemaWithDev): string[] {
             }
 
             if (node.nodeType === 'field') {
-                if (node.component === 'password') {
+                if (node.component === 'password' || node.props?.sensitive === true) {
                     const resolved = resolveWildcardNodePath(
                         node.path,
                         wildcardPrefix,
