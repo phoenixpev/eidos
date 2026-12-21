@@ -292,18 +292,21 @@ final class ClamdClient
         return ['socket' => $socket, 'reason' => null];
     }
 
-    private function classifyConnectError(int $errno, string $errstr): string
+    private function classifyConnectError(?int $errno, ?string $errstr): string
     {
-        if (stripos($errstr, 'timed out') !== false || in_array($errno, [60, 110, 10060], true)) {
+        $code = $errno ?? 0;
+        $message = $errstr ?? '';
+
+        if (stripos($message, 'timed out') !== false || in_array($code, [60, 110, 10060], true)) {
             return 'timeout';
         }
 
         if (
-            in_array($errno, [2, 61, 111, 10061], true)
-            || stripos($errstr, 'refused') !== false
-            || stripos($errstr, 'no such file') !== false
-            || stripos($errstr, 'cannot connect') !== false
-            || stripos($errstr, 'connection failed') !== false
+            in_array($code, [2, 61, 111, 10061], true)
+            || stripos($message, 'refused') !== false
+            || stripos($message, 'no such file') !== false
+            || stripos($message, 'cannot connect') !== false
+            || stripos($message, 'connection failed') !== false
         ) {
             return 'connection_refused';
         }

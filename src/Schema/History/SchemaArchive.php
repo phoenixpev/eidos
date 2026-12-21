@@ -34,12 +34,14 @@ use Illuminate\Contracts\Cache\Factory as CacheFactory;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Container\Container;
+use Illuminate\Database\Connection;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 use ReflectionMethod;
 use ReflectionProperty;
+use RuntimeException;
 use Throwable;
 use WeakMap;
 
@@ -190,6 +192,10 @@ final class SchemaArchive implements SchemaArchiveContract
     {
         $cutoff = CarbonImmutable::now('UTC')->subDays(max(0, $olderThanDays))->toDateTimeString();
         $connection = $this->connection();
+        if (! $connection instanceof Connection) {
+            throw new RuntimeException('Schema archive connection must be an instance of '.Connection::class.'.');
+        }
+
         $schemaBuilder = $connection->getSchemaBuilder();
         $schemaTable = $this->tableName();
 
@@ -654,9 +660,7 @@ final class SchemaArchive implements SchemaArchiveContract
             return null;
         }
 
-        $config = $container->make('config');
-
-        return $config instanceof ConfigRepository ? $config : null;
+        return $container->make('config');
     }
 
     private function resolveCache(): ?CacheRepository
@@ -670,9 +674,7 @@ final class SchemaArchive implements SchemaArchiveContract
             return null;
         }
 
-        $factory = $container->make('cache');
-
-        return $factory instanceof CacheFactory ? $factory->store() : null;
+        return $container->make('cache')->store();
     }
 
     private function connection(): ConnectionInterface
