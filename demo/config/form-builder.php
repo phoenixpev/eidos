@@ -103,6 +103,9 @@ return [
 
     'security' => [
         'context_ttl_minutes' => 240,
+        'refresh_grace_minutes' => 60,
+        'allow_legacy_query_token_on_submit' => false,
+        'blind_index_key' => env('FORM_BUILDER_BLIND_INDEX_KEY'),
         'idempotency' => true,
         'idempotency_ttl_seconds' => 86400,
         'idempotency_lock_seconds' => 30,
@@ -123,6 +126,8 @@ return [
             'guest' => '30,1',
             'reviews' => '60,1',
             'mcp' => '60,1',
+            'context-refresh' => '30,1',
+            'admin' => '60,1',
         ],
     ],
 
@@ -308,5 +313,37 @@ return [
         'max_body_bytes' => 262_144,
         'server_name' => 'eidos-laravel-forms',
         'server_version' => '0.3.0',
+    ],
+
+    'admin' => [
+        'enabled' => (bool) env('FORM_BUILDER_ADMIN_ENABLED', false),
+        'prefix' => 'form-builder/admin',
+        'middleware' => ['web', 'auth'],
+        'abilities' => [
+            'inbox' => [
+                'view' => 'form-builder.inbox.view',
+                'transition' => 'form-builder.inbox.transition',
+                'export' => 'form-builder.inbox.export',
+                'manage' => 'form-builder.inbox.manage',
+            ],
+            'integrations' => [
+                'view' => 'form-builder.integrations.view',
+                'replay' => 'form-builder.integrations.replay',
+                'manage' => 'form-builder.integrations.manage',
+            ],
+            'privacy' => [
+                'view' => 'form-builder.privacy.view',
+                'retention' => 'form-builder.privacy.retention',
+                'dsr' => 'form-builder.privacy.dsr',
+                'erase' => 'form-builder.privacy.erase',
+                'export_sensitive' => 'form-builder.privacy.export-sensitive',
+                'holds' => 'form-builder.privacy.holds',
+                'audit' => 'form-builder.privacy.audit',
+            ],
+            'analytics' => [
+                'view' => 'form-builder.analytics.view',
+                'export' => 'form-builder.analytics.export',
+            ],
+        ],
     ],
 ];

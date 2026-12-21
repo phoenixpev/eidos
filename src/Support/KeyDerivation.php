@@ -22,6 +22,8 @@ final class KeyDerivation
 
     private const KEY_LENGTH_BYTES = 32;
 
+    private const MIN_KEY_LENGTH_BYTES = 16;
+
     /**
      * Derive a 32-byte raw domain-separated key via HKDF-SHA256.
      *
@@ -34,15 +36,18 @@ final class KeyDerivation
         }
 
         $env = strtolower(trim($environment ?? DevToolsGate::currentEnvironment(IlluminateContainer::getInstance())));
-        $rawMaster = $masterKey ?? self::readStringConfig('form-builder.security.blind_index_key');
+        $rawMaster = trim($masterKey ?? self::readStringConfig('form-builder.security.blind_index_key'));
 
-        if (trim($rawMaster) !== '') {
+        if ($rawMaster !== '') {
             $ikm = self::decodeKey($rawMaster);
-        } elseif (in_array($env, DevToolsGate::FORBIDDEN_ENVIRONMENTS, true)) {
+            if (strlen($ikm) < self::MIN_KEY_LENGTH_BYTES) {
+                throw new MissingBlindIndexKeyException('Configured FORM_BUILDER_BLIND_INDEX_KEY must be at least 16 bytes.');
+            }
+        } elseif (! in_array($env, DevToolsGate::DEFAULT_ENVIRONMENTS, true)) {
             throw new MissingBlindIndexKeyException;
         } else {
-            $rawAppKey = self::readStringConfig('app.key');
-            if (trim($rawAppKey) === '') {
+            $rawAppKey = trim(self::readStringConfig('app.key'));
+            if ($rawAppKey === '') {
                 throw new MissingBlindIndexKeyException('Neither FORM_BUILDER_BLIND_INDEX_KEY nor APP_KEY is configured for key derivation.');
             }
 

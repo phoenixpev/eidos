@@ -83,40 +83,105 @@ final class ContextSigner
         int $graceMinutes = 60,
         ?Request $request = null,
     ): ContextTokenPayload {
+        return self::verifyForRefreshWithResolvers(
+            token: $token,
+            expectedFormId: $expectedFormId,
+            expectedFormClassResolver: static fn (): string => $expectedFormClass,
+            expectedOwnerKeyResolver: static fn (): string => $expectedOwnerKey,
+            expectedTenantId: $expectedTenantId,
+            graceMinutes: $graceMinutes,
+            request: $request,
+        );
+    }
+
+    /**
+     * Decrypt a context token once and verify it for refresh while resolving expected form class
+     * and owner key from the decoded payload. Bindings and expiry are verified before emitting
+     * `preview_token_read_only` (when opted in).
+     *
+     * @param  callable(ContextTokenPayload): (class-string<AbstractForm>|null)  $expectedFormClassResolver
+     * @param  callable(ContextTokenPayload): string  $expectedOwnerKeyResolver
+     */
+    public static function verifyForRefreshWithResolvers(
+        string $token,
+        string $expectedFormId,
+        callable $expectedFormClassResolver,
+        callable $expectedOwnerKeyResolver,
+        int|string|null $expectedTenantId = null,
+        int $graceMinutes = 60,
+        ?Request $request = null,
+        bool $reportPreviewReadOnly = false,
+    ): ContextTokenPayload {
         $graceSeconds = $graceMinutes <= 0
             ? 0
             : ($graceMinutes > intdiv(PHP_INT_MAX, 60) ? PHP_INT_MAX : $graceMinutes * 60);
 
-        $payload = self::decodeAndValidateBase($token, $expectedFormId, $expectedTenantId, $graceSeconds);
+        $payload = self::decodeTokenPayload($token);
+        self::validateBasePayload($payload, $expectedFormId, $expectedTenantId, enforceExpiry: false);
+
+        $expectedFormClass = $expectedFormClassResolver($payload);
+        if ($expectedFormClass === null || ! hash_equals($expectedFormClass, $payload->formClass)) {
+            throw new InvalidContextTokenException('The form context token does not match this form class.');
+        }
+
+        $expectedOwnerKey = $expectedOwnerKeyResolver($payload);
+        if (! hash_equals($expectedOwnerKey, $payload->ownerKey)) {
+            throw new InvalidContextTokenException('The form context token does not match the current user or session.');
+        }
+
+        $isGuestLink = str_starts_with($payload->ownerKey, self::GUEST_LINK_PREFIX);
+        if ($isGuestLink) {
+            if ($request !== null) {
+                // Defer single-use consumption check until after purpose validation.
+                self::assertGuestLinkBinding($payload, $request, $expectedFormId, $expectedTenantId, allowConsumedGuestLink: true);
+            } elseif (self::extractGuestLinkId($payload->ownerKey) === null) {
+                throw new InvalidContextTokenException('The guest form context token is invalid.');
+            }
+        }
+
+        $now = Carbon::now()->getTimestamp();
+
+        if ($payload->purpose === 'preview') {
+            if ($payload->expiresAt < $now) {
+                throw new InvalidContextTokenException('The form context token has expired.');
+            }
+
+            if ($reportPreviewReadOnly) {
+                throw new InvalidContextTokenException(
+                    'Preview tokens are read-only and cannot access this endpoint.',
+                    errorCode: FormErrorCode::PreviewTokenReadOnly->value,
+                    statusCode: 403,
+                );
+            }
+
+            throw new InvalidContextTokenException('The form context token purpose is not valid for refresh.');
+        }
 
         if ($payload->purpose !== 'form') {
             throw new InvalidContextTokenException('The form context token purpose is not valid for refresh.');
         }
 
-        if (! hash_equals($expectedFormClass, $payload->formClass)) {
-            throw new InvalidContextTokenException('The form context token does not match this form class.');
-        }
-
-        if (! hash_equals($expectedOwnerKey, $payload->ownerKey)) {
-            throw new InvalidContextTokenException('The form context token does not match the current user or session.');
-        }
-
-        if (str_starts_with($payload->ownerKey, self::GUEST_LINK_PREFIX)) {
-            if ($request !== null) {
-                self::assertGuestLinkBinding($payload, $request, $expectedFormId, $expectedTenantId, false);
-            } else {
-                $linkId = self::extractGuestLinkId($payload->ownerKey);
-                if ($linkId === null) {
-                    throw new InvalidContextTokenException('The guest form context token is invalid.');
-                }
-
-                if (
-                    ($payload->meta['singleUse'] ?? false) === true
-                    && self::isGuestLinkConsumed($expectedFormId, $linkId, $expectedTenantId)
-                ) {
-                    throw new InvalidContextTokenException('This guest link has already been used.');
-                }
+        if ($isGuestLink) {
+            $linkId = self::extractGuestLinkId($payload->ownerKey);
+            if (
+                $linkId !== null
+                && ($payload->meta['singleUse'] ?? false) === true
+                && self::isGuestLinkConsumed($expectedFormId, $linkId, $expectedTenantId)
+            ) {
+                throw new InvalidContextTokenException(
+                    'This guest link has already been used.',
+                    errorCode: FormErrorCode::GuestLinkConsumed->value,
+                    statusCode: 410,
+                );
             }
+        }
+
+        if ($payload->expiresAt < $now && $graceSeconds < PHP_INT_MAX && $payload->expiresAt < ($now - $graceSeconds)) {
+            throw new InvalidContextTokenException(
+                'The form context token has expired and can no longer be refreshed.',
+                errorCode: FormErrorCode::ContextTokenExpired->value,
+                statusCode: 403,
+            );
         }
 
         return $payload;
@@ -267,8 +332,14 @@ final class ContextSigner
         string $token,
         string $expectedFormKey,
         int|string|null $expectedTenantId,
-        int $graceSeconds = 0,
     ): ContextTokenPayload {
+        $payload = self::decodeTokenPayload($token);
+
+        return self::validateBasePayload($payload, $expectedFormKey, $expectedTenantId, enforceExpiry: true);
+    }
+
+    private static function decodeTokenPayload(string $token): ContextTokenPayload
+    {
         // 1. Non-empty token & Crypt decryption.
         if (trim($token) === '') {
             throw new InvalidContextTokenException('Form context token is missing.');
@@ -291,11 +362,17 @@ final class ContextSigner
             throw new InvalidContextTokenException('Unsupported form context token payload.');
         }
 
-        $payload = ContextTokenPayload::fromArray($decoded);
+        return ContextTokenPayload::fromArray($decoded);
+    }
 
-        // 3. Expiration check (with optional refresh grace window).
-        $now = Carbon::now()->getTimestamp();
-        if ($payload->expiresAt < $now && ($now - $payload->expiresAt) > $graceSeconds) {
+    private static function validateBasePayload(
+        ContextTokenPayload $payload,
+        string $expectedFormKey,
+        int|string|null $expectedTenantId,
+        bool $enforceExpiry,
+    ): ContextTokenPayload {
+        // 3. Expiration check.
+        if ($enforceExpiry && $payload->expiresAt < Carbon::now()->getTimestamp()) {
             throw new InvalidContextTokenException('The form context token has expired.');
         }
 
@@ -366,7 +443,11 @@ final class ContextSigner
             && ($payload->meta['singleUse'] ?? false) === true
             && self::isGuestLinkConsumed($expectedFormKey, $linkId, $expectedTenantId)
         ) {
-            throw new InvalidContextTokenException('This guest link has already been used.');
+            throw new InvalidContextTokenException(
+                'This guest link has already been used.',
+                errorCode: FormErrorCode::GuestLinkConsumed->value,
+                statusCode: 410,
+            );
         }
     }
 

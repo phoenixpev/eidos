@@ -8,6 +8,7 @@ use Closure;
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\Support\ContextSigner;
+use Eidos\Forms\Support\FormErrorCode;
 use Eidos\Forms\Support\TenantContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -98,7 +99,7 @@ final class VerifyFormContextToken
     {
         $key = 'form-builder::form-builder.errors.invalid_context_token';
         $translated = trans($key);
-        $message = is_string($translated) && $translated !== $key
+        $message = is_string($translated) && $translated !== '' && $translated !== $key
             ? $translated
             : 'The form context token is invalid or has expired.';
 
@@ -113,7 +114,7 @@ final class VerifyFormContextToken
     {
         $key = 'form-builder::form-builder.errors.invalid_tenant_context';
         $translated = trans($key);
-        $message = is_string($translated) && $translated !== $key
+        $message = is_string($translated) && $translated !== '' && $translated !== $key
             ? $translated
             : 'A valid tenant context is required for this form.';
 
@@ -128,13 +129,13 @@ final class VerifyFormContextToken
     {
         $key = 'form-builder::form-builder.errors.preview_token_read_only';
         $translated = trans($key);
-        $message = is_string($translated) && $translated !== $key
+        $message = is_string($translated) && $translated !== '' && $translated !== $key
             ? $translated
             : 'Preview tokens are read-only and cannot access this endpoint.';
 
         return new JsonResponse([
-            'error' => 'preview_token_read_only',
-            'code' => 'preview_token_read_only',
+            'error' => FormErrorCode::PreviewTokenReadOnly->value,
+            'code' => FormErrorCode::PreviewTokenReadOnly->value,
             'message' => $message,
         ], Response::HTTP_FORBIDDEN);
     }

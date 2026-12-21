@@ -3583,6 +3583,20 @@ abstract class AbstractForm
             meta: $previous->meta,
             allowedLookups: $previous->allowedLookups,
             allowedCreateForms: $previous->allowedCreateForms,
+            tokenId: $previous->tokenId,
+            schemaHash: $previous->schemaHash,
+            tz: $previous->tz,
+            submissionId: $previous->submissionId,
+            editGrant: $previous->editGrant,
+            offlineUntil: $previous->offlineUntil,
+            offlineMulti: $previous->offlineMulti,
+            authHash: $previous->authHash,
+            invitationId: $previous->invitationId,
+            locked: $previous->locked,
+            seed: $previous->seed,
+            attemptId: $previous->attemptId,
+            vars: $previous->vars,
+            varsHash: $previous->varsHash,
         ));
     }
 
