@@ -477,7 +477,7 @@ final class FormConfig
     public function mergeSchema(array $nodes, ?string $into = null): static
     {
         $this->mergedSchemas[] = [
-            'nodes' => array_values($nodes),
+            'nodes' => $nodes,
             'into' => $into,
         ];
 

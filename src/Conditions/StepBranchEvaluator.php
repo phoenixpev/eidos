@@ -55,9 +55,9 @@ final class StepBranchEvaluator
      * @param  array<string, mixed>  $state
      * @param  array<string, mixed>  $variables
      * @return array{kind: 'jump', target: string}
-     *         | array{kind: 'next', target: string}
-     *         | array{kind: 'end_early', fromStep: string, outcome: string|null, message: string|null, submitAction: string|null}
-     *         | array{kind: 'complete'}
+     *                                             | array{kind: 'next', target: string}
+     *                                             | array{kind: 'end_early', fromStep: string, outcome: string|null, message: string|null, submitAction: string|null}
+     *                                             | array{kind: 'complete'}
      */
     public function resolveNextStepTransition(
         Step $currentStep,
