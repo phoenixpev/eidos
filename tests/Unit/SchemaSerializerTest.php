@@ -70,7 +70,9 @@ it('serializes canonical Phase 1 camelCase schema with all 26 Tier 1 field/displ
         'actions',
     ]);
 
-    foreach (['computedVariables', 'originalValues', 'reviewComments', 'offlineQueue', 'crossTabSync'] as $forbidden) {
+    expect($props['computedVariables'])->toBe([]);
+
+    foreach (['originalValues', 'reviewComments', 'offlineQueue', 'crossTabSync'] as $forbidden) {
         expect($props)->not->toHaveKey($forbidden);
     }
 
