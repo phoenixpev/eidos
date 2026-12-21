@@ -18,6 +18,7 @@ use Eidos\Forms\Forms\FormSubmissionResult;
 use Eidos\Forms\Formulas\FormulaEvaluator;
 use Eidos\Forms\Formulas\FormulaParser;
 use Eidos\Forms\Layouts\Repeater;
+use Eidos\Forms\Layouts\Section;
 use Eidos\Forms\Support\ContextTokenPayload;
 use Eidos\Forms\Tests\Fixtures\Models\TestUser;
 use Eidos\Forms\Validation\FormValidator;
@@ -643,4 +644,18 @@ it('threads evaluated computed variables into HiddenStateCleaner and RuleCompile
     );
     expect($authValidation['valid'])->toBeFalse();
     expect($authValidation['errors'])->toHaveKey('escalation_reason');
+
+    // Container visibility with computed $var conditions.
+    $sectionNodes = [
+        NumberInput::make('score')->label('Score')->rules(['numeric']),
+        Section::make('risk_section')
+            ->visibleWhen(Condition::gte('$risk_score', 80))
+            ->schema([TextInput::make('section_note')->label('Note')->required()]),
+    ];
+    $lowSection = $validator->validate(nodes: $sectionNodes, data: ['score' => 20, 'section_note' => 'strip'], formId: 'risk-section-low', computedVariables: ['risk_score' => 'score * 2']);
+    expect($lowSection['valid'])->toBeTrue();
+    expect($lowSection['data'])->not->toHaveKey('section_note');
+    $highSection = $validator->validate(nodes: $sectionNodes, data: ['score' => 45, 'section_note' => 'keep'], formId: 'risk-section-high', computedVariables: ['risk_score' => 'score * 2']);
+    expect($highSection['valid'])->toBeTrue();
+    expect($highSection['data'])->toHaveKey('section_note', 'keep');
 });
