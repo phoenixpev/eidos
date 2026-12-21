@@ -1,6 +1,8 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { nextTick } from 'vue';
+import { defineComponent, h, inject, nextTick, ref, type ComputedRef } from 'vue';
+import FormModal from '@/components/core/FormModal.vue';
+import FormProvider, { FORM_VIEW_MODE_KEY } from '@/components/core/FormProvider.vue';
 import {
     FieldReviewBadge,
     FormClosedView,
@@ -295,6 +297,7 @@ describe('Sub-Epic 3C frontend wiring & integration', () => {
 
     afterEach(() => {
         wrappers.splice(0).forEach((w) => w.unmount());
+        document.body.innerHTML = '';
         deleteEcho();
         vi.useRealTimers();
         vi.unstubAllGlobals();
@@ -511,6 +514,7 @@ describe('Sub-Epic 3C frontend wiring & integration', () => {
         );
 
         expect(harness.join).toHaveBeenCalledWith('form-builder.presence.demo.42');
+        expect(wrapper.findComponent(FormPresenceBanner).exists()).toBe(true);
         expect(wrapper.find('[data-slot="presence-banner"]').exists()).toBe(false);
 
         harness.emitHere([
@@ -603,6 +607,8 @@ describe('Sub-Epic 3C frontend wiring & integration', () => {
                             lockApprovedOnChangesRequested: true,
                             lockedFields: ['email'],
                             flaggedFields: ['notes'],
+                            targetType: 'record',
+                            targetId: 'rec-42',
                         },
                         reviewComments: {
                             email: [
@@ -673,6 +679,8 @@ describe('Sub-Epic 3C frontend wiring & integration', () => {
         expect(postCall.url).toBe('/_forms/reviews');
         expect(postCall.headers.get('X-Form-Context-Token')).toBe('ctx-3c-token');
         expect(postCall.body).toEqual({
+            targetType: 'record',
+            targetId: 'rec-42',
             fieldPath: 'notes',
             body: 'Added full details',
             status: 'comment',
@@ -771,5 +779,496 @@ describe('Sub-Epic 3C frontend wiring & integration', () => {
             values: { email: 'lead@example.com', city: 'Austin' },
             lastStep: 'contact',
         });
+    });
+
+    it('falls back to draft targetType/activeDraftId, guards null targetId, rejects >180 char paths, and recomputes locks when omitted', async () => {
+        let postSeq = 0;
+        const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (rawUrl, init) => {
+            const method = (init?.method ?? 'GET').toUpperCase();
+            if (method === 'POST') {
+                postSeq += 1;
+                const payload = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+                return new Response(
+                    JSON.stringify({
+                        comment: {
+                            id: `rev-post-${postSeq}`,
+                            fieldPath: payload.fieldPath,
+                            authorName: 'Reviewer',
+                            status: payload.status ?? 'comment',
+                            body: payload.body ?? '',
+                            createdAt: '2026-12-21T12:00:00Z',
+                            resolvedAt: null,
+                        },
+                    }),
+                    { status: 201, headers: { 'content-type': 'application/json' } },
+                );
+            }
+            if (method === 'PATCH') {
+                const payload = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+                return new Response(
+                    JSON.stringify({
+                        comment: {
+                            id: String(rawUrl).split('/').pop(),
+                            fieldPath: 'notes',
+                            authorName: 'Reviewer',
+                            status: payload.status,
+                            body: 'Fix this',
+                            createdAt: '2026-12-21T12:00:00Z',
+                            resolvedAt: '2026-12-21T12:05:00Z',
+                        },
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/json' } },
+                );
+            }
+            return new Response(null, { status: 404 });
+        });
+        vi.stubGlobal('fetch', fetchMock);
+
+        // Missing targetId and activeDraftId returns null without calling fetch
+        const noTarget = track(
+            mount(FormRenderer, {
+                props: {
+                    schema: makeSchema('single_page', {
+                        reviews: {
+                            enabled: true,
+                            canReview: true,
+                            endpoint: '/_forms/reviews',
+                            lockApprovedOnChangesRequested: true,
+                            lockedFields: [],
+                            flaggedFields: [],
+                        },
+                    }),
+                },
+            }),
+        );
+        expect(await noTarget.vm.runtime.submitReviewComment?.('notes', 'No target')).toBeNull();
+        expect(fetchMock).not.toHaveBeenCalled();
+        noTarget.unmount();
+
+        // Fallback to targetType: 'draft' and drafts.activeDraftId + live lock recomputation
+        const wrapper = track(
+            mount(FormRenderer, {
+                props: {
+                    schema: makeSchema('single_page', {
+                        drafts: {
+                            enabled: true,
+                            activeDraftId: 'draft-abc',
+                            endpoint: '/_forms/drafts',
+                            availableDrafts: [],
+                        },
+                        reviews: {
+                            enabled: true,
+                            canReview: true,
+                            endpoint: '/_forms/reviews',
+                            lockApprovedOnChangesRequested: true,
+                            lockedFields: [],
+                            flaggedFields: [],
+                        },
+                        reviewComments: {
+                            email: [
+                                makeComment({
+                                    id: 'rev-email-ok',
+                                    fieldPath: 'email',
+                                    status: 'approved',
+                                    body: 'Looks good',
+                                    createdAt: '2026-12-21T09:00:00Z',
+                                }),
+                            ],
+                        },
+                    }),
+                },
+            }),
+        );
+
+        // Path length > 180 rejected; length 180 accepted
+        const overLimitPath = 'a'.repeat(181);
+        expect(await wrapper.vm.runtime.submitReviewComment?.(overLimitPath, 'Too long')).toBeNull();
+        expect(fetchMock).not.toHaveBeenCalled();
+
+        const exactLimitPath = 'a'.repeat(180);
+        const exactResult = await wrapper.vm.runtime.submitReviewComment?.(
+            exactLimitPath,
+            'Exact limit',
+            'comment',
+        );
+        expect(exactResult?.fieldPath).toBe(exactLimitPath);
+        expect(parseFetchCall(fetchMock, 0).body).toMatchObject({
+            targetType: 'draft',
+            targetId: 'draft-abc',
+            fieldPath: exactLimitPath,
+        });
+
+        // POST changes_requested with omitted lockedFields/flaggedFields locks approved email locally
+        await wrapper.vm.runtime.submitReviewComment?.('notes', 'Fix this', 'changes_requested');
+        expect(parseFetchCall(fetchMock, 1).body).toEqual({
+            targetType: 'draft',
+            targetId: 'draft-abc',
+            fieldPath: 'notes',
+            body: 'Fix this',
+            status: 'changes_requested',
+        });
+        expect(wrapper.vm.runtime.flaggedFields?.value).toEqual(['notes']);
+        expect(wrapper.vm.runtime.lockedFields?.value).toEqual(['email']);
+        expect(wrapper.vm.runtime.isFieldLocked?.('email')).toBe(true);
+
+        // PATCH resolved with omitted lockedFields/flaggedFields unlocks email locally
+        await wrapper.vm.runtime.updateReviewStatus?.('rev-post-2', 'resolved');
+        expect(wrapper.vm.runtime.flaggedFields?.value).toEqual([]);
+        expect(wrapper.vm.runtime.lockedFields?.value).toEqual([]);
+        expect(wrapper.vm.runtime.isFieldLocked?.('email')).toBe(false);
+    });
+
+    it('cancels pending partial capture on submit, stops on terminal submit success, and re-enables on schema swap', async () => {
+        vi.useFakeTimers();
+        let abortedCount = 0;
+        const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (rawUrl, init) => {
+            const url = String(rawUrl);
+            if (url === '/_forms/partial') {
+                return new Promise<Response>((resolve, reject) => {
+                    init?.signal?.addEventListener('abort', () => {
+                        abortedCount += 1;
+                        reject(new DOMException('Aborted', 'AbortError'));
+                    });
+                    if (url === '/_forms/partial' && !init?.signal?.aborted) {
+                        resolve(new Response(null, { status: 204 }));
+                    }
+                });
+            }
+            return new Response(
+                JSON.stringify({ formId: 'form-3c-single_page', postSubmit: 'stay_and_rehydrate' }),
+                { status: 200, headers: { 'content-type': 'application/json' } },
+            );
+        });
+        vi.stubGlobal('fetch', fetchMock);
+
+        const schemaRef = ref<FormSchema>(
+            makeSchema('single_page', {
+                partialCapture: {
+                    enabled: true,
+                    endpoint: '/_forms/partial',
+                    fields: ['email'],
+                    onStepChange: true,
+                    onBlur: true,
+                },
+            }),
+        );
+
+        const Host = defineComponent({
+            setup() {
+                return () => h(FormProvider, { schema: schemaRef.value, submitMode: 'json' });
+            },
+        });
+        const wrapper = track(mount(Host));
+        const provider = wrapper.findComponent(FormProvider);
+        const runtime = (provider.vm as { runtime: { handleFieldBlur: (p: string) => void; setValue: (p: string, v: unknown) => void; submit: () => Promise<void> } }).runtime;
+
+        // Pending debounced blur is cancelled when submit() begins
+        runtime.setValue('email', 'race@example.com');
+        runtime.handleFieldBlur('email');
+        await runtime.submit();
+        vi.advanceTimersByTime(500);
+        await flushPromises();
+
+        const partialCallsBeforeSwap = fetchMock.mock.calls.filter(
+            ([u]) => String(u) === '/_forms/partial',
+        );
+        expect(partialCallsBeforeSwap).toHaveLength(0);
+        expect(abortedCount).toBe(0);
+
+        // After terminal submit success, further blurs do NOT fire partial capture
+        runtime.setValue('email', 'after-submit@example.com');
+        runtime.handleFieldBlur('email');
+        vi.advanceTimersByTime(500);
+        await flushPromises();
+        expect(
+            fetchMock.mock.calls.filter(([u]) => String(u) === '/_forms/partial'),
+        ).toHaveLength(0);
+
+        // Swapping schema.id re-enables partial capture cleanly
+        schemaRef.value = makeSchema('single_page', {
+            id: 'form-3c-swapped',
+            partialCapture: {
+                enabled: true,
+                endpoint: '/_forms/partial',
+                fields: ['email'],
+                onStepChange: true,
+                onBlur: true,
+            },
+        });
+        await nextTick();
+
+        runtime.setValue('email', 'swapped@example.com');
+        runtime.handleFieldBlur('email');
+        vi.advanceTimersByTime(250);
+        await flushPromises();
+        expect(
+            fetchMock.mock.calls.filter(([u]) => String(u) === '/_forms/partial'),
+        ).toHaveLength(1);
+    });
+
+    it('wires FormField focus/blur to announceEditing when soft-lock presence is enabled', async () => {
+        const harness = createMockEcho();
+        installEcho(harness.echo);
+
+        const presenceWrapper = track(
+            mount(FormRenderer, {
+                props: {
+                    schema: makeSchema('single_page', {
+                        presence: {
+                            enabled: true,
+                            channel: 'forms.presence.focus-test',
+                            softLock: true,
+                            currentUserId: 1,
+                        },
+                    }),
+                },
+            }),
+        );
+
+        const emailInput = presenceWrapper.find('[data-form-field="email"] input');
+        await emailInput.trigger('focus');
+        expect(harness.whisper).toHaveBeenCalledWith('editing', {
+            userId: 1,
+            userName: 'Someone',
+            fieldPath: 'email',
+        });
+
+        await emailInput.trigger('blur');
+        expect(harness.whisper).toHaveBeenCalledWith('editing', {
+            userId: 1,
+            userName: 'Someone',
+            fieldPath: null,
+        });
+        presenceWrapper.unmount();
+
+        // Non-presence forms do not whisper on focus/blur
+        harness.whisper.mockClear();
+        const plainWrapper = track(
+            mount(FormRenderer, {
+                props: { schema: makeSchema('single_page') },
+            }),
+        );
+        const plainInput = plainWrapper.find('[data-form-field="email"] input');
+        await plainInput.trigger('focus');
+        await plainInput.trigger('blur');
+        expect(harness.whisper).not.toHaveBeenCalled();
+    });
+
+    it('forwards review events and guards comparison/closed modes in FormProvider, FormModal, FormRenderer, and FormView', async () => {
+        const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (rawUrl, init) => {
+            const method = (init?.method ?? 'GET').toUpperCase();
+            return new Response(
+                JSON.stringify({
+                    comment: {
+                        id: method === 'PATCH' ? String(rawUrl).split('/').pop() : 'rev-forwarded',
+                        fieldPath: 'notes',
+                        authorName: 'Reviewer',
+                        status: method === 'PATCH' ? 'resolved' : 'comment',
+                        body: 'Forwarded comment',
+                        createdAt: '2026-12-21T12:00:00Z',
+                        resolvedAt: method === 'PATCH' ? '2026-12-21T12:05:00Z' : null,
+                    },
+                }),
+                { status: method === 'PATCH' ? 200 : 201, headers: { 'content-type': 'application/json' } },
+            );
+        });
+        vi.stubGlobal('fetch', fetchMock);
+
+        const reviewSchema = makeSchema('modal', {
+            reviews: {
+                enabled: true,
+                canReview: true,
+                endpoint: '/_forms/reviews',
+                lockApprovedOnChangesRequested: true,
+                lockedFields: [],
+                flaggedFields: ['notes'],
+                targetType: 'record',
+                targetId: 'rec-99',
+            },
+            reviewComments: {
+                notes: [makeComment({ id: 'rev-1', fieldPath: 'notes' })],
+            },
+        });
+
+        // FormProvider forwards review-comment & review-status
+        const providerWrapper = track(
+            mount(FormProvider, { props: { schema: reviewSchema } }),
+        );
+        const providerRuntime = (providerWrapper.vm as {
+            runtime: {
+                submitReviewComment: (f: string, b: string, s?: 'comment') => Promise<unknown>;
+                updateReviewStatus: (id: string, s: 'resolved') => Promise<unknown>;
+            };
+        }).runtime;
+        await providerRuntime.submitReviewComment('notes', 'Forwarded comment', 'comment');
+        await providerRuntime.updateReviewStatus('rev-1', 'resolved');
+        expect(providerWrapper.emitted('review-comment')).toHaveLength(1);
+        expect(providerWrapper.emitted('review-status')).toHaveLength(1);
+        providerWrapper.unmount();
+
+        // FormProvider unifies read-only/closed guard for comparison & closed availability
+        for (const guardedSchema of [
+            makeSchema('comparison', {
+                spam: {
+                    drivers: ['honeypot'],
+                    honeypot: { fieldName: '_hp', tokenField: '_hp_token', token: 'tok' },
+                },
+            }),
+            makeSchema('single_page', {
+                availability: {
+                    open: false,
+                    status: 'closed',
+                    opensAt: null,
+                    closesAt: null,
+                    remaining: 0,
+                    closedView: null,
+                },
+                spam: {
+                    drivers: ['honeypot'],
+                    honeypot: { fieldName: '_hp', tokenField: '_hp_token', token: 'tok' },
+                },
+            }),
+        ]) {
+            let injectedViewMode: ComputedRef<boolean> | undefined;
+            const Consumer = defineComponent({
+                setup() {
+                    injectedViewMode = inject(FORM_VIEW_MODE_KEY);
+                    return () => h('div', 'slot');
+                },
+            });
+            const guardedWrapper = track(
+                mount(FormProvider, {
+                    props: { schema: guardedSchema },
+                    slots: { default: () => h(Consumer) },
+                }),
+            );
+            expect(injectedViewMode?.value).toBe(true);
+            expect(guardedWrapper.find('input[name="_hp"]').exists()).toBe(false);
+            expect(guardedWrapper.find('[data-slot="confirm-modal"]').exists()).toBe(false);
+            await guardedWrapper.find('form').trigger('submit');
+            await flushPromises();
+            expect(guardedWrapper.emitted('submit-success')).toBeUndefined();
+            guardedWrapper.unmount();
+        }
+
+        // FormModal forwards review events
+        const modalWrapper = track(
+            mount(FormModal, {
+                attachTo: document.body,
+                props: { open: true, schema: reviewSchema },
+            }),
+        );
+        await flushPromises();
+        const innerProvider = modalWrapper.findComponent(FormProvider);
+        const modalRuntime = (innerProvider.vm as {
+            runtime: {
+                submitReviewComment: (f: string, b: string, s?: 'comment') => Promise<unknown>;
+                updateReviewStatus: (id: string, s: 'resolved') => Promise<unknown>;
+            };
+        }).runtime;
+        await modalRuntime.submitReviewComment('notes', 'Modal comment', 'comment');
+        await modalRuntime.updateReviewStatus('rev-1', 'resolved');
+        expect(modalWrapper.emitted('review-comment')).toHaveLength(1);
+        expect(modalWrapper.emitted('review-status')).toHaveLength(1);
+        modalWrapper.unmount();
+        document.body.innerHTML = '';
+
+        // FormModal renders FormClosedView & suppresses ActionArea
+        const closedModal = track(
+            mount(FormModal, {
+                attachTo: document.body,
+                props: {
+                    open: true,
+                    schema: makeSchema('modal', {
+                        availability: {
+                            open: false,
+                            status: 'closed',
+                            opensAt: null,
+                            closesAt: null,
+                            remaining: 0,
+                            closedView: { title: 'Closed modal', message: 'No longer accepting.' },
+                        },
+                    }),
+                },
+            }),
+        );
+        await flushPromises();
+        expect(document.body.querySelector('[data-slot="form-closed-view"]')).not.toBeNull();
+        expect(document.body.querySelector('form')).toBeNull();
+        expect(document.body.querySelector('button[type="submit"]')).toBeNull();
+        closedModal.unmount();
+        document.body.innerHTML = '';
+
+        // FormModal renders FormComparisonView & suppresses ActionArea
+        const comparisonModal = track(
+            mount(FormModal, {
+                attachTo: document.body,
+                props: {
+                    open: true,
+                    schema: makeSchema('comparison', {
+                        originalValues: { email: 'old@example.com' },
+                        proposedValues: { email: 'new@example.com' },
+                    }),
+                },
+            }),
+        );
+        await flushPromises();
+        expect(document.body.querySelector('[data-slot="form-comparison-view"]')).not.toBeNull();
+        expect(document.body.querySelector('form')).toBeNull();
+        expect(document.body.querySelector('button[type="submit"]')).toBeNull();
+        comparisonModal.unmount();
+        document.body.innerHTML = '';
+
+        // Standalone FormView renders FormComparisonView and FormClosedView outside <form>
+        const comparisonView = track(
+            mount(FormView, {
+                props: {
+                    schema: makeSchema('comparison', {
+                        originalValues: { email: 'a@example.com' },
+                        proposedValues: { email: 'b@example.com' },
+                    }),
+                },
+            }),
+        );
+        expect(comparisonView.find('[data-slot="form-comparison-view"]').exists()).toBe(true);
+        expect(comparisonView.find('form').exists()).toBe(false);
+
+        const closedView = track(
+            mount(FormView, {
+                props: {
+                    schema: makeSchema('view', {
+                        availability: {
+                            open: false,
+                            status: 'closed',
+                            opensAt: null,
+                            closesAt: null,
+                            remaining: 0,
+                            closedView: null,
+                        },
+                    }),
+                },
+            }),
+        );
+        expect(closedView.find('[data-slot="form-closed-view"]').exists()).toBe(true);
+        expect(closedView.find('form').exists()).toBe(false);
+
+        // FormRenderer forwards baseHeadingLevel to FormComparisonView
+        const compRenderer = track(
+            mount(FormRenderer, {
+                props: {
+                    baseHeadingLevel: 3,
+                    schema: makeSchema('comparison', {
+                        originalValues: { email: 'a@example.com' },
+                        proposedValues: { email: 'b@example.com' },
+                    }),
+                },
+            }),
+        );
+        const compCmp = compRenderer.findComponent(FormComparisonView);
+        expect(compCmp.exists()).toBe(true);
+        expect(
+            compCmp.vm.$attrs['base-heading-level'] ??
+                (compCmp.props() as unknown as Record<string, unknown>).baseHeadingLevel,
+        ).toBe(3);
     });
 });

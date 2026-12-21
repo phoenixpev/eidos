@@ -115,7 +115,12 @@ provideFormBuilderPlugin({ registry: mergedRegistry });
 provide(FORM_SLOTS_KEY, slots);
 provide(
     FORM_VIEW_MODE_KEY,
-    computed(() => props.schema.mode === 'view' || props.schema.mode === 'comparison'),
+    computed(
+        () =>
+            props.schema.mode === 'view' ||
+            props.schema.mode === 'comparison' ||
+            props.schema.availability?.open === false,
+    ),
 );
 
 provideHeadingLevel(
@@ -490,6 +495,7 @@ defineExpose({
             :original-values="props.schema.originalValues ?? {}"
             :proposed-values="props.schema.proposedValues ?? {}"
             :labels="comparisonLabels"
+            :base-heading-level="props.baseHeadingLevel"
         />
     </div>
 
@@ -539,7 +545,7 @@ defineExpose({
             @submit.prevent="handleFormSubmit(runtime)"
         >
             <FormPresenceBanner
-                v-if="presencePeers.length > 0"
+                v-if="props.schema.presence?.enabled"
                 :peers="presencePeers"
                 :soft-locked-fields="presenceSoftLockedFields"
                 :active-editors-by-field="presenceActiveEditors"
@@ -687,7 +693,7 @@ defineExpose({
         @submit.prevent="handleFormSubmit(runtime)"
     >
         <FormPresenceBanner
-            v-if="presencePeers.length > 0"
+            v-if="props.schema.presence?.enabled"
             :peers="presencePeers"
             :soft-locked-fields="presenceSoftLockedFields"
             :active-editors-by-field="presenceActiveEditors"
