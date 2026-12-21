@@ -44,6 +44,10 @@ return [
         'not_found' => 'No matching record found.',
     ],
 
+    'warnings' => [
+        'acknowledge_required' => 'Please acknowledge the warnings before proceeding.',
+    ],
+
     'errors' => [
         'invalid_context_token' => 'The form context token is invalid or has expired.',
         'invalid_tenant_context' => 'A valid tenant context is required for this form.',

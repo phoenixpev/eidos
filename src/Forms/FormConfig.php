@@ -11,6 +11,7 @@ use Eidos\Forms\Enums\ErrorDisplayStrategy;
 use Eidos\Forms\Enums\ErrorPlacement;
 use Eidos\Forms\Enums\FormMode;
 use Eidos\Forms\Enums\LabelPosition;
+use Eidos\Forms\Enums\SoftValidationMode;
 use Eidos\Forms\Enums\ThemePreset;
 use Eidos\Forms\Enums\ValidationMode;
 use Eidos\Forms\Enums\WizardNavigation;
@@ -79,6 +80,8 @@ final class FormConfig
     protected int $validationDebounceMs = 350;
 
     protected bool $bailByDefault = false;
+
+    protected SoftValidationMode $softValidationMode = SoftValidationMode::Informational;
 
     protected bool $draftsEnabled = false;
 
@@ -171,6 +174,9 @@ final class FormConfig
         $instance->usePrecognition = self::readBool($configRepo, 'form-builder.validation.use_precognition', true);
         $instance->validationDebounceMs = max(0, self::readInt($configRepo, 'form-builder.validation.debounce_ms', 350));
         $instance->bailByDefault = self::readBool($configRepo, 'form-builder.validation.bail_by_default', false);
+
+        $softValidationMode = SoftValidationMode::tryFrom(self::readString($configRepo, 'form-builder.validation.soft_mode', 'informational'));
+        $instance->softValidationMode = $softValidationMode ?? SoftValidationMode::Informational;
 
         $instance->draftsEnabled = self::readBool($configRepo, 'form-builder.drafts.enabled', false);
         $instance->draftDriver = self::readString($configRepo, 'form-builder.drafts.driver', 'database');
@@ -414,6 +420,7 @@ final class FormConfig
         ?bool $usePrecognition = null,
         ?int $debounceMs = null,
         ?bool $bailByDefault = null,
+        SoftValidationMode|string|null $softMode = null,
     ): static {
         $this->validationMode = $mode;
 
@@ -428,6 +435,17 @@ final class FormConfig
         if ($bailByDefault !== null) {
             $this->bailByDefault = $bailByDefault;
         }
+
+        if ($softMode !== null) {
+            $this->softValidationMode($softMode);
+        }
+
+        return $this;
+    }
+
+    public function softValidationMode(SoftValidationMode|string $mode): static
+    {
+        $this->softValidationMode = is_string($mode) ? SoftValidationMode::from($mode) : $mode;
 
         return $this;
     }
@@ -658,6 +676,11 @@ final class FormConfig
     public function bailsByDefault(): bool
     {
         return $this->bailByDefault;
+    }
+
+    public function getSoftValidationMode(): SoftValidationMode
+    {
+        return $this->softValidationMode;
     }
 
     public function draftsEnabled(): bool
