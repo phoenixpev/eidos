@@ -516,6 +516,12 @@ describe('Sub-Epic 3C frontend wiring & integration', () => {
         expect(harness.join).toHaveBeenCalledWith('form-builder.presence.demo.42');
         expect(wrapper.findComponent(FormPresenceBanner).exists()).toBe(true);
         expect(wrapper.find('[data-slot="presence-banner"]').exists()).toBe(false);
+        const presenceLiveRegion = wrapper
+            .findComponent(FormPresenceBanner)
+            .find('[role="status"][aria-live="polite"]');
+        expect(presenceLiveRegion.exists()).toBe(true);
+        expect(presenceLiveRegion.classes()).toContain('sr-only');
+        expect(presenceLiveRegion.text()).toBe('');
 
         harness.emitHere([
             { id: 1, name: 'Current User' },
@@ -530,14 +536,17 @@ describe('Sub-Epic 3C frontend wiring & integration', () => {
 
         const banner = wrapper.find('[data-slot="presence-banner"]');
         expect(banner.exists()).toBe(true);
-        expect(banner.attributes('role')).toBe('status');
+        expect(banner.attributes('role')).toBeUndefined();
         expect(banner.text()).toContain('Maya is also viewing this form');
         expect(banner.text()).toContain('notes');
+        expect(presenceLiveRegion.text()).toContain('Maya is also viewing this form');
+        expect(presenceLiveRegion.text()).toContain('notes');
         expect(wrapper.vm.runtime.softLockedFields?.value).toEqual(['notes']);
 
         harness.emitJoining({ id: 3, name: 'Leo' });
         await nextTick();
         expect(banner.text()).toContain('Maya and Leo are viewing this form');
+        expect(presenceLiveRegion.text()).toContain('Maya and Leo are viewing this form');
 
         wrapper.unmount();
         expect(harness.leave).toHaveBeenCalledWith('form-builder.presence.demo.42');
@@ -598,6 +607,7 @@ describe('Sub-Epic 3C frontend wiring & integration', () => {
 
         const wrapper = track(
             mount(FormRenderer, {
+                attachTo: document.body,
                 props: {
                     schema: makeSchema('single_page', {
                         reviews: {
@@ -649,7 +659,12 @@ describe('Sub-Epic 3C frontend wiring & integration', () => {
         expect(notesInput.readOnly).toBe(false);
 
         await notesWrapper.find('[data-slot="field-review-trigger"]').trigger('click');
-        await notesWrapper.find('[data-review-action="resolve"]').trigger('click');
+        await flushPromises();
+        const resolveBtn = document.body.querySelector<HTMLButtonElement>(
+            '[data-review-action="resolve"]',
+        );
+        expect(resolveBtn).not.toBeNull();
+        resolveBtn!.click();
         await flushPromises();
 
         expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -669,8 +684,21 @@ describe('Sub-Epic 3C frontend wiring & integration', () => {
         expect(emailInput.readOnly).toBe(false);
 
         // Post a follow-up comment -> POST
-        await notesWrapper.find('[data-review-composer]').setValue('Added full details');
-        await notesWrapper.find('form').trigger('submit');
+        const composer = document.body.querySelector<HTMLTextAreaElement>(
+            '[data-review-composer]',
+        );
+        expect(composer).not.toBeNull();
+        composer!.value = 'Added full details';
+        composer!.dispatchEvent(new Event('input', { bubbles: true }));
+        await nextTick();
+        const submitBtn = document.body.querySelector<HTMLButtonElement>('[data-review-submit]');
+        expect(submitBtn).not.toBeNull();
+        expect(submitBtn!.disabled).toBe(false);
+        expect(submitBtn!.type).toBe('button');
+        expect(
+            document.body.querySelector('[data-slot="field-review-popover"] form'),
+        ).toBeNull();
+        submitBtn!.click();
         await flushPromises();
 
         expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -690,6 +718,8 @@ describe('Sub-Epic 3C frontend wiring & integration', () => {
             comment: { id: 'rev-new', body: 'Added full details' },
         });
         expect(wrapper.vm.runtime.getFieldReviews?.('notes')).toHaveLength(2);
+        wrapper.unmount();
+        document.body.innerHTML = '';
 
         // Cross-origin review endpoint rejected safely without calling fetch
         const crossOrigin = track(
