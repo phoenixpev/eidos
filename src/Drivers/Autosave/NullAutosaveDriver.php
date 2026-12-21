@@ -20,6 +20,11 @@ final class NullAutosaveDriver implements AutosaveDriverContract
 
     public function delete(AutosaveKey $key): void {}
 
+    public function deleteForOwner(string $ownerKey, ?string $tenantId = null): int
+    {
+        return 0;
+    }
+
     public function pruneExpired(): int
     {
         return 0;

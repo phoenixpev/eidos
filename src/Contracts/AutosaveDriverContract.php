@@ -16,5 +16,7 @@ interface AutosaveDriverContract
 
     public function delete(AutosaveKey $key): void;
 
+    public function deleteForOwner(string $ownerKey, ?string $tenantId = null): int;
+
     public function pruneExpired(): int;
 }

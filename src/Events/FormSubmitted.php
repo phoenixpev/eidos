@@ -18,5 +18,8 @@ final readonly class FormSubmitted
         public ?string $actionName = null,
         public array $redactedData = [],
         public int|string|null $tenantId = null,
+        public ?string $source = null,
+        public ?int $durationMs = null,
+        public ?string $transport = null,
     ) {}
 }

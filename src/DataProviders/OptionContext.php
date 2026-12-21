@@ -21,6 +21,7 @@ final readonly class OptionContext
         public int|string|null $tenantId = null,
         public ?Authenticatable $user = null,
         public array $meta = [],
+        public ?string $locale = null,
     ) {}
 
     public function dependency(string $key, mixed $default = null): mixed
