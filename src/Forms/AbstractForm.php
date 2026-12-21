@@ -43,6 +43,7 @@ use Eidos\Forms\Fields\CheckboxGroup;
 use Eidos\Forms\Fields\Combobox;
 use Eidos\Forms\Fields\DateRangePicker;
 use Eidos\Forms\Fields\FileUpload;
+use Eidos\Forms\Fields\MatrixField;
 use Eidos\Forms\Fields\MultiSelect;
 use Eidos\Forms\Fields\TagInput;
 use Eidos\Forms\FormBuilderRegistry;
@@ -58,10 +59,10 @@ use Eidos\Forms\Persistence\DtoHydrator;
 use Eidos\Forms\Persistence\EloquentPersister;
 use Eidos\Forms\Persistence\FormTransactionManager;
 use Eidos\Forms\Persistence\IdempotencyStore;
+use Eidos\Forms\Persistence\Media\SpatieMediaLibraryAdapter;
 use Eidos\Forms\Persistence\MediaPromotionCoordinator;
 use Eidos\Forms\Persistence\OptimisticLockGuard;
 use Eidos\Forms\Persistence\RevisionStore;
-use Eidos\Forms\Persistence\TempUploadStore;
 use Eidos\Forms\Pipelines\SubmissionContext;
 use Eidos\Forms\Pipelines\SubmissionPipeline;
 use Eidos\Forms\SchemaSerializer;
@@ -1648,7 +1649,9 @@ abstract class AbstractForm
         }
 
         $routePrefix = trim($config->getRoutePrefix(), '/');
-        $statusEndpoint = "/{$routePrefix}/{$this->id()}/submissions/{$submissionId}/status";
+        $statusEndpoint = $routePrefix === ''
+            ? "/{$this->id()}/submissions/{$submissionId}/status"
+            : "/{$routePrefix}/{$this->id()}/submissions/{$submissionId}/status";
         $receiptMessage = match ($rowStatus) {
             'scheduled' => $this->translatedError($container, 'form-builder::form-builder.receipt.scheduled_message', [], 'Your submission has been scheduled for processing.'),
             'failed' => DeferredSubmissionStore::clientErrorMessage(DeferredSubmissionStore::stringProperty($row, 'error_message')),
@@ -1794,16 +1797,23 @@ abstract class AbstractForm
                     );
                 }
 
-                $this->promoteUploads($container, $persistable, $payload, $transactions, $nodes);
+                $shouldDeferModelBound = ($this->record !== null && ! $this->record->exists)
+                    || ($hasEloquentDestination && $this->record === null);
+                /** @var list<array{absolutePath: string, trackingPath: string, field: FileUpload, value: mixed}> $deferredUploads */
+                $deferredUploads = [];
+
+                $this->promoteUploads($container, $persistable, $payload, $transactions, $nodes, $shouldDeferModelBound, $deferredUploads);
 
                 $dtoClass = $config->getDtoClass();
                 $destination = function (SubmissionContext $ctx) use (
                     $container,
                     $dtoClass,
                     $payload,
+                    $transactions,
                     $authContext,
                     $nodes,
                     &$persistable,
+                    &$deferredUploads,
                     $validated,
                     $inlineDestinations,
                     $hasEloquentDestination,
@@ -1815,9 +1825,20 @@ abstract class AbstractForm
                         $persistable = $updatedData;
                     }
 
+                    $didPromoteDeferred = false;
+
                     if ($this->record !== null && ! $hasEloquentDestination) {
                         $this->persistRecord($container, $persistable, $validated, $authContext, $nodes);
                         $ctx->record = $this->record;
+
+                        if ($deferredUploads !== []) {
+                            $this->promoteDeferredUploads($container, $persistable, $payload, $transactions, $deferredUploads);
+                            $deferredUploads = [];
+                            $didPromoteDeferred = true;
+                            if ($dtoClass === null) {
+                                $ctx->data = $persistable;
+                            }
+                        }
                     }
 
                     if ($inlineDestinations !== []) {
@@ -1839,13 +1860,31 @@ abstract class AbstractForm
                                     $destResult->message ?? "Transactional destination [{$entry['name']}] failed.",
                                 );
                             }
+
+                            if ($deferredUploads !== [] && $this->record !== null && $this->record->exists) {
+                                $this->promoteDeferredUploads($container, $persistable, $payload, $transactions, $deferredUploads);
+                                $deferredUploads = [];
+                                $didPromoteDeferred = true;
+                                if ($dtoClass === null) {
+                                    $ctx->data = $persistable;
+                                }
+                            }
+                        }
+
+                        if ($deferredUploads !== []) {
+                            $this->promoteDeferredUploads($container, $persistable, $payload, $transactions, $deferredUploads);
+                            $deferredUploads = [];
+                            $didPromoteDeferred = true;
+                            if ($dtoClass === null) {
+                                $ctx->data = $persistable;
+                            }
                         }
 
                         $ctx->record = $this->record;
                     }
 
                     if ($dtoClass !== null) {
-                        $handleArg = $ctx->data instanceof $dtoClass
+                        $handleArg = ! $didPromoteDeferred && $ctx->data instanceof $dtoClass
                             ? $ctx->data
                             : $container->make(DtoHydrator::class)->hydrate($dtoClass, $persistable);
                         $handled = $this->handle($handleArg);
@@ -2271,6 +2310,7 @@ abstract class AbstractForm
     /**
      * @param  array<string, mixed>  $persistable
      * @param  list<NodeContract>|null  $nodes
+     * @param  list<array{absolutePath: string, trackingPath: string, field: FileUpload, value: mixed}>  $deferredUploads
      */
     private function promoteUploads(
         Container $container,
@@ -2278,6 +2318,8 @@ abstract class AbstractForm
         ContextTokenPayload $payload,
         FormTransactionManager $transactions,
         ?array $nodes = null,
+        bool $deferModelBound = false,
+        array &$deferredUploads = [],
     ): void {
         if ($payload->allowedUploads === []) {
             return;
@@ -2287,29 +2329,70 @@ abstract class AbstractForm
             return;
         }
 
-        $uploadStore = $container->make(TempUploadStore::class);
+        $coordinator = $container->make(MediaPromotionCoordinator::class);
 
-        $this->promoteNodeUploads($nodes ?? $this->resolvedSchema(), $persistable, $payload, $container, $uploadStore, $transactions, null, null);
+        $this->promoteNodeUploads(
+            nodes: $nodes ?? $this->resolvedSchema(),
+            data: $persistable,
+            payload: $payload,
+            coordinator: $coordinator,
+            transactions: $transactions,
+            dataPrefix: null,
+            trackingPrefix: null,
+            absolutePrefix: null,
+            deferModelBound: $deferModelBound,
+            deferredUploads: $deferredUploads,
+        );
+    }
+
+    /**
+     * @param  array<string, mixed>  $persistable
+     * @param  list<array{absolutePath: string, trackingPath: string, field: FileUpload, value: mixed}>  $deferredUploads
+     */
+    private function promoteDeferredUploads(
+        Container $container,
+        array &$persistable,
+        ContextTokenPayload $payload,
+        FormTransactionManager $transactions,
+        array $deferredUploads,
+    ): void {
+        $coordinator = $container->make(MediaPromotionCoordinator::class);
+
+        foreach ($deferredUploads as $entry) {
+            $promoted = $this->promoteUploadValue(
+                value: $entry['value'],
+                field: $entry['field'],
+                trackingPath: $entry['trackingPath'],
+                payload: $payload,
+                coordinator: $coordinator,
+                transactions: $transactions,
+            );
+            PathResolver::set($persistable, $entry['absolutePath'], $promoted);
+        }
     }
 
     /**
      * @param  list<NodeContract>  $nodes
      * @param  array<string, mixed>  $data
+     * @param  list<array{absolutePath: string, trackingPath: string, field: FileUpload, value: mixed}>  $deferredUploads
      */
     private function promoteNodeUploads(
         array $nodes,
         array &$data,
         ContextTokenPayload $payload,
-        Container $container,
-        TempUploadStore $uploadStore,
+        MediaPromotionCoordinator $coordinator,
         FormTransactionManager $transactions,
         ?string $dataPrefix,
         ?string $trackingPrefix,
+        ?string $absolutePrefix,
+        bool $deferModelBound,
+        array &$deferredUploads,
     ): void {
         foreach ($nodes as $node) {
             if ($node instanceof BlockBuilder) {
                 $containerPath = $this->joinPath($dataPrefix, $node->getName());
                 $containerTracking = $this->joinPath($trackingPrefix, $node->getName());
+                $containerAbsolute = $this->joinPath($absolutePrefix, $node->getName());
                 $items = PathResolver::get($data, $containerPath);
                 if (! is_array($items)) {
                     continue;
@@ -2338,8 +2421,20 @@ abstract class AbstractForm
                     }
 
                     $blockTrackingPrefix = "{$containerTracking}.{$blockType}.{$dataKey}";
+                    $blockAbsolutePrefix = "{$containerAbsolute}.{$index}.{$dataKey}";
                     /** @var array<string, mixed> $itemData */
-                    $this->promoteNodeUploads($block->getSchema(), $itemData, $payload, $container, $uploadStore, $transactions, null, $blockTrackingPrefix);
+                    $this->promoteNodeUploads(
+                        nodes: $block->getSchema(),
+                        data: $itemData,
+                        payload: $payload,
+                        coordinator: $coordinator,
+                        transactions: $transactions,
+                        dataPrefix: null,
+                        trackingPrefix: $blockTrackingPrefix,
+                        absolutePrefix: $blockAbsolutePrefix,
+                        deferModelBound: $deferModelBound,
+                        deferredUploads: $deferredUploads,
+                    );
                     $item[$dataKey] = $itemData;
                     $items[$index] = $item;
                 }
@@ -2352,6 +2447,7 @@ abstract class AbstractForm
             if ($node instanceof Repeater) {
                 $containerPath = $this->joinPath($dataPrefix, $node->getName());
                 $containerTracking = $this->joinPath($trackingPrefix, $node->getName());
+                $containerAbsolute = $this->joinPath($absolutePrefix, $node->getName());
                 $rows = PathResolver::get($data, $containerPath);
                 if (! is_array($rows)) {
                     continue;
@@ -2362,8 +2458,20 @@ abstract class AbstractForm
                         continue;
                     }
 
+                    $rowAbsolutePrefix = "{$containerAbsolute}.{$index}";
                     /** @var array<string, mixed> $row */
-                    $this->promoteNodeUploads([...$node->getChildren(), ...$node->getPivotSchema()], $row, $payload, $container, $uploadStore, $transactions, null, $containerTracking);
+                    $this->promoteNodeUploads(
+                        nodes: [...$node->getChildren(), ...$node->getPivotSchema()],
+                        data: $row,
+                        payload: $payload,
+                        coordinator: $coordinator,
+                        transactions: $transactions,
+                        dataPrefix: null,
+                        trackingPrefix: $containerTracking,
+                        absolutePrefix: $rowAbsolutePrefix,
+                        deferModelBound: $deferModelBound,
+                        deferredUploads: $deferredUploads,
+                    );
                     $rows[$index] = $row;
                 }
 
@@ -2380,8 +2488,22 @@ abstract class AbstractForm
                 $nextTrackingPrefix = $groupPrefix !== null && $groupPrefix !== ''
                     ? $this->joinPath($trackingPrefix, $groupPrefix)
                     : $trackingPrefix;
+                $nextAbsolutePrefix = $groupPrefix !== null && $groupPrefix !== ''
+                    ? $this->joinPath($absolutePrefix, $groupPrefix)
+                    : $absolutePrefix;
 
-                $this->promoteNodeUploads($node->getChildren(), $data, $payload, $container, $uploadStore, $transactions, $nextDataPrefix, $nextTrackingPrefix);
+                $this->promoteNodeUploads(
+                    nodes: $node->getChildren(),
+                    data: $data,
+                    payload: $payload,
+                    coordinator: $coordinator,
+                    transactions: $transactions,
+                    dataPrefix: $nextDataPrefix,
+                    trackingPrefix: $nextTrackingPrefix,
+                    absolutePrefix: $nextAbsolutePrefix,
+                    deferModelBound: $deferModelBound,
+                    deferredUploads: $deferredUploads,
+                );
 
                 continue;
             }
@@ -2392,6 +2514,7 @@ abstract class AbstractForm
 
             $dataPath = $this->joinPath($dataPrefix, $node->getName());
             $trackingPath = $this->joinPath($trackingPrefix, $node->getName());
+            $absolutePath = $this->joinPath($absolutePrefix, $node->getName());
 
             if (! in_array($trackingPath, $payload->allowedUploads, true)) {
                 continue;
@@ -2402,7 +2525,32 @@ abstract class AbstractForm
             }
 
             $value = PathResolver::get($data, $dataPath);
-            $promoted = $this->promoteUploadValue($value, $node, $trackingPath, $payload, $container, $uploadStore, $transactions);
+            if (! $this->valueHasTempToken($value, $node)) {
+                continue;
+            }
+
+            if ($deferModelBound && $this->isModelBoundAdapter($coordinator, $node)) {
+                $deferredUploads[] = [
+                    'absolutePath' => $absolutePath,
+                    'trackingPath' => $trackingPath,
+                    'field' => $node,
+                    'value' => $value,
+                ];
+
+                if ($node->isMultiple() && is_array($value)) {
+                    $filtered = array_values(array_filter(
+                        $value,
+                        fn (mixed $entry): bool => $this->extractTempToken($entry) === null,
+                    ));
+                    PathResolver::set($data, $dataPath, $filtered);
+                } else {
+                    PathResolver::forget($data, $dataPath);
+                }
+
+                continue;
+            }
+
+            $promoted = $this->promoteUploadValue($value, $node, $trackingPath, $payload, $coordinator, $transactions);
             PathResolver::set($data, $dataPath, $promoted);
         }
     }
@@ -2412,19 +2560,48 @@ abstract class AbstractForm
         FileUpload $field,
         string $trackingPath,
         ContextTokenPayload $payload,
-        Container $container,
-        TempUploadStore $uploadStore,
+        MediaPromotionCoordinator $coordinator,
         FormTransactionManager $transactions,
     ): mixed {
-        $coordinator = $this->shouldUseMediaCoordinator($container, $field)
-            ? $container->make(MediaPromotionCoordinator::class)
-            : null;
-
         $token = $this->extractTempToken($value);
         if ($token !== null) {
-            if ($coordinator !== null) {
-                return $coordinator->promote(
-                    token: $token,
+            return $coordinator->promote(
+                token: $token,
+                ownerKey: $payload->ownerKey,
+                formId: $this->id(),
+                fieldPath: $trackingPath,
+                disk: $field->getDisk(),
+                directory: $field->getDirectory(),
+                transactions: $transactions,
+                tenantId: $payload->tenantId,
+                model: $this->record,
+                adapter: $field->getMediaAdapter(),
+                collection: $field->getMediaCollection(),
+            )->storagePath();
+        }
+
+        if ($field->isMultiple() && is_array($value)) {
+            /** @var list<string> $tokens */
+            $tokens = [];
+            /** @var list<int|null> $tokenPositions */
+            $tokenPositions = [];
+            $promotedList = [];
+
+            foreach ($value as $entry) {
+                $entryToken = $this->extractTempToken($entry);
+                if ($entryToken !== null) {
+                    $tokenPositions[] = count($promotedList);
+                    $tokens[] = $entryToken;
+                    $promotedList[] = null;
+                } else {
+                    $tokenPositions[] = null;
+                    $promotedList[] = $entry;
+                }
+            }
+
+            if ($tokens !== []) {
+                $references = $coordinator->promoteMany(
+                    tokens: $tokens,
                     ownerKey: $payload->ownerKey,
                     formId: $this->id(),
                     fieldPath: $trackingPath,
@@ -2435,84 +2612,14 @@ abstract class AbstractForm
                     model: $this->record,
                     adapter: $field->getMediaAdapter(),
                     collection: $field->getMediaCollection(),
-                )->storagePath();
-            }
+                );
 
-            return $uploadStore->promote(
-                token: $token,
-                ownerKey: $payload->ownerKey,
-                formId: $this->id(),
-                fieldPath: $trackingPath,
-                disk: $field->getDisk(),
-                directory: $field->getDirectory(),
-                transactions: $transactions,
-                tenantId: $payload->tenantId,
-            );
-        }
-
-        if ($field->isMultiple() && is_array($value)) {
-            if ($coordinator !== null) {
-                /** @var list<string> $tokens */
-                $tokens = [];
-                /** @var list<int|null> $tokenPositions */
-                $tokenPositions = [];
-                $promotedList = [];
-
-                foreach ($value as $entry) {
-                    $entryToken = $this->extractTempToken($entry);
-                    if ($entryToken !== null) {
-                        $tokenPositions[] = count($promotedList);
-                        $tokens[] = $entryToken;
-                        $promotedList[] = null;
-                    } else {
-                        $tokenPositions[] = null;
-                        $promotedList[] = $entry;
+                $refIndex = 0;
+                foreach ($tokenPositions as $pos) {
+                    if ($pos !== null && isset($references[$refIndex])) {
+                        $promotedList[$pos] = $references[$refIndex]->storagePath();
+                        $refIndex++;
                     }
-                }
-
-                if ($tokens !== []) {
-                    $references = $coordinator->promoteMany(
-                        tokens: $tokens,
-                        ownerKey: $payload->ownerKey,
-                        formId: $this->id(),
-                        fieldPath: $trackingPath,
-                        disk: $field->getDisk(),
-                        directory: $field->getDirectory(),
-                        transactions: $transactions,
-                        tenantId: $payload->tenantId,
-                        model: $this->record,
-                        adapter: $field->getMediaAdapter(),
-                        collection: $field->getMediaCollection(),
-                    );
-
-                    $refIndex = 0;
-                    foreach ($tokenPositions as $pos) {
-                        if ($pos !== null && isset($references[$refIndex])) {
-                            $promotedList[$pos] = $references[$refIndex]->storagePath();
-                            $refIndex++;
-                        }
-                    }
-                }
-
-                return $promotedList;
-            }
-
-            $promotedList = [];
-            foreach ($value as $entry) {
-                $entryToken = $this->extractTempToken($entry);
-                if ($entryToken !== null) {
-                    $promotedList[] = $uploadStore->promote(
-                        token: $entryToken,
-                        ownerKey: $payload->ownerKey,
-                        formId: $this->id(),
-                        fieldPath: $trackingPath,
-                        disk: $field->getDisk(),
-                        directory: $field->getDirectory(),
-                        transactions: $transactions,
-                        tenantId: $payload->tenantId,
-                    );
-                } else {
-                    $promotedList[] = $entry;
                 }
             }
 
@@ -2522,20 +2629,29 @@ abstract class AbstractForm
         return $value;
     }
 
-    private function shouldUseMediaCoordinator(Container $container, FileUpload $field): bool
+    private function isModelBoundAdapter(MediaPromotionCoordinator $coordinator, FileUpload $field): bool
     {
-        $fieldAdapter = $field->getMediaAdapter();
-        if ($fieldAdapter !== null && $fieldAdapter !== '') {
-            return $fieldAdapter !== 'default';
+        $adapter = $coordinator->resolveAdapter($field->getMediaAdapter());
+
+        return $adapter instanceof SpatieMediaLibraryAdapter
+            || (method_exists($adapter, 'requiresPersistedModel') && $adapter->requiresPersistedModel() === true);
+    }
+
+    private function valueHasTempToken(mixed $value, FileUpload $field): bool
+    {
+        if ($this->extractTempToken($value) !== null) {
+            return true;
         }
 
-        if (! $container->bound('config')) {
-            return false;
+        if ($field->isMultiple() && is_array($value)) {
+            foreach ($value as $entry) {
+                if ($this->extractTempToken($entry) !== null) {
+                    return true;
+                }
+            }
         }
 
-        $configuredAdapter = $container->make('config')->get('form-builder.uploads.media_adapter', 'default');
-
-        return is_string($configuredAdapter) && $configuredAdapter !== '' && $configuredAdapter !== 'default';
+        return false;
     }
 
     private function extractTempToken(mixed $value): ?string
@@ -3194,6 +3310,25 @@ abstract class AbstractForm
             }
 
             $value = PathResolver::get($validated, $path);
+
+            if ($node instanceof MatrixField && $node->getExpandableDetailSchema() !== [] && is_array($value)) {
+                $detailFields = $node->getExpandableDetailSchema();
+                foreach ($value as $rowIndex => $row) {
+                    if (! is_array($row)) {
+                        continue;
+                    }
+
+                    /** @var array<string, mixed> $rowState */
+                    $rowState = $row;
+                    foreach ($detailFields as $detailField) {
+                        if (! $detailField->shouldSave($rowState)) {
+                            unset($row[$detailField->getName()]);
+                        }
+                    }
+
+                    $value[$rowIndex] = $row;
+                }
+            }
 
             $cast = $node->getCast();
             if ($cast !== null) {

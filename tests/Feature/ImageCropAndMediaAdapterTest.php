@@ -7,6 +7,7 @@ use Eidos\Forms\Exceptions\FormBuilderException;
 use Eidos\Forms\Exceptions\InvalidUploadTokenException;
 use Eidos\Forms\Fields\FileUpload;
 use Eidos\Forms\Fields\ImageUpload;
+use Eidos\Forms\Fields\TextInput;
 use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
@@ -19,6 +20,7 @@ use Eidos\Forms\Persistence\Media\SpatieMediaLibraryAdapter;
 use Eidos\Forms\Persistence\MediaPromotionCoordinator;
 use Eidos\Forms\Persistence\TempUploadStore;
 use Eidos\Forms\Support\ImageProcessor;
+use Eidos\Forms\Tests\Fixtures\Models\Project;
 use Eidos\Forms\Tests\Fixtures\Models\TestUser;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
@@ -858,7 +860,8 @@ it('SpatieMediaLibraryAdapter throws FormBuilderException with media_adapter_una
     expect($caught)->toBeInstanceOf(FormBuilderException::class)
         ->and($caught?->errorCode)->toBe('media_adapter_unavailable')
         ->and($caught?->statusCode)->toBe(500)
-        ->and($caught?->getMessage())->toContain('spatie/laravel-medialibrary');
+        ->and($caught?->getMessage())->toBe('The requested media adapter is not available.')
+        ->and($caught?->getMessage())->not->toContain('spatie/laravel-medialibrary');
 });
 
 it('SpatieMediaLibraryAdapter delete falls back safely to relative storage paths and ignores absolute or traversal paths when package is absent', function (): void {
@@ -957,6 +960,8 @@ namespace {
 
         public ?string \$fileName = null;
 
+        public ?string \$displayName = null;
+
         /** @var array<string, mixed> */
         public array \$customProperties = [];
 
@@ -972,6 +977,13 @@ namespace {
         public function preservingOriginal(): self
         {
             \$this->preservedOriginal = true;
+
+            return \$this;
+        }
+
+        public function usingName(string \$name): self
+        {
+            \$this->displayName = \$name;
 
             return \$this;
         }
@@ -1059,15 +1071,79 @@ namespace {
 
     \$mediaItem = new IsolatedSpatieMediaItem;
     IsolatedSpatieMediaModel::\$record = \$mediaItem;
+    \$unsavedHasMediaModel = new IsolatedHasMediaProject(\$mediaItem);
+    \$unsavedError = null;
+    try {
+        \$adapter->store({$exportedSource}, \$meta, \$unsavedHasMediaModel);
+    } catch (FormBuilderException \$e) {
+        \$unsavedError = ['code' => \$e->errorCode, 'status' => \$e->statusCode];
+    }
+
     \$hasMediaModel = new IsolatedHasMediaProject(\$mediaItem);
+    \$hasMediaModel->exists = true;
     \$reference = \$adapter->store({$exportedSource}, \$meta, \$hasMediaModel);
     \$deleted = \$adapter->delete(\$reference);
+
+    // Blocked extension and dotfile sanitization.
+    \$blockedMeta = new MediaUploadMeta(
+        token: 'tmp_00000000-0000-0000-0000-000000000078',
+        ownerKey: 'user:1',
+        formId: 'spatie-form',
+        fieldPath: 'avatar',
+        originalName: '.htaccess',
+        mime: 'application/octet-stream',
+        size: 10,
+        tempDisk: 'local',
+        tempPath: 'form-builder/tmp/evil.php',
+        targetDisk: 'public',
+        collection: 'avatars',
+    );
+    \$blockedModel = new IsolatedHasMediaProject(\$mediaItem);
+    \$blockedModel->exists = true;
+    \$adapter->store({$exportedSource}, \$blockedMeta, \$blockedModel);
+
+    // Absolute fallback path must not be leaked when getPathRelativeToRoot() is absent.
+    \$absMediaItem = new class
+    {
+        public int \$id = 88;
+        public string \$disk = 'public';
+        public string \$mime_type = 'image/png';
+        public int \$size = 42;
+        public function getKey(): int { return 88; }
+        public function getPath(): string { return '/var/www/secret/file.png'; }
+    };
+    \$absModel = new class(\$absMediaItem) extends Model implements HasMedia
+    {
+        public function __construct(private ?object \$item = null) { parent::__construct(); }
+        public function addMedia(string \$file): object
+        {
+            return new class(\$this->item)
+            {
+                public function __construct(private ?object \$item) {}
+                public function toMediaCollection(string \$collection, string \$disk = ''): object
+                {
+                    if (\$this->item === null) {
+                        throw new \LogicException('Missing media item.');
+                    }
+
+                    return \$this->item;
+                }
+            };
+        }
+    };
+    \$absModel->exists = true;
+    \$absReference = \$adapter->store({$exportedSource}, \$meta, \$absModel);
 
     echo json_encode([
         'nullError' => \$nullError,
         'plainError' => \$plainError,
+        'unsavedError' => \$unsavedError,
         'preservedOriginal' => \$hasMediaModel->lastAdder?->preservedOriginal,
         'fileName' => \$hasMediaModel->lastAdder?->fileName,
+        'displayName' => \$hasMediaModel->lastAdder?->displayName,
+        'blockedFileName' => \$blockedModel->lastAdder?->fileName,
+        'blockedDisplayName' => \$blockedModel->lastAdder?->displayName,
+        'absFallbackPath' => \$absReference->path,
         'customProperties' => \$hasMediaModel->lastAdder?->customProperties,
         'collection' => \$hasMediaModel->lastAdder?->collection,
         'disk' => \$hasMediaModel->lastAdder?->disk,
@@ -1088,8 +1164,13 @@ PHP);
 
     expect($payload['nullError'])->toBe(['code' => 'media_model_invalid', 'status' => 422])
         ->and($payload['plainError'])->toBe(['code' => 'media_model_invalid', 'status' => 422])
+        ->and($payload['unsavedError'])->toBe(['code' => 'media_model_invalid', 'status' => 422])
         ->and($payload['preservedOriginal'])->toBeTrue()
-        ->and($payload['fileName'])->toBe('reportfinal.png')
+        ->and($payload['fileName'])->toMatch('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.png$/i')
+        ->and($payload['displayName'])->toBe('reportfinal.png')
+        ->and($payload['blockedFileName'])->toMatch('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i')
+        ->and($payload['blockedDisplayName'])->toBe('upload')
+        ->and($payload['absFallbackPath'])->toBe('')
         ->and($payload['customProperties'])->toBe(['uploaded_by' => 'user:1'])
         ->and($payload['collection'])->toBe('avatars')
         ->and($payload['disk'])->toBe('public')
@@ -1154,7 +1235,7 @@ it('MediaPromotionCoordinator::promoteMany rolls back promoted files and preserv
         ->and($adapter->stored[0]['token'])->toBe($first['token'])
         ->and($adapter->stored[0]['collection'])->toBe('attachments')
         ->and($adapter->stored[0]['customProperties'])->toBe(['source' => 'mid-batch'])
-        ->and($adapter->deletedIds)->toContain('mock_1')
+        ->and($adapter->deletedIds)->toBe(['mock_1'])
         ->and($adapter->rolledBackIds)->toBe(['mock_1'])
         ->and(Storage::disk('public')->allFiles('custom/promoted'))->toBe([])
         ->and(Storage::disk('local')->allFiles('form-builder/tmp'))->toHaveCount(4);
@@ -1341,4 +1422,224 @@ it('MediaPromotionCoordinator::promote rejects mismatched fieldPath, owner, and 
     ))->toThrow(InvalidUploadTokenException::class);
 
     expect($adapter->stored)->toBe([]);
+});
+
+it('invokes custom default media adapter registered on FormBuilderRegistry through AbstractForm::submit', function (): void {
+    $customDefault = new ImageCropMediaRecordingAdapter('default');
+    app(FormBuilderRegistry::class)->registerMediaAdapter(
+        'default',
+        static fn (): MediaLibraryAdapterContract => $customDefault,
+    );
+
+    $form = new class extends AbstractForm
+    {
+        public function id(): string
+        {
+            return 'custom-default-media-form';
+        }
+
+        public function configure(FormConfig $config): void
+        {
+            $config->endpoint('/custom-default-media-form', 'POST');
+        }
+
+        public function schema(): array
+        {
+            return [
+                FileUpload::make('attachment')
+                    ->accept(['image/png'])
+                    ->disk('public')
+                    ->directory('custom-default'),
+            ];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return $data;
+        }
+    };
+
+    $user = TestUser::query()->create(['name' => 'Default Override User', 'email' => 'default-override@imgmedia.test']);
+    $token = (string) $form->toInertiaProps(imgMediaRequestFor($user))['contextToken'];
+
+    $stored = app(TempUploadStore::class)->store(
+        file: UploadedFile::fake()->createWithContent('custom.png', imgMediaMakePng(16, 16)),
+        ownerKey: 'user:'.$user->id,
+        formId: 'custom-default-media-form',
+        fieldPath: 'attachment',
+        acceptedTypes: ['image/png'],
+    );
+
+    $submitReq = Request::create('/custom-default-media-form', 'POST', [
+        'attachment' => $stored['token'],
+    ]);
+    $submitReq->headers->set('X-Form-Context-Token', $token);
+    $submitReq->setUserResolver(static fn (): TestUser => $user);
+
+    $result = $form->submit($submitReq);
+
+    expect($customDefault->stored)->toHaveCount(1)
+        ->and($customDefault->stored[0]['token'])->toBe($stored['token'])
+        ->and($result['attachment'])->toBe($customDefault->stored[0]['path']);
+});
+
+it('defers model-bound media adapter promotion until after persistRecord on create forms and omits raw temp tokens from DB', function (): void {
+    $observedModelExists = null;
+    $observedModelId = null;
+
+    $modelBoundAdapter = new class($observedModelExists, $observedModelId) implements MediaLibraryAdapterContract
+    {
+        public function __construct(
+            private mixed &$existsRef,
+            private mixed &$idRef,
+        ) {}
+
+        public function name(): string
+        {
+            return 'model_bound';
+        }
+
+        public function requiresPersistedModel(): bool
+        {
+            return true;
+        }
+
+        public function store(
+            string $sourcePath,
+            MediaUploadMeta $meta,
+            ?Model $model = null,
+            ?FormTransactionManager $transactions = null,
+        ): MediaReference {
+            $this->existsRef = $model?->exists;
+            $this->idRef = $model?->getKey();
+
+            if ($model === null || ! $model->exists) {
+                throw new FormBuilderException('Model must exist.', 'media_model_invalid', 422);
+            }
+
+            return new MediaReference(
+                adapter: $this->name(),
+                path: 'bound/'.$model->getKey().'/'.$meta->originalName,
+                disk: 'public',
+                id: 'bound_1',
+            );
+        }
+
+        public function delete(MediaReference $reference): bool
+        {
+            return true;
+        }
+    };
+
+    app(FormBuilderRegistry::class)->registerMediaAdapter(
+        'model_bound',
+        static fn (): MediaLibraryAdapterContract => $modelBoundAdapter,
+    );
+
+    $form = new class extends AbstractForm
+    {
+        public function id(): string
+        {
+            return 'create-model-bound-media-form';
+        }
+
+        public function configure(FormConfig $config): void
+        {
+            $config->endpoint('/create-model-bound-media-form', 'POST');
+        }
+
+        public function schema(): array
+        {
+            return [
+                TextInput::make('title')->required(),
+                FileUpload::make('attachment_path')
+                    ->accept(['image/png'])
+                    ->disk('public')
+                    ->directory('bound')
+                    ->mediaAdapter('model_bound'),
+            ];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return $data;
+        }
+    };
+
+    $project = new Project;
+    $form->forRecord($project);
+
+    $user = TestUser::query()->create(['name' => 'Create Order User', 'email' => 'create-order@imgmedia.test']);
+    $token = (string) $form->toInertiaProps(imgMediaRequestFor($user))['contextToken'];
+
+    $stored = app(TempUploadStore::class)->store(
+        file: UploadedFile::fake()->createWithContent('cover.png', imgMediaMakePng(16, 16)),
+        ownerKey: 'user:'.$user->id,
+        formId: 'create-model-bound-media-form',
+        fieldPath: 'attachment_path',
+        acceptedTypes: ['image/png'],
+    );
+
+    $submitReq = Request::create('/create-model-bound-media-form', 'POST', [
+        'title' => 'Alpha',
+        'attachment_path' => $stored['token'],
+    ]);
+    $submitReq->headers->set('X-Form-Context-Token', $token);
+    $submitReq->setUserResolver(static fn (): TestUser => $user);
+
+    $handled = $form->submit($submitReq);
+    $savedProject = Project::query()->where('title', 'Alpha')->first();
+
+    expect($savedProject)->not->toBeNull()
+        ->and($observedModelExists)->toBeTrue()
+        ->and($observedModelId)->toBe($savedProject?->getKey())
+        ->and($savedProject?->attachment_path)->toBeNull()
+        ->and($handled['attachment_path'])->toBe('bound/'.$savedProject?->getKey().'/cover.png');
+});
+
+it('falls back to configured image_aspect_tolerance when ImageUpload tolerance is null', function (): void {
+    config()->set('form-builder.uploads.image_aspect_tolerance', 0.15);
+
+    $nullToleranceForm = new class extends AbstractForm
+    {
+        public function id(): string
+        {
+            return 'null-tolerance-form';
+        }
+
+        public function schema(): array
+        {
+            return [
+                ImageUpload::make('banner')->imageAspectRatio('16:9'),
+            ];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return $data;
+        }
+    };
+
+    app(FormBuilderRegistry::class)->register($nullToleranceForm::class);
+    $user = TestUser::query()->create(['name' => 'Tolerance User', 'email' => 'tolerance@imgmedia.test']);
+    $token = (string) $nullToleranceForm->toInertiaProps(imgMediaRequestFor($user))['contextToken'];
+
+    // 200x100 has ratio 2.0 vs 16:9 (~1.778) = ~12.5% diff (passes 0.15 config, fails default 0.02).
+    $this->actingAs($user)
+        ->withHeader('X-Form-Context-Token', $token)
+        ->postJson('/_form-builder/null-tolerance-form/uploads/temp', [
+            'field' => 'banner',
+            'file' => UploadedFile::fake()->createWithContent('wide.png', imgMediaMakePng(200, 100)),
+        ])
+        ->assertCreated();
+
+    config()->set('form-builder.uploads.image_aspect_tolerance', 0.02);
+
+    $this->actingAs($user)
+        ->withHeader('X-Form-Context-Token', $token)
+        ->postJson('/_form-builder/null-tolerance-form/uploads/temp', [
+            'field' => 'banner',
+            'file' => UploadedFile::fake()->createWithContent('wide-strict.png', imgMediaMakePng(200, 100)),
+        ])
+        ->assertUnprocessable();
 });

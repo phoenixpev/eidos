@@ -8,6 +8,7 @@ use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Enums\ClearWhenHidden;
+use Eidos\Forms\Fields\MatrixField;
 use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Layouts\Step;
@@ -262,6 +263,44 @@ final class HiddenStateCleaner
                     currentPrefix: $currentPrefix,
                     enforceVisibility: $enforceVisibility,
                 );
+
+                if (
+                    $node instanceof MatrixField
+                    && $node->getExpandableDetailSchema() !== []
+                    && ! $ancestorCannotSee
+                    && $this->nodeCanBeSeen($node, $context)
+                    && ! $ancestorCannotEdit
+                    && $this->nodeCanBeEdited($node, $context)
+                ) {
+                    $matrixPath = $this->resolveFieldPath($node, $currentPrefix);
+                    $rows = $matrixPath !== '' ? PathResolver::get($cleaned, $matrixPath) : null;
+                    if (is_array($rows)) {
+                        foreach ($rows as $index => $row) {
+                            if (! is_array($row)) {
+                                continue;
+                            }
+
+                            /** @var array<string, mixed> $row */
+                            $this->walkNodes(
+                                nodes: $node->getExpandableDetailSchema(),
+                                snapshot: $snapshot,
+                                cleaned: $cleaned,
+                                hiddenPaths: $hiddenPaths,
+                                originalState: $originalState,
+                                context: $context,
+                                isSubmit: $isSubmit,
+                                ancestorCannotSee: false,
+                                ancestorCannotEdit: false,
+                                ancestorHidden: false,
+                                frames: [...$frames, $row],
+                                currentPrefix: "{$matrixPath}.{$index}",
+                                variables: $variables,
+                                enforceVisibility: $enforceVisibility,
+                                skippedSteps: [],
+                            );
+                        }
+                    }
+                }
             }
         }
     }

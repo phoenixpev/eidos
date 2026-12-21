@@ -17,50 +17,6 @@ final class SpatieMediaLibraryAdapter implements MediaLibraryAdapterContract
 
     private const HAS_MEDIA_INTERFACE = 'Spatie\\MediaLibrary\\HasMedia';
 
-    /** @var list<string> */
-    private const array BLOCKED_EXTENSIONS = [
-        'php',
-        'php1',
-        'php2',
-        'php3',
-        'php4',
-        'php5',
-        'php7',
-        'php8',
-        'pht',
-        'phtml',
-        'phps',
-        'phar',
-        'inc',
-        'exe',
-        'dll',
-        'msi',
-        'bat',
-        'cmd',
-        'ps1',
-        'vbs',
-        'sh',
-        'js',
-        'mjs',
-        'cjs',
-        'html',
-        'htm',
-        'xhtml',
-        'shtml',
-        'xml',
-        'svg',
-        'svgz',
-        'htaccess',
-        'htpasswd',
-        'user.ini',
-        'asp',
-        'aspx',
-        'jsp',
-        'cgi',
-        'pl',
-        'py',
-    ];
-
     public function __construct(
         private readonly string $defaultCollection = 'default',
         private readonly string $mediaModelClass = self::DEFAULT_MEDIA_MODEL,
@@ -451,7 +407,7 @@ final class SpatieMediaLibraryAdapter implements MediaLibraryAdapterContract
     {
         return $extension !== ''
             && preg_match('/^[a-z0-9]{1,10}\z/', $extension) === 1
-            && ! in_array($extension, self::BLOCKED_EXTENSIONS, true);
+            && ! in_array($extension, DefaultStorageMediaAdapter::BLOCKED_EXTENSIONS, true);
     }
 
     private function sanitizeFileName(string $name): string
@@ -470,7 +426,7 @@ final class SpatieMediaLibraryAdapter implements MediaLibraryAdapterContract
         }
 
         $ext = strtolower(pathinfo($trimmed, PATHINFO_EXTENSION));
-        if ($ext !== '' && in_array($ext, self::BLOCKED_EXTENSIONS, true)) {
+        if ($ext !== '' && in_array($ext, DefaultStorageMediaAdapter::BLOCKED_EXTENSIONS, true)) {
             $stem = rtrim(trim(pathinfo($trimmed, PATHINFO_FILENAME)), ". \t");
             if ($stem === '' || $stem === '.' || $stem === '..' || str_starts_with($stem, '.')) {
                 return 'upload';

@@ -16,7 +16,7 @@ use RuntimeException;
 final class DefaultStorageMediaAdapter implements MediaLibraryAdapterContract
 {
     /** @var list<string> */
-    private const BLOCKED_EXTENSIONS = [
+    public const array BLOCKED_EXTENSIONS = [
         'php',
         'php1',
         'php2',

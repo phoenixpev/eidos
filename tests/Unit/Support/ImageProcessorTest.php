@@ -214,3 +214,105 @@ it('resizes, preserves alpha, and optionally converts to WebP or falls back grac
             ->and($webpResult['height'])->toBe(90);
     }
 });
+
+it('passes animated GIFs through untouched', function () use (&$tempFiles): void {
+    $processor = new ImageProcessor;
+
+    // Minimal 2-frame GIF89a with two Graphic Control Extension blocks (\x00\x21\xF9\x04).
+    $gce = "\x21\xF9\x04\x04\x0A\x00\x00\x00";
+    $frame = $gce."\x2C\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00";
+    $animatedGif = "GIF89a\x02\x00\x02\x00\x80\x00\x00\xFF\x00\x00\x00\x00\xFF".$frame.$frame."\x3B";
+
+    $path = tempnam(sys_get_temp_dir(), 'fbtestagif_');
+    if ($path === false) {
+        throw new RuntimeException('Failed to allocate temporary animated GIF file.');
+    }
+    file_put_contents($path, $animatedGif);
+    $tempFiles[] = $path;
+
+    $result = $processor->process(
+        sourcePath: $path,
+        maxWidth: 1,
+        maxHeight: 1,
+        convertToWebp: true,
+        stripExif: true,
+    );
+
+    expect($result['transformed'])->toBeFalse()
+        ->and($result['path'])->toBe($path)
+        ->and($result['mime'])->toBe('image/gif')
+        ->and($result['convertedToWebp'])->toBeFalse();
+});
+
+it('preserves static GIF transparency when resizing with ext-gd', function () use (&$tempFiles): void {
+    $processor = new ImageProcessor;
+    if (! $processor->isGdAvailable()) {
+        expect(true)->toBeTrue();
+
+        return;
+    }
+
+    $source = tempnam(sys_get_temp_dir(), 'fbtestsgif_');
+    if ($source === false) {
+        throw new RuntimeException('Failed to allocate temporary static GIF file.');
+    }
+    $tempFiles[] = $source;
+
+    $im = imagecreate(40, 40);
+    expect($im)->toBeInstanceOf(GdImage::class);
+    $bg = imagecolorallocate($im, 0, 255, 0);
+    $fg = imagecolorallocate($im, 255, 0, 0);
+    imagecolortransparent($im, $bg);
+    imagefilledrectangle($im, 15, 15, 25, 25, $fg);
+    imagegif($im, $source);
+
+    $result = $processor->process(
+        sourcePath: $source,
+        maxWidth: 20,
+        maxHeight: 20,
+        convertToWebp: false,
+        stripExif: false,
+    );
+    $tempFiles[] = $result['path'];
+
+    expect($result['transformed'])->toBeTrue()
+        ->and($result['mime'])->toBe('image/gif')
+        ->and($result['width'])->toBe(20)
+        ->and($result['height'])->toBe(20);
+
+    $resized = imagecreatefromgif($result['path']);
+    expect($resized)->toBeInstanceOf(GdImage::class);
+    if ($resized instanceof GdImage) {
+        expect(imagecolortransparent($resized))->toBeGreaterThanOrEqual(0);
+    }
+});
+
+it('rejects oversized image dimensions in both validateDimensions and process', function () use (&$tempFiles): void {
+    $processor = new ImageProcessor;
+
+    // Valid PNG header claiming 16,385x1 px (exceeds MAX_DIMENSION = 16,384) without allocating a huge buffer.
+    $ihdrWide = pack('N2C5', 16_385, 1, 8, 2, 0, 0, 0);
+    $widePng = "\x89PNG\r\n\x1a\n"
+        .pack('N', strlen($ihdrWide)).'IHDR'.$ihdrWide.pack('N', crc32('IHDR'.$ihdrWide))
+        .pack('N', 0).'IEND'.pack('N', crc32('IEND'));
+
+    // Valid PNG header claiming 5,000x5,000 px (25 MP > MAX_PIXELS = 20 MP).
+    $ihdrLarge = pack('N2C5', 5000, 5000, 8, 2, 0, 0, 0);
+    $largePng = "\x89PNG\r\n\x1a\n"
+        .pack('N', strlen($ihdrLarge)).'IHDR'.$ihdrLarge.pack('N', crc32('IHDR'.$ihdrLarge))
+        .pack('N', 0).'IEND'.pack('N', crc32('IEND'));
+
+    foreach (['wide' => $widePng, 'pixels' => $largePng] as $bytes) {
+        $path = tempnam(sys_get_temp_dir(), 'fbtestbig_');
+        if ($path === false) {
+            throw new RuntimeException('Failed to allocate temporary oversized PNG file.');
+        }
+        file_put_contents($path, $bytes);
+        $tempFiles[] = $path;
+
+        expect(static fn () => $processor->validateDimensions($path))
+            ->toThrow(FormValidationException::class);
+        expect(static fn () => $processor->process($path, maxWidth: 100))
+            ->toThrow(FormValidationException::class);
+    }
+});

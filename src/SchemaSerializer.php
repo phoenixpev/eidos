@@ -37,6 +37,7 @@ use Eidos\Forms\Fields\DatePicker;
 use Eidos\Forms\Fields\DateRangePicker;
 use Eidos\Forms\Fields\DateTimePicker;
 use Eidos\Forms\Fields\FileUpload;
+use Eidos\Forms\Fields\MatrixField;
 use Eidos\Forms\Fields\PasswordInput;
 use Eidos\Forms\Fields\RichText;
 use Eidos\Forms\Forms\AbstractForm;
@@ -381,7 +382,7 @@ final class SchemaSerializer
                 'enabled' => $config->autosaveEnabled(),
                 'driver' => $config->getAutosaveDriver(),
                 'debounceMs' => $config->getAutosaveDebounceMs(),
-                'endpoint' => "/{$routePrefix}/{$formId}/autosave",
+                'endpoint' => $this->routeUrl($routePrefix, "{$formId}/autosave"),
                 'ttlHours' => $config->getAutosaveTtlHours(),
                 'storageScope' => TenantContext::browserStorageScope($tenantId),
                 'subjectKey' => $subjectId !== null ? (string) $subjectId : null,
@@ -392,17 +393,17 @@ final class SchemaSerializer
             'drafts' => [
                 'enabled' => $config->draftsEnabled(),
                 'activeDraftId' => $activeDraftId,
-                'endpoint' => "/{$routePrefix}/{$formId}/drafts",
+                'endpoint' => $this->routeUrl($routePrefix, "{$formId}/drafts"),
                 'availableDrafts' => $availableDrafts,
             ],
             'templates' => [
                 'enabled' => $config->templatesEnabled(),
                 'allowShared' => $config->templatesAllowShared(),
-                'endpoint' => $config->templatesEnabled() ? "/{$routePrefix}/{$formId}/templates" : null,
+                'endpoint' => $config->templatesEnabled() ? $this->routeUrl($routePrefix, "{$formId}/templates") : null,
             ],
             'revisions' => [
                 'enabled' => $config->revisionsEnabled(),
-                'endpoint' => $config->revisionsEnabled() ? "/{$routePrefix}/{$formId}/revisions" : null,
+                'endpoint' => $config->revisionsEnabled() ? $this->routeUrl($routePrefix, "{$formId}/revisions") : null,
             ],
             'initialValues' => $initialValues === [] ? new stdClass : $initialValues,
             'readOnlyValues' => $readOnlyValues === [] ? new stdClass : $readOnlyValues,
@@ -419,7 +420,7 @@ final class SchemaSerializer
                     $rawNodes,
                     static fn (FieldContract $field): bool => $field->isRedacted() || $field->isEncrypted() || $field->isSensitive(),
                 ),
-                'fakeDataEndpoint' => "/{$routePrefix}/{$formId}/dev/fake-data",
+                'fakeDataEndpoint' => $this->routeUrl($routePrefix, "{$formId}/dev/fake-data"),
             ];
         }
 
@@ -431,14 +432,14 @@ final class SchemaSerializer
         if ($this->isTelemetryEnabledForForm($config)) {
             $payload['telemetry'] = [
                 'enabled' => true,
-                'endpoint' => "/{$routePrefix}/{$formId}/telemetry",
+                'endpoint' => $this->routeUrl($routePrefix, "{$formId}/telemetry"),
             ];
         }
 
         if ($config->isPdfExportEnabled()) {
             $payload['pdf'] = [
                 'enabled' => true,
-                'endpoint' => "/{$routePrefix}/{$formId}/pdf",
+                'endpoint' => $this->routeUrl($routePrefix, "{$formId}/pdf"),
             ];
         }
 
@@ -1107,7 +1108,7 @@ final class SchemaSerializer
                         $allowedProviders[$trackingPath] = $providerClass;
                     }
 
-                    $fieldContext['remoteEndpoint'] = "/{$routePrefix}/{$formId}/fields/{$trackingPath}/options";
+                    $fieldContext['remoteEndpoint'] = $this->routeUrl($routePrefix, "{$formId}/fields/{$trackingPath}/options");
 
                     $selectedValues = $repeaterPath !== null
                         ? $this->collectRepeaterFieldValues(
@@ -1154,15 +1155,17 @@ final class SchemaSerializer
                     $mentionsKey = "{$trackingPath}.__mentions";
                     if ($fieldCanEdit) {
                         $allowedProviders[$mentionsKey] = $mentionsProviderClass;
+                        $fieldContext['mentionsEndpoint'] = $this->routeUrl(
+                            $routePrefix,
+                            "{$formId}/fields/".rawurlencode($mentionsKey).'/options',
+                        );
                     }
-
-                    $fieldContext['mentionsEndpoint'] = "/{$routePrefix}/{$formId}/fields/".rawurlencode($mentionsKey).'/options';
                 }
 
                 $uploadTrackingPath = null;
                 if ($node instanceof FileUpload) {
                     $uploadTrackingPath = $this->joinPath($uploadTrackingPrefix, $node->getName());
-                    $fieldContext['uploadEndpoint'] = "/{$routePrefix}/{$formId}/uploads/temp";
+                    $fieldContext['uploadEndpoint'] = $this->routeUrl($routePrefix, "{$formId}/uploads/temp");
                     if ($fieldCanEdit && ! in_array($uploadTrackingPath, $allowedUploads, true)) {
                         $allowedUploads[] = $uploadTrackingPath;
                     }
@@ -1864,6 +1867,13 @@ final class SchemaSerializer
                 continue;
             }
 
+            if ($node instanceof MatrixField && $node->getExpandableDetailSchema() !== []) {
+                $matrixPrefix = $this->joinPath($prefix, $node->getName()).'.*';
+                $this->collectUnauthorizedPathPatterns($node->getExpandableDetailSchema(), $authContext, $matrixPrefix, $paths);
+
+                continue;
+            }
+
             if ($node instanceof ContainerContract) {
                 $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
                 $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
@@ -2153,6 +2163,36 @@ final class SchemaSerializer
                     }
 
                     $this->stripUnauthorizedRepeaterChildValues($repeaterNodes, $authContext, $rowData, null);
+                    $rows[$index] = $rowData;
+                }
+
+                PathResolver::set($data, $containerPath, $rows);
+
+                continue;
+            }
+
+            if ($node instanceof MatrixField && $node->getExpandableDetailSchema() !== []) {
+                $containerPath = $this->joinPath($prefix, $node->getName());
+                $rows = PathResolver::get($data, $containerPath);
+                if (! is_array($rows)) {
+                    continue;
+                }
+
+                $detailNodes = $node->getExpandableDetailSchema();
+                $childUnauthorized = [];
+                $this->collectUnauthorizedNodePaths($detailNodes, $authContext, null, $childUnauthorized);
+
+                if ($childUnauthorized === []) {
+                    continue;
+                }
+
+                foreach ($rows as $index => $row) {
+                    if (! is_array($row)) {
+                        continue;
+                    }
+
+                    /** @var array<string, mixed> $rowData */
+                    $rowData = PathResolver::forgetAtPaths($row, $childUnauthorized);
                     $rows[$index] = $rowData;
                 }
 
@@ -2488,6 +2528,14 @@ final class SchemaSerializer
         }
 
         return true;
+    }
+
+    private function routeUrl(string $routePrefix, string $suffix): string
+    {
+        $prefix = trim($routePrefix, '/');
+        $path = ltrim($suffix, '/');
+
+        return $prefix === '' ? "/{$path}" : "/{$prefix}/{$path}";
     }
 
     private function joinPath(?string $prefix, string $segment): string
@@ -2995,6 +3043,19 @@ final class SchemaSerializer
                 continue;
             }
 
+            if ($node instanceof MatrixField && $node->getExpandableDetailSchema() !== []) {
+                $matrixPrefix = $recordPrunedPaths ? $this->joinPath($prefix, $node->getName()).'.*' : null;
+                $prunedDetailNodes = $this->pruneFeatureGatedNodes($node->getExpandableDetailSchema(), $gate, $scope, $matrixPrefix, $prunedPaths, $recordPrunedPaths);
+                /** @var list<FieldContract> $prunedDetails */
+                $prunedDetails = array_values(array_filter(
+                    $prunedDetailNodes,
+                    static fn (NodeContract $detail): bool => $detail instanceof FieldContract,
+                ));
+                $kept[] = $node->withExpandableDetailSchema($prunedDetails);
+
+                continue;
+            }
+
             if ($node instanceof AbstractContainer) {
                 $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
                 $nextPrefix = $recordPrunedPaths && $groupPrefix !== null && $groupPrefix !== ''
@@ -3176,6 +3237,30 @@ final class SchemaSerializer
                 continue;
             }
 
+            if ($node instanceof MatrixField && $node->getExpandableDetailSchema() !== []) {
+                $containerPath = $this->joinPath($prefix, $node->getName());
+                $rows = PathResolver::get($values, $containerPath);
+                if (! is_array($rows)) {
+                    continue;
+                }
+
+                $detailNodes = $node->getExpandableDetailSchema();
+                foreach ($rows as $index => $row) {
+                    if (! is_array($row)) {
+                        continue;
+                    }
+
+                    /** @var array<string, mixed> $rowData */
+                    $rowData = $row;
+                    $this->stripPrunedFeatureValues($detailNodes, $gate, $scope, $rowData, null);
+                    $rows[$index] = $rowData;
+                }
+
+                PathResolver::set($values, $containerPath, $rows);
+
+                continue;
+            }
+
             if ($node instanceof ContainerContract) {
                 $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
                 $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
@@ -3213,6 +3298,19 @@ final class SchemaSerializer
             if ($node instanceof Repeater) {
                 $nextPrefix = $this->joinPath($prefix, $node->getName()).'.*';
                 $this->walkSecurityPaths([...$node->getChildren(), ...$node->getPivotSchema()], $nextPrefix, $predicate, $paths);
+
+                continue;
+            }
+
+            if ($node instanceof MatrixField) {
+                if ($predicate($node)) {
+                    $paths[] = $this->joinPath($prefix, $node->getName());
+                }
+
+                if ($node->getExpandableDetailSchema() !== []) {
+                    $nextPrefix = $this->joinPath($prefix, $node->getName()).'.*';
+                    $this->walkSecurityPaths($node->getExpandableDetailSchema(), $nextPrefix, $predicate, $paths);
+                }
 
                 continue;
             }
@@ -3385,7 +3483,7 @@ final class SchemaSerializer
             : 'Lookup';
 
         return [
-            'endpoint' => "/{$routePrefix}/{$formId}/fields/{$trackingPath}/lookup",
+            'endpoint' => $this->routeUrl($routePrefix, "{$formId}/fields/{$trackingPath}/lookup"),
             'trigger' => $lookup['trigger']->value,
             'buttonLabel' => $buttonLabel,
             'mapsTo' => $prunedMapsTo,
@@ -3469,7 +3567,7 @@ final class SchemaSerializer
 
         return [
             'formId' => $childFormId,
-            'endpoint' => "/{$routePrefix}/{$childFormId}/schema",
+            'endpoint' => $this->routeUrl($routePrefix, "{$childFormId}/schema"),
             'schemaToken' => $schemaToken,
             'buttonLabel' => $buttonLabel,
             'modalTitle' => $modalTitle,

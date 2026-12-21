@@ -364,7 +364,7 @@ final class FormBuilderServiceProvider extends ServiceProvider
         $this->bindScopedManager(
             MediaAdapterManager::class,
             static fn (Application $app): MediaAdapterManager => new MediaAdapterManager($app),
-            static fn (): array => [],
+            static fn (FormBuilderRegistry $registry): array => $registry->getMediaAdapters(),
         );
 
         $this->app->scoped(

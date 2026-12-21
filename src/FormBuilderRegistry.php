@@ -22,6 +22,7 @@ use Eidos\Forms\Drivers\Spam\SpamManager;
 use Eidos\Forms\Drivers\Telemetry\TelemetryManager;
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Forms\AbstractForm;
+use Eidos\Forms\Persistence\Media\MediaAdapterManager;
 use Eidos\Forms\Plugins\PluginRegistry;
 use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\ContextTokenPayload;
@@ -74,6 +75,9 @@ final class FormBuilderRegistry
 
     /** @var array<string, Closure> */
     private array $telemetryDrivers = [];
+
+    /** @var array<string, Closure> */
+    private array $mediaAdapters = [];
 
     private ?PluginRegistry $fallbackPluginRegistry = null;
 
@@ -423,6 +427,22 @@ final class FormBuilderRegistry
         return $this;
     }
 
+    public function registerMediaAdapter(string $name, Closure $callback): self
+    {
+        if ($name === '') {
+            throw new \InvalidArgumentException('Media adapter name cannot be empty.');
+        }
+
+        $this->mediaAdapters[$name] = $callback;
+
+        if ($this->container->resolved(MediaAdapterManager::class)) {
+            $manager = $this->container->make(MediaAdapterManager::class);
+            $manager->extend($name, $callback);
+        }
+
+        return $this;
+    }
+
     /**
      * @return array<string, Closure>
      */
@@ -453,6 +473,19 @@ final class FormBuilderRegistry
     public function getTelemetryDrivers(): array
     {
         return $this->telemetryDrivers;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function getMediaAdapters(): array
+    {
+        return $this->mediaAdapters;
+    }
+
+    public function mediaAdapterManager(): MediaAdapterManager
+    {
+        return $this->container->make(MediaAdapterManager::class);
     }
 
     public function schemaManager(): SchemaManager
