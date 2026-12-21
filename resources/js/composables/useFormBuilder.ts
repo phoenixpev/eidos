@@ -1731,6 +1731,33 @@ export function useFormBuilder(
         submitGuard = guard;
     }
 
+    const PENDING_UPLOAD_ITEM_SELECTOR =
+        '[data-slot="upload-item"][data-state="uploading"], [data-slot="upload-item"][data-state="processing"], [data-slot="upload-item"][data-state="scanning"]';
+
+    function blockIfPendingUploadScans(): boolean {
+        if (typeof document === 'undefined') {
+            return false;
+        }
+        const formId = schema.value.id;
+        const pendingForms = document.querySelectorAll<HTMLFormElement>(
+            'form[data-pending-scans="true"]',
+        );
+        for (const form of pendingForms) {
+            if (form.getAttribute('data-form-id') !== formId) {
+                continue;
+            }
+            const firstPending = form.querySelector<HTMLElement>(PENDING_UPLOAD_ITEM_SELECTOR);
+            if (firstPending) {
+                if (!firstPending.hasAttribute('tabindex')) {
+                    firstPending.setAttribute('tabindex', '-1');
+                }
+                firstPending.focus();
+            }
+            return true;
+        }
+        return false;
+    }
+
     function getErrorCountForContainer(container: ContainerSchema): number {
         const paths = new Set(collectContainerFieldPaths(container));
         let count = 0;
@@ -3848,6 +3875,9 @@ export function useFormBuilder(
         if (submitGuard && !submitGuard()) {
             return Promise.resolve();
         }
+        if (blockIfPendingUploadScans()) {
+            return Promise.resolve();
+        }
         partialCapture.cancelPending();
         clearLiveValidationTimers();
         if (hasUnacknowledgedRequiredWarnings.value) {
@@ -4516,11 +4546,15 @@ export function useFormBuilder(
             return;
         }
         if (
-            (action.type === 'submit' || (action.type === 'custom' && Boolean(action.url))) &&
-            submitGuard &&
-            !submitGuard()
+            action.type === 'submit' ||
+            (action.type === 'custom' && Boolean(action.url))
         ) {
-            return;
+            if (submitGuard && !submitGuard()) {
+                return;
+            }
+            if (blockIfPendingUploadScans()) {
+                return;
+            }
         }
         if (action.confirm) {
             if (pendingConfirmAction.value !== null) {

@@ -1,4 +1,5 @@
 import { mount } from '@vue/test-utils';
+import { defineComponent, h, nextTick, ref } from 'vue';
 import { describe, expect, it } from 'vitest';
 import FormUploadScanStatus, {
     type FormUploadScanDisplayState,
@@ -159,13 +160,100 @@ describe('FormUploadScanStatus', () => {
 
         await wrapper.setProps({ retrying: true });
         const retryBtn = wrapper.get('[data-action="retry-scan"]');
-        expect(retryBtn.attributes('disabled')).toBeDefined();
+        expect(retryBtn.attributes('aria-disabled')).toBe('true');
+        expect(retryBtn.attributes('disabled')).toBeUndefined();
         expect(retryBtn.attributes('aria-busy')).toBe('true');
         expect(retryBtn.attributes('aria-label')).toBe('Retrying check for report.pdf');
         expect(retryBtn.find('svg').classes()).toContain('motion-safe:animate-spin');
 
+        const actionsGroup = retryBtn.element.parentElement;
+        expect(actionsGroup?.classList.contains('flex-wrap')).toBe(true);
+        expect(actionsGroup?.classList.contains('max-w-full')).toBe(true);
+
         await retryBtn.trigger('click');
         expect(wrapper.emitted('retry')).toHaveLength(1);
+    });
+
+    it('hides Retry button when showRetry=false and moves focus to Remove if Retry was focused', async () => {
+        const showRetry = ref(true);
+        const wrapper = mount(
+            defineComponent({
+                setup() {
+                    return () =>
+                        h(FormUploadScanStatus, {
+                            state: 'scan_failed',
+                            fileName: 'locked.pdf',
+                            showRetry: showRetry.value,
+                        });
+                },
+            }),
+            { attachTo: document.body },
+        );
+
+        try {
+            const retryBtn = wrapper.get('[data-action="retry-scan"]');
+            (retryBtn.element as HTMLElement).focus();
+            expect(document.activeElement).toBe(retryBtn.element);
+
+            showRetry.value = false;
+            await nextTick();
+            await nextTick();
+
+            expect(wrapper.find('[data-action="retry-scan"]').exists()).toBe(false);
+            const removeBtn = wrapper.get('[data-action="remove-upload"]');
+            expect(document.activeElement).toBe(removeBtn.element);
+        } finally {
+            wrapper.unmount();
+        }
+    });
+
+    it('moves focus to parent [data-slot="upload-item"] when Retry transitions scan_failed -> scanning', async () => {
+        const state = ref<FormUploadScanDisplayState>('scan_failed');
+        const retrying = ref(false);
+
+        const wrapper = mount(
+            defineComponent({
+                setup() {
+                    return () =>
+                        h(
+                            'div',
+                            {
+                                'data-slot': 'upload-item',
+                                'data-state': state.value,
+                                tabindex: -1,
+                            },
+                            [
+                                h(FormUploadScanStatus, {
+                                    state: state.value,
+                                    fileName: 'retry.pdf',
+                                    retrying: retrying.value,
+                                }),
+                            ],
+                        );
+                },
+            }),
+            { attachTo: document.body },
+        );
+
+        try {
+            const retryBtn = wrapper.get('[data-action="retry-scan"]');
+            (retryBtn.element as HTMLElement).focus();
+            await retryBtn.trigger('click');
+
+            retrying.value = true;
+            await nextTick();
+            // aria-disabled keeps focus on Retry while in flight.
+            expect(document.activeElement).toBe(retryBtn.element);
+
+            state.value = 'scanning';
+            retrying.value = false;
+            await nextTick();
+            await nextTick();
+
+            expect(document.activeElement).toBe(wrapper.get('[data-slot="upload-item"]').element);
+        } finally {
+            wrapper.unmount();
+        }
     });
 
     it('emits remove on rejected and infected states and honors showRemove=false and disabled=true', async () => {

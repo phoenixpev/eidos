@@ -9,6 +9,7 @@ export interface FormUploadScanStatusProps {
     message?: string | null;
     retrying?: boolean;
     disabled?: boolean;
+    showRetry?: boolean;
     showRemove?: boolean;
 }
 
@@ -106,7 +107,7 @@ const STATUS_PRESENTATION: Record<UploadItemState, StatusPresentation> = {
 </script>
 
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, nextTick, useTemplateRef, watch } from 'vue';
 import { cn } from '../../../engine/cn';
 
 const props = withDefaults(defineProps<FormUploadScanStatusProps>(), {
@@ -114,6 +115,7 @@ const props = withDefaults(defineProps<FormUploadScanStatusProps>(), {
     message: null,
     retrying: false,
     disabled: false,
+    showRetry: true,
     showRemove: true,
 });
 
@@ -121,6 +123,9 @@ const emit = defineEmits<{
     retry: [];
     remove: [];
 }>();
+
+const rootEl = useTemplateRef<HTMLElement>('rootEl');
+let awaitingScanningFocus = false;
 
 const normalizedState = computed<UploadItemState>(() =>
     props.state === 'clean' ? 'ready' : props.state,
@@ -140,7 +145,7 @@ const statusText = computed<string>(() => {
 });
 
 const canRetry = computed<boolean>(
-    () => presentation.value.showRetry && !props.disabled,
+    () => props.showRetry && presentation.value.showRetry && !props.disabled,
 );
 
 const canRemove = computed<boolean>(
@@ -162,10 +167,67 @@ const removeAriaLabel = computed<string>(() =>
     trimmedFileName.value ? `Remove ${trimmedFileName.value}` : 'Remove file',
 );
 
-function handleRetry(): void {
-    if (props.disabled || props.retrying || normalizedState.value !== 'scan_failed') {
+function focusParentUploadItem(): void {
+    const parent = rootEl.value?.closest<HTMLElement>('[data-slot="upload-item"]');
+    if (!parent) {
         return;
     }
+    if (!parent.hasAttribute('tabindex')) {
+        parent.setAttribute('tabindex', '-1');
+    }
+    parent.focus();
+}
+
+watch(normalizedState, (next, prev) => {
+    if (next === 'scanning' && prev === 'scan_failed') {
+        const focusedInside =
+            typeof document !== 'undefined' &&
+            document.activeElement instanceof Node &&
+            Boolean(rootEl.value?.contains(document.activeElement));
+        const shouldFocus = awaitingScanningFocus || focusedInside;
+        awaitingScanningFocus = false;
+        if (shouldFocus) {
+            void nextTick(focusParentUploadItem);
+        }
+        return;
+    }
+    if (next !== 'scan_failed' && next !== 'scanning') {
+        awaitingScanningFocus = false;
+    }
+});
+
+watch(
+    () => props.retrying,
+    (retrying, prevRetrying) => {
+        if (prevRetrying && !retrying && normalizedState.value === 'scan_failed') {
+            awaitingScanningFocus = false;
+        }
+    },
+);
+
+watch(
+    () => props.showRetry,
+    (showRetry, prevShowRetry) => {
+        if (prevShowRetry && !showRetry && canRemove.value) {
+            const focusedInsideRetry =
+                typeof document !== 'undefined' &&
+                document.activeElement instanceof Element &&
+                document.activeElement.getAttribute('data-action') === 'retry-scan' &&
+                Boolean(rootEl.value?.contains(document.activeElement));
+            if (focusedInsideRetry) {
+                void nextTick(() => {
+                    rootEl.value?.querySelector<HTMLElement>('[data-action="remove-upload"]')?.focus();
+                });
+            }
+        }
+    },
+);
+
+function handleRetry(): void {
+    if (props.disabled || props.retrying || !props.showRetry || normalizedState.value !== 'scan_failed') {
+        return;
+    }
+    awaitingScanningFocus = true;
     emit('retry');
 }
 
@@ -179,6 +241,7 @@ function handleRemove(): void {
 
 <template>
     <div
+        ref="rootEl"
         data-slot="upload-scan-status"
         :data-state="normalizedState"
         :class="
@@ -313,15 +376,15 @@ function handleRemove(): void {
             </span>
         </div>
 
-        <div v-if="canRetry || canRemove" class="flex shrink-0 items-center gap-1.5">
+        <div v-if="canRetry || canRemove" class="flex max-w-full flex-wrap items-center gap-1.5">
             <button
                 v-if="canRetry"
                 type="button"
                 data-action="retry-scan"
-                :disabled="props.retrying"
+                :aria-disabled="props.retrying ? 'true' : undefined"
                 :aria-busy="props.retrying ? 'true' : undefined"
                 :aria-label="retryAriaLabel"
-                class="fb-touch-target inline-flex cursor-pointer items-center justify-center gap-1 rounded-[var(--radius-fb-input)] border border-fb-border bg-fb-surface px-2.5 py-1 text-xs font-medium text-fb-foreground transition-colors hover:bg-fb-surface-muted disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
+                class="fb-touch-target inline-flex cursor-pointer items-center justify-center gap-1 rounded-[var(--radius-fb-input)] border border-fb-border bg-fb-surface px-2.5 py-1 text-xs font-medium text-fb-foreground transition-colors hover:bg-fb-surface-muted aria-disabled:cursor-not-allowed aria-disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
                 @click="handleRetry"
             >
                 <svg

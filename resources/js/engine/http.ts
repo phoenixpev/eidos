@@ -30,14 +30,44 @@ export class FormHttpError extends Error {
     public readonly status: number;
     public readonly code: string | null;
     public readonly payload: unknown;
+    public readonly retryAfterMs?: number;
 
-    constructor(message: string, status: number, code: string | null = null, payload: unknown = null) {
+    constructor(
+        message: string,
+        status: number,
+        code: string | null = null,
+        payload: unknown = null,
+        retryAfterMs?: number,
+    ) {
         super(message);
         this.name = 'FormHttpError';
         this.status = status;
         this.code = code;
         this.payload = payload;
+        this.retryAfterMs = retryAfterMs;
     }
+}
+
+const RETRY_AFTER_SECONDS_RE = /^\d+$/;
+
+function parseRetryAfterMs(headerValue: string | null): number | undefined {
+    if (typeof headerValue !== 'string') {
+        return undefined;
+    }
+    const trimmed = headerValue.trim();
+    if (trimmed.length === 0) {
+        return undefined;
+    }
+    if (RETRY_AFTER_SECONDS_RE.test(trimmed)) {
+        const seconds = Number(trimmed);
+        return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : undefined;
+    }
+    const targetMs = Date.parse(trimmed);
+    if (Number.isNaN(targetMs)) {
+        return undefined;
+    }
+    const deltaMs = targetMs - Date.now();
+    return Number.isFinite(deltaMs) ? Math.max(0, deltaMs) : undefined;
 }
 
 export const DEFAULT_FETCH_TIMEOUT_MS = 15_000;
@@ -234,7 +264,8 @@ export async function formFetch<T = unknown>(
 
     if (!response.ok) {
         const { code, error, message } = parseErrorPayload(parsed, response.status);
-        throw new FormHttpError(message, response.status, code ?? error, parsed);
+        const retryAfterMs = parseRetryAfterMs(response.headers.get('retry-after'));
+        throw new FormHttpError(message, response.status, code ?? error, parsed, retryAfterMs);
     }
 
     return parsed as T;
