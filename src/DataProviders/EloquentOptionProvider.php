@@ -72,17 +72,20 @@ final readonly class EloquentOptionProvider implements OptionProviderContract
 
         $search = trim($query->search);
         if ($search !== '') {
-            $operator = $model->getConnection()->getDriverName() === 'pgsql' ? 'ilike' : 'like';
-            $pattern = '%'.addcslashes($search, '\\%_').'%';
+            $operator = $model->getConnection()->getDriverName() === 'pgsql' ? 'ILIKE' : 'LIKE';
+            // Use '!' as the LIKE escape character to avoid backslash ambiguity across SQL engines.
+            $pattern = '%'.strtr($search, ['!' => '!!', '%' => '!%', '_' => '!_']).'%';
+            $grammar = $builder->getQuery()->getGrammar();
             $searchColumns = $this->searchColumns;
 
             // Wrap OR predicates so search filtering can never bypass caller/tenant scopes.
-            $builder->where(static function (Builder $nested) use ($searchColumns, $operator, $pattern): void {
+            $builder->where(static function (Builder $nested) use ($searchColumns, $grammar, $operator, $pattern): void {
                 foreach ($searchColumns as $index => $column) {
+                    $predicate = $grammar->wrap($column)." {$operator} ? ESCAPE '!'";
                     if ($index === 0) {
-                        $nested->where($column, $operator, $pattern);
+                        $nested->whereRaw($predicate, [$pattern]);
                     } else {
-                        $nested->orWhere($column, $operator, $pattern);
+                        $nested->orWhereRaw($predicate, [$pattern]);
                     }
                 }
             });
