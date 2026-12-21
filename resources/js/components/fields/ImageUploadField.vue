@@ -1244,13 +1244,6 @@ function removeDisplayItem(token: string): void {
                     currentRoot.querySelectorAll<HTMLElement>('[data-slot="upload-item"]'),
                 ).find((el) => el.getAttribute('data-form-upload') === fallbackNeighborToken);
                 if (neighbor) {
-                    const focusable = neighbor.querySelector<HTMLElement>(
-                        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-                    );
-                    if (focusable) {
-                        focusable.focus();
-                        return;
-                    }
                     if (!neighbor.hasAttribute('tabindex')) {
                         neighbor.setAttribute('tabindex', '-1');
                     }
