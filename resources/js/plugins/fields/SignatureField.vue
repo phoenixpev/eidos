@@ -1,5 +1,14 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, shallowRef, useTemplateRef, watch } from 'vue';
+import {
+    computed,
+    nextTick,
+    onBeforeUnmount,
+    onMounted,
+    ref,
+    shallowRef,
+    useTemplateRef,
+    watch,
+} from 'vue';
 import FieldWrapper from '../../components/fields/shared/FieldWrapper.vue';
 import { cn } from '../../engine/cn';
 import type { FieldComponentProps } from '../../types';
@@ -84,6 +93,7 @@ const strokes = ref<Stroke[]>([]);
 const typedName = shallowRef<string>(props.modelValue?.typedName ?? '');
 const isDrawing = shallowRef(false);
 let activePointerId: number | null = null;
+let isUnmounted = false;
 
 const labelId = computed(() => `${props.id}-label`);
 const drawTabId = computed(() => `${props.id}-tab-draw`);
@@ -138,10 +148,54 @@ const canvasAriaLabel = computed(
         `Signature drawing pad for ${props.field.label}. Switch to the Type signature tab for keyboard entry.`,
 );
 
+const typedPlaceholderColor = computed<string | undefined>(() => {
+    const bg = backgroundColor.value.toLowerCase();
+    return bg === '#ffffff' || bg === '#fff' || bg === 'white' ? '#4b5563' : undefined;
+});
+
+function decodeBase64Utf8(base64: string): string | null {
+    if (typeof atob !== 'function') {
+        return null;
+    }
+    try {
+        const binary = atob(base64);
+        if (binary.length > MAX_SVG_BYTES) {
+            return null;
+        }
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) {
+            bytes[i] = binary.charCodeAt(i);
+        }
+        if (typeof TextDecoder !== 'undefined') {
+            return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+        }
+        return binary;
+    } catch {
+        return null;
+    }
+}
+
 const safeExistingPreviewUrl = computed<string | null>(() => {
     const url = props.modelValue?.dataUrl;
     if (typeof url !== 'string' || !SAFE_PREVIEW_DATA_URL_RE.test(url)) {
         return null;
+    }
+    if (/^data:image\/svg\+xml;base64,/i.test(url)) {
+        const commaIndex = url.indexOf(',');
+        const base64 = commaIndex >= 0 ? url.slice(commaIndex + 1) : '';
+        if (base64.length === 0 || base64.length > Math.ceil((MAX_SVG_BYTES * 4) / 3) + 4) {
+            return null;
+        }
+        const decoded = decodeBase64Utf8(base64);
+        if (decoded === null) {
+            return null;
+        }
+        const sanitized = sanitizeSignatureSvg(decoded);
+        if (!sanitized) {
+            return null;
+        }
+        const reencoded = encodeBase64Utf8(sanitized);
+        return reencoded ? `data:image/svg+xml;base64,${reencoded}` : null;
     }
     return url;
 });
@@ -491,6 +545,12 @@ function handleUndo(): void {
     redrawCanvas();
     if (next.length === 0) {
         emit('update:modelValue', null);
+        void nextTick(() => {
+            if (isUnmounted) {
+                return;
+            }
+            drawTabRef.value?.focus();
+        });
     } else {
         emitSignature('draw');
     }
@@ -506,6 +566,16 @@ function handleClear(): void {
     activePointerId = null;
     redrawCanvas();
     emit('update:modelValue', null);
+    void nextTick(() => {
+        if (isUnmounted) {
+            return;
+        }
+        if (activeTab.value === 'draw') {
+            drawTabRef.value?.focus();
+        } else {
+            typeTabRef.value?.focus();
+        }
+    });
 }
 
 function handleTypedSignatureInput(event: Event): void {
@@ -528,6 +598,9 @@ function handleTypedSignatureInput(event: Event): void {
 function switchTab(next: 'draw' | 'type'): void {
     activeTab.value = next;
     void nextTick(() => {
+        if (isUnmounted) {
+            return;
+        }
         if (next === 'draw') {
             drawTabRef.value?.focus();
             redrawCanvas();
@@ -566,6 +639,10 @@ watch(
 onMounted(() => {
     redrawCanvas();
 });
+
+onBeforeUnmount(() => {
+    isUnmounted = true;
+});
 </script>
 
 <template>
@@ -573,6 +650,10 @@ onMounted(() => {
         :field="field"
         :id="id"
         :errors="errors"
+        :warnings="warnings"
+        :positive="positiveMessage"
+        :info="infoMessage"
+        :actionable-errors="actionableErrors"
         :disabled="disabled"
         :readonly="readonly"
         :required="required"
@@ -617,6 +698,7 @@ onMounted(() => {
                             ref="drawTabEl"
                             type="button"
                             role="tab"
+                            data-slot="field-input"
                             :aria-selected="activeTab === 'draw' ? 'true' : 'false'"
                             :aria-controls="drawPanelId"
                             :tabindex="activeTab === 'draw' ? 0 : -1"
@@ -687,8 +769,6 @@ onMounted(() => {
                         :height="canvasHeight"
                         :aria-label="canvasAriaLabel"
                         :aria-describedby="describedBy"
-                        :aria-invalid="invalid"
-                        :aria-required="ariaRequired"
                         data-slot="signature-canvas"
                         class="border-fb-border-subtle w-full rounded border border-dashed"
                         :style="{
@@ -726,11 +806,17 @@ onMounted(() => {
                         />
                         <p
                             v-if="hasDrawnStrokes && !hasTypedSignature"
-                            role="status"
                             class="text-fb-warning text-xs"
                         >
                             Typed full name is required alongside your signature.
                         </p>
+                        <span role="status" aria-live="polite" class="sr-only">
+                            {{
+                                hasDrawnStrokes && !hasTypedSignature
+                                    ? 'Typed full name is required alongside your signature.'
+                                    : ''
+                            }}
+                        </span>
                     </div>
                 </div>
 
@@ -755,7 +841,7 @@ onMounted(() => {
                         :aria-describedby="describedBy"
                         :aria-invalid="invalid"
                         :aria-required="ariaRequired"
-                        data-slot="signature-typed-input"
+                        data-slot="field-input"
                         class="border-fb-border bg-fb-surface text-fb-foreground rounded-[var(--radius-fb-input)] border px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
                         @input="handleTypedSignatureInput"
                         @focus="emit('focus', $event)"
@@ -769,7 +855,7 @@ onMounted(() => {
                         <span v-if="hasTypedSignature" class="font-serif text-3xl italic">
                             {{ typedName }}
                         </span>
-                        <span v-else class="text-fb-muted text-xs">
+                        <span v-else class="text-xs" :style="{ color: typedPlaceholderColor }">
                             Typed signature preview appears here.
                         </span>
                     </div>
@@ -777,7 +863,7 @@ onMounted(() => {
 
                 <!-- Persisted Signature Preview (safe data URL only) -->
                 <div
-                    v-if="safeExistingPreviewUrl && !hasDrawnStrokes && !hasTypedSignature"
+                    v-if="safeExistingPreviewUrl && !hasDrawnStrokes && activeTab === 'draw'"
                     class="border-fb-border-subtle flex flex-col gap-1 border-t px-3 py-2"
                 >
                     <span class="text-fb-muted text-xs">Saved signature</span>
