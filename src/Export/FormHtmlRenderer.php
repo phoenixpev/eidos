@@ -409,7 +409,7 @@ HTML;
             $definition = $blockMap[$type] ?? null;
 
             // Skip unknown or feature/permission-gated block types when block definitions exist.
-            if ($blockMap !== [] && $definition === null) {
+            if (array_key_exists('blocks', $props) && $definition === null) {
                 continue;
             }
 

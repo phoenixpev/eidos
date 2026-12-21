@@ -23,6 +23,7 @@ use Illuminate\Http\Request;
 use Illuminate\Session\ArraySessionHandler;
 use Illuminate\Session\Store;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Route;
@@ -698,4 +699,149 @@ it('opens the site-verify circuit breaker after 3 consecutive 5xx failures and s
     }
 
     Http::assertSentCount(3);
+});
+
+it('does not burn honeypot nonce on 422 validation or soft-warning errors, rejects replay after commit, and degrades safely on cache exceptions', function (): void {
+    $start = CarbonImmutable::parse('2026-12-21 12:00:00 UTC');
+    Carbon::setTestNow($start);
+    CarbonImmutable::setTestNow($start);
+
+    $form = new class extends AbstractForm
+    {
+        public static int $handleCalls = 0;
+
+        public function id(): string
+        {
+            return 'spam-honeypot-retry';
+        }
+
+        public function configure(FormConfig $config): void
+        {
+            $config
+                ->endpoint('/spam-honeypot-retry', 'POST')
+                ->spamProtection('honeypot', overrides: [
+                    'min_fill_seconds' => 2,
+                    'max_age_seconds' => 300,
+                ])
+                ->softValidationMode('require_acknowledgement');
+        }
+
+        public function schema(): array
+        {
+            return [
+                TextInput::make('name')->label('Name')->required(),
+                TextInput::make('note')->label('Note'),
+            ];
+        }
+
+        public function softRules(): array
+        {
+            return [
+                'note' => ['regex:/^ok$/'],
+            ];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            self::$handleCalls++;
+
+            return $data;
+        }
+    };
+
+    Route::post('/__test-hp-retry', static fn (Request $request) => $form::make()->submit($request));
+    $user = TestUser::query()->create(['name' => 'Retry User', 'email' => 'hp-retry@test.local']);
+
+    $props1 = $form::make()->toInertiaProps(spamTestRequestFor($user));
+    $hpToken = $props1['spam']['honeypot']['token'];
+
+    Carbon::setTestNow($start->addSeconds(5));
+    CarbonImmutable::setTestNow($start->addSeconds(5));
+
+    // 1. Hard 422 validation failure must NOT burn the honeypot nonce.
+    $this->actingAs($user)
+        ->withHeader('X-Form-Context-Token', $props1['contextToken'])
+        ->postJson('/__test-hp-retry', [
+            'name' => '',
+            'note' => 'needs-ack',
+            '_fb_hp_token' => $hpToken,
+        ])
+        ->assertStatus(422)
+        ->assertJsonStructure(['errors' => ['name']]);
+
+    // 2. Soft-warning unacknowledged 422 must NOT burn the honeypot nonce.
+    $softResp = $this->actingAs($user)
+        ->withHeader('X-Form-Context-Token', $props1['contextToken'])
+        ->postJson('/__test-hp-retry', [
+            'name' => 'Ada',
+            'note' => 'needs-ack',
+            '_fb_hp_token' => $hpToken,
+        ])
+        ->assertStatus(422)
+        ->assertJsonStructure(['errors' => ['_warnings'], 'requiredWarnings']);
+
+    $ackTokens = $softResp->json('requiredWarnings');
+    expect($ackTokens)->toBeArray()->not->toBeEmpty();
+
+    // 3. Retry with acknowledged warning and SAME honeypot token succeeds and commits.
+    $this->actingAs($user)
+        ->withHeader('X-Form-Context-Token', $props1['contextToken'])
+        ->postJson('/__test-hp-retry', [
+            'name' => 'Ada',
+            'note' => 'needs-ack',
+            'acknowledged_warnings' => $ackTokens,
+            '_fb_hp_token' => $hpToken,
+        ])
+        ->assertOk();
+
+    expect($form::$handleCalls)->toBe(1);
+
+    // 4. Second committed submit with a fresh contextToken reusing the burned token is rejected.
+    $props2 = $form::make()->toInertiaProps(spamTestRequestFor($user));
+    $replayResp = $this->actingAs($user)
+        ->withHeader('X-Form-Context-Token', $props2['contextToken'])
+        ->postJson('/__test-hp-retry', [
+            'name' => 'Ada Again',
+            'note' => 'ok',
+            '_fb_hp_token' => $hpToken,
+        ])
+        ->assertStatus(422)
+        ->assertJsonStructure(['errors' => ['_spam']]);
+
+    expect($replayResp->json('errors._spam.0'))->toBe('Spam verification failed. Please try again.');
+    expect($form::$handleCalls)->toBe(1);
+
+    // Verify driver reason code directly for the burned token.
+    $driver = new HoneypotSpamDriver(['min_fill_seconds' => 2, 'max_age_seconds' => 300]);
+    expect($driver->verify(Request::create('/x', 'POST', ['_fb_hp_token' => $hpToken]), ['form_key' => 'spam-honeypot-retry'])->reasonCode)
+        ->toBe('honeypot_token_replayed');
+
+    // 5. Cache outage degrades safely per failure_mode without throwing 500 or leaking secrets.
+    Log::spy();
+    $freshToken = $driver->clientPayload('spam-honeypot-retry')['token'];
+    Carbon::setTestNow($start->addSeconds(10));
+    CarbonImmutable::setTestNow($start->addSeconds(10));
+
+    Cache::shouldReceive('has')->twice()->andThrow(new RuntimeException('redis://secret:pw@host:6379 down'));
+
+    $closedResult = $driver->verify(
+        Request::create('/x', 'POST', ['_fb_hp_token' => $freshToken]),
+        ['form_key' => 'spam-honeypot-retry', 'failure_mode' => 'fail_closed'],
+    );
+    expect($closedResult->passed)->toBeFalse();
+    expect($closedResult->reasonCode)->toBe('spam_backend_unavailable');
+
+    $openResult = $driver->verify(
+        Request::create('/x', 'POST', ['_fb_hp_token' => $freshToken]),
+        ['form_key' => 'spam-honeypot-retry', 'failure_mode' => 'fail_open'],
+    );
+    expect($openResult->passed)->toBeTrue();
+
+    Log::shouldHaveReceived('warning')->withArgs(static function (string $message, array $context = []) use ($freshToken): bool {
+        $encoded = json_encode([$message, $context], JSON_THROW_ON_ERROR);
+
+        return ($context['driver'] ?? null) === 'honeypot'
+            && ! str_contains($encoded, 'redis://secret:pw@host:6379')
+            && ! str_contains($encoded, $freshToken);
+    })->twice();
 });

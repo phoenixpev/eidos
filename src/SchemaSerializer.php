@@ -46,6 +46,7 @@ use Eidos\Forms\Layouts\Block;
 use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
+use Eidos\Forms\Persistence\EloquentPersister;
 use Eidos\Forms\Persistence\OptimisticLockGuard;
 use Eidos\Forms\Security\InertiaHistoryEncryptor;
 use Eidos\Forms\Security\SpamGuard;
@@ -69,6 +70,7 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Str;
+use JsonException;
 use stdClass;
 
 final class SchemaSerializer
@@ -89,6 +91,16 @@ final class SchemaSerializer
      * Serialize an AbstractForm into the canonical Phase 1 camelCase JSON schema.
      *
      * @param  array<string, mixed>|null  $draftOverrideValues
+     * @param  array{
+     *     rawNodes: list<NodeContract>,
+     *     nodes: list<NodeContract>,
+     *     config: FormConfig,
+     *     version: int,
+     *     driverFingerprint: string,
+     *     prunedPaths: list<string>,
+     *     featureGate: FeatureFlagGate|null,
+     *     featureScope: mixed,
+     * }|null  $preResolvedEffective
      * @return array<string, mixed>
      */
     public function serialize(
@@ -97,6 +109,7 @@ final class SchemaSerializer
         ?string $activeDraftId = null,
         ?array $draftOverrideValues = null,
         bool $encryptHistory = true,
+        ?array $preResolvedEffective = null,
     ): array {
         $formId = $form->id();
         $subject = $form->getRecord();
@@ -115,7 +128,7 @@ final class SchemaSerializer
             'request' => $request,
         ];
 
-        $effective = $this->resolveEffectiveSchema(
+        $effective = $preResolvedEffective ?? $this->resolveEffectiveSchema(
             form: $form,
             request: $request,
             context: $authContext,
@@ -568,6 +581,27 @@ final class SchemaSerializer
         ];
 
         $effective = $this->resolveEffectiveSchema($form, $request, $authContext);
+        $this->stripUnauthorizedValuesWithEffective($effective, $authContext, $values);
+    }
+
+    /**
+     * Strip unauthorized and feature-pruned fields using a pre-resolved effective schema.
+     *
+     * @param  array{
+     *     rawNodes: list<NodeContract>,
+     *     nodes: list<NodeContract>,
+     *     config: FormConfig,
+     *     version: int,
+     *     driverFingerprint: string,
+     *     prunedPaths: list<string>,
+     *     featureGate: FeatureFlagGate|null,
+     *     featureScope: mixed,
+     * }  $effective
+     * @param  array<string, mixed>  $authContext
+     * @param  array<string, mixed>  $values
+     */
+    public function stripUnauthorizedValuesWithEffective(array $effective, array $authContext, array &$values): void
+    {
         $this->stripPrunedValuesWithNodes($effective['rawNodes'], $values, $effective['featureGate'], $effective['featureScope']);
         $this->stripUnauthorizedValuesFromNodes($effective['nodes'], $authContext, $values);
     }
@@ -1629,10 +1663,22 @@ final class SchemaSerializer
         }
 
         try {
-            return Crypt::decryptString($value);
+            $decrypted = Crypt::decryptString($value);
         } catch (DecryptException) {
             return $value;
         }
+
+        if (str_starts_with($decrypted, EloquentPersister::JSON_ENCRYPTION_PREFIX)) {
+            $json = substr($decrypted, strlen(EloquentPersister::JSON_ENCRYPTION_PREFIX));
+
+            try {
+                return json_decode($json, true, 512, JSON_THROW_ON_ERROR);
+            } catch (JsonException) {
+                return $decrypted;
+            }
+        }
+
+        return $decrypted;
     }
 
     private function shouldEncryptFieldOnModel(FieldContract $field): bool

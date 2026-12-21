@@ -4,15 +4,18 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Http\Controllers;
 
+use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Drivers\Pdf\PdfOptions;
 use Eidos\Forms\Exceptions\FormBuilderException;
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Forms\AbstractForm;
+use Eidos\Forms\Forms\FormConfig;
 use Eidos\Forms\Http\Middleware\RunFormMiddleware;
 use Eidos\Forms\Http\Middleware\VerifyFormContextToken;
 use Eidos\Forms\SchemaSerializer;
 use Eidos\Forms\Security\SpamGuard;
 use Eidos\Forms\Support\ContextTokenPayload;
+use Eidos\Forms\Support\FeatureFlagGate;
 use Eidos\Forms\Support\PathResolver;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Validation\Factory as ValidatorFactory;
@@ -77,9 +80,28 @@ final class PdfExportController
         }
 
         $pdfOptions = $this->extractSafeOptions($request);
-        $serialized = $this->serializer->serialize($form, $request, encryptHistory: false);
-        $values = $this->resolveSanitizedValues($form, $request, $serialized);
-        $driverName = $this->resolveDriverName($config->getPdfDriver());
+        $authContext = [
+            'user' => $request->user(),
+            'record' => $form->getRecord(),
+            'form' => $form,
+            'request' => $request,
+        ];
+        $effective = $this->serializer->resolveEffectiveSchema(
+            form: $form,
+            request: $request,
+            context: $authContext,
+            tenantId: $context->tenantId,
+            resolveTenant: false,
+        );
+        $effectiveConfig = $effective['config'];
+        $serialized = $this->serializer->serialize(
+            $form,
+            $request,
+            encryptHistory: false,
+            preResolvedEffective: $effective,
+        );
+        $values = $this->resolveSanitizedValues($form, $request, $serialized, $effective, $authContext);
+        $driverName = $this->resolveDriverName($effectiveConfig->getPdfDriver());
 
         try {
             $bytes = $form->toPdf(
@@ -87,6 +109,7 @@ final class PdfExportController
                 options: $pdfOptions,
                 request: $request,
                 preSerialized: $serialized,
+                preResolvedEffective: $effective,
             );
         } catch (FormBuilderException $exception) {
             $statusCode = $exception->statusCode >= 400 && $exception->statusCode <= 599
@@ -94,7 +117,7 @@ final class PdfExportController
                 : 500;
 
             $this->logRenderFailure(
-                level: 'warning',
+                level: $statusCode >= 500 ? 'error' : 'warning',
                 formId: $form->id(),
                 tenantId: $context->tenantId,
                 driverName: $driverName,
@@ -124,7 +147,7 @@ final class PdfExportController
             ], 500);
         }
 
-        $resolvedOptions = PdfOptions::fromConfig([...$config->getPdfOptions(), ...$pdfOptions]);
+        $resolvedOptions = PdfOptions::fromConfig([...$effectiveConfig->getPdfOptions(), ...$pdfOptions]);
 
         return new Response($bytes, 200, [
             'Content-Type' => 'application/pdf',
@@ -184,11 +207,27 @@ final class PdfExportController
 
     /**
      * @param  array<string, mixed>  $serialized
+     * @param  array{
+     *     rawNodes: list<NodeContract>,
+     *     nodes: list<NodeContract>,
+     *     config: FormConfig,
+     *     version: int,
+     *     driverFingerprint: string,
+     *     prunedPaths: list<string>,
+     *     featureGate: FeatureFlagGate|null,
+     *     featureScope: mixed,
+     * }  $effective
+     * @param  array<string, mixed>  $authContext
      * @return array<string, mixed>
      */
-    private function resolveSanitizedValues(AbstractForm $form, Request $request, array $serialized): array
-    {
-        $config = $form->getConfig();
+    private function resolveSanitizedValues(
+        AbstractForm $form,
+        Request $request,
+        array $serialized,
+        array $effective,
+        array $authContext,
+    ): array {
+        $config = $effective['config'];
         $internalKeys = array_values(array_unique([
             ...AbstractForm::INTERNAL_KEYS,
             ...$this->spamGuard->internalKeys($config->getSpamOverrides()),
@@ -211,25 +250,18 @@ final class PdfExportController
 
         $record = $form->getRecord();
         if ($record === null) {
-            $this->serializer->stripUnauthorizedValues($form, $submittedValues, $request);
+            $this->serializer->stripUnauthorizedValuesWithEffective($effective, $authContext, $submittedValues);
 
             return $submittedValues;
         }
 
-        $authContext = [
-            'user' => $request->user(),
-            'record' => $record,
-            'form' => $form,
-            'request' => $request,
-        ];
-
-        $recordState = $this->serializer->hydrateRecordState($form, $record, $authContext);
+        $recordState = $this->serializer->hydrateRecordStateFromNodes($effective['nodes'], $record, $authContext);
 
         if (! $hasExplicitValues) {
             return $recordState;
         }
 
-        $this->serializer->stripUnauthorizedValues($form, $submittedValues, $request);
+        $this->serializer->stripUnauthorizedValuesWithEffective($effective, $authContext, $submittedValues);
 
         $merged = $this->serializer->mergeArraysRecursive($recordState, $submittedValues);
 
@@ -242,7 +274,7 @@ final class PdfExportController
             }
         }
 
-        $this->serializer->stripUnauthorizedValues($form, $merged, $request);
+        $this->serializer->stripUnauthorizedValuesWithEffective($effective, $authContext, $merged);
 
         return $merged;
     }
@@ -291,6 +323,10 @@ final class PdfExportController
                 'exception' => $exception::class,
                 'previous' => $previous !== null ? $previous::class : null,
             ];
+
+            if ($exception instanceof FormBuilderException && array_key_exists('status', $exception->context())) {
+                $context['upstream_status'] = $exception->context()['status'];
+            }
 
             if ($level === 'error') {
                 Log::error('PDF export failed.', $context);

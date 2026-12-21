@@ -6,6 +6,7 @@ use Eidos\Forms\Contracts\PdfDriverContract;
 use Eidos\Forms\Drivers\Pdf\PdfOptions;
 use Eidos\Forms\Facades\FormBuilder;
 use Eidos\Forms\Fields\PasswordInput;
+use Eidos\Forms\Fields\TagInput;
 use Eidos\Forms\Fields\TextInput;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
@@ -738,4 +739,82 @@ it('keeps FormLogRedactionTap working across forgetScopedInstances() and redacts
     ]);
     expect($afterForget['context']['profile']['ssn'])->toBe('fresh-request-visible');
     expect($afterForget['context']['password'])->toBe('[REDACTED]');
+});
+
+it('round-trips non-string TagInput array and scalar values with encryptOnModel back to exact PHP types on edit hydration', function (): void {
+    config()->set('form-builder.security.encrypt_eloquent_attributes', false);
+    $persister = new EloquentPersister;
+    $serializer = app(SchemaSerializer::class);
+
+    $form = new class extends AbstractForm
+    {
+        public function id(): string
+        {
+            return 'enc-non-string-form';
+        }
+
+        public function schema(): array
+        {
+            return [
+                TextInput::make('title'),
+                TagInput::make('internal_code')->encrypted(encryptOnModel: true),
+                Group::make('meta')->prefix('conditional_code')->schema([
+                    TagInput::make('tags')->encrypted(encryptOnModel: true),
+                    TextInput::make('count')->encrypted(encryptOnModel: true),
+                    TextInput::make('flag')->encrypted(encryptOnModel: true),
+                ]),
+            ];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return $data;
+        }
+    };
+
+    $record = new class extends Model
+    {
+        protected $table = 'projects';
+
+        protected $guarded = [];
+
+        /** @var array<string, string> */
+        protected $casts = [
+            'conditional_code' => 'array',
+        ];
+    };
+    $persister->persist(
+        $record,
+        [
+            'title' => 'Tagged',
+            'internal_code' => ['alpha', 'beta'],
+            'conditional_code' => [
+                'tags' => ['x', 'y'],
+                'count' => 42,
+                'flag' => true,
+            ],
+        ],
+        $form->schema(),
+    );
+
+    $rawColumn = (string) DB::table('projects')->where('id', $record->id)->value('internal_code');
+    expect($rawColumn)->not->toContain('alpha');
+    expect(Crypt::decryptString($rawColumn))->toBe(EloquentPersister::JSON_ENCRYPTION_PREFIX.'["alpha","beta"]');
+
+    $hydrated = $serializer->hydrateRecordState($form, $record->fresh());
+    expect($hydrated['internal_code'])->toBe(['alpha', 'beta']);
+    expect($hydrated['conditional_code']['tags'])->toBe(['x', 'y']);
+    expect($hydrated['conditional_code']['count'])->toBe(42);
+    expect($hydrated['conditional_code']['flag'])->toBeTrue();
+});
+
+it('binds FormLogRedactionTap without capturing the registration container so Octane resolves dynamically', function (): void {
+    $tap = $this->app->make(FormLogRedactionTap::class);
+    $logger = new Logger('octane-dynamic-tap');
+    $tap($logger);
+
+    $processor = $logger->getProcessors()[0];
+    $ref = new ReflectionObject($processor);
+    $containerProp = $ref->getProperty('container');
+    expect($containerProp->getValue($processor))->toBeNull();
 });

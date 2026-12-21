@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Eidos\Forms\Security;
 
 use Eidos\Forms\Contracts\SpamDriverContract;
+use Eidos\Forms\Drivers\Spam\HoneypotSpamDriver;
 use Eidos\Forms\Drivers\Spam\SpamManager;
 use Eidos\Forms\Exceptions\FormValidationException;
 use Eidos\Forms\Forms\FormConfig;
@@ -66,6 +67,7 @@ final class SpamGuard
         bool $isPrecognition = false,
         string $errorBag = 'default',
         bool $asJsonResponse = false,
+        bool $consumeHoneypot = true,
     ): void {
         if ($isPrecognition) {
             return;
@@ -84,7 +86,10 @@ final class SpamGuard
                 continue;
             }
 
-            $result = $this->resolveDriver($driverName)->verify($request, $driverConfig);
+            $driver = $this->resolveDriver($driverName);
+            $result = $driver instanceof HoneypotSpamDriver
+                ? $driver->verify($request, $driverConfig, $consumeHoneypot)
+                : $driver->verify($request, $driverConfig);
 
             if (! $result->passed) {
                 $message = is_string($result->message) && trim($result->message) !== ''
@@ -98,6 +103,32 @@ final class SpamGuard
                     formId: $formKey,
                 );
             }
+        }
+    }
+
+    /**
+     * Consume the honeypot nonce after validation, soft-warning acknowledgement, and submission commit succeed.
+     *
+     * @param  list<string>  $drivers
+     * @param  array<string, mixed>  $overrides
+     */
+    public function consumeHoneypot(
+        Request $request,
+        string $formKey,
+        array $drivers,
+        array $overrides = [],
+    ): void {
+        $normalizedDrivers = $this->normalizeDrivers($drivers);
+        if (! in_array('honeypot', $normalizedDrivers, true)) {
+            return;
+        }
+
+        $driverConfig = $this->normalizeOverrides($overrides);
+        $driverConfig['form_key'] = $formKey;
+
+        $driver = $this->resolveDriver('honeypot');
+        if ($driver instanceof HoneypotSpamDriver) {
+            $driver->consumeNonceFromRequest($request, $driverConfig);
         }
     }
 
