@@ -494,6 +494,7 @@ defineExpose({
                         @remote-loaded="emit('remote-loaded', $event)"
                         @submit-success="handleSubmitSuccess"
                         @submit-error="emit('submit-error', $event)"
+                        @shortcut-triggered="emit('shortcut-triggered', $event)"
                     >
                         <div :class="cn(DENSITY_CLASSES[innerDensity].formGap)">
                             <AutosaveBanner />

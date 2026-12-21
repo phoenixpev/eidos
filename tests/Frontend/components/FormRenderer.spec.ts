@@ -1,5 +1,5 @@
 import { router } from '@inertiajs/vue3';
-import { mount, type VueWrapper } from '@vue/test-utils';
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { h, nextTick } from 'vue';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import FormRenderer from '@/components/core/FormRenderer.vue';
@@ -322,5 +322,229 @@ describe('FormRenderer', () => {
         expect(viewContainer.classes()).toContain('print:bg-white');
         expect(viewContainer.classes()).toContain('print:text-black');
         expect(wrapper.find('input[name="email"]').attributes('readonly')).toBeDefined();
+    });
+
+    it('shares a single coordinated ConfirmModal between submit button clicks and Mod+Enter', async () => {
+        const postSpy = vi.spyOn(router, 'post').mockImplementation((_url, _data, opts) => {
+            opts?.onSuccess?.({
+                component: 'Test',
+                url: '/submit',
+                version: null,
+                clearHistory: false,
+                encryptHistory: false,
+                props: { errors: {} },
+            } as never);
+            opts?.onFinish?.({} as never);
+        });
+
+        const base = makeSchema('single_page');
+        const schema = makeSchema('single_page', {
+            ui: {
+                ...base.ui,
+                shortcuts: {
+                    enabled: true,
+                    submit: 'Mod+Enter',
+                    saveDraft: 'Mod+S',
+                    escape: 'auto',
+                },
+            },
+            actions: {
+                ...base.actions,
+                items: [
+                    {
+                        ...base.actions.items[0]!,
+                        shortcut: 'Mod+Enter',
+                        confirm: {
+                            title: 'Confirm Submission',
+                            description: 'Are you ready to submit?',
+                            confirmLabel: 'Yes, submit',
+                            cancelLabel: 'Go back',
+                            destructive: false,
+                        },
+                    },
+                ],
+            },
+        });
+
+        const wrapper = track(
+            mount(FormRenderer, {
+                attachTo: document.body,
+                props: { schema },
+            }),
+        );
+        await flush();
+
+        // ActionButton exposes WAI-ARIA aria-keyshortcuts when action.shortcut is set
+        const submitBtn = wrapper.get('button[data-form-action="submit"]');
+        expect(submitBtn.attributes('aria-keyshortcuts')).toBe('Control+Enter Meta+Enter');
+
+        // Mod+Enter opens ConfirmModal instead of submitting directly
+        const input = wrapper.get('input[name="email"]');
+        await input.trigger('keydown', { key: 'Enter', ctrlKey: true });
+        await flush();
+
+        expect(postSpy).not.toHaveBeenCalled();
+        expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+        expect(document.body.textContent).toContain('Confirm Submission');
+        expect(wrapper.emitted('shortcut-triggered')?.[0]).toEqual([
+            { combo: 'Mod+Enter', action: 'submit' },
+        ]);
+
+        // Cancel closes ConfirmModal without submitting
+        const goBackBtn = Array.from(document.body.querySelectorAll('button')).find(
+            (btn) => btn.textContent?.trim() === 'Go back',
+        );
+        goBackBtn?.click();
+        await flush();
+        expect(postSpy).not.toHaveBeenCalled();
+        expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(0);
+
+        // Button click opens the exact same coordinated ConfirmModal
+        await submitBtn.trigger('click');
+        await flush();
+        expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+        expect(document.body.textContent).toContain('Confirm Submission');
+
+        // Confirming submits exactly once and closes ConfirmModal
+        const confirmBtn = Array.from(document.body.querySelectorAll('button')).find(
+            (btn) => btn.textContent?.trim() === 'Yes, submit',
+        );
+        confirmBtn?.click();
+        await flushPromises();
+        await nextTick();
+        expect(postSpy).toHaveBeenCalledTimes(1);
+        expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(0);
+    });
+
+    it('isolates Mod+Enter between co-mounted FormRenderer instances and respects drafts.enabled on Mod+S', async () => {
+        const postSpy = vi.spyOn(router, 'post').mockImplementation((_url, _data, opts) => {
+            opts?.onSuccess?.({
+                component: 'Test',
+                url: '/submit',
+                version: null,
+                clearHistory: false,
+                encryptHistory: false,
+                props: { errors: {} },
+            } as never);
+            opts?.onFinish?.({} as never);
+        });
+
+        const fetchSpy = vi.fn<typeof fetch>().mockResolvedValue(
+            new Response(
+                JSON.stringify({
+                    draft: {
+                        id: 'draft-1',
+                        label: null,
+                        version: 1,
+                        lastActiveStep: null,
+                        updatedAt: '2026-12-21T00:00:00Z',
+                        values: { email: 'alice@example.com' },
+                    },
+                }),
+                { status: 200, headers: { 'content-type': 'application/json' } },
+            ),
+        );
+        vi.stubGlobal('fetch', fetchSpy);
+
+        const base = makeSchema('single_page');
+        const formA = track(
+            mount(FormRenderer, {
+                attachTo: document.body,
+                props: {
+                    schema: makeSchema('single_page', {
+                        id: 'form-a',
+                        errorBag: 'form-a',
+                        endpoint: { url: '/submit-a', method: 'POST' },
+                        drafts: {
+                            enabled: false,
+                            activeDraftId: null,
+                            endpoint: null,
+                            availableDrafts: [],
+                        },
+                    }),
+                },
+            }),
+        );
+        const formB = track(
+            mount(FormRenderer, {
+                attachTo: document.body,
+                props: {
+                    schema: makeSchema('single_page', {
+                        id: 'form-b',
+                        errorBag: 'form-b',
+                        endpoint: { url: '/submit-b', method: 'POST' },
+                        drafts: {
+                            enabled: true,
+                            activeDraftId: null,
+                            endpoint: '/drafts-b',
+                            availableDrafts: [],
+                        },
+                        actions: {
+                            ...base.actions,
+                            items: [
+                                ...base.actions.items,
+                                {
+                                    type: 'save_draft',
+                                    name: 'save_draft',
+                                    label: 'Save Draft',
+                                    loadingLabel: 'Saving draft...',
+                                    variant: 'outline',
+                                    icon: null,
+                                    disabled: false,
+                                    shortcut: 'Mod+S',
+                                    conditions: { visible: null, disabled: null },
+                                    confirm: null,
+                                    url: null,
+                                    postSubmit: null,
+                                    preserveFields: [],
+                                    reloadOnly: [],
+                                },
+                            ],
+                        },
+                    }),
+                },
+            }),
+        );
+        await flush();
+
+        // Mod+Enter inside Form A only submits Form A
+        await formA.get('input[name="email"]').trigger('keydown', { key: 'Enter', ctrlKey: true });
+        await flush();
+        expect(postSpy).toHaveBeenCalledTimes(1);
+        expect(postSpy.mock.calls[0]?.[0]).toBe('/submit-a');
+        expect(formA.emitted('shortcut-triggered')).toHaveLength(1);
+        expect(formB.emitted('shortcut-triggered')).toBeUndefined();
+
+        // Mod+S on Form A (drafts disabled) does NOT preventDefault
+        const modSEventA = new KeyboardEvent('keydown', {
+            key: 's',
+            ctrlKey: true,
+            bubbles: true,
+            cancelable: true,
+        });
+        formA.get('input[name="email"]').element.dispatchEvent(modSEventA);
+        await flush();
+        expect(modSEventA.defaultPrevented).toBe(false);
+        expect(fetchSpy).not.toHaveBeenCalled();
+
+        // Mod+S on Form B (drafts enabled) calls preventDefault and saves draft
+        expect(
+            formB.get('button[data-form-action="save_draft"]').attributes('aria-keyshortcuts'),
+        ).toBe('Control+S Meta+S');
+        const modSEventB = new KeyboardEvent('keydown', {
+            key: 's',
+            ctrlKey: true,
+            bubbles: true,
+            cancelable: true,
+        });
+        formB.get('input[name="email"]').element.dispatchEvent(modSEventB);
+        await flush();
+        expect(modSEventB.defaultPrevented).toBe(true);
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+        expect(formB.emitted('shortcut-triggered')?.[0]).toEqual([
+            { combo: 'Mod+S', action: 'save_draft' },
+        ]);
+
+        vi.unstubAllGlobals();
     });
 });

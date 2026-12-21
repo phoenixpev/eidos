@@ -18,6 +18,12 @@ export interface FormBuilderEvents {
     'submit-error': [
         payload: { formId: string; errors: Record<string, string[]>; status?: number },
     ];
+    'shortcut-triggered': [
+        payload: {
+            combo: string;
+            action: 'submit' | 'next_step' | 'save_draft' | 'cancel' | string;
+        },
+    ];
 }
 
 export type FormBuilderEventName = keyof FormBuilderEvents;

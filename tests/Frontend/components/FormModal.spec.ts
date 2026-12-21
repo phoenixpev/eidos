@@ -275,4 +275,88 @@ describe('FormModal', () => {
         expect(wrapper.emitted('update:open')?.[0]).toEqual([false]);
         expect(wrapper.emitted('close')).toHaveLength(1);
     });
+
+    it('forwards shortcut-triggered and stacks action ConfirmModal cleanly above FormModal without closing parent on Escape', async () => {
+        const base = makeModalSchema();
+        const wrapper = track(
+            mount(FormModal, {
+                attachTo: document.body,
+                props: {
+                    open: true,
+                    title: 'Confirmed Action Modal',
+                    schema: makeModalSchema({
+                        ui: {
+                            ...base.ui,
+                            shortcuts: {
+                                enabled: true,
+                                submit: 'Mod+Enter',
+                                saveDraft: 'Mod+S',
+                                escape: 'auto',
+                            },
+                        },
+                        actions: {
+                            position: 'footer',
+                            align: 'end',
+                            items: [
+                                {
+                                    type: 'submit',
+                                    name: 'submit',
+                                    label: 'Save Project',
+                                    loadingLabel: 'Saving...',
+                                    variant: 'primary',
+                                    icon: null,
+                                    disabled: false,
+                                    shortcut: 'Mod+Enter',
+                                    conditions: { visible: null, disabled: null },
+                                    confirm: {
+                                        title: 'Save Project?',
+                                        description: 'Confirm saving this project.',
+                                        confirmLabel: 'Confirm Save',
+                                        cancelLabel: 'Back',
+                                        destructive: false,
+                                    },
+                                    url: null,
+                                    postSubmit: 'close_and_refresh_parent',
+                                    preserveFields: [],
+                                    reloadOnly: [],
+                                },
+                            ],
+                        },
+                    }),
+                },
+            }),
+        );
+        await flush();
+
+        // Trigger Mod+Enter from input inside FormModal
+        const input = document.body.querySelector('input[name="title"]') as HTMLInputElement;
+        input.dispatchEvent(
+            new KeyboardEvent('keydown', {
+                key: 'Enter',
+                ctrlKey: true,
+                bubbles: true,
+                cancelable: true,
+            }),
+        );
+        await flush();
+
+        expect(wrapper.emitted('shortcut-triggered')?.[0]).toEqual([
+            { combo: 'Mod+Enter', action: 'submit' },
+        ]);
+        expect(document.body.textContent).toContain('Save Project?');
+        expect(wrapper.emitted('close')).toBeUndefined();
+
+        // Escape dismisses ONLY the top-most ConfirmModal — FormModal remains open
+        const dialogs = document.body.querySelectorAll('[role="dialog"]');
+        expect(dialogs).toHaveLength(2);
+        const confirmDialog = dialogs[dialogs.length - 1] as HTMLElement;
+        confirmDialog.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+        );
+        await flush();
+
+        expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+        expect(document.body.textContent).not.toContain('Save Project?');
+        expect(wrapper.emitted('close')).toBeUndefined();
+    });
 });
