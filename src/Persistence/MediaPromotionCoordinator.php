@@ -4,11 +4,16 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Persistence;
 
+use Closure;
 use Eidos\Forms\Contracts\MediaLibraryAdapterContract;
+use Eidos\Forms\Contracts\TempUploadRepositoryContract;
+use Eidos\Forms\Enums\TempUploadStatus;
 use Eidos\Forms\Exceptions\InvalidUploadTokenException;
+use Eidos\Forms\Models\TempUpload;
 use Eidos\Forms\Persistence\Media\MediaAdapterManager;
 use Eidos\Forms\Persistence\Media\MediaReference;
 use Eidos\Forms\Persistence\Media\MediaUploadMeta;
+use Eidos\Forms\Scanning\ScanCoordinator;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Filesystem\Filesystem;
 use Illuminate\Database\Eloquent\Model;
@@ -23,6 +28,7 @@ final class MediaPromotionCoordinator
     public function __construct(
         private readonly TempUploadStore $tempUploads,
         private readonly MediaAdapterManager $mediaAdapters,
+        private readonly ?ScanCoordinator $scanCoordinator = null,
     ) {}
 
     /**
@@ -44,11 +50,78 @@ final class MediaPromotionCoordinator
         ?string $collection = null,
         array $customProperties = [],
     ): MediaReference {
+        $result = $this->promoteSingle(
+            token: $token,
+            ownerKey: $ownerKey,
+            formId: $formId,
+            fieldPath: $fieldPath,
+            disk: $disk,
+            directory: $directory,
+            transactions: $transactions,
+            tenantId: $tenantId,
+            model: $model,
+            adapter: $adapter,
+            collection: $collection,
+            customProperties: $customProperties,
+            deferUploadedLedgerTransition: false,
+        );
+
+        return $result['reference'];
+    }
+
+    /**
+     * @param  array<string, mixed>  $customProperties
+     * @return array{
+     *     reference: MediaReference,
+     *     promotedLedgerRecord: TempUpload|null,
+     *     deferredLedgerPromotion: (Closure(): void)|null,
+     * }
+     */
+    private function promoteSingle(
+        string $token,
+        string $ownerKey,
+        string $formId,
+        string $fieldPath,
+        ?string $disk,
+        ?string $directory,
+        FormTransactionManager $transactions,
+        int|string|null $tenantId,
+        ?Model $model,
+        ?string $adapter,
+        ?string $collection,
+        array $customProperties,
+        bool $deferUploadedLedgerTransition,
+    ): array {
         $uuid = $this->extractUuid($token);
         $metadata = $this->tempUploads->find($token, $ownerKey, $formId, $tenantId);
 
         if (! is_string($metadata['fieldPath'] ?? null) || ! hash_equals($metadata['fieldPath'], $fieldPath)) {
             throw new InvalidUploadTokenException('The upload token does not match the target field.');
+        }
+
+        $ledger = $this->tempUploads->getLedger();
+        $ledgerRecord = null;
+        if ($ledger !== null && $ledger->isAvailable()) {
+            $ledgerRecord = $this->tempUploads->findRecord($token, $ownerKey, $formId, $fieldPath, $tenantId);
+            $coordinator = $this->resolveScanCoordinator();
+            $scanningEnabled = $coordinator !== null && $coordinator->isEnabled();
+
+            if ($ledgerRecord === null && $scanningEnabled) {
+                throw new InvalidUploadTokenException('The requested upload could not be found.');
+            }
+
+            if ($ledgerRecord !== null && $coordinator !== null) {
+                $mustGate = $scanningEnabled
+                    || ! in_array($ledgerRecord->status, [TempUploadStatus::Uploaded, TempUploadStatus::Clean], true)
+                    || ($ledgerRecord->status === TempUploadStatus::Uploaded && $ledgerRecord->scan_status === 'pending');
+
+                if ($mustGate) {
+                    $overrides = (! $scanningEnabled && $ledgerRecord->status === TempUploadStatus::Uploaded && $ledgerRecord->scan_status === 'pending')
+                        ? ['enabled' => true]
+                        : null;
+                    $ledgerRecord = $coordinator->assertPromotable($ledgerRecord, $fieldPath, overrides: $overrides);
+                }
+            }
         }
 
         $meta = MediaUploadMeta::fromTempMetadata(
@@ -68,6 +141,34 @@ final class MediaPromotionCoordinator
         $mediaAdapter = $this->resolveAdapter($adapter);
 
         $reference = $mediaAdapter->store($sourcePath, $meta, $model, $transactions);
+        $promotedLedgerRecord = null;
+        $deferredLedgerPromotion = null;
+
+        if ($ledger !== null && $ledgerRecord instanceof TempUpload) {
+            if ($ledgerRecord->status === TempUploadStatus::Clean) {
+                $promotedRecord = $ledger->transition($ledgerRecord, TempUploadStatus::Promoted);
+                $promotedLedgerRecord = $promotedRecord;
+                $tempUploads = $this->tempUploads;
+
+                $transactions->onRollback(static function () use ($ledger, $promotedRecord, $tempUploads): void {
+                    self::revertPromotedRecord($ledger, $promotedRecord, $tempUploads);
+                });
+            } elseif ($ledgerRecord->status === TempUploadStatus::Uploaded) {
+                $tempUploads = $this->tempUploads;
+                $promoteUploaded = static function () use ($ledger, $ledgerRecord, $tempUploads): void {
+                    $current = $tempUploads->findRecordById($ledgerRecord->id, $ledgerRecord->tenant_id);
+                    if ($current instanceof TempUpload && in_array($current->status, [TempUploadStatus::Uploaded, TempUploadStatus::Clean], true)) {
+                        $ledger->transition($current, TempUploadStatus::Promoted);
+                    }
+                };
+
+                if ($deferUploadedLedgerTransition) {
+                    $deferredLedgerPromotion = $promoteUploaded;
+                } else {
+                    $transactions->afterCommit($promoteUploaded);
+                }
+            }
+        }
 
         $metaPath = $this->metaPathForUuid($uuid, $meta->tempPath);
         $tempDisk = $meta->tempDisk;
@@ -79,7 +180,11 @@ final class MediaPromotionCoordinator
             self::safeDelete($cleanupStorage, $metaPath, $tempDisk, $formId);
         });
 
-        return $reference;
+        return [
+            'reference' => $reference,
+            'promotedLedgerRecord' => $promotedLedgerRecord,
+            'deferredLedgerPromotion' => $deferredLedgerPromotion,
+        ];
     }
 
     /**
@@ -170,10 +275,15 @@ final class MediaPromotionCoordinator
     ): array {
         /** @var list<MediaReference> $promoted */
         $promoted = [];
+        /** @var list<TempUpload> $promotedLedgerRecords */
+        $promotedLedgerRecords = [];
+        /** @var list<Closure(): void> $deferredLedgerPromotions */
+        $deferredLedgerPromotions = [];
+        $ledger = $this->tempUploads->getLedger();
 
         try {
             foreach ($tokens as $token) {
-                $promoted[] = $this->promote(
+                $result = $this->promoteSingle(
                     token: $token,
                     ownerKey: $ownerKey,
                     formId: $formId,
@@ -186,10 +296,27 @@ final class MediaPromotionCoordinator
                     adapter: $adapter,
                     collection: $collection,
                     customProperties: $customProperties,
+                    deferUploadedLedgerTransition: $rollbackManually,
                 );
+
+                $promoted[] = $result['reference'];
+
+                if ($result['promotedLedgerRecord'] instanceof TempUpload) {
+                    $promotedLedgerRecords[] = $result['promotedLedgerRecord'];
+                }
+
+                if ($result['deferredLedgerPromotion'] instanceof Closure) {
+                    $deferredLedgerPromotions[] = $result['deferredLedgerPromotion'];
+                }
             }
         } catch (Throwable $exception) {
             if ($rollbackManually) {
+                if ($ledger !== null) {
+                    foreach (array_reverse($promotedLedgerRecords) as $record) {
+                        self::revertPromotedRecord($ledger, $record, $this->tempUploads, $formId);
+                    }
+                }
+
                 foreach (array_reverse($promoted) as $reference) {
                     try {
                         $mediaAdapter->delete($reference);
@@ -210,6 +337,20 @@ final class MediaPromotionCoordinator
             throw $exception;
         }
 
+        if ($rollbackManually) {
+            foreach ($deferredLedgerPromotions as $callback) {
+                try {
+                    $callback();
+                } catch (Throwable $transitionException) {
+                    self::logWarning('Failed to transition promoted upload ledger record.', [
+                        'form_id' => $formId,
+                        'exception' => $transitionException::class,
+                        'code' => $transitionException->getCode(),
+                    ]);
+                }
+            }
+        }
+
         return $promoted;
     }
 
@@ -221,6 +362,32 @@ final class MediaPromotionCoordinator
         }
 
         return $resolved;
+    }
+
+    private function resolveScanCoordinator(): ?ScanCoordinator
+    {
+        return $this->scanCoordinator ?? $this->tempUploads->getScanCoordinator();
+    }
+
+    private static function revertPromotedRecord(
+        TempUploadRepositoryContract $ledger,
+        TempUpload $promotedRecord,
+        TempUploadStore $tempUploads,
+        ?string $formId = null,
+    ): void {
+        try {
+            $current = $tempUploads->findRecordById($promotedRecord->id, $promotedRecord->tenant_id);
+            if ($current instanceof TempUpload && $current->status === TempUploadStatus::Promoted) {
+                $ledger->transition($current, TempUploadStatus::Clean);
+            }
+        } catch (Throwable $cleanupException) {
+            self::logWarning('Failed to revert promoted upload ledger record during rollback.', [
+                'upload_id' => $promotedRecord->id,
+                'form_id' => $formId ?? $promotedRecord->form_key,
+                'exception' => $cleanupException::class,
+                'code' => $cleanupException->getCode(),
+            ]);
+        }
     }
 
     private function extractUuid(string $token): string
