@@ -122,7 +122,7 @@ final class Block implements BlockContract
      */
     public function schema(array $nodes): static
     {
-        $this->nodes = array_values($nodes);
+        $this->nodes = $nodes;
 
         return $this;
     }
@@ -135,7 +135,7 @@ final class Block implements BlockContract
     public function withSchema(array $nodes): static
     {
         $clone = clone $this;
-        $clone->nodes = array_values($nodes);
+        $clone->nodes = $nodes;
 
         return $clone;
     }
