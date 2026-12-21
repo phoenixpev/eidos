@@ -5,12 +5,15 @@ declare(strict_types=1);
 use Eidos\Forms\Tests\Fixtures\Forms\HandlesSubmissionController;
 use Eidos\Forms\Tests\Fixtures\Forms\OnboardingWizardForm;
 use Eidos\Forms\Tests\Fixtures\Forms\OptionalTextForm;
+use Eidos\Forms\Tests\Fixtures\Forms\RemoteOptionsForm;
 use Eidos\Forms\Tests\Fixtures\Forms\SecondaryValidationForm;
 use Eidos\Forms\Tests\Fixtures\Models\TestUser;
 use Illuminate\Http\Request;
 use Illuminate\Session\ArraySessionHandler;
 use Illuminate\Session\Store;
 use Illuminate\Support\Facades\Route;
+use Illuminate\Support\MessageBag;
+use Illuminate\Support\ViewErrorBag;
 use Illuminate\Validation\ValidationException;
 
 function precognitionRequestFor(TestUser $user, string $id = 'sess_prec'): Request
@@ -253,3 +256,70 @@ it('still returns 422 when optional TextInput or Textarea receives a non-string 
         ->assertStatus(422)
         ->assertJsonStructure(['message', 'errors' => ['title', 'nickname', 'bio']]);
 });
+
+it('reflashes session errors and flash.formBuilder across concurrent form endpoint requests', function (string $formClass, string $uri, array $headers, array $payload, int $expectedStatus): void {
+    Route::middleware('web')->post('/test-flash-seed', static function () {
+        $errorBag = new ViewErrorBag;
+        $errorBag->put('default', new MessageBag(['email' => ['Preserved error.']]));
+        session()->flash('errors', $errorBag);
+        session()->flash('flash.formBuilder', [
+            'formId' => 'onboarding-wizard',
+            'contextToken' => 'tok_preserved',
+        ]);
+
+        return response()->noContent();
+    });
+
+    Route::middleware('web')->get('/test-flash-read', static fn () => response()->json([
+        'errors' => session('errors') instanceof ViewErrorBag
+            ? session('errors')->getBag('default')->get('email')
+            : null,
+        'formBuilder' => session('flash.formBuilder'),
+    ]));
+
+    $user = TestUser::query()->create(['name' => 'Reflash User', 'email' => uniqid('reflash', true).'@test.local']);
+    $token = $formClass::make()->toInertiaProps(precognitionRequestFor($user, 'sess_reflash_'.$user->id))['contextToken'];
+
+    // Request 1: Simulate a 302 submit flashing errors and flash.formBuilder (ages into _flash.old).
+    $this->actingAs($user)->post('/test-flash-seed')->assertNoContent();
+
+    // Request 2: Concurrent package endpoint must reflash session keys instead of letting them expire.
+    $this->actingAs($user)
+        ->withHeaders([...$headers, 'X-Form-Context-Token' => $token])
+        ->postJson($uri, $payload)
+        ->assertStatus($expectedStatus);
+
+    // Request 3: Follow-up GET must still receive the preserved flashed keys.
+    $this->actingAs($user)
+        ->getJson('/test-flash-read')
+        ->assertOk()
+        ->assertExactJson([
+            'errors' => ['Preserved error.'],
+            'formBuilder' => [
+                'formId' => 'onboarding-wizard',
+                'contextToken' => 'tok_preserved',
+            ],
+        ]);
+})->with([
+    'validate endpoint' => [
+        OnboardingWizardForm::class,
+        '/_form-builder/onboarding-wizard/validate',
+        ['Precognition' => 'true', 'Precognition-Validate-Only' => 'email'],
+        ['email' => 'valid@example.test', 'account_type' => 'personal'],
+        204,
+    ],
+    'options endpoint' => [
+        RemoteOptionsForm::class,
+        '/_form-builder/remote-options/fields/region_id/options',
+        [],
+        ['dependencies' => ['country_id' => 'US']],
+        200,
+    ],
+    'autosave endpoint' => [
+        OnboardingWizardForm::class,
+        '/_form-builder/onboarding-wizard/autosave',
+        [],
+        ['values' => ['email' => 'saved@example.test']],
+        200,
+    ],
+]);

@@ -454,4 +454,35 @@ describe('FormWizard', () => {
 
         expect(freeWrapper.get('[data-form-step="billing"]').attributes('disabled')).toBeUndefined();
     });
+
+    it('retains aria-current="step" on the active step button when it has validation errors', async () => {
+        mockedState.precogHandler = () => ({
+            status: 422,
+            statusText: 'Unprocessable Content',
+            headers: { precognition: 'true', 'content-type': 'application/json' },
+            body: JSON.stringify({
+                message: 'Validation failed.',
+                errors: { email: ['Email is required.'] },
+            }),
+        });
+
+        const wrapper = track(
+            mount(FormRenderer, {
+                props: { schema: makeWizardSchema() },
+            }),
+        );
+        await flush();
+
+        expect(wrapper.get('[data-form-step="account"]').attributes('aria-current')).toBe('step');
+        expect(wrapper.get('[data-form-step="billing"]').attributes('aria-current')).toBeUndefined();
+
+        await wrapper.get('button[data-form-action="next_step"]').trigger('click');
+        await flush();
+        await flush();
+
+        const accountStepBtn = wrapper.get('[data-form-step="account"]');
+        expect(accountStepBtn.attributes('data-state')).toBe('has-errors');
+        expect(accountStepBtn.attributes('aria-current')).toBe('step');
+        expect(wrapper.get('[data-form-step="billing"]').attributes('aria-current')).toBeUndefined();
+    });
 });
