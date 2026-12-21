@@ -22,7 +22,10 @@ use Eidos\Forms\Fields\TextInput;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
 use Eidos\Forms\Forms\FormSubmissionResult;
+use Eidos\Forms\Layouts\Block;
+use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Group;
+use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Models\FormSubmission;
 use Eidos\Forms\Submissions\ReferenceContext;
 use Eidos\Forms\Submissions\SubmissionStore;
@@ -135,6 +138,129 @@ final class E01StoreTestForm extends AbstractForm
     }
 }
 
+final class E01NoPayloadTestForm extends AbstractForm
+{
+    public function id(): string
+    {
+        return 'e01-no-payload-test';
+    }
+
+    public function configure(FormConfig $config): void
+    {
+        $config
+            ->endpoint('/test/e01-no-payload-test', 'POST')
+            ->storeSubmissions(
+                enabled: true,
+                referencePrefix: 'NOP',
+                storePayload: false,
+            );
+    }
+
+    public function schema(): array
+    {
+        return [
+            TextInput::make('title')
+                ->label('Title')
+                ->required(),
+            PasswordInput::make('password')
+                ->label('Password'),
+            TextInput::make('transient_code')
+                ->label('Transient Code')
+                ->saveWhen(false),
+            TextInput::make('internal_secret')
+                ->label('Internal Secret')
+                ->excludeFromSubmissionStore(),
+        ];
+    }
+
+    public function handle(mixed $data): mixed
+    {
+        return $data;
+    }
+}
+
+final class E01NestedTestForm extends AbstractForm
+{
+    public function id(): string
+    {
+        return 'e01-nested-test';
+    }
+
+    public function configure(FormConfig $config): void
+    {
+        $config
+            ->endpoint('/test/e01-nested-test', 'POST')
+            ->storeSubmissions(
+                enabled: true,
+                referencePrefix: 'NST',
+            );
+    }
+
+    public function schema(): array
+    {
+        return [
+            TextInput::make('title')
+                ->label('Title')
+                ->required(),
+            Repeater::make('items')->schema([
+                TextInput::make('label')->label('Label'),
+                TextInput::make('admin_note')
+                    ->label('Admin Note')
+                    ->canSee(static fn (array $ctx): bool => ($ctx['user'] ?? null) instanceof TestUser && $ctx['user']->isAdmin()),
+                PasswordInput::make('item_password')->label('Item Password'),
+                TextInput::make('item_transient')
+                    ->label('Item Transient')
+                    ->saveWhen(false),
+                TextInput::make('item_secret')
+                    ->label('Item Secret')
+                    ->excludeFromSubmissionStore(),
+                Repeater::make('sub_items')
+                    ->canSee(static fn (array $ctx): bool => ($ctx['user'] ?? null) instanceof TestUser && $ctx['user']->isAdmin())
+                    ->schema([
+                        TextInput::make('detail')->label('Detail'),
+                    ]),
+                BlockBuilder::make('blocks')->blocks([
+                    Block::make('note')->schema([
+                        TextInput::make('body')->label('Body'),
+                        TextInput::make('restricted_body')
+                            ->label('Restricted Body')
+                            ->canSee(static fn (array $ctx): bool => ($ctx['user'] ?? null) instanceof TestUser && $ctx['user']->isAdmin()),
+                        PasswordInput::make('block_password')->label('Block Password'),
+                        TextInput::make('block_secret')
+                            ->label('Block Secret')
+                            ->excludeFromSubmissionStore(),
+                    ]),
+                    Block::make('internal')
+                        ->canSee(static fn (array $ctx): bool => ($ctx['user'] ?? null) instanceof TestUser && $ctx['user']->isAdmin())
+                        ->schema([
+                            TextInput::make('classified')->label('Classified'),
+                        ]),
+                ]),
+            ]),
+        ];
+    }
+
+    public function handle(mixed $data): mixed
+    {
+        return $data;
+    }
+}
+
+final class E01CustomReferencePrefix
+{
+    public function __construct(public readonly string $value = 'CaseRef') {}
+}
+
+final class E01CustomDiReferenceGenerator implements ReferenceGeneratorContract
+{
+    public function __construct(private readonly E01CustomReferencePrefix $prefix) {}
+
+    public function generate(ReferenceContext $context): string
+    {
+        return $this->prefix->value.'-AbCd-0001';
+    }
+}
+
 final class E01SequentialReferenceGenerator implements ReferenceGeneratorContract
 {
     /** @var list<string> */
@@ -172,6 +298,8 @@ afterEach(function (): void {
     E01StoreTestForm::$shouldThrow = false;
     E01StoreTestForm::$storeEnabled = true;
     FormBuilder::resolveTenantUsing(null);
+    config()->set('form-builder.submissions.reference.generator', 'random');
+    $this->app->forgetScopedInstances();
 });
 
 it('persists one encrypted submission row with HKDF hashes, display snapshot, receipt reference, and excluded secrets', function (): void {
@@ -736,4 +864,253 @@ it('isolates SubmissionStore::lastRecorded() and SubmissionQuery across Octane T
 
     // Verify all 3 rows exist with isolated tenant scopes.
     expect(FormSubmission::query()->withoutTenantScope()->count())->toBe(3);
+});
+
+it('re-prunes excluded fields and honors storePayload: false in SubmissionStore::markCompleted() with payload and form', function (): void {
+    $store = app(SubmissionStore::class);
+    $storeForm = new E01StoreTestForm;
+    $noPayloadForm = new E01NoPayloadTestForm;
+
+    $submission = $store->record(
+        form: $storeForm,
+        values: ['title' => 'Initial Title'],
+        processingStatus: 'processing',
+        dispatchEvent: false,
+    );
+
+    $completed = $store->markCompleted(
+        submission: $submission,
+        dispatchEvent: false,
+        payload: [
+            'title' => 'Updated Title',
+            'password' => 'leak-me-password',
+            'transient_code' => 'leak-me-transient',
+            'internal_secret' => 'leak-me-secret',
+        ],
+        form: $storeForm,
+    );
+
+    $freshCompleted = $completed->fresh();
+    expect($freshCompleted)->not->toBeNull();
+    assert($freshCompleted instanceof FormSubmission);
+    expect($freshCompleted->processing_status)->toBe('completed')
+        ->and($freshCompleted->payload)->toBe(['title' => 'Updated Title']);
+
+    $noPayloadSubmission = $store->record(
+        form: $noPayloadForm,
+        values: ['title' => 'Metadata Only'],
+        processingStatus: 'processing',
+        dispatchEvent: false,
+    );
+    expect($noPayloadSubmission->payload)->toBeNull();
+
+    $completedNoPayload = $store->markCompleted(
+        submission: $noPayloadSubmission,
+        dispatchEvent: false,
+        payload: [
+            'title' => 'Must Not Persist',
+            'internal_secret' => 'must-not-persist',
+        ],
+        form: $noPayloadForm,
+    );
+    expect($completedNoPayload->fresh()?->payload)->toBeNull();
+
+    $submittedNoPayload = E01NoPayloadTestForm::test()
+        ->fill([
+            'title' => 'Submitted Without Payload',
+            'password' => 'pw-secret',
+            'transient_code' => 'transient-secret',
+            'internal_secret' => 'excluded-secret',
+        ])
+        ->submit()
+        ->assertSuccessful()
+        ->assertSubmissionStored(static function (FormSubmission $row): void {
+            expect($row->processing_status)->toBe('completed')
+                ->and($row->payload)->toBeNull();
+        });
+
+    expect($submittedNoPayload->submission()->fresh()?->payload)->toBeNull();
+});
+
+it('dispatches SubmissionProcessingFailed without executing a DB UPDATE when markFailed() uses persist: false', function (): void {
+    Event::fake([SubmissionProcessingFailed::class]);
+
+    $store = app(SubmissionStore::class);
+    $submission = $store->record(
+        form: new E01StoreTestForm,
+        values: ['title' => 'Abort Safe Row'],
+        processingStatus: 'processing',
+        dispatchEvent: false,
+    );
+
+    $queries = [];
+    DB::enableQueryLog();
+    DB::flushQueryLog();
+    try {
+        $failed = $store->markFailed(
+            submission: $submission,
+            exception: new RuntimeException('simulated 25P02'),
+            dispatchEvent: true,
+            persist: false,
+        );
+        $queries = DB::getQueryLog();
+    } finally {
+        DB::disableQueryLog();
+    }
+
+    $updateQueries = array_filter(
+        $queries,
+        static fn (array $entry): bool => str_starts_with(strtolower(ltrim($entry['query'])), 'update'),
+    );
+
+    expect($failed->processing_status)->toBe('failed')
+        ->and($updateQueries)->toBe([])
+        ->and($submission->fresh()?->processing_status)->toBe('processing');
+
+    Event::assertDispatched(
+        SubmissionProcessingFailed::class,
+        static fn (SubmissionProcessingFailed $event): bool => $event->submission->id === $submission->id
+            && $event->errorClass === RuntimeException::class,
+    );
+});
+
+it('resolves custom reference generator FQCN via DI and matches mixed-case and lowercase references in findByReference()', function (): void {
+    app()->instance(E01CustomReferencePrefix::class, new E01CustomReferencePrefix('MixRef'));
+    config()->set('form-builder.submissions.reference.generator', E01CustomDiReferenceGenerator::class);
+    $this->app->forgetScopedInstances();
+
+    $form = new E01StoreTestForm;
+    $mixedRow = app(SubmissionStore::class)->record(
+        form: $form,
+        values: ['title' => 'DI Mixed Ref'],
+        processingStatus: 'completed',
+        dispatchEvent: false,
+    );
+
+    expect($mixedRow->reference)->toBe('MixRef-AbCd-0001');
+
+    $lowerRow = FormSubmission::factory()
+        ->forForm('e01-store-test', E01StoreTestForm::class)
+        ->create(['reference' => 'low-ref-0002']);
+
+    $upperRow = FormSubmission::factory()
+        ->forForm('e01-store-test', E01StoreTestForm::class)
+        ->withReference('UPPER-REF-0003')
+        ->create();
+
+    $query = FormBuilder::submissions($form);
+    expect($query->findByReference('MixRef-AbCd-0001')?->id)->toBe($mixedRow->id)
+        ->and($query->findByReference('low-ref-0002')?->id)->toBe($lowerRow->id)
+        ->and($query->findByReference('  upper-ref-0003  ')?->id)->toBe($upperRow->id);
+});
+
+it('prunes nested Repeater and BlockBuilder-in-Repeater secrets in SubmissionStore and wildcard canSee fields in FormSubmission::values()', function (): void {
+    $admin = TestUser::query()->create(['name' => 'Nested Admin', 'email' => 'nested-admin@example.test', 'role' => 'admin']);
+    $member = TestUser::query()->create(['name' => 'Nested Member', 'email' => 'nested-member@example.test', 'role' => 'user']);
+
+    $submission = app(SubmissionStore::class)->record(
+        form: new E01NestedTestForm,
+        values: [
+            'title' => 'Nested Proposal',
+            'items' => [
+                [
+                    'label' => 'Row One',
+                    'admin_note' => 'row-one-admin-only',
+                    'item_password' => 'row-one-pw',
+                    'item_transient' => 'row-one-transient',
+                    'item_secret' => 'row-one-secret',
+                    'sub_items' => [
+                        ['detail' => 'sub-one-admin-only'],
+                    ],
+                    'blocks' => [
+                        [
+                            'type' => 'note',
+                            'data' => [
+                                'body' => 'public-note-one',
+                                'restricted_body' => 'secret-note-one',
+                                'block_password' => 'block-one-pw',
+                                'block_secret' => 'block-one-secret',
+                            ],
+                        ],
+                        [
+                            'type' => 'internal',
+                            'data' => [
+                                'classified' => 'classified-one',
+                            ],
+                        ],
+                    ],
+                ],
+                [
+                    'label' => 'Row Two',
+                    'admin_note' => 'row-two-admin-only',
+                    'item_password' => 'row-two-pw',
+                    'item_transient' => 'row-two-transient',
+                    'item_secret' => 'row-two-secret',
+                    'sub_items' => [
+                        ['detail' => 'sub-two-admin-only'],
+                    ],
+                    'blocks' => [
+                        [
+                            'type' => 'note',
+                            'data' => [
+                                'body' => 'public-note-two',
+                                'restricted_body' => 'secret-note-two',
+                                'block_password' => 'block-two-pw',
+                                'block_secret' => 'block-two-secret',
+                            ],
+                        ],
+                    ],
+                ],
+            ],
+        ],
+        processingStatus: 'completed',
+        dispatchEvent: false,
+    );
+
+    $storedPayload = $submission->fresh()?->payload;
+    expect($storedPayload)->toBeArray();
+    assert(is_array($storedPayload));
+
+    foreach ([0, 1] as $index) {
+        $storedRow = $storedPayload['items'][$index];
+        expect($storedRow)->toHaveKey('label')
+            ->and($storedRow)->not->toHaveKey('item_password')
+            ->and($storedRow)->not->toHaveKey('item_transient')
+            ->and($storedRow)->not->toHaveKey('item_secret');
+
+        $storedNoteData = $storedRow['blocks'][0]['data'];
+        expect($storedNoteData)->toHaveKey('body')
+            ->and($storedNoteData)->not->toHaveKey('block_password')
+            ->and($storedNoteData)->not->toHaveKey('block_secret');
+    }
+
+    $memberValues = $submission->values($member);
+    expect($memberValues['items'][0])->toHaveKey('label', 'Row One')
+        ->and($memberValues['items'][0])->not->toHaveKey('admin_note')
+        ->and($memberValues['items'][0])->not->toHaveKey('sub_items')
+        ->and($memberValues['items'][0]['blocks'])->toHaveCount(1)
+        ->and($memberValues['items'][0]['blocks'][0]['type'])->toBe('note')
+        ->and($memberValues['items'][0]['blocks'][0]['data'])->toBe(['body' => 'public-note-one'])
+        ->and($memberValues['items'][1])->not->toHaveKey('admin_note')
+        ->and($memberValues['items'][1])->not->toHaveKey('sub_items')
+        ->and($memberValues['items'][1]['blocks'][0]['data'])->toBe(['body' => 'public-note-two']);
+
+    $adminValues = $submission->values($admin);
+    expect($adminValues['items'][0]['admin_note'])->toBe('row-one-admin-only')
+        ->and($adminValues['items'][0]['sub_items'])->toBe([['detail' => 'sub-one-admin-only']])
+        ->and($adminValues['items'][0]['blocks'])->toHaveCount(2)
+        ->and($adminValues['items'][0]['blocks'][0]['data']['restricted_body'])->toBe('secret-note-one')
+        ->and($adminValues['items'][0]['blocks'][1]['data']['classified'])->toBe('classified-one');
+});
+
+it('fails closed and returns an empty array from FormSubmission::values() when form_class is null and form_key is unregistered', function (): void {
+    $admin = TestUser::query()->create(['name' => 'Fallback Admin', 'email' => 'fallback-admin@example.test', 'role' => 'admin']);
+    $submission = FormSubmission::factory()
+        ->forForm('unregistered-missing-form-xyz')
+        ->withPayload(['secret' => 'must-not-leak'])
+        ->create(['form_class' => null]);
+
+    expect($submission->payload)->toBe(['secret' => 'must-not-leak'])
+        ->and($submission->values())->toBe([])
+        ->and($submission->values($admin))->toBe([]);
 });
