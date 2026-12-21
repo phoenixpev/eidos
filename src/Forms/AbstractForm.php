@@ -985,7 +985,7 @@ abstract class AbstractForm
         }
 
         $persistable = $this->extractPersistableData($validated, $validated);
-        if ($inlineField !== null && $inlineTarget !== null) {
+        if ($inlineField !== null) {
             $persistable = $this->filterPersistableToInlineField($persistable, $inlineField, $inlineTarget['mappedKeys']);
         } elseif ($bulkEditableMap !== null && $onlyKeys !== null) {
             $persistable = $this->filterPersistableToPaths($persistable, $onlyKeys, $bulkEditableMap);

@@ -480,7 +480,7 @@ final class RuleCompiler
                     };
                 }
 
-                $rules[$containerPath] = array_values($builderRules);
+                $rules[$containerPath] = $builderRules;
             }
 
             if ($isHidden && $this->containerClearPolicy($container) !== ClearWhenHidden::Never) {

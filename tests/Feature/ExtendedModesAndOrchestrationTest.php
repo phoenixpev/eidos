@@ -290,7 +290,7 @@ it('handles X-Form-Inline-Field single-field updates and returns 403 for readonl
         'title' => 'Original Title',
         'status' => 'draft',
         'internal_code' => 'KEEP-ME',
-    ]);
+    ])->refresh();
 
     $makeForm = static fn (): AbstractForm => new class extends AbstractForm
     {

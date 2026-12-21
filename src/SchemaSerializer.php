@@ -460,7 +460,7 @@ final class SchemaSerializer
                             $filteredItems[] = $item;
                         }
 
-                        PathResolver::set($initialValues, $containerTrackingPath, array_values($filteredItems));
+                        PathResolver::set($initialValues, $containerTrackingPath, $filteredItems);
                     }
 
                     $serializedBlocks = [];
@@ -1392,7 +1392,7 @@ final class SchemaSerializer
                     $filteredItems[] = $item;
                 }
 
-                PathResolver::set($data, $containerPath, array_values($filteredItems));
+                PathResolver::set($data, $containerPath, $filteredItems);
 
                 continue;
             }
@@ -2239,7 +2239,7 @@ final class SchemaSerializer
                             }
                         }
 
-                        $node['props']['jumpRules'] = array_values($keptRules);
+                        $node['props']['jumpRules'] = $keptRules;
                     }
                 } elseif (
                     $component !== 'repeater'

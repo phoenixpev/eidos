@@ -96,7 +96,7 @@ final class FormChain
             }
         }
 
-        if (! class_exists($formClass) || ! is_a($formClass, AbstractForm::class, true)) {
+        if (! class_exists($formClass) || ! is_subclass_of($formClass, AbstractForm::class)) {
             throw new InvalidArgumentException("Form chain step class [{$formClass}] must extend ".AbstractForm::class.'.');
         }
 
@@ -117,7 +117,7 @@ final class FormChain
     public function steps(array $formClasses): static
     {
         foreach ($formClasses as $formClass) {
-            if (! class_exists($formClass) || ! is_a($formClass, AbstractForm::class, true)) {
+            if (! class_exists($formClass) || ! is_subclass_of($formClass, AbstractForm::class)) {
                 throw new InvalidArgumentException("Form chain step class [{$formClass}] must extend ".AbstractForm::class.'.');
             }
 
@@ -883,9 +883,7 @@ final class FormChain
             return null;
         }
 
-        $request = $container->make('request');
-
-        return $request instanceof Request ? $request : null;
+        return $container->make('request');
     }
 
     private function resolveContainer(): Container
