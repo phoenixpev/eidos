@@ -13,7 +13,7 @@ final class PublishComponentCommand extends Command
     public const string PACKAGE_SPECIFIER = '@eidos/laravel-forms';
 
     /**
-     * Strict static allowlist of 48 self-contained built-in Vue components eligible for ejection.
+     * Strict static allowlist of 52 self-contained built-in Vue components eligible for ejection.
      * Dev-only components (FormDebugInspector, FieldPlayground) and internal-helper-coupled wrappers
      * (FormModal, FormProvider, FormRenderer) are intentionally excluded.
      *
@@ -43,8 +43,9 @@ final class PublishComponentCommand extends Command
         'FileUploadField' => ['path' => 'fields/FileUploadField.vue', 'category' => 'fields', 'aliases' => ['file', 'FileUpload']],
         'ImageUploadField' => ['path' => 'fields/ImageUploadField.vue', 'category' => 'fields', 'aliases' => ['image', 'ImageUpload']],
 
-        // Shared Field UI (3)
+        // Shared Field UI (4)
         'FieldWrapper' => ['path' => 'fields/shared/FieldWrapper.vue', 'category' => 'shared', 'aliases' => []],
+        'FieldReviewBadge' => ['path' => 'fields/shared/FieldReviewBadge.vue', 'category' => 'shared', 'aliases' => []],
         'OptionTemplateRenderer' => ['path' => 'fields/shared/OptionTemplateRenderer.vue', 'category' => 'shared', 'aliases' => []],
         'RemoteOptionsFooter' => ['path' => 'fields/shared/RemoteOptionsFooter.vue', 'category' => 'shared', 'aliases' => []],
 
@@ -73,12 +74,17 @@ final class PublishComponentCommand extends Command
         'ActionButton' => ['path' => 'actions/ActionButton.vue', 'category' => 'actions', 'aliases' => []],
         'ConfirmModal' => ['path' => 'actions/ConfirmModal.vue', 'category' => 'actions', 'aliases' => []],
 
-        // Core UI (5)
+        // Core UI (7)
         'AutosaveBanner' => ['path' => 'core/AutosaveBanner.vue', 'category' => 'core', 'aliases' => []],
         'AutosaveStatus' => ['path' => 'core/AutosaveStatus.vue', 'category' => 'core', 'aliases' => []],
+        'FormClosedView' => ['path' => 'core/FormClosedView.vue', 'category' => 'core', 'aliases' => []],
         'FormErrorSummary' => ['path' => 'core/FormErrorSummary.vue', 'category' => 'core', 'aliases' => []],
+        'FormPresenceBanner' => ['path' => 'core/FormPresenceBanner.vue', 'category' => 'core', 'aliases' => []],
         'FormSkeleton' => ['path' => 'core/FormSkeleton.vue', 'category' => 'core', 'aliases' => []],
         'FormSpamField' => ['path' => 'core/FormSpamField.vue', 'category' => 'core', 'aliases' => []],
+
+        // Mode Views (1)
+        'FormComparisonView' => ['path' => 'modes/FormComparisonView.vue', 'category' => 'modes', 'aliases' => []],
     ];
 
     protected $signature = 'form-builder:publish-component

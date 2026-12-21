@@ -18,6 +18,7 @@ use Eidos\Forms\Support\FieldEncryption;
 use Eidos\Forms\Support\PathResolver;
 use Eidos\Forms\Support\ScopeHash;
 use Eidos\Forms\Support\TenantContext;
+use Illuminate\Database\Connection;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\ConnectionResolverInterface;
 use Illuminate\Support\Facades\DB;
@@ -27,6 +28,10 @@ use stdClass;
 
 final class PartialSubmissionStore
 {
+    public const int MAX_PAYLOAD_BYTES = 262_144;
+
+    private const int MAX_DEPTH = 16;
+
     private const int PRUNE_BATCH_SIZE = 500;
 
     private const int MAX_STEP_LENGTH = 120;
@@ -65,6 +70,14 @@ final class PartialSubmissionStore
         return $this->table;
     }
 
+    public function hasTable(): bool
+    {
+        $connection = $this->connection();
+
+        return $connection instanceof Connection
+            && $connection->getSchemaBuilder()->hasTable($this->table);
+    }
+
     /**
      * Strictly filter values to `$config->fields`, strip passwords/autosave-excluded/internal keys,
      * strip forged encryption markers, and encrypt values for fields marked `encrypted()`.
@@ -81,6 +94,11 @@ final class PartialSubmissionStore
     ): array {
         if ($config->fields === [] || $values === []) {
             return [];
+        }
+
+        $encodedRaw = json_encode($values, JSON_THROW_ON_ERROR);
+        if (strlen($encodedRaw) > self::MAX_PAYLOAD_BYTES) {
+            throw new InvalidArgumentException('Partial submission payload exceeds maximum allowed size.');
         }
 
         $excludedPaths = [];
@@ -152,6 +170,9 @@ final class PartialSubmissionStore
         $scopeHash = ScopeHash::make($normalizedTenantId, $formKey, $ownerKey, null);
         $payload = $this->sanitizeAndFilterPayload($values, $config, $nodes, $scopeHash);
         $encodedPayload = json_encode($payload === [] ? new stdClass : $payload, JSON_THROW_ON_ERROR);
+        if (strlen($encodedPayload) > self::MAX_PAYLOAD_BYTES) {
+            throw new InvalidArgumentException('Partial submission payload exceeds maximum allowed size.');
+        }
 
         $now = CarbonImmutable::now('UTC');
         $expiresAt = $now->addDays($config->ttlDays);
@@ -299,8 +320,12 @@ final class PartialSubmissionStore
      * @param  list<string>  $segments
      * @param  array<int|string, mixed>  $target
      */
-    private static function pickSegments(array $source, array $segments, array &$target): void
+    private static function pickSegments(array $source, array $segments, array &$target, int $depth = 0): void
     {
+        if ($depth >= self::MAX_DEPTH) {
+            return;
+        }
+
         $segment = array_shift($segments);
         if ($segment === null) {
             return;
@@ -317,7 +342,7 @@ final class PartialSubmissionStore
                 } elseif (is_array($value)) {
                     $existing = isset($target[$key]) && is_array($target[$key]) ? $target[$key] : [];
                     $before = $existing;
-                    self::pickSegments($value, $segments, $existing);
+                    self::pickSegments($value, $segments, $existing, $depth + 1);
                     if ($existing !== $before) {
                         $target[$key] = $existing;
                     }
@@ -347,7 +372,7 @@ final class PartialSubmissionStore
         } elseif (is_array($source[$matchedKey])) {
             $existing = isset($target[$matchedKey]) && is_array($target[$matchedKey]) ? $target[$matchedKey] : [];
             $before = $existing;
-            self::pickSegments($source[$matchedKey], $segments, $existing);
+            self::pickSegments($source[$matchedKey], $segments, $existing, $depth + 1);
             if ($existing !== $before) {
                 $target[$matchedKey] = $existing;
             }
@@ -358,8 +383,12 @@ final class PartialSubmissionStore
      * @param  array<int|string, mixed>  $data
      * @return array<int|string, mixed>
      */
-    private static function stripInternalKeys(array $data): array
+    private static function stripInternalKeys(array $data, int $depth = 0): array
     {
+        if ($depth >= self::MAX_DEPTH) {
+            return [];
+        }
+
         $wasList = array_is_list($data);
         $cleaned = [];
 
@@ -368,7 +397,7 @@ final class PartialSubmissionStore
                 continue;
             }
 
-            $cleaned[$key] = is_array($value) ? self::stripInternalKeys($value) : $value;
+            $cleaned[$key] = is_array($value) ? self::stripInternalKeys($value, $depth + 1) : $value;
         }
 
         return $wasList ? array_values($cleaned) : $cleaned;
@@ -483,6 +512,10 @@ final class PartialSubmissionStore
 
         if ($node instanceof FieldContract) {
             if ($node->isExcludedFromAutosave()) {
+                return true;
+            }
+
+            if ($node->isSensitive() || $node->isRedacted()) {
                 return true;
             }
 

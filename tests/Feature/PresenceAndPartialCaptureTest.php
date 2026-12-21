@@ -26,6 +26,7 @@ use Illuminate\Session\ArraySessionHandler;
 use Illuminate\Session\Store;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 
 final class PresencePartialHeaderTenantResolver implements TenantResolverContract
 {
@@ -790,4 +791,127 @@ it('prunes expired draft handoffs and partial submissions via form-builder:prune
     expect(DB::table('form_draft_handoffs')->where('id', $activeHandoff->id)->exists())->toBeTrue();
     expect(DB::table('form_partial_submissions')->where('scope_hash', $expiredPartialScope2)->exists())->toBeFalse();
     expect(DB::table('form_partial_submissions')->where('scope_hash', $activePartialScope)->exists())->toBeTrue();
+});
+
+it('strips unauthorized and sensitive/redacted fields in partial capture, enforces 256KB cap, sanitizes presence prefixes, and handles non-DB prune safely', function (): void {
+    Log::spy();
+    $user = TestUser::query()->create(['name' => 'Cap User', 'email' => 'cap-pc@test.local']);
+
+    $partialAuthForm = new class extends AbstractForm
+    {
+        public function id(): string
+        {
+            return 'partial-auth-cap-test';
+        }
+
+        public function configure(FormConfig $config): void
+        {
+            $config
+                ->endpoint('/partial-auth-cap-test', 'POST')
+                ->partialCapture(
+                    enabled: true,
+                    fields: ['full_name', 'secret_note', 'redacted_note', 'admin_only', 'ssn'],
+                );
+        }
+
+        public function schema(): array
+        {
+            return [
+                TextInput::make('full_name'),
+                TextInput::make('secret_note')->sensitive(),
+                TextInput::make('redacted_note')->redacted(),
+                TextInput::make('ssn')->encrypted(),
+                TextInput::make('admin_only')->canSee(static fn (): bool => false),
+            ];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return $data;
+        }
+    };
+    FormBuilder::register($partialAuthForm::class);
+    $token = $partialAuthForm->toInertiaProps(ppRequestFor($user))['contextToken'];
+
+    $this->actingAs($user)
+        ->withHeader('X-Form-Context-Token', $token)
+        ->postJson('/_form-builder/partial-auth-cap-test/partial', [
+            'values' => [
+                'full_name' => 'Safe Name',
+                'secret_note' => 'SENSITIVE-DROP',
+                'redacted_note' => 'REDACTED-DROP',
+                'admin_only' => 'ADMIN-DROP',
+                'ssn' => '999-00-1111',
+            ],
+        ])
+        ->assertNoContent();
+
+    $scope = ScopeHash::make(null, 'partial-auth-cap-test', 'user:'.$user->id, null);
+    $rawPayload = (string) DB::table('form_partial_submissions')->where('scope_hash', $scope)->value('payload');
+    expect($rawPayload)->toContain('Safe Name');
+    expect($rawPayload)->not->toContain('SENSITIVE-DROP');
+    expect($rawPayload)->not->toContain('REDACTED-DROP');
+    expect($rawPayload)->not->toContain('ADMIN-DROP');
+    expect($rawPayload)->not->toContain('999-00-1111');
+    $decoded = json_decode($rawPayload, true, 512, JSON_THROW_ON_ERROR);
+    expect(FieldEncryption::isEncrypted($decoded['ssn']))->toBeTrue();
+
+    // >256KB payload rejected with 413 payload_too_large.
+    $this->actingAs($user)
+        ->withHeader('X-Form-Context-Token', $token)
+        ->postJson('/_form-builder/partial-auth-cap-test/partial', [
+            'values' => ['full_name' => str_repeat('a', PartialSubmissionStore::MAX_PAYLOAD_BYTES + 100)],
+        ])
+        ->assertStatus(413)
+        ->assertJsonPath('error', 'payload_too_large');
+
+    // PresenceChannelAuthorizer::sanitizePrefix() is public static and cleans invalid chars.
+    expect(PresenceChannelAuthorizer::sanitizePrefix('bad prefix///name!!'))->toBe('bad-prefix-name');
+    expect(PresenceChannelAuthorizer::sanitizePrefix('...bad..prefix...'))->toBe('bad.prefix');
+
+    // PresenceChannelAuthorizer::authorize() passes optional 4th subjectId argument and logs zero-PII warnings on denial.
+    $seenSubject = null;
+    $authorizer = app(PresenceChannelAuthorizer::class);
+    $result = $authorizer->authorize(
+        $user,
+        'presence-enabled-test',
+        'tenant-a',
+        'tenant-a',
+        static function (object $u, string $fk, ?string $tid, int|string|null $sid) use (&$seenSubject): bool {
+            $seenSubject = $sid;
+
+            return true;
+        },
+        subjectId: 42,
+    );
+    expect($result)->toBe(['id' => $user->id, 'name' => 'Cap User']);
+    expect($seenSubject)->toBe(42);
+
+    expect($authorizer->authorize($user, 'presence-enabled-test', 'tenant-a', 'tenant-b', subjectId: 42))->toBeFalse();
+    Log::shouldHaveReceived('warning')->withArgs(static function (string $message, array $ctx): bool {
+        return $message === 'Presence channel authorization denied.'
+            && $ctx['reason_code'] === 'tenant_mismatch'
+            && $ctx['has_subject'] === true
+            && ! str_contains(json_encode($ctx, JSON_THROW_ON_ERROR), 'tenant-a');
+    });
+
+    // HasEnterpriseConfig uses config defaults when optional args are omitted.
+    config()->set('form-builder.reviews.lock_approved_on_changes_requested', false);
+    config()->set('form-builder.partial_capture.ttl_days', 21);
+    $cfg = FormConfig::fromDefaults('cfg-defaults-3c')->reviews(enabled: true)->partialCapture(enabled: true);
+    expect($cfg->locksApprovedOnChangesRequested())->toBeFalse();
+    expect($cfg->getPartialCaptureConfig()?->ttlDays)->toBe(21);
+    config()->set('form-builder.reviews.lock_approved_on_changes_requested', true);
+    config()->set('form-builder.partial_capture.ttl_days', 14);
+
+    // PruneDraftsCommand warns on indexed_db and exits 0 with warning when handoff/partial tables are unavailable.
+    config()->set('form-builder.autosave.driver', 'indexed_db');
+    config()->set('form-builder.drafts.handoff_table', 'nonexistent_handoff_tbl');
+    $this->app->forgetInstance(DraftHandoffStore::class);
+    $this->artisan('form-builder:prune-drafts', ['--max-batches' => 5])
+        ->assertSuccessful()
+        ->expectsOutputToContain('indexed_db');
+    config()->set('form-builder.autosave.driver', 'local_storage');
+    config()->set('form-builder.drafts.handoff_table', 'form_draft_handoffs');
+    $this->app->forgetInstance(DraftHandoffStore::class);
 });

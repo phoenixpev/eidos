@@ -15,6 +15,7 @@ use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Validation\Factory as ValidatorFactory;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use JsonException;
 use Symfony\Component\HttpFoundation\Response;
 
 final class PartialSubmissionController
@@ -33,7 +34,30 @@ final class PartialSubmissionController
         }
 
         [$context, $form] = $resolved;
-        $partialConfig = $form->getConfig()->getPartialCaptureConfig();
+
+        $authContext = [
+            'user' => $request->user(),
+            'record' => $form->getRecord(),
+            'form' => $form,
+            'request' => $request,
+        ];
+        $handoffStage = isset($context->meta['handoffStage']) && is_string($context->meta['handoffStage']) && trim($context->meta['handoffStage']) !== ''
+            ? trim($context->meta['handoffStage'])
+            : null;
+        if ($handoffStage !== null) {
+            $authContext['stage'] = $handoffStage;
+        }
+
+        $serializer = $this->container->make(SchemaSerializer::class);
+        $effective = $serializer->resolveEffectiveSchema(
+            form: $form,
+            request: $request,
+            context: $authContext,
+            tenantId: $context->tenantId,
+            resolveTenant: false,
+        );
+
+        $partialConfig = $effective['config']->getPartialCaptureConfig();
         if ($partialConfig === null || ! $partialConfig->enabled) {
             $key = 'form-builder::form-builder.errors.partial_capture_disabled';
             $translated = trans($key);
@@ -45,6 +69,10 @@ final class PartialSubmissionController
                 'error' => 'partial_capture_disabled',
                 'message' => $message,
             ], 403);
+        }
+
+        if (strlen($request->getContent()) > PartialSubmissionStore::MAX_PAYLOAD_BYTES) {
+            return $this->payloadTooLargeResponse();
         }
 
         $validator = $this->validatorFactory->make($request->all(), [
@@ -72,6 +100,19 @@ final class PartialSubmissionController
             }
         }
 
+        try {
+            $encodedRawValues = json_encode($values, JSON_THROW_ON_ERROR);
+        } catch (JsonException) {
+            return new JsonResponse([
+                'message' => 'The given data was invalid.',
+                'errors' => ['values' => ['The values payload could not be encoded.']],
+            ], 422);
+        }
+
+        if (strlen($encodedRawValues) > PartialSubmissionStore::MAX_PAYLOAD_BYTES) {
+            return $this->payloadTooLargeResponse();
+        }
+
         $lastStep = null;
         if (isset($validated['lastStep']) && is_string($validated['lastStep']) && trim($validated['lastStep']) !== '') {
             $lastStep = trim($validated['lastStep']);
@@ -79,20 +120,7 @@ final class PartialSubmissionController
             $lastStep = trim($validated['last_step']);
         }
 
-        $authContext = [
-            'user' => $request->user(),
-            'record' => $form->getRecord(),
-            'form' => $form,
-            'request' => $request,
-        ];
-
-        $effective = $this->container->make(SchemaSerializer::class)->resolveEffectiveSchema(
-            form: $form,
-            request: $request,
-            context: $authContext,
-            tenantId: $context->tenantId,
-            resolveTenant: false,
-        );
+        $serializer->stripUnauthorizedValuesWithEffective($effective, $authContext, $values);
 
         $sessionHash = $this->resolveSessionHash($request);
 
@@ -101,14 +129,22 @@ final class PartialSubmissionController
             ownerKey: $context->ownerKey,
             values: $values,
             config: $partialConfig,
-            nodes: $effective['rawNodes'],
-            formVersion: $form->version(),
+            nodes: $effective['nodes'],
+            formVersion: $effective['version'],
             lastStep: $lastStep,
             tenantId: $context->tenantId,
             sessionHash: $sessionHash,
         );
 
         return new Response('', 204);
+    }
+
+    private function payloadTooLargeResponse(): JsonResponse
+    {
+        return new JsonResponse([
+            'error' => 'payload_too_large',
+            'message' => 'The partial submission payload exceeds the maximum allowed size.',
+        ], 413);
     }
 
     private function resolveSessionHash(Request $request): ?string

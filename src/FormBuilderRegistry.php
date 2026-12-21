@@ -719,6 +719,7 @@ final class FormBuilderRegistry
             toOwnerKey: $toOwnerKey,
             toRole: $toRole,
             tenantId: $draft->tenantId,
+            subjectId: $draft->subjectId,
         );
 
         return URL::temporarySignedRoute(
@@ -742,13 +743,14 @@ final class FormBuilderRegistry
             return;
         }
 
-        $prefix = 'form-builder.presence';
+        $rawPrefix = 'form-builder.presence';
         if ($this->container->bound('config')) {
-            $rawPrefix = $this->container->make('config')->get('form-builder.presence.channel_prefix', 'form-builder.presence');
-            if (is_string($rawPrefix) && trim($rawPrefix) !== '') {
-                $prefix = trim($rawPrefix);
+            $configuredPrefix = $this->container->make('config')->get('form-builder.presence.channel_prefix', 'form-builder.presence');
+            if (is_string($configuredPrefix) && trim($configuredPrefix) !== '') {
+                $rawPrefix = $configuredPrefix;
             }
         }
+        $prefix = PresenceChannelAuthorizer::sanitizePrefix($rawPrefix);
 
         $guard = $this->container->bound(PresenceChannelAuthorizer::class)
             ? $this->container->make(PresenceChannelAuthorizer::class)
@@ -762,15 +764,15 @@ final class FormBuilderRegistry
             }
         };
 
-        $singleTenantHandler = static function (mixed $user, string $formKey) use ($authorizer, $guard, $resolveTenant): array|false {
+        $singleTenantHandler = static function (mixed $user, string $formKey, int|string|null $subjectId = null) use ($authorizer, $guard, $resolveTenant): array|false {
             if ($resolveTenant() !== null) {
                 return false;
             }
 
-            return $guard->authorize($user, $formKey, null, null, $authorizer);
+            return $guard->authorize($user, $formKey, null, null, $authorizer, $subjectId);
         };
 
-        $tenantHandler = static function (mixed $user, string $tenantHash, string $formKey) use ($authorizer, $guard, $resolveTenant): array|false {
+        $tenantHandler = static function (mixed $user, string $tenantHash, string $formKey, int|string|null $subjectId = null) use ($authorizer, $guard, $resolveTenant): array|false {
             $userTenantId = $resolveTenant();
             if ($userTenantId === null) {
                 return false;
@@ -781,13 +783,13 @@ final class FormBuilderRegistry
                 return false;
             }
 
-            return $guard->authorize($user, $formKey, $userTenantId, $userTenantId, $authorizer);
+            return $guard->authorize($user, $formKey, $userTenantId, $userTenantId, $authorizer, $subjectId);
         };
 
-        Broadcast::channel("{$prefix}.f.{formKey}", $singleTenantHandler);
-        Broadcast::channel("{$prefix}.f.{formKey}.s.{subjectId}", static fn (mixed $user, string $formKey, string $subjectId): array|false => $singleTenantHandler($user, $formKey));
-        Broadcast::channel("{$prefix}.t.{tenantHash}.f.{formKey}", $tenantHandler);
-        Broadcast::channel("{$prefix}.t.{tenantHash}.f.{formKey}.s.{subjectId}", static fn (mixed $user, string $tenantHash, string $formKey, string $subjectId): array|false => $tenantHandler($user, $tenantHash, $formKey));
+        Broadcast::channel("{$prefix}.f.{formKey}", static fn (mixed $user, string $formKey): array|false => $singleTenantHandler($user, $formKey));
+        Broadcast::channel("{$prefix}.f.{formKey}.s.{subjectId}", static fn (mixed $user, string $formKey, string $subjectId): array|false => $singleTenantHandler($user, $formKey, $subjectId));
+        Broadcast::channel("{$prefix}.t.{tenantHash}.f.{formKey}", static fn (mixed $user, string $tenantHash, string $formKey): array|false => $tenantHandler($user, $tenantHash, $formKey));
+        Broadcast::channel("{$prefix}.t.{tenantHash}.f.{formKey}.s.{subjectId}", static fn (mixed $user, string $tenantHash, string $formKey, string $subjectId): array|false => $tenantHandler($user, $tenantHash, $formKey, $subjectId));
     }
 
     public function getPresenceChannelAuthorizer(): ?Closure
@@ -832,15 +834,25 @@ final class FormBuilderRegistry
 
     private function resolveTenantContext(): TenantContext
     {
+        $activeContainer = IlluminateContainer::getInstance();
+        if ($activeContainer->bound(TenantContext::class)) {
+            return $activeContainer->make(TenantContext::class);
+        }
+
         if ($this->container->bound(TenantContext::class)) {
             return $this->container->make(TenantContext::class);
         }
 
-        return new TenantContext($this->container);
+        return new TenantContext($activeContainer->bound('config') ? $activeContainer : $this->container);
     }
 
     private function resolveCurrentRequest(): ?Request
     {
+        $activeContainer = IlluminateContainer::getInstance();
+        if ($activeContainer->bound('request')) {
+            return $activeContainer->make('request');
+        }
+
         if (! $this->container->bound('request')) {
             return null;
         }

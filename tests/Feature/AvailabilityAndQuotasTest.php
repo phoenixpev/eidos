@@ -702,3 +702,33 @@ it('rejects invalid AvailabilityConfig arguments', function (): void {
     expect(static fn () => new AvailabilityConfig(quotaScope: 'per_organization'))
         ->toThrow(InvalidArgumentException::class);
 });
+
+it('short-circuits maxSubmissions(0) for per_user with null actorKey to 409 and reserves hot-path slots via UPDATE-first', function (): void {
+    $guard = new AvailabilityGuard($this->app->make('db'));
+    $zeroPerUser = (new AvailabilityConfig)->withMaxSubmissions(0, AvailabilityConfig::SCOPE_PER_USER);
+
+    $state = $guard->evaluate('zero-per-user-null', $zeroPerUser, tenantId: null, actorKey: null);
+    expect($state->open)->toBeFalse();
+    expect($state->status)->toBe(AvailabilityState::STATUS_QUOTA_REACHED);
+    expect($state->remaining)->toBe(0);
+
+    $caught = null;
+    try {
+        $guard->reserveSlot('zero-per-user-null', $zeroPerUser, tenantId: null, actorKey: null);
+    } catch (QuotaExceededException $exception) {
+        $caught = $exception;
+    }
+
+    expect($caught)->toBeInstanceOf(QuotaExceededException::class);
+    expect($caught?->state->remaining)->toBe(0);
+    expect(DB::table('form_quota_counters')->count())->toBe(0);
+
+    // Cold row inserts with submission_count = 1; hot row increments cleanly via UPDATE-first without inserting.
+    $hotConfig = (new AvailabilityConfig)->withMaxSubmissions(3, AvailabilityConfig::SCOPE_GLOBAL);
+    expect($guard->reserveSlot('update-first-hot', $hotConfig, connectionName: null)->remaining)->toBe(2);
+    expect($guard->reserveSlot('update-first-hot', $hotConfig, connectionName: null)->remaining)->toBe(1);
+    expect($guard->reserveSlot('update-first-hot', $hotConfig, connectionName: null)->remaining)->toBe(0);
+    expect(static fn () => $guard->reserveSlot('update-first-hot', $hotConfig, connectionName: null))
+        ->toThrow(QuotaExceededException::class);
+    expect((int) DB::table('form_quota_counters')->where('form_key', 'update-first-hot')->value('submission_count'))->toBe(3);
+});

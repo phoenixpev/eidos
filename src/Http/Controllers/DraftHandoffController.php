@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Eidos\Forms\Http\Controllers;
 
 use Carbon\CarbonImmutable;
+use Closure;
 use Eidos\Forms\Collaboration\DraftHandoffRecord;
 use Eidos\Forms\Collaboration\DraftHandoffStore;
 use Eidos\Forms\Contracts\DraftDriverContract;
@@ -28,10 +29,14 @@ use Illuminate\Database\ConnectionResolverInterface;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Pipeline\Pipeline;
+use Illuminate\Routing\MiddlewareNameResolver;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
+use Inertia\Inertia;
 use InvalidArgumentException;
+use Symfony\Component\HttpFoundation\Response;
 use Traversable;
 
 final class DraftHandoffController
@@ -107,7 +112,7 @@ final class DraftHandoffController
             return new JsonResponse([
                 'message' => 'The given data was invalid.',
                 'errors' => $validator->errors()->toArray(),
-            ], 422);
+            ], 422, self::SECURITY_HEADERS);
         }
 
         $validated = $validator->validated();
@@ -121,11 +126,24 @@ final class DraftHandoffController
             ? trim($validated['toRole'])
             : null;
 
+        if ($toOwnerKey === null && $toRole === null && ! $config->allowsGuestLinks()) {
+            return new JsonResponse([
+                'message' => 'The given data was invalid.',
+                'errors' => [
+                    'toOwnerKey' => ['Either toOwnerKey or toRole is required for draft handoffs.'],
+                ],
+            ], 422, self::SECURITY_HEADERS);
+        }
+
         $defaultTtlHours = $this->defaultHandoffTtlHours();
         $ttlHours = isset($validated['expiresInHours']) && is_numeric($validated['expiresInHours'])
             ? (int) $validated['expiresInHours']
             : $defaultTtlHours;
         $expiresAt = CarbonImmutable::now('UTC')->addHours(max(1, min(720, $ttlHours)));
+
+        $handoffSubjectId = $draft->subjectId !== null && $draft->subjectId !== ''
+            ? $draft->subjectId
+            : ($context->subjectId !== null ? (string) $context->subjectId : null);
 
         $created = $this->handoffs->create(
             draftId: $draft->id,
@@ -136,6 +154,7 @@ final class DraftHandoffController
             toOwnerKey: $toOwnerKey,
             toRole: $toRole,
             tenantId: $context->tenantId,
+            subjectId: $handoffSubjectId,
         );
 
         /** @var DraftHandoffRecord $record */
@@ -156,10 +175,10 @@ final class DraftHandoffController
             'url' => $url,
             'stage' => $record->stage,
             'expiresAt' => $record->expiresAt,
-        ], 201);
+        ], 201, self::SECURITY_HEADERS);
     }
 
-    public function show(Request $request, string $formKey, string $token): JsonResponse
+    public function show(Request $request, string $formKey, string $token): Response
     {
         if (! $request->hasValidSignature()) {
             return $this->errorResponse(
@@ -194,17 +213,17 @@ final class DraftHandoffController
             );
         }
 
-        if (! $form->getConfig()->handoffEnabled()) {
-            return $this->errorResponse(
-                'handoff_forbidden',
-                'form-builder::form-builder.errors.handoff_forbidden',
-                'You are not allowed to access this draft handoff.',
-                403,
-            );
-        }
-
         $handoff = $this->handoffs->findByToken($token, $formKey, $tenantId);
         if ($handoff === null) {
+            if (! $form->getConfig()->handoffEnabled()) {
+                return $this->errorResponse(
+                    'handoff_forbidden',
+                    'form-builder::form-builder.errors.handoff_forbidden',
+                    'You are not allowed to access this draft handoff.',
+                    403,
+                );
+            }
+
             return $this->errorResponse(
                 'handoff_invalid',
                 'form-builder::form-builder.errors.handoff_invalid',
@@ -213,8 +232,46 @@ final class DraftHandoffController
             );
         }
 
-        $actorOwnerKey = $this->tryResolveOwnerKey($request);
+        $serializer = $this->container->make(SchemaSerializer::class);
+        $authContext = [
+            'user' => $request->user(),
+            'record' => $form->getRecord(),
+            'form' => $form,
+            'request' => $request,
+        ];
+        if ($handoff->stage !== null) {
+            $authContext['stage'] = $handoff->stage;
+        }
+
+        $effective = $serializer->resolveEffectiveSchema(
+            form: $form,
+            request: $request,
+            context: $authContext,
+            tenantId: $tenantId,
+            resolveTenant: false,
+        );
+        $effectiveConfig = $effective['config'];
+
+        if (! $effectiveConfig->handoffEnabled()) {
+            return $this->errorResponse(
+                'handoff_forbidden',
+                'form-builder::form-builder.errors.handoff_forbidden',
+                'You are not allowed to access this draft handoff.',
+                403,
+            );
+        }
+
         $user = $request->user();
+        if (! $effectiveConfig->allowsGuestLinks() && $user === null) {
+            return $this->errorResponse(
+                'handoff_forbidden',
+                'form-builder::form-builder.errors.handoff_forbidden',
+                'You are not allowed to access this draft handoff.',
+                403,
+            );
+        }
+
+        $actorOwnerKey = $this->tryResolveOwnerKey($request);
         $actorRoles = is_object($user) ? $this->extractRolesFromUser($user) : [];
         if (! $this->handoffs->verifyAccess($handoff, $actorOwnerKey, $actorRoles)) {
             return $this->errorResponse(
@@ -225,17 +282,15 @@ final class DraftHandoffController
             );
         }
 
-        $draft = $this->findDraftForHandoff($form, $handoff);
+        $draft = $this->findDraftForHandoff($form, $handoff, $effectiveConfig->getDraftDriver());
         if ($draft === null) {
             return $this->draftNotFoundResponse();
         }
 
-        $this->handoffs->markClaimed($handoff->id, $tenantId);
-
         $draftKey = new DraftKey(
             formKey: $handoff->formKey,
             ownerKey: $handoff->fromOwnerKey,
-            subjectId: $draft->subjectId,
+            subjectId: $draft->subjectId ?? $handoff->subjectId,
             tenantId: $handoff->tenantId,
         );
         $encryptionContext = FieldEncryption::scopeContext($draftKey->scopeHash());
@@ -243,27 +298,67 @@ final class DraftHandoffController
 
         $form->withDraft($handoff->draftId);
 
+        $request->attributes->set(RunFormMiddleware::FORM_ATTRIBUTE, $form);
         $request->attributes->set(self::HANDOFF_ATTRIBUTE, [
             'id' => $handoff->id,
             'draftId' => $handoff->draftId,
             'stage' => $handoff->stage,
             'fromOwnerKey' => $handoff->fromOwnerKey,
+            'subjectId' => $handoff->subjectId ?? $draft->subjectId,
         ]);
 
-        // Re-evaluates recipient's canSee/canEdit with `stage` context and strips unauthorized values.
-        $props = $this->container->make(SchemaSerializer::class)->serialize(
-            form: $form,
-            request: $request,
-            activeDraftId: $handoff->draftId,
-            draftOverrideValues: $hydratedPayload,
-        );
+        // GET/HEAD remain strictly read-only; claiming occurs on first draft save or form submit.
+        $respond = function (Request $req) use ($serializer, $form, $handoff, $hydratedPayload, $effective): Response {
+            // Re-evaluates recipient's canSee/canEdit with `stage` context and strips unauthorized values.
+            $props = $serializer->serialize(
+                form: $form,
+                request: $req,
+                activeDraftId: $handoff->draftId,
+                draftOverrideValues: $hydratedPayload,
+                preResolvedEffective: $effective,
+            );
 
-        return new JsonResponse($props, 200, self::SECURITY_HEADERS);
+            $inertiaComponent = $this->handoffInertiaComponent();
+            if (
+                $inertiaComponent !== null
+                && class_exists(Inertia::class)
+                && ! ($req->expectsJson() && ! $req->header('X-Inertia'))
+            ) {
+                $response = Inertia::render($inertiaComponent, [
+                    'form' => $props,
+                ])->toResponse($req);
+
+                foreach (self::SECURITY_HEADERS as $header => $value) {
+                    $response->headers->set($header, $value);
+                }
+
+                return $response;
+            }
+
+            return new JsonResponse($props, 200, self::SECURITY_HEADERS);
+        };
+
+        $middleware = $this->resolveMiddlewareAliases($form->getEffectiveMiddleware());
+        if ($middleware === []) {
+            return $respond($request);
+        }
+
+        /** @var Response $response */
+        $response = (new Pipeline($this->container))
+            ->send($request)
+            ->through($middleware)
+            ->then($respond);
+
+        foreach (self::SECURITY_HEADERS as $header => $value) {
+            $response->headers->set($header, $value);
+        }
+
+        return $response;
     }
 
-    private function findDraftForHandoff(AbstractForm $form, DraftHandoffRecord $handoff): ?DraftRecord
+    private function findDraftForHandoff(AbstractForm $form, DraftHandoffRecord $handoff, ?string $driverOverride = null): ?DraftRecord
     {
-        $driverName = $form->getConfig()->getDraftDriver();
+        $driverName = $driverOverride ?? $form->getConfig()->getDraftDriver();
 
         if ($driverName === 'database') {
             if (! Str::isUuid($handoff->draftId)) {
@@ -329,7 +424,7 @@ final class DraftHandoffController
         $draftKey = new DraftKey(
             formKey: $handoff->formKey,
             ownerKey: $handoff->fromOwnerKey,
-            subjectId: null,
+            subjectId: $handoff->subjectId,
             tenantId: $handoff->tenantId,
         );
 
@@ -337,6 +432,53 @@ final class DraftHandoffController
         $driver = $this->drafts->driver($driverName);
 
         return $driver->find($draftKey, $handoff->draftId);
+    }
+
+    private function handoffInertiaComponent(): ?string
+    {
+        if (! $this->container->bound('config')) {
+            return null;
+        }
+
+        $component = $this->container->make('config')->get('form-builder.drafts.handoff_inertia_component');
+
+        return is_string($component) && trim($component) !== '' ? trim($component) : null;
+    }
+
+    /**
+     * @param  list<string>  $middleware
+     * @return list<string|Closure>
+     */
+    private function resolveMiddlewareAliases(array $middleware): array
+    {
+        if ($middleware === []) {
+            return [];
+        }
+
+        $map = [];
+        $groups = [];
+
+        if ($this->container->bound('router')) {
+            $router = $this->container->make('router');
+            $map = $router->getMiddleware();
+            $groups = $router->getMiddlewareGroups();
+        }
+
+        $resolved = [];
+        foreach ($middleware as $entry) {
+            $result = MiddlewareNameResolver::resolve($entry, $map, $groups);
+            if (is_array($result)) {
+                foreach ($result as $item) {
+                    if (is_string($item) || $item instanceof Closure) {
+                        $resolved[] = $item;
+                    }
+                }
+            } else {
+                $resolved[] = $result;
+            }
+        }
+
+        return $resolved;
     }
 
     /**

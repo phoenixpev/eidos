@@ -31,6 +31,8 @@ final class DeferredSubmissionStore
         'invalid_form',
         'max_attempts_exceeded',
         'dispatch_failed',
+        'form_closed',
+        'quota_exceeded',
     ];
 
     private readonly string $table;
@@ -399,6 +401,8 @@ final class DeferredSubmissionStore
             'invalid_form' => 'The form could not be processed.',
             'max_attempts_exceeded' => 'The submission failed after the maximum number of attempts.',
             'dispatch_failed' => 'The submission could not be queued for processing.',
+            'form_closed' => 'This form is not currently accepting submissions.',
+            'quota_exceeded' => 'This form has reached its maximum number of submissions.',
             default => 'The submission could not be processed.',
         };
     }

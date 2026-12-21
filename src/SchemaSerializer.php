@@ -140,6 +140,9 @@ final class SchemaSerializer
             'form' => $form,
             'request' => $request,
         ];
+        if ($guestLinkMeta !== null && $guestLinkMeta['guestContext'] !== []) {
+            $authContext['guestContext'] = $guestLinkMeta['guestContext'];
+        }
         if ($handoffMeta !== null && $handoffMeta['stage'] !== null) {
             $authContext['stage'] = $handoffMeta['stage'];
         }
@@ -345,6 +348,12 @@ final class SchemaSerializer
             $tokenMeta['handoffDraftId'] = $handoffMeta['draftId'];
             $tokenMeta['handoffFromOwnerKey'] = $handoffMeta['fromOwnerKey'];
             $tokenMeta['handoffStage'] = $handoffMeta['stage'];
+            if ($handoffMeta['subjectId'] !== null && $handoffMeta['subjectId'] !== '') {
+                $tokenMeta['handoffSubjectId'] = $handoffMeta['subjectId'];
+            }
+        }
+        if ($activeDraftId !== null && $activeDraftId !== '') {
+            $tokenMeta['activeDraftId'] = $activeDraftId;
         }
 
         $contextToken = ContextSigner::issue(new ContextTokenPayload(
@@ -501,6 +510,8 @@ final class SchemaSerializer
                     targetId: $reviewTarget['id'],
                     tenantId: $tenantId,
                 );
+                $unauthorizedReviewPaths = $this->getUnauthorizedPathsWithEffective($effective, $authContext);
+                $groupedComments = self::filterReviewCommentsByPaths($groupedComments, $unauthorizedReviewPaths);
             }
 
             $serializedReviews = DraftReviewSerializer::serialize(
@@ -509,6 +520,8 @@ final class SchemaSerializer
                 canReview: $config->canReview($authContext),
                 endpoint: $this->routeUrl($routePrefix, "{$formId}/reviews"),
                 lockApprovedOnChangesRequested: $config->locksApprovedOnChangesRequested(),
+                targetType: $reviewTarget['type'] ?? null,
+                targetId: $reviewTarget['id'] ?? null,
             );
 
             $payload['reviews'] = $serializedReviews['reviews'];
@@ -560,6 +573,22 @@ final class SchemaSerializer
             $this->stripUnauthorizedValuesFromNodes($nodes, $authContext, $comparisonOriginal);
             $this->stripPrunedValuesWithNodes($rawNodes, $comparisonProposed, $featureGate, $featureScope);
             $this->stripUnauthorizedValuesFromNodes($nodes, $authContext, $comparisonProposed);
+
+            $sensitiveComparisonPaths = $this->collectSecurityPathsFromNodes(
+                $rawNodes,
+                static fn (FieldContract $field): bool => $field instanceof PasswordInput
+                    || $field->isRedacted()
+                    || $field->isEncrypted()
+                    || $field->isSensitive(),
+            );
+            if ($sensitiveComparisonPaths !== []) {
+                /** @var array<string, mixed> $redactedOriginal */
+                $redactedOriginal = PathResolver::forgetAtPaths($comparisonOriginal, $sensitiveComparisonPaths);
+                $comparisonOriginal = $redactedOriginal;
+                /** @var array<string, mixed> $redactedProposed */
+                $redactedProposed = PathResolver::forgetAtPaths($comparisonProposed, $sensitiveComparisonPaths);
+                $comparisonProposed = $redactedProposed;
+            }
 
             $payload['originalValues'] = $comparisonOriginal === [] ? new stdClass : $comparisonOriginal;
             $payload['proposedValues'] = $comparisonProposed === [] ? new stdClass : $comparisonProposed;
@@ -745,10 +774,98 @@ final class SchemaSerializer
         ];
 
         $effective = $this->resolveEffectiveSchema($form, $request, $authContext);
+
+        return $this->getUnauthorizedPathsWithEffective($effective, $authContext);
+    }
+
+    /**
+     * Collect unauthorized (`canSee(false)`) and feature-pruned exact and wildcard dot paths
+     * from a pre-resolved effective schema.
+     *
+     * @param  array{
+     *     rawNodes: list<NodeContract>,
+     *     nodes: list<NodeContract>,
+     *     config: FormConfig,
+     *     version: int,
+     *     driverFingerprint: string,
+     *     prunedPaths: list<string>,
+     *     featureGate: FeatureFlagGate|null,
+     *     featureScope: mixed,
+     * }  $effective
+     * @param  array<string, mixed>  $authContext
+     * @return list<string>
+     */
+    public function getUnauthorizedPathsWithEffective(array $effective, array $authContext): array
+    {
         $paths = $effective['prunedPaths'];
         $this->collectUnauthorizedPathPatterns($effective['nodes'], $authContext, null, $paths);
 
         return array_values(array_unique($paths));
+    }
+
+    /**
+     * Filter grouped review comments against unauthorized or feature-pruned exact/wildcard dot paths.
+     *
+     * @template TComment
+     *
+     * @param  array<string, list<TComment>>  $groupedComments
+     * @param  list<string>  $blockedPaths
+     * @return array<string, list<TComment>>
+     */
+    public static function filterReviewCommentsByPaths(array $groupedComments, array $blockedPaths): array
+    {
+        if ($groupedComments === [] || $blockedPaths === []) {
+            return $groupedComments;
+        }
+
+        $patterns = [];
+        foreach ($blockedPaths as $blockedPath) {
+            $trimmed = trim($blockedPath);
+            if ($trimmed !== '') {
+                $patterns[] = explode('.', $trimmed);
+            }
+        }
+
+        if ($patterns === []) {
+            return $groupedComments;
+        }
+
+        $filtered = [];
+        foreach ($groupedComments as $fieldPath => $comments) {
+            $trimmedField = trim((string) $fieldPath);
+            if ($trimmedField === '') {
+                continue;
+            }
+
+            $fieldSegments = explode('.', $trimmedField);
+            $blocked = false;
+
+            foreach ($patterns as $patternSegments) {
+                $patternCount = count($patternSegments);
+                if (count($fieldSegments) < $patternCount) {
+                    continue;
+                }
+
+                $matched = true;
+                for ($i = 0; $i < $patternCount; $i++) {
+                    if ($patternSegments[$i] !== '*' && $patternSegments[$i] !== $fieldSegments[$i]) {
+                        $matched = false;
+                        break;
+                    }
+                }
+
+                if ($matched) {
+                    $blocked = true;
+                    break;
+                }
+            }
+
+            if (! $blocked) {
+                $filtered[$trimmedField] = $comments;
+            }
+        }
+
+        return $filtered;
     }
 
     /**
@@ -3993,7 +4110,7 @@ final class SchemaSerializer
     }
 
     /**
-     * @return array{ownerKey: string, linkId: string, singleUse: bool, expiresAt: int}|null
+     * @return array{ownerKey: string, linkId: string, singleUse: bool, expiresAt: int, guestContext: array<string, mixed>}|null
      */
     private function resolveGuestLinkAttribute(?Request $request): ?array
     {
@@ -4012,16 +4129,27 @@ final class SchemaSerializer
             return null;
         }
 
+        /** @var array<string, mixed> $guestContext */
+        $guestContext = [];
+        if (isset($raw['guestContext']) && is_array($raw['guestContext'])) {
+            foreach ($raw['guestContext'] as $k => $v) {
+                if (is_string($k)) {
+                    $guestContext[$k] = $v;
+                }
+            }
+        }
+
         return [
             'ownerKey' => $raw['ownerKey'],
             'linkId' => $raw['linkId'],
             'singleUse' => ($raw['singleUse'] ?? false) === true,
             'expiresAt' => $raw['expiresAt'],
+            'guestContext' => $guestContext,
         ];
     }
 
     /**
-     * @return array{id: string, draftId: string, stage: string|null, fromOwnerKey: string}|null
+     * @return array{id: string, draftId: string, stage: string|null, fromOwnerKey: string, subjectId: string|null}|null
      */
     private function resolveHandoffAttribute(?Request $request): ?array
     {
@@ -4043,12 +4171,16 @@ final class SchemaSerializer
         $stage = isset($raw['stage']) && is_string($raw['stage']) && trim($raw['stage']) !== ''
             ? trim($raw['stage'])
             : null;
+        $subjectId = isset($raw['subjectId']) && is_string($raw['subjectId']) && trim($raw['subjectId']) !== ''
+            ? trim($raw['subjectId'])
+            : null;
 
         return [
             'id' => $raw['id'],
             'draftId' => $raw['draftId'],
             'stage' => $stage,
             'fromOwnerKey' => $raw['fromOwnerKey'],
+            'subjectId' => $subjectId,
         ];
     }
 }

@@ -10,6 +10,7 @@ use DateTimeInterface;
 use Eidos\Forms\Forms\Config\AvailabilityConfig;
 use Eidos\Forms\Forms\Config\PartialCaptureConfig;
 use Eidos\Forms\Forms\Config\SpamConfig;
+use Illuminate\Container\Container as IlluminateContainer;
 use InvalidArgumentException;
 
 trait HasEnterpriseConfig
@@ -272,11 +273,12 @@ trait HasEnterpriseConfig
     public function reviews(
         bool $enabled = true,
         ?Closure $canReview = null,
-        bool $lockApprovedOnChangesRequested = true,
+        ?bool $lockApprovedOnChangesRequested = null,
     ): static {
         $this->reviewsEnabled = $enabled;
         $this->canReviewResolver = $canReview;
-        $this->lockApprovedOnChangesRequested = $lockApprovedOnChangesRequested;
+        $this->lockApprovedOnChangesRequested = $lockApprovedOnChangesRequested
+            ?? $this->readEnterpriseConfigBool('form-builder.reviews.lock_approved_on_changes_requested', true);
 
         return $this;
     }
@@ -326,14 +328,17 @@ trait HasEnterpriseConfig
      */
     public function partialCapture(
         bool $enabled = true,
-        int $ttlDays = 14,
+        ?int $ttlDays = null,
         array $fields = [],
         bool $onStepChange = true,
         bool $onBlur = false,
     ): static {
+        $resolvedTtlDays = $ttlDays
+            ?? $this->readEnterpriseConfigInt('form-builder.partial_capture.ttl_days', 14);
+
         $this->partialCaptureConfig = new PartialCaptureConfig(
             enabled: $enabled,
-            ttlDays: $ttlDays,
+            ttlDays: $resolvedTtlDays,
             fields: $fields,
             onStepChange: $onStepChange,
             onBlur: $onBlur,
@@ -345,5 +350,29 @@ trait HasEnterpriseConfig
     public function getPartialCaptureConfig(): ?PartialCaptureConfig
     {
         return $this->partialCaptureConfig;
+    }
+
+    private function readEnterpriseConfigBool(string $key, bool $default): bool
+    {
+        $container = IlluminateContainer::getInstance();
+        if (! $container->bound('config')) {
+            return $default;
+        }
+
+        $value = $container->make('config')->get($key, $default);
+
+        return is_bool($value) ? $value : $default;
+    }
+
+    private function readEnterpriseConfigInt(string $key, int $default): int
+    {
+        $container = IlluminateContainer::getInstance();
+        if (! $container->bound('config')) {
+            return $default;
+        }
+
+        $value = $container->make('config')->get($key, $default);
+
+        return is_int($value) ? $value : (is_numeric($value) ? (int) $value : $default);
     }
 }

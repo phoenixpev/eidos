@@ -53,6 +53,7 @@ final class AvailabilityGuard
         AvailabilityConfig $config,
         int|string|null $tenantId = null,
         ?string $actorKey = null,
+        ?string $connectionName = null,
     ): AvailabilityState {
         return $this->evaluateAt(
             formKey: $formKey,
@@ -61,6 +62,7 @@ final class AvailabilityGuard
             actorKey: $actorKey,
             now: $this->now(),
             requireActor: false,
+            connectionName: $connectionName,
         );
     }
 
@@ -75,6 +77,7 @@ final class AvailabilityGuard
         AvailabilityConfig $config,
         int|string|null $tenantId = null,
         ?string $actorKey = null,
+        ?string $connectionName = null,
     ): AvailabilityState {
         $state = $this->evaluateAt(
             formKey: $formKey,
@@ -83,6 +86,7 @@ final class AvailabilityGuard
             actorKey: $actorKey,
             now: $this->now(),
             requireActor: true,
+            connectionName: $connectionName,
         );
 
         if ($state->open) {
@@ -97,8 +101,10 @@ final class AvailabilityGuard
     }
 
     /**
-     * Atomically reserve one submission slot using a conditional SQL increment (zero TOCTOU).
+     * Atomically reserve one submission slot using an UPDATE-first conditional SQL increment.
      *
+     * Falls back to a locking read and SAVEPOINT-wrapped insertOrIgnore only on cold counter rows
+     * to avoid InnoDB S-to-X deadlocks and PostgreSQL savepoint/dead-tuple overhead on hot paths.
      * Participates in any active outer transaction so subsequent rollbacks revert the counter.
      *
      * @throws FormClosedException
@@ -109,6 +115,7 @@ final class AvailabilityGuard
         AvailabilityConfig $config,
         int|string|null $tenantId = null,
         ?string $actorKey = null,
+        ?string $connectionName = null,
     ): AvailabilityState {
         $now = $this->now();
         $windowState = $this->evaluateWindow($config, $now);
@@ -125,9 +132,6 @@ final class AvailabilityGuard
             );
         }
 
-        $normalizedFormKey = $this->validateFormKey($formKey);
-        $scope = $this->resolveScope($normalizedFormKey, $config->quotaScope, $tenantId, $actorKey);
-
         if ($maxSubmissions === 0) {
             throw new QuotaExceededException($this->buildState(
                 open: false,
@@ -137,31 +141,11 @@ final class AvailabilityGuard
             ));
         }
 
-        $connection = $this->connection();
-        $nowString = $now->format('Y-m-d H:i:s');
-        $row = [
-            'id' => Str::orderedUuid()->toString(),
-            'scope_hash' => $scope['hash'],
-            'tenant_id' => $scope['tenant_id'],
-            'form_key' => $normalizedFormKey,
-            'quota_scope' => $config->quotaScope,
-            'actor_key' => $scope['actor_key'],
-            'submission_count' => 0,
-            'max_submissions' => $maxSubmissions,
-            'created_at' => $nowString,
-            'updated_at' => $nowString,
-        ];
+        $normalizedFormKey = $this->validateFormKey($formKey);
+        $scope = $this->resolveScope($normalizedFormKey, $config->quotaScope, $tenantId, $actorKey);
 
-        try {
-            // Nested transaction emits a SAVEPOINT on PostgreSQL so a duplicate-key error cannot abort the outer transaction (SQLSTATE 25P02).
-            $connection->transaction(function () use ($connection, $row): void {
-                $connection->table($this->table)->insertOrIgnore([$row]);
-            });
-        } catch (QueryException $exception) {
-            if (! $this->isUniqueConstraintViolation($exception)) {
-                throw $exception;
-            }
-        }
+        $connection = $this->connection($connectionName);
+        $nowString = $now->format('Y-m-d H:i:s');
 
         $updated = $connection->table($this->table)
             ->where('scope_hash', $scope['hash'])
@@ -172,10 +156,77 @@ final class AvailabilityGuard
                 'updated_at' => $nowString,
             ]);
 
-        if ($updated === 0) {
-            // Locking read avoids stale MVCC snapshots under MySQL REPEATABLE READ when another tx inserted the counter row.
-            $existingCount = $this->readSubmissionCount($connection, $scope['hash'], lockForUpdate: true);
-            if ($existingCount === null) {
+        if ($updated > 0) {
+            $currentCount = $this->readSubmissionCount($connection, $scope['hash']);
+            $remaining = max(0, $maxSubmissions - ($currentCount ?? $maxSubmissions));
+
+            return $this->buildState(
+                open: true,
+                status: AvailabilityState::STATUS_OPEN,
+                config: $config,
+                remaining: $remaining,
+            );
+        }
+
+        // Locking read avoids stale MVCC snapshots under MySQL REPEATABLE READ when another tx inserted the counter row.
+        $existingCount = $this->readSubmissionCount($connection, $scope['hash'], lockForUpdate: true);
+        if ($existingCount !== null) {
+            throw new QuotaExceededException($this->buildState(
+                open: false,
+                status: AvailabilityState::STATUS_QUOTA_REACHED,
+                config: $config,
+                remaining: 0,
+            ));
+        }
+
+        $row = [
+            'id' => Str::orderedUuid()->toString(),
+            'scope_hash' => $scope['hash'],
+            'tenant_id' => $scope['tenant_id'],
+            'form_key' => $normalizedFormKey,
+            'quota_scope' => $config->quotaScope,
+            'actor_key' => $scope['actor_key'],
+            'submission_count' => 1,
+            'max_submissions' => $maxSubmissions,
+            'created_at' => $nowString,
+            'updated_at' => $nowString,
+        ];
+
+        $inserted = 0;
+        try {
+            // Nested transaction emits a SAVEPOINT on PostgreSQL so a duplicate-key error cannot abort the outer transaction (SQLSTATE 25P02).
+            $inserted = $connection->transaction(function () use ($connection, $row): int {
+                return $connection->table($this->table)->insertOrIgnore([$row]);
+            });
+        } catch (QueryException $exception) {
+            if (! $this->isUniqueConstraintViolation($exception)) {
+                throw $exception;
+            }
+            $inserted = 0;
+        }
+
+        if ($inserted > 0) {
+            return $this->buildState(
+                open: true,
+                status: AvailabilityState::STATUS_OPEN,
+                config: $config,
+                remaining: max(0, $maxSubmissions - 1),
+            );
+        }
+
+        // Concurrent insert won the cold-row race; retry the conditional UPDATE once.
+        $retried = $connection->table($this->table)
+            ->where('scope_hash', $scope['hash'])
+            ->where('submission_count', '<', $maxSubmissions)
+            ->update([
+                'submission_count' => $connection->raw('submission_count + 1'),
+                'max_submissions' => $maxSubmissions,
+                'updated_at' => $nowString,
+            ]);
+
+        if ($retried === 0) {
+            $afterRaceCount = $this->readSubmissionCount($connection, $scope['hash'], lockForUpdate: true);
+            if ($afterRaceCount === null) {
                 throw new RuntimeException(
                     "Failed to initialize quota counter row in [{$this->table}] for form [{$normalizedFormKey}].",
                 );
@@ -207,6 +258,7 @@ final class AvailabilityGuard
         ?string $actorKey,
         DateTimeImmutable $now,
         bool $requireActor,
+        ?string $connectionName = null,
     ): AvailabilityState {
         $windowState = $this->evaluateWindow($config, $now);
         if ($windowState !== null) {
@@ -222,31 +274,6 @@ final class AvailabilityGuard
             );
         }
 
-        $normalizedFormKey = $this->validateFormKey($formKey);
-
-        if (! $requireActor) {
-            if ($maxSubmissions === 0) {
-                return $this->buildState(
-                    open: false,
-                    status: AvailabilityState::STATUS_QUOTA_REACHED,
-                    config: $config,
-                    remaining: 0,
-                );
-            }
-
-            if ($config->quotaScope === AvailabilityConfig::SCOPE_PER_USER
-                && $this->normalizeActorKey($actorKey) === null
-            ) {
-                return $this->buildState(
-                    open: true,
-                    status: AvailabilityState::STATUS_OPEN,
-                    config: $config,
-                );
-            }
-        }
-
-        $scope = $this->resolveScope($normalizedFormKey, $config->quotaScope, $tenantId, $actorKey);
-
         if ($maxSubmissions === 0) {
             return $this->buildState(
                 open: false,
@@ -256,7 +283,22 @@ final class AvailabilityGuard
             );
         }
 
-        $count = $this->readSubmissionCount($this->connection(), $scope['hash']) ?? 0;
+        $normalizedFormKey = $this->validateFormKey($formKey);
+
+        if (! $requireActor
+            && $config->quotaScope === AvailabilityConfig::SCOPE_PER_USER
+            && $this->normalizeActorKey($actorKey) === null
+        ) {
+            return $this->buildState(
+                open: true,
+                status: AvailabilityState::STATUS_OPEN,
+                config: $config,
+            );
+        }
+
+        $scope = $this->resolveScope($normalizedFormKey, $config->quotaScope, $tenantId, $actorKey);
+
+        $count = $this->readSubmissionCount($this->connection($connectionName), $scope['hash']) ?? 0;
         $remaining = max(0, $maxSubmissions - $count);
 
         if ($remaining <= 0) {
@@ -380,13 +422,13 @@ final class AvailabilityGuard
         return null;
     }
 
-    private function connection(): ConnectionInterface
+    private function connection(?string $connectionName = null): ConnectionInterface
     {
         if ($this->db === null) {
             throw new RuntimeException('A database connection resolver is required to evaluate or reserve submission quotas.');
         }
 
-        return $this->db->connection();
+        return $this->db->connection($connectionName);
     }
 
     private function now(): DateTimeImmutable

@@ -102,6 +102,7 @@ return [
         'handoff_invalid' => 'This draft handoff link is invalid or has expired.',
         'handoff_forbidden' => 'You are not allowed to access this draft handoff.',
         'review_forbidden' => 'You are not allowed to review this form.',
+        'review_not_found' => 'The requested review comment could not be found.',
         'partial_capture_disabled' => 'Partial submission capture is not enabled for this form.',
     ],
 
@@ -115,5 +116,7 @@ return [
         'invalid_form' => 'The form could not be processed.',
         'max_attempts_exceeded' => 'The submission failed after the maximum number of attempts.',
         'dispatch_failed' => 'The submission could not be queued for processing.',
+        'form_closed' => 'This form is not currently accepting submissions.',
+        'quota_exceeded' => 'This form has reached its maximum number of submissions.',
     ],
 ];

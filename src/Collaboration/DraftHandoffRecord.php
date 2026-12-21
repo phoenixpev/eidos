@@ -21,6 +21,7 @@ final readonly class DraftHandoffRecord
         public string $expiresAt,
         public ?string $claimedAt,
         public string $createdAt,
+        public ?string $subjectId = null,
     ) {}
 
     public function isExpired(?DateTimeInterface $now = null): bool
@@ -45,6 +46,7 @@ final readonly class DraftHandoffRecord
      *     tenantId: string|null,
      *     draftId: string,
      *     formKey: string,
+     *     subjectId: string|null,
      *     stage: string|null,
      *     fromOwnerKey: string,
      *     toOwnerKey: string|null,
@@ -61,6 +63,7 @@ final readonly class DraftHandoffRecord
             'tenantId' => $this->tenantId,
             'draftId' => $this->draftId,
             'formKey' => $this->formKey,
+            'subjectId' => $this->subjectId,
             'stage' => $this->stage,
             'fromOwnerKey' => $this->fromOwnerKey,
             'toOwnerKey' => $this->toOwnerKey,

@@ -6,6 +6,7 @@ namespace Eidos\Forms\Compliance;
 
 use Carbon\CarbonImmutable;
 use DateTimeInterface;
+use Eidos\Forms\Conditions\HiddenStateCleaner;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Fields\Checkbox;
@@ -88,10 +89,26 @@ final class ConsentSnapshotRecorder
      * @param  list<NodeContract>  $nodes
      * @param  array<string, mixed>  $submittedValues
      * @param  array<string, mixed>  $interpolationData
+     * @param  array<string, mixed>  $authContext
+     * @param  list<string>  $redactedPaths
      * @return list<array{field: string, accepted: bool, wording: string, label: string|null}>
      */
-    public function collectConsents(array $nodes, array $submittedValues, array $interpolationData = []): array
-    {
+    public function collectConsents(
+        array $nodes,
+        array $submittedValues,
+        array $interpolationData = [],
+        array $authContext = [],
+        array $redactedPaths = [],
+    ): array {
+        $hiddenPaths = (new HiddenStateCleaner)->hiddenPaths($nodes, $submittedValues, $authContext, isSubmit: true);
+        /** @var array<string, true> $hiddenLookup */
+        $hiddenLookup = [];
+        foreach ($hiddenPaths as $hiddenPath) {
+            if ($hiddenPath !== '') {
+                $hiddenLookup[$hiddenPath] = true;
+            }
+        }
+
         /** @var list<array{field: string, accepted: bool, wording: string, label: string|null}> $collected */
         $collected = [];
 
@@ -103,6 +120,9 @@ final class ConsentSnapshotRecorder
             framePrefixes: [],
             currentPrefix: null,
             collected: $collected,
+            authContext: $authContext,
+            redactedPaths: $redactedPaths,
+            hiddenLookup: $hiddenLookup,
         );
 
         return $collected;
@@ -128,6 +148,8 @@ final class ConsentSnapshotRecorder
         ?string $userAgent,
         array $consents,
         ?DateTimeInterface $submittedAt = null,
+        ?string $connectionName = null,
+        ?string $preHashedIp = null,
     ): ConsentSnapshot {
         $id = Str::orderedUuid()->toString();
         $tenantIdString = $tenantId !== null ? (string) $tenantId : null;
@@ -135,7 +157,9 @@ final class ConsentSnapshotRecorder
         $normalizedIdempotencyKey = ($idempotencyKey !== null && $idempotencyKey !== '')
             ? $idempotencyKey
             : null;
-        $ipHash = $this->hashIp($ipAddress);
+        $ipHash = ($preHashedIp !== null && $preHashedIp !== '')
+            ? $preHashedIp
+            : $this->hashIp($ipAddress);
         $truncatedUserAgent = $this->truncateUserAgent($userAgent);
         $encodedConsents = json_encode(
             $consents,
@@ -148,7 +172,7 @@ final class ConsentSnapshotRecorder
         $dbTimestamp = $submittedUtc->format('Y-m-d H:i:s');
         $isoTimestamp = $submittedUtc->format(DateTimeInterface::ATOM);
 
-        $this->resolveConnection()->table($this->table)->insert([
+        $this->resolveConnection($connectionName)->table($this->table)->insert([
             'id' => $id,
             'tenant_id' => $tenantIdString,
             'form_key' => $formKey,
@@ -189,6 +213,9 @@ final class ConsentSnapshotRecorder
      * @param  list<array<string, mixed>>  $interpolationFrames
      * @param  list<string>  $framePrefixes
      * @param  list<array{field: string, accepted: bool, wording: string, label: string|null}>  $collected
+     * @param  array<string, mixed>  $authContext
+     * @param  list<string>  $redactedPaths
+     * @param  array<string, true>  $hiddenLookup
      */
     private function walkNodes(
         array $nodes,
@@ -198,8 +225,15 @@ final class ConsentSnapshotRecorder
         array $framePrefixes,
         ?string $currentPrefix,
         array &$collected,
+        array $authContext,
+        array $redactedPaths,
+        array $hiddenLookup,
     ): void {
         foreach ($nodes as $node) {
+            if (! $this->nodeCanBeSeen($node, $authContext)) {
+                continue;
+            }
+
             if ($node instanceof BlockBuilder) {
                 $this->walkBlockBuilder(
                     blockBuilder: $node,
@@ -209,6 +243,9 @@ final class ConsentSnapshotRecorder
                     framePrefixes: $framePrefixes,
                     currentPrefix: $currentPrefix,
                     collected: $collected,
+                    authContext: $authContext,
+                    redactedPaths: $redactedPaths,
+                    hiddenLookup: $hiddenLookup,
                 );
 
                 continue;
@@ -223,6 +260,9 @@ final class ConsentSnapshotRecorder
                     framePrefixes: $framePrefixes,
                     currentPrefix: $currentPrefix,
                     collected: $collected,
+                    authContext: $authContext,
+                    redactedPaths: $redactedPaths,
+                    hiddenLookup: $hiddenLookup,
                 );
 
                 continue;
@@ -239,6 +279,9 @@ final class ConsentSnapshotRecorder
                     framePrefixes: $framePrefixes,
                     currentPrefix: $nextPrefix,
                     collected: $collected,
+                    authContext: $authContext,
+                    redactedPaths: $redactedPaths,
+                    hiddenLookup: $hiddenLookup,
                 );
 
                 continue;
@@ -255,6 +298,8 @@ final class ConsentSnapshotRecorder
                 interpolationFrames: $interpolationFrames,
                 framePrefixes: $framePrefixes,
                 currentPrefix: $currentPrefix,
+                redactedPaths: $redactedPaths,
+                hiddenLookup: $hiddenLookup,
             );
 
             if ($entry !== null) {
@@ -269,6 +314,9 @@ final class ConsentSnapshotRecorder
      * @param  list<array<string, mixed>>  $interpolationFrames
      * @param  list<string>  $framePrefixes
      * @param  list<array{field: string, accepted: bool, wording: string, label: string|null}>  $collected
+     * @param  array<string, mixed>  $authContext
+     * @param  list<string>  $redactedPaths
+     * @param  array<string, true>  $hiddenLookup
      */
     private function walkBlockBuilder(
         BlockBuilder $blockBuilder,
@@ -278,9 +326,12 @@ final class ConsentSnapshotRecorder
         array $framePrefixes,
         ?string $currentPrefix,
         array &$collected,
+        array $authContext,
+        array $redactedPaths,
+        array $hiddenLookup,
     ): void {
         $containerPath = $this->joinPrefix($currentPrefix, $blockBuilder->getName());
-        if ($containerPath === null) {
+        if ($containerPath === null || $this->isPathHidden($containerPath, $hiddenLookup)) {
             return;
         }
 
@@ -303,11 +354,15 @@ final class ConsentSnapshotRecorder
             }
 
             $block = $blockBuilder->getBlock($blockType);
-            if ($block === null) {
+            if ($block === null || ! $block->canBeSeen($authContext)) {
                 continue;
             }
 
             $nextPrefix = "{$containerPath}.{$index}.{$dataKey}";
+            if ($this->isPathHidden($nextPrefix, $hiddenLookup)) {
+                continue;
+            }
+
             $nextInterpolationFrames = $this->pushInterpolationFrame(
                 interpolationData: $interpolationData,
                 interpolationFrames: $interpolationFrames,
@@ -322,6 +377,9 @@ final class ConsentSnapshotRecorder
                 framePrefixes: [...$framePrefixes, $nextPrefix],
                 currentPrefix: $nextPrefix,
                 collected: $collected,
+                authContext: $authContext,
+                redactedPaths: $redactedPaths,
+                hiddenLookup: $hiddenLookup,
             );
         }
     }
@@ -332,6 +390,9 @@ final class ConsentSnapshotRecorder
      * @param  list<array<string, mixed>>  $interpolationFrames
      * @param  list<string>  $framePrefixes
      * @param  list<array{field: string, accepted: bool, wording: string, label: string|null}>  $collected
+     * @param  array<string, mixed>  $authContext
+     * @param  list<string>  $redactedPaths
+     * @param  array<string, true>  $hiddenLookup
      */
     private function walkRepeater(
         ContainerContract $repeater,
@@ -341,9 +402,12 @@ final class ConsentSnapshotRecorder
         array $framePrefixes,
         ?string $currentPrefix,
         array &$collected,
+        array $authContext,
+        array $redactedPaths,
+        array $hiddenLookup,
     ): void {
         $containerPath = $this->joinPrefix($currentPrefix, $repeater->getName());
-        if ($containerPath === null) {
+        if ($containerPath === null || $this->isPathHidden($containerPath, $hiddenLookup)) {
             return;
         }
 
@@ -362,6 +426,10 @@ final class ConsentSnapshotRecorder
             }
 
             $nextPrefix = "{$containerPath}.{$index}";
+            if ($this->isPathHidden($nextPrefix, $hiddenLookup)) {
+                continue;
+            }
+
             $nextInterpolationFrames = $this->pushInterpolationFrame(
                 interpolationData: $interpolationData,
                 interpolationFrames: $interpolationFrames,
@@ -376,6 +444,9 @@ final class ConsentSnapshotRecorder
                 framePrefixes: [...$framePrefixes, $nextPrefix],
                 currentPrefix: $nextPrefix,
                 collected: $collected,
+                authContext: $authContext,
+                redactedPaths: $redactedPaths,
+                hiddenLookup: $hiddenLookup,
             );
         }
     }
@@ -385,6 +456,8 @@ final class ConsentSnapshotRecorder
      * @param  array<string, mixed>  $interpolationData
      * @param  list<array<string, mixed>>  $interpolationFrames
      * @param  list<string>  $framePrefixes
+     * @param  list<string>  $redactedPaths
+     * @param  array<string, true>  $hiddenLookup
      * @return array{field: string, accepted: bool, wording: string, label: string|null}|null
      */
     private function extractCheckboxConsent(
@@ -394,9 +467,11 @@ final class ConsentSnapshotRecorder
         array $interpolationFrames,
         array $framePrefixes,
         ?string $currentPrefix,
+        array $redactedPaths,
+        array $hiddenLookup,
     ): ?array {
         $path = $this->resolveFieldPath($checkbox, $currentPrefix);
-        if ($path === '') {
+        if ($path === '' || $this->isPathHidden($path, $hiddenLookup)) {
             return null;
         }
 
@@ -425,6 +500,7 @@ final class ConsentSnapshotRecorder
             template: $template,
             state: $interpolationData,
             frames: $interpolationFrames,
+            redactedPaths: $redactedPaths,
             framePrefixes: $framePrefixes,
         );
 
@@ -437,6 +513,38 @@ final class ConsentSnapshotRecorder
             'wording' => $wording,
             'label' => $rawLabel,
         ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $authContext
+     */
+    private function nodeCanBeSeen(NodeContract $node, array $authContext): bool
+    {
+        return ! method_exists($node, 'canBeSeen') || $node->canBeSeen($authContext) !== false;
+    }
+
+    /**
+     * @param  array<string, true>  $hiddenLookup
+     */
+    private function isPathHidden(string $path, array $hiddenLookup): bool
+    {
+        if ($hiddenLookup === []) {
+            return false;
+        }
+
+        if (isset($hiddenLookup[$path])) {
+            return true;
+        }
+
+        $segments = explode('.', $path);
+        while (count($segments) > 1) {
+            array_pop($segments);
+            if (isset($hiddenLookup[implode('.', $segments)])) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -550,20 +658,20 @@ final class ConsentSnapshotRecorder
         throw new RuntimeException('A non-empty IP hash salt (form-builder.compliance.ip_hash_salt or app.key) is required to hash consent snapshot IP addresses.');
     }
 
-    private function resolveConnection(): ConnectionInterface
+    private function resolveConnection(?string $connectionName = null): ConnectionInterface
     {
         if ($this->db !== null) {
-            return $this->db->connection();
+            return $this->db->connection($connectionName);
         }
 
         $container = IlluminateContainer::getInstance();
 
         if ($container->bound(ConnectionResolverInterface::class)) {
-            return $container->make(ConnectionResolverInterface::class)->connection();
+            return $container->make(ConnectionResolverInterface::class)->connection($connectionName);
         }
 
         if ($container->bound('db')) {
-            return $container->make('db')->connection();
+            return $container->make('db')->connection($connectionName);
         }
 
         throw new RuntimeException('A database ConnectionResolverInterface is required to record consent snapshots.');

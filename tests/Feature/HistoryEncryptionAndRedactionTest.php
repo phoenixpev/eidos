@@ -818,3 +818,26 @@ it('binds FormLogRedactionTap without capturing the registration container so Oc
     $containerProp = $ref->getProperty('container');
     expect($containerProp->getValue($processor))->toBeNull();
 });
+
+it('redacts X-Form-Guest-Token, guestToken, and handoffToken keys in RedactingLogProcessor', function (): void {
+    $processor = new RedactingLogProcessor;
+    $record = $processor([
+        'context' => [
+            'X-Form-Guest-Token' => 'secret-guest-header',
+            'guestToken' => 'secret-guest-token',
+            'guest_token' => 'secret-guest-snake',
+            'handoffToken' => 'secret-handoff-token',
+            'handoff_token' => 'secret-handoff-snake',
+            'safe' => 'visible',
+        ],
+    ]);
+
+    expect($record['context'])->toBe([
+        'X-Form-Guest-Token' => '[REDACTED]',
+        'guestToken' => '[REDACTED]',
+        'guest_token' => '[REDACTED]',
+        'handoffToken' => '[REDACTED]',
+        'handoff_token' => '[REDACTED]',
+        'safe' => 'visible',
+    ]);
+});

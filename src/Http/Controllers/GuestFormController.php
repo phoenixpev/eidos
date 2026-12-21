@@ -79,7 +79,28 @@ final class GuestFormController
             );
         }
 
-        if (! $form->getConfig()->allowsGuestLinks()) {
+        $guestContext = is_array($payload->meta['guestContext'] ?? null)
+            ? $payload->meta['guestContext']
+            : [];
+
+        $authContext = [
+            'user' => $request->user(),
+            'record' => $form->getRecord(),
+            'form' => $form,
+            'request' => $request,
+            'guestContext' => $guestContext,
+        ];
+
+        $serializer = $this->container->make(SchemaSerializer::class);
+        $effective = $serializer->resolveEffectiveSchema(
+            form: $form,
+            request: $request,
+            context: $authContext,
+            tenantId: $payload->tenantId,
+            resolveTenant: false,
+        );
+
+        if (! $effective['config']->allowsGuestLinks()) {
             return $this->errorResponse(
                 'guest_link_disabled',
                 'form-builder::form-builder.errors.guest_link_disabled',
@@ -118,9 +139,14 @@ final class GuestFormController
             'linkId' => $linkId,
             'singleUse' => $singleUse,
             'expiresAt' => $payload->expiresAt,
+            'guestContext' => $guestContext,
         ]);
 
-        $props = $this->container->make(SchemaSerializer::class)->serialize($form, $request);
+        $props = $serializer->serialize(
+            form: $form,
+            request: $request,
+            preResolvedEffective: $effective,
+        );
 
         $inertiaComponent = $this->guestInertiaComponent();
         if (

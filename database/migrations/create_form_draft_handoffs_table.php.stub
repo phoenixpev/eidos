@@ -15,6 +15,7 @@ return new class extends Migration
             $table->string('tenant_id', 64)->nullable();
             $table->uuid('draft_id')->index();
             $table->string('form_key', 120);
+            $table->string('subject_id', 120)->nullable();
             $table->string('stage', 64)->nullable();
             $table->string('from_owner_key', 160);
             $table->string('to_owner_key', 160)->nullable();

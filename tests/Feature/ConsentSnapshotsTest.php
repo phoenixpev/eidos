@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Carbon\CarbonImmutable;
 use Eidos\Forms\Compliance\ConsentSnapshotRecorder;
+use Eidos\Forms\Conditions\Condition;
 use Eidos\Forms\Contracts\TenantResolverContract;
 use Eidos\Forms\Fields\Checkbox;
 use Eidos\Forms\Fields\TextInput;
@@ -525,4 +526,72 @@ it('writes zero rows when form opts out of captureConsentSnapshot() or has no co
         ->assertOk();
 
     expect(DB::table('form_consent_snapshots')->count())->toBe(0);
+});
+
+it('skips unauthorized and conditionally hidden consent checkboxes and redacts sensitive piped values', function (): void {
+    $recorder = $this->app->make(ConsentSnapshotRecorder::class);
+
+    $nodes = [
+        TextInput::make('full_name'),
+        TextInput::make('ssn')->sensitive(),
+        TextInput::make('plan'),
+        Checkbox::make('visible_consent')
+            ->label('Visible Consent')
+            ->consentText('I, {{ full_name }}, confirm SSN={{ ssn }}.')
+            ->captureConsentSnapshot(),
+        Checkbox::make('unauthorized_consent')
+            ->label('Unauthorized')
+            ->canSee(static fn (array $ctx): bool => ($ctx['role'] ?? null) === 'admin')
+            ->captureConsentSnapshot(),
+        Checkbox::make('conditional_consent')
+            ->label('Enterprise Only')
+            ->visibleWhen(Condition::equals('plan', 'enterprise'))
+            ->captureConsentSnapshot(),
+    ];
+
+    $collected = $recorder->collectConsents(
+        nodes: $nodes,
+        submittedValues: [
+            'full_name' => 'Ada',
+            'ssn' => '123-45-6789',
+            'plan' => 'free',
+            'visible_consent' => true,
+            'unauthorized_consent' => false,
+            'conditional_consent' => false,
+        ],
+        interpolationData: [
+            'full_name' => 'Ada',
+            'ssn' => '123-45-6789',
+            'plan' => 'free',
+        ],
+        authContext: ['role' => 'user'],
+        redactedPaths: ['ssn'],
+    );
+
+    expect($collected)->toBe([
+        [
+            'field' => 'visible_consent',
+            'accepted' => true,
+            'wording' => 'I, Ada, confirm SSN=.',
+            'label' => 'Visible Consent',
+        ],
+    ]);
+
+    // Pre-hashed IP is persisted verbatim without double-hashing.
+    $preHashed = str_repeat('a', 64);
+    $snapshot = $recorder->record(
+        tenantId: null,
+        formKey: 'consent-prehashed',
+        formClass: ConsentTestNoCheckboxForm::class,
+        formVersion: 1,
+        subjectType: null,
+        subjectId: null,
+        ownerKey: 'user:1',
+        idempotencyKey: null,
+        ipAddress: null,
+        userAgent: 'Test/1.0',
+        consents: $collected,
+        preHashedIp: $preHashed,
+    );
+    expect($snapshot->ipHash)->toBe($preHashed);
 });
