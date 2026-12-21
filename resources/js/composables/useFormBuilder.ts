@@ -364,6 +364,8 @@ export function useFormBuilder(
     const localErrors = ref<Record<string, string[]>>({});
     const activeActionName = shallowRef<string | null>(null);
     const activeStep = shallowRef<string | null>(null);
+    const pendingConfirmAction = shallowRef<ActionSchema | null>(null);
+    let confirmingPending = false;
 
     const liveValidationTimers = new Map<string, ReturnType<typeof setTimeout>>();
     const pendingValidateResolvers = new Set<(ok: boolean) => void>();
@@ -942,6 +944,9 @@ export function useFormBuilder(
             }
         }
         dirtyGuard.resetBypass();
+        if (!confirmingPending) {
+            pendingConfirmAction.value = null;
+        }
     }
 
     function applyPostSubmit(behavior: PostSubmitBehavior, action: ActionSchema | null | undefined, pageArg: unknown): void {
@@ -1336,6 +1341,40 @@ export function useFormBuilder(
         reset();
     }
 
+    async function requestAction(action: ActionSchema): Promise<void> {
+        if (action.confirm) {
+            if (pendingConfirmAction.value !== null) {
+                return;
+            }
+            pendingConfirmAction.value = action;
+            return;
+        }
+        await executeAction(action);
+    }
+
+    async function confirmPendingAction(): Promise<void> {
+        const action = pendingConfirmAction.value;
+        if (!action || confirmingPending) {
+            return;
+        }
+        confirmingPending = true;
+        try {
+            await executeAction(action);
+        } finally {
+            confirmingPending = false;
+            if (pendingConfirmAction.value === action) {
+                pendingConfirmAction.value = null;
+            }
+        }
+    }
+
+    function cancelPendingAction(): void {
+        if (confirmingPending) {
+            return;
+        }
+        pendingConfirmAction.value = null;
+    }
+
     async function executeAction(action: ActionSchema): Promise<void> {
         switch (action.type) {
             case 'submit':
@@ -1414,6 +1453,7 @@ export function useFormBuilder(
                 controller.abort();
             }
             pendingDraftAborts.clear();
+            pendingConfirmAction.value = null;
         });
     }
 
@@ -1437,6 +1477,7 @@ export function useFormBuilder(
         currentStepIndex,
         availableDrafts: readonly(availableDrafts),
         activeDraftId: readonly(activeDraftId),
+        pendingConfirmAction: computed(() => pendingConfirmAction.value),
         autosave,
         emitEvent,
         getValue,
@@ -1465,6 +1506,9 @@ export function useFormBuilder(
         deleteDraft,
         discardDraft,
         refreshDrafts,
+        requestAction,
+        confirmPendingAction,
+        cancelPendingAction,
         executeAction,
         bypassDirtyGuard: dirtyGuard.bypass,
         snapshotValues: () => cloneValue(values) as DeepReadonly<Record<string, unknown>>,

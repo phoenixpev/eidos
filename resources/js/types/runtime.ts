@@ -137,6 +137,7 @@ export interface FormBuilderRuntime {
     currentStepIndex: ComputedRef<number>;
     availableDrafts: Readonly<Ref<readonly DraftSummary[]>>;
     activeDraftId: Readonly<Ref<string | null>>;
+    pendingConfirmAction: Readonly<Ref<ActionSchema | null>>;
     autosave: AutosaveController;
     emitEvent: FormBuilderEventEmitter;
     getValue: (path: string) => unknown;
@@ -177,6 +178,9 @@ export interface FormBuilderRuntime {
     deleteDraft: (draftId: string) => Promise<boolean>;
     discardDraft: () => Promise<void>;
     refreshDrafts: () => Promise<readonly DraftSummary[]>;
+    requestAction: (action: ActionSchema) => Promise<void>;
+    confirmPendingAction: () => Promise<void>;
+    cancelPendingAction: () => void;
     executeAction: (action: ActionSchema) => Promise<void>;
     bypassDirtyGuard: () => void;
     snapshotValues: () => DeepReadonly<Record<string, unknown>>;

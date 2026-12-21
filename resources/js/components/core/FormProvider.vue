@@ -96,7 +96,7 @@ export function createMergedRegistry(
 </script>
 
 <script setup lang="ts">
-import { computed, provide, useSlots } from 'vue';
+import { computed, provide, useSlots, useTemplateRef } from 'vue';
 import {
     provideFormBuilderPlugin,
     provideFormRuntime,
@@ -104,8 +104,10 @@ import {
     useFormBuilderRegistry,
 } from '../../composables/context';
 import { useFormBuilder } from '../../composables/useFormBuilder';
+import { useFormShortcuts } from '../../composables/useFormShortcuts';
 import { DATA_SLOT, DEFAULT_BASE_HEADING_LEVEL } from '../../registry/constants';
 import type { FormBuilderEvents, FormSchema } from '../../types';
+import ConfirmModal from '../actions/ConfirmModal.vue';
 
 const props = defineProps<{
     schema: FormSchema;
@@ -171,11 +173,50 @@ const runtime = useFormBuilder(() => props.schema, {
             case 'submit-error':
                 emit('submit-error', args[0] as FormBuilderEvents['submit-error'][0]);
                 break;
+            case 'shortcut-triggered':
+                emit('shortcut-triggered', args[0] as FormBuilderEvents['shortcut-triggered'][0]);
+                break;
         }
     },
 });
 
 provideFormRuntime(runtime);
+
+const formEl = useTemplateRef<HTMLFormElement>('formEl');
+
+useFormShortcuts({
+    target: formEl,
+    runtime,
+});
+
+const pendingConfirmAction = computed(() => runtime.pendingConfirmAction.value);
+
+const isPendingConfirmLoading = computed<boolean>(() => {
+    const action = pendingConfirmAction.value;
+    if (!action) {
+        return false;
+    }
+    if (action.type === 'submit' || (action.type === 'custom' && action.url)) {
+        return runtime.submitting.value;
+    }
+    if (action.type === 'save_draft' || action.type === 'discard_draft') {
+        return runtime.savingDraft.value;
+    }
+    if (action.type === 'next_step') {
+        return runtime.validating.value;
+    }
+    return false;
+});
+
+function handleConfirmOpenChange(nextOpen: boolean): void {
+    if (!nextOpen) {
+        runtime.cancelPendingAction();
+    }
+}
+
+function handleConfirmPendingAction(): void {
+    void runtime.confirmPendingAction();
+}
 
 const slotScope = computed(() => ({
     form: runtime,
@@ -199,6 +240,7 @@ defineExpose({
 
 <template>
     <form
+        ref="formEl"
         :data-form-id="props.schema.id"
         :data-form-state="runtime.formState.value"
         :data-slot="DATA_SLOT.formRoot"
@@ -206,5 +248,19 @@ defineExpose({
         @submit.prevent="runtime.submit()"
     >
         <slot v-bind="slotScope" />
+
+        <ConfirmModal
+            v-if="props.schema.mode !== 'view'"
+            :open="pendingConfirmAction !== null"
+            :title="pendingConfirmAction?.confirm?.title ?? ''"
+            :description="pendingConfirmAction?.confirm?.description ?? ''"
+            :confirm-label="pendingConfirmAction?.confirm?.confirmLabel ?? 'Confirm'"
+            :cancel-label="pendingConfirmAction?.confirm?.cancelLabel ?? 'Cancel'"
+            :destructive="pendingConfirmAction?.confirm?.destructive ?? false"
+            :loading="isPendingConfirmLoading"
+            @update:open="handleConfirmOpenChange"
+            @confirm="handleConfirmPendingAction"
+            @cancel="runtime.cancelPendingAction()"
+        />
     </form>
 </template>
