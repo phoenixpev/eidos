@@ -1,4 +1,4 @@
-import { effectScope, shallowRef } from 'vue';
+import { computed, effectScope, shallowRef } from 'vue';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useFormShortcuts } from '@/composables/useFormShortcuts';
 import type { ActionSchema, FormBuilderRuntime, FormSchema, StepRuntimeState } from '@/types';
@@ -115,6 +115,7 @@ function makeMockRuntime(
     const runtime = {
         schema,
         values: overrides.values ?? {},
+        computedVariables: computed<Record<string, unknown>>(() => ({})),
         submitting,
         validating,
         savingDraft,
