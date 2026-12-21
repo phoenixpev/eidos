@@ -135,7 +135,7 @@ final class SchemaArchive implements SchemaArchiveContract
         $formVersion = $compiled['formVersion'];
 
         $finalize = function () use ($cache, $cacheKey, $ttl, $inserted, $hash, $formId, $formVersion): void {
-            if ($cache !== null && $ttl !== null) {
+            if ($cache !== null) {
                 $cache->put($cacheKey, true, $ttl);
             }
 
