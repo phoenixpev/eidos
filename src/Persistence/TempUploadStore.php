@@ -181,42 +181,42 @@ final class TempUploadStore
             && $mime !== 'image/svg+xml'
             && ($resizeMaxWidth !== null || $resizeMaxHeight !== null || $convertToWebp || $stripExif);
 
-        if ($shouldProcess) {
-            $processed = $this->imageProcessor()->process(
-                sourcePath: $realPath,
-                maxWidth: $resizeMaxWidth,
-                maxHeight: $resizeMaxHeight,
-                convertToWebp: $convertToWebp,
-                webpQuality: $webpQuality,
-                stripExif: $stripExif,
-            );
-
-            if ($processed['transformed']) {
-                $processedPath = $processed['path'];
-                $width = $processed['width'];
-                $height = $processed['height'];
-                $mime = $processed['mime'];
-                $size = $processed['size'];
-                $storageExt = $this->resolveSafeStorageExtension($processed['extension'], $storageExt);
-            }
-        }
-
-        $normalizedTenantId = TenantContext::normalize($tenantId);
-        $tenantSegment = TenantContext::pathSegment($normalizedTenantId);
-
-        $tempDisk = $disk !== null && $disk !== '' ? $disk : $this->defaultTempDisk();
-        $baseTempDir = $this->normalizeDirectory($directory !== null && $directory !== '' ? $directory : $this->defaultTempDirectory());
-        $tempDir = $tenantSegment !== null ? $this->normalizePath($baseTempDir.'/'.$tenantSegment) : $baseTempDir;
-
-        $uuid = Str::uuid()->toString();
-        $token = 'tmp_'.$uuid;
-        $storedPath = $this->normalizePath($tempDir.'/'.$uuid.($storageExt !== '' ? '.'.$storageExt : ''));
-        $metaPath = $this->normalizePath($tempDir.'/'.$uuid.'.meta.json');
-
-        $storage = Storage::disk($tempDisk);
-        $readPath = $processedPath ?? $realPath;
-
         try {
+            if ($shouldProcess) {
+                $processed = $this->imageProcessor()->process(
+                    sourcePath: $realPath,
+                    maxWidth: $resizeMaxWidth,
+                    maxHeight: $resizeMaxHeight,
+                    convertToWebp: $convertToWebp,
+                    webpQuality: $webpQuality,
+                    stripExif: $stripExif,
+                );
+
+                if ($processed['transformed']) {
+                    $processedPath = $processed['path'];
+                    $width = $processed['width'];
+                    $height = $processed['height'];
+                    $mime = $processed['mime'];
+                    $size = $processed['size'];
+                    $storageExt = $this->resolveSafeStorageExtension($processed['extension'], $storageExt);
+                }
+            }
+
+            $normalizedTenantId = TenantContext::normalize($tenantId);
+            $tenantSegment = TenantContext::pathSegment($normalizedTenantId);
+
+            $tempDisk = $disk !== null && $disk !== '' ? $disk : $this->defaultTempDisk();
+            $baseTempDir = $this->normalizeDirectory($directory !== null && $directory !== '' ? $directory : $this->defaultTempDirectory());
+            $tempDir = $tenantSegment !== null ? $this->normalizePath($baseTempDir.'/'.$tenantSegment) : $baseTempDir;
+
+            $uuid = Str::uuid()->toString();
+            $token = 'tmp_'.$uuid;
+            $storedPath = $this->normalizePath($tempDir.'/'.$uuid.($storageExt !== '' ? '.'.$storageExt : ''));
+            $metaPath = $this->normalizePath($tempDir.'/'.$uuid.'.meta.json');
+
+            $storage = Storage::disk($tempDisk);
+            $readPath = $processedPath ?? $realPath;
+
             $stream = fopen($readPath, 'rb');
             if ($stream === false) {
                 throw ValidationException::withMessages([

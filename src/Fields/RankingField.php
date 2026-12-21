@@ -20,7 +20,7 @@ class RankingField extends AbstractOptionField implements ProvidesFakeData, Prov
         return 'ranking';
     }
 
-    public function allowTies(bool $allow = false): static
+    public function allowTies(bool $allow = true): static
     {
         $this->allowTies = $allow;
 

@@ -105,6 +105,69 @@ final class MediaPromotionCoordinator
     ): array {
         $mediaAdapter = $this->resolveAdapter($adapter);
 
+        if ($transactions->isActive()) {
+            /** @var list<MediaReference> $promoted */
+            $promoted = $transactions->run(
+                fn (): array => $this->runPromoteBatch(
+                    tokens: $tokens,
+                    ownerKey: $ownerKey,
+                    formId: $formId,
+                    fieldPath: $fieldPath,
+                    disk: $disk,
+                    directory: $directory,
+                    transactions: $transactions,
+                    mediaAdapter: $mediaAdapter,
+                    tenantId: $tenantId,
+                    model: $model,
+                    adapter: $adapter,
+                    collection: $collection,
+                    customProperties: $customProperties,
+                    rollbackManually: false,
+                ),
+            );
+
+            return $promoted;
+        }
+
+        return $this->runPromoteBatch(
+            tokens: $tokens,
+            ownerKey: $ownerKey,
+            formId: $formId,
+            fieldPath: $fieldPath,
+            disk: $disk,
+            directory: $directory,
+            transactions: $transactions,
+            mediaAdapter: $mediaAdapter,
+            tenantId: $tenantId,
+            model: $model,
+            adapter: $adapter,
+            collection: $collection,
+            customProperties: $customProperties,
+            rollbackManually: true,
+        );
+    }
+
+    /**
+     * @param  list<string>  $tokens
+     * @param  array<string, mixed>  $customProperties
+     * @return list<MediaReference>
+     */
+    private function runPromoteBatch(
+        array $tokens,
+        string $ownerKey,
+        string $formId,
+        string $fieldPath,
+        ?string $disk,
+        ?string $directory,
+        FormTransactionManager $transactions,
+        MediaLibraryAdapterContract $mediaAdapter,
+        int|string|null $tenantId,
+        ?Model $model,
+        ?string $adapter,
+        ?string $collection,
+        array $customProperties,
+        bool $rollbackManually,
+    ): array {
         /** @var list<MediaReference> $promoted */
         $promoted = [];
 
@@ -126,19 +189,21 @@ final class MediaPromotionCoordinator
                 );
             }
         } catch (Throwable $exception) {
-            foreach (array_reverse($promoted) as $reference) {
-                try {
-                    $mediaAdapter->delete($reference);
-                } catch (Throwable $cleanupException) {
-                    self::logWarning('Failed to roll back promoted media item.', [
-                        'adapter' => $reference->adapter,
-                        'disk' => $reference->disk,
-                        'path' => $reference->path,
-                        'id' => $reference->id,
-                        'form_id' => $formId,
-                        'exception' => $cleanupException::class,
-                        'error' => $cleanupException->getMessage(),
-                    ]);
+            if ($rollbackManually) {
+                foreach (array_reverse($promoted) as $reference) {
+                    try {
+                        $mediaAdapter->delete($reference);
+                    } catch (Throwable $cleanupException) {
+                        self::logWarning('Failed to roll back promoted media item.', [
+                            'adapter' => $reference->adapter,
+                            'disk' => $reference->disk,
+                            'path' => $reference->path,
+                            'id' => $reference->id,
+                            'form_id' => $formId,
+                            'exception' => $cleanupException::class,
+                            'code' => $cleanupException->getCode(),
+                        ]);
+                    }
                 }
             }
 
@@ -213,7 +278,7 @@ final class MediaPromotionCoordinator
                 'path' => $path,
                 'form_id' => $formId,
                 'exception' => $exception::class,
-                'error' => $exception->getMessage(),
+                'code' => $exception->getCode(),
             ]);
         }
     }

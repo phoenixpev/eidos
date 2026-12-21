@@ -11,6 +11,9 @@ use Eidos\Forms\Contracts\ProvidesLintChecks;
 
 class KeyValue extends AbstractField implements ProvidesFakeData, ProvidesJsonSchema, ProvidesLintChecks
 {
+    /** @var list<string> */
+    private const array FORBIDDEN_KEYS = ['__proto__', 'constructor', 'prototype'];
+
     protected string $keyLabel = 'Key';
 
     protected string $valueLabel = 'Value';
@@ -177,8 +180,13 @@ class KeyValue extends AbstractField implements ProvidesFakeData, ProvidesJsonSc
             $seenKeys = [];
 
             foreach ($value as $index => $row) {
-                if (! is_array($row) || ! array_key_exists('key', $row) || ! array_key_exists('value', $row)) {
-                    $fail("Entry {$index} in {$attribute} must contain key and value fields.");
+                if (
+                    ! is_array($row)
+                    || count($row) !== 2
+                    || ! array_key_exists('key', $row)
+                    || ! array_key_exists('value', $row)
+                ) {
+                    $fail("Entry {$index} in {$attribute} must contain only key and value fields.");
 
                     return;
                 }
@@ -189,11 +197,17 @@ class KeyValue extends AbstractField implements ProvidesFakeData, ProvidesJsonSc
                     return;
                 }
 
+                $trimmedKey = trim($row['key']);
+                if (in_array($trimmedKey, self::FORBIDDEN_KEYS, true)) {
+                    $fail("Entry {$index} in {$attribute} uses a forbidden key \"{$trimmedKey}\".");
+
+                    return;
+                }
+
                 if (! $uniqueKeys) {
                     continue;
                 }
 
-                $trimmedKey = trim($row['key']);
                 if ($trimmedKey === '') {
                     $fail("Entry {$index} in {$attribute} must have a non-empty key.");
 
