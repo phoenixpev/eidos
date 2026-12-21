@@ -307,7 +307,8 @@ it('serves valid signed guest URLs with security headers and mints a purpose=for
         ->getJson($signedUrl)
         ->assertOk()
         ->assertHeader('Referrer-Policy', 'no-referrer')
-        ->assertJsonStructure(['formId', 'schema', 'contextToken']);
+        ->assertJsonStructure(['id', 'schema', 'contextToken'])
+        ->assertJsonPath('id', 'guest-link-test-allowed');
 
     expect($response->headers->getCacheControlDirective('no-store'))->toBeTrue();
     expect((string) $response->headers->get('Cache-Control'))->toContain('no-store');
