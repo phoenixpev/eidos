@@ -229,6 +229,16 @@ class MatrixField extends AbstractField implements ProvidesFakeData, ProvidesJso
      */
     public function getRules(array $state): array
     {
+        return $this->getRulesForContext($state, []);
+    }
+
+    /**
+     * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $authContext
+     * @return list<mixed>
+     */
+    public function getRulesForContext(array $state, array $authContext = []): array
+    {
         $rules = parent::getRules($state);
 
         if ($this->shouldPrependNullable($rules, $state)) {
@@ -247,7 +257,7 @@ class MatrixField extends AbstractField implements ProvidesFakeData, ProvidesJso
             $rules[] = "max:{$this->maxRows}";
         }
 
-        $rules[] = function (string $attribute, mixed $value, Closure $fail): void {
+        $rules[] = function (string $attribute, mixed $value, Closure $fail) use ($authContext): void {
             if (! is_array($value)) {
                 return;
             }
@@ -278,7 +288,7 @@ class MatrixField extends AbstractField implements ProvidesFakeData, ProvidesJso
                     continue;
                 }
 
-                $this->validateMatrixRow($rowIndex, $row, $columnsByKey, $detailFieldsByName, $fail);
+                $this->validateMatrixRow($rowIndex, $row, $columnsByKey, $detailFieldsByName, $fail, $authContext);
             }
         };
 
@@ -289,6 +299,15 @@ class MatrixField extends AbstractField implements ProvidesFakeData, ProvidesJso
      * @return array<string, mixed>
      */
     public function toJsonSchemaProperty(): array
+    {
+        return $this->toJsonSchemaPropertyForContext([], false);
+    }
+
+    /**
+     * @param  array<string, mixed>  $authContext
+     * @return array<string, mixed>
+     */
+    public function toJsonSchemaPropertyForContext(array $authContext = [], bool $includeSensitive = false): array
     {
         $properties = [];
         $required = [];
@@ -313,22 +332,33 @@ class MatrixField extends AbstractField implements ProvidesFakeData, ProvidesJso
         foreach ($this->expandableDetailSchema as $detailField) {
             $detailName = $detailField->getName();
 
-            if (
-                (method_exists($detailField, 'canBeSeen') && $detailField->canBeSeen([]) === false)
-                || $detailField->isSensitive()
-                || $detailField->isRedacted()
-                || $detailField->isEncrypted()
-            ) {
+            if (method_exists($detailField, 'canBeSeen') && $detailField->canBeSeen($authContext) === false) {
                 $omittedDetailNames[$detailName] = true;
 
                 continue;
             }
 
-            if ($detailField instanceof ProvidesJsonSchema) {
-                $properties[$detailName] = $detailField->toJsonSchemaProperty();
-            } else {
-                $properties[$detailName] = new stdClass;
+            $isSensitive = $detailField->isSensitive() || $detailField->isRedacted() || $detailField->isEncrypted();
+            if ($isSensitive && ! $includeSensitive) {
+                $omittedDetailNames[$detailName] = true;
+
+                continue;
             }
+
+            $detailSchema = $detailField instanceof ProvidesJsonSchema
+                ? $detailField->toJsonSchemaProperty()
+                : new stdClass;
+
+            if ($isSensitive) {
+                if ($detailSchema instanceof stdClass) {
+                    $detailSchema = ['writeOnly' => true];
+                } else {
+                    $detailSchema['writeOnly'] = true;
+                    unset($detailSchema['default'], $detailSchema['examples']);
+                }
+            }
+
+            $properties[$detailName] = $detailSchema;
 
             if ($detailField instanceof AbstractField && $detailField->isRequired([]) && ! in_array($detailName, $required, true)) {
                 $required[] = $detailName;
@@ -597,6 +627,7 @@ class MatrixField extends AbstractField implements ProvidesFakeData, ProvidesJso
      * @param  array<mixed>  $row
      * @param  array<string, array<string, mixed>>  $columnsByKey
      * @param  array<string, FieldContract>  $detailFieldsByName
+     * @param  array<string, mixed>  $authContext
      */
     private function validateMatrixRow(
         int $rowIndex,
@@ -604,6 +635,7 @@ class MatrixField extends AbstractField implements ProvidesFakeData, ProvidesJso
         array $columnsByKey,
         array $detailFieldsByName,
         Closure $fail,
+        array $authContext = [],
     ): void {
         foreach (array_keys($row) as $cellKey) {
             if (! is_string($cellKey)) {
@@ -634,7 +666,7 @@ class MatrixField extends AbstractField implements ProvidesFakeData, ProvidesJso
         }
 
         if ($detailFieldsByName !== []) {
-            $this->validateExpandableDetails($rowIndex, $row, $detailFieldsByName, $fail);
+            $this->validateExpandableDetails($rowIndex, $row, $detailFieldsByName, $fail, $authContext);
         }
     }
 
@@ -746,12 +778,14 @@ class MatrixField extends AbstractField implements ProvidesFakeData, ProvidesJso
     /**
      * @param  array<mixed>  $row
      * @param  array<string, FieldContract>  $detailFieldsByName
+     * @param  array<string, mixed>  $authContext
      */
     private function validateExpandableDetails(
         int $rowIndex,
         array $row,
         array $detailFieldsByName,
         Closure $fail,
+        array $authContext = [],
     ): void {
         $container = IlluminateContainer::getInstance();
         if (! $container->bound('validator')) {
@@ -773,6 +807,10 @@ class MatrixField extends AbstractField implements ProvidesFakeData, ProvidesJso
         $attributes = [];
 
         foreach ($detailFieldsByName as $detailName => $detailField) {
+            if (method_exists($detailField, 'canBeSeen') && $detailField->canBeSeen($authContext) === false) {
+                continue;
+            }
+
             $fieldRules = $detailField->getRules($rowState);
             if ($detailField instanceof AbstractField && $detailField->isRequired($rowState) && ! in_array('required', $fieldRules, true)) {
                 array_unshift($fieldRules, 'required');

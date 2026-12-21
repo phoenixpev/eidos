@@ -316,3 +316,33 @@ it('rejects oversized image dimensions in both validateDimensions and process', 
             ->toThrow(FormValidationException::class);
     }
 });
+
+it('fails safe by treating GIFs exceeding the 4 MiB scan limit as animated', function () use (&$tempFiles): void {
+    $processor = new ImageProcessor;
+
+    // Static GIF89a header + single GCE + image descriptor padded past the 4 MiB scan cap.
+    $gce = "\x21\xF9\x04\x04\x0A\x00\x00\x00";
+    $frame = $gce."\x2C\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00";
+    $padding = str_repeat("\x00", 4_194_400);
+    $largeGif = "GIF89a\x02\x00\x02\x00\x80\x00\x00\xFF\x00\x00\x00\x00\xFF".$frame.$padding."\x3B";
+
+    $path = tempnam(sys_get_temp_dir(), 'fbtestlgif_');
+    if ($path === false) {
+        throw new RuntimeException('Failed to allocate temporary large GIF file.');
+    }
+    file_put_contents($path, $largeGif);
+    $tempFiles[] = $path;
+
+    $result = $processor->process(
+        sourcePath: $path,
+        maxWidth: 1,
+        maxHeight: 1,
+        convertToWebp: true,
+        stripExif: true,
+    );
+
+    expect($result['transformed'])->toBeFalse()
+        ->and($result['path'])->toBe($path)
+        ->and($result['mime'])->toBe('image/gif')
+        ->and($result['convertedToWebp'])->toBeFalse();
+});

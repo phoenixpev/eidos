@@ -89,6 +89,10 @@ class ImageUpload extends FileUpload
             $this->aspectRatioLabel = null;
             $this->aspectRatioTolerance = $tolerance;
 
+            if (! $this->cropperExplicitlySet) {
+                $this->cropper = false;
+            }
+
             return $this;
         }
 

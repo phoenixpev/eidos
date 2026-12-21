@@ -327,9 +327,10 @@ it('enforces input size, URL length, data-image length, userinfo, and backslash 
     expect($sanitizer->sanitize('<a href="'.$longUrl.'">Too long</a>'))->toBe('Too long');
     expect($sanitizer->sanitize('<img src="'.$longUrl.'" alt="long">'))->toBe('');
 
-    $oversizedDataImage = 'data:image/png;base64,'.str_repeat('A', 2_000_000);
-    expect(static fn () => $sanitizer->sanitize('<img src="'.$oversizedDataImage.'" alt="huge">'))
-        ->toThrow(InvalidArgumentException::class);
+    $oversizedDataImage = 'data:image/png;base64,'.str_repeat('A', 1_500_000);
+    expect($sanitizer->sanitize('<img src="'.$oversizedDataImage.'" alt="huge">'))->toBe('');
+
+    expect(HtmlSanitizer::MAX_INPUT_BYTES)->toBe(2_000_000);
 
     expect($sanitizer->sanitize('<a href="https://user:pass@example.com/path">Creds</a>'))->toBe('Creds');
     expect($sanitizer->sanitize('<a href="https://example.com\evil">Backslash</a>'))->toBe('Backslash');
@@ -360,4 +361,86 @@ it('rejects empty and zero-stroke signature SVGs and permits oklch colors', func
 
     expect($sanitizer->sanitize('<p>Text<img src="https://example.com/a.png" alt="no"></p>', ['p']))
         ->toBe('<p>Text</p>');
+});
+
+it('strips colon-tag XSS vectors and preserves only strict safe URI autolinks in markdown modes', function (): void {
+    $sanitizer = new HtmlSanitizer;
+
+    $colonVectors = [
+        '<x:img tabindex="0" autofocus onfocus="alert(1)">' => ['x:img', 'onfocus', 'autofocus'],
+        '<https:x tabindex="0" autofocus onfocus="alert(1)">' => ['https:x', 'onfocus', 'autofocus'],
+        '<a:b style="position:fixed" onmouseover="alert(1)">x</a:b>' => ['a:b', 'onmouseover', 'position:fixed'],
+        '<svg:script>alert(1)</svg:script>' => ['svg:script', 'alert(1)'],
+        '<div><svg:script>alert(1)</svg:script></div>' => ['svg:script', 'alert(1)'],
+        '<https://user:pass@evil.example>' => ['evil.example', 'user:pass'],
+    ];
+
+    foreach ($colonVectors as $input => $forbidden) {
+        $stripped = $sanitizer->stripHtmlForMarkdown($input);
+        $sanitized = $sanitizer->sanitizeMarkdownHtml($input);
+
+        foreach ($forbidden as $needle) {
+            expect($stripped)->not->toContain($needle);
+            expect($sanitized)->not->toContain($needle);
+        }
+    }
+
+    expect($sanitizer->stripHtmlForMarkdown('<a:b style="position:fixed" onmouseover="alert(1)">x</a:b>'))->toBe('x');
+    expect($sanitizer->sanitizeMarkdownHtml('<a:b style="position:fixed" onmouseover="alert(1)">x</a:b>'))->toBe('x');
+
+    $safeAutolinks = 'Visit <https://example.com/docs> or <mailto:alice@example.com>.';
+    expect($sanitizer->stripHtmlForMarkdown($safeAutolinks))->toBe($safeAutolinks);
+    expect($sanitizer->sanitizeMarkdownHtml($safeAutolinks))->toBe($safeAutolinks);
+});
+
+it('handles nested HTML reconstruction and backtick info-string vectors safely', function (): void {
+    $sanitizer = new HtmlSanitizer;
+
+    expect($sanitizer->stripHtmlForMarkdown('<img<br> src=x onerror=alert(1)>'))
+        ->not->toContain('<img')
+        ->not->toContain('onerror');
+    expect($sanitizer->sanitizeMarkdownHtml('<img<br> src=x onerror=alert(1)>'))
+        ->not->toContain('<img ');
+
+    expect($sanitizer->stripHtmlForMarkdown('<sc<b>ript>alert(1)</sc<b>ript>'))
+        ->not->toContain('<script')
+        ->not->toContain('alert(1)');
+    expect($sanitizer->sanitizeMarkdownHtml('<sc<b>ript>alert(1)</sc<b>ript>'))
+        ->not->toContain('<script');
+
+    expect($sanitizer->stripHtmlForMarkdown('<sc<div></div>ript>alert(1)</sc<div></div>ript>'))
+        ->not->toContain('<script')
+        ->not->toContain('alert(1)');
+    expect($sanitizer->sanitizeMarkdownHtml('<sc<div></div>ript>alert(1)</sc<div></div>ript>'))
+        ->not->toContain('<script')
+        ->not->toContain('alert(1)');
+
+    $badInfoString = "```foo`\n<script>alert(1)</script>";
+    expect($sanitizer->stripHtmlForMarkdown($badInfoString))->not->toContain('<script')->not->toContain('alert(1)');
+    expect($sanitizer->sanitizeMarkdownHtml($badInfoString))->not->toContain('<script')->not->toContain('alert(1)');
+});
+
+it('sanitizes 30k repeated unclosed and paired tags in linear time without amplification', function (): void {
+    $sanitizer = new HtmlSanitizer;
+
+    $unclosed = str_repeat('<b>', 30_000);
+    $startUnclosed = hrtime(true);
+    $unclosedOutput = $sanitizer->sanitizeMarkdownHtml($unclosed);
+    $unclosedSeconds = (hrtime(true) - $startUnclosed) / 1_000_000_000;
+
+    expect($unclosedSeconds)->toBeLessThan(2.0)
+        ->and($unclosedOutput)->not->toContain('<b>');
+
+    $paired = str_repeat('<b></b>', 30_000);
+    $startPaired = hrtime(true);
+    $pairedOutput = $sanitizer->sanitizeMarkdownHtml($paired);
+    $pairedSeconds = (hrtime(true) - $startPaired) / 1_000_000_000;
+
+    expect($pairedSeconds)->toBeLessThan(2.0)
+        ->and($pairedOutput)->not->toContain('<b>');
+
+    expect($sanitizer->sanitizeMarkdownHtml('<b>unclosed and <p>para</p>'))
+        ->toBe('<b></b>unclosed and <p>para</p>');
+    expect($sanitizer->sanitizeMarkdownHtml(str_repeat('<b>', 2_000)))
+        ->toBe(str_repeat('<b></b>', 2_000));
 });

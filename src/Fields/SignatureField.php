@@ -39,6 +39,9 @@ class SignatureField extends AbstractField implements ProvidesFakeData, Provides
     /** @var list<string> */
     private const array DRAWABLE_SVG_TAGS = ['path', 'polyline', 'line', 'circle', 'rect'];
 
+    /** @var list<string> */
+    private const array ALLOWED_PAYLOAD_KEYS = ['format', 'dataUrl', 'strokesCount', 'signedAt', 'typedName', 'consentText'];
+
     protected string $outputFormat = 'png';
 
     protected string $penColor = '#0f172a';
@@ -158,6 +161,15 @@ class SignatureField extends AbstractField implements ProvidesFakeData, Provides
         $rules[] = function (string $attribute, mixed $value, Closure $fail): void {
             if (! is_array($value)) {
                 return;
+            }
+
+            foreach (array_keys($value) as $key) {
+                if (! is_string($key) || ! in_array($key, self::ALLOWED_PAYLOAD_KEYS, true)) {
+                    $keyLabel = is_string($key) ? $key : (string) $key;
+                    $fail($this->invalidSignatureMessage("The {$attribute} field contains unexpected key [{$keyLabel}]."));
+
+                    return;
+                }
             }
 
             $format = $value['format'] ?? null;

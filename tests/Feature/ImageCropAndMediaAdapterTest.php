@@ -19,14 +19,17 @@ use Eidos\Forms\Persistence\Media\MediaUploadMeta;
 use Eidos\Forms\Persistence\Media\SpatieMediaLibraryAdapter;
 use Eidos\Forms\Persistence\MediaPromotionCoordinator;
 use Eidos\Forms\Persistence\TempUploadStore;
+use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\ImageProcessor;
 use Eidos\Forms\Tests\Fixtures\Models\Project;
 use Eidos\Forms\Tests\Fixtures\Models\TestUser;
+use Illuminate\Database\ConnectionResolverInterface;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Session\ArraySessionHandler;
 use Illuminate\Session\Store;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 
 /** @var list<string> $imgMediaTempFiles */
@@ -1593,8 +1596,265 @@ it('defers model-bound media adapter promotion until after persistRecord on crea
     expect($savedProject)->not->toBeNull()
         ->and($observedModelExists)->toBeTrue()
         ->and($observedModelId)->toBe($savedProject?->getKey())
-        ->and($savedProject?->attachment_path)->toBeNull()
+        ->and($savedProject?->attachment_path)->toBe('bound/'.$savedProject?->getKey().'/cover.png')
         ->and($handled['attachment_path'])->toBe('bound/'.$savedProject?->getKey().'/cover.png');
+});
+
+it('hydrates required DTO fields after deferred model-bound upload promotion and persists promoted path to DB', function (): void {
+    $dtoClass = new class('', '')
+    {
+        public function __construct(
+            public readonly string $title,
+            public readonly string $attachment_path,
+        ) {}
+    };
+    $dtoClassName = $dtoClass::class;
+
+    app(FormBuilderRegistry::class)->registerMediaAdapter(
+        'dto_bound',
+        static fn (): MediaLibraryAdapterContract => new class implements MediaLibraryAdapterContract
+        {
+            public function name(): string
+            {
+                return 'dto_bound';
+            }
+
+            public function requiresPersistedModel(): bool
+            {
+                return true;
+            }
+
+            public function store(
+                string $sourcePath,
+                MediaUploadMeta $meta,
+                ?Model $model = null,
+                ?FormTransactionManager $transactions = null,
+            ): MediaReference {
+                return new MediaReference(
+                    adapter: $this->name(),
+                    path: 'dto-bound/'.$model?->getKey().'/'.$meta->originalName,
+                    disk: 'public',
+                );
+            }
+
+            public function delete(MediaReference $reference): bool
+            {
+                return true;
+            }
+        },
+    );
+
+    $form = new class($dtoClassName) extends AbstractForm
+    {
+        /** @param class-string $dtoClass */
+        public function __construct(private readonly string $dtoClass) {}
+
+        public function id(): string
+        {
+            return 'create-dto-bound-media-form';
+        }
+
+        public function configure(FormConfig $config): void
+        {
+            $config->endpoint('/create-dto-bound-media-form', 'POST')
+                ->dto($this->dtoClass);
+        }
+
+        public function schema(): array
+        {
+            return [
+                TextInput::make('title')->required(),
+                FileUpload::make('attachment_path')
+                    ->accept(['image/png'])
+                    ->disk('public')
+                    ->directory('dto-bound')
+                    ->mediaAdapter('dto_bound')
+                    ->required(),
+            ];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return $data;
+        }
+    };
+
+    $form->forRecord(new Project);
+    $user = TestUser::query()->create(['name' => 'DTO User', 'email' => 'dto-bound@imgmedia.test']);
+    $token = (string) $form->toInertiaProps(imgMediaRequestFor($user))['contextToken'];
+
+    $stored = app(TempUploadStore::class)->store(
+        file: UploadedFile::fake()->createWithContent('avatar.png', imgMediaMakePng(16, 16)),
+        ownerKey: 'user:'.$user->id,
+        formId: 'create-dto-bound-media-form',
+        fieldPath: 'attachment_path',
+        acceptedTypes: ['image/png'],
+    );
+
+    $submitReq = Request::create('/create-dto-bound-media-form', 'POST', [
+        'title' => 'DTO Project',
+        'attachment_path' => $stored['token'],
+    ]);
+    $submitReq->headers->set('X-Form-Context-Token', $token);
+    $submitReq->setUserResolver(static fn (): TestUser => $user);
+
+    $dto = $form->submit($submitReq);
+    $savedProject = Project::query()->where('title', 'DTO Project')->first();
+
+    expect($dto)->toBeInstanceOf($dtoClassName)
+        ->and($savedProject)->not->toBeNull()
+        ->and($savedProject?->attachment_path)->toBe('dto-bound/'.$savedProject?->getKey().'/avatar.png')
+        ->and($dto->attachment_path)->toBe('dto-bound/'.$savedProject?->getKey().'/avatar.png');
+});
+
+it('rejects custom requiresPersistedModel adapter with 422 media_model_invalid when promoteDeferredUploads has no persisted record', function (): void {
+    $storeCalls = 0;
+
+    app(FormBuilderRegistry::class)->registerMediaAdapter(
+        'strict_bound',
+        static function () use (&$storeCalls): MediaLibraryAdapterContract {
+            return new class($storeCalls) implements MediaLibraryAdapterContract
+            {
+                public function __construct(private int &$storeCalls) {}
+
+                public function name(): string
+                {
+                    return 'strict_bound';
+                }
+
+                public function requiresPersistedModel(): bool
+                {
+                    return true;
+                }
+
+                public function store(
+                    string $sourcePath,
+                    MediaUploadMeta $meta,
+                    ?Model $model = null,
+                    ?FormTransactionManager $transactions = null,
+                ): MediaReference {
+                    $this->storeCalls++;
+
+                    return new MediaReference(adapter: $this->name(), path: 'should-not-run.png', disk: 'public');
+                }
+
+                public function delete(MediaReference $reference): bool
+                {
+                    return true;
+                }
+            };
+        },
+    );
+
+    $uploadField = FileUpload::make('attachment_path')
+        ->accept(['image/png'])
+        ->disk('public')
+        ->mediaAdapter('strict_bound');
+
+    $form = new class($uploadField) extends AbstractForm
+    {
+        public function __construct(private readonly FileUpload $uploadField) {}
+
+        public function id(): string
+        {
+            return 'null-model-destination-form';
+        }
+
+        public function configure(FormConfig $config): void
+        {
+            $config->endpoint('/null-model-destination-form', 'POST')
+                ->destination('eloquent', ['model' => null]);
+        }
+
+        public function schema(): array
+        {
+            return [
+                TextInput::make('title')->required(),
+                $this->uploadField,
+            ];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return $data;
+        }
+    };
+
+    $user = TestUser::query()->create(['name' => 'Null Dest User', 'email' => 'null-dest@imgmedia.test']);
+    $request = imgMediaRequestFor($user);
+    $token = (string) $form->toInertiaProps($request)['contextToken'];
+    $payload = ContextSigner::verify($token, $request, $form->id());
+    $method = new ReflectionMethod(AbstractForm::class, 'promoteDeferredUploads');
+    $persistable = [];
+    $deferred = [[
+        'absolutePath' => 'attachment_path',
+        'trackingPath' => 'attachment_path',
+        'field' => $uploadField,
+        'value' => 'tmp_00000000-0000-0000-0000-000000000099',
+    ]];
+
+    // Null record throws 422 media_model_invalid before touching the adapter.
+    try {
+        $method->invokeArgs($form, [
+            app(),
+            &$persistable,
+            $payload,
+            app(FormTransactionManager::class),
+            $deferred,
+        ]);
+        $this->fail('Expected FormBuilderException media_model_invalid for null record.');
+    } catch (FormBuilderException $exception) {
+        expect($exception->errorCode)->toBe('media_model_invalid')
+            ->and($exception->statusCode)->toBe(422);
+    }
+
+    // Unsaved record also throws 422 media_model_invalid before touching the adapter.
+    $form->forRecord(new Project);
+    try {
+        $method->invokeArgs($form, [
+            app(),
+            &$persistable,
+            $payload,
+            app(FormTransactionManager::class),
+            $deferred,
+        ]);
+        $this->fail('Expected FormBuilderException media_model_invalid for unsaved record.');
+    } catch (FormBuilderException $exception) {
+        expect($exception->errorCode)->toBe('media_model_invalid')
+            ->and($exception->statusCode)->toBe(422);
+    }
+
+    expect($storeCalls)->toBe(0);
+});
+
+it('inherits outer connectionName for nested FormTransactionManager::run calls and resets auto-enabled ImageUpload cropper on null ratio', function (): void {
+    $requestedConnections = [];
+    $resolver = Mockery::mock(ConnectionResolverInterface::class);
+    $resolver->shouldReceive('connection')
+        ->andReturnUsing(static function (?string $name) use (&$requestedConnections) {
+            $requestedConnections[] = $name;
+
+            return DB::connection();
+        });
+
+    $tx = new FormTransactionManager($resolver);
+    $tx->run(static function () use ($tx): void {
+        $tx->run(static fn (): string => 'inner');
+    }, 'secondary');
+
+    expect($requestedConnections)->toBe(['secondary', 'secondary']);
+
+    $autoCropField = ImageUpload::make('banner')
+        ->imageAspectRatio('16:9')
+        ->imageAspectRatio(null);
+    expect($autoCropField->isCropperEnabled())->toBeFalse()
+        ->and($autoCropField->getAspectRatio())->toBeNull();
+
+    $explicitCropField = ImageUpload::make('avatar')
+        ->cropper(true)
+        ->imageAspectRatio('1:1')
+        ->imageAspectRatio(null);
+    expect($explicitCropField->isCropperEnabled())->toBeTrue();
 });
 
 it('falls back to configured image_aspect_tolerance when ImageUpload tolerance is null', function (): void {

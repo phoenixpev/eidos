@@ -15,6 +15,7 @@ use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\OptionProviderContract;
 use Eidos\Forms\Enums\ClearWhenHidden;
 use Eidos\Forms\Enums\SoftValidationMode;
+use Eidos\Forms\Fields\MatrixField;
 use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Layouts\Step;
@@ -688,7 +689,9 @@ final class RuleCompiler
             $sanitizers[$path] = $fieldSanitizers;
         }
 
-        $fieldRules = $field->getRules($state);
+        $fieldRules = $field instanceof MatrixField
+            ? $field->getRulesForContext($state, $context)
+            : $field->getRules($state);
         if (method_exists($field, 'isRequired') && $field->isRequired($state, $evalContext) === true) {
             if (! in_array('required', $fieldRules, true)) {
                 array_unshift($fieldRules, 'required');

@@ -23,6 +23,7 @@ use Eidos\Forms\SchemaSerializer;
 use Eidos\Forms\Security\InertiaHistoryEncryptor;
 use Eidos\Forms\Support\FeatureFlagGate;
 use Eidos\Forms\Support\FormLinter;
+use Eidos\Forms\Support\HtmlSanitizer;
 use Eidos\Forms\Support\ScopeHash;
 use Eidos\Forms\Testing\FakeDataGenerator;
 use Eidos\Forms\Tests\Fixtures\Models\Project;
@@ -1537,4 +1538,136 @@ it('strips RichText img tags when allowImages(false) is set', function (): void 
 
     expect($result['valid'])->toBeTrue()
         ->and($result['data']['body'])->toBe('<p>Hello</p>');
+});
+
+it('returns 422 validation errors instead of 500 for oversized RichText and MarkdownEditor payloads', function (): void {
+    $oversized = str_repeat('a', HtmlSanitizer::MAX_INPUT_BYTES + 1);
+
+    $form = new class extends AbstractForm
+    {
+        public function id(): string
+        {
+            return 'oversized-rich-md-form';
+        }
+
+        public function configure(FormConfig $config): void
+        {
+            $config->endpoint('/oversized-rich-md-form', 'POST');
+        }
+
+        public function schema(): array
+        {
+            return [
+                RichText::make('body')->required(),
+                MarkdownEditor::make('md')->maxLength(500),
+            ];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return $data;
+        }
+    };
+
+    $user = TestUser::query()->create(['name' => 'Big Payload User', 'email' => 'big-payload@test.local']);
+    $token = (string) $form->toInertiaProps(tier2RequestFor($user, '/oversized-rich-md-form', 'big'))['contextToken'];
+
+    $req = Request::create('/oversized-rich-md-form', 'POST', [
+        'body' => $oversized,
+        'md' => $oversized,
+    ]);
+    $req->headers->set('X-Form-Context-Token', $token);
+    $req->setUserResolver(static fn (): TestUser => $user);
+
+    try {
+        $form->submit($req);
+        $this->fail('Expected ValidationException for oversized RichText/MarkdownEditor payloads.');
+    } catch (ValidationException $exception) {
+        expect($exception->status)->toBe(422)
+            ->and($exception->errors())->toHaveKeys(['body', 'md']);
+    }
+});
+
+it('exports authorized and writeOnly sensitive MatrixField detail fields in JSON Schema and skips hidden required detail validation', function (): void {
+    $matrix = MatrixField::make('matrix')
+        ->columns([
+            ['key' => 'title', 'label' => 'Title', 'type' => 'text', 'required' => true],
+        ])
+        ->expandableDetailSchema([
+            TextInput::make('admin_note')->canSee(static fn (array $ctx): bool => ($ctx['role'] ?? null) === 'admin' || (($ctx['user']->role ?? null) === 'admin'))->required(),
+            TextInput::make('hidden_req')->canSee(false)->required(),
+            TextInput::make('sensitive_pin')->sensitive(),
+            TextInput::make('redacted_token')->redacted(),
+            TextInput::make('encrypted_ssn')->encrypted(),
+        ]);
+
+    $form = new class($matrix) extends AbstractForm
+    {
+        public function __construct(private readonly MatrixField $matrix) {}
+
+        public function id(): string
+        {
+            return 'matrix-auth-sensitive-schema-form';
+        }
+
+        public function schema(): array
+        {
+            return [$this->matrix];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            return $data;
+        }
+    };
+
+    $authorizedSchema = $matrix->toJsonSchemaPropertyForContext(['role' => 'admin'], false);
+    expect($authorizedSchema['items']['properties'])->toHaveKey('admin_note')
+        ->and($authorizedSchema['items']['properties'])->not->toHaveKeys(['hidden_req', 'sensitive_pin', 'redacted_token', 'encrypted_ssn']);
+
+    $adminUser = TestUser::query()->create(['name' => 'Matrix Admin', 'email' => 'matrix-admin@test.local', 'role' => 'admin']);
+    $exporter = app(JsonSchemaExporter::class);
+    $exportedSensitive = $exporter->exportJsonSchema(
+        $form,
+        request: tier2RequestFor($adminUser, '/matrix-auth-sensitive-schema-form', 'matrix-admin'),
+        includeSensitive: true,
+    );
+    $exportedProps = $exportedSensitive['properties']['matrix']['items']['properties'];
+
+    expect($exportedProps)->toHaveKeys(['admin_note', 'sensitive_pin', 'redacted_token', 'encrypted_ssn'])
+        ->and($exportedProps)->not->toHaveKey('hidden_req')
+        ->and($exportedProps['sensitive_pin']['writeOnly'] ?? null)->toBeTrue()
+        ->and($exportedProps['redacted_token']['writeOnly'] ?? null)->toBeTrue()
+        ->and($exportedProps['encrypted_ssn']['writeOnly'] ?? null)->toBeTrue();
+
+    // Hidden required detail fields never trigger required errors for unauthorized users or direct calls.
+    $regularUser = TestUser::query()->create(['name' => 'Matrix Regular', 'email' => 'matrix-regular@test.local', 'role' => 'user']);
+    $nonAdminValidation = app(FormValidator::class)->validate(
+        nodes: [$matrix],
+        data: ['matrix' => [['title' => 'Row A']]],
+        context: ['user' => $regularUser, 'role' => 'user'],
+        formId: 'matrix-auth-sensitive-schema-form',
+    );
+    expect($nonAdminValidation['valid'])->toBeTrue();
+
+    // Authorized users still have closure-gated required detail fields validated.
+    $adminValidation = app(FormValidator::class)->validate(
+        nodes: [$matrix],
+        data: ['matrix' => [['title' => 'Row A']]],
+        context: ['user' => $adminUser, 'role' => 'admin'],
+        formId: 'matrix-auth-sensitive-schema-form',
+    );
+    expect($adminValidation['valid'])->toBeFalse();
+    expect(implode(' ', $adminValidation['errors']['matrix'] ?? []))->toContain('admin note')->not->toContain('hidden req');
+});
+
+it('rejects unexpected extra keys in SignatureField payloads', function (): void {
+    $sigField = SignatureField::make('sig')->outputFormat('png');
+    $pngData = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    $payload = tier2SignaturePayload('png', $pngData);
+    $payload['extra'] = 'unexpected';
+
+    $result = tier2ValidateNodes([$sigField], ['sig' => $payload]);
+
+    expect($result['valid'])->toBeFalse();
 });
