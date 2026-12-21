@@ -176,6 +176,21 @@ export function useRemoteOptions(options: UseRemoteOptionsOptions) {
         selectedOptions.value = mergeUniqueOptions(newSelected, []);
     }
 
+    /**
+     * Prepends, deduplicates, and pins a newly created option without invalidating
+     * the remote search cache (used by nested `createOptionForm` modals).
+     */
+    function injectOption(option: OptionItem): void {
+        if (
+            (typeof option.value !== 'string' && typeof option.value !== 'number') ||
+            typeof option.label !== 'string'
+        ) {
+            return;
+        }
+        items.value = mergeUniqueOptions([option], items.value);
+        selectedOptions.value = mergeUniqueOptions([option], selectedOptions.value);
+    }
+
     function syncSelectedFromValues(rawValue: unknown): void {
         const wanted = toValueArray(rawValue);
         if (wanted.length === 0) {
@@ -494,6 +509,7 @@ export function useRemoteOptions(options: UseRemoteOptionsOptions) {
         loadMore,
         retry,
         pinSelected,
+        injectOption,
         syncSelectedFromValues,
     };
 }

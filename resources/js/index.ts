@@ -8,6 +8,15 @@ export * from './engine/cn';
 export * from './engine/id';
 export * from './engine/path';
 export * from './engine/evaluateCondition';
+export {
+    evaluateFormula,
+    parseFormula,
+    collectFormulaDependencies,
+    FormulaError,
+    type EvaluateFormulaOptions,
+    type FormulaErrorCode,
+} from './engine/evaluateFormula';
+export { interpolate, type InterpolateOptions } from './engine/interpolate';
 export * from './engine/clearHidden';
 export * from './engine/mask';
 export * from './engine/theme';
@@ -28,6 +37,7 @@ export * from './composables/useFormBuilder';
 export * from './composables/useField';
 export * from './composables/useConditions';
 export * from './composables/useRemoteOptions';
+export * from './composables/useLookup';
 export * from './composables/useAutosave';
 export * from './composables/useFormModal';
 export * from './composables/useDirtyGuard';

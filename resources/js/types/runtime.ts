@@ -141,7 +141,9 @@ export interface FormBuilderRuntime {
     dirtyFields: ComputedRef<string[]>;
     errors: ComputedRef<Record<string, string[]>>;
     hasErrors: ComputedRef<boolean>;
+    computedVariables: ComputedRef<Record<string, unknown>>;
     touched: Readonly<Ref<ReadonlySet<string>>>;
+    touchedByUser: Readonly<Ref<ReadonlySet<string>>>;
     submitting: Readonly<Ref<boolean>>;
     validating: Readonly<Ref<boolean>>;
     savingDraft: Readonly<Ref<boolean>>;
@@ -156,7 +158,12 @@ export interface FormBuilderRuntime {
     autosave: AutosaveController;
     emitEvent: FormBuilderEventEmitter;
     getValue: (path: string) => unknown;
-    setValue: (path: string, value: unknown, field?: FieldSchema) => void;
+    setValue: (
+        path: string,
+        value: unknown,
+        field?: FieldSchema,
+        options?: SetValueOptions,
+    ) => void;
     getErrors: (path: string) => string[];
     getCompositeErrors: (path: string) => string[];
     getErrorCountForPath: (path: string) => number;
@@ -165,6 +172,18 @@ export interface FormBuilderRuntime {
     clearErrors: (...paths: string[]) => void;
     markTouched: (path: string) => void;
     isTouched: (path: string) => boolean;
+    isTouchedByUser: (path: string) => boolean;
+    markTouchedByUser: (path: string) => void;
+    clearTouchedByUser: (path: string) => void;
+    resetFieldToDefault: (
+        path: string,
+        field?: FieldSchema,
+        rowScope?: RepeaterRowScope | null,
+    ) => void;
+    interpolate: (
+        template: string | null | undefined,
+        rowScope?: RepeaterRowScope | null,
+    ) => string;
     isFieldDirty: (path: string) => boolean;
     isContainerDirty: (container: ContainerSchema) => boolean;
     getFieldState: (
