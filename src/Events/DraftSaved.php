@@ -15,5 +15,6 @@ final readonly class DraftSaved
         public ?string $label,
         public ?string $lastActiveStep,
         public string $updatedAt,
+        public int|string|null $tenantId = null,
     ) {}
 }

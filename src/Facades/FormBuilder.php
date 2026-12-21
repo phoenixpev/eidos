@@ -41,6 +41,9 @@ use Illuminate\Support\Facades\Facade;
  * @method static AutosaveManager autosaveManager()
  * @method static DraftDriverContract draftDriver(?string $name = null)
  * @method static AutosaveDriverContract autosaveDriver(?string $name = null)
+ * @method static FormBuilderRegistry resolveTenantUsing(?Closure $callback)
+ * @method static Closure|null getTenantResolverCallback()
+ * @method static int|string|null resolveTenantId(?Request $request = null)
  * @method static string schemaToken(class-string<AbstractForm> $formClass, ?Model $subject = null, ?Request $request = null)
  * @method static TestableForm test(class-string<AbstractForm> $formClass)
  *

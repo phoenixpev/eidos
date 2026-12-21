@@ -15,5 +15,6 @@ final readonly class TempFileUploaded
         public int $size,
         public string $disk,
         public string $path,
+        public int|string|null $tenantId = null,
     ) {}
 }

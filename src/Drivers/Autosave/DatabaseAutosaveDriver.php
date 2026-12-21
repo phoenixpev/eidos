@@ -87,6 +87,7 @@ final class DatabaseAutosaveDriver implements AutosaveDriverContract
             lastActiveStep: $record->lastActiveStep,
             savedAt: $record->savedAt->format(DateTimeInterface::ATOM),
             driver: 'database',
+            tenantId: $key->tenantId,
         ));
 
         return $record;

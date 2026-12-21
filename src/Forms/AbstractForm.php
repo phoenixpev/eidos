@@ -36,6 +36,7 @@ use Eidos\Forms\Support\FieldEncryption;
 use Eidos\Forms\Support\IdHelper;
 use Eidos\Forms\Support\PathResolver;
 use Eidos\Forms\Support\Redactor;
+use Eidos\Forms\Support\TenantContext;
 use Eidos\Forms\Testing\TestableForm;
 use Eidos\Forms\Validation\FormValidator;
 use Illuminate\Container\Container as IlluminateContainer;
@@ -364,6 +365,7 @@ abstract class AbstractForm
             : [];
 
         $ownerKey = $this->tryResolveOwnerKey($request);
+        $tenantId = $this->resolveTenantContext($container)->resolve($request);
         $rawKey = $this->record?->getKey();
         $subjectId = is_int($rawKey) || is_string($rawKey) ? $rawKey : null;
 
@@ -373,7 +375,7 @@ abstract class AbstractForm
             ownerKey: $ownerKey,
             subjectId: $subjectId,
             dependencies: $input,
-            tenantId: null,
+            tenantId: $tenantId,
             user: $request->user(),
             meta: [],
         );
@@ -402,12 +404,14 @@ abstract class AbstractForm
         $container = $this->resolveContainer();
         $config = $this->getConfig();
         $rawToken = $this->extractContextToken($request);
+        $expectedTenantId = $this->resolveTenantContext($container)->resolve($request);
 
         $payload = ContextSigner::verify(
             token: $rawToken,
             request: $request,
             expectedFormKey: $this->id(),
             allowSchemaLoad: false,
+            expectedTenantId: $expectedTenantId,
         );
 
         $this->assertBoundRecordMatchesToken($payload);
@@ -433,6 +437,7 @@ abstract class AbstractForm
                     key: $payload->idempotencyKey,
                     callback: $execute,
                     ttlSeconds: $this->idempotencyTtlSeconds($container),
+                    tenantId: $payload->tenantId,
                 );
             } else {
                 $replay = $execute();
@@ -491,7 +496,7 @@ abstract class AbstractForm
             ownerKey: $payload->ownerKey,
             subjectId: $subjectId,
             dependencies: $input,
-            tenantId: null,
+            tenantId: $payload->tenantId,
             user: $request->user(),
             meta: [],
         );
@@ -563,7 +568,7 @@ abstract class AbstractForm
         }
 
         try {
-            $this->purgeDraftsAndAutosaves($container, $config, $payload->ownerKey, $subjectId);
+            $this->purgeDraftsAndAutosaves($container, $config, $payload->ownerKey, $subjectId, $payload->tenantId);
         } catch (\Throwable $exception) {
             $this->logPostCommitWarning($container, 'Failed to purge form drafts or autosaves after transaction commit.', $payload, $exception);
         }
@@ -720,6 +725,7 @@ abstract class AbstractForm
                 disk: $field->getDisk(),
                 directory: $field->getDirectory(),
                 transactions: $transactions,
+                tenantId: $payload->tenantId,
             );
         }
 
@@ -736,6 +742,7 @@ abstract class AbstractForm
                         disk: $field->getDisk(),
                         directory: $field->getDirectory(),
                         transactions: $transactions,
+                        tenantId: $payload->tenantId,
                     );
                 } else {
                     $promotedList[] = $entry;
@@ -788,6 +795,7 @@ abstract class AbstractForm
         FormConfig $config,
         string $ownerKey,
         int|string|null $subjectId,
+        int|string|null $tenantId = null,
     ): void {
         if ($config->draftsEnabled() && $config->purgesDraftsOnSubmit() && $container->bound(DraftManager::class)) {
             $draftManager = $container->make(DraftManager::class);
@@ -795,7 +803,7 @@ abstract class AbstractForm
                 formKey: $this->id(),
                 ownerKey: $ownerKey,
                 subjectId: $subjectId,
-                tenantId: null,
+                tenantId: $tenantId,
             );
             $draftManager->driver($config->getDraftDriver())->delete($draftKey, $this->draftId);
         }
@@ -811,7 +819,7 @@ abstract class AbstractForm
                 formKey: $this->id(),
                 ownerKey: $ownerKey,
                 subjectId: $subjectId,
-                tenantId: null,
+                tenantId: $tenantId,
             );
             $autosaveManager->driver($config->getAutosaveDriver())->delete($autosaveKey);
         }
@@ -841,6 +849,7 @@ abstract class AbstractForm
             idempotencyKey: $payload->idempotencyKey,
             actionName: $actionName,
             redactedData: $redacted,
+            tenantId: $payload->tenantId,
         );
 
         $dispatcher = $container->make('events');
@@ -1461,6 +1470,15 @@ abstract class AbstractForm
         } catch (InvalidContextTokenException) {
             return null;
         }
+    }
+
+    private function resolveTenantContext(Container $container): TenantContext
+    {
+        if ($container->bound(TenantContext::class)) {
+            return $container->make(TenantContext::class);
+        }
+
+        return new TenantContext($container);
     }
 
     private function resolveSerializer(Container $container): SchemaSerializer

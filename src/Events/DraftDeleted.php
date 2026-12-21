@@ -11,5 +11,6 @@ final readonly class DraftDeleted
         public string $draftId,
         public string $ownerKey,
         public int|string|null $subjectId,
+        public int|string|null $tenantId = null,
     ) {}
 }
