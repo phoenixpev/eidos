@@ -1505,6 +1505,8 @@ abstract class AbstractForm
             userAgent: $request->userAgent(),
             singleUseGuestLink: $singleUseGuestLink,
             rawNodes: $effective['rawNodes'],
+            source: 'http',
+            transport: $request->header('X-Inertia') ? 'inertia' : ($expectsPlainJson ? 'json' : 'http'),
         );
 
         $this->consumeHoneypotToken($container, $request, $config, $spamDrivers);
@@ -1652,6 +1654,8 @@ abstract class AbstractForm
             preHashedIp: $preHashedIp,
             quotaReserved: $quotaReserved,
             rawNodes: $effective['rawNodes'],
+            source: 'deferred',
+            transport: 'queue',
         );
 
         if ($result instanceof FormSubmissionResult) {
@@ -1948,6 +1952,8 @@ abstract class AbstractForm
         ?string $preHashedIp = null,
         bool $quotaReserved = false,
         ?array $rawNodes = null,
+        ?string $source = null,
+        ?string $transport = null,
     ): mixed {
         $this->currentChanges = StateDiffer::diff($originalState, $persistable, $this->getRedactedPaths());
 
@@ -2395,7 +2401,16 @@ abstract class AbstractForm
         }
 
         try {
-            $this->dispatchSubmittedEvent($container, $payload, $originalSubjectId, $actionName, $persistable);
+            $this->dispatchSubmittedEvent(
+                $container,
+                $payload,
+                $originalSubjectId,
+                $actionName,
+                $persistable,
+                source: $source,
+                durationMs: $durationMs,
+                transport: $transport,
+            );
         } catch (\Throwable $exception) {
             $this->logPostCommitWarning(
                 $container,
@@ -3265,6 +3280,9 @@ abstract class AbstractForm
         int|string|null $subjectId,
         ?string $actionName,
         array $persistable,
+        ?string $source = null,
+        ?int $durationMs = null,
+        ?string $transport = null,
     ): void {
         if (! $container->bound('events')) {
             return;
@@ -3281,6 +3299,9 @@ abstract class AbstractForm
             actionName: $actionName,
             redactedData: $redacted,
             tenantId: $payload->tenantId,
+            source: $source,
+            durationMs: $durationMs,
+            transport: $transport,
         );
 
         $dispatcher = $container->make('events');
@@ -4539,6 +4560,13 @@ abstract class AbstractForm
             unset($payload[$key]);
         }
 
+        // Strip reserved package transport keys without mutating public INTERNAL_KEYS.
+        foreach (array_keys($payload) as $key) {
+            if (is_string($key) && str_starts_with($key, '_fb_')) {
+                unset($payload[$key]);
+            }
+        }
+
         /** @var array<string, mixed> $payload */
         return $payload;
     }
@@ -4660,6 +4688,10 @@ abstract class AbstractForm
         }
 
         if (in_array($request->getMethod(), ['GET', 'HEAD'], true)) {
+            if (! $this->allowLegacyQueryTokenOnSubmit()) {
+                return '';
+            }
+
             $queryToken = $request->query('contextToken');
             if (! is_string($queryToken) || trim($queryToken) === '') {
                 $queryToken = $request->query('_contextToken', '');
@@ -4674,6 +4706,16 @@ abstract class AbstractForm
         }
 
         return is_string($bodyToken) ? trim($bodyToken) : '';
+    }
+
+    private function allowLegacyQueryTokenOnSubmit(): bool
+    {
+        $container = $this->resolveContainer();
+        if (! $container->bound('config')) {
+            return false;
+        }
+
+        return $container->make('config')->get('form-builder.security.allow_legacy_query_token_on_submit', false) === true;
     }
 
     private function assertBoundRecordMatchesToken(ContextTokenPayload $payload): void

@@ -5,6 +5,10 @@ declare(strict_types=1);
 namespace Eidos\Forms\Fields;
 
 use BackedEnum;
+use Eidos\Forms\Contracts\HasColor;
+use Eidos\Forms\Contracts\HasDescription;
+use Eidos\Forms\Contracts\HasIcon;
+use Eidos\Forms\Contracts\HasLabel;
 use Eidos\Forms\Contracts\OptionProviderContract;
 use Eidos\Forms\DataProviders\OptionItem;
 use Eidos\Forms\Enums\DependencyBehavior;
@@ -15,12 +19,20 @@ use Illuminate\Validation\Rule;
 
 abstract class AbstractOptionField extends AbstractField
 {
+    public const DEFAULT_OTHER_SENTINEL = '__other__';
+
     private const ALLOWED_MODAL_SIZES = ['sm', 'md', 'lg', 'xl', '2xl', 'full'];
 
     private const ALLOWED_MODAL_MODES = ['modal', 'slide_over'];
 
     /** @var list<OptionItem> */
     protected array $options = [];
+
+    /** @var array{sentinel: string, label: string, placeholder: string}|null */
+    protected ?array $allowOther = null;
+
+    /** @var list<string> */
+    protected array $exclusiveOptions = [];
 
     protected bool $searchable = false;
 
@@ -115,6 +127,102 @@ abstract class AbstractOptionField extends AbstractField
     public function isClearable(): bool
     {
         return $this->clearable;
+    }
+
+    public function allowOther(
+        bool|string $sentinelOrEnabled = true,
+        string $label = 'Other',
+        string $placeholder = 'Please specify...',
+    ): static {
+        if ($sentinelOrEnabled === false) {
+            $this->allowOther = null;
+
+            return $this;
+        }
+
+        $sentinel = is_string($sentinelOrEnabled)
+            ? trim($sentinelOrEnabled)
+            : self::DEFAULT_OTHER_SENTINEL;
+
+        if ($sentinel === '') {
+            throw new \InvalidArgumentException("Field [{$this->name}] allowOther sentinel must be a non-empty string.");
+        }
+
+        $this->allowOther = [
+            'sentinel' => $sentinel,
+            'label' => trim($label) !== '' ? $label : 'Other',
+            'placeholder' => trim($placeholder) !== '' ? $placeholder : 'Please specify...',
+        ];
+
+        return $this;
+    }
+
+    /**
+     * @return array{sentinel: string, label: string, placeholder: string}|null
+     */
+    public function getAllowOther(): ?array
+    {
+        return $this->allowOther;
+    }
+
+    /**
+     * @param  list<string|int>  $values
+     */
+    public function exclusiveOptions(array $values): static
+    {
+        $normalized = [];
+        foreach ($values as $value) {
+            $stringValue = is_int($value) ? (string) $value : trim($value);
+            if ($stringValue !== '' && ! in_array($stringValue, $normalized, true)) {
+                $normalized[] = $stringValue;
+            }
+        }
+
+        $this->exclusiveOptions = $normalized;
+
+        return $this;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getExclusiveOptions(): array
+    {
+        return $this->exclusiveOptions;
+    }
+
+    public function shouldValidateStaticOptions(): bool
+    {
+        return $this->validatesAgainstStaticOptions();
+    }
+
+    /**
+     * @param  array<string, mixed>  $context
+     * @return array<string, mixed>
+     */
+    public function toArray(array $context = []): array
+    {
+        $schema = parent::toArray($context);
+        if ($this->allowOther === null && $this->exclusiveOptions === []) {
+            return $schema;
+        }
+
+        $props = isset($schema['props']) && is_array($schema['props']) ? $schema['props'] : [];
+        if ($this->allowOther !== null) {
+            $props['allowOther'] = [
+                'sentinel' => $this->allowOther['sentinel'],
+                'label' => $this->resolveLocalized($this->allowOther['label']) ?? $this->allowOther['label'],
+                'placeholder' => $this->resolveLocalized($this->allowOther['placeholder']) ?? $this->allowOther['placeholder'],
+            ];
+        }
+
+        if ($this->exclusiveOptions !== []) {
+            $props['exclusiveOptions'] = $this->exclusiveOptions;
+        }
+
+        $schema['props'] = $props;
+
+        return $schema;
     }
 
     /**
@@ -352,11 +460,13 @@ abstract class AbstractOptionField extends AbstractField
                 array_unshift($rules, 'nullable');
             }
 
-            $values = array_map(
-                static fn (OptionItem $item): string|int => $item->value,
-                $this->options,
-            );
-            $rules[] = Rule::in($values);
+            if ($this->allowOther === null) {
+                $values = array_map(
+                    static fn (OptionItem $item): string|int => $item->value,
+                    $this->options,
+                );
+                $rules[] = Rule::in($values);
+            }
         }
 
         return $rules;
@@ -464,13 +574,18 @@ abstract class AbstractOptionField extends AbstractField
 
         $items = [];
         foreach ($enumClass::cases() as $case) {
-            $label = method_exists($case, 'label')
-                ? (string) $case->label()
-                : Str::headline($case->name);
+            $label = $case instanceof HasLabel
+                ? $case->getLabel()
+                : (method_exists($case, 'label')
+                    ? (string) $case->label()
+                    : Str::headline($case->name));
 
             $items[] = new OptionItem(
                 value: $case->value,
                 label: $label,
+                description: $case instanceof HasDescription ? $case->getDescription() : null,
+                icon: $case instanceof HasIcon ? $case->getIcon() : null,
+                color: $case instanceof HasColor ? $case->getColor() : null,
             );
         }
 
@@ -512,6 +627,12 @@ abstract class AbstractOptionField extends AbstractField
                 $meta = isset($entry['meta']) && is_array($entry['meta'])
                     ? $entry['meta']
                     : [];
+                $icon = isset($entry['icon']) && is_string($entry['icon'])
+                    ? $entry['icon']
+                    : null;
+                $color = isset($entry['color']) && is_string($entry['color'])
+                    ? $entry['color']
+                    : null;
 
                 $items[] = new OptionItem(
                     value: $value,
@@ -520,6 +641,8 @@ abstract class AbstractOptionField extends AbstractField
                     group: $group,
                     disabled: $disabled,
                     meta: $meta,
+                    icon: $icon,
+                    color: $color,
                 );
 
                 continue;

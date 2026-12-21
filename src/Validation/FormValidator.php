@@ -9,14 +9,21 @@ use Eidos\Forms\Conditions\HiddenStateCleaner;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
+use Eidos\Forms\Contracts\NormalizesWireValue;
 use Eidos\Forms\Contracts\OptionProviderContract;
 use Eidos\Forms\DataProviders\OptionContext;
+use Eidos\Forms\DataProviders\OptionItem;
 use Eidos\Forms\Enums\SoftValidationMode;
 use Eidos\Forms\Exceptions\FormulaException;
 use Eidos\Forms\Fields\AbstractField;
+use Eidos\Forms\Fields\AbstractOptionField;
+use Eidos\Forms\Fields\CheckboxGroup;
+use Eidos\Forms\Fields\Combobox;
+use Eidos\Forms\Fields\MultiSelect;
 use Eidos\Forms\Formulas\FormulaAst;
 use Eidos\Forms\Formulas\FormulaEvaluator;
 use Eidos\Forms\Formulas\FormulaParser;
+use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Support\PathResolver;
@@ -96,6 +103,7 @@ final class FormValidator
                 originalState: $originalState,
                 context: $context,
             );
+            $this->normalizeWireValues($nodes, $preAuthData);
 
             $preEvaluated = $this->evaluateFormulas(
                 nodes: $nodes,
@@ -116,6 +124,7 @@ final class FormValidator
             isSubmit: $isSubmit,
             variables: $variables,
         );
+        $this->normalizeWireValues($nodes, $cleaned);
 
         $compiled = $this->compiler->compile(
             nodes: $nodes,
@@ -152,6 +161,7 @@ final class FormValidator
                     isSubmit: $isSubmit,
                     variables: $variables,
                 );
+                $this->normalizeWireValues($nodes, $cleaned);
                 $compiled = $this->compiler->compile(
                     nodes: $nodes,
                     state: $cleaned,
@@ -205,8 +215,16 @@ final class FormValidator
             errors: $errors,
         );
 
+        $this->validateOptionExtensions(
+            fields: $compiled['fields'],
+            sanitized: $sanitized,
+            onlyKeys: $onlyKeys,
+            errors: $errors,
+        );
+
         $this->validateRemoteOptions(
             remoteProviders: $compiled['remoteProviders'],
+            fields: $compiled['fields'],
             sanitized: $sanitized,
             formId: $formId,
             onlyKeys: $onlyKeys,
@@ -574,13 +592,147 @@ final class FormValidator
     }
 
     /**
+     * @param  array<string, FieldContract>  $fields
+     * @param  array<string, mixed>  $sanitized
+     * @param  list<string>|null  $onlyKeys
+     * @param  array<string, list<string>>  $errors
+     */
+    private function validateOptionExtensions(
+        array $fields,
+        array $sanitized,
+        ?array $onlyKeys,
+        array &$errors,
+    ): void {
+        foreach ($fields as $path => $field) {
+            if (! $field instanceof AbstractOptionField) {
+                continue;
+            }
+
+            if (! $this->matchesOnlyKeys($path, $onlyKeys)) {
+                continue;
+            }
+
+            if (isset($errors[$path]) && $errors[$path] !== []) {
+                continue;
+            }
+
+            $allowOther = $field->getAllowOther();
+            $exclusiveOptions = $field->getExclusiveOptions();
+            if ($allowOther === null && $exclusiveOptions === []) {
+                continue;
+            }
+
+            $value = PathResolver::get($sanitized, $path);
+            if ($value === null || $value === '' || $value === []) {
+                continue;
+            }
+
+            $sentinel = $allowOther['sentinel'] ?? null;
+            $isMulti = $field instanceof CheckboxGroup
+                || $field instanceof MultiSelect
+                || ($field instanceof Combobox && $field->isMultiple());
+            $staticAllowedValues = ($field->getOptionProvider() === null && $field->getOptions() !== [])
+                ? array_map(static fn (OptionItem $item): string|int => $item->value, $field->getOptions())
+                : null;
+
+            if (! $isMulti) {
+                if ($allowOther === null || $sentinel === null) {
+                    continue;
+                }
+
+                if ($this->isOtherSentinelEntry($value, $sentinel)) {
+                    continue;
+                }
+
+                if (is_string($value) || is_int($value)) {
+                    if (
+                        $staticAllowedValues !== null
+                        && $field->shouldValidateStaticOptions()
+                        && ! $this->matchesAllowedOptionValue($value, $staticAllowedValues)
+                    ) {
+                        $errors[$path][] = $this->invalidOptionMessage();
+                    }
+
+                    continue;
+                }
+
+                $errors[$path][] = $this->invalidOptionMessage();
+
+                continue;
+            }
+
+            if (! is_array($value)) {
+                continue;
+            }
+
+            if ($allowOther !== null && ! array_is_list($value)) {
+                $errors[$path][] = $this->invalidOptionMessage();
+
+                continue;
+            }
+
+            /** @var list<string> $selectedKeys */
+            $selectedKeys = [];
+            $invalidEntry = false;
+
+            foreach ($value as $entry) {
+                if ($sentinel !== null && $this->isOtherSentinelEntry($entry, $sentinel)) {
+                    $selectedKeys[] = $sentinel;
+
+                    continue;
+                }
+
+                if (is_string($entry) || is_int($entry)) {
+                    if (
+                        $allowOther !== null
+                        && $staticAllowedValues !== null
+                        && ! $this->matchesAllowedOptionValue($entry, $staticAllowedValues)
+                    ) {
+                        $invalidEntry = true;
+                        break;
+                    }
+
+                    $selectedKeys[] = (string) $entry;
+
+                    continue;
+                }
+
+                if ($allowOther !== null) {
+                    $invalidEntry = true;
+                    break;
+                }
+            }
+
+            if ($invalidEntry) {
+                $errors[$path][] = $this->invalidOptionMessage();
+
+                continue;
+            }
+
+            if ($exclusiveOptions !== []) {
+                $uniqueKeys = array_values(array_unique($selectedKeys));
+                if (count($uniqueKeys) > 1) {
+                    foreach ($uniqueKeys as $selectedKey) {
+                        if (in_array($selectedKey, $exclusiveOptions, true)) {
+                            $errors[$path][] = 'The selected option cannot be combined with other options.';
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
      * @param  array<string, OptionProviderContract|class-string<OptionProviderContract>>  $remoteProviders
+     * @param  array<string, FieldContract>  $fields
      * @param  array<string, mixed>  $sanitized
      * @param  list<string>|null  $onlyKeys
      * @param  array<string, list<string>>  $errors
      */
     private function validateRemoteOptions(
         array $remoteProviders,
+        array $fields,
         array $sanitized,
         string $formId,
         ?array $onlyKeys,
@@ -602,8 +754,10 @@ final class FormValidator
                 continue;
             }
 
+            $field = $fields[$path] ?? null;
+            $allowOtherSentinel = $field instanceof AbstractOptionField ? ($field->getAllowOther()['sentinel'] ?? null) : null;
             $rawValue = PathResolver::get($sanitized, $path);
-            $values = $this->normalizeOptionValues($rawValue);
+            $values = $this->normalizeOptionValues($rawValue, $allowOtherSentinel);
             if ($values === []) {
                 continue;
             }
@@ -636,9 +790,13 @@ final class FormValidator
     /**
      * @return list<string|int>
      */
-    private function normalizeOptionValues(mixed $rawValue): array
+    private function normalizeOptionValues(mixed $rawValue, ?string $allowOtherSentinel = null): array
     {
         if ($rawValue === null || $rawValue === '') {
+            return [];
+        }
+
+        if ($allowOtherSentinel !== null && $this->isOtherSentinelEntry($rawValue, $allowOtherSentinel)) {
             return [];
         }
 
@@ -652,6 +810,10 @@ final class FormValidator
 
         $normalized = [];
         foreach ($rawValue as $item) {
+            if ($allowOtherSentinel !== null && $this->isOtherSentinelEntry($item, $allowOtherSentinel)) {
+                continue;
+            }
+
             if (is_int($item) || is_string($item)) {
                 if ($item !== '') {
                     $normalized[] = $item;
@@ -660,6 +822,148 @@ final class FormValidator
         }
 
         return $normalized;
+    }
+
+    private function isOtherSentinelEntry(mixed $entry, string $sentinel): bool
+    {
+        if (is_string($entry) && $entry === $sentinel) {
+            return true;
+        }
+
+        if (! is_array($entry) || array_is_list($entry)) {
+            return false;
+        }
+
+        if (($entry['value'] ?? null) !== $sentinel) {
+            return false;
+        }
+
+        foreach (array_keys($entry) as $key) {
+            if ($key !== 'value' && $key !== 'other') {
+                return false;
+            }
+        }
+
+        return ! array_key_exists('other', $entry) || is_string($entry['other']);
+    }
+
+    /**
+     * @param  list<string|int>  $allowed
+     */
+    private function matchesAllowedOptionValue(string|int $value, array $allowed): bool
+    {
+        foreach ($allowed as $candidate) {
+            if ($candidate === $value) {
+                return true;
+            }
+
+            if (
+                is_int($candidate)
+                && is_string($value)
+                && preg_match('/^-?\d+\z/', $value) === 1
+                && (string) (int) $value === $value
+                && (int) $value === $candidate
+            ) {
+                return true;
+            }
+
+            if (is_string($candidate) && is_int($value) && $candidate === (string) $value) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $state
+     */
+    private function normalizeWireValues(array $nodes, array &$state, ?string $currentPrefix = null): void
+    {
+        foreach ($nodes as $node) {
+            if ($node instanceof BlockBuilder) {
+                $builderPath = $this->joinPath($currentPrefix, $node->getName());
+                $rows = PathResolver::get($state, $builderPath);
+                if (! is_array($rows)) {
+                    continue;
+                }
+
+                $typeKey = $node->getTypeKey();
+                $dataKey = $node->getDataKey();
+                $blocksByType = [];
+                foreach ($node->getBlocks() as $block) {
+                    $blocksByType[$block->getType()] = $block;
+                }
+
+                foreach ($rows as $index => $row) {
+                    if (! is_array($row)) {
+                        continue;
+                    }
+
+                    $itemType = $row[$typeKey] ?? null;
+                    if (! is_string($itemType) || ! isset($blocksByType[$itemType])) {
+                        continue;
+                    }
+
+                    $this->normalizeWireValues(
+                        $blocksByType[$itemType]->getSchema(),
+                        $state,
+                        "{$builderPath}.{$index}.{$dataKey}",
+                    );
+                }
+
+                continue;
+            }
+
+            if ($node instanceof Repeater) {
+                $repeaterPath = $this->joinPath($currentPrefix, $node->getName());
+                $rows = PathResolver::get($state, $repeaterPath);
+                if (! is_array($rows)) {
+                    continue;
+                }
+
+                $repeaterNodes = [...$node->getChildren(), ...$node->getPivotSchema()];
+                foreach ($rows as $index => $row) {
+                    if (! is_array($row)) {
+                        continue;
+                    }
+
+                    $this->normalizeWireValues($repeaterNodes, $state, "{$repeaterPath}.{$index}");
+                }
+
+                continue;
+            }
+
+            if ($node instanceof ContainerContract) {
+                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
+                    ? $this->joinPath($currentPrefix, $groupPrefix)
+                    : $currentPrefix;
+
+                $this->normalizeWireValues($node->getChildren(), $state, $nextPrefix);
+
+                continue;
+            }
+
+            if (! $node instanceof FieldContract || ! $node instanceof NormalizesWireValue) {
+                continue;
+            }
+
+            $path = $currentPrefix !== null && $currentPrefix !== ''
+                ? "{$currentPrefix}.".$node->getName()
+                : ($node->getPath() !== '' ? $node->getPath() : $node->getName());
+
+            if ($path === '' || ! PathResolver::exists($state, $path)) {
+                continue;
+            }
+
+            $raw = PathResolver::get($state, $path);
+            $normalized = $node->normalizeWireValue($raw);
+            if ($normalized !== $raw) {
+                PathResolver::set($state, $path, $normalized);
+            }
+        }
     }
 
     /**
