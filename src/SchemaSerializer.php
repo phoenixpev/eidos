@@ -2858,7 +2858,7 @@ final class SchemaSerializer
             && $this->container->make('router')->has('form-builder.context.refresh')
         ) {
             $url = $this->container->make('url')->route('form-builder.context.refresh', ['formKey' => $formId], false);
-            if (is_string($url) && $url !== '') {
+            if ($url !== '') {
                 return $url;
             }
         }
