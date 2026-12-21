@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import ActionButton from '@/components/actions/ActionButton.vue';
 import FormProvider from '@/components/core/FormProvider.vue';
 import FormRenderer from '@/components/core/FormRenderer.vue';
+import { collectFormulaDependencies, parseFormula } from '@/engine/evaluateFormula';
 import type { ActionSchema, FieldSchema, FormMode, FormSchema } from '@/types';
 
 function makeField(overrides: Partial<FieldSchema> = {}): FieldSchema {
@@ -720,5 +721,119 @@ describe('FormRenderer', () => {
         await nextTick();
         expect(postSpy).toHaveBeenCalledTimes(1);
         expect(document.body.querySelectorAll('[role="dialog"]')).toHaveLength(0);
+    });
+
+    it('forwards lookup-completed and option-created events from runtime', async () => {
+        const wrapper = track(
+            mount(FormRenderer, {
+                props: { schema: makeSchema('single_page') },
+            }),
+        );
+        await flush();
+
+        const lookupPayload = {
+            path: 'email',
+            found: true,
+            appliedFields: ['email'],
+            message: 'Matched record.',
+        };
+        wrapper.vm.runtime.emitEvent('lookup-completed', lookupPayload);
+
+        const optionPayload = {
+            path: 'email',
+            option: { value: 7, label: 'Created Option' },
+        };
+        wrapper.vm.runtime.emitEvent('option-created', optionPayload);
+        await flush();
+
+        expect(wrapper.emitted('lookup-completed')?.[0]).toEqual([lookupPayload]);
+        expect(wrapper.emitted('option-created')?.[0]).toEqual([optionPayload]);
+    });
+
+    it('renders and enforces $var-gated submit actions consistently on Mod+Enter', async () => {
+        const postSpy = vi.spyOn(router, 'post').mockImplementation(() => {});
+        const totalAst = parseFormula('amount * 1');
+        const base = makeSchema('single_page');
+
+        const wrapper = track(
+            mount(FormRenderer, {
+                attachTo: document.body,
+                props: {
+                    schema: makeSchema('single_page', {
+                        initialValues: { amount: 50 },
+                        computedVariables: [
+                            {
+                                name: 'total',
+                                expression: 'amount * 1',
+                                ast: totalAst,
+                                dependencies: collectFormulaDependencies(totalAst),
+                            },
+                        ],
+                        ui: {
+                            ...base.ui,
+                            shortcuts: {
+                                enabled: true,
+                                submit: 'Mod+Enter',
+                                saveDraft: 'Mod+S',
+                                escape: 'auto',
+                            },
+                        },
+                        schema: [
+                            makeField({
+                                name: 'amount',
+                                path: 'amount',
+                                label: 'Amount',
+                            }),
+                        ],
+                        actions: {
+                            ...base.actions,
+                            items: [
+                                {
+                                    ...base.actions.items[0]!,
+                                    name: 'approve',
+                                    label: 'Approve',
+                                    conditions: {
+                                        visible: { op: 'gte', field: '$total', value: 100 },
+                                        disabled: { op: 'lt', field: '$total', value: 200 },
+                                    },
+                                },
+                            ],
+                        },
+                    }),
+                },
+            }),
+        );
+        await flush();
+
+        const input = wrapper.get('input[name="amount"]');
+
+        // $total = 50 -> hidden; Mod+Enter neither submits nor emits shortcut-triggered.
+        expect(wrapper.find('button[data-form-action="approve"]').exists()).toBe(false);
+        await input.trigger('keydown', { key: 'Enter', ctrlKey: true });
+        await flush();
+        expect(postSpy).not.toHaveBeenCalled();
+        expect(wrapper.emitted('shortcut-triggered')).toBeUndefined();
+
+        // $total = 150 -> visible but disabled; Mod+Enter is blocked.
+        await input.setValue('150');
+        await flush();
+        const disabledBtn = wrapper.get('button[data-form-action="approve"]');
+        expect(disabledBtn.attributes('disabled')).toBeDefined();
+        await input.trigger('keydown', { key: 'Enter', ctrlKey: true });
+        await flush();
+        expect(postSpy).not.toHaveBeenCalled();
+        expect(wrapper.emitted('shortcut-triggered')).toBeUndefined();
+
+        // $total = 250 -> visible and enabled; Mod+Enter triggers submit once.
+        await input.setValue('250');
+        await flush();
+        const enabledBtn = wrapper.get('button[data-form-action="approve"]');
+        expect(enabledBtn.attributes('disabled')).toBeUndefined();
+        await input.trigger('keydown', { key: 'Enter', ctrlKey: true });
+        await flush();
+        expect(wrapper.emitted('shortcut-triggered')?.[0]).toEqual([
+            { combo: 'Mod+Enter', action: 'submit' },
+        ]);
+        expect(postSpy).toHaveBeenCalledTimes(1);
     });
 });

@@ -48,6 +48,21 @@ function isBlankLookupValue(value: unknown): boolean {
     return false;
 }
 
+function isSafeLookupPath(path: string): boolean {
+    if (!path) {
+        return false;
+    }
+    let remainder = path;
+    if (remainder.startsWith('$.')) {
+        remainder = remainder.slice(2);
+    } else {
+        while (remainder.startsWith('../')) {
+            remainder = remainder.slice(3);
+        }
+    }
+    return remainder.length > 0 && remainder.split('.').every(isSafeKey);
+}
+
 export function useLookup(options: UseLookupOptions) {
     const runtime = options.runtime ?? useFormRuntime();
 
@@ -92,7 +107,7 @@ export function useLookup(options: UseLookupOptions) {
     ): Record<string, unknown> {
         const dependencies: Record<string, unknown> = {};
         for (const dep of config.dependsOn) {
-            if (!isSafeKey(dep)) {
+            if (!isSafeLookupPath(dep)) {
                 continue;
             }
             dependencies[dep] = getByPath(runtime.values, dep, rowScope);
@@ -161,7 +176,7 @@ export function useLookup(options: UseLookupOptions) {
             const appliedFields: string[] = [];
 
             for (const [targetKey, targetValue] of Object.entries(responseValues)) {
-                if (!isSafeKey(targetKey) || !allowedTargets.has(targetKey)) {
+                if (!isSafeLookupPath(targetKey) || !allowedTargets.has(targetKey)) {
                     continue;
                 }
                 const concretePath = resolveFieldPath(targetKey, rowScope);

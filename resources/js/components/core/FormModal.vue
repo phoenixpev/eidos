@@ -1,7 +1,7 @@
 <script lang="ts">
 import type { InjectionKey } from 'vue';
 
-export const FORM_MODAL_DEPTH_KEY: InjectionKey<number> = Symbol('eidos:form-builder:modal-depth');
+export const FORM_MODAL_DEPTH_KEY: InjectionKey<number> = Symbol.for('eidos:form-builder:modal-depth');
 export const MAX_MODAL_NESTING_DEPTH = 3;
 </script>
 
@@ -119,6 +119,9 @@ const providerRef = ref<InstanceType<typeof FormProvider> | null>(null);
 
 const parentModalDepth = inject(FORM_MODAL_DEPTH_KEY, 0);
 provide(FORM_MODAL_DEPTH_KEY, parentModalDepth + 1);
+
+const overlayStyle = { zIndex: 40 + parentModalDepth * 10 };
+const contentStyle = { zIndex: 45 + parentModalDepth * 10 };
 
 const hasDefaultSlot = computed<boolean>(() => Boolean(slots.default));
 
@@ -254,7 +257,7 @@ const alertIcon = computed(() => registry.resolveIcon('alert-circle'));
 const contentClasses = computed<string>(() => {
     if (effectiveMode.value === 'slide_over') {
         return cn(
-            'fixed z-50 flex h-full w-full flex-col border-fb-border bg-fb-surface text-fb-foreground shadow-2xl focus:outline-none',
+            'fixed flex h-full w-full flex-col border-fb-border bg-fb-surface text-fb-foreground shadow-2xl focus:outline-none',
             'motion-safe:transition-transform motion-safe:duration-200',
             SLIDE_OVER_SIDE_CLASSES[effectiveSide.value],
             MODAL_SIZE_CLASSES[effectiveSize.value],
@@ -262,7 +265,7 @@ const contentClasses = computed<string>(() => {
     }
 
     return cn(
-        'fixed start-1/2 top-1/2 z-50 flex max-h-[calc(100vh-2rem)] w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col',
+        'fixed start-1/2 top-1/2 flex max-h-[calc(100vh-2rem)] w-[calc(100vw-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col',
         'rounded-[var(--radius-fb-card)] border border-fb-border bg-fb-surface text-fb-foreground shadow-2xl focus:outline-none',
         'rtl:translate-x-1/2 motion-safe:transition-opacity motion-safe:duration-150',
         MODAL_SIZE_CLASSES[effectiveSize.value],
@@ -388,11 +391,13 @@ defineExpose({
     <DialogRoot :open="effectiveOpen" @update:open="handleOpenChange">
         <DialogPortal>
             <DialogOverlay
-                class="fixed inset-0 z-40 bg-black/50 backdrop-blur-[1px] motion-safe:transition-opacity"
+                :style="overlayStyle"
+                class="fixed inset-0 bg-black/50 backdrop-blur-[1px] motion-safe:transition-opacity"
             />
             <DialogContent
                 :data-slot="DATA_SLOT.modalContent"
                 :data-state="effectiveOpen ? 'open' : 'closed'"
+                :style="contentStyle"
                 :class="contentClasses"
                 @escape-key-down="handleOutsideOrEscape"
                 @pointer-down-outside="handleOutsideOrEscape"
