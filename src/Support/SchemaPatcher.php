@@ -283,7 +283,7 @@ final class SchemaPatcher implements Countable
         }
 
         $container = $this->getNodeAtPath($tree, $containerPath);
-        if (! $container instanceof AbstractContainer) {
+        if (! $container instanceof AbstractContainer || $container instanceof BlockBuilder) {
             throw new InvalidArgumentException("SchemaPatcher target [{$into}] is not a mutable container node.");
         }
 
@@ -404,7 +404,7 @@ final class SchemaPatcher implements Countable
             }
 
             $destNode = $this->getNodeAtPath($tree, $destPath);
-            if (! $destNode instanceof AbstractContainer) {
+            if (! $destNode instanceof AbstractContainer || $destNode instanceof BlockBuilder) {
                 throw new InvalidArgumentException("SchemaPatcher destination [{$into}] is not a mutable container node.");
             }
         } else {
@@ -660,7 +660,7 @@ final class SchemaPatcher implements Countable
                 foreach ($cloned->getBlocks() as $block) {
                     $clonedBlocks[] = $block instanceof Block
                         ? $block->withSchema($this->cloneNodes($block->getSchema()))
-                        : $block;
+                        : clone $block;
                 }
 
                 return $cloned->withBlocks($clonedBlocks);

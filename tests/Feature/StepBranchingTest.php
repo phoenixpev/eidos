@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Eidos\Forms\Conditions\Condition;
 use Eidos\Forms\Conditions\HiddenStateCleaner;
 use Eidos\Forms\Conditions\StepBranchEvaluator;
+use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Enums\FormMode;
 use Eidos\Forms\Fields\NumberInput;
 use Eidos\Forms\Fields\TextInput;
@@ -187,4 +188,129 @@ it('evaluates endFormEarly with 2D.1 computed variables server-side and exposes 
     expect($response->getStatusCode())->toBe(200);
     expect($form->capturedOutcome)->toBe('ineligible');
     expect($form->capturedData)->toBe(['seats' => 5]);
+});
+
+it('skips canSee(false) steps and containers with endFormEarly or jumpToStep rules in StepBranchEvaluator', function (): void {
+    $user = TestUser::query()->create(['name' => 'Authz Branch', 'email' => 'authz-branch@test.local']);
+
+    $unauthorizedWrapper = new class implements ContainerContract
+    {
+        public function getName(): string
+        {
+            return 'unauthorized_wrapper';
+        }
+
+        public function getChildren(): array
+        {
+            return [
+                Step::make('wrapped_secret', 'Wrapped Secret')
+                    ->endFormEarly(Condition::equals('flag', true), outcome: 'wrapped_early')
+                    ->jumpToStep('final', Condition::equals('flag', true))
+                    ->schema([TextInput::make('wrapped_note')]),
+            ];
+        }
+
+        public function getPrefix(): ?string
+        {
+            return null;
+        }
+
+        public function getRelationship(): ?string
+        {
+            return null;
+        }
+
+        public function canBeSeen(array $context = []): bool
+        {
+            return false;
+        }
+
+        public function isVisible(array $state, array $context = []): bool
+        {
+            // Intentionally returns true to prove StepBranchEvaluator enforces canBeSeen() directly.
+            return true;
+        }
+
+        public function toArray(array $context = []): array
+        {
+            return [];
+        }
+    };
+
+    $schema = [
+        Step::make('secret_gate', 'Secret Gate')
+            ->canSee(false)
+            ->endFormEarly(Condition::equals('flag', true), outcome: 'unauthorized_early')
+            ->jumpToStep('final', Condition::equals('flag', true))
+            ->schema([TextInput::make('flag')]),
+        $unauthorizedWrapper,
+        Step::make('required_step', 'Required')->schema([
+            TextInput::make('must_have')->required(),
+        ]),
+        Step::make('final', 'Final')->schema([
+            TextInput::make('done')->nullable(),
+        ]),
+    ];
+
+    $trace = (new StepBranchEvaluator)->evaluate($schema, ['flag' => true, 'must_have' => 'present']);
+    expect($trace['reachableSteps'])->toBe(['required_step', 'final']);
+    expect($trace['skippedSteps'])->toBe([]);
+    expect($trace['earlyEndOutcome'])->toBeNull();
+
+    $form = new class extends AbstractForm
+    {
+        public ?string $capturedOutcome = null;
+
+        public function id(): string
+        {
+            return 'cansee-branch-form';
+        }
+
+        public function configure(FormConfig $config): void
+        {
+            $config->endpoint('/cansee-branch', 'POST')->mode(FormMode::MultiStep);
+        }
+
+        public function schema(): array
+        {
+            return [
+                Step::make('secret_gate', 'Secret Gate')
+                    ->canSee(false)
+                    ->endFormEarly(Condition::equals('trigger', 'yes'), outcome: 'unauthorized_early')
+                    ->jumpToStep('final', Condition::equals('trigger', 'yes'))
+                    ->schema([TextInput::make('trigger')->default('yes')]),
+                Step::make('required_step', 'Required')->schema([
+                    TextInput::make('must_have')->required(),
+                ]),
+                Step::make('final', 'Final')->schema([
+                    TextInput::make('done')->nullable(),
+                ]),
+            ];
+        }
+
+        public function handle(mixed $data): mixed
+        {
+            $this->capturedOutcome = $this->getEarlyEndOutcome();
+
+            return $data;
+        }
+    };
+
+    $token = $form->toInertiaProps(stepBranchRequestFor($user))['contextToken'];
+    $missingRequired = $form->validateRequest(stepBranchRequestFor($user, '/cansee-branch', 'POST', [
+        'trigger' => 'yes',
+    ]), isSubmit: true);
+    expect($missingRequired['valid'])->toBeFalse();
+    expect($missingRequired['errors'])->toHaveKey('must_have');
+
+    $submitReq = stepBranchRequestFor($user, '/cansee-branch', 'POST', [
+        'trigger' => 'yes',
+        'must_have' => 'kept',
+    ], [
+        'Accept' => 'application/json',
+        'X-Form-Context-Token' => $token,
+    ]);
+
+    $form->submit($submitReq);
+    expect($form->capturedOutcome)->toBeNull();
 });

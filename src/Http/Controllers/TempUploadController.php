@@ -70,7 +70,7 @@ final class TempUploadController
 
         $rawField = $request->input('field');
         $field = is_string($rawField) ? $rawField : '';
-        $normalizedField = preg_replace('/\.\d+\./', '.', $field) ?? $field;
+        $normalizedField = preg_replace('/\.\d+(?=\.)/', '', $field) ?? $field;
 
         $matchedFieldPath = null;
         if (in_array($field, $context->allowedUploads, true)) {
@@ -97,7 +97,14 @@ final class TempUploadController
             ], 422);
         }
 
-        $uploadField = $this->findUploadField($form->resolvedSchema(), $matchedFieldPath, null);
+        $authContext = [
+            'user' => $request->user(),
+            'record' => $form->getRecord(),
+            'form' => $form,
+            'request' => $request,
+        ];
+
+        $uploadField = $this->findUploadField($form->resolvedSchema(), $matchedFieldPath, null, $authContext);
         if (! $uploadField instanceof FileUpload) {
             return new JsonResponse([
                 'error' => 'forbidden_upload_field',
@@ -224,14 +231,25 @@ final class TempUploadController
 
     /**
      * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $authContext
      */
-    private function findUploadField(array $nodes, string $targetPath, ?string $prefix): ?FileUpload
+    private function findUploadField(array $nodes, string $targetPath, ?string $prefix, array $authContext): ?FileUpload
     {
         foreach ($nodes as $node) {
+            if (! $this->nodeCanBeSeen($node, $authContext) || ! $this->nodeCanBeEdited($node, $authContext)) {
+                continue;
+            }
+
             if ($node instanceof BlockBuilder) {
-                $nextPrefix = $this->joinPath($prefix, $node->getName()).'.'.$node->getDataKey();
+                $containerPrefix = $this->joinPath($prefix, $node->getName());
+                $dataKey = $node->getDataKey();
                 foreach ($node->getBlocks() as $block) {
-                    $found = $this->findUploadField($block->getSchema(), $targetPath, $nextPrefix);
+                    if (! $block->canBeSeen($authContext)) {
+                        continue;
+                    }
+
+                    $blockPrefix = "{$containerPrefix}.{$block->getType()}.{$dataKey}";
+                    $found = $this->findUploadField($block->getSchema(), $targetPath, $blockPrefix, $authContext);
                     if ($found !== null) {
                         return $found;
                     }
@@ -242,7 +260,7 @@ final class TempUploadController
 
             if ($node instanceof Repeater) {
                 $nextPrefix = $this->joinPath($prefix, $node->getName());
-                $found = $this->findUploadField([...$node->getChildren(), ...$node->getPivotSchema()], $targetPath, $nextPrefix);
+                $found = $this->findUploadField([...$node->getChildren(), ...$node->getPivotSchema()], $targetPath, $nextPrefix, $authContext);
                 if ($found !== null) {
                     return $found;
                 }
@@ -256,7 +274,7 @@ final class TempUploadController
                     ? $this->joinPath($prefix, $groupPrefix)
                     : $prefix;
 
-                $found = $this->findUploadField($node->getChildren(), $targetPath, $nextPrefix);
+                $found = $this->findUploadField($node->getChildren(), $targetPath, $nextPrefix, $authContext);
                 if ($found !== null) {
                     return $found;
                 }
@@ -273,6 +291,30 @@ final class TempUploadController
         }
 
         return null;
+    }
+
+    /**
+     * @param  array<string, mixed>  $context
+     */
+    private function nodeCanBeSeen(NodeContract $node, array $context): bool
+    {
+        if (method_exists($node, 'canBeSeen')) {
+            return $node->canBeSeen($context) !== false;
+        }
+
+        return true;
+    }
+
+    /**
+     * @param  array<string, mixed>  $context
+     */
+    private function nodeCanBeEdited(NodeContract $node, array $context): bool
+    {
+        if (method_exists($node, 'canBeEdited')) {
+            return $node->canBeEdited($context) !== false;
+        }
+
+        return true;
     }
 
     private function joinPath(?string $prefix, string $segment): string

@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+use Eidos\Forms\Conditions\Condition;
+use Eidos\Forms\Contracts\BlockContract;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Fields\TextInput;
@@ -277,6 +279,87 @@ it('requires exactly one destination on moveField and a mutable container for in
 
     expect(static fn () => SchemaPatcher::make($schema)->append(TextInput::make('c'), into: 'a')->apply())
         ->toThrow(InvalidArgumentException::class);
+
+    $blockBuilderSchema = [
+        TextInput::make('a'),
+        BlockBuilder::make('content')->blocks([
+            Block::make('text', 'Text')->schema([TextInput::make('body')]),
+        ]),
+    ];
+
+    expect(static fn () => SchemaPatcher::make($blockBuilderSchema)->append(TextInput::make('x'), into: 'content')->apply())
+        ->toThrow(InvalidArgumentException::class);
+
+    expect(static fn () => SchemaPatcher::make($blockBuilderSchema)->prepend(TextInput::make('x'), into: 'content')->apply())
+        ->toThrow(InvalidArgumentException::class);
+
+    expect(static fn () => SchemaPatcher::make($blockBuilderSchema)->moveField('a', into: 'content')->apply())
+        ->toThrow(InvalidArgumentException::class);
+});
+
+it('clones custom non-Block BlockContract instances inside BlockBuilder', function (): void {
+    $customBlock = new class implements BlockContract
+    {
+        public function getType(): string
+        {
+            return 'custom_widget';
+        }
+
+        public function getLabel(): string
+        {
+            return 'Custom Widget';
+        }
+
+        public function getDescription(): ?string
+        {
+            return null;
+        }
+
+        public function getIcon(): ?string
+        {
+            return null;
+        }
+
+        public function getMaxInstances(): ?int
+        {
+            return null;
+        }
+
+        public function getVisibleCondition(): ?Condition
+        {
+            return null;
+        }
+
+        public function canBeSeen(array $context = []): bool
+        {
+            return true;
+        }
+
+        public function getSchema(): array
+        {
+            return [TextInput::make('title')];
+        }
+    };
+
+    $patcher = SchemaPatcher::make([
+        BlockBuilder::make('content')->blocks([$customBlock]),
+    ]);
+
+    $first = $patcher->apply();
+    $second = $patcher->apply();
+
+    /** @var BlockBuilder $firstBuilder */
+    $firstBuilder = $first[0];
+    /** @var BlockBuilder $secondBuilder */
+    $secondBuilder = $second[0];
+
+    $firstCustom = $firstBuilder->getBlock('custom_widget');
+    $secondCustom = $secondBuilder->getBlock('custom_widget');
+
+    expect($firstCustom)->not->toBeNull();
+    expect($secondCustom)->not->toBeNull();
+    expect(spl_object_id($firstCustom))->not->toBe(spl_object_id($customBlock));
+    expect(spl_object_id($firstCustom))->not->toBe(spl_object_id($secondCustom));
 });
 
 it('throws on missing targets by default and safely no-ops when ignoreMissing is enabled', function (): void {

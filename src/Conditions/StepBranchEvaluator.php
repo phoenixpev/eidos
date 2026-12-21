@@ -264,7 +264,7 @@ final class StepBranchEvaluator
             }
 
             if ($node instanceof Step) {
-                if ($node->isVisible($state, $evalContext)) {
+                if ($node->canBeSeen($evalContext) && $node->isVisible($state, $evalContext)) {
                     $visibleSteps[] = $node;
                 }
 
@@ -272,6 +272,10 @@ final class StepBranchEvaluator
             }
 
             if ($node instanceof ContainerContract) {
+                if (method_exists($node, 'canBeSeen') && $node->canBeSeen($evalContext) === false) {
+                    continue;
+                }
+
                 $isHidden = ! $node->isVisible($state, $evalContext);
                 if (! $isHidden) {
                     $this->collectVisibleSteps(
