@@ -3,7 +3,6 @@
 declare(strict_types=1);
 
 use Carbon\CarbonImmutable;
-use Closure;
 use Eidos\Forms\Contracts\OptionProviderContract;
 use Eidos\Forms\Contracts\TenantResolverContract;
 use Eidos\Forms\DataProviders\OptionCollection;
@@ -17,6 +16,7 @@ use Eidos\Forms\Fields\Select;
 use Eidos\Forms\Fields\TextInput;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
+use Eidos\Forms\Forms\FormSubmissionResult;
 use Eidos\Forms\Http\Middleware\VerifyFormContextToken;
 use Eidos\Forms\SchemaSerializer;
 use Eidos\Forms\Support\ContextSigner;
@@ -123,7 +123,7 @@ final class ContextRefreshPreviewForm extends AbstractForm
 
     public function handle(mixed $data): mixed
     {
-        return $data;
+        return FormSubmissionResult::stayAndRehydrate();
     }
 }
 

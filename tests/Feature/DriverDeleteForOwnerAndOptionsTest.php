@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Carbon\CarbonImmutable;
 use Eidos\Forms\Caching\CompiledSchemaBlueprint;
 use Eidos\Forms\Conditions\Condition;
 use Eidos\Forms\Contracts\FieldContract;
@@ -1187,7 +1188,7 @@ it('invalidates cache entries after index eviction via CacheOwnerIndex erasure m
     };
     $ttlRepo = new CacheRepository($writeCountingStore);
     $ttlIndex = new CacheOwnerIndex($ttlRepo, 'fb:ttl:owner:', 3600);
-    $now = Carbon\CarbonImmutable::now('UTC');
+    $now = CarbonImmutable::now('UTC');
     $ttlIndex->track('owner:ttl', null, 'fb:ttl:item:1', 3600, $now);
     $ttlIndex->track('owner:ttl', null, 'fb:ttl:item:1', 3600, $now);
     $ttlIndex->track('owner:ttl', null, 'fb:ttl:item:1', 1800, $now);

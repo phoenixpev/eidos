@@ -337,6 +337,10 @@ final class CacheDraftDriver implements DraftDriverContract
         return max(1, (int) $now->diffInSeconds($latestExpiry, false));
     }
 
+    /**
+     * @param  array<string, DraftRecord>  $records
+     * @return list<DraftRecord>
+     */
     private function sortRecords(array $records): array
     {
         $list = array_values($records);

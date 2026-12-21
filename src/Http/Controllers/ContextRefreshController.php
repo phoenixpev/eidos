@@ -156,12 +156,12 @@ final class ContextRefreshController
                 $expiresAt = min($expiresAt, $payload->meta['guestExpiresAt']);
             }
 
-            $resolvedEffective = $this->resolveEffective($serializer, $form, $req, $payload, $effective);
+            $effective = $this->resolveEffective($serializer, $form, $req, $payload, $effective);
             $allowlists = $this->collectAllowlists(
-                $resolvedEffective['nodes'],
+                $effective['nodes'],
                 $this->buildAuthContext($form, $req, $payload),
             );
-            $hashes = $serializer->computeHashes($form, $req, preResolvedEffective: $resolvedEffective);
+            $hashes = $serializer->computeHashes($form, $req, preResolvedEffective: $effective);
 
             $newToken = ContextSigner::issue(new ContextTokenPayload(
                 v: 1,
@@ -213,7 +213,9 @@ final class ContextRefreshController
             next: $refresh,
             responseHeaders: $headers,
             allowsGuestLinks: function (AbstractForm $form, Request $req, ContextTokenPayload $verified) use ($serializer, &$effective): bool {
-                return $this->resolveEffective($serializer, $form, $req, $verified, $effective)['config']->allowsGuestLinks();
+                $effective = $this->resolveEffective($serializer, $form, $req, $verified, $effective);
+
+                return $effective['config']->allowsGuestLinks();
             },
         );
 
@@ -293,21 +295,19 @@ final class ContextRefreshController
         AbstractForm $form,
         Request $request,
         ContextTokenPayload $payload,
-        ?array &$cached,
+        ?array $cached,
     ): array {
         if ($cached !== null) {
             return $cached;
         }
 
-        $cached = $serializer->resolveEffectiveSchema(
+        return $serializer->resolveEffectiveSchema(
             form: $form,
             request: $request,
             context: $this->buildAuthContext($form, $request, $payload),
             tenantId: $payload->tenantId,
             resolveTenant: false,
         );
-
-        return $cached;
     }
 
     /**
