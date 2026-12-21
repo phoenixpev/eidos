@@ -94,6 +94,15 @@ return [
         'image_aspect_ratio' => 'The image aspect ratio must be :ratio.',
         'invalid_signature' => 'The provided signature payload is invalid.',
         'media_adapter_unavailable' => 'The requested media adapter is not available.',
+        'form_closed' => 'This form is not currently accepting submissions.',
+        'quota_exceeded' => 'This form has reached its maximum number of submissions.',
+        'guest_link_disabled' => 'Guest links are not enabled for this form.',
+        'guest_link_consumed' => 'This guest link has already been used.',
+        'guest_link_invalid' => 'This guest link is invalid or has expired.',
+        'handoff_invalid' => 'This draft handoff link is invalid or has expired.',
+        'handoff_forbidden' => 'You are not allowed to access this draft handoff.',
+        'review_forbidden' => 'You are not allowed to review this form.',
+        'partial_capture_disabled' => 'Partial submission capture is not enabled for this form.',
     ],
 
     'deferred_errors' => [

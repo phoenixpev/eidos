@@ -42,6 +42,8 @@ return [
         'driver' => env('FORM_BUILDER_DRAFT_DRIVER', 'database'),
         'ttl_days' => 30,
         'table' => 'form_drafts',
+        'handoff_table' => 'form_draft_handoffs',
+        'handoff_ttl_hours' => 72,
         'purge_on_submit' => true,
     ],
 
@@ -86,6 +88,8 @@ return [
             'revisions' => '60,1',
             'pdf' => '15,1',
             'telemetry' => '120,1',
+            'guest' => '30,1',
+            'reviews' => '60,1',
         ],
     ],
 
@@ -251,5 +255,35 @@ return [
         'driver' => env('FORM_BUILDER_TELEMETRY_DRIVER', 'null'), // 'null' | 'database'
         'table' => 'form_telemetry',
         'retention_days' => 90,
+    ],
+
+    'availability' => [
+        'table' => 'form_quota_counters',
+    ],
+
+    'compliance' => [
+        'consent_table' => 'form_consent_snapshots',
+        'ip_hash_salt' => env('FORM_BUILDER_CONSENT_SALT'),
+    ],
+
+    'guest' => [
+        'inertia_component' => null,
+        'single_use_store' => null,
+    ],
+
+    'reviews' => [
+        'table' => 'form_review_comments',
+        'lock_approved_on_changes_requested' => true,
+    ],
+
+    'presence' => [
+        'enabled' => false,
+        'channel_prefix' => 'form-builder.presence',
+    ],
+
+    'partial_capture' => [
+        'enabled' => false,
+        'table' => 'form_partial_submissions',
+        'ttl_days' => 14,
     ],
 ];

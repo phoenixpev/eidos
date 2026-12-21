@@ -6,8 +6,12 @@ namespace Eidos\Forms;
 
 use Carbon\CarbonImmutable;
 use DateTimeInterface;
+use Eidos\Forms\Availability\AvailabilityGuard;
+use Eidos\Forms\Broadcasting\PresenceChannelAuthorizer;
 use Eidos\Forms\Caching\CompiledSchemaBlueprint;
 use Eidos\Forms\Caching\SchemaCache;
+use Eidos\Forms\Collaboration\DraftReviewSerializer;
+use Eidos\Forms\Collaboration\ReviewCommentStore;
 use Eidos\Forms\Conditions\Condition;
 use Eidos\Forms\Contracts\BlockContract;
 use Eidos\Forms\Contracts\ContainerContract;
@@ -43,6 +47,7 @@ use Eidos\Forms\Fields\RichText;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
 use Eidos\Forms\Formulas\FormulaParser;
+use Eidos\Forms\Http\Controllers\DraftHandoffController;
 use Eidos\Forms\Layouts\AbstractContainer;
 use Eidos\Forms\Layouts\Block;
 use Eidos\Forms\Layouts\BlockBuilder;
@@ -118,10 +123,16 @@ final class SchemaSerializer
         $subjectType = $subject !== null ? $subject::class : null;
         $rawSubjectKey = $subject?->getKey();
         $subjectId = is_int($rawSubjectKey) || is_string($rawSubjectKey) ? $rawSubjectKey : null;
-        $ownerKeyForDrivers = $request !== null ? ContextSigner::resolveOwnerKey($request) : null;
-        $tokenOwnerKey = $ownerKeyForDrivers ?? 'guest:default';
+        $guestLinkMeta = $this->resolveGuestLinkAttribute($request);
+        $handoffMeta = $this->resolveHandoffAttribute($request);
+        $ownerKeyForDrivers = ($guestLinkMeta === null && $request !== null)
+            ? ContextSigner::resolveOwnerKey($request)
+            : null;
+        $tokenOwnerKey = $guestLinkMeta !== null
+            ? $guestLinkMeta['ownerKey']
+            : ($ownerKeyForDrivers ?? 'guest:default');
         $tenantId = $this->resolveTenantContext()->resolve($request);
-        $activeDraftId ??= $form->getDraftId();
+        $activeDraftId ??= $handoffMeta['draftId'] ?? $form->getDraftId();
 
         $authContext = [
             'user' => $request?->user(),
@@ -129,6 +140,9 @@ final class SchemaSerializer
             'form' => $form,
             'request' => $request,
         ];
+        if ($handoffMeta !== null && $handoffMeta['stage'] !== null) {
+            $authContext['stage'] = $handoffMeta['stage'];
+        }
 
         $effective = $preResolvedEffective ?? $this->resolveEffectiveSchema(
             form: $form,
@@ -318,6 +332,21 @@ final class SchemaSerializer
             ? OptimisticLockGuard::computeHash($subject, $config->getOptimisticLockColumn())
             : null;
 
+        $tokenMeta = [];
+        $tokenExpiresAt = $now + ($ttlMinutes * 60);
+        if ($guestLinkMeta !== null) {
+            $tokenMeta['linkId'] = $guestLinkMeta['linkId'];
+            $tokenMeta['singleUse'] = $guestLinkMeta['singleUse'];
+            $tokenMeta['guestExpiresAt'] = $guestLinkMeta['expiresAt'];
+            $tokenExpiresAt = min($tokenExpiresAt, $guestLinkMeta['expiresAt']);
+        }
+        if ($handoffMeta !== null) {
+            $tokenMeta['handoffId'] = $handoffMeta['id'];
+            $tokenMeta['handoffDraftId'] = $handoffMeta['draftId'];
+            $tokenMeta['handoffFromOwnerKey'] = $handoffMeta['fromOwnerKey'];
+            $tokenMeta['handoffStage'] = $handoffMeta['stage'];
+        }
+
         $contextToken = ContextSigner::issue(new ContextTokenPayload(
             v: 1,
             purpose: 'form',
@@ -333,8 +362,8 @@ final class SchemaSerializer
             allowedProviders: $allowedProviders,
             allowedUploads: array_values(array_unique($allowedUploads)),
             issuedAt: $now,
-            expiresAt: $now + ($ttlMinutes * 60),
-            meta: [],
+            expiresAt: $tokenExpiresAt,
+            meta: $tokenMeta,
             allowedLookups: $allowedLookups,
             allowedCreateForms: $allowedCreateForms,
         ));
@@ -441,6 +470,99 @@ final class SchemaSerializer
                 'enabled' => true,
                 'endpoint' => $this->routeUrl($routePrefix, "{$formId}/pdf"),
             ];
+        }
+
+        $availabilityConfig = $config->getAvailabilityConfig();
+        if ($availabilityConfig !== null && ($availabilityConfig->hasWindow() || $availabilityConfig->hasQuota())) {
+            $availabilityGuard = $this->container->bound(AvailabilityGuard::class)
+                ? $this->container->make(AvailabilityGuard::class)
+                : (! $availabilityConfig->hasQuota() ? new AvailabilityGuard : null);
+
+            if ($availabilityGuard !== null) {
+                $payload['availability'] = $availabilityGuard->evaluate(
+                    formKey: $formId,
+                    config: $availabilityConfig,
+                    tenantId: $tenantId,
+                    actorKey: $ownerKeyForDrivers ?? $tokenOwnerKey,
+                )->toArray();
+            }
+        }
+
+        if ($config->reviewsEnabled()) {
+            $reviewTarget = $activeDraftId !== null && $activeDraftId !== ''
+                ? ['type' => 'draft', 'id' => $activeDraftId]
+                : ($subjectId !== null ? ['type' => 'record', 'id' => (string) $subjectId] : null);
+
+            $groupedComments = [];
+            if ($reviewTarget !== null && $this->container->bound(ReviewCommentStore::class)) {
+                $groupedComments = $this->container->make(ReviewCommentStore::class)->listGrouped(
+                    formKey: $formId,
+                    targetType: $reviewTarget['type'],
+                    targetId: $reviewTarget['id'],
+                    tenantId: $tenantId,
+                );
+            }
+
+            $serializedReviews = DraftReviewSerializer::serialize(
+                groupedComments: $groupedComments,
+                enabled: true,
+                canReview: $config->canReview($authContext),
+                endpoint: $this->routeUrl($routePrefix, "{$formId}/reviews"),
+                lockApprovedOnChangesRequested: $config->locksApprovedOnChangesRequested(),
+            );
+
+            $payload['reviews'] = $serializedReviews['reviews'];
+            $payload['reviewComments'] = $serializedReviews['reviewComments'] === []
+                ? new stdClass
+                : $serializedReviews['reviewComments'];
+        }
+
+        if ($config->presenceEnabled() && $this->readConfigBool('form-builder.presence.enabled', false)) {
+            $presenceAuthorizer = $this->container->bound(PresenceChannelAuthorizer::class)
+                ? $this->container->make(PresenceChannelAuthorizer::class)
+                : new PresenceChannelAuthorizer;
+            $presencePrefix = $this->readConfigString('form-builder.presence.channel_prefix', 'form-builder.presence');
+            $user = $request?->user();
+            $rawUserId = $user?->getAuthIdentifier();
+            $currentUserId = is_int($rawUserId) || is_string($rawUserId) ? $rawUserId : null;
+
+            $payload['presence'] = [
+                'enabled' => true,
+                'channel' => $presenceAuthorizer->channelName($presencePrefix, $formId, $tenantId, $subjectId),
+                'softLock' => $config->presenceSoftLockEnabled(),
+                'currentUserId' => $currentUserId,
+            ];
+        }
+
+        $partialConfig = $config->getPartialCaptureConfig();
+        if ($partialConfig !== null && $partialConfig->enabled) {
+            $payload['partialCapture'] = $partialConfig->toClientArray(
+                $this->routeUrl($routePrefix, "{$formId}/partial"),
+            );
+        }
+
+        if ($config->handoffEnabled()) {
+            $handoffEndpoint = $activeDraftId !== null && $activeDraftId !== ''
+                ? $this->routeUrl($routePrefix, "{$formId}/drafts/{$activeDraftId}/handoff")
+                : null;
+
+            $payload['handoff'] = [
+                'enabled' => true,
+                'stage' => $handoffMeta['stage'] ?? null,
+                'endpoint' => $handoffEndpoint,
+            ];
+        }
+
+        if ($config->getMode() === FormMode::Comparison) {
+            $comparisonOriginal = $form->originalValues();
+            $comparisonProposed = $form->proposedValues();
+            $this->stripPrunedValuesWithNodes($rawNodes, $comparisonOriginal, $featureGate, $featureScope);
+            $this->stripUnauthorizedValuesFromNodes($nodes, $authContext, $comparisonOriginal);
+            $this->stripPrunedValuesWithNodes($rawNodes, $comparisonProposed, $featureGate, $featureScope);
+            $this->stripUnauthorizedValuesFromNodes($nodes, $authContext, $comparisonProposed);
+
+            $payload['originalValues'] = $comparisonOriginal === [] ? new stdClass : $comparisonOriginal;
+            $payload['proposedValues'] = $comparisonProposed === [] ? new stdClass : $comparisonProposed;
         }
 
         if ($encryptHistory && $request !== null && $this->container->bound(InertiaHistoryEncryptor::class)) {
@@ -3857,5 +3979,76 @@ final class SchemaSerializer
         $ttl = $config->get('form-builder.security.context_ttl_minutes', 240);
 
         return is_int($ttl) && $ttl > 0 ? $ttl : (is_numeric($ttl) && (int) $ttl > 0 ? (int) $ttl : 240);
+    }
+
+    private function readConfigBool(string $key, bool $default): bool
+    {
+        if (! $this->container->bound('config')) {
+            return $default;
+        }
+
+        $value = $this->container->make('config')->get($key, $default);
+
+        return is_bool($value) ? $value : $default;
+    }
+
+    /**
+     * @return array{ownerKey: string, linkId: string, singleUse: bool, expiresAt: int}|null
+     */
+    private function resolveGuestLinkAttribute(?Request $request): ?array
+    {
+        if ($request === null) {
+            return null;
+        }
+
+        $raw = $request->attributes->get(ContextSigner::GUEST_LINK_ATTRIBUTE);
+        if (
+            ! is_array($raw)
+            || ! isset($raw['ownerKey'], $raw['linkId'], $raw['expiresAt'])
+            || ! is_string($raw['ownerKey'])
+            || ! is_string($raw['linkId'])
+            || ! is_int($raw['expiresAt'])
+        ) {
+            return null;
+        }
+
+        return [
+            'ownerKey' => $raw['ownerKey'],
+            'linkId' => $raw['linkId'],
+            'singleUse' => ($raw['singleUse'] ?? false) === true,
+            'expiresAt' => $raw['expiresAt'],
+        ];
+    }
+
+    /**
+     * @return array{id: string, draftId: string, stage: string|null, fromOwnerKey: string}|null
+     */
+    private function resolveHandoffAttribute(?Request $request): ?array
+    {
+        if ($request === null) {
+            return null;
+        }
+
+        $raw = $request->attributes->get(DraftHandoffController::HANDOFF_ATTRIBUTE);
+        if (
+            ! is_array($raw)
+            || ! isset($raw['id'], $raw['draftId'], $raw['fromOwnerKey'])
+            || ! is_string($raw['id'])
+            || ! is_string($raw['draftId'])
+            || ! is_string($raw['fromOwnerKey'])
+        ) {
+            return null;
+        }
+
+        $stage = isset($raw['stage']) && is_string($raw['stage']) && trim($raw['stage']) !== ''
+            ? trim($raw['stage'])
+            : null;
+
+        return [
+            'id' => $raw['id'],
+            'draftId' => $raw['draftId'],
+            'stage' => $stage,
+            'fromOwnerKey' => $raw['fromOwnerKey'],
+        ];
     }
 }

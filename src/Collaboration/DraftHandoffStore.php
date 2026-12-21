@@ -78,6 +78,7 @@ final class DraftHandoffStore
             'expires_at' => $expiresAtUtc->toDateTimeString(),
             'claimed_at' => null,
             'created_at' => $now->toDateTimeString(),
+            'updated_at' => $now->toDateTimeString(),
         ]);
 
         $record = new DraftHandoffRecord(

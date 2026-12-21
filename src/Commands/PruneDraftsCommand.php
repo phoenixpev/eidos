@@ -4,11 +4,14 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Commands;
 
+use Eidos\Forms\Collaboration\DraftHandoffStore;
 use Eidos\Forms\Contracts\AutosaveDriverContract;
 use Eidos\Forms\Contracts\DraftDriverContract;
 use Eidos\Forms\Drivers\Autosave\AutosaveManager;
 use Eidos\Forms\Drivers\Draft\DraftManager;
+use Eidos\Forms\Persistence\PartialSubmissionStore;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\Schema;
 use InvalidArgumentException;
 
 final class PruneDraftsCommand extends Command
@@ -16,10 +19,14 @@ final class PruneDraftsCommand extends Command
     protected $signature = 'form-builder:prune-drafts
         {--driver= : Prune only the specified draft/autosave driver}';
 
-    protected $description = 'Prune expired Eidos form drafts and autosaves';
+    protected $description = 'Prune expired Eidos form drafts, autosaves, handoffs, and partial submissions';
 
-    public function handle(DraftManager $drafts, AutosaveManager $autosaves): int
-    {
+    public function handle(
+        DraftManager $drafts,
+        AutosaveManager $autosaves,
+        DraftHandoffStore $handoffs,
+        PartialSubmissionStore $partials,
+    ): int {
         $driverOption = $this->option('driver');
         $explicitDriver = is_string($driverOption) && trim($driverOption) !== '' ? trim($driverOption) : null;
 
@@ -68,6 +75,10 @@ final class PruneDraftsCommand extends Command
 
             $this->info("Pruned {$draftPruned} expired draft(s) and {$autosavePruned} expired autosave(s) for driver [{$explicitDriver}].");
 
+            if ($explicitDriver === 'database') {
+                $this->pruneCollaborationTables($handoffs, $partials);
+            }
+
             return self::SUCCESS;
         }
 
@@ -87,7 +98,23 @@ final class PruneDraftsCommand extends Command
         }
 
         $this->info("Pruned {$draftPruned} expired draft(s) [driver: {$draftDriverName}] and {$autosavePruned} expired autosave(s) [driver: {$autosaveDriverName}].");
+        $this->pruneCollaborationTables($handoffs, $partials);
 
         return self::SUCCESS;
+    }
+
+    private function pruneCollaborationTables(
+        DraftHandoffStore $handoffs,
+        PartialSubmissionStore $partials,
+    ): void {
+        $handoffPruned = Schema::hasTable($handoffs->tableName())
+            ? $handoffs->pruneExpired()
+            : 0;
+
+        $partialPruned = Schema::hasTable($partials->tableName())
+            ? $partials->pruneExpired()
+            : 0;
+
+        $this->info("Pruned {$handoffPruned} expired draft handoff(s) and {$partialPruned} expired partial submission(s).");
     }
 }

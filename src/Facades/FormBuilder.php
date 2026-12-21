@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Eidos\Forms\Facades;
 
 use Closure;
+use DateTimeInterface;
 use Eidos\Forms\Actions\AbstractAction;
 use Eidos\Forms\Contracts\AutosaveDriverContract;
 use Eidos\Forms\Contracts\ContainerContract;
@@ -16,6 +17,7 @@ use Eidos\Forms\Contracts\OptionProviderContract;
 use Eidos\Forms\Drivers\Autosave\AutosaveManager;
 use Eidos\Forms\Drivers\Destination\DestinationManager;
 use Eidos\Forms\Drivers\Draft\DraftManager;
+use Eidos\Forms\Drivers\Draft\DraftRecord;
 use Eidos\Forms\Drivers\Pdf\PdfManager;
 use Eidos\Forms\Drivers\Schema\SchemaManager;
 use Eidos\Forms\Drivers\Spam\SpamManager;
@@ -79,6 +81,10 @@ use Illuminate\Support\Facades\Facade;
  * @method static Closure|null getJobTenantInitializer()
  * @method static int|string|null resolveTenantId(?Request $request = null)
  * @method static string schemaToken(class-string<AbstractForm> $formClass, ?Model $subject = null, ?Request $request = null)
+ * @method static string signedGuestUrl(class-string<AbstractForm> $formClass, DateTimeInterface $expires, array<string, mixed> $context = [], bool $singleUse = false, ?string $routeName = null)
+ * @method static string signedDraftHandoffUrl(DraftRecord $draft, DateTimeInterface $expires, ?string $stage = null, ?string $toRole = null, ?string $toOwnerKey = null)
+ * @method static void registerPresenceChannel(?Closure $authorizer = null)
+ * @method static Closure|null getPresenceChannelAuthorizer()
  * @method static TestableForm test(class-string<AbstractForm> $formClass)
  *
  * @see FormBuilderRegistry
