@@ -374,6 +374,10 @@ abstract class AbstractField implements FieldContract
         bool $allowVariable = false,
         bool $allowRelative = true,
     ): string {
+        if (preg_match('/[\x00-\x1F\x7F]/', $path) === 1) {
+            throw new \InvalidArgumentException("Field [{$this->name}] {$label} path [{$path}] contains control characters.");
+        }
+
         $trimmed = trim($path);
         if ($trimmed === '') {
             throw new \InvalidArgumentException("Field [{$this->name}] {$label} path must be a non-empty string.");
