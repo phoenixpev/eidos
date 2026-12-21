@@ -91,6 +91,18 @@ abstract class TestCase extends OrchestraTestCase
         $partialsMigration = require __DIR__.'/../database/migrations/create_form_partial_submissions_table.php.stub';
         $partialsMigration->up();
 
+        $submissionsMigration = require __DIR__.'/../database/migrations/create_form_submissions_table.php.stub';
+        $submissionsMigration->up();
+
+        $schemaVersionsMigration = require __DIR__.'/../database/migrations/create_form_schema_versions_table.php.stub';
+        $schemaVersionsMigration->up();
+
+        $tempUploadsMigration = require __DIR__.'/../database/migrations/create_form_temp_uploads_table.php.stub';
+        $tempUploadsMigration->up();
+
+        $editionColumnsMigration = require __DIR__.'/../database/migrations/add_edition_columns_to_form_base_tables.php.stub';
+        $editionColumnsMigration->up();
+
         $this->createFixtureTables();
     }
 

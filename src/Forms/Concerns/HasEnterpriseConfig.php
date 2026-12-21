@@ -7,10 +7,14 @@ namespace Eidos\Forms\Forms\Concerns;
 use Closure;
 use DateTimeImmutable;
 use DateTimeInterface;
+use Eidos\Forms\Enums\OversizePolicy;
+use Eidos\Forms\Enums\ScanMode;
 use Eidos\Forms\Forms\Config\AvailabilityConfig;
+use Eidos\Forms\Forms\Config\FileScanningConfig;
 use Eidos\Forms\Forms\Config\McpConfig;
 use Eidos\Forms\Forms\Config\PartialCaptureConfig;
 use Eidos\Forms\Forms\Config\SpamConfig;
+use Eidos\Forms\Forms\Config\SubmissionConfig;
 use Illuminate\Container\Container as IlluminateContainer;
 use InvalidArgumentException;
 
@@ -59,6 +63,10 @@ trait HasEnterpriseConfig
     protected ?PartialCaptureConfig $partialCaptureConfig = null;
 
     protected ?McpConfig $mcpConfig = null;
+
+    protected ?SubmissionConfig $submissionConfig = null;
+
+    protected ?FileScanningConfig $fileScanningConfig = null;
 
     /**
      * @param  string|array<array-key, string>  $drivers
@@ -386,6 +394,70 @@ trait HasEnterpriseConfig
     public function getMcpConfig(): McpConfig
     {
         return $this->mcpConfig ?? new McpConfig;
+    }
+
+    public function storeSubmissions(
+        bool|SubmissionConfig $enabled = true,
+        ?string $referencePrefix = null,
+        bool $storePayload = true,
+        ?string $guestEmailField = null,
+    ): static {
+        $this->submissionConfig = $enabled instanceof SubmissionConfig
+            ? $enabled
+            : new SubmissionConfig(
+                enabled: $enabled,
+                referencePrefix: $referencePrefix,
+                storePayload: $storePayload,
+                guestEmailField: $guestEmailField,
+            );
+
+        return $this;
+    }
+
+    public function getSubmissionConfig(): ?SubmissionConfig
+    {
+        return $this->submissionConfig;
+    }
+
+    public function fileScanning(
+        bool|FileScanningConfig $enabled = true,
+        ?string $driver = null,
+        ScanMode|string|null $mode = null,
+        ?int $syncMaxBytes = null,
+        ?int $timeoutSeconds = null,
+        ?string $queue = null,
+        ?int $maxAttempts = null,
+        ?bool $requireClean = null,
+        ?string $onError = null,
+        OversizePolicy|string|null $onOversize = null,
+        ?string $scanOn = null,
+        ?int $rescanAfterMinutes = null,
+        ?int $promotionWaitSeconds = null,
+    ): static {
+        $this->fileScanningConfig = $enabled instanceof FileScanningConfig
+            ? $enabled
+            : FileScanningConfig::make(
+                enabled: $enabled,
+                driver: $driver,
+                mode: $mode,
+                syncMaxBytes: $syncMaxBytes,
+                timeoutSeconds: $timeoutSeconds,
+                queue: $queue,
+                maxAttempts: $maxAttempts,
+                requireClean: $requireClean,
+                onError: $onError,
+                onOversize: $onOversize,
+                scanOn: $scanOn,
+                rescanAfterMinutes: $rescanAfterMinutes,
+                promotionWaitSeconds: $promotionWaitSeconds,
+            );
+
+        return $this;
+    }
+
+    public function getFileScanningConfig(): ?FileScanningConfig
+    {
+        return $this->fileScanningConfig;
     }
 
     private function readEnterpriseConfigBool(string $key, bool $default): bool

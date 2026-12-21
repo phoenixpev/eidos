@@ -61,12 +61,72 @@ return [
     'uploads' => [
         'temp_disk' => env('FORM_BUILDER_TEMP_DISK', 'local'),
         'temp_directory' => 'form-builder/tmp',
+        'ledger_table' => 'form_temp_uploads',
         'max_size_kb' => 10240,
         'prune_after_hours' => 24,
         'preview_ttl_minutes' => 30,
+        'status_poll' => [
+            'initial_ms' => 1000,
+            'max_ms' => 5000,
+            'timeout_seconds' => 300,
+        ],
+        'mime_sniff_bytes' => 4096,
         'media_adapter' => env('FORM_BUILDER_MEDIA_ADAPTER', 'default'),
         'image_aspect_tolerance' => 0.02,
         'spatie_collection' => 'default',
+    ],
+
+    'file_scanning' => [
+        'enabled' => (bool) env('FORM_BUILDER_SCAN_UPLOADS', false),
+        'driver' => env('FORM_BUILDER_SCANNER', 'clamav'),
+        'mode' => 'auto',
+        'sync_max_bytes' => 10 * 1024 * 1024,
+        'timeout_seconds' => 30,
+        'queue' => env('FORM_BUILDER_SCAN_QUEUE'),
+        'max_attempts' => 3,
+        'require_clean' => true,
+        'on_error' => 'reject',
+        'on_oversize' => 'reject',
+        'scan_on' => 'temp',
+        'rescan_after_minutes' => 1440,
+        'promotion_wait_seconds' => 5,
+        'quarantine' => [
+            'disk' => env('FORM_BUILDER_QUARANTINE_DISK', 'local'),
+            'directory' => 'form-builder/quarantine',
+            'retention_days' => 30,
+        ],
+        'drivers' => [
+            'clamav' => [
+                'socket' => env('FORM_BUILDER_CLAMAV_SOCKET', 'unix:///var/run/clamav/clamd.ctl'),
+                'connect_timeout_seconds' => 2,
+                'read_timeout_seconds' => 60,
+                'chunk_bytes' => 65536,
+                'stream_max_length' => 104857600,
+            ],
+        ],
+    ],
+
+    'submissions' => [
+        'table' => 'form_submissions',
+        'store_by_default' => false,
+        'reference' => [
+            'generator' => 'random',
+            'prefix' => 'FB',
+            'max_attempts' => 5,
+        ],
+        'search' => [
+            'driver' => 'database',
+            'postgres_config' => 'simple',
+            'max_length' => 20000,
+        ],
+        'transient_ttl_hours' => 24,
+    ],
+
+    'schema_history' => [
+        'enabled' => true,
+        'table' => 'form_schema_versions',
+        'known_hash_cache_ttl' => 86400,
+        'compress' => true,
     ],
 
     'security' => [
@@ -87,6 +147,7 @@ return [
             'autosave' => '60,1',
             'drafts' => '60,1',
             'uploads' => '30,1',
+            'upload-status' => '120,1',
             'templates' => '60,1',
             'revisions' => '60,1',
             'pdf' => '15,1',

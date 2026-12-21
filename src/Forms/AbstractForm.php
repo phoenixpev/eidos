@@ -18,6 +18,7 @@ use Eidos\Forms\Contracts\DestinationDriverContract;
 use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\PdfDriverContract;
+use Eidos\Forms\Contracts\SchemaArchiveContract;
 use Eidos\Forms\Contracts\TelemetryDriverContract;
 use Eidos\Forms\DataProviders\OptionContext;
 use Eidos\Forms\DataProviders\OptionItem;
@@ -63,6 +64,7 @@ use Eidos\Forms\Jobs\ProcessDeferredSubmissionJob;
 use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
+use Eidos\Forms\Models\FormSubmission;
 use Eidos\Forms\Persistence\DeferredSubmissionStore;
 use Eidos\Forms\Persistence\DtoHydrator;
 use Eidos\Forms\Persistence\EloquentPersister;
@@ -75,13 +77,16 @@ use Eidos\Forms\Persistence\PartialSubmissionStore;
 use Eidos\Forms\Persistence\RevisionStore;
 use Eidos\Forms\Pipelines\SubmissionContext;
 use Eidos\Forms\Pipelines\SubmissionPipeline;
+use Eidos\Forms\Schema\History\SchemaArchive;
 use Eidos\Forms\SchemaSerializer;
 use Eidos\Forms\Security\SpamGuard;
+use Eidos\Forms\Submissions\SubmissionStore;
 use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\ContextTokenPayload;
 use Eidos\Forms\Support\FeatureFlagGate;
 use Eidos\Forms\Support\FieldEncryption;
 use Eidos\Forms\Support\IdHelper;
+use Eidos\Forms\Support\KeyDerivation;
 use Eidos\Forms\Support\PathResolver;
 use Eidos\Forms\Support\Redactor;
 use Eidos\Forms\Support\SchemaPatcher;
@@ -93,6 +98,7 @@ use Eidos\Forms\Validation\ActionableError;
 use Eidos\Forms\Validation\FormValidator;
 use Eidos\Forms\Validation\SoftValidator;
 use Illuminate\Container\Container as IlluminateContainer;
+use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Bus\Dispatcher as BusDispatcher;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Eloquent\Model;
@@ -158,6 +164,8 @@ abstract class AbstractForm
 
     /** @var array<string, mixed>|null */
     private ?array $comparisonProposedValues = null;
+
+    private ?FormSubmission $lastStoredSubmission = null;
 
     public static function make(mixed ...$args): static
     {
@@ -296,6 +304,11 @@ abstract class AbstractForm
     public function getLastValidatedData(): ?array
     {
         return $this->lastValidatedData;
+    }
+
+    public function lastStoredSubmission(): ?FormSubmission
+    {
+        return $this->lastStoredSubmission;
     }
 
     public function actions(): ActionArea
@@ -1659,9 +1672,14 @@ abstract class AbstractForm
         );
 
         if ($result instanceof FormSubmissionResult) {
+            $receipt = $result->receipt !== null ? FormSubmissionResult::sanitizeReceipt($result->receipt) : null;
+            if ($receipt !== null && $this->lastStoredSubmission !== null && ! array_key_exists('reference', $receipt)) {
+                $receipt['reference'] = $this->lastStoredSubmission->reference;
+            }
+
             return [
                 'message' => $result->message,
-                'receipt' => $result->receipt !== null ? FormSubmissionResult::sanitizeReceipt($result->receipt) : null,
+                'receipt' => $receipt,
                 'redirect' => $result->response instanceof RedirectResponse ? $result->response->getTargetUrl() : null,
             ];
         }
@@ -1996,6 +2014,9 @@ abstract class AbstractForm
 
         $transactions = $container->make(FormTransactionManager::class);
         $previousRecord = $this->record;
+        $this->lastStoredSubmission = null;
+        $submissionStore = null;
+        $storedSubmission = null;
 
         try {
             $result = $transactions->run(function () use (
@@ -2023,6 +2044,9 @@ abstract class AbstractForm
                 $preHashedIp,
                 $quotaReserved,
                 $rawNodes,
+                $source,
+                &$submissionStore,
+                &$storedSubmission,
             ): mixed {
                 if ($singleUseGuestLink !== null) {
                     $this->claimSingleUseGuestLinkOrFail($container, $payload, $singleUseGuestLink);
@@ -2062,6 +2086,43 @@ abstract class AbstractForm
                 $deferredUploads = [];
 
                 $this->promoteUploads($container, $persistable, $payload, $transactions, $nodes, $shouldDeferModelBound, $deferredUploads);
+
+                $submissionConfig = $config->getSubmissionConfig();
+                $shouldStoreSubmission = $submissionConfig !== null
+                    ? $submissionConfig->enabled
+                    : $this->readConfigBool($container, 'form-builder.submissions.store_by_default', false);
+
+                if ($shouldStoreSubmission) {
+                    $submissionStore = $this->resolveSubmissionStore($container);
+                    $schemaArchive = $this->resolveSchemaArchive($container);
+                    $archivedSchemaHash = $schemaArchive->ensure($this);
+                    $submitter = ($authContext['user'] ?? null) instanceof Authenticatable
+                        ? $authContext['user']
+                        : null;
+                    $submissionMeta = $this->buildSubmissionStoreMeta(
+                        source: $source,
+                        ipAddress: $ipAddress,
+                        preHashedIp: $preHashedIp,
+                        userAgent: $userAgent,
+                    );
+
+                    $storedSubmission = $submissionStore->record(
+                        form: $this,
+                        values: $persistable,
+                        processingStatus: 'processing',
+                        status: 'submitted',
+                        submitter: $submitter,
+                        subject: $this->record,
+                        idempotencyKey: $payload->idempotencyKey,
+                        meta: $submissionMeta,
+                        schemaHash: $archivedSchemaHash,
+                        nodes: $nodes,
+                        tenantId: $payload->tenantId,
+                        submissionConfig: $submissionConfig,
+                        dispatchEvent: true,
+                    );
+                    $this->lastStoredSubmission = $storedSubmission;
+                }
 
                 $dtoClass = $config->getDtoClass();
                 $destination = function (SubmissionContext $ctx) use (
@@ -2175,75 +2236,92 @@ abstract class AbstractForm
                     actionName: $actionName,
                 );
 
-                if ($pipelineRunner !== null && $pipelineTransactional) {
-                    $handled = $pipelineRunner->run($submissionContext, $pipelineSteps, $destination);
-                } else {
-                    $handled = $destination($submissionContext);
-                }
+                try {
+                    if ($pipelineRunner !== null && $pipelineTransactional) {
+                        $handled = $pipelineRunner->run($submissionContext, $pipelineSteps, $destination);
+                    } else {
+                        $handled = $destination($submissionContext);
+                    }
 
-                if ($this->hasExternalErrors()) {
-                    $external = $this->getExternalErrors();
-                    $this->clearExternalErrors();
+                    if ($this->hasExternalErrors()) {
+                        $external = $this->getExternalErrors();
+                        $this->clearExternalErrors();
 
-                    throw FormValidationException::fromFeedback(
-                        errors: $external['errors'],
-                        errorBag: $this->errorBag(),
-                        warnings: $warnings,
-                        requiredWarnings: [],
-                        warningsRequireAcknowledgement: false,
-                        positive: $positive,
-                        info: $info,
-                        actionableErrors: $external['actionableErrors'],
-                        asJsonResponse: $expectsPlainJson,
-                        formId: $this->id(),
-                    );
-                }
-
-                if ($config->capturesConsentSnapshot() && $container->bound(ConsentSnapshotRecorder::class)) {
-                    $recorder = $container->make(ConsentSnapshotRecorder::class);
-                    $redactedPaths = $this->resolveSerializer($container)->collectSecurityPathsFromNodes(
-                        $rawNodes ?? $nodes,
-                        static fn (FieldContract $field): bool => $field instanceof PasswordInput
-                            || $field->isRedacted()
-                            || $field->isEncrypted()
-                            || $field->isSensitive(),
-                    );
-                    $consents = $recorder->collectConsents(
-                        nodes: $nodes,
-                        submittedValues: $validated,
-                        interpolationData: $validated,
-                        authContext: $authContext,
-                        redactedPaths: $redactedPaths,
-                    );
-
-                    if ($consents !== []) {
-                        $rawSubjectId = $this->record?->getKey();
-                        $consentSubjectId = is_int($rawSubjectId) || is_string($rawSubjectId)
-                            ? $rawSubjectId
-                            : $payload->subjectId;
-
-                        $recorder->record(
-                            tenantId: $payload->tenantId,
-                            formKey: $this->id(),
-                            formClass: static::class,
-                            formVersion: $payload->version,
-                            subjectType: $this->record !== null ? $this->record::class : $payload->subjectType,
-                            subjectId: $consentSubjectId,
-                            ownerKey: $payload->ownerKey,
-                            idempotencyKey: $payload->idempotencyKey,
-                            ipAddress: $ipAddress,
-                            userAgent: $userAgent,
-                            consents: $consents,
-                            connectionName: $this->record?->getConnectionName(),
-                            preHashedIp: $preHashedIp,
+                        throw FormValidationException::fromFeedback(
+                            errors: $external['errors'],
+                            errorBag: $this->errorBag(),
+                            warnings: $warnings,
+                            requiredWarnings: [],
+                            warningsRequireAcknowledgement: false,
+                            positive: $positive,
+                            info: $info,
+                            actionableErrors: $external['actionableErrors'],
+                            asJsonResponse: $expectsPlainJson,
+                            formId: $this->id(),
                         );
                     }
+
+                    if ($config->capturesConsentSnapshot() && $container->bound(ConsentSnapshotRecorder::class)) {
+                        $recorder = $container->make(ConsentSnapshotRecorder::class);
+                        $redactedPaths = $this->resolveSerializer($container)->collectSecurityPathsFromNodes(
+                            $rawNodes ?? $nodes,
+                            static fn (FieldContract $field): bool => $field instanceof PasswordInput
+                                || $field->isRedacted()
+                                || $field->isEncrypted()
+                                || $field->isSensitive(),
+                        );
+                        $consents = $recorder->collectConsents(
+                            nodes: $nodes,
+                            submittedValues: $validated,
+                            interpolationData: $validated,
+                            authContext: $authContext,
+                            redactedPaths: $redactedPaths,
+                        );
+
+                        if ($consents !== []) {
+                            $rawSubjectId = $this->record?->getKey();
+                            $consentSubjectId = is_int($rawSubjectId) || is_string($rawSubjectId)
+                                ? $rawSubjectId
+                                : $payload->subjectId;
+
+                            $recorder->record(
+                                tenantId: $payload->tenantId,
+                                formKey: $this->id(),
+                                formClass: static::class,
+                                formVersion: $payload->version,
+                                subjectType: $this->record !== null ? $this->record::class : $payload->subjectType,
+                                subjectId: $consentSubjectId,
+                                ownerKey: $payload->ownerKey,
+                                idempotencyKey: $payload->idempotencyKey,
+                                ipAddress: $ipAddress,
+                                userAgent: $userAgent,
+                                consents: $consents,
+                                connectionName: $this->record?->getConnectionName(),
+                                preHashedIp: $preHashedIp,
+                            );
+                        }
+                    }
+
+                    if ($storedSubmission !== null && $submissionStore !== null) {
+                        $storedSubmission = $submissionStore->markCompleted($storedSubmission, dispatchEvent: true);
+                        $this->lastStoredSubmission = $storedSubmission;
+                    }
+                } catch (\Throwable $exception) {
+                    if ($storedSubmission !== null && $submissionStore !== null) {
+                        $submissionStore->markFailed($storedSubmission, $exception, dispatchEvent: true);
+                    }
+
+                    throw $exception;
                 }
 
                 return $handled;
             }, $this->record?->getConnectionName());
         } catch (\Throwable $exception) {
             $this->record = $previousRecord;
+            if ($storedSubmission !== null && $submissionStore !== null) {
+                $submissionStore->forgetLastRecorded($this->id());
+                $this->lastStoredSubmission = null;
+            }
 
             throw $exception;
         }
@@ -2501,6 +2579,58 @@ abstract class AbstractForm
         }
 
         return TelemetryEvent::hashSession($sessionId, $appKey);
+    }
+
+    private function readConfigBool(Container $container, string $key, bool $default): bool
+    {
+        if (! $container->bound('config')) {
+            return $default;
+        }
+
+        $value = $container->make('config')->get($key, $default);
+
+        return is_bool($value) ? $value : $default;
+    }
+
+    private function resolveSubmissionStore(Container $container): SubmissionStore
+    {
+        return $container->bound(SubmissionStore::class)
+            ? $container->make(SubmissionStore::class)
+            : new SubmissionStore(container: $container);
+    }
+
+    private function resolveSchemaArchive(Container $container): SchemaArchiveContract
+    {
+        return $container->bound(SchemaArchiveContract::class)
+            ? $container->make(SchemaArchiveContract::class)
+            : new SchemaArchive($container);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function buildSubmissionStoreMeta(
+        ?string $source,
+        ?string $ipAddress,
+        ?string $preHashedIp,
+        ?string $userAgent,
+    ): array {
+        $meta = [
+            'source' => $source !== null && trim($source) !== '' ? trim($source) : 'web',
+        ];
+
+        if ($preHashedIp !== null && $preHashedIp !== '') {
+            $meta['ip_hash'] = $preHashedIp;
+        } elseif ($ipAddress !== null && $ipAddress !== '') {
+            $ipKey = KeyDerivation::deriveKey(KeyDerivation::INFO_IP_HASH);
+            $meta['ip_hash'] = hash_hmac('sha256', $ipAddress, $ipKey);
+        }
+
+        if ($userAgent !== null && $userAgent !== '') {
+            $meta['user_agent'] = Str::substr($userAgent, 0, 512, 'UTF-8');
+        }
+
+        return $meta;
     }
 
     private function readConfigString(Container $container, string $key, string $default): string
@@ -3397,6 +3527,9 @@ abstract class AbstractForm
         $sanitizedReceipt = $result instanceof FormSubmissionResult && $result->receipt !== null
             ? FormSubmissionResult::sanitizeReceipt($result->receipt)
             : null;
+        if ($sanitizedReceipt !== null && $this->lastStoredSubmission !== null && ! array_key_exists('reference', $sanitizedReceipt)) {
+            $sanitizedReceipt['reference'] = $this->lastStoredSubmission->reference;
+        }
 
         $submissionResult = new FormSubmissionResult(
             postSubmit: $postSubmit,

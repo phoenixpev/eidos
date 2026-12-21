@@ -1675,25 +1675,17 @@ final class TestableForm
             return null;
         }
 
-        $store = $this->container->make(SubmissionStore::class);
-
-        return $store instanceof SubmissionStore ? $store->lastRecorded($formKey) : null;
+        return $this->container->make(SubmissionStore::class)->lastRecorded($formKey);
     }
 
     private function resolveSchemaArchive(): SchemaArchiveContract
     {
         if ($this->container->bound(SchemaArchiveContract::class)) {
-            $archive = $this->container->make(SchemaArchiveContract::class);
-            if ($archive instanceof SchemaArchiveContract) {
-                return $archive;
-            }
+            return $this->container->make(SchemaArchiveContract::class);
         }
 
         if ($this->container->bound(SchemaArchive::class)) {
-            $archive = $this->container->make(SchemaArchive::class);
-            if ($archive instanceof SchemaArchive) {
-                return $archive;
-            }
+            return $this->container->make(SchemaArchive::class);
         }
 
         return new SchemaArchive($this->container);
@@ -1702,17 +1694,11 @@ final class TestableForm
     private function resolveTempUploadLedger(): TempUploadRepositoryContract
     {
         if ($this->container->bound(TempUploadRepositoryContract::class)) {
-            $repo = $this->container->make(TempUploadRepositoryContract::class);
-            if ($repo instanceof TempUploadRepositoryContract) {
-                return $repo;
-            }
+            return $this->container->make(TempUploadRepositoryContract::class);
         }
 
         if ($this->container->bound(TempUploadLedger::class)) {
-            $ledger = $this->container->make(TempUploadLedger::class);
-            if ($ledger instanceof TempUploadLedger) {
-                return $ledger;
-            }
+            return $this->container->make(TempUploadLedger::class);
         }
 
         return new TempUploadLedger($this->container);

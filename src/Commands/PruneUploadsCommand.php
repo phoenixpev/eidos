@@ -211,7 +211,7 @@ final class PruneUploadsCommand extends Command
                 return true;
             }
 
-            return $storage->delete($path) || ! $storage->exists($path);
+            return $storage->delete($path);
         } catch (Throwable) {
             return false;
         }

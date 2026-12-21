@@ -14,10 +14,12 @@ use Eidos\Forms\Contracts\OptionProviderContract;
 use Eidos\Forms\Contracts\ProvidesLintChecks;
 use Eidos\Forms\Enums\FormMode;
 use Eidos\Forms\Exceptions\FormulaException;
+use Eidos\Forms\Exceptions\InvalidInboxProjectionException;
 use Eidos\Forms\Fields\AbstractDisplayElement;
 use Eidos\Forms\Fields\AbstractField;
 use Eidos\Forms\Fields\AbstractOptionField;
 use Eidos\Forms\Fields\DateRangePicker;
+use Eidos\Forms\Fields\FileUpload;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
 use Eidos\Forms\Formulas\FormulaParser;
@@ -27,6 +29,8 @@ use Eidos\Forms\Layouts\Columns;
 use Eidos\Forms\Layouts\Grid;
 use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
+use Eidos\Forms\Submissions\SubmissionIndexer;
+use Illuminate\Container\Container as IlluminateContainer;
 use InvalidArgumentException;
 use ReflectionClass;
 use ReflectionObject;
@@ -78,7 +82,7 @@ final class FormLinter
             ],
         ];
 
-        /** @var list<array{scopeId: string, path: string, graphId: string, node: NodeContract}> $collectedNodes */
+        /** @var list<array{scopeId: string, path: string, graphId: string, node: NodeContract, ancestorHasRestrictedCanSee: bool}> $collectedNodes */
         $collectedNodes = [];
 
         $rootGridColumns = ['default' => max(1, min(12, $config->getColumns()))];
@@ -91,6 +95,7 @@ final class FormLinter
             scopes: $scopes,
             collectedNodes: $collectedNodes,
             diagnostics: $diagnostics,
+            ancestorHasRestrictedCanSee: false,
         );
 
         /** @var array<string, list<string>> $graph */
@@ -204,6 +209,10 @@ final class FormLinter
                 $this->lintNodeConditions($node, $scopeId, $path, $graphId, true, $scopes, $computedVariables, $graph, $diagnostics);
                 $this->lintFieldDependencies($node, $scopeId, $path, $graphId, $scopes, $computedVariables, $graph, $diagnostics);
                 $this->lintFieldFormulas($node, $scopeId, $path, $graphId, $scopes, $computedVariables, $graph, $diagnostics);
+                $this->lintInboxProjection($node, $path, $entry['ancestorHasRestrictedCanSee'], $diagnostics);
+                if ($node instanceof FileUpload) {
+                    $this->lintFileUploadScanning($node, $path, $diagnostics);
+                }
 
                 continue;
             }
@@ -255,6 +264,8 @@ final class FormLinter
             );
         }
 
+        $this->lintFileScanningConfig($formKey, $config, $diagnostics);
+
         $errors = 0;
         $warnings = 0;
         foreach ($diagnostics as $diag) {
@@ -279,7 +290,7 @@ final class FormLinter
      * @param  list<NodeContract>  $nodes
      * @param  array<string, int>  $gridColumns
      * @param  array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, array{typeKey: string, dataKey: string, blockScopeIds: list<string>}>}>  $scopes
-     * @param  list<array{scopeId: string, path: string, graphId: string, node: NodeContract}>  $collectedNodes
+     * @param  list<array{scopeId: string, path: string, graphId: string, node: NodeContract, ancestorHasRestrictedCanSee: bool}>  $collectedNodes
      * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>|stdClass}>  $diagnostics
      */
     private function collectNodes(
@@ -290,11 +301,13 @@ final class FormLinter
         array &$scopes,
         array &$collectedNodes,
         array &$diagnostics,
+        bool $ancestorHasRestrictedCanSee = false,
     ): void {
         foreach ($nodes as $node) {
             if ($node instanceof ContainerContract) {
                 $nodeName = $node->getName();
                 $displayPath = $this->joinPath($groupPrefix, $nodeName);
+                $containerRestrictedCanSee = $ancestorHasRestrictedCanSee || SubmissionIndexer::hasRestrictedCanSee($node);
 
                 if ($nodeName !== '' && str_starts_with($nodeName, '_')) {
                     $diagnostics[] = $this->diagnostic(
@@ -323,6 +336,7 @@ final class FormLinter
                             'path' => $displayPath,
                             'graphId' => $this->qualifyGraphId($scopeId, $displayPath, $scopes),
                             'node' => $node,
+                            'ancestorHasRestrictedCanSee' => $ancestorHasRestrictedCanSee,
                         ];
                     }
                 }
@@ -340,9 +354,11 @@ final class FormLinter
                                 'path' => "{$builderPath}:{$block->getType()}",
                                 'graphId' => $this->qualifyGraphId($scopeId, "{$builderPath}:{$block->getType()}", $scopes),
                                 'node' => $this->conditionProxyForBlock($node, $blockCondition),
+                                'ancestorHasRestrictedCanSee' => $containerRestrictedCanSee,
                             ];
                         }
 
+                        $blockRestrictedCanSee = $containerRestrictedCanSee || SubmissionIndexer::hasRestrictedCanSee($block);
                         $childScopeId = $scopeId === ''
                             ? "{$builderPath}:{$block->getType()}"
                             : "{$scopeId}.{$builderPath}:{$block->getType()}";
@@ -369,6 +385,7 @@ final class FormLinter
                             scopes: $scopes,
                             collectedNodes: $collectedNodes,
                             diagnostics: $diagnostics,
+                            ancestorHasRestrictedCanSee: $blockRestrictedCanSee,
                         );
                     }
 
@@ -412,6 +429,7 @@ final class FormLinter
                         scopes: $scopes,
                         collectedNodes: $collectedNodes,
                         diagnostics: $diagnostics,
+                        ancestorHasRestrictedCanSee: $containerRestrictedCanSee,
                     );
 
                     continue;
@@ -435,6 +453,7 @@ final class FormLinter
                     scopes: $scopes,
                     collectedNodes: $collectedNodes,
                     diagnostics: $diagnostics,
+                    ancestorHasRestrictedCanSee: $containerRestrictedCanSee,
                 );
 
                 continue;
@@ -450,6 +469,7 @@ final class FormLinter
                     'path' => $path,
                     'graphId' => $this->qualifyGraphId($scopeId, $path, $scopes),
                     'node' => $node,
+                    'ancestorHasRestrictedCanSee' => $ancestorHasRestrictedCanSee,
                 ];
 
                 continue;
@@ -511,6 +531,7 @@ final class FormLinter
                     'path' => $path,
                     'graphId' => $this->qualifyGraphId($scopeId, $path, $scopes),
                     'node' => $node,
+                    'ancestorHasRestrictedCanSee' => $ancestorHasRestrictedCanSee,
                 ];
             }
         }
@@ -1580,6 +1601,177 @@ final class FormLinter
         }
 
         return "{$prefix}.{$name}";
+    }
+
+    /**
+     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>|stdClass}>  $diagnostics
+     */
+    private function lintInboxProjection(
+        AbstractField $field,
+        string $path,
+        bool $ancestorHasRestrictedCanSee,
+        array &$diagnostics,
+    ): void {
+        if (! $field->isFilterableInInbox() && ! $field->isSearchableInInbox() && ! $field->isInboxColumn()) {
+            return;
+        }
+
+        try {
+            SubmissionIndexer::assertProjectable(
+                field: $field,
+                requireLiteralTrueCanSee: $field->isSearchableInInbox(),
+                ancestorHasRestrictedCanSee: $ancestorHasRestrictedCanSee,
+            );
+        } catch (InvalidInboxProjectionException $exception) {
+            $diagnostics[] = $this->diagnostic(
+                rule: 'inbox_projection_audit',
+                severity: 'warning',
+                path: $path,
+                message: $exception->getMessage(),
+                meta: [
+                    'filterable' => $field->isFilterableInInbox(),
+                    'searchable' => $field->isSearchableInInbox(),
+                    'column' => $field->isInboxColumn(),
+                ],
+            );
+        }
+    }
+
+    /**
+     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>|stdClass}>  $diagnostics
+     */
+    private function lintFileUploadScanning(FileUpload $field, string $path, array &$diagnostics): void
+    {
+        if ($field->isScanningDisabled()) {
+            $diagnostics[] = $this->diagnostic(
+                rule: 'upload_scanning_disabled',
+                severity: 'warning',
+                path: $path,
+                message: "Field [{$path}] disables malware scanning via withoutScanning().",
+                meta: [
+                    'field' => $path,
+                ],
+            );
+
+            return;
+        }
+
+        $maxFileSizeKb = $field->getMaxFileSizeKb();
+        if ($maxFileSizeKb === null) {
+            return;
+        }
+
+        $rawStreamMax = $this->readLinterConfig('form-builder.file_scanning.drivers.clamav.stream_max_length', 104_857_600);
+        $streamMaxBytes = is_int($rawStreamMax) && $rawStreamMax > 0
+            ? $rawStreamMax
+            : (is_numeric($rawStreamMax) && (int) $rawStreamMax > 0 ? (int) $rawStreamMax : 104_857_600);
+
+        $maxFileBytes = $maxFileSizeKb * 1024;
+        if ($maxFileBytes > $streamMaxBytes) {
+            $diagnostics[] = $this->diagnostic(
+                rule: 'upload_exceeds_scanner_stream_limit',
+                severity: 'warning',
+                path: $path,
+                message: "Field [{$path}] maxFileSize ({$maxFileBytes} bytes) exceeds scanner stream_max_length ({$streamMaxBytes} bytes).",
+                meta: [
+                    'maxFileSizeBytes' => $maxFileBytes,
+                    'streamMaxLength' => $streamMaxBytes,
+                ],
+            );
+        }
+    }
+
+    /**
+     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>|stdClass}>  $diagnostics
+     */
+    private function lintFileScanningConfig(string $formKey, FormConfig $config, array &$diagnostics): void
+    {
+        $scanConfig = $config->getFileScanningConfig();
+        $globalEnabled = $this->readLinterConfig('form-builder.file_scanning.enabled', false) === true;
+        $effectiveEnabled = $scanConfig !== null && $scanConfig->enabled !== null
+            ? $scanConfig->enabled
+            : $globalEnabled;
+
+        $globalOnError = $this->readLinterConfig('form-builder.file_scanning.on_error', 'reject');
+        $effectiveOnError = $scanConfig !== null && $scanConfig->onError !== null
+            ? $scanConfig->onError
+            : (is_string($globalOnError) ? trim($globalOnError) : 'reject');
+
+        $env = $this->readLinterEnvironment();
+        $isProduction = in_array(strtolower($env), ['production', 'prod'], true);
+
+        if ($isProduction && $effectiveOnError === 'allow' && ($effectiveEnabled || $scanConfig?->onError === 'allow')) {
+            $diagnostics[] = $this->diagnostic(
+                rule: 'scan_fail_open_in_production',
+                severity: 'warning',
+                path: null,
+                message: "Form [{$formKey}] uses fail-open file scanning (on_error = 'allow') in production.",
+                meta: [
+                    'environment' => $env,
+                    'onError' => $effectiveOnError,
+                ],
+            );
+        }
+
+        $rawQuarantineDisk = $this->readLinterConfig('form-builder.file_scanning.quarantine.disk', 'local');
+        $quarantineDisk = is_string($rawQuarantineDisk) && trim($rawQuarantineDisk) !== '' ? trim($rawQuarantineDisk) : 'local';
+        $diskConfig = $this->readLinterConfig("filesystems.disks.{$quarantineDisk}", []);
+        $visibility = is_array($diskConfig) && is_string($diskConfig['visibility'] ?? null)
+            ? strtolower(trim($diskConfig['visibility']))
+            : null;
+        $isPublicDisk = strtolower($quarantineDisk) === 'public' || $visibility === 'public';
+
+        if (! $isPublicDisk && is_array($diskConfig) && is_string($diskConfig['root'] ?? null)) {
+            $container = IlluminateContainer::getInstance();
+            if (method_exists($container, 'publicPath')) {
+                $publicPath = $container->publicPath();
+                if (is_string($publicPath) && $publicPath !== '') {
+                    $normalizedPublic = rtrim(str_replace('\\', '/', $publicPath), '/').'/';
+                    $normalizedRoot = rtrim(str_replace('\\', '/', $diskConfig['root']), '/').'/';
+                    if (str_starts_with(strtolower($normalizedRoot), strtolower($normalizedPublic))) {
+                        $isPublicDisk = true;
+                    }
+                }
+            }
+        }
+
+        if ($isPublicDisk) {
+            $diagnostics[] = $this->diagnostic(
+                rule: 'public_quarantine_disk',
+                severity: 'warning',
+                path: null,
+                message: "Quarantine disk [{$quarantineDisk}] is publicly accessible; configure a private disk for quarantined uploads.",
+                meta: [
+                    'disk' => $quarantineDisk,
+                    'visibility' => $visibility,
+                ],
+            );
+        }
+    }
+
+    private function readLinterConfig(string $key, mixed $default): mixed
+    {
+        $container = IlluminateContainer::getInstance();
+        if (! $container->bound('config')) {
+            return $default;
+        }
+
+        return $container->make('config')->get($key, $default);
+    }
+
+    private function readLinterEnvironment(): string
+    {
+        $container = IlluminateContainer::getInstance();
+        if ($container->bound('env')) {
+            $env = $container->make('env');
+            if (is_string($env)) {
+                return $env;
+            }
+        }
+
+        $configured = $this->readLinterConfig('app.env', '');
+
+        return is_string($configured) ? $configured : '';
     }
 
     /**

@@ -9,6 +9,7 @@ use Eidos\Forms\Broadcasting\PresenceChannelAuthorizer;
 use Eidos\Forms\Caching\SchemaCache;
 use Eidos\Forms\Collaboration\DraftHandoffStore;
 use Eidos\Forms\Collaboration\ReviewCommentStore;
+use Eidos\Forms\Commands\ArchiveSchemasCommand;
 use Eidos\Forms\Commands\CheckFormsCommand;
 use Eidos\Forms\Commands\ExportSchemaCommand;
 use Eidos\Forms\Commands\GenerateTypesCommand;
@@ -17,13 +18,20 @@ use Eidos\Forms\Commands\MakeFormFieldCommand;
 use Eidos\Forms\Commands\MakeOptionProviderCommand;
 use Eidos\Forms\Commands\McpManifestCommand;
 use Eidos\Forms\Commands\PruneDraftsCommand;
+use Eidos\Forms\Commands\PruneSchemaVersionsCommand;
+use Eidos\Forms\Commands\PruneSubmissionsCommand;
 use Eidos\Forms\Commands\PruneTelemetryCommand;
 use Eidos\Forms\Commands\PruneUploadsCommand;
 use Eidos\Forms\Commands\PublishComponentCommand;
+use Eidos\Forms\Commands\QuarantineCommand;
+use Eidos\Forms\Commands\ScannerHealthCommand;
 use Eidos\Forms\Compliance\ConsentSnapshotRecorder;
 use Eidos\Forms\Conditions\HiddenStateCleaner;
 use Eidos\Forms\Contracts\FeatureFlagResolverContract;
 use Eidos\Forms\Contracts\FormPluginContract;
+use Eidos\Forms\Contracts\ReferenceGeneratorContract;
+use Eidos\Forms\Contracts\SchemaArchiveContract;
+use Eidos\Forms\Contracts\TempUploadRepositoryContract;
 use Eidos\Forms\Contracts\TenantResolverContract;
 use Eidos\Forms\Drivers\Autosave\AutosaveManager;
 use Eidos\Forms\Drivers\Destination\DestinationManager;
@@ -52,13 +60,20 @@ use Eidos\Forms\Persistence\OptimisticLockGuard;
 use Eidos\Forms\Persistence\PartialSubmissionStore;
 use Eidos\Forms\Persistence\RevisionStore;
 use Eidos\Forms\Persistence\TemplateStore;
+use Eidos\Forms\Persistence\TempUploadLedger;
 use Eidos\Forms\Persistence\TempUploadStore;
 use Eidos\Forms\Pipelines\SubmissionPipeline;
 use Eidos\Forms\Plugins\PluginRegistry;
+use Eidos\Forms\Scanning\FileScannerManager;
+use Eidos\Forms\Scanning\ScanCoordinator;
+use Eidos\Forms\Schema\History\SchemaArchive;
 use Eidos\Forms\Security\FormLogRedactionTap;
 use Eidos\Forms\Security\InertiaHistoryEncryptor;
 use Eidos\Forms\Security\RedactingLogProcessor;
 use Eidos\Forms\Security\SpamGuard;
+use Eidos\Forms\Submissions\RandomReferenceGenerator;
+use Eidos\Forms\Submissions\SubmissionIndexer;
+use Eidos\Forms\Submissions\SubmissionStore;
 use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\FeatureFlagGate;
 use Eidos\Forms\Support\FormLinter;
@@ -91,6 +106,7 @@ final class FormBuilderServiceProvider extends ServiceProvider
         'autosave' => '60,1',
         'drafts' => '60,1',
         'uploads' => '30,1',
+        'upload-status' => '120,1',
         'templates' => '60,1',
         'revisions' => '60,1',
         'pdf' => '15,1',
@@ -373,8 +389,100 @@ final class FormBuilderServiceProvider extends ServiceProvider
         $this->app->singleton(ImageProcessor::class);
 
         $this->app->singleton(
+            TempUploadLedger::class,
+            static fn (Application $app): TempUploadLedger => new TempUploadLedger($app),
+        );
+
+        $this->app->singleton(
+            TempUploadRepositoryContract::class,
+            static fn (Application $app): TempUploadRepositoryContract => $app->make(TempUploadLedger::class),
+        );
+
+        $this->app->singleton(
+            FileScannerManager::class,
+            static function (Application $app): FileScannerManager {
+                $manager = new FileScannerManager($app);
+
+                if ($app->bound(FormBuilderRegistry::class)) {
+                    foreach ($app->make(FormBuilderRegistry::class)->getFileScanners() as $name => $callback) {
+                        $manager->extend($name, $callback);
+                    }
+                }
+
+                return $manager;
+            },
+        );
+
+        $this->app->scoped(
+            ScanCoordinator::class,
+            static fn (Application $app): ScanCoordinator => new ScanCoordinator(
+                scanners: $app->make(FileScannerManager::class),
+                ledger: $app->make(TempUploadRepositoryContract::class),
+                container: $app,
+            ),
+        );
+
+        $this->app->singleton(
             TempUploadStore::class,
             static fn (Application $app): TempUploadStore => new TempUploadStore($app),
+        );
+
+        $this->app->singleton(
+            SubmissionIndexer::class,
+            static function (Application $app): SubmissionIndexer {
+                $config = $app->bound('config') ? $app->make('config') : null;
+                $rawMax = $config instanceof ConfigRepository
+                    ? $config->get('form-builder.submissions.search.max_length', SubmissionIndexer::DEFAULT_MAX_SEARCH_LENGTH)
+                    : SubmissionIndexer::DEFAULT_MAX_SEARCH_LENGTH;
+                $maxLength = is_int($rawMax) && $rawMax > 0
+                    ? $rawMax
+                    : (is_numeric($rawMax) && (int) $rawMax > 0 ? (int) $rawMax : SubmissionIndexer::DEFAULT_MAX_SEARCH_LENGTH);
+
+                return new SubmissionIndexer($maxLength);
+            },
+        );
+
+        $this->app->singleton(ReferenceGeneratorContract::class, RandomReferenceGenerator::class);
+
+        $this->app->singleton(
+            SchemaArchive::class,
+            static function (Application $app): SchemaArchive {
+                $archive = new SchemaArchive($app);
+                $config = $app->bound('config') ? $app->make('config') : null;
+
+                $referenceTables = [
+                    ['form-builder.submissions.table', 'form_submissions'],
+                    ['form-builder.drafts.table', 'form_drafts'],
+                    ['form-builder.autosave.table', 'form_autosaves'],
+                    ['form-builder.revisions.table', 'form_revisions'],
+                    ['form-builder.compliance.consent_table', 'form_consent_snapshots'],
+                ];
+
+                foreach ($referenceTables as [$configKey, $defaultTable]) {
+                    $rawTable = $config instanceof ConfigRepository
+                        ? $config->get($configKey, $defaultTable)
+                        : $defaultTable;
+                    $table = is_string($rawTable) && trim($rawTable) !== '' ? trim($rawTable) : $defaultTable;
+                    $archive->registerReferenceTable($table);
+                }
+
+                return $archive;
+            },
+        );
+
+        $this->app->singleton(
+            SchemaArchiveContract::class,
+            static fn (Application $app): SchemaArchiveContract => $app->make(SchemaArchive::class),
+        );
+
+        $this->app->scoped(
+            SubmissionStore::class,
+            static fn (Application $app): SubmissionStore => new SubmissionStore(
+                indexer: $app->make(SubmissionIndexer::class),
+                schemaArchive: $app->make(SchemaArchiveContract::class),
+                referenceGenerator: $app->make(ReferenceGeneratorContract::class),
+                container: $app,
+            ),
         );
 
         $this->bindScopedManager(
@@ -638,6 +746,10 @@ final class FormBuilderServiceProvider extends ServiceProvider
                 __DIR__.'/../database/migrations/create_form_draft_handoffs_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 9).'_create_form_draft_handoffs_table.php'),
                 __DIR__.'/../database/migrations/create_form_review_comments_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 10).'_create_form_review_comments_table.php'),
                 __DIR__.'/../database/migrations/create_form_partial_submissions_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 11).'_create_form_partial_submissions_table.php'),
+                __DIR__.'/../database/migrations/create_form_submissions_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 12).'_create_form_submissions_table.php'),
+                __DIR__.'/../database/migrations/create_form_schema_versions_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 13).'_create_form_schema_versions_table.php'),
+                __DIR__.'/../database/migrations/create_form_temp_uploads_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 14).'_create_form_temp_uploads_table.php'),
+                __DIR__.'/../database/migrations/add_edition_columns_to_form_base_tables.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 15).'_add_edition_columns_to_form_base_tables.php'),
             ], 'form-builder-migrations');
 
             $this->publishes([
@@ -649,6 +761,7 @@ final class FormBuilderServiceProvider extends ServiceProvider
             ], 'form-builder-stubs');
 
             $this->commands([
+                ArchiveSchemasCommand::class,
                 CheckFormsCommand::class,
                 ExportSchemaCommand::class,
                 GenerateTypesCommand::class,
@@ -657,9 +770,13 @@ final class FormBuilderServiceProvider extends ServiceProvider
                 MakeOptionProviderCommand::class,
                 McpManifestCommand::class,
                 PruneDraftsCommand::class,
+                PruneSchemaVersionsCommand::class,
+                PruneSubmissionsCommand::class,
                 PruneTelemetryCommand::class,
                 PruneUploadsCommand::class,
                 PublishComponentCommand::class,
+                QuarantineCommand::class,
+                ScannerHealthCommand::class,
             ]);
         }
     }
