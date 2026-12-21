@@ -19,6 +19,7 @@ use Eidos\Forms\Fields\AbstractField;
 use Eidos\Forms\Fields\AbstractOptionField;
 use Eidos\Forms\Fields\CheckboxGroup;
 use Eidos\Forms\Fields\Combobox;
+use Eidos\Forms\Fields\MatrixField;
 use Eidos\Forms\Fields\MultiSelect;
 use Eidos\Forms\Formulas\FormulaAst;
 use Eidos\Forms\Formulas\FormulaEvaluator;
@@ -92,22 +93,22 @@ final class FormValidator
         SoftValidationMode $softValidationMode = SoftValidationMode::Informational,
         ?Closure $feedbackResolver = null,
     ): array {
+        $normalizedInput = $this->cleaner->cleanAuthorized(
+            nodes: $nodes,
+            state: $data,
+            originalState: $originalState,
+            context: $context,
+        );
+        $this->normalizeWireValues($nodes, $normalizedInput);
+
         $hasFormulas = $computedVariables !== [] || $this->hasFormulaFields($nodes);
         /** @var array<string, mixed> $variables */
         $variables = [];
 
         if ($hasFormulas) {
-            $preAuthData = $this->cleaner->cleanAuthorized(
-                nodes: $nodes,
-                state: $data,
-                originalState: $originalState,
-                context: $context,
-            );
-            $this->normalizeWireValues($nodes, $preAuthData);
-
             $preEvaluated = $this->evaluateFormulas(
                 nodes: $nodes,
-                state: $preAuthData,
+                state: $normalizedInput,
                 computedVariables: $computedVariables,
                 context: $context,
                 today: $today,
@@ -118,13 +119,12 @@ final class FormValidator
 
         $cleaned = $this->cleaner->clean(
             nodes: $nodes,
-            state: $data,
+            state: $normalizedInput,
             originalState: $originalState,
             context: $context,
             isSubmit: $isSubmit,
             variables: $variables,
         );
-        $this->normalizeWireValues($nodes, $cleaned);
 
         $compiled = $this->compiler->compile(
             nodes: $nodes,
@@ -155,13 +155,12 @@ final class FormValidator
                 $variables = $evaluated['variables'];
                 $cleaned = $this->cleaner->clean(
                     nodes: $nodes,
-                    state: $data,
+                    state: $normalizedInput,
                     originalState: $originalState,
                     context: $context,
                     isSubmit: $isSubmit,
                     variables: $variables,
                 );
-                $this->normalizeWireValues($nodes, $cleaned);
                 $compiled = $this->compiler->compile(
                     nodes: $nodes,
                     state: $cleaned,
@@ -665,11 +664,15 @@ final class FormValidator
                 continue;
             }
 
-            if ($allowOther !== null && ! array_is_list($value)) {
+            if (! array_is_list($value)) {
                 $errors[$path][] = $this->invalidOptionMessage();
 
                 continue;
             }
+
+            $enforceStaticAllowlist = $allowOther !== null
+                && $staticAllowedValues !== null
+                && ! ($field instanceof Combobox && $field->allowsCustom());
 
             /** @var list<string> $selectedKeys */
             $selectedKeys = [];
@@ -683,11 +686,7 @@ final class FormValidator
                 }
 
                 if (is_string($entry) || is_int($entry)) {
-                    if (
-                        $allowOther !== null
-                        && $staticAllowedValues !== null
-                        && ! $this->matchesAllowedOptionValue($entry, $staticAllowedValues)
-                    ) {
+                    if ($enforceStaticAllowlist && ! $this->matchesAllowedOptionValue($entry, $staticAllowedValues)) {
                         $invalidEntry = true;
                         break;
                     }
@@ -697,10 +696,8 @@ final class FormValidator
                     continue;
                 }
 
-                if ($allowOther !== null) {
-                    $invalidEntry = true;
-                    break;
-                }
+                $invalidEntry = true;
+                break;
             }
 
             if ($invalidEntry) {
@@ -944,6 +941,21 @@ final class FormValidator
                 $this->normalizeWireValues($node->getChildren(), $state, $nextPrefix);
 
                 continue;
+            }
+
+            if ($node instanceof MatrixField && $node->getExpandableDetailSchema() !== []) {
+                $matrixPath = $this->joinPath($currentPrefix, $node->getName());
+                $rows = PathResolver::get($state, $matrixPath);
+                if (is_array($rows)) {
+                    $detailNodes = $node->getExpandableDetailSchema();
+                    foreach ($rows as $index => $row) {
+                        if (! is_array($row)) {
+                            continue;
+                        }
+
+                        $this->normalizeWireValues($detailNodes, $state, "{$matrixPath}.{$index}");
+                    }
+                }
             }
 
             if (! $node instanceof FieldContract || ! $node instanceof NormalizesWireValue) {

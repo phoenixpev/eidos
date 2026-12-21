@@ -7,19 +7,30 @@ namespace Eidos\Forms\Drivers\Draft;
 use Carbon\CarbonImmutable;
 use DateTimeInterface;
 use Eidos\Forms\Contracts\DraftDriverContract;
+use Eidos\Forms\Drivers\Support\CacheOwnerIndex;
 use Eidos\Forms\Events\DraftDeleted;
 use Eidos\Forms\Events\DraftSaved;
+use Eidos\Forms\Support\TenantContext;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
 
+/**
+ * Cache-backed draft driver.
+ *
+ * Erasure guarantee: `deleteForOwner()` is best-effort with an erasure marker (`database` is authoritative
+ * E06 DSR erasure; `session` is current-session-only). Missed or index-evicted keys become unreadable immediately
+ * on read until the erasure marker expires.
+ */
 final class CacheDraftDriver implements DraftDriverContract
 {
     private readonly Container $container;
 
     private readonly int $ttlDays;
+
+    private readonly CacheOwnerIndex $ownerIndex;
 
     public function __construct(
         private readonly CacheRepository $cache,
@@ -28,6 +39,7 @@ final class CacheDraftDriver implements DraftDriverContract
     ) {
         $this->ttlDays = max(1, $ttlDays);
         $this->container = $container ?? IlluminateContainer::getInstance();
+        $this->ownerIndex = new CacheOwnerIndex($this->cache, 'fb:drafts:owner:', $this->ttlDays * 86400);
     }
 
     public function save(DraftKey $key, DraftPayload $payload): DraftRecord
@@ -36,8 +48,9 @@ final class CacheDraftDriver implements DraftDriverContract
         $expiresAt = $payload->expiresAt !== null
             ? CarbonImmutable::instance($payload->expiresAt)->setTimezone('UTC')
             : $now->addDays($this->ttlDays);
+        $activeGeneration = $this->ownerIndex->currentGeneration($key->ownerKey, $key->tenantIdString());
 
-        $records = $this->readActiveBucket($key, $now);
+        $records = $this->readActiveBucket($key, $now, $activeGeneration, generationResolved: true);
 
         $draftId = $payload->draftId !== null && $payload->draftId !== ''
             ? $payload->draftId
@@ -62,8 +75,8 @@ final class CacheDraftDriver implements DraftDriverContract
         );
 
         $records[$draftId] = $record;
-        $ttlSeconds = $this->writeBucket($key, $records, $now);
-        $this->trackOwnerKey($key->ownerKey, $key->tenantIdString(), $key->cacheKey(), $ttlSeconds, $now);
+        $ttlSeconds = $this->writeBucket($key, $records, $now, $activeGeneration);
+        $this->ownerIndex->track($key->ownerKey, $key->tenantIdString(), $key->cacheKey(), $ttlSeconds, $now);
 
         $this->dispatchEvent(new DraftSaved(
             formId: $record->formKey,
@@ -112,7 +125,8 @@ final class CacheDraftDriver implements DraftDriverContract
     public function delete(DraftKey $key, ?string $draftId = null): void
     {
         $now = CarbonImmutable::now('UTC');
-        $records = $this->readActiveBucket($key, $now);
+        $activeGeneration = $this->ownerIndex->currentGeneration($key->ownerKey, $key->tenantIdString());
+        $records = $this->readActiveBucket($key, $now, $activeGeneration, generationResolved: true);
 
         if ($draftId !== null && $draftId !== '') {
             if (! array_key_exists($draftId, $records)) {
@@ -132,10 +146,10 @@ final class CacheDraftDriver implements DraftDriverContract
 
         if ($records === []) {
             $this->cache->forget($key->cacheKey());
-            $this->untrackOwnerKey($key->ownerKey, $key->tenantIdString(), $key->cacheKey(), $now);
+            $this->ownerIndex->untrack($key->ownerKey, $key->tenantIdString(), $key->cacheKey(), $now);
         } else {
-            $ttlSeconds = $this->writeBucket($key, $records, $now);
-            $this->trackOwnerKey($key->ownerKey, $key->tenantIdString(), $key->cacheKey(), $ttlSeconds, $now);
+            $ttlSeconds = $this->writeBucket($key, $records, $now, $activeGeneration);
+            $this->ownerIndex->track($key->ownerKey, $key->tenantIdString(), $key->cacheKey(), $ttlSeconds, $now);
         }
 
         foreach ($deletedIds as $id) {
@@ -149,66 +163,54 @@ final class CacheDraftDriver implements DraftDriverContract
         }
     }
 
+    /**
+     * Best-effort owner erasure with a per-owner erasure marker invalidating missed/evicted keys on read.
+     */
     public function deleteForOwner(string $ownerKey, ?string $tenantId = null): int
     {
-        // shortcut: relies on non-atomic per-owner cache index because CacheRepository has no scan/prefix delete; concurrent saves or LRU index eviction may miss keys.
-        $indexKey = $this->ownerIndexKey($ownerKey, $tenantId);
-        $rawIndex = $this->cache->get($indexKey);
-        if (! is_array($rawIndex) || $rawIndex === []) {
-            if ($rawIndex !== null) {
-                $this->cache->forget($indexKey);
-            }
-
-            return 0;
-        }
-
+        $normalizedTenant = TenantContext::normalize($tenantId);
         $now = CarbonImmutable::now('UTC');
-        $deleted = 0;
 
-        foreach (array_keys($rawIndex) as $cacheKey) {
-            if (! is_string($cacheKey) || $cacheKey === '') {
-                continue;
-            }
+        return $this->ownerIndex->deleteForOwner(
+            $ownerKey,
+            $normalizedTenant,
+            function (string $cacheKey, mixed $raw) use ($ownerKey, $normalizedTenant, $now): int {
+                if (! is_array($raw)) {
+                    return 0;
+                }
 
-            $raw = $this->cache->get($cacheKey);
-            if (! is_array($raw)) {
-                continue;
-            }
+                $remaining = [];
+                $bucketDeleted = 0;
 
-            $remaining = [];
-            $bucketDeleted = 0;
+                foreach ($raw as $id => $entry) {
+                    if (! is_array($entry)) {
+                        $remaining[(string) $id] = $entry;
 
-            foreach ($raw as $id => $entry) {
-                if (! is_array($entry)) {
+                        continue;
+                    }
+
+                    /** @var array<string, mixed> $entry */
+                    $record = DraftRecord::fromArray($entry);
+                    if ($record->ownerKey === $ownerKey && $record->tenantId === $normalizedTenant) {
+                        $bucketDeleted++;
+
+                        continue;
+                    }
+
                     $remaining[(string) $id] = $entry;
-
-                    continue;
                 }
 
-                /** @var array<string, mixed> $entry */
-                $record = DraftRecord::fromArray($entry);
-                if ($record->ownerKey === $ownerKey && $record->tenantId === $tenantId) {
-                    $bucketDeleted++;
-
-                    continue;
+                if ($bucketDeleted > 0) {
+                    if ($remaining === []) {
+                        $this->cache->forget($cacheKey);
+                    } else {
+                        $this->cache->put($cacheKey, $remaining, $this->remainingTtlSeconds($remaining, $now));
+                    }
                 }
 
-                $remaining[(string) $id] = $entry;
-            }
-
-            if ($bucketDeleted > 0) {
-                $deleted += $bucketDeleted;
-                if ($remaining === []) {
-                    $this->cache->forget($cacheKey);
-                } else {
-                    $this->cache->put($cacheKey, $remaining, $this->remainingTtlSeconds($remaining, $now));
-                }
-            }
-        }
-
-        $this->cache->forget($indexKey);
-
-        return $deleted;
+                return $bucketDeleted;
+            },
+        );
     }
 
     public function pruneExpired(): int
@@ -220,12 +222,20 @@ final class CacheDraftDriver implements DraftDriverContract
     /**
      * @return array<string, DraftRecord>
      */
-    private function readActiveBucket(DraftKey $key, CarbonImmutable $now): array
-    {
+    private function readActiveBucket(
+        DraftKey $key,
+        CarbonImmutable $now,
+        ?string $activeGeneration = null,
+        bool $generationResolved = false,
+    ): array {
         $raw = $this->cache->get($key->cacheKey(), []);
         if (! is_array($raw) || $raw === []) {
             return [];
         }
+
+        $generation = $generationResolved
+            ? $activeGeneration
+            : $this->ownerIndex->currentGeneration($key->ownerKey, $key->tenantIdString());
 
         /** @var non-empty-array<int|string, mixed> $raw */
         $active = [];
@@ -239,6 +249,12 @@ final class CacheDraftDriver implements DraftDriverContract
             }
 
             $idKey = (string) $id;
+
+            if ($this->ownerIndex->isErased($entry, $generation)) {
+                $pruned = true;
+
+                continue;
+            }
 
             /** @var array<string, mixed> $entry */
             $record = DraftRecord::fromArray($entry);
@@ -254,10 +270,10 @@ final class CacheDraftDriver implements DraftDriverContract
         if ($pruned) {
             if ($active === []) {
                 $this->cache->forget($key->cacheKey());
-                $this->untrackOwnerKey($key->ownerKey, $key->tenantIdString(), $key->cacheKey(), $now);
+                $this->ownerIndex->untrack($key->ownerKey, $key->tenantIdString(), $key->cacheKey(), $now);
             } else {
-                $ttlSeconds = $this->writeBucket($key, $active, $now);
-                $this->trackOwnerKey($key->ownerKey, $key->tenantIdString(), $key->cacheKey(), $ttlSeconds, $now);
+                $ttlSeconds = $this->writeBucket($key, $active, $now, $generation);
+                $this->ownerIndex->track($key->ownerKey, $key->tenantIdString(), $key->cacheKey(), $ttlSeconds, $now);
             }
         }
 
@@ -267,14 +283,18 @@ final class CacheDraftDriver implements DraftDriverContract
     /**
      * @param  array<string, DraftRecord>  $records
      */
-    private function writeBucket(DraftKey $key, array $records, CarbonImmutable $now): int
+    private function writeBucket(DraftKey $key, array $records, CarbonImmutable $now, ?string $activeGeneration = null): int
     {
         $serialized = [];
         $latestExpiry = $now->addDays($this->ttlDays);
         $hasExpiry = false;
 
         foreach ($records as $id => $record) {
-            $serialized[$id] = $record->toArray();
+            $entry = $record->toArray();
+            if ($activeGeneration !== null) {
+                $entry[CacheOwnerIndex::ERASURE_GEN_KEY] = $activeGeneration;
+            }
+            $serialized[$id] = $entry;
             if ($record->expiresAt !== null) {
                 $expiry = $record->expiresAt->setTimezone('UTC');
                 if (! $hasExpiry || $expiry->greaterThan($latestExpiry)) {
@@ -317,77 +337,6 @@ final class CacheDraftDriver implements DraftDriverContract
         return max(1, (int) $now->diffInSeconds($latestExpiry, false));
     }
 
-    private function ownerIndexKey(string $ownerKey, ?string $tenantId): string
-    {
-        return 'fb:drafts:owner:'.hash('sha256', json_encode([
-            $tenantId,
-            $ownerKey,
-        ], JSON_THROW_ON_ERROR));
-    }
-
-    private function trackOwnerKey(string $ownerKey, ?string $tenantId, string $cacheKey, int $ttlSeconds, CarbonImmutable $now): void
-    {
-        $indexKey = $this->ownerIndexKey($ownerKey, $tenantId);
-        $index = $this->readOwnerIndex($indexKey, $now);
-        $index[$cacheKey] = $now->getTimestamp() + max(1, $ttlSeconds);
-        $this->writeOwnerIndex($indexKey, $index, $now);
-    }
-
-    private function untrackOwnerKey(string $ownerKey, ?string $tenantId, string $cacheKey, CarbonImmutable $now): void
-    {
-        $indexKey = $this->ownerIndexKey($ownerKey, $tenantId);
-        $index = $this->readOwnerIndex($indexKey, $now);
-        if (! array_key_exists($cacheKey, $index)) {
-            return;
-        }
-
-        unset($index[$cacheKey]);
-        $this->writeOwnerIndex($indexKey, $index, $now);
-    }
-
-    /**
-     * @return array<string, int>
-     */
-    private function readOwnerIndex(string $indexKey, CarbonImmutable $now): array
-    {
-        $raw = $this->cache->get($indexKey, []);
-        if (! is_array($raw) || $raw === []) {
-            return [];
-        }
-
-        $nowTimestamp = $now->getTimestamp();
-        $active = [];
-
-        foreach ($raw as $cacheKey => $expiry) {
-            if (! is_string($cacheKey) || $cacheKey === '' || ! is_int($expiry) || $expiry <= $nowTimestamp) {
-                continue;
-            }
-
-            $active[$cacheKey] = $expiry;
-        }
-
-        return $active;
-    }
-
-    /**
-     * @param  array<string, int>  $index
-     */
-    private function writeOwnerIndex(string $indexKey, array $index, CarbonImmutable $now): void
-    {
-        if ($index === []) {
-            $this->cache->forget($indexKey);
-
-            return;
-        }
-
-        $ttlSeconds = max(1, max($index) - $now->getTimestamp());
-        $this->cache->put($indexKey, $index, $ttlSeconds);
-    }
-
-    /**
-     * @param  array<string, DraftRecord>  $records
-     * @return list<DraftRecord>
-     */
     private function sortRecords(array $records): array
     {
         $list = array_values($records);
