@@ -56,17 +56,11 @@ function scanTestUploadRequest(TestUser $user): Request
 }
 
 /**
- * Assemble the canonical 68-byte EICAR test string at runtime so static AV never quarantines this test file.
+ * Return a harmless synthetic payload registered via FakeFileScanner::infect() so host AV never deletes temp files.
  */
-function scanTestBuildEicarPayload(): string
+function scanTestInfectedPayload(): string
 {
-    $prefix = 'X5O!P%@AP[4\\PZX54';
-    $middle = '(P^)7CC)7}$';
-    $markerA = 'EICAR-STANDARD-';
-    $markerB = 'ANTIVIRUS-TEST-FILE';
-    $suffix = '!$H+H*';
-
-    return $prefix.$middle.$markerA.$markerB.$suffix;
+    return 'synthetic-infected-fixture-payload-for-test';
 }
 
 /**
@@ -181,11 +175,12 @@ afterEach(function (): void {
     FormBuilder::resolveTenantUsing(null);
 });
 
-it('detects EICAR via FileScanner::fake(), moves it to private quarantine, deletes temp artifacts, and emits redacted UploadQuarantined', function (): void {
+it('detects infected payload via FileScanner::fake(), moves it to private quarantine, deletes temp artifacts, and emits redacted UploadQuarantined', function (): void {
     Event::fake([UploadScanned::class, UploadQuarantined::class]);
-    FileScanner::fake();
+    $infectedPayload = scanTestInfectedPayload();
+    $fake = FileScanner::fake();
+    $fake->infect(hash('sha256', $infectedPayload), FakeFileScanner::EICAR_SIGNATURE);
 
-    $eicar = scanTestBuildEicarPayload();
     $secretFilename = 'secret-payroll-eicar.txt';
     $user = TestUser::query()->create(['name' => 'Eicar User', 'email' => 'eicar@test.local']);
     $contextToken = UploadForm::make()->toInertiaProps(scanTestUploadRequest($user))['contextToken'];
@@ -194,7 +189,7 @@ it('detects EICAR via FileScanner::fake(), moves it to private quarantine, delet
         ->withHeader('X-Form-Context-Token', $contextToken)
         ->postJson('/_form-builder/upload-form/uploads/temp', [
             'field' => 'document',
-            'file' => UploadedFile::fake()->createWithContent($secretFilename, $eicar),
+            'file' => UploadedFile::fake()->createWithContent($secretFilename, $infectedPayload),
         ])
         ->assertCreated()
         ->assertJsonPath('status', 'quarantined')
@@ -216,7 +211,7 @@ it('detects EICAR via FileScanner::fake(), moves it to private quarantine, delet
     // Temp object and JSON sidecar must be removed; quarantine copy must hold the isolated payload.
     expect(Storage::disk('local')->files('form-builder/tmp'))->toBe([])
         ->and(Storage::disk('quarantine')->exists((string) $record->quarantine_path))->toBeTrue()
-        ->and(Storage::disk('quarantine')->get((string) $record->quarantine_path))->toBe($eicar);
+        ->and(Storage::disk('quarantine')->get((string) $record->quarantine_path))->toBe($infectedPayload);
 
     Event::assertDispatched(UploadScanned::class, static function (UploadScanned $event) use ($record): bool {
         return $event->uploadId === $record->id
@@ -224,16 +219,16 @@ it('detects EICAR via FileScanner::fake(), moves it to private quarantine, delet
             && $event->signatures === [FakeFileScanner::EICAR_SIGNATURE];
     });
 
-    Event::assertDispatched(UploadQuarantined::class, static function (UploadQuarantined $event) use ($record, $secretFilename, $eicar, $uploadToken): bool {
+    Event::assertDispatched(UploadQuarantined::class, static function (UploadQuarantined $event) use ($record, $secretFilename, $infectedPayload, $uploadToken): bool {
         $payload = $event->toArray();
         $encoded = json_encode($payload, JSON_THROW_ON_ERROR);
 
         expect($event->uploadId)->toBe($record->id)
             ->and($payload['status'])->toBe('infected')
             ->and($payload['signatures'])->toBe([FakeFileScanner::EICAR_SIGNATURE])
-            ->and($payload['sha256'])->toBe(hash('sha256', $eicar))
+            ->and($payload['sha256'])->toBe(hash('sha256', $infectedPayload))
             ->and($encoded)->not->toContain($secretFilename)
-            ->and($encoded)->not->toContain($eicar)
+            ->and($encoded)->not->toContain($infectedPayload)
             ->and($encoded)->not->toContain($uploadToken)
             ->and($encoded)->not->toContain($record->path)
             ->and($encoded)->not->toContain((string) $record->quarantine_path);
@@ -662,14 +657,14 @@ it('prunes expired temp files, ledger rows, and expired quarantine blobs via for
 
 it('supports TestableForm::withTempUpload(..., scan: ScanStatus::Infected)->assertUploadQuarantined()', function (): void {
     $user = TestUser::query()->create(['name' => 'Testable Scan', 'email' => 'testable-scan@test.local']);
-    $eicar = scanTestBuildEicarPayload();
+    $infectedPayload = scanTestInfectedPayload();
 
     $testable = UploadForm::test()
         ->actingAs($user)
         ->fill(['title' => 'Infected Submission'])
         ->withTempUpload(
             'document',
-            UploadedFile::fake()->createWithContent('eicar.txt', $eicar),
+            UploadedFile::fake()->createWithContent('infected.txt', $infectedPayload),
             scan: ScanStatus::Infected,
         )
         ->assertUploadQuarantined('document');
