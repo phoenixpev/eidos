@@ -394,7 +394,7 @@ describe('Answer Piping UI components', () => {
             expect(headingDesc.text()).toBe(
                 `Details: ${XSS_IMG} ${TEMPLATE_INJECTION} | Secret: MASKED`,
             );
-            expect(paragraph.text()).toBe(
+            expect(paragraph.element.textContent).toBe(
                 `Echo: ${XSS_SCRIPT} / ${XSS_IMG} ${TEMPLATE_INJECTION} / $30.00 / `,
             );
             expect(wrapper.text()).not.toContain(OTHER_SECRET_VALUE);
@@ -407,7 +407,7 @@ describe('Answer Piping UI components', () => {
 
             expect(heading.text()).toBe('Order: Globex');
             expect(headingDesc.text()).toBe('Details: Updated note | Secret: MASKED');
-            expect(paragraph.text()).toBe('Echo: Globex / Updated note / $50.00 / ');
+            expect(paragraph.element.textContent).toBe('Echo: Globex / Updated note / $50.00 / ');
             expectNoInjectedHtml(wrapper);
         });
 
