@@ -380,6 +380,49 @@ final class SchemaSerializer
     }
 
     /**
+     * Collect paths of visible nodes that are (or contain) a BlockBuilder,
+     * so callers can filter `old`/`new` change arrays per block type without
+     * losing or cross-contaminating fields across sibling block types.
+     *
+     * @return list<string>
+     */
+    public function getBlockBuilderPaths(AbstractForm $form, ?Request $request = null): array
+    {
+        $authContext = [
+            'user' => $request?->user(),
+            'record' => $form->getRecord(),
+            'form' => $form,
+            'request' => $request,
+        ];
+
+        $paths = [];
+        $this->collectBlockBuilderPaths($form->resolvedSchema(), $authContext, null, $paths);
+
+        return array_values(array_unique($paths));
+    }
+
+    /**
+     * Strip unauthorized fields and disallowed BlockBuilder entries from a single
+     * change value (`old` or `new`) at `$path`.
+     */
+    public function stripUnauthorizedValueAtPath(
+        AbstractForm $form,
+        string $path,
+        mixed $value,
+        ?Request $request = null,
+    ): mixed {
+        if (! is_array($value)) {
+            return $value;
+        }
+
+        $wrapper = [];
+        PathResolver::set($wrapper, $path, $value);
+        $this->stripUnauthorizedValues($form, $wrapper, $request);
+
+        return PathResolver::get($wrapper, $path, []);
+    }
+
+    /**
      * Hydrate initial create-mode values by cloning a source Eloquent model without binding it to the form.
      *
      * @param  array<string, mixed>  $context
@@ -1421,6 +1464,60 @@ final class SchemaSerializer
                 $this->collectUnauthorizedPathPatterns($node->getChildren(), $authContext, $nextPrefix, $paths);
             }
         }
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $authContext
+     * @param  list<string>  $paths
+     */
+    private function collectBlockBuilderPaths(
+        array $nodes,
+        array $authContext,
+        ?string $prefix,
+        array &$paths,
+    ): bool {
+        $containsBlockBuilder = false;
+
+        foreach ($nodes as $node) {
+            if (! $this->nodeCanBeSeen($node, $authContext)) {
+                continue;
+            }
+
+            if ($node instanceof BlockBuilder) {
+                $paths[] = $this->joinPath($prefix, $node->getName());
+                $containsBlockBuilder = true;
+
+                continue;
+            }
+
+            if ($node instanceof Repeater) {
+                $containerPath = $this->joinPath($prefix, $node->getName());
+                $childNodes = [...$node->getChildren(), ...$node->getPivotSchema()];
+                if ($this->collectBlockBuilderPaths($childNodes, $authContext, "{$containerPath}.*", $paths)) {
+                    $paths[] = $containerPath;
+                    $containsBlockBuilder = true;
+                }
+
+                continue;
+            }
+
+            if ($node instanceof ContainerContract) {
+                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
+                    ? $this->joinPath($prefix, $groupPrefix)
+                    : $prefix;
+
+                if ($this->collectBlockBuilderPaths($node->getChildren(), $authContext, $nextPrefix, $paths)) {
+                    if ($nextPrefix !== null && $nextPrefix !== '' && $groupPrefix !== null && $groupPrefix !== '') {
+                        $paths[] = $nextPrefix;
+                    }
+                    $containsBlockBuilder = true;
+                }
+            }
+        }
+
+        return $containsBlockBuilder;
     }
 
     /**

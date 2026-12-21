@@ -12,6 +12,8 @@ use Eidos\Forms\Support\WebhookUrlGuard;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Factory as HttpFactory;
+use JsonException;
+use stdClass;
 
 final class WebhookDestinationDriver implements DestinationDriverContract
 {
@@ -24,6 +26,10 @@ final class WebhookDestinationDriver implements DestinationDriverContract
         'content-length',
         'content-type',
         'transfer-encoding',
+        'accept',
+        'user-agent',
+        'connection',
+        'proxy-authorization',
         'x-form-builder-signature',
         'x-form-builder-timestamp',
         'x-form-builder-event',
@@ -56,6 +62,11 @@ final class WebhookDestinationDriver implements DestinationDriverContract
 
         $signatureHeader = $effective['signature_header'] ?? 'X-Form-Builder-Signature';
         if (! is_string($signatureHeader) || $signatureHeader === '' || preg_match('/^[A-Za-z0-9\-]+$/', $signatureHeader) !== 1) {
+            return DestinationResult::failure('webhook', 'invalid_header');
+        }
+
+        $lowerSignatureHeader = strtolower($signatureHeader);
+        if ($lowerSignatureHeader !== 'x-form-builder-signature' && in_array($lowerSignatureHeader, self::PROTECTED_HEADERS, true)) {
             return DestinationResult::failure('webhook', 'invalid_header');
         }
 
@@ -114,12 +125,16 @@ final class WebhookDestinationDriver implements DestinationDriverContract
             'action' => $payload->actionName,
             'idempotency_key' => $payload->idempotencyKey,
             'occurred_at' => gmdate('c'),
-            'data' => $data,
-            'changes' => $changes,
+            'data' => $data === [] ? new stdClass : $data,
+            'changes' => $changes === [] ? new stdClass : $changes,
             'excluded_fields' => $excludedFields,
         ];
 
-        $rawBody = json_encode($body, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        try {
+            $rawBody = json_encode($body, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        } catch (JsonException) {
+            return DestinationResult::failure('webhook', 'payload_encoding_failed');
+        }
 
         $maxPayloadBytes = $this->clampInt($effective['max_payload_bytes'] ?? 1_048_576, 1, 10_485_760, 1_048_576);
         if (strlen($rawBody) > $maxPayloadBytes) {
@@ -133,34 +148,30 @@ final class WebhookDestinationDriver implements DestinationDriverContract
             );
         }
 
-        $timestamp = time();
-        $headers = [
+        $baseHeaders = [
             ...$customHeaders,
             'Content-Type' => 'application/json',
             'Accept' => 'application/json',
             'User-Agent' => 'Eidos-FormBuilder-Webhook/2.0',
             'X-Form-Builder-Event' => 'form.submitted',
-            'X-Form-Builder-Timestamp' => (string) $timestamp,
             'Idempotency-Key' => $payload->idempotencyKey,
         ];
-
         $secret = $effective['secret'] ?? null;
-        if (is_string($secret) && $secret !== '') {
-            $headers[$signatureHeader] = 'sha256='.hash_hmac('sha256', "{$timestamp}.{$rawBody}", $secret);
-        }
 
         $guardOptions = $this->buildGuardOptions($effective);
         $timeout = $this->clampInt($effective['timeout_seconds'] ?? 10, 1, 30, 10);
         $connectTimeout = $this->clampInt($effective['connect_timeout_seconds'] ?? 5, 1, 15, 5);
         $retries = $this->clampInt($effective['retries'] ?? 2, 0, 5, 2);
         $retryDelayMs = $this->clampInt($effective['retry_delay_ms'] ?? 250, 0, 10_000, 250);
+        $remainingBackoffMs = 30_000;
 
         $httpFactory = $this->resolveHttpFactory();
         $lastResult = DestinationResult::failure('webhook', 'Webhook delivery failed.');
 
         for ($attempt = 0; $attempt <= $retries; $attempt++) {
-            if ($attempt > 0 && $retryDelayMs > 0) {
-                $delayMs = $retryDelayMs * (1 << ($attempt - 1));
+            if ($attempt > 0 && $retryDelayMs > 0 && $remainingBackoffMs > 0) {
+                $delayMs = min($retryDelayMs * (1 << ($attempt - 1)), 10_000, $remainingBackoffMs);
+                $remainingBackoffMs -= $delayMs;
                 usleep($delayMs * 1000);
             }
 
@@ -182,15 +193,45 @@ final class WebhookDestinationDriver implements DestinationDriverContract
                 'allow_redirects' => false,
                 'timeout' => $timeout,
                 'connect_timeout' => $connectTimeout,
+                'proxy' => '',
             ];
 
-            if (defined('CURLOPT_RESOLVE') && defined('CURLOPT_PROXY')) {
-                $formattedHost = str_contains($safe['host'], ':') ? "[{$safe['host']}]" : $safe['host'];
-                $formattedIp = str_contains($safe['pinnedIp'], ':') ? "[{$safe['pinnedIp']}]" : $safe['pinnedIp'];
-                $clientOptions['curl'] = [
-                    CURLOPT_RESOLVE => ["{$formattedHost}:{$safe['port']}:{$formattedIp}"],
+            $isIpLiteral = filter_var($safe['host'], FILTER_VALIDATE_IP) !== false;
+            $hasCurlConstants = defined('CURLOPT_RESOLVE') && defined('CURLOPT_PROXY');
+
+            if (! $isIpLiteral && ! $hasCurlConstants) {
+                return DestinationResult::failure(
+                    driver: 'webhook',
+                    message: 'curl_extension_required',
+                    meta: [
+                        'error_code' => 'curl_extension_required',
+                        'attempts' => $attempt + 1,
+                    ],
+                );
+            }
+
+            if ($hasCurlConstants) {
+                $curlOptions = [
                     CURLOPT_PROXY => '',
                 ];
+
+                if (! $isIpLiteral) {
+                    $formattedHost = str_contains($safe['host'], ':') ? "[{$safe['host']}]" : $safe['host'];
+                    $formattedIp = str_contains($safe['pinnedIp'], ':') ? "[{$safe['pinnedIp']}]" : $safe['pinnedIp'];
+                    $curlOptions[CURLOPT_RESOLVE] = ["{$formattedHost}:{$safe['port']}:{$formattedIp}"];
+                }
+
+                $clientOptions['curl'] = $curlOptions;
+            }
+
+            $timestamp = time();
+            $headers = [
+                ...$baseHeaders,
+                'X-Form-Builder-Timestamp' => (string) $timestamp,
+            ];
+
+            if (is_string($secret) && $secret !== '') {
+                $headers[$signatureHeader] = 'sha256='.hash_hmac('sha256', "{$timestamp}.{$rawBody}", $secret);
             }
 
             try {
@@ -199,11 +240,15 @@ final class WebhookDestinationDriver implements DestinationDriverContract
                     ->withHeaders($headers)
                     ->withBody($rawBody, 'application/json')
                     ->post($safe['url']);
-            } catch (ConnectionException) {
+            } catch (ConnectionException $exception) {
                 $lastResult = DestinationResult::failure(
                     driver: 'webhook',
                     message: 'Webhook connection failed after exhausting retries.',
-                    meta: ['attempts' => $attempt + 1],
+                    meta: [
+                        'error_code' => 'connection_failed',
+                        'exception' => $exception::class,
+                        'attempts' => $attempt + 1,
+                    ],
                 );
 
                 continue;
@@ -432,7 +477,7 @@ final class WebhookDestinationDriver implements DestinationDriverContract
         $count = count($segments);
 
         foreach ($patterns as $pattern) {
-            if (count($pattern) !== $count) {
+            if (count($pattern) > $count) {
                 continue;
             }
 

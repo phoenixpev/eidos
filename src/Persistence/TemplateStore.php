@@ -105,6 +105,93 @@ final class TemplateStore
         int $version,
         array $payload,
     ): object {
+        return $this->insertRow(
+            connection: $this->connection(),
+            tenantId: $tenantId,
+            formKey: $formKey,
+            ownerKey: $ownerKey,
+            name: $name,
+            description: $description,
+            isShared: $isShared,
+            version: $version,
+            payload: $payload,
+        );
+    }
+
+    /**
+     * Atomically verify the owner template quota and insert a new row inside a transaction.
+     * Returns null when the owner has already reached $maxPerOwner.
+     *
+     * @param  array<string, mixed>  $payload
+     */
+    public function createWithinLimit(
+        int|string|null $tenantId,
+        string $formKey,
+        string $ownerKey,
+        string $name,
+        ?string $description,
+        bool $isShared,
+        int $version,
+        array $payload,
+        int $maxPerOwner,
+    ): ?object {
+        $limit = max(0, $maxPerOwner);
+        $connection = $this->connection();
+
+        /** @var object|null $created */
+        $created = $connection->transaction(function () use (
+            $connection,
+            $tenantId,
+            $formKey,
+            $ownerKey,
+            $name,
+            $description,
+            $isShared,
+            $version,
+            $payload,
+            $limit,
+        ): ?object {
+            $existingIds = $this->applyTenantScope($connection->table($this->table), $tenantId)
+                ->where('form_key', $formKey)
+                ->where('owner_key', $ownerKey)
+                ->select('id')
+                ->lockForUpdate()
+                ->get();
+
+            if ($existingIds->count() >= $limit) {
+                return null;
+            }
+
+            return $this->insertRow(
+                connection: $connection,
+                tenantId: $tenantId,
+                formKey: $formKey,
+                ownerKey: $ownerKey,
+                name: $name,
+                description: $description,
+                isShared: $isShared,
+                version: $version,
+                payload: $payload,
+            );
+        });
+
+        return $created;
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    private function insertRow(
+        ConnectionInterface $connection,
+        int|string|null $tenantId,
+        string $formKey,
+        string $ownerKey,
+        string $name,
+        ?string $description,
+        bool $isShared,
+        int $version,
+        array $payload,
+    ): object {
         $id = Str::orderedUuid()->toString();
         $now = CarbonImmutable::now('UTC')->toDateTimeString();
 
@@ -122,9 +209,9 @@ final class TemplateStore
             'updated_at' => $now,
         ];
 
-        $this->connection()->table($this->table)->insert($insertRow);
+        $connection->table($this->table)->insert($insertRow);
 
-        return $this->connection()->table($this->table)->where('id', $id)->first() ?? (object) $insertRow;
+        return $connection->table($this->table)->where('id', $id)->first() ?? (object) $insertRow;
     }
 
     public function deleteOwned(

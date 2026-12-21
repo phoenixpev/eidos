@@ -1249,6 +1249,8 @@ abstract class AbstractForm
             info: [],
             expectsPlainJson: true,
             failOnDestinationError: true,
+            deferredSubmissionId: DeferredSubmissionStore::stringProperty($row, 'id'),
+            deferredIdempotencyHash: DeferredSubmissionStore::stringProperty($row, 'idempotency_hash'),
         );
 
         if ($result instanceof FormSubmissionResult) {
@@ -1378,15 +1380,44 @@ abstract class AbstractForm
 
             $job->afterCommit();
 
-            $dispatcher = $container->make(BusDispatcher::class);
-            $dispatcher->dispatch($job);
+            try {
+                $dispatcher = $container->make(BusDispatcher::class);
+                $dispatcher->dispatch($job);
+            } catch (\Throwable $exception) {
+                try {
+                    $store->markFailed($submissionId, $payload->tenantId, 'dispatch_failed');
+                } catch (\Throwable) {
+                    // Cleanup failure must not mask the original dispatch error.
+                }
+
+                try {
+                    if ($container->bound('log')) {
+                        Log::error('Failed to dispatch deferred form submission job.', [
+                            'submission_id' => $submissionId,
+                            'form_id' => $this->id(),
+                            'tenant_id_hash' => $this->hashTenantId($payload->tenantId),
+                            'idempotency_hash' => DeferredSubmissionStore::stringProperty($row, 'idempotency_hash')
+                                ?? hash('sha256', $payload->idempotencyKey),
+                            'reason_code' => 'dispatch_failed',
+                            'exception' => $exception::class,
+                            'code' => $exception->getCode(),
+                        ]);
+                    }
+                } catch (\Throwable) {
+                    // Logging failure must not mask the original dispatch error.
+                }
+
+                throw $exception;
+            }
         }
 
         $routePrefix = trim($config->getRoutePrefix(), '/');
         $statusEndpoint = "/{$routePrefix}/{$this->id()}/submissions/{$submissionId}/status";
-        $receiptMessage = $rowStatus === 'scheduled'
-            ? $this->translatedError($container, 'form-builder::form-builder.receipt.scheduled_message', [], 'Your submission has been scheduled for processing.')
-            : $this->translatedError($container, 'form-builder::form-builder.receipt.queued_message', [], 'Your submission has been queued for processing.');
+        $receiptMessage = match ($rowStatus) {
+            'scheduled' => $this->translatedError($container, 'form-builder::form-builder.receipt.scheduled_message', [], 'Your submission has been scheduled for processing.'),
+            'failed' => DeferredSubmissionStore::clientErrorMessage(DeferredSubmissionStore::stringProperty($row, 'error_message')),
+            default => $this->translatedError($container, 'form-builder::form-builder.receipt.queued_message', [], 'Your submission has been queued for processing.'),
+        };
 
         $receipt = [
             'title' => $this->translatedError($container, 'form-builder::form-builder.receipt.queued_title', [], 'Submission received'),
@@ -1449,6 +1480,8 @@ abstract class AbstractForm
         array $info,
         bool $expectsPlainJson,
         bool $failOnDestinationError,
+        ?string $deferredSubmissionId = null,
+        ?string $deferredIdempotencyHash = null,
     ): mixed {
         $this->currentChanges = StateDiffer::diff($originalState, $persistable, $this->getRedactedPaths());
 
@@ -1655,7 +1688,14 @@ abstract class AbstractForm
                     static fn (SubmissionContext $ctx): mixed => $ctx->result,
                 );
             } catch (\Throwable $exception) {
-                $this->logPostCommitWarning($container, 'Non-transactional submission pipeline failed after transaction commit.', $payload, $exception);
+                $this->logPostCommitWarning(
+                    $container,
+                    'Non-transactional submission pipeline failed after transaction commit.',
+                    $payload,
+                    $exception,
+                    deferredSubmissionId: $deferredSubmissionId,
+                    deferredIdempotencyHash: $deferredIdempotencyHash,
+                );
             }
         }
 
@@ -1670,7 +1710,14 @@ abstract class AbstractForm
                     actorId: $actorId,
                 );
             } catch (\Throwable $exception) {
-                $this->logPostCommitWarning($container, 'Failed to record form revision after transaction commit.', $payload, $exception);
+                $this->logPostCommitWarning(
+                    $container,
+                    'Failed to record form revision after transaction commit.',
+                    $payload,
+                    $exception,
+                    deferredSubmissionId: $deferredSubmissionId,
+                    deferredIdempotencyHash: $deferredIdempotencyHash,
+                );
             }
         }
 
@@ -1686,10 +1733,26 @@ abstract class AbstractForm
                 );
                 $destResult = $entry['driver']->deliver($this, $destPayload, $entry['config']);
                 if (! $destResult->ok) {
-                    $this->logDestinationWarning($container, $entry['name'], $payload, $destResult);
+                    $this->logDestinationWarning(
+                        $container,
+                        $entry['name'],
+                        $payload,
+                        $destResult,
+                        deferredSubmissionId: $deferredSubmissionId,
+                        deferredIdempotencyHash: $deferredIdempotencyHash,
+                    );
                 }
             } catch (\Throwable $exception) {
-                $this->logPostCommitWarning($container, "Outbound destination [{$entry['name']}] threw after transaction commit.", $payload, $exception);
+                $this->logPostCommitWarning(
+                    $container,
+                    'Outbound destination threw after transaction commit.',
+                    $payload,
+                    $exception,
+                    reasonCode: 'destination_failed',
+                    driverName: $entry['name'],
+                    deferredSubmissionId: $deferredSubmissionId,
+                    deferredIdempotencyHash: $deferredIdempotencyHash,
+                );
                 if ($failOnDestinationError && ($entry['config']['fail_on_destination_error'] ?? false) === true) {
                     throw $exception;
                 }
@@ -1711,19 +1774,40 @@ abstract class AbstractForm
         try {
             $this->afterSave($result, $this->currentChanges);
         } catch (\Throwable $exception) {
-            $this->logPostCommitWarning($container, 'Form afterSave hook failed after transaction commit.', $payload, $exception);
+            $this->logPostCommitWarning(
+                $container,
+                'Form afterSave hook failed after transaction commit.',
+                $payload,
+                $exception,
+                deferredSubmissionId: $deferredSubmissionId,
+                deferredIdempotencyHash: $deferredIdempotencyHash,
+            );
         }
 
         try {
             $this->purgeDraftsAndAutosaves($container, $config, $payload->ownerKey, $originalSubjectId, $payload->tenantId);
         } catch (\Throwable $exception) {
-            $this->logPostCommitWarning($container, 'Failed to purge form drafts or autosaves after transaction commit.', $payload, $exception);
+            $this->logPostCommitWarning(
+                $container,
+                'Failed to purge form drafts or autosaves after transaction commit.',
+                $payload,
+                $exception,
+                deferredSubmissionId: $deferredSubmissionId,
+                deferredIdempotencyHash: $deferredIdempotencyHash,
+            );
         }
 
         try {
             $this->dispatchSubmittedEvent($container, $payload, $originalSubjectId, $actionName, $persistable);
         } catch (\Throwable $exception) {
-            $this->logPostCommitWarning($container, 'Failed to dispatch FormSubmitted event after transaction commit.', $payload, $exception);
+            $this->logPostCommitWarning(
+                $container,
+                'Failed to dispatch FormSubmitted event after transaction commit.',
+                $payload,
+                $exception,
+                deferredSubmissionId: $deferredSubmissionId,
+                deferredIdempotencyHash: $deferredIdempotencyHash,
+            );
         }
 
         return $result;
@@ -1792,16 +1876,36 @@ abstract class AbstractForm
         string $driverName,
         ContextTokenPayload $payload,
         DestinationResult $result,
+        ?string $deferredSubmissionId = null,
+        ?string $deferredIdempotencyHash = null,
     ): void {
         try {
             if ($container->bound('log')) {
-                Log::warning('Outbound form destination delivery failed.', [
+                $context = [
                     'form_id' => $this->id(),
                     'driver' => $driverName,
+                    'reason_code' => 'destination_failed',
                     'status_code' => $result->statusCode,
                     'message' => $result->message,
+                    'tenant_id_hash' => $this->hashTenantId($payload->tenantId),
                     'idempotency_key_hash' => hash('sha256', $payload->idempotencyKey),
-                ]);
+                ];
+
+                if ($deferredSubmissionId !== null && $deferredSubmissionId !== '') {
+                    $context['submission_id'] = $deferredSubmissionId;
+                }
+
+                if ($deferredIdempotencyHash !== null && $deferredIdempotencyHash !== '') {
+                    $context['deferred_idempotency_hash'] = $deferredIdempotencyHash;
+                }
+
+                foreach (['error_code', 'attempts', 'payload_bytes', 'max_payload_bytes'] as $metaKey) {
+                    if (array_key_exists($metaKey, $result->meta)) {
+                        $context[$metaKey] = $result->meta[$metaKey];
+                    }
+                }
+
+                Log::warning('Outbound form destination delivery failed.', $context);
             }
         } catch (\Throwable) {
             // Logging failure must never override the committed submission outcome.
@@ -3509,19 +3613,48 @@ abstract class AbstractForm
         string $message,
         ContextTokenPayload $payload,
         \Throwable $exception,
+        string $reasonCode = 'processing_failed',
+        ?string $driverName = null,
+        ?string $deferredSubmissionId = null,
+        ?string $deferredIdempotencyHash = null,
     ): void {
         try {
             if ($container->bound('log')) {
-                Log::warning($message, [
+                $context = [
                     'form_id' => $this->id(),
+                    'tenant_id_hash' => $this->hashTenantId($payload->tenantId),
                     'idempotency_key_hash' => hash('sha256', $payload->idempotencyKey),
+                    'reason_code' => $reasonCode,
                     'exception' => $exception::class,
-                    'error' => $exception->getMessage(),
-                ]);
+                    'code' => $exception->getCode(),
+                ];
+
+                if ($driverName !== null && $driverName !== '') {
+                    $context['driver'] = $driverName;
+                }
+
+                if ($deferredSubmissionId !== null && $deferredSubmissionId !== '') {
+                    $context['submission_id'] = $deferredSubmissionId;
+                }
+
+                if ($deferredIdempotencyHash !== null && $deferredIdempotencyHash !== '') {
+                    $context['deferred_idempotency_hash'] = $deferredIdempotencyHash;
+                }
+
+                Log::warning($message, $context);
             }
         } catch (\Throwable) {
             // Logging failure must never override the committed submission outcome.
         }
+    }
+
+    private function hashTenantId(int|string|null $tenantId): ?string
+    {
+        if ($tenantId === null || (string) $tenantId === '') {
+            return null;
+        }
+
+        return hash('sha256', (string) $tenantId);
     }
 
     private function findAction(?string $actionName): ?AbstractAction

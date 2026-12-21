@@ -31,12 +31,20 @@ final class WebhookUrlGuard
     private const BLOCKED_IPV6_CIDRS = [
         '::/128',
         '::1/128',
+        '::/96',
+        '::ffff:0:0:0/96',
         '64:ff9b::/96',
         '64:ff9b:1::/48',
         '100::/64',
+        '2001::/32',
+        '2001:2::/48',
+        '2001:10::/28',
+        '2001:20::/28',
         '2001:db8::/32',
+        '2002::/16',
         'fc00::/7',
         'fe80::/10',
+        'fec0::/10',
         'ff00::/8',
     ];
 
@@ -298,14 +306,18 @@ final class WebhookUrlGuard
      */
     private function normalizeAllowedHosts(mixed $rawAllowedHosts): array
     {
-        if (! is_array($rawAllowedHosts) || $rawAllowedHosts === []) {
+        if ($rawAllowedHosts === null || $rawAllowedHosts === []) {
             return [];
+        }
+
+        if (! is_array($rawAllowedHosts)) {
+            throw new WebhookSecurityException('Webhook allowed_hosts configuration must be an array.');
         }
 
         $normalized = [];
         foreach ($rawAllowedHosts as $entry) {
             if (! is_string($entry)) {
-                continue;
+                throw new WebhookSecurityException('Webhook allowed_hosts configuration contains an invalid entry.');
             }
 
             $pattern = strtolower(trim($entry));
@@ -314,19 +326,19 @@ final class WebhookUrlGuard
             }
 
             if ($pattern === '') {
-                continue;
+                throw new WebhookSecurityException('Webhook allowed_hosts configuration contains an empty pattern.');
             }
 
             if (str_starts_with($pattern, '*.')) {
                 $base = substr($pattern, 2);
                 if ($base === '' || str_contains($base, '*')) {
-                    continue;
+                    throw new WebhookSecurityException('Webhook allowed_hosts configuration contains an invalid wildcard pattern.');
                 }
 
                 if (function_exists('idn_to_ascii')) {
                     $asciiBase = idn_to_ascii($base, IDNA_DEFAULT, INTL_IDNA_VARIANT_UTS46);
                     if ($asciiBase === false || $asciiBase === '') {
-                        continue;
+                        throw new WebhookSecurityException('Webhook allowed_hosts configuration contains an invalid internationalized domain pattern.');
                     }
 
                     $base = strtolower($asciiBase);
@@ -338,19 +350,23 @@ final class WebhookUrlGuard
             }
 
             if (str_contains($pattern, '*')) {
-                continue;
+                throw new WebhookSecurityException('Webhook allowed_hosts configuration contains an invalid wildcard pattern.');
             }
 
             if (filter_var($pattern, FILTER_VALIDATE_IP) === false && function_exists('idn_to_ascii')) {
                 $asciiPattern = idn_to_ascii($pattern, IDNA_DEFAULT, INTL_IDNA_VARIANT_UTS46);
                 if ($asciiPattern === false || $asciiPattern === '') {
-                    continue;
+                    throw new WebhookSecurityException('Webhook allowed_hosts configuration contains an invalid internationalized domain pattern.');
                 }
 
                 $pattern = strtolower($asciiPattern);
             }
 
             $normalized[] = $pattern;
+        }
+
+        if ($normalized === []) {
+            throw new WebhookSecurityException('Webhook allowed_hosts configuration contains no valid patterns.');
         }
 
         return $normalized;
