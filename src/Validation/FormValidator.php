@@ -6,7 +6,6 @@ namespace Eidos\Forms\Validation;
 
 use Eidos\Forms\Conditions\HiddenStateCleaner;
 use Eidos\Forms\Contracts\ContainerContract;
-use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\OptionProviderContract;
 use Eidos\Forms\DataProviders\OptionContext;
@@ -61,12 +60,36 @@ final class FormValidator
         array $computedVariables = [],
         ?string $today = null,
     ): array {
+        $hasFormulas = $computedVariables !== [] || $this->hasFormulaFields($nodes);
+        /** @var array<string, mixed> $variables */
+        $variables = [];
+
+        if ($hasFormulas) {
+            $preAuthData = $this->cleaner->cleanAuthorized(
+                nodes: $nodes,
+                state: $data,
+                originalState: $originalState,
+                context: $context,
+            );
+
+            $preEvaluated = $this->evaluateFormulas(
+                nodes: $nodes,
+                state: $preAuthData,
+                computedVariables: $computedVariables,
+                context: $context,
+                today: $today,
+            );
+
+            $variables = $preEvaluated['variables'];
+        }
+
         $cleaned = $this->cleaner->clean(
             nodes: $nodes,
             state: $data,
             originalState: $originalState,
             context: $context,
             isSubmit: $isSubmit,
+            variables: $variables,
         );
 
         $compiled = $this->compiler->compile(
@@ -76,18 +99,42 @@ final class FormValidator
             formMessages: $formMessages,
             context: $context,
             bailByDefault: $bailByDefault,
+            variables: $variables,
         );
 
         $sanitized = $this->sanitizer->sanitizePayload($cleaned, $compiled['sanitizers']);
 
-        if ($computedVariables !== [] || $this->hasFormulaFields($nodes)) {
-            $sanitized = $this->evaluateFormulas(
+        if ($hasFormulas) {
+            $evaluated = $this->evaluateFormulas(
                 nodes: $nodes,
                 state: $sanitized,
                 computedVariables: $computedVariables,
                 context: $context,
                 today: $today,
             );
+            $sanitized = $evaluated['state'];
+
+            if ($evaluated['variables'] !== $variables) {
+                $variables = $evaluated['variables'];
+                $cleaned = $this->cleaner->clean(
+                    nodes: $nodes,
+                    state: $sanitized,
+                    originalState: $originalState,
+                    context: $context,
+                    isSubmit: $isSubmit,
+                    variables: $variables,
+                );
+                $compiled = $this->compiler->compile(
+                    nodes: $nodes,
+                    state: $cleaned,
+                    formId: $formId,
+                    formMessages: $formMessages,
+                    context: $context,
+                    bailByDefault: $bailByDefault,
+                    variables: $variables,
+                );
+                $sanitized = $cleaned;
+            }
         }
 
         $validator = $this->resolveValidatorFactory()->make(
@@ -293,7 +340,7 @@ final class FormValidator
      * @param  array<string, mixed>  $state
      * @param  array<string, string>  $computedVariables
      * @param  array<string, mixed>  $context
-     * @return array<string, mixed>
+     * @return array{state: array<string, mixed>, variables: array<string, mixed>}
      */
     private function evaluateFormulas(
         array $nodes,
@@ -363,7 +410,10 @@ final class FormValidator
             }
         }
 
-        return $state;
+        return [
+            'state' => $state,
+            'variables' => $variables,
+        ];
     }
 
     /**
@@ -496,6 +546,10 @@ final class FormValidator
         bool $ancestorCannotEdit,
         bool $ancestorHidden,
     ): void {
+        $evalContext = $variables === []
+            ? $context
+            : [...$context, HiddenStateCleaner::CONTEXT_VARIABLES_KEY => $variables];
+
         foreach ($nodes as $node) {
             if (! $node instanceof ContainerContract) {
                 continue;
@@ -507,7 +561,7 @@ final class FormValidator
                 continue;
             }
 
-            $isHidden = $ancestorHidden || ! $node->isVisible($state, $context);
+            $isHidden = $ancestorHidden || ! $node->isVisible($state, $evalContext);
 
             if ($node instanceof Repeater) {
                 if ($isHidden) {
@@ -600,6 +654,9 @@ final class FormValidator
         bool $ancestorHidden,
     ): void {
         $evalContext = [...$context, HiddenStateCleaner::CONTEXT_FRAMES_KEY => $frames];
+        if ($variables !== []) {
+            $evalContext[HiddenStateCleaner::CONTEXT_VARIABLES_KEY] = $variables;
+        }
 
         foreach ($nodes as $node) {
             $canSee = ! $ancestorCannotSee && $this->nodeCanBeSeen($node, $context);
@@ -735,6 +792,10 @@ final class FormValidator
         bool $ancestorCannotEdit,
         bool $ancestorHidden,
     ): void {
+        $evalContext = $variables === []
+            ? $context
+            : [...$context, HiddenStateCleaner::CONTEXT_VARIABLES_KEY => $variables];
+
         foreach ($nodes as $node) {
             if ($node instanceof Repeater) {
                 continue;
@@ -747,7 +808,7 @@ final class FormValidator
             }
 
             if ($node instanceof ContainerContract) {
-                $isHidden = $ancestorHidden || ! $node->isVisible($state, $context);
+                $isHidden = $ancestorHidden || ! $node->isVisible($state, $evalContext);
                 $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
                 $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
                     ? $this->joinPath($currentPrefix, $groupPrefix)
@@ -779,7 +840,7 @@ final class FormValidator
                 continue;
             }
 
-            if ($ancestorHidden || ! $node->isVisible($state, $context)) {
+            if ($ancestorHidden || ! $node->isVisible($state, $evalContext)) {
                 continue;
             }
 
@@ -848,10 +909,7 @@ final class FormValidator
 
         $container = $this->resolveContainer();
         if ($container->bound(FormulaParser::class)) {
-            $parser = $container->make(FormulaParser::class);
-            if ($parser instanceof FormulaParser) {
-                return $parser;
-            }
+            return $container->make(FormulaParser::class);
         }
 
         return new FormulaParser;
@@ -865,10 +923,7 @@ final class FormValidator
 
         $container = $this->resolveContainer();
         if ($container->bound(FormulaEvaluator::class)) {
-            $evaluator = $container->make(FormulaEvaluator::class);
-            if ($evaluator instanceof FormulaEvaluator) {
-                return $evaluator;
-            }
+            return $container->make(FormulaEvaluator::class);
         }
 
         return new FormulaEvaluator($parser);

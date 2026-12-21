@@ -139,14 +139,15 @@ trait HasConditions
     /**
      * @param  array<string, mixed>  $state
      * @param  array<string, mixed>  $context
+     * @param  array<string, mixed>  $variables
      */
-    protected function evaluateVisibility(array $state, array $context = []): bool
+    protected function evaluateVisibility(array $state, array $context = [], array $variables = []): bool
     {
-        if (! $this->evaluateConditionNode($this->visibleCondition, $state, $context, true)) {
+        if (! $this->evaluateConditionNode($this->visibleCondition, $state, $context, true, $variables)) {
             return false;
         }
 
-        if ($this->hiddenCondition !== null && $this->evaluateConditionNode($this->hiddenCondition, $state, $context, false)) {
+        if ($this->hiddenCondition !== null && $this->evaluateConditionNode($this->hiddenCondition, $state, $context, false, $variables)) {
             return false;
         }
 
@@ -156,28 +157,31 @@ trait HasConditions
     /**
      * @param  array<string, mixed>  $state
      * @param  array<string, mixed>  $context
+     * @param  array<string, mixed>  $variables
      */
-    protected function evaluateRequiredCondition(array $state, array $context = []): bool
+    protected function evaluateRequiredCondition(array $state, array $context = [], array $variables = []): bool
     {
-        return $this->evaluateConditionNode($this->requiredCondition, $state, $context, false);
+        return $this->evaluateConditionNode($this->requiredCondition, $state, $context, false, $variables);
     }
 
     /**
      * @param  array<string, mixed>  $state
      * @param  array<string, mixed>  $context
+     * @param  array<string, mixed>  $variables
      */
-    protected function evaluateDisabledCondition(array $state, array $context = []): bool
+    protected function evaluateDisabledCondition(array $state, array $context = [], array $variables = []): bool
     {
-        return $this->evaluateConditionNode($this->disabledCondition, $state, $context, false);
+        return $this->evaluateConditionNode($this->disabledCondition, $state, $context, false, $variables);
     }
 
     /**
      * @param  array<string, mixed>  $state
      * @param  array<string, mixed>  $context
+     * @param  array<string, mixed>  $variables
      */
-    protected function evaluateReadonlyCondition(array $state, array $context = []): bool
+    protected function evaluateReadonlyCondition(array $state, array $context = [], array $variables = []): bool
     {
-        return $this->evaluateConditionNode($this->readonlyCondition, $state, $context, false);
+        return $this->evaluateConditionNode($this->readonlyCondition, $state, $context, false, $variables);
     }
 
     /**
@@ -250,12 +254,14 @@ trait HasConditions
     /**
      * @param  array<string, mixed>  $state
      * @param  array<string, mixed>  $context
+     * @param  array<string, mixed>  $variables
      */
     private function evaluateConditionNode(
         Condition|Closure|bool|null $condition,
         array $state,
         array $context,
         bool $default,
+        array $variables = [],
     ): bool {
         if ($condition === null) {
             return $default;
@@ -281,6 +287,14 @@ trait HasConditions
             }
         }
 
-        return (new ConditionEvaluator)->evaluate($condition, $state, $frames);
+        if ($variables === []) {
+            $rawVariables = $context[HiddenStateCleaner::CONTEXT_VARIABLES_KEY] ?? null;
+            if (is_array($rawVariables)) {
+                /** @var array<string, mixed> $rawVariables */
+                $variables = $rawVariables;
+            }
+        }
+
+        return (new ConditionEvaluator)->evaluate($condition, $state, $frames, $variables);
     }
 }

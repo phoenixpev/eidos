@@ -153,7 +153,7 @@ final class LookupController
         /** @var array<string, mixed> $filteredValues */
         $filteredValues = [];
         foreach ($result->values as $key => $val) {
-            if (is_string($key) && isset($allowedMap[$key])) {
+            if (isset($allowedMap[$key])) {
                 $filteredValues[$key] = $val;
             }
         }

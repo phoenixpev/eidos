@@ -26,6 +26,7 @@ final class RuleCompiler
      * @param  array<string, mixed>  $state
      * @param  array<string, string>  $formMessages
      * @param  array<string, mixed>  $context
+     * @param  array<string, mixed>  $variables  Computed variable values keyed without leading `$`.
      * @return array{
      *     rules: array<string, list<mixed>>,
      *     messages: array<string, string>,
@@ -43,6 +44,7 @@ final class RuleCompiler
         array $formMessages = [],
         array $context = [],
         bool $bailByDefault = false,
+        array $variables = [],
     ): array {
         $rules = [];
         $sanitizers = [];
@@ -65,6 +67,7 @@ final class RuleCompiler
             remoteProviders: $remoteProviders,
             fields: $fields,
             containers: $containers,
+            variables: $variables,
         );
 
         return [
@@ -88,6 +91,7 @@ final class RuleCompiler
      * @param  array<string, OptionProviderContract|class-string<OptionProviderContract>>  $remoteProviders
      * @param  array<string, FieldContract>  $fields
      * @param  list<string>  $containers
+     * @param  array<string, mixed>  $variables
      */
     private function collectNodes(
         array $nodes,
@@ -104,10 +108,15 @@ final class RuleCompiler
         array &$remoteProviders,
         array &$fields,
         array &$containers,
+        array $variables = [],
     ): void {
-        $evalContext = $frames === []
-            ? $context
-            : [...$context, HiddenStateCleaner::CONTEXT_FRAMES_KEY => $frames];
+        $evalContext = $context;
+        if ($frames !== []) {
+            $evalContext[HiddenStateCleaner::CONTEXT_FRAMES_KEY] = $frames;
+        }
+        if ($variables !== []) {
+            $evalContext[HiddenStateCleaner::CONTEXT_VARIABLES_KEY] = $variables;
+        }
 
         foreach ($nodes as $node) {
             if ($node instanceof ContainerContract) {
@@ -127,6 +136,7 @@ final class RuleCompiler
                     remoteProviders: $remoteProviders,
                     fields: $fields,
                     containers: $containers,
+                    variables: $variables,
                 );
 
                 continue;
@@ -162,6 +172,7 @@ final class RuleCompiler
      * @param  array<string, OptionProviderContract|class-string<OptionProviderContract>>  $remoteProviders
      * @param  array<string, FieldContract>  $fields
      * @param  list<string>  $containers
+     * @param  array<string, mixed>  $variables
      */
     private function collectContainer(
         ContainerContract $container,
@@ -179,6 +190,7 @@ final class RuleCompiler
         array &$remoteProviders,
         array &$fields,
         array &$containers,
+        array $variables = [],
     ): void {
         $canSee = ! $ancestorCannotSee && $this->nodeCanBeSeen($container, $context);
         $canEdit = ! $ancestorCannotEdit && $this->nodeCanBeEdited($container, $context);
@@ -246,6 +258,7 @@ final class RuleCompiler
                     remoteProviders: $remoteProviders,
                     fields: $fields,
                     containers: $containers,
+                    variables: $variables,
                 );
             }
 
@@ -267,6 +280,7 @@ final class RuleCompiler
             remoteProviders: $remoteProviders,
             fields: $fields,
             containers: $containers,
+            variables: $variables,
         );
     }
 

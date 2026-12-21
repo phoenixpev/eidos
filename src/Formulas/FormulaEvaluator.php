@@ -465,10 +465,10 @@ final class FormulaEvaluator
             ->setDate($parsed['year'], $parsed['month'], $parsed['day'])
             ->setTime(0, 0, 0);
 
-        $modifier = $days >= 0 ? "+{$days} days" : "{$days} days";
-        $result = $dt->modify($modifier);
+        $interval = new \DateInterval('P'.abs($days).'D');
+        $result = $days >= 0 ? $dt->add($interval) : $dt->sub($interval);
 
-        return $result !== false ? $result->format('Y-m-d') : null;
+        return $result->format('Y-m-d');
     }
 
     private function fnDiffDays(mixed $aValue, mixed $bValue): ?int
