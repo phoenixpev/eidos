@@ -562,6 +562,9 @@ it('rejects HTML5 stack and tokenizer bypasses in exceedsMaxNestingDepth and exc
     $abruptCommentDash = '<!--->'.str_repeat('<div>', 10_000);
     $bangComment = '<!-- --!>'.str_repeat('<div>', 10_000);
     $unquotedQuote = '<div a=b">'.str_repeat('<div>', 10_000);
+    $leadingEqualsOpen = '<div =">'.str_repeat('<div>', 10_000);
+    $slashEqualsOpen = '<div/=">'.str_repeat('<div>', 10_000);
+    $closingEqualsOpen = '</div =">'.str_repeat('<div>', 10_000);
     $nulSplitTag = str_repeat("<\0div>", 257);
 
     foreach ([
@@ -572,6 +575,9 @@ it('rejects HTML5 stack and tokenizer bypasses in exceedsMaxNestingDepth and exc
         $abruptCommentDash,
         $bangComment,
         $unquotedQuote,
+        $leadingEqualsOpen,
+        $slashEqualsOpen,
+        $closingEqualsOpen,
         $nulSplitTag,
     ] as $payload) {
         $start = hrtime(true);
@@ -579,6 +585,8 @@ it('rejects HTML5 stack and tokenizer bypasses in exceedsMaxNestingDepth and exc
             ->toThrow(InvalidArgumentException::class);
         expect((hrtime(true) - $start) / 1_000_000)->toBeLessThan(50.0);
     }
+
+    expect($sanitizer->sanitize('<div ==">'.str_repeat('<div>', 10_000)))->toBe('');
 
     expect(HtmlSanitizer::exceedsMaxNestingDepth($nulSplitTag))->toBeTrue();
 
@@ -590,6 +598,14 @@ it('rejects HTML5 stack and tokenizer bypasses in exceedsMaxNestingDepth and exc
         ->toContain('&lt;div/>');
 
     expect(HtmlSanitizer::exceedsMaxNestingDepth('<div>'.str_repeat('<table>', 1).str_repeat('</div>', 10_000).str_repeat('<div>', 256)))
+        ->toBeTrue();
+
+    $scopedStart = hrtime(true);
+    expect(HtmlSanitizer::exceedsMaxNestingDepth('<div><table>'.str_repeat('<b>', 254).str_repeat('</div>', 200_000)))
+        ->toBeFalse();
+    expect((hrtime(true) - $scopedStart) / 1_000_000)->toBeLessThan(1000.0);
+
+    expect(HtmlSanitizer::exceedsMaxNestingDepth('<div><table>'.str_repeat('<b>', 255).str_repeat('</div>', 200_000)))
         ->toBeTrue();
 
     $backtickAutolink = '<https://example.com`backtick> <script>alert(1)</script> `foo`';
