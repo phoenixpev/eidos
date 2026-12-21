@@ -1170,8 +1170,9 @@ final class HtmlSanitizer
         $pos = 0;
         /** @var list<string> $stack */
         $stack = [];
-        /** @var array<string, int> $openCounts */
-        $openCounts = [];
+        /** @var list<array<string, int>> $scopeCounts */
+        $scopeCounts = [[]];
+        $topScope = 0;
 
         while ($pos < $length) {
             $nextLt = strpos($html, '<', $pos);
@@ -1244,17 +1245,22 @@ final class HtmlSanitizer
             }
 
             if ($isClosing) {
-                if (! isset($openCounts[$tagName])) {
+                if (! isset($scopeCounts[$topScope][$tagName])) {
                     continue;
                 }
 
                 for ($k = count($stack) - 1; $k >= 0; $k--) {
                     if ($stack[$k] === $tagName) {
-                        for ($m = count($stack) - 1; $m >= $k; $m--) {
-                            $removed = $stack[$m];
-                            $openCounts[$removed]--;
-                            if ($openCounts[$removed] <= 0) {
-                                unset($openCounts[$removed]);
+                        if (isset(self::HTML5_SCOPE_BARRIERS[$tagName]) && $topScope > 0) {
+                            array_pop($scopeCounts);
+                            $topScope--;
+                        } else {
+                            for ($m = count($stack) - 1; $m >= $k; $m--) {
+                                $removed = $stack[$m];
+                                $scopeCounts[$topScope][$removed]--;
+                                if ($scopeCounts[$topScope][$removed] <= 0) {
+                                    unset($scopeCounts[$topScope][$removed]);
+                                }
                             }
                         }
 
@@ -1275,8 +1281,13 @@ final class HtmlSanitizer
                 continue;
             }
 
+            if (isset(self::HTML5_SCOPE_BARRIERS[$tagName])) {
+                $scopeCounts[] = [];
+                $topScope++;
+            }
+
             $stack[] = $tagName;
-            $openCounts[$tagName] = ($openCounts[$tagName] ?? 0) + 1;
+            $scopeCounts[$topScope][$tagName] = ($scopeCounts[$topScope][$tagName] ?? 0) + 1;
             if (count($stack) > $maxDepth) {
                 return true;
             }
@@ -2365,8 +2376,8 @@ final class HtmlSanitizer
     }
 
     /**
-     * Find the closing `>` of an HTML5 tag following section 13.2.5.35 quoting rules:
-     * quotes only delimit an attribute value immediately after `=` (with optional ASCII whitespace).
+     * Find the closing `>` of an HTML5 tag following section 13.2.5.32-38 attribute parsing rules:
+     * a leading `=` starts the attribute name, and quotes only delimit values immediately after `=`.
      */
     private static function findHtml5TagClose(string $html, int $start): ?int
     {
@@ -2374,13 +2385,32 @@ final class HtmlSanitizer
         $i = $start;
 
         while ($i < $length) {
-            $i += strcspn($html, '>=', $i);
+            $i += strspn($html, " \t\n\f\r/", $i);
             if ($i >= $length) {
                 return null;
             }
 
             if ($html[$i] === '>') {
                 return $i;
+            }
+
+            $i++;
+            $i += strcspn($html, " \t\n\f\r/>=", $i);
+            if ($i >= $length) {
+                return null;
+            }
+
+            $i += strspn($html, " \t\n\f\r", $i);
+            if ($i >= $length) {
+                return null;
+            }
+
+            if ($html[$i] === '>') {
+                return $i;
+            }
+
+            if ($html[$i] !== '=') {
+                continue;
             }
 
             $i++;
