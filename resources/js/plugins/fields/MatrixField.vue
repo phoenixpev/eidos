@@ -1044,7 +1044,7 @@ const iconButtonClasses =
                     :aria-label="`${field.label || 'Matrix'} table`"
                     :class="
                         cn(
-                            'border-fb-border bg-fb-surface focus-visible:ring-fb-ring overflow-x-auto rounded-[var(--radius-fb-card)] border focus-visible:outline-none focus-visible:ring-2',
+                            'border-fb-border bg-fb-surface focus-visible:ring-fb-ring relative overflow-x-auto rounded-[var(--radius-fb-card)] border focus-visible:outline-none focus-visible:ring-2',
                             invalid && 'border-fb-danger',
                         )
                     "
@@ -1083,14 +1083,14 @@ const iconButtonClasses =
                                 <th
                                     v-if="hasExpandableDetail"
                                     scope="col"
-                                    class="w-px whitespace-nowrap px-3 py-2.5 text-center text-xs font-semibold"
+                                    class="relative w-px whitespace-nowrap px-3 py-2.5 text-center text-xs font-semibold"
                                 >
                                     <span class="sr-only">Details</span>
                                 </th>
                                 <th
                                     v-if="allowAddRows"
                                     scope="col"
-                                    class="w-px whitespace-nowrap px-3 py-2.5 text-end text-xs font-semibold"
+                                    class="relative w-px whitespace-nowrap px-3 py-2.5 text-end text-xs font-semibold"
                                 >
                                     <span class="sr-only">Row actions</span>
                                 </th>

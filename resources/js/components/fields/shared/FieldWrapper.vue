@@ -676,6 +676,10 @@ const showHeaderLabel = computed(
     () => !props.inlineLabel && (Boolean(resolvedLabel.value) || Boolean(slots.label)),
 );
 
+const showInlineReviewRow = computed<boolean>(
+    () => showReviewBadge.value && props.inlineLabel && !props.useFieldset,
+);
+
 const wrapperClasses = computed(() =>
     cn(
         'w-full min-w-0',
@@ -817,7 +821,7 @@ async function handleCopy(): Promise<void> {
                 cn(
                     resolvedLabelPosition === 'hidden'
                         ? 'sr-only'
-                        : cn('mb-1 flex w-full items-center justify-between gap-2 text-start', positionStyles.label),
+                        : cn(positionStyles.label, 'mb-1 flex w-full items-center justify-between gap-2 text-start'),
                 )
             "
         >
@@ -883,7 +887,7 @@ async function handleCopy(): Promise<void> {
                 cn(
                     resolvedLabelPosition === 'hidden'
                         ? 'flex items-center justify-end gap-1'
-                        : cn('flex items-center justify-between gap-2', positionStyles.label),
+                        : cn(positionStyles.label, 'flex items-center justify-between gap-2'),
                 )
             "
         >
@@ -1090,7 +1094,7 @@ async function handleCopy(): Promise<void> {
         </div>
 
         <div
-            v-if="showReviewBadge && (useFieldset || !showHeaderLabel)"
+            v-if="showReviewBadge && (useFieldset || (!showHeaderLabel && !inlineLabel))"
             class="flex items-center justify-end"
         >
             <FieldReviewBadge
@@ -1225,7 +1229,8 @@ async function handleCopy(): Promise<void> {
         </div>
 
         <div :class="cn('flex min-w-0 flex-col gap-1', resolvedLabelPosition === 'left' && !inlineLabel && positionStyles.control)">
-            <div class="min-w-0" @focusout="handleControlFocusOut">
+            <div :class="cn('min-w-0', showInlineReviewRow && 'flex items-start justify-between gap-2')">
+                <div :class="cn('min-w-0', showInlineReviewRow && 'flex-1')" @focusout="handleControlFocusOut">
                 <div v-if="hasAddonChrome" :class="chromeClasses">
                     <span
                         v-if="resolvedIcon"
@@ -1305,6 +1310,19 @@ async function handleCopy(): Promise<void> {
                     :required="required ? 'true' : undefined"
                     :input-classes="inputClasses"
                     :in-chrome="false"
+                />
+                </div>
+
+                <FieldReviewBadge
+                    v-if="showInlineReviewRow"
+                    class="shrink-0"
+                    :field-path="concretePath"
+                    :field-label="resolvedLabel"
+                    :comments="fieldReviewComments"
+                    :can-review="canReviewField"
+                    :locked="isFieldReviewLocked"
+                    :submit-comment="handleReviewAddComment"
+                    :update-status="handleReviewUpdateStatus"
                 />
             </div>
 
