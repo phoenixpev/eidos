@@ -141,3 +141,95 @@ it('coerces stdClass objects identically to associative arrays and leaves invali
         ['r' => $range, 'f' => $file, 'o' => $option, 'u' => $unknown],
     ))->toBe('2026-03-01 – 2026-03-05|invoice.pdf|Alpha|[]|{{ $ }}|{{ $. }}|{{ ../ }}|{{ a b }}');
 });
+
+it('redacts relative repeater paths via framePrefixes and conservatively without framePrefixes', function (): void {
+    $row = ['api_key' => 'sk-live-secret', 'public_note' => 'safe-note'];
+    $nestedRow = ['label' => 'inner'];
+    $state = [
+        'label' => 'root-public-label',
+        'items' => [$row],
+        'public_items' => [$row],
+    ];
+
+    // Precise matching when framePrefixes are supplied (matching TS interpolate.ts).
+    expect(AnswerPiper::interpolate(
+        '[{{ $.api_key }}]|[{{ $.public_note }}]',
+        $state,
+        [$row],
+        [],
+        ['items.*.api_key'],
+        ['items.0'],
+    ))->toBe('[]|[safe-note]');
+
+    expect(AnswerPiper::interpolateHtml(
+        'Key={{ $.api_key }}|Note={{ $.public_note }}',
+        $state,
+        [$row],
+        [],
+        ['items.api_key'],
+        ['items.0'],
+    ))->toBe('Key=|Note=safe-note');
+
+    expect(AnswerPiper::interpolate(
+        '[{{ $.api_key }}]',
+        $state,
+        [$row],
+        [],
+        ['secret_items.*.api_key'],
+        ['public_items.0'],
+    ))->toBe('[sk-live-secret]');
+
+    expect(AnswerPiper::interpolate(
+        '[{{ ../api_key }}]',
+        $state,
+        [$row, $nestedRow],
+        [],
+        ['items.0.api_key'],
+        ['items.0', 'items.0.sub.1'],
+    ))->toBe('[]');
+
+    // Conservative suffix fallback when frames are present but framePrefixes are omitted.
+    foreach ([['items.*.api_key'], ['items.api_key'], ['items.0.api_key']] as $redactedPaths) {
+        expect(AnswerPiper::interpolate(
+            '[{{ $.api_key }}]',
+            $state,
+            [$row],
+            [],
+            $redactedPaths,
+        ))->toBe('[]');
+
+        expect(AnswerPiper::interpolate(
+            '[{{ ../api_key }}]',
+            $state,
+            [$row, $nestedRow],
+            [],
+            $redactedPaths,
+        ))->toBe('[]');
+    }
+
+    // Root-resolved ../label at depth 1 must not be falsely redacted by items.label.
+    expect(AnswerPiper::interpolate(
+        '[{{ ../label }}]',
+        $state,
+        [$row],
+        [],
+        ['items.label'],
+    ))->toBe('[root-public-label]');
+
+    // Consecutive numeric segments match collapsed and wildcard redactedPaths.
+    expect(AnswerPiper::interpolate(
+        '[{{ items.0.1.token }}]',
+        ['items' => [[['token' => 'nested-secret']]]],
+        [],
+        [],
+        ['items.token'],
+    ))->toBe('[]');
+
+    expect(AnswerPiper::interpolate(
+        '[{{ items.0.1.token }}]',
+        ['items' => [[['token' => 'nested-secret']]]],
+        [],
+        [],
+        ['items.*.*.token'],
+    ))->toBe('[]');
+});

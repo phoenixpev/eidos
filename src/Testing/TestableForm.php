@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Testing;
 
+use Carbon\CarbonImmutable;
 use Closure;
 use Eidos\Forms\Conditions\ConditionEvaluator;
 use Eidos\Forms\Contracts\ContainerContract;
@@ -19,6 +20,8 @@ use Eidos\Forms\Drivers\Draft\DraftManager;
 use Eidos\Forms\Fields\AbstractOptionField;
 use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
+use Eidos\Forms\Formulas\FormulaAst;
+use Eidos\Forms\Formulas\FormulaEvaluator;
 use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Layouts\Step;
@@ -582,6 +585,7 @@ final class TestableForm
         }
 
         $state = $this->effectiveState();
+        $variables = $this->evaluateComputedVariables($schema, $state);
         $normalizedTarget = $this->normalizeFieldPath($path);
         $evaluator = new ConditionEvaluator;
 
@@ -589,6 +593,7 @@ final class TestableForm
             nodes: $nodes,
             targetPath: $normalizedTarget,
             state: $state,
+            variables: $variables,
             evaluator: $evaluator,
             repeaterPrefix: null,
             ancestorVisible: true,
@@ -597,14 +602,74 @@ final class TestableForm
     }
 
     /**
+     * @param  array<string, mixed>  $schema
+     * @param  array<string, mixed>  $state
+     * @return array<string, mixed>
+     */
+    private function evaluateComputedVariables(array $schema, array $state): array
+    {
+        $rawVariables = $schema['computedVariables'] ?? null;
+        if (! is_array($rawVariables) || $rawVariables === []) {
+            return [];
+        }
+
+        $ui = is_array($schema['ui'] ?? null) ? $schema['ui'] : [];
+        $timezone = isset($ui['timezone']) && is_string($ui['timezone']) && $ui['timezone'] !== ''
+            ? $ui['timezone']
+            : $this->form()->getConfig()->getTimezone();
+        $today = CarbonImmutable::now($timezone)->toDateString();
+
+        $formulaEvaluator = $this->container->bound(FormulaEvaluator::class)
+            ? $this->container->make(FormulaEvaluator::class)
+            : new FormulaEvaluator;
+
+        /** @var array<string, mixed> $variables */
+        $variables = [];
+
+        foreach ($rawVariables as $entry) {
+            if (! is_array($entry)) {
+                continue;
+            }
+
+            $name = $entry['name'] ?? null;
+            if (! is_string($name) || $name === '') {
+                continue;
+            }
+
+            $formula = null;
+            if (isset($entry['ast']) && is_array($entry['ast'])) {
+                $formula = FormulaAst::fromArray($entry['ast']);
+            } elseif (isset($entry['expression']) && is_string($entry['expression'])) {
+                $formula = $entry['expression'];
+            }
+
+            if ($formula === null) {
+                continue;
+            }
+
+            $variables[$name] = $formulaEvaluator->evaluate(
+                formula: $formula,
+                state: $state,
+                frames: [],
+                variables: $variables,
+                today: $today,
+            );
+        }
+
+        return $variables;
+    }
+
+    /**
      * @param  array<int|string, mixed>  $nodes
      * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $variables
      * @return array{node: array<string, mixed>, visible: bool, readonly: bool}|null
      */
     private function searchSerializedNodes(
         array $nodes,
         string $targetPath,
         array $state,
+        array $variables,
         ConditionEvaluator $evaluator,
         ?string $repeaterPrefix,
         bool $ancestorVisible,
@@ -620,10 +685,10 @@ final class TestableForm
             $visibleCondition = is_array($conditions['visible'] ?? null) ? $conditions['visible'] : null;
             $readonlyCondition = is_array($conditions['readonly'] ?? null) ? $conditions['readonly'] : null;
 
-            $nodeVisible = $ancestorVisible && $evaluator->evaluate($visibleCondition, $state);
+            $nodeVisible = $ancestorVisible && $evaluator->evaluate($visibleCondition, $state, [], $variables);
             $nodeReadonly = $ancestorReadonly
                 || (bool) ($node['readonly'] ?? false)
-                || ($readonlyCondition !== null && $evaluator->evaluate($readonlyCondition, $state));
+                || ($readonlyCondition !== null && $evaluator->evaluate($readonlyCondition, $state, [], $variables));
 
             $nodeType = $node['nodeType'] ?? null;
             $nodePath = is_string($node['path'] ?? null) ? $node['path'] : (is_string($node['name'] ?? null) ? $node['name'] : '');
@@ -650,6 +715,7 @@ final class TestableForm
                     nodes: $children,
                     targetPath: $targetPath,
                     state: $state,
+                    variables: $variables,
                     evaluator: $evaluator,
                     repeaterPrefix: $nextRepeaterPrefix,
                     ancestorVisible: $nodeVisible,

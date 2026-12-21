@@ -43,7 +43,7 @@ final class LookupController
             ], InvalidContextTokenException::STATUS_CODE);
         }
 
-        $normalizedField = preg_replace('/\.\d+\./', '.', $field) ?? $field;
+        $normalizedField = preg_replace('/\.\d+(?=\.)/', '', $field) ?? $field;
         $allowedEntry = $context->allowedLookups[$field]
             ?? $context->allowedLookups[$normalizedField]
             ?? null;
