@@ -364,6 +364,20 @@ final class PublishComponentCommand extends Command
             $script,
         ) ?? $script;
 
+        // Namespace import: import * as Utils from './utils';
+        $script = preg_replace_callback(
+            '/(\bimport\s+(?:type\s+)?\*\s+as\s+[A-Za-z_$][A-Za-z0-9_$]*\s+from\s+)([\'"])(\.\.?\/[^\'"]+)\2/s',
+            static fn (array $m): string => $m[1]."'".self::PACKAGE_SPECIFIER."'",
+            $script,
+        ) ?? $script;
+
+        // Side-effect relative import: import './styles.css';
+        $script = preg_replace_callback(
+            '/^([ \t]*import\s+)([\'"])(\.\.?\/[^\'"]+)\2/m',
+            static fn (array $m): string => $m[1]."'".self::PACKAGE_SPECIFIER."'",
+            $script,
+        ) ?? $script;
+
         return $script;
     }
 }

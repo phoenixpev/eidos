@@ -32,6 +32,8 @@ use Eidos\Forms\Fields\TextInput;
 use Eidos\Forms\Fields\TimePicker;
 use Eidos\Forms\Fields\Toggle;
 use Eidos\Forms\FormBuilderRegistry;
+use Eidos\Forms\Forms\AbstractForm;
+use Eidos\Forms\Http\Middleware\RunFormMiddleware;
 use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Support\DevToolsGate;
@@ -135,7 +137,10 @@ final class PlaygroundController
             ? (int) $validated['seed']
             : random_int(1, 2147483647);
 
-        $form = $this->registry->resolve($formKey);
+        $form = $request->attributes->get(RunFormMiddleware::FORM_ATTRIBUTE);
+        if (! $form instanceof AbstractForm) {
+            $form = $this->registry->resolve($formKey);
+        }
         $values = $this->fakeDataGenerator->generate(
             form: $form,
             seed: $seed,

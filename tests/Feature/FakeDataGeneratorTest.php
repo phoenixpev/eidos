@@ -104,6 +104,10 @@ final class FakeGenKitchenSinkForm extends AbstractForm
                 ->required(),
             TimePicker::make('meeting_time')->minTime('09:00')->maxTime('17:00')->step(900)->required(),
             DateTimePicker::make('scheduled_at')->minDateTime('2026-06-15T09:00')->maxDateTime('2026-06-16T17:00')->step(600)->required(),
+            TextInput::make('hidden_by_auth')->canSee(false),
+            TextInput::make('readonly_field')->readonly(),
+            TextInput::make('disabled_field')->disabled(),
+            TextInput::make('computed_field')->formula('quantity * 2'),
             DateRangePicker::make('window')
                 ->minDate('2026-06-01')
                 ->maxDate('2026-06-30')
@@ -210,6 +214,11 @@ it('generates deterministic, constraint-aware values across all 21 fields, Group
 
     expect($first['launch_date'])->toBeIn(['2026-06-10', '2026-06-12']);
     expect($first['meeting_time'])->toMatch('/^\d{2}:\d{2}$/');
+    expect($first['scheduled_at'])->toMatch('/^2026-06-1[56]T\d{2}:\d{2}$/');
+    expect($first)->not->toHaveKey('hidden_by_auth');
+    expect($first)->not->toHaveKey('readonly_field');
+    expect($first)->not->toHaveKey('disabled_field');
+    expect($first)->not->toHaveKey('computed_field');
     expect($first['window'])->toHaveKeys(['start', 'end']);
     expect($first['window']['start'] <= $first['window']['end'])->toBeTrue();
 
