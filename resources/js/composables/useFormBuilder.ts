@@ -931,6 +931,16 @@ export function useFormBuilder(
         touchedSet.value = new Set();
         blurValidatedFields.clear();
         clearErrors();
+        if (allSteps.value.length > 0) {
+            const firstVisible = visibleSteps.value[0];
+            if (firstVisible) {
+                activeStep.value = firstVisible.name;
+                visitedSteps.value = new Set([firstVisible.name]);
+            } else {
+                activeStep.value = null;
+                visitedSteps.value = new Set();
+            }
+        }
         dirtyGuard.resetBypass();
     }
 
