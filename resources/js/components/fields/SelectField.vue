@@ -44,6 +44,7 @@ import type {
     CreateOptionFormConfig,
     FieldComponentProps,
     OptionItem,
+    OtherOptionValue,
     PostSubmitBehavior,
 } from '../../types';
 import FormModal, {
@@ -56,11 +57,10 @@ import OptionTemplateRenderer, {
     extractSingleOtherText,
     extractSingleScalar,
     resolveAllowOtherConfig,
-    type OptionOtherValue,
 } from './shared/OptionTemplateRenderer.vue';
 import RemoteOptionsFooter from './shared/RemoteOptionsFooter.vue';
 
-type SelectModelValue = string | number | OptionOtherValue | null;
+type SelectModelValue = string | number | OtherOptionValue | null;
 
 const props = defineProps<FieldComponentProps<SelectModelValue>>();
 
@@ -85,6 +85,9 @@ const triggerRef = useTemplateRef<HTMLButtonElement>('triggerEl');
 const listboxRef = useTemplateRef<HTMLElement>('listboxEl');
 const footerContainerRef = useTemplateRef<HTMLElement>('footerContainerEl');
 const createButtonContainerRef = useTemplateRef<HTMLElement>('createButtonContainerEl');
+const otherInputRef = useTemplateRef<HTMLInputElement>('otherInputEl');
+const otherRevealAnnouncement = shallowRef('');
+let focusOtherOnClose = false;
 let focusRafId: number | null = null;
 let isUnmounted = false;
 
@@ -188,7 +191,7 @@ const sourceOptions = computed<OptionItem[]>(() => {
 
 const allOptions = computed<OptionItem[]>(() => {
     if (isRemote.value) {
-        return remote.optionsWithPinned.value;
+        return sourceOptions.value;
     }
     const base = sourceOptions.value;
     const term = localSearch.value.trim().toLowerCase();
@@ -331,7 +334,11 @@ function handleCreateModalOpenChange(nextOpen: boolean): void {
 function applyCreatedOption(option: OptionItem): void {
     if (isRemote.value) {
         remote.injectOption(option);
-        remote.pinSelected([option]);
+        remote.pinSelected(
+            allowOtherConfig.value && option.value === allowOtherConfig.value.sentinel
+                ? []
+                : [option],
+        );
     } else {
         localCreatedOptions.value = mergeUniqueOptions([option], localCreatedOptions.value);
     }
@@ -413,13 +420,17 @@ function mapFromSelectValue(raw: unknown): string | number | null {
 
 function emitSelectedScalar(mapped: string | number | null): void {
     if (mapped === null) {
+        focusOtherOnClose = false;
         emit('update:modelValue', null);
         if (isRemote.value) {
             remote.pinSelected([]);
         }
         return;
     }
-    if (allowOtherConfig.value && mapped === allowOtherConfig.value.sentinel) {
+    const isOther =
+        allowOtherConfig.value !== null && mapped === allowOtherConfig.value.sentinel;
+    focusOtherOnClose = isOther && !isNative.value;
+    if (isOther && allowOtherConfig.value) {
         emit('update:modelValue', {
             value: allowOtherConfig.value.sentinel,
             other: otherText.value,
@@ -428,7 +439,9 @@ function emitSelectedScalar(mapped: string | number | null): void {
         emit('update:modelValue', mapped);
     }
     if (isRemote.value) {
-        const matched = sourceOptions.value.find((opt) => opt.value === mapped);
+        const matched = isOther
+            ? undefined
+            : sourceOptions.value.find((opt) => opt.value === mapped);
         remote.pinSelected(matched ? [matched] : []);
     }
 }
@@ -465,6 +478,7 @@ function handleClear(): void {
     if (isRemote.value) {
         remote.pinSelected([]);
     }
+    restoreTriggerFocus();
 }
 
 interface IndexedOptionEntry {
@@ -790,7 +804,7 @@ function selectPopoverOption(opt: OptionItem): void {
     }
     handleSelectUpdate(toItemValue(opt.value));
     open.value = false;
-    if (!isSearchable.value) {
+    if (!isSearchable.value && !focusOtherOnClose) {
         void nextTick(() => {
             if (isUnmounted) {
                 return;
@@ -899,6 +913,20 @@ function handlePopoverOpenAutoFocus(event: Event): void {
     }
 }
 
+function handleCloseAutoFocus(event: Event): void {
+    if (!focusOtherOnClose) {
+        return;
+    }
+    focusOtherOnClose = false;
+    event.preventDefault();
+    void nextTick(() => {
+        if (isUnmounted || !isOtherSelected.value) {
+            return;
+        }
+        otherInputRef.value?.focus();
+    });
+}
+
 async function handleLoadMore(): Promise<void> {
     if (isSearchable.value) {
         await remote.loadMore();
@@ -979,6 +1007,7 @@ watch(
 watch(open, (isOpen) => {
     cancelFocusRaf();
     if (isOpen) {
+        focusOtherOnClose = false;
         if (isRemote.value && !remote.isWaiting.value && !remote.hasLoaded.value) {
             void remote.fetchOptions({ targetPage: 1 });
         }
@@ -1015,9 +1044,23 @@ watch(open, (isOpen) => {
     }
 });
 
+watch(isOtherSelected, (selected, wasSelected) => {
+    if (!allowOtherConfig.value || !isNative.value) {
+        otherRevealAnnouncement.value = '';
+        return;
+    }
+    if (selected && !wasSelected) {
+        otherRevealAnnouncement.value = `Specify ${allowOtherConfig.value.label} input is now available below.`;
+    } else if (!selected) {
+        otherRevealAnnouncement.value = '';
+    }
+});
+
 watch(selectedScalarValue, (next) => {
     if (isRemote.value) {
-        remote.syncSelectedFromValues(next);
+        remote.syncSelectedFromValues(
+            allowOtherConfig.value && next === allowOtherConfig.value.sentinel ? null : next,
+        );
     }
 });
 </script>
@@ -1083,6 +1126,16 @@ watch(selectedScalarValue, (next) => {
                     </svg>
                     <span>{{ createButtonLabel }}</span>
                 </button>
+                <span
+                    v-if="allowOtherConfig"
+                    data-slot="other-status"
+                    class="sr-only"
+                    role="status"
+                    aria-live="polite"
+                    aria-atomic="true"
+                >
+                    {{ otherRevealAnnouncement }}
+                </span>
             </div>
 
             <div v-else-if="usePopover" :class="selectShellClasses">
@@ -1166,6 +1219,7 @@ watch(selectedScalarValue, (next) => {
                             class="border-fb-border bg-fb-surface text-fb-foreground w-[var(--reka-popover-trigger-width)] min-w-56 overflow-hidden rounded-[var(--radius-fb-card)] border shadow-md"
                             :style="{ zIndex: 48 + Math.max(0, modalDepth - 1) * 10 }"
                             @open-auto-focus="handlePopoverOpenAutoFocus"
+                            @close-auto-focus="handleCloseAutoFocus"
                         >
                             <div v-if="isSearchable" class="border-fb-border border-b p-2">
                                 <input
@@ -1555,6 +1609,7 @@ watch(selectedScalarValue, (next) => {
                             :side-offset="4"
                             class="border-fb-border bg-fb-surface text-fb-foreground max-h-80 min-w-[var(--reka-select-trigger-width)] overflow-hidden rounded-[var(--radius-fb-card)] border shadow-md"
                             :style="{ zIndex: 48 + Math.max(0, modalDepth - 1) * 10 }"
+                            @close-auto-focus="handleCloseAutoFocus"
                         >
                             <SelectViewport class="max-h-60 overflow-y-auto p-1">
                                 <SelectGroup
@@ -1654,11 +1709,12 @@ watch(selectedScalarValue, (next) => {
                 </label>
                 <input
                     :id="otherInputId"
+                    ref="otherInputEl"
                     type="text"
                     data-slot="other-input"
                     :value="otherText"
                     :placeholder="allowOtherConfig.placeholder"
-                    :disabled="isControlDisabled"
+                    :disabled="disabled || remote.isWaiting.value"
                     :readonly="readonly"
                     :aria-describedby="describedBy"
                     :aria-invalid="invalid"

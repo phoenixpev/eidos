@@ -1,21 +1,13 @@
 <script lang="ts">
 import { EMPTY_SELECT_SENTINEL } from '../../../registry/constants';
-import type { OptionItem } from '../../../types';
+import type { AllowOtherConfig, OptionItem, OtherOptionValue } from '../../../types';
 
 export const DEFAULT_OTHER_SENTINEL = '__other__' as const;
 const DEFAULT_OTHER_LABEL = 'Other';
 const DEFAULT_OTHER_PLACEHOLDER = 'Please specify...';
 
-export interface AllowOtherConfig {
-    sentinel: string;
-    label: string;
-    placeholder: string;
-}
-
-export interface OptionOtherValue {
-    value: string;
-    other: string;
-}
+export type ResolvedAllowOtherConfig = Required<AllowOtherConfig>;
+export type OptionOtherValue = OtherOptionValue;
 
 export interface ExclusiveApplyResult<T> {
     next: T[];
@@ -78,7 +70,7 @@ export function readOptionColor(option: OptionItem): string | null {
 
 export function resolveAllowOtherConfig(
     fieldProps: Record<string, unknown>,
-): AllowOtherConfig | null {
+): ResolvedAllowOtherConfig | null {
     const raw = fieldProps.allowOther;
     if (raw === true) {
         return {
@@ -115,7 +107,7 @@ export function resolveAllowOtherConfig(
 
 export function appendAllowOtherOption(
     options: OptionItem[],
-    config: AllowOtherConfig | null,
+    config: ResolvedAllowOtherConfig | null,
 ): OptionItem[] {
     if (!config || options.some((opt) => opt.value === config.sentinel)) {
         return options;
@@ -123,7 +115,7 @@ export function appendAllowOtherOption(
     return [...options, { value: config.sentinel, label: config.label }];
 }
 
-export function isOtherValueObject(raw: unknown): raw is OptionOtherValue {
+export function isOtherValueObject(raw: unknown): raw is OtherOptionValue {
     if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
         return false;
     }
@@ -181,7 +173,7 @@ export function readMultiOtherText(entries: readonly unknown[], sentinel: string
     return '';
 }
 
-export function findOtherEntry<T extends string | number | OptionOtherValue>(
+export function findOtherEntry<T extends string | number | OtherOptionValue>(
     entries: readonly T[],
     sentinel: string,
 ): T | null {
@@ -211,19 +203,22 @@ export function resolveExclusiveOptions(
     return set;
 }
 
-export function applyExclusiveSelection<T extends string | number | OptionOtherValue>(
+export function applyExclusiveSelection<T extends string | number | OtherOptionValue>(
     currentValues: readonly T[],
     addedEntry: T,
     exclusiveSet: ReadonlySet<string>,
 ): ExclusiveApplyResult<T> {
+    const addedValue = getMultiEntryValue(addedEntry);
     if (exclusiveSet.size === 0) {
         return {
-            next: [...currentValues, addedEntry],
+            next: [
+                ...currentValues.filter((entry) => getMultiEntryValue(entry) !== addedValue),
+                addedEntry,
+            ],
             clearedValues: [],
         };
     }
 
-    const addedValue = getMultiEntryValue(addedEntry);
     const addedIsExclusive = exclusiveSet.has(String(addedValue));
     const clearedValues: Array<string | number> = [];
     const kept: T[] = [];
@@ -234,7 +229,7 @@ export function applyExclusiveSelection<T extends string | number | OptionOtherV
         const shouldClear = addedIsExclusive ? val !== addedValue : entryIsExclusive;
         if (shouldClear) {
             clearedValues.push(val);
-        } else {
+        } else if (val !== addedValue) {
             kept.push(entry);
         }
     }
@@ -294,7 +289,7 @@ const BADGE_VARIANT_CLASSES: Record<string, string> = {
     primary: 'bg-fb-primary/10 text-fb-primary border-fb-primary/25',
     success: 'bg-fb-success/10 text-fb-success border-fb-success/25',
     warning: 'bg-fb-warning/15 text-fb-foreground border-fb-warning/35',
-    danger: 'bg-fb-danger/10 text-fb-danger border-fb-danger/25',
+    danger: 'bg-fb-danger/15 text-fb-foreground border-fb-danger/35',
 };
 
 const avatarUrl = computed<string | null>(() => {
