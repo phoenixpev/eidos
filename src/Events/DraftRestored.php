@@ -13,5 +13,6 @@ final readonly class DraftRestored
         public int|string|null $subjectId,
         public int $fromVersion,
         public int $toVersion,
+        public int|string|null $tenantId = null,
     ) {}
 }

@@ -17,5 +17,6 @@ final readonly class FormSubmitted
         public string $idempotencyKey,
         public ?string $actionName = null,
         public array $redactedData = [],
+        public int|string|null $tenantId = null,
     ) {}
 }

@@ -17,6 +17,7 @@ use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\ContextTokenPayload;
+use Eidos\Forms\Support\TenantContext;
 use Eidos\Forms\Testing\TestableForm;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Container\Container;
@@ -49,6 +50,8 @@ final class FormBuilderRegistry
 
     /** @var array<string, Closure> */
     private array $autosaveDrivers = [];
+
+    private ?Closure $tenantResolver = null;
 
     public function __construct(?Container $container = null)
     {
@@ -301,6 +304,23 @@ final class FormBuilderRegistry
         return $driver;
     }
 
+    public function resolveTenantUsing(?Closure $callback): self
+    {
+        $this->tenantResolver = $callback;
+
+        return $this;
+    }
+
+    public function getTenantResolverCallback(): ?Closure
+    {
+        return $this->tenantResolver;
+    }
+
+    public function resolveTenantId(?Request $request = null): int|string|null
+    {
+        return $this->resolveTenantContext()->resolve($request);
+    }
+
     /**
      * Issue an encrypted `schema_load` context token for lazy modal/slide-over loading.
      *
@@ -339,7 +359,7 @@ final class FormBuilderRegistry
             version: $form->version(),
             subjectType: $subject !== null ? $subject::class : null,
             subjectId: $subjectId,
-            tenantId: null,
+            tenantId: $this->resolveTenantId($request),
             ownerKey: ContextSigner::resolveOwnerKey($request),
             idempotencyKey: (string) Str::uuid(),
             optimisticLockHash: null,
@@ -384,6 +404,15 @@ final class FormBuilderRegistry
             $formKey = is_string($key) && $key !== '' ? $key : null;
             $this->register($formClass, $formKey);
         }
+    }
+
+    private function resolveTenantContext(): TenantContext
+    {
+        if ($this->container->bound(TenantContext::class)) {
+            return $this->container->make(TenantContext::class);
+        }
+
+        return new TenantContext($this->container);
     }
 
     private function resolveCurrentRequest(): ?Request

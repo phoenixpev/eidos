@@ -7,6 +7,7 @@ namespace Eidos\Forms\Http\Controllers;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
+use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\Exceptions\InvalidUploadTokenException;
 use Eidos\Forms\Fields\FileUpload;
 use Eidos\Forms\Fields\ImageUpload;
@@ -17,6 +18,7 @@ use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Persistence\TempUploadStore;
 use Eidos\Forms\Support\ContextTokenPayload;
+use Eidos\Forms\Support\TenantContext;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Validation\Factory as ValidatorFactory;
 use Illuminate\Http\JsonResponse;
@@ -41,6 +43,7 @@ final class TempUploadController
         private readonly TempUploadStore $uploads,
         private readonly Container $container,
         private readonly ValidatorFactory $validatorFactory,
+        private readonly ?TenantContext $tenantContext = null,
     ) {}
 
     public function store(Request $request, string $formKey): JsonResponse
@@ -112,6 +115,7 @@ final class TempUploadController
             acceptedTypes: $uploadField->getAcceptedTypes(),
             maxSizeKb: $uploadField->getMaxFileSizeKb(),
             minDimensions: $uploadField instanceof ImageUpload ? $uploadField->getMinDimensions() : null,
+            tenantId: $context->tenantId,
         );
 
         return new JsonResponse([
@@ -127,8 +131,26 @@ final class TempUploadController
 
     public function preview(Request $request, string $formKey, string $token): Response
     {
+        $tenantContext = $this->tenantContext ?? new TenantContext($this->container);
+        $allowStateless = $tenantContext->allowStatelessSignedPreviews();
+
         try {
-            $meta = $this->uploads->findForPreview($token, $formKey);
+            $resolvedTenantId = $tenantContext->resolveNormalized($request, enforceStrict: ! $allowStateless);
+        } catch (InvalidTenantContextException) {
+            return $this->invalidTenantContextResponse();
+        }
+
+        $rawTs = $request->query('ts');
+        $tenantSegment = is_string($rawTs) && $rawTs !== '' ? $rawTs : null;
+
+        try {
+            $meta = $this->uploads->findForPreview(
+                token: $token,
+                formId: $formKey,
+                tenantId: $resolvedTenantId,
+                tenantSegment: $tenantSegment,
+                allowStatelessSegment: $allowStateless,
+            );
         } catch (InvalidUploadTokenException) {
             return $this->notFoundResponse();
         }
@@ -192,7 +214,7 @@ final class TempUploadController
             return $this->invalidContextResponse();
         }
 
-        if (! $this->uploads->delete($token, $context->ownerKey, $formKey)) {
+        if (! $this->uploads->delete($token, $context->ownerKey, $formKey, $context->tenantId)) {
             return $this->notFoundResponse();
         }
 
@@ -287,6 +309,17 @@ final class TempUploadController
             'error' => InvalidContextTokenException::ERROR_CODE,
             'message' => 'The form context token is invalid or has expired.',
         ], InvalidContextTokenException::STATUS_CODE);
+    }
+
+    private function invalidTenantContextResponse(): JsonResponse
+    {
+        return new JsonResponse([
+            'error' => InvalidTenantContextException::ERROR_CODE,
+            'message' => $this->translatedMessage(
+                'form-builder::form-builder.errors.invalid_tenant_context',
+                'A valid tenant context is required for this form.',
+            ),
+        ], InvalidTenantContextException::STATUS_CODE);
     }
 
     private function notFoundResponse(): JsonResponse

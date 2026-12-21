@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Testing;
 
+use Closure;
 use Eidos\Forms\Conditions\ConditionEvaluator;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\DraftDriverContract;
@@ -16,12 +17,14 @@ use Eidos\Forms\Drivers\Autosave\AutosaveManager;
 use Eidos\Forms\Drivers\Draft\DraftKey;
 use Eidos\Forms\Drivers\Draft\DraftManager;
 use Eidos\Forms\Fields\AbstractOptionField;
+use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Layouts\Step;
 use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\PathResolver;
+use Eidos\Forms\Support\TenantContext;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Container\Container;
@@ -48,6 +51,10 @@ final class TestableForm
     private ?Model $record = null;
 
     private ?string $draftId = null;
+
+    private int|string|null $tenantId = null;
+
+    private bool $hasTenantOverride = false;
 
     /** @var array<string, mixed> */
     private array $values = [];
@@ -100,6 +107,16 @@ final class TestableForm
         return $this;
     }
 
+    public function forTenant(int|string|null $tenantId): self
+    {
+        $normalized = $tenantId !== null ? TenantContext::normalize($tenantId) : null;
+        $this->tenantId = $normalized !== null && is_int($tenantId) ? $tenantId : $normalized;
+        $this->hasTenantOverride = true;
+        $this->invalidateSchemaCache();
+
+        return $this;
+    }
+
     public function withDraft(?string $draftId = null): self
     {
         $this->draftId = $draftId;
@@ -133,15 +150,20 @@ final class TestableForm
      */
     public function schema(): array
     {
-        $form = $this->form();
-        $request = $this->buildRequest('GET');
+        /** @var array<string, mixed> $serialized */
+        $serialized = $this->withScopedTenant(function (): array {
+            $form = $this->form();
+            $request = $this->buildRequest('GET');
 
-        $serialized = $form->toInertiaProps($request);
-        $this->lastSchema = $serialized;
-        $this->capturedContextToken = isset($serialized['contextToken']) && is_string($serialized['contextToken'])
-            ? $serialized['contextToken']
-            : null;
-        $this->capturedOwnerKey = ContextSigner::resolveOwnerKey($request);
+            $serialized = $form->toInertiaProps($request);
+            $this->lastSchema = $serialized;
+            $this->capturedContextToken = isset($serialized['contextToken']) && is_string($serialized['contextToken'])
+                ? $serialized['contextToken']
+                : null;
+            $this->capturedOwnerKey = ContextSigner::resolveOwnerKey($request);
+
+            return $serialized;
+        });
 
         return $serialized;
     }
@@ -265,7 +287,7 @@ final class TestableForm
                         ownerKey: $this->resolveOwnerKey(),
                         subjectId: $subjectId,
                         dependencies: $state,
-                        tenantId: null,
+                        tenantId: $this->resolveTenantId(),
                         user: $this->user,
                         meta: [],
                     );
@@ -317,56 +339,60 @@ final class TestableForm
      */
     public function validate(array $onlyKeys = []): self
     {
-        $payload = $this->effectiveState();
-        $request = $this->buildRequest('POST', $payload, [
-            'Precognition' => 'true',
-        ]);
+        return $this->withScopedTenant(function () use ($onlyKeys): self {
+            $payload = $this->effectiveState();
+            $request = $this->buildRequest('POST', $payload, [
+                'Precognition' => 'true',
+            ]);
 
-        if ($onlyKeys !== []) {
-            $request->headers->set('Precognition-Validate-Only', implode(',', $onlyKeys));
-        }
+            if ($onlyKeys !== []) {
+                $request->headers->set('Precognition-Validate-Only', implode(',', $onlyKeys));
+            }
 
-        $result = $this->form()->validateRequest(
-            request: $request,
-            onlyKeys: $onlyKeys !== [] ? $onlyKeys : null,
-            isSubmit: false,
-        );
+            $result = $this->form()->validateRequest(
+                request: $request,
+                onlyKeys: $onlyKeys !== [] ? $onlyKeys : null,
+                isSubmit: false,
+            );
 
-        $this->errors = $result['errors'];
-        $this->successful = $result['valid'];
-        $this->response = null;
+            $this->errors = $result['errors'];
+            $this->successful = $result['valid'];
+            $this->response = null;
 
-        return $this;
+            return $this;
+        });
     }
 
     public function submit(): self
     {
-        if ($this->capturedContextToken === null) {
-            $this->schema();
-        }
-
-        $form = $this->form();
-        $payload = $this->effectiveState();
-        $method = $form->getConfig()->getEndpointMethod();
-        $request = $this->buildRequest($method, $payload);
-
-        try {
-            $result = $form->submit($request);
-            $this->errors = [];
-            $this->successful = ! ($result instanceof Response && $result->getStatusCode() >= 400);
-            $this->response = $result;
-        } catch (ValidationException $exception) {
-            $normalized = [];
-            foreach ($exception->errors() as $key => $messages) {
-                $normalized[(string) $key] = array_values(array_map('strval', $messages));
+        return $this->withScopedTenant(function (): self {
+            if ($this->capturedContextToken === null) {
+                $this->schema();
             }
 
-            $this->errors = $normalized;
-            $this->successful = false;
-            $this->response = null;
-        }
+            $form = $this->form();
+            $payload = $this->effectiveState();
+            $method = $form->getConfig()->getEndpointMethod();
+            $request = $this->buildRequest($method, $payload);
 
-        return $this;
+            try {
+                $result = $form->submit($request);
+                $this->errors = [];
+                $this->successful = ! ($result instanceof Response && $result->getStatusCode() >= 400);
+                $this->response = $result;
+            } catch (ValidationException $exception) {
+                $normalized = [];
+                foreach ($exception->errors() as $key => $messages) {
+                    $normalized[(string) $key] = array_values(array_map('strval', $messages));
+                }
+
+                $this->errors = $normalized;
+                $this->successful = false;
+                $this->response = null;
+            }
+
+            return $this;
+        });
     }
 
     /**
@@ -461,7 +487,7 @@ final class TestableForm
             formKey: $form->id(),
             ownerKey: $this->resolveOwnerKey(),
             subjectId: $subjectId,
-            tenantId: null,
+            tenantId: $this->resolveTenantId(),
         );
 
         if ($this->draftId !== null) {
@@ -493,7 +519,7 @@ final class TestableForm
             formKey: $form->id(),
             ownerKey: $this->resolveOwnerKey(),
             subjectId: $subjectId,
-            tenantId: null,
+            tenantId: $this->resolveTenantId(),
         );
 
         Assert::assertNull(
@@ -806,6 +832,43 @@ final class TestableForm
         $this->sessionStore = $store;
 
         return $store;
+    }
+
+    /**
+     * @template TReturn
+     *
+     * @param  Closure(): TReturn  $callback
+     * @return TReturn
+     */
+    private function withScopedTenant(Closure $callback): mixed
+    {
+        if (! $this->hasTenantOverride || ! $this->container->bound(FormBuilderRegistry::class)) {
+            return $callback();
+        }
+
+        $registry = $this->container->make(FormBuilderRegistry::class);
+        $previous = $registry->getTenantResolverCallback();
+        $tenantId = $this->tenantId;
+        $registry->resolveTenantUsing(static fn (?Request $request = null): int|string|null => $tenantId);
+
+        try {
+            return $callback();
+        } finally {
+            $registry->resolveTenantUsing($previous);
+        }
+    }
+
+    private function resolveTenantId(): int|string|null
+    {
+        if ($this->hasTenantOverride) {
+            return $this->tenantId;
+        }
+
+        $context = $this->container->bound(TenantContext::class)
+            ? $this->container->make(TenantContext::class)
+            : new TenantContext($this->container);
+
+        return $context->resolve();
     }
 
     private function resolveOwnerKey(): string

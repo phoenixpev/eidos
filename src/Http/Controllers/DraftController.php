@@ -166,6 +166,7 @@ final class DraftController
             subjectId: $context->subjectId,
             fromVersion: $record->version,
             toVersion: $form->version(),
+            tenantId: $context->tenantId,
         ));
 
         return new JsonResponse(['draft' => $record->toApiArray($hydratedPayload)], 200);
