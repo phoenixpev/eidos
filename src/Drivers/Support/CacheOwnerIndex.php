@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Drivers\Support;
 
-use BadMethodCallException;
 use Carbon\CarbonImmutable;
 use Closure;
 use Illuminate\Cache\Repository as ConcreteCacheRepository;
@@ -143,7 +142,7 @@ final class CacheOwnerIndex
             foreach (array_chunk($cacheKeys, self::GET_MULTIPLE_CHUNK_SIZE) as $chunk) {
                 $entries = $this->cache->getMultiple($chunk);
                 foreach ($entries as $cacheKey => $raw) {
-                    if (! is_string($cacheKey) || $raw === null) {
+                    if ($raw === null) {
                         continue;
                     }
 
@@ -233,8 +232,8 @@ final class CacheOwnerIndex
 
         try {
             $acquired = $lock->block(self::LOCK_WAIT_SECONDS);
-        } catch (LockTimeoutException|BadMethodCallException) {
-            // Best-effort fallback when locking times out or the store does not support locks.
+        } catch (LockTimeoutException) {
+            // Best-effort fallback when locking times out.
             return $callback();
         }
 
