@@ -13,7 +13,7 @@ final class FileScannerManager extends Manager
 
     private const DEFAULT_CONNECT_TIMEOUT_SECONDS = 2;
 
-    private const DEFAULT_READ_TIMEOUT_SECONDS = 60;
+    private const DEFAULT_READ_TIMEOUT_SECONDS = 25;
 
     private const DEFAULT_CHUNK_BYTES = 65_536;
 
