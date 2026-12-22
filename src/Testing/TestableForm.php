@@ -6,22 +6,43 @@ namespace Eidos\Forms\Testing;
 
 use Carbon\CarbonImmutable;
 use Closure;
+use DateTimeInterface;
+use Eidos\Forms\Access\FormAccess;
+use Eidos\Forms\Access\FormAccessContext;
+use Eidos\Forms\Access\InvitationManager;
+use Eidos\Forms\Access\Models\FormInvitation;
+use Eidos\Forms\Access\PasswordAccessGate;
+use Eidos\Forms\BotDetection\BotClearanceToken;
+use Eidos\Forms\BotDetection\BotDecision;
+use Eidos\Forms\BotDetection\BotDetectionGuard;
 use Eidos\Forms\Conditions\ConditionEvaluator;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\DraftDriverContract;
+use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\OptionProviderContract;
+use Eidos\Forms\Contracts\PiiCategoryContract;
 use Eidos\Forms\Contracts\SchemaArchiveContract;
 use Eidos\Forms\Contracts\TempUploadRepositoryContract;
 use Eidos\Forms\DataProviders\OptionContext;
 use Eidos\Forms\DataProviders\OptionQuery;
 use Eidos\Forms\Drivers\Autosave\AutosaveKey;
 use Eidos\Forms\Drivers\Autosave\AutosaveManager;
+use Eidos\Forms\Drivers\BotDetection\BotDetectionManager;
 use Eidos\Forms\Drivers\Draft\DraftKey;
 use Eidos\Forms\Drivers\Draft\DraftManager;
+use Eidos\Forms\Enums\FormMode;
 use Eidos\Forms\Enums\ScanStatus;
 use Eidos\Forms\Enums\TempUploadStatus;
+use Eidos\Forms\Events\BotChallengeIssued;
+use Eidos\Forms\Events\BotDetected;
+use Eidos\Forms\Events\BotDetectionDegraded;
+use Eidos\Forms\Events\BotVerdictRecorded;
+use Eidos\Forms\Events\ContentFlagged;
+use Eidos\Forms\Events\DuplicateSuspected;
 use Eidos\Forms\Exceptions\FormValidationException;
+use Eidos\Forms\Exceptions\InvalidPrivacyStateException;
+use Eidos\Forms\Fields\AbstractField;
 use Eidos\Forms\Fields\AbstractOptionField;
 use Eidos\Forms\Fields\FileUpload;
 use Eidos\Forms\FormBuilderRegistry;
@@ -33,17 +54,36 @@ use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Layouts\Step;
 use Eidos\Forms\Models\FormSubmission;
 use Eidos\Forms\Persistence\TempUploadLedger;
+use Eidos\Forms\Privacy\Masking\MaskedValue;
+use Eidos\Forms\Privacy\Masking\MaskStrategy;
+use Eidos\Forms\Privacy\Masking\RevealReason;
+use Eidos\Forms\Privacy\Masking\RevealService;
+use Eidos\Forms\Privacy\Models\FormFieldAccessLog;
+use Eidos\Forms\Privacy\Models\FormLegalHold;
+use Eidos\Forms\Privacy\PrivacyDefaultsResolver;
+use Eidos\Forms\Privacy\Retention\LegalHoldScope;
+use Eidos\Forms\Privacy\Retention\LegalHoldService;
+use Eidos\Forms\Privacy\Retention\RetentionPolicy;
+use Eidos\Forms\Privacy\Sensitivity;
+use Eidos\Forms\Privacy\SubjectIdentifierType;
 use Eidos\Forms\Schema\History\SchemaArchive;
 use Eidos\Forms\Submissions\SubmissionStore;
+use Eidos\Forms\Support\CapabilityAllowlistCollector;
 use Eidos\Forms\Support\ContextSigner;
+use Eidos\Forms\Support\ContextTokenPayload;
+use Eidos\Forms\Support\FormErrorCode;
 use Eidos\Forms\Support\PathResolver;
 use Eidos\Forms\Support\TenantContext;
 use Eidos\Forms\Uploads\TempUploadData;
 use Eidos\Forms\Uploads\UploadOwner;
+use Eidos\Forms\Verification\FieldVerificationConfig;
+use Eidos\Forms\Verification\Models\FormVerification;
+use Eidos\Forms\Verification\VerificationService;
 use finfo;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Container\Container;
+use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Contracts\Filesystem\Filesystem;
 use Illuminate\Contracts\Session\Session;
 use Illuminate\Database\Eloquent\Model;
@@ -53,14 +93,17 @@ use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Session\ArraySessionHandler;
 use Illuminate\Session\Store;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use PHPUnit\Framework\Assert;
+use ReflectionObject;
 use RuntimeException;
 use Symfony\Component\HttpFoundation\Response;
 use Throwable;
+use WeakReference;
 
 final class TestableForm
 {
@@ -169,6 +212,56 @@ final class TestableForm
     /** @var array<string, list<string>> */
     private array $tempUploadTokensByField = [];
 
+    private ?FormMode $modeOverride = null;
+
+    /** @var array<string, array<string, mixed>> */
+    private array $botDetectorPayloads = [];
+
+    /** @var array{name: string, token: string}|null */
+    private ?array $botStepUpPayload = null;
+
+    private bool $hasBotOverride = false;
+
+    private ?string $botClearanceToken = null;
+
+    private bool $botDetectionDisabled = false;
+
+    private ?string $accessGrantHeader = null;
+
+    /** @var array<string, string> */
+    private array $verificationTokens = [];
+
+    /** @var array<string, true> */
+    private array $preverifiedFields = [];
+
+    private bool $capturingEvents = false;
+
+    private bool $eventListenersAttached = false;
+
+    private ?BotVerdictRecorded $lastBotVerdict = null;
+
+    private ?BotChallengeIssued $lastBotChallenge = null;
+
+    private ?BotDetectionDegraded $lastBotDegraded = null;
+
+    /** @var list<BotDetected> */
+    private array $capturedBotDetections = [];
+
+    /** @var list<ContentFlagged> */
+    private array $capturedContentFlags = [];
+
+    /** @var list<DuplicateSuspected> */
+    private array $capturedDuplicates = [];
+
+    /** @var list<FormLegalHold> */
+    private array $placedLegalHolds = [];
+
+    private mixed $lastRevealedValue = null;
+
+    private ?Throwable $lastRevealError = null;
+
+    private bool $hasRevealAttempt = false;
+
     /**
      * @param  class-string<AbstractForm>  $formClass
      */
@@ -274,6 +367,13 @@ final class TestableForm
 
             if ($this->draftId !== null) {
                 $instance->withDraft($this->draftId);
+            }
+
+            if ($this->modeOverride !== null) {
+                $reflection = new ReflectionObject($instance);
+                if ($reflection->hasMethod('mode')) {
+                    $reflection->getMethod('mode')->invoke($instance, $this->modeOverride);
+                }
             }
 
             $this->formInstance = $instance;
@@ -472,12 +572,36 @@ final class TestableForm
             if ($this->acknowledgedWarnings !== []) {
                 $payload['acknowledged_warnings'] = $this->acknowledgedWarnings;
             }
+            $botPayload = $this->resolveSubmitBotPayload();
+            if ($botPayload !== null) {
+                $payload[BotDetectionGuard::RESERVED_INPUT_KEY] = $botPayload;
+            }
+            if ($this->verificationTokens !== []) {
+                $payload['_fb_verifications'] = $this->verificationTokens;
+            }
             $method = $form->getConfig()->getEndpointMethod();
             $request = $this->buildRequest($method, $payload);
 
             $previousSubmission = $this->resolveStoreLastRecorded($form->id());
             $this->hasSubmitted = true;
             $this->capturedSubmission = null;
+            $this->resetCapturedEvents();
+            $this->attachEventListeners();
+
+            $restoreBotFake = false;
+            $botManager = null;
+            if ($this->botDetectionDisabled && $this->container->bound(BotDetectionManager::class)) {
+                $botManager = $this->container->make(BotDetectionManager::class);
+                if (! $botManager->isFaking()) {
+                    $fake = $botManager->fake();
+                    foreach ($botManager->defaultDetectors() as $detectorName) {
+                        $fake->pass($detectorName);
+                    }
+                    $restoreBotFake = true;
+                }
+            }
+
+            $this->capturingEvents = true;
 
             try {
                 $result = $form->submit($request);
@@ -529,6 +653,11 @@ final class TestableForm
                 }
                 $this->successful = false;
                 $this->response = null;
+            } finally {
+                $this->capturingEvents = false;
+                if ($restoreBotFake && $botManager !== null) {
+                    $botManager->clearFake();
+                }
             }
 
             return $this;
@@ -1575,6 +1704,14 @@ final class TestableForm
             $request->headers->set('X-Form-Context-Token', $this->capturedContextToken);
         }
 
+        if ($this->botClearanceToken !== null) {
+            $request->headers->set(BotClearanceToken::HEADER, $this->botClearanceToken);
+        }
+
+        if ($this->accessGrantHeader !== null) {
+            $request->headers->set('X-Form-Access', $this->accessGrantHeader);
+        }
+
         $request->setLaravelSession($this->resolveSession());
         $request->setUserResolver(fn (): ?Authenticatable => $this->user);
 
@@ -1883,6 +2020,1320 @@ final class TestableForm
         }
 
         return is_numeric($value) && (int) $value >= 1 ? (int) $value : $default;
+    }
+
+    // -------------------------------------------------------------------------
+    // Wave 4C — E04 Bot Detection helpers
+    // -------------------------------------------------------------------------
+
+    public function withBotToken(string $detector, string $token): self
+    {
+        $this->botDetectorPayloads[$detector] = ['token' => $token];
+        $this->hasBotOverride = true;
+
+        return $this;
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     */
+    public function withBotPayload(string $detector, array $payload): self
+    {
+        $this->botDetectorPayloads[$detector] = $payload;
+        $this->hasBotOverride = true;
+
+        return $this;
+    }
+
+    public function withBotStepUp(string $detector, string $token = 'fake-pass'): self
+    {
+        $this->botStepUpPayload = [
+            'name' => $detector,
+            'token' => $token,
+        ];
+        $this->hasBotOverride = true;
+
+        return $this;
+    }
+
+    public function withBotClearance(string $clearance): self
+    {
+        $this->botClearanceToken = $clearance;
+
+        return $this;
+    }
+
+    public function withoutBotDetection(): self
+    {
+        $this->botDetectionDisabled = true;
+
+        return $this;
+    }
+
+    public function assertBotDecision(BotDecision|string $decision): self
+    {
+        $expected = $decision instanceof BotDecision ? $decision->value : strtolower(trim($decision));
+        $actual = $this->resolveObservedBotDecision();
+
+        Assert::assertNotNull(
+            $actual,
+            "Expected bot decision [{$expected}], but no bot detection verdict, metadata, or error response was captured.",
+        );
+        Assert::assertSame(
+            $expected,
+            $actual,
+            "Expected bot decision [{$expected}], got [{$actual}].",
+        );
+
+        return $this;
+    }
+
+    public function assertBotPassed(): self
+    {
+        return $this->assertBotDecision(BotDecision::Allow);
+    }
+
+    public function assertBotBlocked(?string $reason = null): self
+    {
+        $this->assertBotDecision(BotDecision::Block);
+
+        if ($reason !== null) {
+            $actualReason = $this->resolveObservedBotReason();
+            Assert::assertSame(
+                $reason,
+                $actualReason,
+                "Expected bot block reason [{$reason}], got [".($actualReason ?? 'null').'].',
+            );
+        }
+
+        return $this;
+    }
+
+    public function assertBotChallenged(?string $stepUp = null): self
+    {
+        $this->assertBotDecision(BotDecision::Challenge);
+
+        if ($stepUp !== null) {
+            $actualStepUp = $this->lastBotChallenge?->stepUpDetector;
+            if ($actualStepUp === null || $actualStepUp === '') {
+                $body = $this->decodedResponseArray();
+                $details = is_array($body['details'] ?? null) ? $body['details'] : [];
+                $actualStepUp = isset($details['stepUp']) && is_string($details['stepUp']) ? $details['stepUp'] : null;
+            }
+
+            Assert::assertSame(
+                $stepUp,
+                $actualStepUp,
+                "Expected bot step-up detector [{$stepUp}], got [".($actualStepUp ?? 'null').'].',
+            );
+        }
+
+        return $this;
+    }
+
+    public function assertBotSkipped(?string $reason = null): self
+    {
+        $meta = $this->capturedBotMeta();
+        $skipped = ($meta['skipped'] ?? false) === true;
+
+        Assert::assertTrue($skipped, 'Expected bot detection to be skipped, but it was not marked skipped.');
+
+        if ($reason !== null) {
+            $actual = isset($meta['skipReason']) && is_string($meta['skipReason'])
+                ? $meta['skipReason']
+                : (isset($meta['primary_reason']) && is_string($meta['primary_reason']) ? $meta['primary_reason'] : null);
+
+            Assert::assertSame(
+                $reason,
+                $actual,
+                "Expected bot skip reason [{$reason}], got [".($actual ?? 'null').'].',
+            );
+        }
+
+        return $this;
+    }
+
+    public function assertBotDegraded(): self
+    {
+        $meta = $this->capturedBotMeta();
+        $degraded = $this->lastBotDegraded !== null
+            || ($this->lastBotVerdict?->degraded ?? false)
+            || (($meta['degraded'] ?? false) === true);
+
+        Assert::assertTrue($degraded, 'Expected bot detection to be degraded, but no degraded verdict or event was captured.');
+
+        return $this;
+    }
+
+    // -------------------------------------------------------------------------
+    // Wave 4C — E05 Access, Invitations, OTP, Moderation, Duplicates, Recovery
+    // -------------------------------------------------------------------------
+
+    public function unlockWith(string $password): self
+    {
+        $this->withScopedTenant(function () use ($password): void {
+            $form = $this->form();
+            $gates = $this->extractAccessGates($form);
+            $passwordGate = null;
+
+            foreach ($gates as $gate) {
+                if ($gate instanceof PasswordAccessGate) {
+                    $passwordGate = $gate;
+                    break;
+                }
+            }
+
+            if ($passwordGate === null) {
+                Assert::fail("Form [{$form->id()}] does not configure a password access gate.");
+            }
+
+            $request = $this->buildRequest('POST');
+            $context = new FormAccessContext(
+                formKey: $form->id(),
+                tenantId: $this->resolveTenantId(),
+                request: $request,
+                user: $this->user,
+                form: $form,
+                accessGrantHeader: $this->accessGrantHeader,
+            );
+
+            $passwordGate->attemptUnlock($context, $password, botTokenVerified: true);
+            $this->invalidateSchemaCache();
+        });
+
+        return $this;
+    }
+
+    public function withInvitation(FormInvitation|string $invitationOrToken): self
+    {
+        $this->withScopedTenant(function () use ($invitationOrToken): void {
+            $form = $this->form();
+            $tenantId = TenantContext::normalize($this->resolveTenantId());
+
+            if ($invitationOrToken instanceof FormInvitation) {
+                $invitation = $invitationOrToken;
+            } else {
+                $manager = $this->container->bound(InvitationManager::class)
+                    ? $this->container->make(InvitationManager::class)
+                    : new InvitationManager;
+
+                $invitation = $manager->findByToken($invitationOrToken, $form->id(), $tenantId);
+                if ($invitation === null) {
+                    Assert::fail("Unable to resolve invitation token for form [{$form->id()}].");
+                }
+            }
+
+            $this->resolveSession()->put(
+                FormAccess::sessionGrantKey($form->id(), 'invitation', $tenantId),
+                ['invitation_id' => $invitation->id],
+            );
+            $this->invalidateSchemaCache();
+        });
+
+        return $this;
+    }
+
+    /**
+     * @param  array<string, mixed>|string  $grant
+     */
+    public function withAccessGrant(string $gate, array|string $grant = []): self
+    {
+        if (is_string($grant)) {
+            $this->accessGrantHeader = $grant;
+            $this->invalidateSchemaCache();
+
+            return $this;
+        }
+
+        $this->withScopedTenant(function () use ($gate, $grant): void {
+            $form = $this->form();
+            $tenantId = TenantContext::normalize($this->resolveTenantId());
+            $sessionKey = FormAccess::sessionGrantKey($form->id(), $gate, $tenantId);
+            $data = $grant;
+
+            if ($gate === PasswordAccessGate::GATE_KEY && ! isset($data['fp'])) {
+                foreach ($this->extractAccessGates($form) as $candidate) {
+                    if ($candidate instanceof PasswordAccessGate) {
+                        $request = $this->buildRequest('GET');
+                        $context = new FormAccessContext(
+                            formKey: $form->id(),
+                            tenantId: $tenantId,
+                            request: $request,
+                            user: $this->user,
+                            form: $form,
+                        );
+                        $headless = $candidate->issueHeadlessGrant($context);
+                        if ($headless !== null) {
+                            $this->accessGrantHeader = $headless;
+                            $this->invalidateSchemaCache();
+
+                            return;
+                        }
+                    }
+                }
+            }
+
+            if (! isset($data['exp'])) {
+                $data['exp'] = CarbonImmutable::now('UTC')->addHours(12)->getTimestamp();
+            }
+
+            $this->resolveSession()->put($sessionKey, $data);
+            $this->invalidateSchemaCache();
+        });
+
+        return $this;
+    }
+
+    public function assertLocked(?string $reason = null): self
+    {
+        $body = $this->decodedResponseArray();
+        if (($body['code'] ?? null) === FormErrorCode::AccessLocked->value) {
+            if ($reason !== null) {
+                $details = is_array($body['details'] ?? null) ? $body['details'] : [];
+                $actualReason = isset($details['reason']) && is_string($details['reason']) ? $details['reason'] : null;
+                Assert::assertSame(
+                    $reason,
+                    $actualReason,
+                    "Expected lock reason [{$reason}], got [".($actualReason ?? 'null').'].',
+                );
+            }
+
+            return $this;
+        }
+
+        $schema = $this->lastSchema ?? $this->schema();
+        $access = is_array($schema['access'] ?? null) ? $schema['access'] : null;
+        $state = is_array($access) && isset($access['state']) && is_string($access['state']) ? $access['state'] : null;
+
+        Assert::assertSame(
+            'locked',
+            $state,
+            'Expected form to be locked, got state ['.($state ?? 'null').'].',
+        );
+
+        if ($reason !== null) {
+            $actualReason = is_array($access) && isset($access['reason']) && is_string($access['reason'])
+                ? $access['reason']
+                : null;
+            Assert::assertSame(
+                $reason,
+                $actualReason,
+                "Expected lock reason [{$reason}], got [".($actualReason ?? 'null').'].',
+            );
+        }
+
+        return $this;
+    }
+
+    public function withExpiredContext(int $seconds = 60): self
+    {
+        if ($this->capturedContextToken === null) {
+            $this->schema();
+        }
+
+        if ($this->capturedContextToken === null) {
+            Assert::fail('Unable to mint an expired context token because schema() did not produce one.');
+        }
+
+        $decoded = json_decode(Crypt::decryptString($this->capturedContextToken), true, 512, JSON_THROW_ON_ERROR);
+        if (! is_array($decoded)) {
+            Assert::fail('Captured context token payload did not decode to an array.');
+        }
+
+        $expiredAt = CarbonImmutable::now('UTC')->getTimestamp() - max(1, $seconds);
+        $decoded['expiresAt'] = $expiredAt;
+        $issuedAt = isset($decoded['issuedAt']) && is_int($decoded['issuedAt']) ? $decoded['issuedAt'] : $expiredAt - 60;
+        $decoded['issuedAt'] = min($issuedAt, $expiredAt - 60);
+
+        $this->capturedContextToken = ContextSigner::issue(ContextTokenPayload::fromArray($decoded));
+
+        return $this;
+    }
+
+    public function withVerifiedField(string $field, ?string $value = null): self
+    {
+        if ($value !== null) {
+            PathResolver::set($this->values, $field, $value);
+        }
+
+        $this->withScopedTenant(function () use ($field, $value): void {
+            $normalizedPath = $this->normalizeFieldPath($field);
+            $this->preverifiedFields[$normalizedPath] = true;
+
+            $rawValue = $value ?? PathResolver::get($this->values, $field);
+            if (! is_string($rawValue) || trim($rawValue) === '') {
+                return;
+            }
+
+            if (! $this->container->bound(VerificationService::class)) {
+                return;
+            }
+
+            $service = $this->container->make(VerificationService::class);
+            $rawField = $this->findRawField($this->form()->resolvedSchema(), $normalizedPath, null);
+            $channel = 'email';
+            if ($rawField !== null) {
+                $cfg = $this->extractFieldVerificationConfig($rawField);
+                if ($cfg !== null) {
+                    $channel = $cfg->channel;
+                }
+            }
+
+            $normalizedTenant = TenantContext::normalize($this->resolveTenantId());
+            $idempotencyKey = $this->resolveIdempotencyKeyForVerification();
+            $contextFp = $service->contextFingerprint($idempotencyKey);
+            $now = CarbonImmutable::now('UTC');
+            $normalizedTarget = $channel === 'sms'
+                ? '+'.(preg_replace('/\D+/', '', trim($rawValue)) ?? '')
+                : mb_strtolower(trim($rawValue), 'UTF-8');
+
+            try {
+                $row = new FormVerification;
+                $row->fill([
+                    'tenant_id' => $normalizedTenant,
+                    'form_key' => $this->form()->id(),
+                    'field_path' => $normalizedPath,
+                    'channel' => $channel,
+                    'target_hash' => $service->blindIndex($channel, $normalizedTarget),
+                    'target_hint' => $channel === 'sms' ? '••••' : '•••@•••',
+                    'code_hash' => $service->hashCode('000000'),
+                    'attempts' => 0,
+                    'max_attempts' => 5,
+                    'send_count' => 1,
+                    'last_sent_at' => $now,
+                    'expires_at' => $now->addMinutes(30),
+                    'verified_at' => $now,
+                    'context_fingerprint' => $contextFp,
+                    'session_hash' => $service->hashSession($this->resolveSession()->getId()),
+                ]);
+                $row->save();
+
+                $this->verificationTokens[$normalizedPath] = $service->issueToken($row, $contextFp);
+            } catch (Throwable) {
+                // Keep preverifiedFields marker even if verification table is not migrated in unit tests.
+            }
+        });
+
+        return $this;
+    }
+
+    public function verifyField(string $field, ?string $value = null): self
+    {
+        if ($value !== null) {
+            PathResolver::set($this->values, $field, $value);
+        }
+
+        $this->withScopedTenant(function () use ($field): void {
+            $normalizedPath = $this->normalizeFieldPath($field);
+            $rawValue = PathResolver::get($this->values, $field);
+            if (! is_string($rawValue) || trim($rawValue) === '') {
+                Assert::fail("Cannot verify field [{$field}] because its value is empty.");
+            }
+
+            if (! $this->container->bound(VerificationService::class)) {
+                Assert::fail('VerificationService is not bound in the container.');
+            }
+
+            $service = $this->container->make(VerificationService::class);
+            if (! $service->isFaking()) {
+                Assert::fail('Call FormBuilder::fakeVerification() or VerificationService::fake() before using verifyField().');
+            }
+
+            $rawField = $this->findRawField($this->form()->resolvedSchema(), $normalizedPath, null);
+            if (! $rawField instanceof FieldContract) {
+                Assert::fail("Field [{$field}] was not found on form [{$this->form()->id()}].");
+            }
+
+            $fieldConfig = $this->extractFieldVerificationConfig($rawField) ?? new FieldVerificationConfig(channel: 'email');
+            $idempotencyKey = $this->resolveIdempotencyKeyForVerification();
+            $sessionId = $this->resolveSession()->getId();
+            $tenantId = $this->resolveTenantId();
+
+            $sent = $service->send(
+                formKey: $this->form()->id(),
+                tenantId: $tenantId,
+                field: $rawField,
+                fieldPath: $normalizedPath,
+                rawValue: $rawValue,
+                idempotencyKey: $idempotencyKey,
+                fieldConfig: $fieldConfig,
+                sessionId: $sessionId,
+                ip: '127.0.0.1',
+                user: $this->user,
+            );
+
+            if ($sent['status'] === 'verified') {
+                $this->verificationTokens[$normalizedPath] = $sent['verificationToken'];
+                $this->preverifiedFields[$normalizedPath] = true;
+
+                return;
+            }
+
+            $code = $service->codeFor($normalizedPath);
+            if ($code === null) {
+                Assert::fail("Fake verification service did not record a code for field [{$normalizedPath}].");
+            }
+
+            $confirmed = $service->confirm(
+                verificationId: $sent['verificationId'],
+                formKey: $this->form()->id(),
+                tenantId: $tenantId,
+                fieldPath: $normalizedPath,
+                code: $code,
+                idempotencyKey: $idempotencyKey,
+                sessionId: $sessionId,
+            );
+
+            $this->verificationTokens[$normalizedPath] = $confirmed['verificationToken'];
+            $this->preverifiedFields[$normalizedPath] = true;
+        });
+
+        return $this;
+    }
+
+    public function assertFieldRequiresVerification(string $field): self
+    {
+        $normalizedPath = $this->normalizeFieldPath($field);
+
+        if (isset($this->errors[$field]) || isset($this->errors[$normalizedPath])) {
+            return $this;
+        }
+
+        $found = $this->locateFieldInSchema($field);
+        $verification = is_array($found['node']['verification'] ?? null) ? $found['node']['verification'] : null;
+        if (is_array($verification) && ($verification['required'] ?? false) === true) {
+            return $this;
+        }
+
+        $rawField = $this->findRawField($this->form()->resolvedSchema(), $normalizedPath, null);
+        $config = $rawField !== null ? $this->extractFieldVerificationConfig($rawField) : null;
+        if ($config !== null && $config->required) {
+            return $this;
+        }
+
+        Assert::fail("Expected field [{$field}] to require verification, but neither validation errors nor verification configuration indicated it.");
+    }
+
+    public function assertFieldVerified(string $field): self
+    {
+        $normalizedPath = $this->normalizeFieldPath($field);
+
+        if (isset($this->preverifiedFields[$normalizedPath]) || isset($this->verificationTokens[$normalizedPath])) {
+            return $this;
+        }
+
+        $found = $this->locateFieldInSchema($field);
+        $verification = is_array($found['node']['verification'] ?? null) ? $found['node']['verification'] : null;
+        if (is_array($verification) && isset($verification['preverified']) && $verification['preverified'] !== null) {
+            return $this;
+        }
+
+        $hasDbRow = false;
+        try {
+            $hasDbRow = FormVerification::query()
+                ->where('form_key', $this->form()->id())
+                ->where('field_path', $normalizedPath)
+                ->whereNotNull('verified_at')
+                ->forTenant($this->resolveTenantId())
+                ->exists();
+        } catch (Throwable) {
+            $hasDbRow = false;
+        }
+
+        Assert::assertTrue($hasDbRow, "Expected field [{$field}] to be verified, but no verified state or row was found.");
+
+        return $this;
+    }
+
+    public function assertModerationWarning(string $field, ?string $category = null): self
+    {
+        $hasWarning = isset($this->warnings[$field]) && $this->warnings[$field] !== [];
+        $metaFlags = $this->capturedModerationFlags();
+        $matchingFlag = $this->hasMatchingModerationFlag($metaFlags, $field, $category);
+
+        if ($category === null) {
+            Assert::assertTrue(
+                $hasWarning || $matchingFlag,
+                "Expected moderation warning for field [{$field}], but none was found.",
+            );
+
+            return $this;
+        }
+
+        $textMatched = false;
+        foreach ($this->warnings[$field] ?? [] as $message) {
+            if (stripos($message, $category) !== false) {
+                $textMatched = true;
+                break;
+            }
+        }
+
+        Assert::assertTrue(
+            $matchingFlag || $textMatched,
+            "Expected moderation warning for field [{$field}] with category [{$category}], but none was found.",
+        );
+
+        return $this;
+    }
+
+    public function assertModerationBlocked(string $field): self
+    {
+        Assert::assertFalse($this->successful, "Expected submission to be blocked by moderation on field [{$field}], but it succeeded.");
+        Assert::assertArrayHasKey(
+            $field,
+            $this->errors,
+            "Expected moderation block error for field [{$field}], but none was found.",
+        );
+
+        return $this;
+    }
+
+    public function assertContentFlagged(string $field, ?string $category = null): self
+    {
+        $matched = false;
+
+        foreach ($this->capturedContentFlags as $event) {
+            if ($this->hasMatchingModerationFlag($event->flags, $field, $category)) {
+                $matched = true;
+                break;
+            }
+        }
+
+        if (! $matched) {
+            $matched = $this->hasMatchingModerationFlag($this->capturedModerationFlags(), $field, $category);
+        }
+
+        $detail = $category !== null ? " with category [{$category}]" : '';
+        Assert::assertTrue($matched, "Expected field [{$field}] to be flagged by moderation{$detail}, but no matching flag was recorded.");
+
+        return $this;
+    }
+
+    public function assertFieldFlagged(string $field, ?string $category = null): self
+    {
+        return $this->assertContentFlagged($field, $category);
+    }
+
+    public function assertDuplicateWarning(string $field): self
+    {
+        Assert::assertArrayHasKey(
+            $field,
+            $this->warnings,
+            "Expected duplicate warning for field [{$field}], but none was found.",
+        );
+        Assert::assertNotEmpty(
+            $this->warnings[$field],
+            "Expected non-empty duplicate warning for field [{$field}].",
+        );
+
+        return $this;
+    }
+
+    public function assertNoDuplicateWarning(string $field): self
+    {
+        Assert::assertArrayNotHasKey(
+            $field,
+            $this->warnings,
+            "Expected no duplicate warning for field [{$field}], got: ".implode('; ', $this->warnings[$field] ?? []),
+        );
+
+        return $this;
+    }
+
+    public function assertDuplicateSuspected(?string $field = null): self
+    {
+        $matched = false;
+
+        foreach ($this->capturedDuplicates as $event) {
+            if ($field === null || $event->field === $field) {
+                $matched = true;
+                break;
+            }
+        }
+
+        if (! $matched && $field === null) {
+            $submission = $this->resolveLastSubmission();
+            $rawMeta = $submission?->getAttribute('meta');
+            $meta = is_array($rawMeta) ? $rawMeta : [];
+            $dupMeta = is_array($meta['duplicates'] ?? null) ? $meta['duplicates'] : [];
+            $matched = ($dupMeta['suspected'] ?? false) === true;
+        }
+
+        $detail = $field !== null ? " for field [{$field}]" : '';
+        Assert::assertTrue($matched, "Expected duplicate suspicion{$detail}, but none was recorded.");
+
+        return $this;
+    }
+
+    // -------------------------------------------------------------------------
+    // Wave 4C — E06 Compliance, Privacy, Legal Holds & Masked Reveal helpers
+    // -------------------------------------------------------------------------
+
+    public function mode(FormMode $mode): self
+    {
+        $this->modeOverride = $mode;
+        if ($this->formInstance !== null) {
+            $reflection = new ReflectionObject($this->formInstance);
+            if ($reflection->hasMethod('mode')) {
+                $reflection->getMethod('mode')->invoke($this->formInstance, $mode);
+            }
+        }
+        $this->invalidateSchemaCache();
+
+        return $this;
+    }
+
+    public function withLegalHold(
+        LegalHoldScope $scope,
+        string $reason = 'Test legal hold',
+        ?DateTimeInterface $expiresAt = null,
+    ): self {
+        $this->withScopedTenant(function () use ($scope, $reason, $expiresAt): void {
+            $service = $this->container->bound(LegalHoldService::class)
+                ? $this->container->make(LegalHoldService::class)
+                : new LegalHoldService(container: $this->container);
+
+            $this->placedLegalHolds[] = $service->place(
+                scope: $scope,
+                reason: $reason,
+                by: $this->user,
+                expiresAt: $expiresAt,
+                tenantId: $this->resolveTenantId(),
+            );
+        });
+
+        return $this;
+    }
+
+    public function assertFieldPii(string $path, PiiCategoryContract|string ...$categories): self
+    {
+        $field = $this->requireRawAbstractField($path);
+        $actualKeys = array_map(
+            static fn (PiiCategoryContract $cat): string => $cat->key(),
+            $field->getPiiCategories(),
+        );
+
+        Assert::assertNotEmpty($actualKeys, "Expected field [{$path}] to be tagged as PII, but it has no PII categories.");
+
+        foreach ($categories as $expected) {
+            $key = $expected instanceof PiiCategoryContract ? $expected->key() : $expected;
+            Assert::assertContains(
+                $key,
+                $actualKeys,
+                "Expected field [{$path}] to carry PII category [{$key}], got: ".implode(', ', $actualKeys),
+            );
+        }
+
+        return $this;
+    }
+
+    public function assertFieldSensitivity(string $path, Sensitivity $expected): self
+    {
+        $resolved = $this->resolveFieldPrivacy($path);
+        $actual = $resolved['sensitivity'];
+
+        Assert::assertSame(
+            $expected,
+            $actual,
+            "Expected field [{$path}] sensitivity [{$expected->value}], got [".($actual?->value ?? 'null').'].',
+        );
+
+        return $this;
+    }
+
+    public function assertFieldEncryptedAtRest(string $path): self
+    {
+        $resolved = $this->resolveFieldPrivacy($path);
+
+        Assert::assertTrue(
+            $resolved['encrypted'],
+            "Expected field [{$path}] to be encrypted at rest.",
+        );
+
+        return $this;
+    }
+
+    public function assertFieldExcludedFromTelemetry(string $path): self
+    {
+        $resolved = $this->resolveFieldPrivacy($path);
+
+        Assert::assertTrue(
+            $resolved['excludeFromTelemetryValues'],
+            "Expected field [{$path}] to be excluded from telemetry values.",
+        );
+
+        return $this;
+    }
+
+    public function assertSubjectIdentifier(string $path, SubjectIdentifierType|string|null $expectedType = null): self
+    {
+        $field = $this->requireRawAbstractField($path);
+        Assert::assertTrue($field->isSubjectIdentifier(), "Expected field [{$path}] to be marked as a subject identifier.");
+
+        if ($expectedType !== null) {
+            $expected = $expectedType instanceof SubjectIdentifierType ? $expectedType->value : strtolower(trim($expectedType));
+            $actual = $field->getSubjectIdentifierType();
+            Assert::assertSame(
+                $expected,
+                $actual,
+                "Expected field [{$path}] subject identifier type [{$expected}], got [".($actual ?? 'null').'].',
+            );
+        }
+
+        return $this;
+    }
+
+    public function assertFieldMasked(string $path, ?string $expectedDisplay = null): self
+    {
+        $schema = $this->lastSchema ?? $this->schema();
+        $initial = is_array($schema['initialValues'] ?? null) ? $schema['initialValues'] : [];
+        $value = PathResolver::get($initial, $path);
+        $masked = is_array($value) ? MaskedValue::fromArray($value) : null;
+
+        Assert::assertNotNull(
+            $masked,
+            "Expected field [{$path}] in initialValues to be a MaskedValue payload.",
+        );
+
+        if ($expectedDisplay !== null) {
+            Assert::assertSame(
+                $expectedDisplay,
+                $masked->display,
+                "Expected masked display [{$expectedDisplay}] for field [{$path}], got [{$masked->display}].",
+            );
+        }
+
+        return $this;
+    }
+
+    public function reveal(string $path, ?string $reason = null): self
+    {
+        $this->hasRevealAttempt = true;
+        $this->lastRevealedValue = null;
+        $this->lastRevealError = null;
+
+        $this->withScopedTenant(function () use ($path, $reason): void {
+            $schema = $this->lastSchema ?? $this->schema();
+            $initial = is_array($schema['initialValues'] ?? null) ? $schema['initialValues'] : [];
+            $value = PathResolver::get($initial, $path);
+            $masked = is_array($value) ? MaskedValue::fromArray($value) : null;
+
+            if ($masked === null) {
+                Assert::fail("Cannot reveal field [{$path}] because its initialValues entry is not a MaskedValue payload.");
+            }
+
+            $field = $this->requireRawAbstractField($path);
+            $resolved = $this->resolveFieldPrivacy($path);
+            $revealService = $this->container->make(RevealService::class);
+            $form = $this->form();
+            $record = $this->record;
+            $authContext = [
+                'user' => $this->user,
+                'record' => $record,
+                'form' => $form,
+                'request' => null,
+            ];
+            $canSee = CapabilityAllowlistCollector::nodeCanBeSeen($field, $authContext);
+
+            $result = $revealService->reveal(
+                maskToken: $masked->maskToken,
+                tenantId: $this->resolveTenantId(),
+                formKey: $form->id(),
+                fieldPath: $this->normalizeFieldPath($path),
+                viewerKey: $this->resolveOwnerKey(),
+                viewer: $this->user,
+                subject: $record,
+                canSee: $canSee,
+                ability: $resolved['revealAbility'],
+                reasonPolicy: $resolved['revealReason'],
+                reason: $reason,
+                remaskAfterSeconds: $resolved['remaskAfter'],
+                categories: $resolved['categories'],
+                valueLoader: fn (): mixed => $this->loadRecordFieldValue($path),
+                ipAddress: '127.0.0.1',
+                userAgent: 'TestableForm',
+            );
+
+            $this->lastRevealedValue = $result['value'];
+        });
+
+        return $this;
+    }
+
+    public function assertRevealForbidden(string $path, ?string $reason = null): self
+    {
+        try {
+            $this->reveal($path, $reason);
+            Assert::fail("Expected reveal of field [{$path}] to be forbidden, but it succeeded.");
+        } catch (InvalidPrivacyStateException $exception) {
+            $this->lastRevealError = $exception;
+            Assert::assertTrue(
+                $exception->errorCode === FormErrorCode::RevealForbidden->value || $exception->statusCode === 403,
+                "Expected reveal of field [{$path}] to fail with reveal_forbidden (403), got [{$exception->errorCode}] ({$exception->statusCode}).",
+            );
+        }
+
+        return $this;
+    }
+
+    public function assertRevealed(mixed $expected): self
+    {
+        Assert::assertTrue($this->hasRevealAttempt, 'Expected reveal() to be called before assertRevealed().');
+        Assert::assertNull($this->lastRevealError, 'Expected reveal() to succeed, but an error occurred.');
+        Assert::assertSame($expected, $this->lastRevealedValue);
+
+        return $this;
+    }
+
+    public function assertAccessLogged(string $path, string $action = 'reveal'): self
+    {
+        $normalizedPath = $this->normalizeFieldPath($path);
+        $query = FormFieldAccessLog::query()
+            ->where('form_key', $this->form()->id())
+            ->where('field_path', $normalizedPath)
+            ->where('action', $action)
+            ->forTenant($this->resolveTenantId());
+
+        if ($this->record instanceof FormSubmission) {
+            $query->where('submission_id', $this->record->id);
+        }
+
+        Assert::assertTrue(
+            $query->exists(),
+            "Expected a FormFieldAccessLog entry for field [{$normalizedPath}] with action [{$action}].",
+        );
+
+        return $this;
+    }
+
+    /**
+     * @return list<FormLegalHold>
+     */
+    public function placedLegalHolds(): array
+    {
+        return $this->placedLegalHolds;
+    }
+
+    private function resetCapturedEvents(): void
+    {
+        $this->lastBotVerdict = null;
+        $this->lastBotChallenge = null;
+        $this->lastBotDegraded = null;
+        $this->capturedBotDetections = [];
+        $this->capturedContentFlags = [];
+        $this->capturedDuplicates = [];
+    }
+
+    private function attachEventListeners(): void
+    {
+        if ($this->eventListenersAttached || ! $this->container->bound(Dispatcher::class)) {
+            return;
+        }
+
+        $this->eventListenersAttached = true;
+        $dispatcher = $this->container->make(Dispatcher::class);
+        $weak = WeakReference::create($this);
+
+        $dispatcher->listen(BotVerdictRecorded::class, static function (BotVerdictRecorded $event) use ($weak): void {
+            $self = $weak->get();
+            if ($self !== null && $self->capturingEvents) {
+                $self->lastBotVerdict = $event;
+            }
+        });
+
+        $dispatcher->listen(BotDetected::class, static function (BotDetected $event) use ($weak): void {
+            $self = $weak->get();
+            if ($self !== null && $self->capturingEvents) {
+                $self->capturedBotDetections[] = $event;
+            }
+        });
+
+        $dispatcher->listen(BotChallengeIssued::class, static function (BotChallengeIssued $event) use ($weak): void {
+            $self = $weak->get();
+            if ($self !== null && $self->capturingEvents) {
+                $self->lastBotChallenge = $event;
+            }
+        });
+
+        $dispatcher->listen(BotDetectionDegraded::class, static function (BotDetectionDegraded $event) use ($weak): void {
+            $self = $weak->get();
+            if ($self !== null && $self->capturingEvents) {
+                $self->lastBotDegraded = $event;
+            }
+        });
+
+        $dispatcher->listen(ContentFlagged::class, static function (ContentFlagged $event) use ($weak): void {
+            $self = $weak->get();
+            if ($self !== null && $self->capturingEvents) {
+                $self->capturedContentFlags[] = $event;
+            }
+        });
+
+        $dispatcher->listen(DuplicateSuspected::class, static function (DuplicateSuspected $event) use ($weak): void {
+            $self = $weak->get();
+            if ($self !== null && $self->capturingEvents) {
+                $self->capturedDuplicates[] = $event;
+            }
+        });
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function resolveSubmitBotPayload(): ?array
+    {
+        if ($this->hasBotOverride) {
+            $payload = [
+                'v' => 1,
+                'detectors' => $this->botDetectorPayloads,
+            ];
+            if ($this->botStepUpPayload !== null) {
+                $payload['stepUp'] = $this->botStepUpPayload;
+            }
+
+            return $payload;
+        }
+
+        if ($this->botDetectionDisabled) {
+            return null;
+        }
+
+        $schema = $this->lastSchema;
+        $botConfig = is_array($schema['botDetection'] ?? null) ? $schema['botDetection'] : null;
+        $detectors = is_array($botConfig) && is_array($botConfig['detectors'] ?? null) ? $botConfig['detectors'] : [];
+        if ($detectors === []) {
+            return null;
+        }
+
+        $autoDetectors = [];
+        foreach ($detectors as $descriptor) {
+            if (! is_array($descriptor)) {
+                continue;
+            }
+
+            $name = isset($descriptor['name']) && is_string($descriptor['name']) ? $descriptor['name'] : '';
+            $driver = isset($descriptor['driver']) && is_string($descriptor['driver']) ? $descriptor['driver'] : '';
+            $props = is_array($descriptor['props'] ?? null) ? $descriptor['props'] : [];
+
+            if ($name === '') {
+                continue;
+            }
+
+            if ($driver === 'fake') {
+                $autoDetectors[$name] = ['token' => 'fake-pass'];
+            } elseif ($driver === 'honeypot' && isset($props['nonce']) && is_string($props['nonce'])) {
+                $entry = ['nonce' => $props['nonce'], 'value' => ''];
+                $jsProof = is_array($props['jsProof'] ?? null) ? $props['jsProof'] : [];
+                if (($jsProof['enabled'] ?? false) === true && ($jsProof['difficulty'] ?? 0) === 0) {
+                    $entry['proof'] = $props['nonce'];
+                }
+                $autoDetectors[$name] = $entry;
+            }
+        }
+
+        if ($autoDetectors === []) {
+            return null;
+        }
+
+        return [
+            'v' => 1,
+            'detectors' => $autoDetectors,
+        ];
+    }
+
+    private function resolveObservedBotDecision(): ?string
+    {
+        if ($this->lastBotVerdict !== null) {
+            return $this->lastBotVerdict->decision->value;
+        }
+
+        if ($this->lastBotChallenge !== null) {
+            return BotDecision::Challenge->value;
+        }
+
+        if ($this->capturedBotDetections !== []) {
+            return BotDecision::Block->value;
+        }
+
+        $meta = $this->capturedBotMeta();
+        if (isset($meta['decision']) && is_string($meta['decision'])) {
+            return strtolower($meta['decision']);
+        }
+
+        $body = $this->decodedResponseArray();
+        $code = isset($body['code']) && is_string($body['code']) ? $body['code'] : null;
+
+        return match ($code) {
+            FormErrorCode::BotChallengeRequired->value => BotDecision::Challenge->value,
+            FormErrorCode::BotCheckFailed->value,
+            FormErrorCode::BotUnavailable->value,
+            FormErrorCode::BotUnavailableClient->value => BotDecision::Block->value,
+            default => null,
+        };
+    }
+
+    private function resolveObservedBotReason(): ?string
+    {
+        if ($this->lastBotVerdict?->primaryReason !== null) {
+            return $this->lastBotVerdict->primaryReason;
+        }
+
+        $meta = $this->capturedBotMeta();
+        if (isset($meta['primary_reason']) && is_string($meta['primary_reason'])) {
+            return $meta['primary_reason'];
+        }
+
+        $body = $this->decodedResponseArray();
+        $details = is_array($body['details'] ?? null) ? $body['details'] : [];
+
+        return isset($details['reason']) && is_string($details['reason']) ? $details['reason'] : null;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function capturedBotMeta(): array
+    {
+        $submission = $this->resolveLastSubmission();
+        $rawMeta = $submission?->getAttribute('meta');
+        $meta = is_array($rawMeta) ? $rawMeta : [];
+        $bot = $meta['bot'] ?? null;
+
+        /** @var array<string, mixed> $result */
+        $result = is_array($bot) ? $bot : [];
+
+        return $result;
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    private function capturedModerationFlags(): array
+    {
+        $submission = $this->resolveLastSubmission();
+        $rawMeta = $submission?->getAttribute('meta');
+        $meta = is_array($rawMeta) ? $rawMeta : [];
+        $moderation = is_array($meta['moderation'] ?? null) ? $meta['moderation'] : [];
+        $rawFlags = is_array($moderation['flags'] ?? null) ? $moderation['flags'] : [];
+
+        $flags = [];
+        foreach ($rawFlags as $flag) {
+            if (is_array($flag)) {
+                /** @var array<string, mixed> $flag */
+                $flags[] = $flag;
+            }
+        }
+
+        return $flags;
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $flags
+     */
+    private function hasMatchingModerationFlag(array $flags, string $field, ?string $category): bool
+    {
+        foreach ($flags as $flag) {
+            if (($flag['field'] ?? null) !== $field) {
+                continue;
+            }
+
+            if ($category === null || ($flag['category'] ?? null) === $category) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function decodedResponseArray(): array
+    {
+        if (! $this->response instanceof JsonResponse) {
+            return [];
+        }
+
+        $decoded = $this->response->getData(true);
+        if (! is_array($decoded)) {
+            return [];
+        }
+
+        /** @var array<string, mixed> $decoded */
+        return $decoded;
+    }
+
+    /**
+     * @return list<object>
+     */
+    private function extractAccessGates(AbstractForm $form): array
+    {
+        $config = $form->getConfig();
+        $reflection = new ReflectionObject($config);
+        if (! $reflection->hasMethod('getAccessGates')) {
+            return [];
+        }
+
+        $raw = $reflection->getMethod('getAccessGates')->invoke($config);
+        if (! is_array($raw)) {
+            return [];
+        }
+
+        $gates = [];
+        foreach ($raw as $gate) {
+            if (is_object($gate)) {
+                $gates[] = $gate;
+            }
+        }
+
+        return $gates;
+    }
+
+    private function extractFieldVerificationConfig(NodeContract $field): ?FieldVerificationConfig
+    {
+        $reflection = new ReflectionObject($field);
+        if (! $reflection->hasMethod('getVerificationConfig')) {
+            return null;
+        }
+
+        $raw = $reflection->getMethod('getVerificationConfig')->invoke($field);
+
+        return $raw instanceof FieldVerificationConfig ? $raw : null;
+    }
+
+    private function resolveIdempotencyKeyForVerification(): string
+    {
+        if ($this->capturedContextToken === null) {
+            $this->schema();
+        }
+
+        if ($this->capturedContextToken !== null) {
+            try {
+                $decoded = json_decode(Crypt::decryptString($this->capturedContextToken), true, 512, JSON_THROW_ON_ERROR);
+                if (is_array($decoded) && isset($decoded['idempotencyKey']) && is_string($decoded['idempotencyKey']) && $decoded['idempotencyKey'] !== '') {
+                    return $decoded['idempotencyKey'];
+                }
+            } catch (Throwable) {
+                // Fall back to deterministic session key below.
+            }
+        }
+
+        return 'test-'.$this->form()->id().'-'.$this->resolveSession()->getId();
+    }
+
+    /**
+     * @return array{
+     *     categories: list<PiiCategoryContract>,
+     *     sensitivity: Sensitivity|null,
+     *     encrypted: bool,
+     *     redacted: bool,
+     *     sensitive: bool,
+     *     excludeFromAutosave: bool,
+     *     excludeFromDrafts: bool,
+     *     excludeFromPartialCapture: bool,
+     *     excludeFromTelemetryValues: bool,
+     *     excludeFromTelemetryTiming: bool,
+     *     destinations: bool,
+     *     masked: MaskStrategy|null,
+     *     revealable: bool,
+     *     revealAbility: string|null,
+     *     revealReason: RevealReason,
+     *     remaskAfter: int,
+     *     retention: RetentionPolicy|null,
+     *     offlineAllowed: bool,
+     * }
+     */
+    private function resolveFieldPrivacy(string $path): array
+    {
+        $field = $this->requireRawAbstractField($path);
+        $resolver = $this->container->bound(PrivacyDefaultsResolver::class)
+            ? $this->container->make(PrivacyDefaultsResolver::class)
+            : new PrivacyDefaultsResolver($this->container);
+
+        $formDefaults = [];
+        $config = $this->form()->getConfig();
+        $reflection = new ReflectionObject($config);
+        if ($reflection->hasMethod('getPrivacyDefaults')) {
+            $raw = $reflection->getMethod('getPrivacyDefaults')->invoke($config);
+            if (is_array($raw)) {
+                /** @var array<string, mixed> $raw */
+                $formDefaults = $raw;
+            }
+        }
+
+        return $resolver->resolve($field, $formDefaults);
+    }
+
+    private function requireRawAbstractField(string $path): AbstractField
+    {
+        $normalizedPath = $this->normalizeFieldPath($path);
+        $field = $this->findRawField($this->form()->resolvedSchema(), $normalizedPath, null);
+
+        if (! $field instanceof AbstractField) {
+            Assert::fail("Field [{$path}] was not found on form [{$this->form()->id()}].");
+        }
+
+        return $field;
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
+     */
+    private function findRawField(array $nodes, string $targetPath, ?string $prefix): ?NodeContract
+    {
+        foreach ($nodes as $node) {
+            if ($node instanceof Repeater) {
+                $nextPrefix = $this->joinPath($prefix, $node->getName());
+                $found = $this->findRawField([...$node->getChildren(), ...$node->getPivotSchema()], $targetPath, $nextPrefix);
+                if ($found !== null) {
+                    return $found;
+                }
+
+                continue;
+            }
+
+            if ($node instanceof ContainerContract) {
+                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
+                    ? $this->joinPath($prefix, $groupPrefix)
+                    : $prefix;
+
+                $found = $this->findRawField($node->getChildren(), $targetPath, $nextPrefix);
+                if ($found !== null) {
+                    return $found;
+                }
+
+                continue;
+            }
+
+            if ($this->joinPath($prefix, $node->getName()) === $targetPath) {
+                return $node;
+            }
+        }
+
+        return null;
+    }
+
+    private function loadRecordFieldValue(string $path): mixed
+    {
+        $record = $this->record;
+        if ($record === null) {
+            return null;
+        }
+
+        if ($record instanceof FormSubmission) {
+            $payload = $record->getAttribute('payload');
+            if (is_array($payload)) {
+                /** @var array<string, mixed> $payload */
+                return PathResolver::get($payload, $path);
+            }
+        }
+
+        if (! str_contains($path, '.')) {
+            return $record->getAttribute($path);
+        }
+
+        return PathResolver::get($record->getAttributes(), $path);
     }
 
     private function hasFilesystemDisk(string $disk): bool
