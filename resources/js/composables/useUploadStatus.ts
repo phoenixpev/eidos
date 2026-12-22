@@ -270,7 +270,7 @@ export function deriveUploadItemState(
         case 'quarantined':
             return scan?.status === 'unscannable' ? 'rejected' : 'infected';
         case 'scan_failed':
-            return 'scan_failed';
+            return scan?.status === 'infected' ? 'infected' : 'scan_failed';
         case 'rejected':
             return 'rejected';
         case 'expired':

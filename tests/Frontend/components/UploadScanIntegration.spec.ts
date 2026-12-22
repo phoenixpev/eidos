@@ -1461,4 +1461,163 @@ describe('Upload scan integration (FileUploadField & ImageUploadField)', () => {
         expect(capturedRuntime!.pendingConfirmAction.value).toBeNull();
         expect(document.activeElement).toBe(pendingItem.element);
     });
+
+    it.each<['file' | 'image']>([['file'], ['image']])(
+        '%s treats scan_failed + scan.status=infected as blocked infected across hydration, polling, and direct upload',
+        async (component) => {
+            const isImage = component === 'image';
+            const fileName = isImage ? 'double-fault.png' : 'double-fault.pdf';
+            const mime = isImage ? 'image/png' : 'application/pdf';
+
+            // 1. Initial hydration excludes token immediately and suppresses preview.
+            const hydrated = mountHostedField({
+                component,
+                initialValue: makeUploadPayload(TOKEN_A, {
+                    name: fileName,
+                    mime,
+                    status: 'scan_failed',
+                    scan: { status: 'infected', message: 'Quarantine copy failed.' },
+                    previewUrl: PREVIEW_URL_A,
+                }),
+                fieldProps: { scanning: makeScanSchema() },
+            });
+            await settle();
+
+            expect(hydrated.model.value).toBeNull();
+            expect(
+                hydrated.wrapper.get('[data-slot="upload-item"]').attributes('data-state'),
+            ).toBe('infected');
+            const hydratedAlert = hydrated.wrapper.get('[role="alert"]');
+            expect(hydratedAlert.attributes('aria-live')).toBe('assertive');
+            expect(hydratedAlert.text()).toContain('Quarantine copy failed.');
+            expect(hydrated.wrapper.find('[data-action="retry-scan"]').exists()).toBe(false);
+            if (isImage) {
+                expect(hydrated.wrapper.find('img').exists()).toBe(false);
+            }
+            hydrated.wrapper.unmount();
+
+            // 2. Polling transition scanning -> scan_failed + infected removes token from modelValue.
+            fetchMock.mockReset();
+            fetchMock.mockResolvedValueOnce(
+                makeJsonResponse(
+                    makeStatusResponse(TOKEN_B, 'scan_failed', {
+                        scan: { status: 'infected', message: 'Threat detected.' },
+                        previewUrl: PREVIEW_URL_B,
+                    }),
+                ),
+            );
+
+            const polled = mountHostedField({
+                component,
+                initialValue: makeUploadPayload(TOKEN_B, {
+                    name: fileName,
+                    mime,
+                    status: 'scanning',
+                    scan: { status: 'pending' },
+                    previewUrl: null,
+                }),
+                fieldProps: { scanning: makeScanSchema() },
+            });
+            await settle();
+
+            await vi.advanceTimersByTimeAsync(1000);
+            await settle();
+
+            expect(polled.model.value).toBeNull();
+            expect(polled.wrapper.get('[data-slot="upload-item"]').attributes('data-state')).toBe(
+                'infected',
+            );
+            expect(polled.wrapper.get('[role="alert"]').attributes('aria-live')).toBe('assertive');
+            expect(polled.wrapper.find('[data-action="retry-scan"]').exists()).toBe(false);
+            if (isImage) {
+                expect(polled.wrapper.find('img').exists()).toBe(false);
+            }
+            polled.wrapper.unmount();
+
+            // 3. Direct upload response with scan_failed + infected is never emitted into modelValue.
+            fetchMock.mockReset();
+            fetchMock.mockResolvedValueOnce(
+                makeJsonResponse(
+                    makeUploadPayload(TOKEN_A, {
+                        name: fileName,
+                        mime,
+                        status: 'scan_failed',
+                        scan: { status: 'infected', message: 'Blocked on upload.' },
+                        previewUrl: PREVIEW_URL_A,
+                    }),
+                ),
+            );
+
+            const direct = mountHostedField({
+                component,
+                fieldProps: { scanning: makeScanSchema() },
+            });
+            await triggerFileSelection(direct.wrapper, [makeFile(fileName, mime)]);
+            await settle();
+
+            expect(direct.emittedValues).toHaveLength(0);
+            expect(direct.model.value).toBeNull();
+            expect(direct.wrapper.get('[data-slot="upload-item"]').attributes('data-state')).toBe(
+                'infected',
+            );
+            expect(direct.wrapper.get('[role="alert"]').attributes('aria-live')).toBe('assertive');
+            expect(direct.wrapper.find('[data-action="retry-scan"]').exists()).toBe(false);
+            if (isImage) {
+                expect(direct.wrapper.find('img').exists()).toBe(false);
+            }
+        },
+    );
+
+    it('moves focus to [data-slot="upload-item"] when timeout-recovery Retry resolves directly to clean', async () => {
+        const { wrapper } = mountHostedField({
+            component: 'file',
+            initialValue: makeUploadPayload(TOKEN_A, {
+                name: 'timeout-recover.pdf',
+                status: 'scanning',
+                scan: { status: 'pending' },
+            }),
+            fieldProps: {
+                scanning: makeScanSchema({
+                    pollInitialMs: 1000,
+                    pollMaxMs: 5000,
+                    timeoutSeconds: 1,
+                }),
+            },
+        });
+        await settle();
+
+        await vi.advanceTimersByTimeAsync(1000);
+        await settle();
+
+        const item = wrapper.get('[data-slot="upload-item"]');
+        expect(item.attributes('data-state')).toBe('scan_failed');
+
+        let resolvePoll!: (res: Response) => void;
+        fetchMock.mockImplementationOnce(
+            () =>
+                new Promise<Response>((resolve) => {
+                    resolvePoll = resolve;
+                }),
+        );
+
+        const retryBtn = wrapper.get('[data-action="retry-scan"]');
+        (retryBtn.element as HTMLElement).focus();
+        await retryBtn.trigger('click');
+        await nextTick();
+        expect(document.activeElement).toBe(retryBtn.element);
+
+        resolvePoll(
+            makeJsonResponse(
+                makeStatusResponse(TOKEN_A, 'clean', {
+                    previewUrl: PREVIEW_URL_A,
+                }),
+            ),
+        );
+        await settle();
+
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(fetchMock.mock.calls[0]?.[1]?.method).toBe('GET');
+        expect(item.attributes('data-state')).toBe('ready');
+        expect(document.activeElement).toBe(item.element);
+    });
 });
