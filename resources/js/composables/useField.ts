@@ -13,6 +13,7 @@ import { REPEATER_COMPONENTS } from '../registry/constants';
 import type {
     ActionableErrorPayload,
     ContainerSchema,
+    FieldNativeAttrs,
     FieldSchema,
     FormBuilderRuntime,
     NativeConstraints,
@@ -22,22 +23,7 @@ import type {
 import { useFormRuntime, useRepeaterRow } from './context';
 
 export type EnterKeyHintValue = NonNullable<NativeConstraints['enterkeyhint']>;
-
-export interface FieldNativeAttrs {
-    required?: boolean;
-    maxlength?: number;
-    minlength?: number;
-    min?: number | string;
-    max?: number | string;
-    step?: number | 'any';
-    pattern?: string;
-    type?: NativeConstraints['type'];
-    inputmode?: NativeConstraints['inputmode'];
-    autocomplete?: string;
-    enterkeyhint?: EnterKeyHintValue;
-    spellcheck?: boolean;
-    accept?: string;
-}
+export type { FieldNativeAttrs };
 
 export interface UseFieldOptions {
     parentVisible?: MaybeRefOrGetter<boolean>;
@@ -229,7 +215,7 @@ export function useField<TValue = unknown>(
         if (field.value.component === 'textarea') {
             return 'enter';
         }
-        if (field.value.native?.type === 'search' || field.value.props.type === 'search') {
+        if (field.value.native?.type === 'search' || field.value.props?.type === 'search') {
             return 'search';
         }
 
@@ -240,19 +226,24 @@ export function useField<TValue = unknown>(
 
         const visibleSteps = runtime.visibleSteps?.value ?? [];
         const isWizard = visibleSteps.length > 0;
-        const activeStepName = runtime.activeStep?.value ?? null;
         const currentStepIndex = runtime.currentStepIndex?.value ?? -1;
 
-        const scopeNodes =
-            isWizard && activeStepName
-                ? (findStepContainerByName(schemaNodes, activeStepName)?.children ?? schemaNodes)
-                : schemaNodes;
-        const editablePaths = collectEditableFieldPaths(scopeNodes, runtime);
-        if (editablePaths.length === 0) {
+        let lastPath: string | null | undefined;
+        if (runtime.lastEditableFieldPath !== undefined) {
+            lastPath = runtime.lastEditableFieldPath.value;
+        } else {
+            const activeStepName = runtime.activeStep?.value ?? null;
+            const scopeNodes =
+                isWizard && activeStepName
+                    ? (findStepContainerByName(schemaNodes, activeStepName)?.children ?? schemaNodes)
+                    : schemaNodes;
+            const editablePaths = collectEditableFieldPaths(scopeNodes, runtime);
+            lastPath = editablePaths[editablePaths.length - 1];
+        }
+        if (!lastPath) {
             return undefined;
         }
 
-        const lastPath = editablePaths[editablePaths.length - 1];
         const isLastField = rowScope.value === null && lastPath === path.value;
         if (!isLastField) {
             return 'next';

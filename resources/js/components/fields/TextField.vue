@@ -1,10 +1,16 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import { useOptionalFormRuntime } from '../../composables/context';
 import { applyMask, unmaskValue } from '../../engine/mask';
 import type { FieldComponentProps } from '../../types';
 import FieldWrapper from './shared/FieldWrapper.vue';
 
 const props = defineProps<FieldComponentProps<string | null>>();
+const runtime = useOptionalFormRuntime();
+const isNativeOff = computed(() => runtime?.schema.value.validation?.validationMode === 'off');
+const nativeRequired = computed<boolean | undefined>(() =>
+    isNativeOff.value ? undefined : (props.nativeAttrs?.required ?? props.required),
+);
 
 const emit = defineEmits<{
     'update:modelValue': [value: string | null];
@@ -99,17 +105,19 @@ function handleInput(event: Event): void {
             <input
                 :id="id"
                 :name="field.path"
-                :type="inputType"
+                :type="props.nativeAttrs?.type ?? inputType"
                 :value="displayValue"
                 :placeholder="field.placeholder ?? undefined"
                 :disabled="disabled"
                 :readonly="readonly"
-                :required="required"
-                :autocomplete="autocomplete"
-                :inputmode="inputMode"
-                :maxlength="maxLength ?? undefined"
-                :minlength="minLength"
-                :pattern="pattern"
+                :required="nativeRequired"
+                :autocomplete="props.nativeAttrs?.autocomplete ?? autocomplete"
+                :inputmode="props.nativeAttrs?.inputmode ?? inputMode"
+                :enterkeyhint="props.nativeAttrs?.enterkeyhint"
+                :spellcheck="props.nativeAttrs?.spellcheck"
+                :maxlength="props.nativeAttrs?.maxlength ?? maxLength ?? undefined"
+                :minlength="props.nativeAttrs?.minlength ?? minLength"
+                :pattern="props.nativeAttrs?.pattern ?? pattern"
                 :aria-describedby="describedBy"
                 :aria-invalid="invalid"
                 :aria-required="ariaRequired"

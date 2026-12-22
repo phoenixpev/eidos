@@ -33,6 +33,7 @@ export interface UseAutosaveOptions {
     driver?: AutosaveDriver | null;
     onRestore?: (entry: PendingAutosaveRestore) => void;
     onSaved?: (entry: AutosaveStoredEntry) => void;
+    onError?: (err: unknown) => void;
     onStatusChange?: (payload: { status: AutosaveStatusState; savedAt: string | null; error?: string }) => void;
     referenceUpdatedAt?: MaybeRefOrGetter<string | null>;
 }
@@ -332,6 +333,7 @@ export function useAutosave(options: UseAutosaveOptions): AutosaveController {
             }
             const message = err instanceof Error ? err.message : 'Autosave sync failed.';
             setStatus('error', savedAt.value, message);
+            options.onError?.(err);
         } finally {
             flushingOfflineQueue = false;
             if (activeAbort === controller) {
@@ -404,6 +406,7 @@ export function useAutosave(options: UseAutosaveOptions): AutosaveController {
             }
             const message = err instanceof Error ? err.message : 'Autosave failed.';
             setStatus('error', savedAt.value, message);
+            options.onError?.(err);
         } finally {
             if (activeAbort === controller) {
                 activeAbort = null;
@@ -460,6 +463,7 @@ export function useAutosave(options: UseAutosaveOptions): AutosaveController {
             if (!disposed) {
                 const message = err instanceof Error ? err.message : 'Unable to clear autosave.';
                 setStatus('error', savedAt.value, message);
+                options.onError?.(err);
                 return;
             }
         }

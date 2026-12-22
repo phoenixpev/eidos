@@ -680,15 +680,15 @@ export function collectConditionV2Dependencies(
             }
             if (raw.startsWith('../') && rowPrefix !== null) {
                 let remaining = raw;
-                let prefixParts = rowPrefix.split('.').filter((part) => part !== '*');
+                const prefixFrames = rowPrefix.split('.*.');
                 while (remaining.startsWith('../')) {
                     remaining = remaining.slice(3);
-                    if (prefixParts.length > 0) {
-                        prefixParts = prefixParts.slice(0, -1);
+                    if (prefixFrames.length > 0) {
+                        prefixFrames.pop();
                     }
                 }
-                return prefixParts.length > 0
-                    ? `${prefixParts.join('.*.')}.${remaining}`
+                return prefixFrames.length > 0
+                    ? `${prefixFrames.join('.*.')}.*.${remaining}`
                     : remaining;
             }
             return raw;

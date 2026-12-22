@@ -1,27 +1,7 @@
 <script lang="ts">
-import type { FieldComponentProps } from '../../types';
+import type { DisplayFormat, FieldComponentProps } from '../../types';
 
-export type CalculatedDisplayFormat =
-    | {
-          kind: 'number';
-          decimals: number;
-          prefix?: string | null;
-          suffix?: string | null;
-          locale?: string | null;
-      }
-    | {
-          kind: 'percent';
-          decimals: number;
-          locale?: string | null;
-      }
-    | {
-          kind: 'date';
-          pattern: string;
-          locale?: string | null;
-      }
-    | {
-          kind: 'text';
-      };
+export type CalculatedDisplayFormat = DisplayFormat;
 
 export interface CalculatedFieldProps
     extends FieldComponentProps<string | number | boolean | null> {
@@ -36,130 +16,7 @@ export interface CalculatedFieldProps
 }
 
 const ANNOUNCE_DEBOUNCE_MS = 750;
-const SCIENTIFIC_RE = /^(\d+)(?:\.(\d+))?[eE]([+-]?\d+)$/;
-
-function expandPlainDecimal(absValue: number): string {
-    const raw = String(absValue);
-    const match = SCIENTIFIC_RE.exec(raw);
-    if (!match) {
-        return raw;
-    }
-    const intPart = match[1] ?? '0';
-    const fracPart = match[2] ?? '';
-    const exp = Number(match[3] ?? '0');
-    const digits = intPart + fracPart;
-    const decimalPos = intPart.length + exp;
-
-    if (decimalPos <= 0) {
-        return `0.${'0'.repeat(-decimalPos)}${digits}`;
-    }
-    if (decimalPos >= digits.length) {
-        return `${digits}${'0'.repeat(decimalPos - digits.length)}`;
-    }
-    return `${digits.slice(0, decimalPos)}.${digits.slice(decimalPos)}`;
-}
-
-function addOneToDigitString(digits: string): string {
-    const chars = digits.split('');
-    let carry = 1;
-    for (let i = chars.length - 1; i >= 0 && carry > 0; i -= 1) {
-        const digit = Number(chars[i] ?? '0') + carry;
-        if (digit >= 10) {
-            chars[i] = '0';
-            carry = 1;
-        } else {
-            chars[i] = String(digit);
-            carry = 0;
-        }
-    }
-    return carry > 0 ? `1${chars.join('')}` : chars.join('');
-}
-
-function formatGroupedInteger(intDigits: string): string {
-    let out = '';
-    let count = 0;
-    for (let i = intDigits.length - 1; i >= 0; i -= 1) {
-        if (count > 0 && count % 3 === 0) {
-            out = `,${out}`;
-        }
-        out = `${intDigits[i] ?? ''}${out}`;
-        count += 1;
-    }
-    return out;
-}
-
-/**
- * Formats a finite number using decimal-string half-away-from-zero rounding
- * without relying on `Intl.NumberFormat` (canonical fallback when pre-formatted
- * Engine v2 `display` is not supplied).
- */
-function formatNumberHalfAwayFromZero(value: number, rawDecimals: number): string {
-    if (!Number.isFinite(value)) {
-        return '';
-    }
-    const decimals = Math.min(15, Math.max(0, Math.trunc(rawDecimals)));
-    const negative = value < 0;
-    const plain = expandPlainDecimal(Math.abs(value));
-    const [rawInt = '0', rawFrac = ''] = plain.split('.');
-
-    const paddedFrac = rawFrac.padEnd(decimals + 1, '0');
-    const keptFrac = paddedFrac.slice(0, decimals);
-    const nextDigit = Number(paddedFrac[decimals] ?? '0');
-
-    let combined = `${rawInt}${keptFrac}`;
-    if (nextDigit >= 5) {
-        combined = addOneToDigitString(combined);
-    }
-
-    const totalLen = Math.max(combined.length, decimals + 1);
-    const normalized = combined.padStart(totalLen, '0');
-    const intDigits = decimals > 0 ? normalized.slice(0, -decimals) : normalized;
-    const fracDigits = decimals > 0 ? normalized.slice(-decimals) : '';
-
-    const isZero = /^0+$/.test(intDigits) && (fracDigits.length === 0 || /^0+$/.test(fracDigits));
-    const grouped = formatGroupedInteger(intDigits);
-    const sign = negative && !isZero ? '-' : '';
-    return decimals > 0 ? `${sign}${grouped}.${fracDigits}` : `${sign}${grouped}`;
-}
-
-function formatCanonicalScalar(value: unknown): string | null {
-    if (value === null || value === undefined) {
-        return null;
-    }
-    if (typeof value === 'string') {
-        return value.length === 0 ? null : value;
-    }
-    if (typeof value === 'number') {
-        if (!Number.isFinite(value)) {
-            return null;
-        }
-        return Object.is(value, -0) ? '0' : String(value);
-    }
-    if (typeof value === 'boolean') {
-        return value ? 'true' : 'false';
-    }
-    return String(value);
-}
-
-function formatDateFallback(raw: string, pattern: string): string {
-    const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(raw.trim());
-    if (!match) {
-        return raw;
-    }
-    const yyyy = match[1] ?? '';
-    const yy = yyyy.slice(-2);
-    const MM = match[2] ?? '';
-    const M = String(Number(MM));
-    const dd = match[3] ?? '';
-    const d = String(Number(dd));
-    return pattern
-        .replace(/yyyy/g, yyyy)
-        .replace(/yy/g, yy)
-        .replace(/MM/g, MM)
-        .replace(/M/g, M)
-        .replace(/dd/g, dd)
-        .replace(/d/g, d);
-}
+const VAR_REF_RE = /^\$[A-Za-z_]/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -167,13 +24,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function resolveSchemaFormat(
     explicit: CalculatedDisplayFormat | undefined,
-    fieldProps: Record<string, unknown>,
+    fieldProps: Record<string, unknown> | undefined,
     fieldRecord: Record<string, unknown>,
 ): CalculatedDisplayFormat {
     if (explicit) {
         return explicit;
     }
-    const candidate = fieldRecord.format ?? fieldProps.format;
+    const candidate = fieldRecord.format ?? fieldProps?.format;
     if (isRecord(candidate) && typeof candidate.kind === 'string') {
         if (candidate.kind === 'number') {
             return {
@@ -205,10 +62,13 @@ function resolveSchemaFormat(
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, shallowRef, watch } from 'vue';
-import { useOptionalFormRuntime } from '../../composables/context';
+import { useOptionalFormRuntime, useRepeaterRow } from '../../composables/context';
 import { cn } from '../../engine/cn';
 import { buildFieldId } from '../../engine/id';
+import { formatDisplayValue } from '../../engine/numbers';
+import { resolveFieldModelPath, resolveFieldPath } from '../../engine/path';
 import { DATA_SLOT } from '../../registry/constants';
+import type { EngineValue } from '../../types/engine';
 import FieldWrapper from './shared/FieldWrapper.vue';
 
 const props = withDefaults(defineProps<CalculatedFieldProps>(), {
@@ -223,6 +83,7 @@ const props = withDefaults(defineProps<CalculatedFieldProps>(), {
 });
 
 const runtime = useOptionalFormRuntime();
+const rowScope = useRepeaterRow();
 
 const fieldRecord = computed<Record<string, unknown>>(
     () => props.field as unknown as Record<string, unknown>,
@@ -235,7 +96,7 @@ const resolvedEmptyDisplay = computed<string>(() => {
     if (typeof props.emptyDisplay === 'string') {
         return props.emptyDisplay;
     }
-    const fromSchema = fieldRecord.value.emptyDisplay ?? props.field.props.emptyDisplay;
+    const fromSchema = fieldRecord.value.emptyDisplay ?? props.field.props?.emptyDisplay;
     return typeof fromSchema === 'string' ? fromSchema : '—';
 });
 
@@ -243,7 +104,7 @@ const resolvedAnnounce = computed<'polite' | 'off'>(() => {
     if (props.announce === 'polite' || props.announce === 'off') {
         return props.announce;
     }
-    const fromSchema = fieldRecord.value.announce ?? props.field.props.announce;
+    const fromSchema = fieldRecord.value.announce ?? props.field.props?.announce;
     return fromSchema === 'off' ? 'off' : 'polite';
 });
 
@@ -251,12 +112,20 @@ const resolvedFormat = computed<CalculatedDisplayFormat>(() =>
     resolveSchemaFormat(props.format, props.field.props, fieldRecord.value),
 );
 
+const resolvedLocale = computed<string>(() => runtime?.schema.value.engine?.locale ?? 'en');
+const resolvedTimezone = computed<string>(
+    () =>
+        runtime?.schema.value.engine?.timezone ??
+        runtime?.schema.value.ui.timezone ??
+        'UTC',
+);
+
 const resolvedDependsOn = computed<string[]>(() => {
     const raw =
         props.dependsOn ??
         (Array.isArray(fieldRecord.value.dependsOn)
             ? fieldRecord.value.dependsOn
-            : props.field.props.dependsOn);
+            : props.field.props?.dependsOn);
     if (!Array.isArray(raw)) {
         return [];
     }
@@ -283,11 +152,20 @@ const forAttr = computed<string | undefined>(() => {
     const ids: string[] = [];
     const seen = new Set<string>();
     for (const dep of resolvedDependsOn.value) {
-        // Wildcard template paths do not map to a single DOM control ID.
-        if (dep.includes('*') || dep.startsWith('$')) {
+        if (dep.includes('*') || VAR_REF_RE.test(dep)) {
             continue;
         }
-        const targetId = buildFieldId(formId, dep);
+        const resolvedPath = dep.startsWith('../')
+            ? resolveFieldPath(dep, rowScope.value)
+            : resolveFieldModelPath(dep, rowScope.value);
+        if (
+            resolvedPath.length === 0 ||
+            resolvedPath.includes('*') ||
+            resolvedPath.startsWith('$')
+        ) {
+            continue;
+        }
+        const targetId = buildFieldId(formId, resolvedPath);
         if (!seen.has(targetId)) {
             seen.add(targetId);
             ids.push(targetId);
@@ -311,41 +189,36 @@ const formattedValue = computed<string | null>(() => {
         return null;
     }
 
+    const engineVal: EngineValue =
+        typeof raw === 'string' || typeof raw === 'number' || typeof raw === 'boolean'
+            ? raw
+            : String(raw);
     const fmt = resolvedFormat.value;
-    if (fmt.kind === 'number') {
-        const numeric = typeof raw === 'number' ? raw : Number(raw);
-        if (!Number.isFinite(numeric) || typeof raw === 'boolean') {
-            return null;
-        }
-        const core = formatNumberHalfAwayFromZero(numeric, fmt.decimals);
-        const prefix = fmt.prefix ?? props.field.prefix ?? '';
-        const suffix = fmt.suffix ?? props.field.suffix ?? '';
-        return `${prefix}${core}${suffix}`;
-    }
+    const effectiveFormat: DisplayFormat =
+        fmt.kind === 'number'
+            ? {
+                  ...fmt,
+                  prefix: fmt.prefix ?? props.field.prefix ?? null,
+                  suffix: fmt.suffix ?? props.field.suffix ?? null,
+              }
+            : fmt;
 
-    if (fmt.kind === 'percent') {
-        const numeric = typeof raw === 'number' ? raw : Number(raw);
-        if (!Number.isFinite(numeric) || typeof raw === 'boolean') {
-            return null;
-        }
-        const core = formatNumberHalfAwayFromZero(numeric * 100, fmt.decimals);
-        return `${core}%`;
-    }
-
-    if (fmt.kind === 'date') {
-        if (typeof raw !== 'string') {
-            return null;
-        }
-        return formatDateFallback(raw, fmt.pattern);
-    }
-
-    const scalar = formatCanonicalScalar(raw);
-    if (scalar === null) {
+    const formatted = formatDisplayValue(
+        engineVal,
+        effectiveFormat,
+        resolvedLocale.value,
+        resolvedTimezone.value,
+        '',
+    );
+    if (formatted.length === 0) {
         return null;
     }
-    const prefix = props.field.prefix ?? '';
-    const suffix = props.field.suffix ?? '';
-    return `${prefix}${scalar}${suffix}`;
+    if (fmt.kind === 'text') {
+        const prefix = props.field.prefix ?? '';
+        const suffix = props.field.suffix ?? '';
+        return `${prefix}${formatted}${suffix}`;
+    }
+    return formatted;
 });
 
 const isEmpty = computed<boolean>(() => formattedValue.value === null);
@@ -359,7 +232,7 @@ const state = computed<'idle' | 'pending' | 'empty'>(() => {
     return isEmpty.value ? 'empty' : 'idle';
 });
 
-const activeAriaLive = shallowRef<'polite' | 'off'>('off');
+const announcedText = shallowRef('');
 let lastSettledDisplay = displayedText.value;
 let announceTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -375,26 +248,29 @@ watch(
     ([nextDisplay, pending, mode]) => {
         clearAnnounceTimer();
 
-        if (mode === 'off' || pending) {
-            activeAriaLive.value = 'off';
+        if (mode === 'off') {
+            announcedText.value = '';
             return;
         }
 
-        if (nextDisplay === lastSettledDisplay) {
-            activeAriaLive.value = 'off';
+        if (pending || nextDisplay === lastSettledDisplay) {
             return;
         }
 
-        activeAriaLive.value = 'off';
         announceTimer = setTimeout(() => {
             announceTimer = null;
             if (resolvedAnnounce.value === 'off' || isPending.value) {
-                activeAriaLive.value = 'off';
                 return;
             }
             if (displayedText.value !== lastSettledDisplay) {
                 lastSettledDisplay = displayedText.value;
-                activeAriaLive.value = 'polite';
+                const resolvedLabel = (
+                    runtime ? runtime.interpolate(props.field.label, rowScope.value) : props.field.label
+                ).trim();
+                announcedText.value =
+                    resolvedLabel.length > 0
+                        ? `${resolvedLabel}: ${lastSettledDisplay}`
+                        : lastSettledDisplay;
             }
         }, ANNOUNCE_DEBOUNCE_MS);
     },
@@ -445,8 +321,7 @@ const outputClasses = computed(() =>
                 :for="forAttr"
                 :aria-labelledby="field.label.trim().length > 0 ? labelId : undefined"
                 :aria-describedby="describedBy"
-                :aria-live="resolvedAnnounce === 'off' ? 'off' : activeAriaLive"
-                :aria-atomic="resolvedAnnounce === 'polite' ? 'true' : undefined"
+                aria-live="off"
                 :aria-busy="state === 'pending' ? 'true' : undefined"
                 data-slot="calculated-value"
                 :data-state="state"
@@ -454,6 +329,16 @@ const outputClasses = computed(() =>
             >
                 {{ displayedText }}
             </output>
+            <span
+                v-if="resolvedAnnounce === 'polite'"
+                data-slot="calculated-announcer"
+                class="sr-only"
+                role="status"
+                aria-live="polite"
+                aria-atomic="true"
+            >
+                {{ announcedText }}
+            </span>
         </template>
     </FieldWrapper>
 </template>
