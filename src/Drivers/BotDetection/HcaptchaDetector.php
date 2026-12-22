@@ -240,7 +240,8 @@ final class HcaptchaDetector implements ChallengeableBotDetectorContract
         $riskScore = max(0.0, min(1.0, (float) $rawScore));
         $normalised = 1.0 - $riskScore;
 
-        $minScore = $this->optionalFloat($effective['min_score'] ?? null);
+        $minScore = $this->optionalFloat($effective['min_score'] ?? null)
+            ?? $this->optionalFloat($effective['threshold'] ?? null);
         if ($minScore !== null) {
             $isHighRisk = $normalised < max(0.0, min(1.0, $minScore));
         } else {

@@ -13,6 +13,7 @@ use Eidos\Forms\Events\BotDetected;
 use Eidos\Forms\Events\BotDetectionDegraded;
 use Eidos\Forms\Events\BotVerdictRecorded;
 use Eidos\Forms\Exceptions\BotClearanceRequiredException;
+use Eidos\Forms\Forms\FormConfig;
 use Eidos\Forms\Support\FormErrorCode;
 use Eidos\Forms\Support\KeyDerivation;
 use Illuminate\Container\Container as IlluminateContainer;
@@ -63,6 +64,24 @@ final class BotDetectionGuard
         }
 
         if ($this->isGloballyEnabled() && $this->configRepository()?->get('form-builder.bot_detection.apply_by_default', false) === true) {
+            return BotDetectionStack::make();
+        }
+
+        return null;
+    }
+
+    public function resolveStackForConfig(FormConfig $config): ?BotDetectionStack
+    {
+        if ($config->isBotDetectionDisabled() || ! $this->isGloballyEnabled()) {
+            return null;
+        }
+
+        $stack = $config->getBotDetectionStack();
+        if ($stack !== null) {
+            return $stack;
+        }
+
+        if ($this->configRepository()?->get('form-builder.bot_detection.apply_by_default', false) === true) {
             return BotDetectionStack::make();
         }
 
@@ -580,10 +599,39 @@ final class BotDetectionGuard
                 'tenant_id' => $context->tenantId,
             ];
 
-            if (is_string($channel) && trim($channel) !== '') {
-                Log::channel(trim($channel))->info('Bot detection verdict recorded.', $logContext);
+            $hasMisconfigured = false;
+            $hasError = false;
+            foreach ($result->verdicts as $verdict) {
+                if ($verdict->outcome === BotOutcome::Error) {
+                    $hasError = true;
+                    if ($verdict->error === BotErrorKind::Misconfigured) {
+                        $hasMisconfigured = true;
+                    }
+                }
+            }
+
+            $logger = is_string($channel) && trim($channel) !== ''
+                ? Log::channel(trim($channel))
+                : null;
+
+            if ($hasMisconfigured) {
+                if ($logger !== null) {
+                    $logger->error('Bot detection verdict recorded.', $logContext);
+                } else {
+                    Log::error('Bot detection verdict recorded.', $logContext);
+                }
+            } elseif ($hasError || $result->degraded) {
+                if ($logger !== null) {
+                    $logger->warning('Bot detection verdict recorded.', $logContext);
+                } else {
+                    Log::warning('Bot detection verdict recorded.', $logContext);
+                }
             } else {
-                Log::info('Bot detection verdict recorded.', $logContext);
+                if ($logger !== null) {
+                    $logger->info('Bot detection verdict recorded.', $logContext);
+                } else {
+                    Log::info('Bot detection verdict recorded.', $logContext);
+                }
             }
         } catch (Throwable) {
             // Logging failures must never break bot detection flow.

@@ -5,12 +5,14 @@ declare(strict_types=1);
 namespace Eidos\Forms\Verification;
 
 use Closure;
+use Illuminate\Contracts\Auth\Authenticatable;
 
 final readonly class FieldVerificationConfig
 {
     /**
      * @param  list<int>|null  $cooldowns
      * @param  list<string>|null  $allowedCountries
+     * @param  (Closure(?Authenticatable, string): bool)|null  $skipWhen
      */
     public function __construct(
         public string $channel,

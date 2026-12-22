@@ -14,6 +14,8 @@ use Normalizer;
 
 final class WordlistModerator implements ModeratorContract
 {
+    public const DEFAULT_MAX_CHARS = 100_000;
+
     /** @var array<int|string, string> */
     private const LEET_MAP = [
         '0' => 'o',
@@ -32,6 +34,8 @@ final class WordlistModerator implements ModeratorContract
     private readonly array $allowList;
 
     private readonly string $fallbackLocale;
+
+    private readonly int $maxChars;
 
     /**
      * @var array<string, array{
@@ -57,12 +61,14 @@ final class WordlistModerator implements ModeratorContract
         ?string $path = null,
         array $allow = [],
         string $fallbackLocale = 'en',
+        int $maxChars = self::DEFAULT_MAX_CHARS,
     ) {
         $this->basePath = $path !== null && trim($path) !== ''
             ? rtrim(trim($path), '/\\')
             : dirname(__DIR__, 3).DIRECTORY_SEPARATOR.'resources'.DIRECTORY_SEPARATOR.'moderation'.DIRECTORY_SEPARATOR.'wordlists';
         $this->allowList = $allow;
         $this->fallbackLocale = $this->sanitizeLocale($fallbackLocale) ?? 'en';
+        $this->maxChars = max(1, $maxChars);
         $this->normalizedAllow = $this->compileAllowList($this->allowList);
     }
 
@@ -85,6 +91,10 @@ final class WordlistModerator implements ModeratorContract
 
         if ($text === '') {
             return ModerationResult::clean();
+        }
+
+        if (mb_strlen($text, 'UTF-8') > $this->maxChars) {
+            $text = mb_substr($text, 0, $this->maxChars, 'UTF-8');
         }
 
         $wordlist = $this->loadWordlist($input->locale);

@@ -7,7 +7,7 @@ namespace Eidos\Forms\Submissions;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
-use Eidos\Forms\Enums\PiiCategory;
+use Eidos\Forms\Contracts\PiiCategoryContract;
 use Eidos\Forms\Exceptions\InvalidInboxProjectionException;
 use Eidos\Forms\Fields\FileUpload;
 use Eidos\Forms\Fields\PasswordInput;
@@ -15,6 +15,7 @@ use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
+use Eidos\Forms\Privacy\Sensitivity;
 use Eidos\Forms\Support\CapabilityAllowlistCollector;
 use Eidos\Forms\Support\FieldEncryption;
 use Eidos\Forms\Support\PathResolver;
@@ -25,13 +26,6 @@ use ReflectionProperty;
 final class SubmissionIndexer
 {
     public const DEFAULT_MAX_SEARCH_LENGTH = 20000;
-
-    /** @var list<PiiCategory> */
-    private const FORBIDDEN_PII_CATEGORIES = [
-        PiiCategory::Health,
-        PiiCategory::Financial,
-        PiiCategory::GovernmentId,
-    ];
 
     public function __construct(
         private readonly ?int $maxSearchLength = null,
@@ -69,13 +63,31 @@ final class SubmissionIndexer
             throw InvalidInboxProjectionException::forField($path, 'file upload fields cannot be projected.');
         }
 
-        if (method_exists($field, 'getPiiCategory')) {
-            $category = $field->getPiiCategory();
-            if ($category instanceof PiiCategory && in_array($category, self::FORBIDDEN_PII_CATEGORIES, true)) {
-                throw InvalidInboxProjectionException::forField(
-                    $path,
-                    "fields tagged with PII category [{$category->value}] cannot be projected.",
-                );
+        /** @var list<mixed> $categories */
+        $categories = [];
+        if (method_exists($field, 'getPiiCategories')) {
+            $rawCategories = $field->getPiiCategories();
+            if (is_array($rawCategories)) {
+                $categories = array_values($rawCategories);
+            }
+        }
+
+        if ($categories === [] && method_exists($field, 'getPiiCategory')) {
+            $single = $field->getPiiCategory();
+            if ($single !== null) {
+                $categories[] = $single;
+            }
+        }
+
+        foreach ($categories as $category) {
+            if ($category instanceof PiiCategoryContract) {
+                $sensitivity = $category->sensitivity();
+                if ($sensitivity === Sensitivity::Special || $sensitivity === Sensitivity::Sensitive) {
+                    throw InvalidInboxProjectionException::forField(
+                        $path,
+                        "fields tagged with [{$sensitivity->value}] PII category [{$category->key()}] cannot be projected.",
+                    );
+                }
             }
         }
 
