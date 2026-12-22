@@ -317,6 +317,78 @@ describe('useGuestResume', () => {
 
         resume.dispose();
     });
+
+    it('resets transient state on openDialog, aborts+resets on closeDialog while sending, reads details.errors, and nests botPayload under _fb_bot', async () => {
+        const abortSignals: AbortSignal[] = [];
+        const fetchImpl = vi
+            .fn<typeof fetch>()
+            .mockResolvedValueOnce(
+                jsonResponse(
+                    {
+                        error: 'validation_failed',
+                        message: 'Validation failed.',
+                        details: {
+                            errors: {
+                                email: ['Email domain is blocked.'],
+                            },
+                        },
+                    },
+                    422,
+                ),
+            )
+            .mockImplementationOnce((_input, init) => {
+                if (init?.signal) {
+                    abortSignals.push(init.signal);
+                }
+                return new Promise<Response>(() => {});
+            });
+
+        const resume = useGuestResume({
+            config: {
+                enabled: true,
+                endpoint: '/_form-builder/apply/resume-links',
+                resendEndpoint: '/_form-builder/apply/resume-links/resend',
+                bound: {
+                    maskedEmail: 'a•••@e•••.com',
+                    expiresAt: '2027-01-21T12:00:00Z',
+                },
+                askReminderConsent: false,
+            },
+            contextToken: 'ctx-2',
+            fetchImpl,
+        });
+
+        await resume.send('ada@example.com', {
+            botPayload: { v: 1, detectors: { hp: { driver: 'fake', token: 'ok' } } },
+        });
+        expect(resume.status.value).toBe('error');
+        expect(resume.errorMessage.value).toBe('Email domain is blocked.');
+        const firstBody = JSON.parse(String(fetchImpl.mock.calls[0]?.[1]?.body)) as Record<
+            string,
+            unknown
+        >;
+        expect(firstBody._fb_bot).toEqual({
+            v: 1,
+            detectors: { hp: { driver: 'fake', token: 'ok' } },
+        });
+        expect(firstBody.detectors).toBeUndefined();
+
+        // Reopening clears transient error state while keeping bound maskedEmail/expiresAt.
+        resume.openDialog();
+        expect(resume.status.value).toBe('idle');
+        expect(resume.errorMessage.value).toBeNull();
+        expect(resume.maskedEmail.value).toBe('a•••@e•••.com');
+
+        // Closing while sending aborts the request and resets status to idle.
+        void resume.send();
+        expect(resume.status.value).toBe('sending');
+        resume.closeDialog();
+        expect(abortSignals[0]?.aborted).toBe(true);
+        expect(resume.open.value).toBe(false);
+        expect(resume.status.value).toBe('idle');
+
+        resume.dispose();
+    });
 });
 
 describe('FormResumeLaterDialog', () => {
@@ -380,13 +452,14 @@ describe('FormResumeLaterDialog', () => {
             [{ email: 'ada@example.com', reminderConsent: true }],
         ]);
 
-        // Sending state disables submit and sets aria-busy
+        // Sending state keeps submit focusable with aria-disabled and aria-busy (no native disabled).
         await wrapper.setProps({ status: 'sending' });
         await nextTick();
         const submitBtn = dialog?.querySelector<HTMLButtonElement>(
             '[data-slot="resume-later-submit"]',
         );
-        expect(submitBtn?.disabled).toBe(true);
+        expect(submitBtn?.disabled).toBe(false);
+        expect(submitBtn?.getAttribute('aria-disabled')).toBe('true');
         expect(submitBtn?.getAttribute('aria-busy')).toBe('true');
 
         wrapper.unmount();
@@ -406,6 +479,7 @@ describe('FormResumeLaterDialog', () => {
 
         const dialog = getDialogEl();
         expect(dialog?.getAttribute('data-state')).toBe('bound');
+        expect(dialog?.textContent).toContain("We'll send a fresh link to a•••@e•••.com.");
         expect(dialog?.textContent).toContain('Send a new link to a•••@e•••.com?');
         expect(dialog?.querySelector('input[type="email"]')).toBeNull();
 
@@ -442,6 +516,14 @@ describe('FormResumeLaterDialog', () => {
         await nextTick();
         await nextTick();
 
+        // Persistent sr-only role="status" exists before transitioning to sent.
+        const initialDialog = getDialogEl();
+        const persistentStatus = initialDialog?.querySelector<HTMLElement>(
+            '[data-slot="resume-later-status"][role="status"]',
+        );
+        expect(persistentStatus).not.toBeNull();
+        expect(persistentStatus?.classList.contains('sr-only')).toBe(true);
+
         await wrapper.setProps({
             status: 'sent',
             maskedEmail: 'a•••@e•••.com',
@@ -456,7 +538,10 @@ describe('FormResumeLaterDialog', () => {
         expect(statusRegion?.textContent).toContain('Check your email');
         expect(statusRegion?.textContent).toContain('a•••@e•••.com');
 
-        const successHeading = statusRegion?.querySelector<HTMLHeadingElement>('h3');
+        const successContainer = dialog?.querySelector<HTMLElement>(
+            '[data-slot="resume-later-success"]',
+        );
+        const successHeading = successContainer?.querySelector<HTMLHeadingElement>('h3');
         expect(successHeading).not.toBeNull();
         expect(document.activeElement).toBe(successHeading);
 
@@ -561,6 +646,14 @@ describe('FormReferenceDisplay', () => {
             configurable: true,
             value: execCommand,
         });
+        const capturedTextareas: HTMLTextAreaElement[] = [];
+        const originalAppendChild = document.body.appendChild.bind(document.body);
+        vi.spyOn(document.body, 'appendChild').mockImplementation((node) => {
+            if (node instanceof HTMLTextAreaElement) {
+                capturedTextareas.push(node);
+            }
+            return originalAppendChild(node);
+        });
 
         const wrapper = mount(FormReferenceDisplay, {
             props: {
@@ -573,6 +666,8 @@ describe('FormReferenceDisplay', () => {
         await flushPromises();
 
         expect(execCommand).toHaveBeenCalledWith('copy');
+        expect(capturedTextareas[0]?.getAttribute('aria-hidden')).toBe('true');
+        expect(capturedTextareas[0]?.tabIndex).toBe(-1);
         expect(wrapper.find('[role="status"]').text()).toBe('Copied');
 
         wrapper.unmount();

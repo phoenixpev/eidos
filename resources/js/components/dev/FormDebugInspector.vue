@@ -748,7 +748,7 @@ const formulaEntries = computed<FormulaTraceEntry[]>(() => {
 
     const walk = (nodes: readonly SchemaNode[], rowScope: RepeaterRowScope | null): void => {
         for (const node of nodes) {
-            if (node.nodeType === 'field' && node.formula) {
+            if (node.nodeType === 'field' && node.formula && typeof node.formula === 'object') {
                 const resolvedPath = rowScope
                     ? resolveFieldModelPath(node.path, rowScope)
                     : node.path;

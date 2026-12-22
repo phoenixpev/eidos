@@ -52,6 +52,7 @@ import type {
     CollapseBreakpoint,
     ContainerSchema,
     FieldSchema,
+    FieldValueSource,
     RepeaterCountFrom,
     RepeaterRowScope,
     SchemaNode,
@@ -320,9 +321,9 @@ const repeaterCount = useRepeaterCount({
         }
     },
     rows: () => rows.value,
-    setRows: (nextRows) => {
+    setRows: (nextRows, meta) => {
         const prevLen = rows.value.length;
-        commitRows(nextRows);
+        commitRows(nextRows, meta?.source);
         if (nextRows.length < prevLen) {
             applyRemappedErrors((oldIdx) => (oldIdx >= nextRows.length ? null : oldIdx));
         }
@@ -344,6 +345,39 @@ const hydrationExcess = computed(() => repeaterCount.hydrationExcess.value);
 const keepButtonRef = useTemplateRef<HTMLButtonElement>('keepButton');
 const parentModalDepth = getCurrentInstance() ? inject(FORM_MODAL_DEPTH_KEY, 0) : 0;
 const shrinkModalZIndexStyle = computed(() => ({ zIndex: 50 + parentModalDepth * 10 }));
+let shrinkReturnFocusEl: HTMLElement | null = null;
+
+function findCountSourceControl(): HTMLElement | null {
+    const sourcePath = countSourcePath.value;
+    const rootEl = rootRef.value;
+    if (!sourcePath || !rootEl || typeof document === 'undefined') {
+        return null;
+    }
+    const scope = rootEl.closest('form') ?? rootEl.ownerDocument ?? document;
+    const matches = scope.querySelectorAll<HTMLElement>('[name]');
+    for (const el of matches) {
+        if (el.getAttribute('name') === sourcePath && !el.hasAttribute('disabled')) {
+            return el;
+        }
+    }
+    return null;
+}
+
+watch(
+    pendingShrink,
+    (next, prev) => {
+        if (next !== null && prev === null && typeof document !== 'undefined') {
+            const active = document.activeElement;
+            shrinkReturnFocusEl =
+                active instanceof HTMLElement &&
+                active !== document.body &&
+                active !== document.documentElement
+                    ? active
+                    : findCountSourceControl();
+        }
+    },
+    { flush: 'sync' },
+);
 
 function handleShrinkKeep(): void {
     repeaterCount.cancelShrink();
@@ -364,6 +398,41 @@ function handleShrinkOpenAutoFocus(event: Event): void {
     void nextTick(() => {
         keepButtonRef.value?.focus();
     });
+}
+
+function handleShrinkCloseAutoFocus(event: Event): void {
+    const captured = shrinkReturnFocusEl;
+    shrinkReturnFocusEl = null;
+    const sourceEl = findCountSourceControl();
+    const preferred =
+        sourceEl && sourceEl.isConnected
+            ? sourceEl
+            : captured && captured.isConnected
+              ? captured
+              : null;
+
+    if (preferred) {
+        event.preventDefault();
+        preferred.focus();
+        return;
+    }
+
+    const rootEl = rootRef.value;
+    if (!rootEl) {
+        return;
+    }
+    event.preventDefault();
+    const firstRowControl = rootEl.querySelector<HTMLElement>(
+        '[data-repeater-index="0"] input:not([type="hidden"]):not([disabled]), [data-repeater-index="0"] select:not([disabled]), [data-repeater-index="0"] textarea:not([disabled])',
+    );
+    if (firstRowControl) {
+        firstRowControl.focus();
+        return;
+    }
+    if (!rootEl.hasAttribute('tabindex')) {
+        rootEl.setAttribute('tabindex', '-1');
+    }
+    rootEl.focus();
 }
 
 watch(
@@ -515,8 +584,8 @@ function restoreFocusAfterRemove(removedIndex: number, nextLength: number): void
     });
 }
 
-function commitRows(nextRows: Record<string, unknown>[]): void {
-    runtime.setValue(repeaterPath.value, nextRows);
+function commitRows(nextRows: Record<string, unknown>[], source?: FieldValueSource): void {
+    runtime.setValue(repeaterPath.value, nextRows, undefined, source ? { source } : undefined);
 }
 
 function getRemainingCsvRowCapacity(): number | null {
@@ -1248,6 +1317,7 @@ const iconButtonClasses =
                     :style="shrinkModalZIndexStyle"
                     class="fixed start-1/2 top-1/2 max-h-[calc(100vh-2rem)] w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-y-auto overscroll-contain rounded-[var(--radius-fb-card)] border border-fb-border bg-fb-surface p-5 text-start text-fb-foreground shadow-xl focus:outline-none sm:p-6 rtl:translate-x-1/2"
                     @open-auto-focus="handleShrinkOpenAutoFocus"
+                    @close-auto-focus="handleShrinkCloseAutoFocus"
                     @escape-key-down="handleShrinkKeep"
                     @pointer-down-outside="(event) => event.preventDefault()"
                 >

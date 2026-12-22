@@ -249,7 +249,7 @@ const resolvedRevealEndpoint = computed<string | null>(() => {
             .replace(/__FIELD_PATH__/g, encodedPath)
             .replace(/\{path\}/g, encodedPath);
     }
-    const fromProps = props.field.props.revealEndpoint;
+    const fromProps = props.field.props?.revealEndpoint;
     return typeof fromProps === 'string' && fromProps.length > 0 ? fromProps : null;
 });
 const resolvedReasonRequired = computed<boolean>(() =>

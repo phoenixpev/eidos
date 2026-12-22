@@ -1,7 +1,10 @@
 import { MULTI_VALUE_COMPONENTS, REPEATER_COMPONENTS } from '../registry/constants';
 import type {
     ClearWhenHidden,
+    ConditionAst,
+    ConditionAstV2,
     ContainerSchema,
+    EvaluationContext,
     FieldSchema,
     RepeaterRowScope,
     SchemaNode,
@@ -27,10 +30,43 @@ export interface ClearHiddenEntry {
     clearedValue: unknown;
 }
 
+export type ConditionEvaluateDelegate = (
+    condition: ConditionAst | ConditionAstV2 | null | undefined,
+    state: Record<string, unknown>,
+    rowScope: RepeaterRowScope | null,
+    defaultWhenNull: boolean,
+    variables: Record<string, unknown>,
+) => boolean;
+
 export interface ClearHiddenOptions {
     formDefault: ClearWhenHidden;
     phase: 'live' | 'submit';
     variables?: Record<string, unknown>;
+    evaluationContext?: (
+        rowScope: RepeaterRowScope | null,
+        state: Record<string, unknown>,
+    ) => EvaluationContext;
+    evaluateCondition?: ConditionEvaluateDelegate;
+}
+
+function evalCondWithOptions(
+    condition: ConditionAst | ConditionAstV2 | null | undefined,
+    state: Record<string, unknown>,
+    rowScope: RepeaterRowScope | null,
+    defaultWhenNull: boolean,
+    variables: Record<string, unknown>,
+    evalOptions: Pick<ClearHiddenOptions, 'evaluationContext' | 'evaluateCondition'>,
+): boolean {
+    if (!condition) {
+        return defaultWhenNull;
+    }
+    if (evalOptions.evaluateCondition) {
+        return evalOptions.evaluateCondition(condition, state, rowScope, defaultWhenNull, variables);
+    }
+    if (evalOptions.evaluationContext) {
+        return evaluateCondition(condition, evalOptions.evaluationContext(rowScope, state));
+    }
+    return evaluateCondition(condition, state, rowScope, defaultWhenNull, variables);
 }
 
 export function getClearedValue(field: FieldSchema): unknown {
@@ -39,7 +75,7 @@ export function getClearedValue(field: FieldSchema): unknown {
     }
     if (
         (field.component === 'file' || field.component === 'image') &&
-        field.props.multiple === true
+        field.props?.multiple === true
     ) {
         return [];
     }
@@ -102,6 +138,7 @@ function computeSkippedStepNames(
     nodes: SchemaNode[],
     state: Record<string, unknown>,
     variables: Record<string, unknown>,
+    evalOptions: Pick<ClearHiddenOptions, 'evaluationContext' | 'evaluateCondition'>,
 ): ReadonlySet<string> {
     const allSteps = collectStepContainersForReplay(nodes);
     if (allSteps.length === 0) {
@@ -109,7 +146,7 @@ function computeSkippedStepNames(
     }
 
     const visibleSteps = allSteps.filter((step) =>
-        evaluateCondition(step.conditions.visible, state, null, true, variables),
+        evalCondWithOptions(step.conditions.visible, state, null, true, variables, evalOptions),
     );
     if (visibleSteps.length === 0) {
         return new Set(allSteps.map((step) => step.name));
@@ -124,9 +161,30 @@ function computeSkippedStepNames(
     const history: string[] = [first.name];
     let current: ContainerSchema = first;
     const maxHops = Math.min(visibleSteps.length, MAX_STEP_TRANSITIONS);
+    const stepTransitionOptions =
+        evalOptions.evaluationContext || evalOptions.evaluateCondition
+            ? {
+                  ...(evalOptions.evaluateCondition
+                      ? { evaluateCondition: evalOptions.evaluateCondition }
+                      : {}),
+                  ...(evalOptions.evaluationContext
+                      ? {
+                            evaluationContext: (scope?: RepeaterRowScope | null) =>
+                                evalOptions.evaluationContext!(scope ?? null, state),
+                        }
+                      : {}),
+              }
+            : undefined;
 
     for (let hop = 0; hop < maxHops; hop += 1) {
-        const transition = resolveNextStepTransition(current, visibleSteps, history, state, variables);
+        const transition = resolveNextStepTransition(
+            current,
+            visibleSteps,
+            history,
+            state,
+            variables,
+            stepTransitionOptions,
+        );
         if (transition.kind === 'end_early' || transition.kind === 'complete') {
             break;
         }
@@ -160,7 +218,9 @@ export function collectHiddenFieldsToClear(
     const entries: ClearHiddenEntry[] = [];
     const variables = options.variables ?? {};
     const skippedSteps =
-        options.phase === 'submit' ? computeSkippedStepNames(nodes, state, variables) : null;
+        options.phase === 'submit'
+            ? computeSkippedStepNames(nodes, state, variables, options)
+            : null;
 
     const walk = (
         list: SchemaNode[],
@@ -173,12 +233,13 @@ export function collectHiddenFieldsToClear(
             }
 
             if (node.nodeType === 'container') {
-                const ownVisible = evaluateCondition(
+                const ownVisible = evalCondWithOptions(
                     node.conditions.visible,
                     state,
                     rowScope,
                     true,
                     variables,
+                    options,
                 );
                 const skippedByBranch =
                     node.component === 'step' &&
@@ -248,12 +309,13 @@ export function collectHiddenFieldsToClear(
                             if (!blockDef) {
                                 return;
                             }
-                            const blockVisible = evaluateCondition(
+                            const blockVisible = evalCondWithOptions(
                                 blockDef.conditions.visible,
                                 state,
                                 rowScope,
                                 true,
                                 variables,
+                                options,
                             );
                             const rawData = rawItem[dataKey];
                             const itemData = isPlainObject(rawData) ? rawData : {};
@@ -276,12 +338,13 @@ export function collectHiddenFieldsToClear(
             // Field node
             const concretePath = resolveFieldModelPath(node.path, rowScope);
 
-            const ownVisible = evaluateCondition(
+            const ownVisible = evalCondWithOptions(
                 node.conditions.visible,
                 state,
                 rowScope,
                 true,
                 variables,
+                options,
             );
             const effectiveVisible = containerVisible && ownVisible;
             const policy = resolveEffectiveClearWhenHidden(node, options.formDefault);
@@ -308,6 +371,7 @@ export function applyClearHiddenToSnapshot(
     state: Record<string, unknown>,
     formDefault: ClearWhenHidden,
     variables?: Record<string, unknown>,
+    evalOptions?: Pick<ClearHiddenOptions, 'evaluationContext' | 'evaluateCondition'>,
 ): Record<string, unknown> {
     const snapshot = cloneValue(state);
 
@@ -316,6 +380,7 @@ export function applyClearHiddenToSnapshot(
             formDefault,
             phase: 'submit',
             variables,
+            ...(evalOptions ?? {}),
         });
 
         let changed = false;

@@ -109,9 +109,27 @@ const resolvedDescription = computed<string>(() => {
             : 'Your progress has been saved.';
     }
     if (isBound.value) {
-        return props.boundDescription ?? "We'll send a fresh link to your saved email address.";
+        return (
+            props.boundDescription ??
+            `We'll send a fresh link to ${props.maskedEmail}.`
+        );
     }
     return props.description;
+});
+
+const statusAnnouncement = computed<string>(() => {
+    if (!props.open) {
+        return '';
+    }
+    if (isSent.value) {
+        return props.maskedEmail
+            ? `${props.successTitle}. A resume link was sent to ${props.maskedEmail}.`
+            : `${props.successTitle}. ${resolvedDescription.value}`;
+    }
+    if (isSending.value) {
+        return 'Sending resume link…';
+    }
+    return '';
 });
 
 const displayedError = computed<string | null>(() => {
@@ -288,11 +306,18 @@ function handleUseDifferentEmail(): void {
                     </DialogClose>
                 </div>
 
-                <div
-                    v-if="isSent"
+                <span
+                    data-slot="resume-later-status"
+                    class="sr-only"
                     role="status"
                     aria-live="polite"
                     aria-atomic="true"
+                >
+                    {{ statusAnnouncement }}
+                </span>
+
+                <div
+                    v-if="isSent"
                     data-slot="resume-later-success"
                     class="mt-5 space-y-4"
                 >
@@ -334,7 +359,7 @@ function handleUseDifferentEmail(): void {
                     <div v-if="safeResumeUrl" class="text-sm">
                         <a
                             :href="safeResumeUrl"
-                            class="font-medium text-fb-primary underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
+                            class="inline-flex items-center py-1 font-medium text-fb-primary underline underline-offset-4 fb-touch-target focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
                         >
                             Open resume link
                         </a>
@@ -385,7 +410,7 @@ function handleUseDifferentEmail(): void {
                         </p>
                         <button
                             type="button"
-                            class="mt-1.5 inline-flex items-center text-xs font-medium text-fb-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
+                            class="mt-1.5 inline-flex items-center py-1 text-xs font-medium text-fb-primary underline-offset-4 fb-touch-target hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
                             @click="handleUseDifferentEmail"
                         >
                             Use a different email
@@ -396,18 +421,18 @@ function handleUseDifferentEmail(): void {
                         {{ props.privacyHint }}
                     </p>
 
-                    <div v-if="props.askReminderConsent" class="fb-touch-target flex items-start gap-2.5">
+                    <div v-if="props.askReminderConsent" class="flex items-center gap-2.5">
                         <input
                             :id="consentInputId"
                             v-model="reminderConsent"
                             type="checkbox"
                             name="reminder_consent"
                             :disabled="isSending"
-                            class="mt-0.5 size-4 shrink-0 rounded-[4px] border border-fb-border text-fb-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
+                            class="size-4 shrink-0 rounded-[4px] border border-fb-border text-fb-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
                         />
                         <label
                             :for="consentInputId"
-                            class="text-sm text-fb-foreground select-none"
+                            class="inline-flex items-center py-1 text-sm text-fb-foreground select-none fb-touch-target"
                         >
                             {{ props.consentLabel }}
                         </label>
@@ -445,7 +470,6 @@ function handleUseDifferentEmail(): void {
                         <button
                             ref="submitButton"
                             type="submit"
-                            :disabled="isSending"
                             :aria-disabled="isSending ? 'true' : undefined"
                             :aria-busy="isSending ? 'true' : undefined"
                             data-slot="resume-later-submit"

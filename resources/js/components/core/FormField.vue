@@ -149,7 +149,7 @@ const effectiveField = computed<FieldSchema>(() => {
     // label/hint/tooltip/prefix/suffix stay raw so FieldWrapper interpolates them
     // strictly once with zero risk of double-interpolation template injection.
     const placeholder =
-        eff.placeholder !== null
+        eff.placeholder != null
             ? runtime.interpolate(eff.placeholder, effectiveRowScope.value)
             : null;
     return {
@@ -248,6 +248,7 @@ const overrideSlotScope = computed<Record<string, unknown>>(() => ({
     readonly: fieldCtrl.effective.value.readonly,
     required: fieldCtrl.effective.value.required,
     loading: fieldLoading.value,
+    nativeAttrs: fieldCtrl.nativeAttrs.value,
     update: handleUpdate,
     'onUpdate:modelValue': handleUpdate,
     onFocus: handleFocus,
@@ -279,6 +280,7 @@ const overrideSlotScope = computed<Record<string, unknown>>(() => ({
             :readonly="fieldCtrl.effective.value.readonly"
             :required="fieldCtrl.effective.value.required"
             :loading="fieldLoading"
+            :native-attrs="fieldCtrl.nativeAttrs.value"
             @update:model-value="handleUpdate"
             @focus="handleFocus"
             @blur="handleBlur"

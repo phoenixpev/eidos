@@ -7,7 +7,9 @@ import {
 } from '../../composables/context';
 import { useConditions } from '../../composables/useConditions';
 import { cn } from '../../engine/cn';
+import { toEvaluationScope } from '../../engine/evaluateCondition';
 import { resolveColSpanClasses, resolveColStartClasses } from '../../engine/theme';
+import { ENGINE_VERSION } from '../../engine/version';
 import type {
     ContainerSchema,
     DisplaySchema,
@@ -38,7 +40,38 @@ const props = withDefaults(
 const runtime = useFormRuntime();
 const registry = useFormBuilderRegistry();
 const injectedRowScope = useRepeaterRow();
-const conditions = useConditions(() => runtime.values);
+const conditions = useConditions(
+    () => runtime.values,
+    undefined,
+    () => runtime.computedVariables.value,
+    {
+        engineVersion: () =>
+            runtime.schema.value.engine?.version === ENGINE_VERSION ? ENGINE_VERSION : 1,
+        evaluationContext: (scope) =>
+            runtime.evaluationContext
+                ? runtime.evaluationContext(scope ?? null)
+                : {
+                      state: runtime.values,
+                      scope: toEvaluationScope(scope ?? null),
+                      computed: runtime.computedVariables.value,
+                      variables: runtime.variables?.value ?? {
+                          context: {},
+                          user: { authenticated: false },
+                      },
+                      lookupTables: runtime.schema.value.lookupTables ?? {},
+                      serverFlags: runtime.serverConditions?.flags ?? {},
+                      isHidden: () => false,
+                      engine: {
+                          timezone:
+                              runtime.schema.value.engine?.timezone ??
+                              runtime.schema.value.ui.timezone ??
+                              'UTC',
+                          locale: runtime.schema.value.engine?.locale ?? 'en',
+                          now: () => Date.now() + (runtime.serverClockSkewMs?.value ?? 0),
+                      },
+                  },
+    },
+);
 
 const effectiveRowScope = computed<RepeaterRowScope | null>(() => {
     return props.rowScope !== undefined ? props.rowScope : injectedRowScope.value;

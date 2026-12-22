@@ -541,4 +541,87 @@ describe('useServerConditions', () => {
         await vi.advanceTimersByTimeAsync(5000);
         expect(fetchMock).toHaveBeenCalledTimes(2);
     });
+
+    it('re-schedules re-queued siblings on abortInFlight, omits $context/$user from values, and consumes hydration once', async () => {
+        const fetchMock = vi.fn<typeof fetch>(async (_input, init) => {
+            const body = JSON.parse(String(init?.body)) as {
+                requests: Array<{ key: string; scope?: string }>;
+                values: Record<string, unknown>;
+            };
+            const flags: Record<string, boolean> = {};
+            for (const req of body.requests) {
+                flags[req.scope ? `${req.key}@${req.scope}` : req.key] = true;
+            }
+            return jsonResponse({ flags });
+        });
+
+        const state = reactive<Record<string, unknown>>({
+            a: 1,
+            b: 1,
+            items: [{ flag: 'yes' }, { flag: 'no' }],
+        });
+        const specs: Record<string, ServerConditionSpec> = {
+            cond_a: { dependsOn: ['a', '$context.tier', '$user.role'], debounceMs: 100, pending: 'keep_last', value: false },
+            cond_b: { dependsOn: ['b'], debounceMs: 100, pending: 'keep_last', value: false },
+            row_ok: {
+                dependsOn: ['$.flag'],
+                debounceMs: 50,
+                pending: 'assume_false',
+                scope: 'items',
+                values: { 'items.0': true, 'items.1': true },
+            },
+        };
+
+        const { sc, dispose } = createHarness({
+            specs,
+            state,
+            fetchImpl: fetchMock,
+        });
+
+        // Remove and re-add items.1 -> must NOT reuse consumed hydration value; must fetch.
+        state.items = [{ flag: 'yes' }];
+        await nextTick();
+        state.items = [{ flag: 'yes' }, { flag: 'no' }];
+        await nextTick();
+        await vi.advanceTimersByTimeAsync(50);
+        await flushPromises();
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        const readdedBody = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)) as {
+            requests: Array<{ key: string; scope?: string }>;
+        };
+        expect(readdedBody.requests).toEqual([{ key: 'row_ok', scope: 'items.1' }]);
+
+        // Batch cond_a + cond_b in flight, then supersede only cond_a.
+        fetchMock.mockClear();
+        const batchResolvers: Array<(res: Response) => void> = [];
+        fetchMock.mockImplementationOnce(
+            () =>
+                new Promise<Response>((resolve) => {
+                    batchResolvers.push(resolve);
+                }),
+        );
+        state.a = 2;
+        state.b = 2;
+        await nextTick();
+        await vi.advanceTimersByTimeAsync(100);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        const batchedBody = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)) as {
+            values: Record<string, unknown>;
+        };
+        expect(batchedBody.values).toEqual({ a: 2, b: 2 });
+
+        state.a = 3;
+        await nextTick();
+        await vi.advanceTimersByTimeAsync(100);
+        await flushPromises();
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        const retryBody = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body)) as {
+            requests: Array<{ key: string }>;
+        };
+        expect(retryBody.requests.map((r) => r.key).sort()).toEqual(['cond_a', 'cond_b']);
+        expect(sc.getValue('cond_a')).toBe(true);
+        expect(sc.getValue('cond_b')).toBe(true);
+
+        dispose();
+    });
 });
