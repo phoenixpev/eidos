@@ -26,7 +26,7 @@ final class ClamdClient
     public function __construct(
         string $socket = 'unix:///var/run/clamav/clamd.ctl',
         private readonly int $connectTimeoutSeconds = 2,
-        private readonly int $readTimeoutSeconds = 60,
+        private readonly int $readTimeoutSeconds = 25,
         int $chunkBytes = 65_536,
         private readonly int $streamMaxLength = 104_857_600,
     ) {

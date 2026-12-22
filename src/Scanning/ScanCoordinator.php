@@ -1594,24 +1594,34 @@ final class ScanCoordinator
     private function scanInlineForPromotion(TempUpload $upload, array $settings): TempUpload
     {
         $scanner = $this->resolveScanner($settings);
-        if ($scanner->name() === 'null' && $upload->status === TempUploadStatus::Uploaded) {
-            return $this->handleNullScanner($upload, $settings);
+
+        try {
+            if ($scanner->name() === 'null' && $upload->status === TempUploadStatus::Uploaded) {
+                return $this->handleNullScanner($upload, $settings);
+            }
+
+            $scanning = $this->ledger->transition($upload, TempUploadStatus::Scanning, [
+                'scan_driver' => $this->truncate($scanner->name(), self::MAX_DRIVER_LENGTH),
+                'scan_status' => 'pending',
+            ]);
+
+            $attempt = $this->clampAttempts($scanning->scan_attempts + 1);
+            $outcome = $this->executeAndApply(
+                upload: $scanning,
+                settings: $settings,
+                attempt: $attempt,
+                canReleaseForRetry: false,
+            );
+
+            return $outcome['upload'] ?? $scanning;
+        } catch (InvalidUploadTransitionException) {
+            $reloaded = $this->findByIdAndTenant($upload->id, $upload->tenant_id);
+            if ($reloaded === null || in_array($reloaded->status, [TempUploadStatus::Deleted, TempUploadStatus::Expired], true)) {
+                throw new InvalidUploadTokenException('The requested upload could not be found.');
+            }
+
+            return $reloaded;
         }
-
-        $scanning = $this->ledger->transition($upload, TempUploadStatus::Scanning, [
-            'scan_driver' => $this->truncate($scanner->name(), self::MAX_DRIVER_LENGTH),
-            'scan_status' => 'pending',
-        ]);
-
-        $attempt = $this->clampAttempts($scanning->scan_attempts + 1);
-        $outcome = $this->executeAndApply(
-            upload: $scanning,
-            settings: $settings,
-            attempt: $attempt,
-            canReleaseForRetry: false,
-        );
-
-        return $outcome['upload'] ?? $scanning;
     }
 
     private function waitForScanCompletionUntil(TempUpload $upload, int|float $deadline): TempUpload
