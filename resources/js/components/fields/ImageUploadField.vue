@@ -160,8 +160,8 @@ function isBlockedUploadPayload(
         status === 'infected' ||
         status === 'quarantined' ||
         status === 'rejected' ||
-        (status === 'uploaded' &&
-            (scan?.status === 'infected' || scan?.status === 'unscannable'))
+        scan?.status === 'infected' ||
+        (status === 'uploaded' && scan?.status === 'unscannable')
     );
 }
 
