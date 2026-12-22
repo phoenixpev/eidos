@@ -314,8 +314,8 @@ final class NotificationRule
     public function includeSummary(?array $only = null, array $except = []): self
     {
         $this->includeSummary = true;
-        $this->summaryOnly = $only !== null ? array_values($only) : null;
-        $this->summaryExcept = array_values($except);
+        $this->summaryOnly = $only;
+        $this->summaryExcept = $except;
 
         return $this;
     }

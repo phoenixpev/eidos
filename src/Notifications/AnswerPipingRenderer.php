@@ -111,17 +111,17 @@ final class AnswerPipingRenderer
 
         $flatVars = [];
         foreach ($safeSubmissionVars as $key => $val) {
-            if (is_string($key) && preg_match('/\A[A-Za-z_][A-Za-z0-9_]*\z/', $key) === 1) {
+            if (preg_match('/\A[A-Za-z_][A-Za-z0-9_]*\z/', $key) === 1) {
                 $flatVars[self::SUBMISSION_VAR_PREFIX.$key] = $val;
             }
         }
         foreach ($contextVars as $key => $val) {
-            if (is_string($key) && preg_match('/\A[A-Za-z_][A-Za-z0-9_]*\z/', $key) === 1) {
+            if (preg_match('/\A[A-Za-z_][A-Za-z0-9_]*\z/', $key) === 1) {
                 $flatVars[self::CONTEXT_VAR_PREFIX.$key] = $val;
             }
         }
         foreach ($userVars as $key => $val) {
-            if (is_string($key) && preg_match('/\A[A-Za-z_][A-Za-z0-9_]*\z/', $key) === 1) {
+            if (preg_match('/\A[A-Za-z_][A-Za-z0-9_]*\z/', $key) === 1) {
                 $flatVars[self::USER_VAR_PREFIX.$key] = $val;
             }
         }
@@ -468,7 +468,10 @@ final class AnswerPipingRenderer
 
             if ($node instanceof BlockBuilder) {
                 $containerPath = self::joinPath($prefix, $node->getName());
-                $labels[$containerPath] = $node->getLabel();
+                $blockLabel = $node->getLabel();
+                if ($blockLabel !== null && $blockLabel !== '') {
+                    $labels[$containerPath] = $blockLabel;
+                }
                 foreach ($node->getBlocks() as $block) {
                     self::walkNodes(
                         nodes: $block->getSchema(),
@@ -488,7 +491,10 @@ final class AnswerPipingRenderer
 
             if ($node instanceof Repeater) {
                 $containerPath = self::joinPath($prefix, $node->getName());
-                $labels[$containerPath] = $node->getLabel();
+                $repeaterLabel = $node->getLabel();
+                if ($repeaterLabel !== null && $repeaterLabel !== '') {
+                    $labels[$containerPath] = $repeaterLabel;
+                }
                 self::walkNodes(
                     nodes: [...$node->getChildren(), ...$node->getPivotSchema()],
                     prefix: "{$containerPath}.*",

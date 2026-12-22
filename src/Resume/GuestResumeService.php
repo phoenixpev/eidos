@@ -273,7 +273,7 @@ final class GuestResumeService
 
         $effectiveReturnUrl = ($configuredReturnUrl !== null && trim($configuredReturnUrl) !== '')
             ? self::assertValidReturnUrl(trim($configuredReturnUrl))
-            : self::assertValidReturnUrl($returnUrl ?? $existing?->return_url ?? '/');
+            : self::assertValidReturnUrl($returnUrl ?? $existing->return_url ?? '/');
 
         $validatedTimezone = self::validateTimezone($clientTimezone) ?? $existing?->client_timezone;
 
@@ -332,7 +332,6 @@ final class GuestResumeService
             $validatedTimezone,
             $expiresAt,
             $now,
-            $shouldSendMail,
         ): FormGuestResume {
             $model = $existing ?? new FormGuestResume;
             if ($existing === null) {
@@ -354,7 +353,7 @@ final class GuestResumeService
                 $model->reminder_consent_at = $now;
             }
 
-            if ($shouldSendMail && $token !== null) {
+            if ($token !== null) {
                 $model->selector = $token->selector;
                 $model->verifier_hash = $token->verifierHash;
                 $model->token_issued_at = $now;
@@ -368,7 +367,7 @@ final class GuestResumeService
         });
 
         $plainUrl = null;
-        if ($shouldSendMail && $token !== null) {
+        if ($token !== null) {
             $plainUrl = $this->buildResumeUrl($formKey, $token->raw(), $request);
             $this->queueResumeMail(
                 email: $effectiveEmail,
@@ -451,10 +450,6 @@ final class GuestResumeService
         $queued = 0;
 
         foreach ($resumes as $resume) {
-            if (! $resume instanceof FormGuestResume) {
-                continue;
-            }
-
             if ($this->isEmailRateLimited($normalizedTenant, $formKey, $emailHash)) {
                 break;
             }
@@ -933,9 +928,7 @@ final class GuestResumeService
             return null;
         }
 
-        $store = $this->container->make('cache.store');
-
-        return $store instanceof CacheRepository ? $store : null;
+        return $this->container->make('cache.store');
     }
 
     private function readPositiveIntConfig(string $key, int $default): int

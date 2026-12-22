@@ -647,9 +647,7 @@ final class SendFormNotificationJob implements ShouldBeEncrypted, ShouldQueue
             return null;
         }
 
-        $store = $container->make('cache.store');
-
-        return $store instanceof CacheRepository ? $store : null;
+        return $container->make('cache.store');
     }
 
     private function extractRetryAfter(Throwable $exception): ?int
