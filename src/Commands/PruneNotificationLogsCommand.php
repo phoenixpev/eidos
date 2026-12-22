@@ -8,6 +8,7 @@ use Carbon\CarbonImmutable;
 use Eidos\Forms\Notifications\Models\FormNotificationLog;
 use Illuminate\Console\Command;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
+use Illuminate\Database\Connection;
 use Illuminate\Database\ConnectionResolverInterface;
 
 final class PruneNotificationLogsCommand extends Command
@@ -40,7 +41,7 @@ final class PruneNotificationLogsCommand extends Command
 
         $table = FormNotificationLog::configuredTable();
         $connection = $db->connection();
-        if (! $connection->getSchemaBuilder()->hasTable($table)) {
+        if (! $connection instanceof Connection || ! $connection->getSchemaBuilder()->hasTable($table)) {
             $this->warn("Notification log table [{$table}] does not exist; nothing was pruned.");
 
             return self::SUCCESS;

@@ -235,10 +235,6 @@ final class SuppressionList
         $unsubscribeReason = null;
 
         foreach ($rows as $row) {
-            if (! $row instanceof FormNotificationSuppression) {
-                continue;
-            }
-
             if (! $row->suppressesCategory($category)) {
                 continue;
             }
