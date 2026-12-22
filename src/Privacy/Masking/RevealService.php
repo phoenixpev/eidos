@@ -223,7 +223,7 @@ final class RevealService
 
         $this->dispatch(new FieldValueRevealed($log));
 
-        $maxExtensions = max(0, $this->readIntConfig('form-builder.privacy.masking.max_extensions', 10));
+        $maxExtensions = max(0, $this->readIntConfig('form-builder.privacy.masking.max_extensions', 3));
 
         return [
             'value' => $value,

@@ -125,15 +125,75 @@ final class LegalHoldService
         int|string|null $tenantId = null,
         ?CarbonImmutable $at = null,
     ): Collection {
-        $normalizedTenant = TenantContext::normalize($tenantId ?? $ref->tenantId);
+        return $this->matchingHoldsForChunk([$ref], $tenantId, $at)[0];
+    }
+
+    /**
+     * Batch-resolve active legal holds matching each record reference in a chunk.
+     *
+     * Fetches active holds once for the chunk, short-circuits when none exist,
+     * and runs a single bulk `form_subject_index` query only when at least one
+     * active hold has `scope_type = 'subject'`. Every ref's `$subjectHashes`
+     * are always honored directly even when `form_subject_index` has zero rows.
+     *
+     * Preserves the exact keys of `$refs`.
+     *
+     * @template TKey of array-key
+     *
+     * @param  array<TKey, LegalHoldSubjectRef>  $refs
+     * @return array<TKey, Collection<int, FormLegalHold>>
+     */
+    public function matchingHoldsForChunk(
+        array $refs,
+        int|string|null $tenantId = null,
+        ?CarbonImmutable $at = null,
+    ): array {
+        if ($refs === []) {
+            return [];
+        }
+
+        $fallbackTenant = TenantContext::normalize($tenantId);
+        /** @var array<TKey, Collection<int, FormLegalHold>> $results */
+        $results = [];
+        /** @var array<TKey, string|null> $refTenants */
+        $refTenants = [];
+        $hasNullTenant = false;
+        /** @var array<string, true> $nonNullTenantSet */
+        $nonNullTenantSet = [];
+
+        foreach ($refs as $key => $ref) {
+            /** @var Collection<int, FormLegalHold> $empty */
+            $empty = new Collection;
+            $results[$key] = $empty;
+
+            $resolvedTenant = TenantContext::normalize($ref->tenantId ?? $fallbackTenant);
+            $refTenants[$key] = $resolvedTenant;
+
+            if ($resolvedTenant === null) {
+                $hasNullTenant = true;
+            } else {
+                $nonNullTenantSet[$resolvedTenant] = true;
+            }
+        }
+
+        $nonNullTenants = array_keys($nonNullTenantSet);
         $query = FormLegalHold::query()->active($at);
 
-        if ($normalizedTenant !== null) {
-            $query->where(static function ($q) use ($normalizedTenant): void {
-                $q->where('tenant_id', $normalizedTenant)
-                    ->orWhere(static function ($tenantHold) use ($normalizedTenant): void {
+        if ($hasNullTenant && $nonNullTenants !== []) {
+            $query->where(static function ($q) use ($nonNullTenants): void {
+                $q->whereNull('tenant_id')
+                    ->orWhereIn('tenant_id', $nonNullTenants)
+                    ->orWhere(static function ($tenantHold) use ($nonNullTenants): void {
                         $tenantHold->where('scope_type', LegalHoldScope::TYPE_TENANT)
-                            ->where('scope_ref', $normalizedTenant);
+                            ->whereIn('scope_ref', $nonNullTenants);
+                    });
+            });
+        } elseif ($nonNullTenants !== []) {
+            $query->where(static function ($q) use ($nonNullTenants): void {
+                $q->whereIn('tenant_id', $nonNullTenants)
+                    ->orWhere(static function ($tenantHold) use ($nonNullTenants): void {
+                        $tenantHold->where('scope_type', LegalHoldScope::TYPE_TENANT)
+                            ->whereIn('scope_ref', $nonNullTenants);
                     });
             });
         } else {
@@ -143,50 +203,132 @@ final class LegalHoldService
         /** @var Collection<int, FormLegalHold> $activeHolds */
         $activeHolds = $query->get();
         if ($activeHolds->isEmpty()) {
-            return $activeHolds;
+            return $results;
         }
 
-        $subjectHashes = $ref->subjectHashes;
-        if ($subjectHashes === [] && $ref->resource !== null && $ref->recordId !== null) {
-            $indexQuery = FormSubjectIndex::query()
-                ->where('resource', $ref->resource)
-                ->where('record_id', $ref->recordId);
-
-            if ($normalizedTenant !== null) {
-                $indexQuery->where('tenant_id', $normalizedTenant);
-            } else {
-                $indexQuery->whereNull('tenant_id');
+        $hasSubjectHoldForNull = false;
+        /** @var array<string, true> $subjectHoldTenants */
+        $subjectHoldTenants = [];
+        foreach ($activeHolds as $hold) {
+            if ($hold->scope_type !== LegalHoldScope::TYPE_SUBJECT) {
+                continue;
             }
 
-            /** @var list<array{type: string, hash: string}> $loadedHashes */
-            $loadedHashes = $indexQuery->get(['identifier_type', 'identifier_hash'])
-                ->map(static fn (FormSubjectIndex $row): array => [
-                    'type' => $row->identifier_type,
-                    'hash' => $row->identifier_hash,
-                ])
-                ->values()
-                ->all();
-
-            $subjectHashes = $loadedHashes;
+            if ($hold->tenant_id === null) {
+                $hasSubjectHoldForNull = true;
+            } else {
+                $subjectHoldTenants[$hold->tenant_id] = true;
+            }
         }
 
-        $hashLookup = [];
-        foreach ($subjectHashes as $entry) {
-            $hashLookup[$entry['type'].'|'.$entry['hash']] = true;
+        /** @var array<string, array<string, true>> $indexHashLookups */
+        $indexHashLookups = [];
+
+        if ($hasSubjectHoldForNull || $subjectHoldTenants !== []) {
+            /** @var array<string, true> $chunkRecordIdSet */
+            $chunkRecordIdSet = [];
+            /** @var array<string, true> $chunkResourceSet */
+            $chunkResourceSet = [];
+            $queryNullTenantIndex = false;
+            /** @var array<string, true> $queryNonNullTenantIndex */
+            $queryNonNullTenantIndex = [];
+
+            foreach ($refs as $key => $ref) {
+                if ($ref->resource === null || $ref->recordId === null) {
+                    continue;
+                }
+
+                $refTenant = $refTenants[$key];
+                $needsLookup = $refTenant === null
+                    ? $hasSubjectHoldForNull
+                    : isset($subjectHoldTenants[$refTenant]);
+
+                if (! $needsLookup) {
+                    continue;
+                }
+
+                $chunkRecordIdSet[$ref->recordId] = true;
+                $chunkResourceSet[$ref->resource] = true;
+
+                if ($refTenant === null) {
+                    $queryNullTenantIndex = true;
+                } else {
+                    $queryNonNullTenantIndex[$refTenant] = true;
+                }
+            }
+
+            if ($chunkRecordIdSet !== []) {
+                $chunkIds = array_keys($chunkRecordIdSet);
+                $chunkResources = array_keys($chunkResourceSet);
+                $indexNonNullTenants = array_keys($queryNonNullTenantIndex);
+
+                foreach (array_chunk($chunkIds, 500) as $idBatch) {
+                    $indexQuery = FormSubjectIndex::query()
+                        ->whereIn('record_id', $idBatch)
+                        ->whereIn('resource', $chunkResources);
+
+                    if ($queryNullTenantIndex && $indexNonNullTenants !== []) {
+                        $indexQuery->where(static function ($q) use ($indexNonNullTenants): void {
+                            $q->whereNull('tenant_id')
+                                ->orWhereIn('tenant_id', $indexNonNullTenants);
+                        });
+                    } elseif ($indexNonNullTenants !== []) {
+                        $indexQuery->whereIn('tenant_id', $indexNonNullTenants);
+                    } else {
+                        $indexQuery->whereNull('tenant_id');
+                    }
+
+                    foreach ($indexQuery->get(['tenant_id', 'resource', 'record_id', 'identifier_type', 'identifier_hash']) as $row) {
+                        $compositeKey = self::recordIndexKey($row->tenant_id, $row->resource, $row->record_id);
+                        $indexHashLookups[$compositeKey][$row->identifier_type.'|'.$row->identifier_hash] = true;
+                    }
+                }
+            }
         }
 
-        /** @var Collection<int, FormLegalHold> $matched */
-        $matched = $activeHolds->filter(static function (FormLegalHold $hold) use ($ref, $normalizedTenant, $hashLookup): bool {
-            return match ($hold->scope_type) {
-                LegalHoldScope::TYPE_TENANT => $normalizedTenant !== null && $hold->scope_ref === $normalizedTenant,
-                LegalHoldScope::TYPE_FORM => $ref->formKey !== null && $hold->scope_ref === $ref->formKey,
-                LegalHoldScope::TYPE_SUBMISSION => $ref->submissionId !== null && $hold->scope_ref === $ref->submissionId,
-                LegalHoldScope::TYPE_SUBJECT => self::subjectHashesIntersect($hold->subject_hashes ?? [], $hashLookup),
-                default => false,
-            };
-        })->values();
+        foreach ($refs as $key => $ref) {
+            $refTenant = $refTenants[$key];
+            /** @var array<string, true> $hashLookup */
+            $hashLookup = [];
 
-        return $matched;
+            foreach ($ref->subjectHashes as $entry) {
+                $hashLookup[$entry['type'].'|'.$entry['hash']] = true;
+            }
+
+            if ($ref->resource !== null && $ref->recordId !== null) {
+                $compositeKey = self::recordIndexKey($refTenant, $ref->resource, $ref->recordId);
+                if (isset($indexHashLookups[$compositeKey])) {
+                    $hashLookup = $hashLookup + $indexHashLookups[$compositeKey];
+                }
+            }
+
+            /** @var Collection<int, FormLegalHold> $matched */
+            $matched = $activeHolds->filter(static function (FormLegalHold $hold) use ($ref, $refTenant, $hashLookup): bool {
+                if ($hold->scope_type === LegalHoldScope::TYPE_TENANT) {
+                    return $refTenant !== null && $hold->scope_ref === $refTenant;
+                }
+
+                if ($hold->tenant_id !== $refTenant) {
+                    return false;
+                }
+
+                return match ($hold->scope_type) {
+                    LegalHoldScope::TYPE_FORM => $ref->formKey !== null && $hold->scope_ref === $ref->formKey,
+                    LegalHoldScope::TYPE_SUBMISSION => $ref->submissionId !== null && $hold->scope_ref === $ref->submissionId,
+                    LegalHoldScope::TYPE_SUBJECT => self::subjectHashesIntersect($hold->subject_hashes ?? [], $hashLookup),
+                    default => false,
+                };
+            })->values();
+
+            $results[$key] = $matched;
+        }
+
+        return $results;
+    }
+
+    private static function recordIndexKey(?string $tenantId, string $resource, string $recordId): string
+    {
+        return ($tenantId ?? "\0")."\0".$resource."\0".$recordId;
     }
 
     /**
