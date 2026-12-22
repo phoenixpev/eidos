@@ -904,9 +904,8 @@ function instantiateTemplatePath(
         return '';
     }
     const templateSegs = templatePath.split('.');
-    const count = Math.min(templateSegs.length, concreteSegments.length);
     const out: string[] = [];
-    for (let i = 0; i < count; i += 1) {
+    for (let i = 0; i < templateSegs.length; i += 1) {
         const seg = templateSegs[i];
         out.push(seg === '*' ? (concreteSegments[i] ?? '*') : (seg ?? ''));
     }
