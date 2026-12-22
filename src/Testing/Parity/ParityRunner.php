@@ -97,7 +97,7 @@ final class ParityRunner
         } catch (\Throwable $e) {
             return [
                 'ok' => false,
-                'error' => 'E_PARSE',
+                'error' => 'E_INTERNAL',
                 'message' => $e->getMessage(),
             ];
         }
@@ -338,7 +338,7 @@ final class ParityRunner
      * @param  array<string, mixed>  $ast
      * @return array<string, mixed>
      */
-    private static function preserveAstOperandValues(array $ast, stdClass $rawAst): array
+    public static function preserveAstOperandValues(array $ast, stdClass $rawAst): array
     {
         if (array_key_exists('value', $ast) && property_exists($rawAst, 'value')) {
             $ast['value'] = $rawAst->value;

@@ -7,6 +7,8 @@ namespace Eidos\Forms\Engine;
 use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
 use Closure;
+use DateTimeInterface;
+use Eidos\Forms\Conditions\HiddenStateCleaner;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Formulas\FormulaAst;
 use Eidos\Forms\Logic\FunctionRegistry;
@@ -55,9 +57,174 @@ final readonly class EvaluationContext
         public int $maxRegexSubjectLength = Engine::MAX_REGEX_SUBJECT_LENGTH,
         public ?array $knownReferences = null,
     ) {
-        $resolvedNow = ($now ?? new CarbonImmutable('2026-01-15T12:00:00.000Z', 'UTC'))->setTimezone('UTC');
+        $resolvedNow = ($now ?? CarbonImmutable::now('UTC'))->setTimezone('UTC');
         $this->now = $resolvedNow;
         $this->nowMs = ((int) $resolvedNow->getTimestamp()) * 1000 + intdiv((int) $resolvedNow->microsecond, 1000);
+    }
+
+    /**
+     * Determine whether a runtime `$context` array enables Engine v2 condition evaluation.
+     *
+     * @param  array<string, mixed>  $context
+     */
+    public static function hasEngineV2Context(array $context): bool
+    {
+        $version = $context['engine_version'] ?? 1;
+        if ((is_int($version) || is_float($version) || (is_string($version) && is_numeric($version))) && (int) $version >= 2) {
+            return true;
+        }
+
+        foreach (array_keys($context) as $key) {
+            if ($key !== 'engine_version' && str_starts_with($key, 'engine_')) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Build an Engine v2 EvaluationContext from a runtime `$context` array.
+     *
+     * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $context
+     * @param  list<array<string, mixed>>  $frames
+     * @param  array<string, mixed>  $variables
+     * @param  (callable(string): bool)|null  $isHidden
+     */
+    public static function fromRuntimeContext(
+        array $state,
+        array $context = [],
+        array $frames = [],
+        array $variables = [],
+        ?string $locale = null,
+        ?string $defaultTimezone = null,
+        ?callable $isHidden = null,
+    ): self {
+        $rawTimezone = $context['engine_timezone'] ?? null;
+        $timezone = is_string($rawTimezone) && $rawTimezone !== ''
+            ? $rawTimezone
+            : ($defaultTimezone !== null && $defaultTimezone !== '' ? $defaultTimezone : 'UTC');
+
+        $rawLocale = $context['engine_locale'] ?? null;
+        $resolvedLocale = is_string($rawLocale) && $rawLocale !== ''
+            ? $rawLocale
+            : ($locale !== null && $locale !== '' ? $locale : 'en');
+
+        $now = null;
+        $rawNow = $context['engine_now'] ?? null;
+        if ($rawNow instanceof DateTimeInterface) {
+            $now = CarbonImmutable::instance($rawNow)->setTimezone('UTC');
+        } elseif (is_string($rawNow) && $rawNow !== '') {
+            $nowParsed = Dates::parse($rawNow, $timezone, 0);
+            if ($nowParsed !== null && $nowParsed['kind'] === 'datetime') {
+                $now = CarbonImmutable::createFromTimestampMsUTC($nowParsed['epochMs']);
+            } else {
+                $now = CarbonImmutable::parse($rawNow, 'UTC')->setTimezone('UTC');
+            }
+        }
+
+        /** @var array<string, LookupTable> $lookupTables */
+        $lookupTables = [];
+        $rawTables = $context['engine_lookup_tables'] ?? null;
+        if (is_array($rawTables)) {
+            foreach ($rawTables as $name => $spec) {
+                if (! is_string($name)) {
+                    continue;
+                }
+                if ($spec instanceof LookupTable) {
+                    $lookupTables[$name] = $spec;
+                } elseif (is_array($spec)) {
+                    /** @var array<string, mixed> $spec */
+                    $lookupTables[$name] = LookupTable::fromArray($name, $spec);
+                }
+            }
+        }
+
+        /** @var array<string, mixed> $contextVars */
+        $contextVars = [];
+        $rawContextVars = $context['engine_context_vars'] ?? null;
+        if (is_array($rawContextVars)) {
+            foreach ($rawContextVars as $key => $val) {
+                if (is_string($key)) {
+                    $contextVars[$key] = $val;
+                }
+            }
+        }
+
+        /** @var array<string, mixed> $userVars */
+        $userVars = [];
+        $rawUserVars = $context['engine_user_vars'] ?? null;
+        if (is_array($rawUserVars)) {
+            foreach ($rawUserVars as $key => $val) {
+                if (is_string($key)) {
+                    $userVars[$key] = $val;
+                }
+            }
+        }
+        if (! array_key_exists('authenticated', $userVars)) {
+            $userVars['authenticated'] = false;
+        }
+
+        /** @var array<string, bool> $serverFlags */
+        $serverFlags = [];
+        $rawFlags = $context['engine_server_flags'] ?? null;
+        if (is_array($rawFlags)) {
+            foreach ($rawFlags as $key => $val) {
+                if (is_string($key) && is_bool($val)) {
+                    $serverFlags[$key] = $val;
+                }
+            }
+        }
+
+        $computed = $variables;
+        if ($computed === []) {
+            $rawComputed = $context[HiddenStateCleaner::CONTEXT_VARIABLES_KEY] ?? null;
+            if (is_array($rawComputed)) {
+                /** @var array<string, mixed> $rawComputed */
+                $computed = $rawComputed;
+            }
+        }
+
+        $scope = null;
+        $rawScope = $context['engine_scope'] ?? null;
+        if (
+            is_array($rawScope)
+            && isset($rawScope['rowPath'], $rawScope['index'])
+            && is_string($rawScope['rowPath'])
+            && $rawScope['rowPath'] !== ''
+            && is_int($rawScope['index'])
+        ) {
+            /** @var array<string, mixed>|null $parent */
+            $parent = isset($rawScope['parent']) && is_array($rawScope['parent']) ? $rawScope['parent'] : null;
+            $scope = [
+                'rowPath' => $rawScope['rowPath'],
+                'index' => $rawScope['index'],
+                'parent' => $parent,
+            ];
+        } else {
+            $rawRowPath = $context['engine_row_path'] ?? null;
+            if (is_string($rawRowPath) && $rawRowPath !== '') {
+                $scope = self::buildScopeChain($rawRowPath);
+            }
+        }
+
+        $hiddenClosure = $isHidden !== null
+            ? ($isHidden instanceof Closure ? $isHidden : Closure::fromCallable($isHidden))
+            : null;
+
+        return new self(
+            state: $state,
+            scope: $scope,
+            computed: $computed,
+            variables: ['context' => $contextVars, 'user' => $userVars],
+            lookupTables: $lookupTables,
+            serverFlags: $serverFlags,
+            isHidden: $hiddenClosure,
+            timezone: $timezone,
+            locale: $resolvedLocale,
+            now: $now,
+        );
     }
 
     /**
@@ -200,6 +367,58 @@ final readonly class EvaluationContext
             allowServerOnly: (bool) ($env['allowServerOnly'] ?? false),
             knownReferences: $knownReferences,
         );
+    }
+
+    /**
+     * @param  array<string, mixed>  $state
+     */
+    public function withState(array $state): self
+    {
+        return new self(
+            state: $state,
+            scope: $this->scope,
+            computed: $this->computed,
+            variables: $this->variables,
+            lookupTables: $this->lookupTables,
+            serverFlags: $this->serverFlags,
+            isHidden: $this->isHidden,
+            timezone: $this->timezone,
+            locale: $this->locale,
+            now: $this->now,
+            localeData: $this->localeData,
+            functions: $this->functions,
+            allowServerOnly: $this->allowServerOnly,
+            namespaceResolvers: $this->namespaceResolvers,
+            logger: $this->logger,
+            maxRegexPatternLength: $this->maxRegexPatternLength,
+            maxRegexSubjectLength: $this->maxRegexSubjectLength,
+            knownReferences: $this->knownReferences,
+        );
+    }
+
+    /**
+     * Merge this EvaluationContext's runtime settings into a `$context` array so
+     * field/container `isVisible()` and `isRequired()` evaluate under Engine v2.
+     *
+     * @param  array<string, mixed>  $context
+     * @return array<string, mixed>
+     */
+    public function mergeIntoContext(array $context = []): array
+    {
+        $context['engine_version'] = 2;
+        $context['engine_timezone'] = $this->timezone;
+        $context['engine_locale'] = $this->locale;
+        $context['engine_now'] = $this->now;
+        $context['engine_lookup_tables'] = $this->lookupTables;
+        $context['engine_context_vars'] = $this->variables['context'];
+        $context['engine_user_vars'] = $this->variables['user'];
+        $context['engine_server_flags'] = $this->serverFlags;
+
+        if ($this->scope !== null) {
+            $context['engine_scope'] = $this->scope;
+        }
+
+        return $context;
     }
 
     public function withNow(CarbonInterface $now): self

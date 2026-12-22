@@ -10,6 +10,7 @@ use Eidos\Forms\Conditions\ConditionEvaluator;
 use Eidos\Forms\Conditions\HiddenStateCleaner;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\NodeContract;
+use Eidos\Forms\Engine\EvaluationContext;
 use Eidos\Forms\Enums\ClearWhenHidden;
 use Eidos\Forms\Enums\SoftValidationMode;
 use Eidos\Forms\Fields\Traits\HasPrivacy;
@@ -486,13 +487,29 @@ abstract class AbstractContainer implements ContainerContract
             $variables = $rawVariables;
         }
         $evaluator = new ConditionEvaluator;
+        $evalCtx = (
+            ($this->visibleCondition instanceof Condition || $this->hiddenCondition instanceof Condition)
+            && EvaluationContext::hasEngineV2Context($context)
+        )
+            ? EvaluationContext::fromRuntimeContext(
+                state: $state,
+                context: $context,
+                frames: $frames,
+                variables: $variables,
+            )
+            : null;
 
         if ($this->visibleCondition === false) {
             return false;
         }
 
-        if ($this->visibleCondition instanceof Condition && ! $evaluator->evaluate($this->visibleCondition, $state, $frames, $variables)) {
-            return false;
+        if ($this->visibleCondition instanceof Condition) {
+            $visible = $evalCtx !== null
+                ? $evaluator->evaluateV2($this->visibleCondition, $evalCtx)
+                : $evaluator->evaluate($this->visibleCondition, $state, $frames, $variables);
+            if (! $visible) {
+                return false;
+            }
         }
 
         if ($this->visibleCondition instanceof Closure && ! (bool) ($this->visibleCondition)($state, $context)) {
@@ -503,8 +520,13 @@ abstract class AbstractContainer implements ContainerContract
             return false;
         }
 
-        if ($this->hiddenCondition instanceof Condition && $evaluator->evaluate($this->hiddenCondition, $state, $frames, $variables)) {
-            return false;
+        if ($this->hiddenCondition instanceof Condition) {
+            $hidden = $evalCtx !== null
+                ? $evaluator->evaluateV2($this->hiddenCondition, $evalCtx)
+                : $evaluator->evaluate($this->hiddenCondition, $state, $frames, $variables);
+            if ($hidden) {
+                return false;
+            }
         }
 
         if ($this->hiddenCondition instanceof Closure && (bool) ($this->hiddenCondition)($state, $context)) {

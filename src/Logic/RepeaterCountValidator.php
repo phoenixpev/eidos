@@ -49,7 +49,7 @@ final class RepeaterCountValidator
 
         if ($actual !== $expected) {
             return [
-                'messageKey' => 'form-builder::logic.repeater_count_mismatch',
+                'messageKey' => 'form-builder::form-builder.logic.repeater_count_mismatch',
                 'expected' => $expected,
                 'actual' => $actual,
             ];

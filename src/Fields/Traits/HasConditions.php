@@ -10,6 +10,7 @@ use Eidos\Forms\Conditions\ConditionEvaluator;
 use Eidos\Forms\Conditions\HiddenStateCleaner;
 use Eidos\Forms\Contracts\ServerConditionContract;
 use Eidos\Forms\DataProviders\OptionItem;
+use Eidos\Forms\Engine\EvaluationContext;
 use Eidos\Forms\Enums\ClearWhenHidden;
 use Eidos\Forms\Logic\ServerConditionDefinition;
 use Eidos\Forms\Logic\ServerConditionPending;
@@ -398,6 +399,18 @@ trait HasConditions
             }
         }
 
-        return (new ConditionEvaluator)->evaluate($condition, $state, $frames, $variables);
+        $evaluator = new ConditionEvaluator;
+        if (EvaluationContext::hasEngineV2Context($context)) {
+            $evalCtx = EvaluationContext::fromRuntimeContext(
+                state: $state,
+                context: $context,
+                frames: $frames,
+                variables: $variables,
+            );
+
+            return $evaluator->evaluateV2($condition, $evalCtx);
+        }
+
+        return $evaluator->evaluate($condition, $state, $frames, $variables);
     }
 }

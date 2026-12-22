@@ -33,9 +33,27 @@ try {
         }
 
         $decoded = json_decode($trimmed, true);
+        $decodedRaw = json_decode($trimmed, false);
         if (! is_array($decoded)) {
             $response = ['ok' => false, 'error' => 'E_PARSE', 'message' => 'Invalid JSONL line.'];
         } else {
+            if ($decodedRaw instanceof stdClass) {
+                if (property_exists($decodedRaw, 'state') && $decodedRaw->state instanceof stdClass) {
+                    $decoded['state'] = get_object_vars($decodedRaw->state);
+                }
+                if (property_exists($decodedRaw, 'input')) {
+                    $decoded['input'] = $decodedRaw->input;
+                }
+                if (
+                    isset($decoded['ast']) && is_array($decoded['ast'])
+                    && property_exists($decodedRaw, 'ast') && $decodedRaw->ast instanceof stdClass
+                ) {
+                    /** @var array<string, mixed> $astArray */
+                    $astArray = $decoded['ast'];
+                    $decoded['ast'] = ParityRunner::preserveAstOperandValues($astArray, $decodedRaw->ast);
+                }
+            }
+
             /** @var array<string, mixed> $decoded */
             $response = $runner->evaluatePayload($decoded);
         }
