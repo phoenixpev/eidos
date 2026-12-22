@@ -177,6 +177,7 @@ describe('Wave4CIntegration', () => {
         resetBotClearanceCache();
         localStorage.clear();
         document.body.innerHTML = '';
+        document.head.querySelectorAll('meta[name="csrf-token"]').forEach((el) => el.remove());
     });
 
     afterEach(() => {
@@ -185,6 +186,7 @@ describe('Wave4CIntegration', () => {
         vi.restoreAllMocks();
         localStorage.clear();
         document.body.innerHTML = '';
+        document.head.querySelectorAll('meta[name="csrf-token"]').forEach((el) => el.remove());
     });
 
     it('exports all Wave 4C composables, components, and canonical headers from @/index', () => {
@@ -1040,13 +1042,13 @@ describe('Wave4CIntegration', () => {
         const timeoutPayloadPromise = rc.payload('submit');
         await vi.advanceTimersByTimeAsync(8_000);
         const timeoutPayload = await timeoutPayloadPromise;
-        expect(timeoutPayload.error).toBe('timeout');
+        expect('error' in timeoutPayload ? timeoutPayload.error : undefined).toBe('timeout');
 
         rcExec.mockImplementationOnce(() => {
             throw new Error('boom');
         });
         const netPayload = await rc.payload('submit');
-        expect(netPayload.error).toBe('network');
+        expect('error' in netPayload ? netPayload.error : undefined).toBe('network');
         rc.destroy?.();
         vi.useRealTimers();
 
