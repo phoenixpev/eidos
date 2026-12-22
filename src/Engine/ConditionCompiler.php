@@ -24,6 +24,7 @@ final class ConditionCompiler
     private const WINDOW_OPS = ['within_last_days', 'within_next_days'];
 
     /**
+     * @param  Condition|array<string, mixed>  $ast
      * @param  array<string, true>|null  $repeaterPaths  Optional allowlist of template repeater paths for E_NOT_REPEATER checks.
      * @return array<string, mixed>
      */
@@ -362,7 +363,7 @@ final class ConditionCompiler
             throw new InvalidConditionException('Quantifier [count] requires [value] or [valueField].');
         }
 
-        if (isset($node['where']) && $node['where'] !== null) {
+        if (isset($node['where'])) {
             if (! is_array($node['where'])) {
                 throw new InvalidConditionException('Quantifier [count] [where] must be a condition object.');
             }

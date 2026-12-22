@@ -137,10 +137,10 @@ final class ParityRunner
             foreach ($cases as $case) {
                 $since = $case['since'] ?? null;
                 $until = $case['until'] ?? null;
-                if (is_int($since) && Engine::VERSION < $since) {
+                if (is_int($since) && $since > Engine::VERSION) {
                     continue;
                 }
-                if (is_int($until) && Engine::VERSION > $until) {
+                if (is_int($until) && $until < Engine::VERSION) {
                     continue;
                 }
 
@@ -273,7 +273,7 @@ final class ParityRunner
         if (! str_contains($normalized, '**')) {
             $matched = glob($normalized);
 
-            return is_array($matched) ? array_values($matched) : [];
+            return is_array($matched) ? $matched : [];
         }
 
         [$prefix, $suffix] = explode('**', $normalized, 2);

@@ -40,7 +40,6 @@ final class RepeaterCountValidator
      * Return a composite validation error message key & params when row count diverges from target,
      * or null when valid.
      *
-     * @param  list<mixed>|null  $rows
      * @return array{messageKey: string, expected: int, actual: int}|null
      */
     public function validate(mixed $rows, mixed $effectiveSource, ?int $minItems = 0, ?int $maxItems = null): ?array

@@ -95,7 +95,7 @@ final class Dates
         if (preg_match(self::TIME_PATTERN, $value, $m) === 1) {
             $h = (int) $m[1];
             $min = (int) $m[2];
-            $sec = isset($m[3]) && $m[3] !== '' ? (int) $m[3] : 0;
+            $sec = isset($m[3]) ? (int) $m[3] : 0;
 
             if ($h > 23 || $min > 59 || $sec > 59) {
                 return null;
@@ -446,7 +446,7 @@ final class Dates
         $windowEnd = $localSec + 172800;
         $transitions = $tz->getTransitions($windowStart, $windowEnd);
 
-        if (! is_array($transitions) || $transitions === []) {
+        if ($transitions === []) {
             $offset = $tz->getOffset(new DateTimeImmutable('@'.$localSec));
 
             return $localSec - $offset;
