@@ -478,6 +478,40 @@ final class DestinationDispatcher
     }
 
     /**
+     * Match a concrete or tracking dot-path against excluded exact, ancestor prefix, or wildcard paths.
+     *
+     * @param  list<string>  $excludedPaths
+     */
+    public static function pathMatchesExcluded(string $field, array $excludedPaths): bool
+    {
+        if ($field === '' || $excludedPaths === []) {
+            return false;
+        }
+
+        foreach ($excludedPaths as $exclude) {
+            if ($exclude === '') {
+                continue;
+            }
+
+            if ($field === $exclude || str_starts_with($field, $exclude.'.')) {
+                return true;
+            }
+
+            if (! str_contains($exclude, '*')) {
+                continue;
+            }
+
+            $normalizedExclude = preg_replace('/\*+/', '*', $exclude) ?? $exclude;
+            $pattern = '/\A'.str_replace('\\*', '[^.]+', preg_quote($normalizedExclude, '/')).'(?:\.|\z)/';
+            if (preg_match($pattern, $field) === 1) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * @param  list<string>  $sensitivePaths
      */
     private function applyFieldPolicy(
@@ -486,7 +520,7 @@ final class DestinationDispatcher
         array $sensitivePaths,
     ): DestinationPayloadSnapshot {
         if ($payload->event === DestinationEvent::SubmissionErased) {
-            return $payload->withFilteredData([], []);
+            return $payload->withFilteredData([], [], files: []);
         }
 
         $toExclude = [];
@@ -509,9 +543,13 @@ final class DestinationDispatcher
         }
 
         $filteredData = PathResolver::forgetAtPaths($payload->data, $toExclude);
+        $filteredFiles = array_values(array_filter(
+            $payload->files,
+            static fn (array $file): bool => ! self::pathMatchesExcluded($file['field'], $toExclude),
+        ));
         $excluded = array_values(array_unique([...$payload->excludedFields, ...$toExclude]));
 
-        return $payload->withFilteredData($filteredData, $excluded);
+        return $payload->withFilteredData($filteredData, $excluded, files: $filteredFiles);
     }
 
     private function computeIdempotencyKey(?string $tenantId, string $endpointKey, DestinationPayloadSnapshot $payload): string

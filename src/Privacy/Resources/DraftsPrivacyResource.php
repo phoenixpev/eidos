@@ -611,11 +611,13 @@ final class DraftsPrivacyResource implements RetainableResourceContract, Subject
             $query->whereNull('tenant_id');
         }
 
+        $rows = $query->get(['id', 'tenant_id', 'form_key', 'subject_id']);
         /** @var array<int, string> $rowIds */
         $rowIds = [];
-        /** @var array<int, LegalHoldSubjectRef> $holdRefs */
-        $holdRefs = [];
-        foreach ($query->get(['id', 'tenant_id', 'form_key', 'subject_id']) as $idx => $row) {
+        /** @var list<array{idx: int, id: string, tenantId: string|null, formKey: string|null, subjectId: string|null}> $candidates */
+        $candidates = [];
+
+        foreach ($rows as $idx => $row) {
             $id = property_exists($row, 'id') && is_string($row->id) && $row->id !== '' ? $row->id : null;
             if ($id === null) {
                 continue;
@@ -626,13 +628,57 @@ final class DraftsPrivacyResource implements RetainableResourceContract, Subject
             $subjectId = property_exists($row, 'subject_id') && is_string($row->subject_id) && $row->subject_id !== '' ? $row->subject_id : null;
 
             $rowIds[$idx] = $id;
-            $holdRefs[$idx] = new LegalHoldSubjectRef(
-                tenantId: TenantContext::normalize($rowTenant),
-                formKey: $formKey,
-                submissionId: $subjectId,
-                subjectHashes: $ownerHashes,
+            $candidates[] = [
+                'idx' => $idx,
+                'id' => $id,
+                'tenantId' => TenantContext::normalize($rowTenant),
+                'formKey' => $formKey,
+                'subjectId' => $subjectId,
+            ];
+        }
+
+        /** @var array<string, list<array{type: string, hash: string}>> $indexedHashesByRecord */
+        $indexedHashesByRecord = [];
+        if ($rowIds !== []) {
+            foreach (array_chunk(array_values($rowIds), 500) as $idChunk) {
+                $indexRows = FormSubjectIndex::query()
+                    ->where('resource', self::RESOURCE_NAME)
+                    ->whereIn('record_id', $idChunk)
+                    ->when(
+                        $normalizedTenant !== null,
+                        static fn ($q) => $q->where('tenant_id', $normalizedTenant),
+                        static fn ($q) => $q->whereNull('tenant_id'),
+                    )
+                    ->get(['record_id', 'identifier_type', 'identifier_hash']);
+
+                foreach ($indexRows as $indexRow) {
+                    $indexedHashesByRecord[$indexRow->record_id][] = [
+                        'type' => $indexRow->identifier_type,
+                        'hash' => $indexRow->identifier_hash,
+                    ];
+                }
+            }
+        }
+
+        /** @var array<int, LegalHoldSubjectRef> $holdRefs */
+        $holdRefs = [];
+        foreach ($candidates as $candidate) {
+            /** @var array<string, array{type: string, hash: string}> $mergedHashes */
+            $mergedHashes = [];
+            foreach ($ownerHashes as $entry) {
+                $mergedHashes[$entry['type'].'|'.$entry['hash']] = $entry;
+            }
+            foreach ($indexedHashesByRecord[$candidate['id']] ?? [] as $entry) {
+                $mergedHashes[$entry['type'].'|'.$entry['hash']] = $entry;
+            }
+
+            $holdRefs[$candidate['idx']] = new LegalHoldSubjectRef(
+                tenantId: $candidate['tenantId'],
+                formKey: $candidate['formKey'],
+                submissionId: $candidate['subjectId'],
+                subjectHashes: array_values($mergedHashes),
                 resource: self::RESOURCE_NAME,
-                recordId: $id,
+                recordId: $candidate['id'],
             );
         }
 

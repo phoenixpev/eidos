@@ -7,9 +7,11 @@ namespace Eidos\Forms\Notifications;
 use Eidos\Forms\Notifications\Models\FormNotificationLog;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\View\Factory as ViewFactory;
+use Illuminate\Http\Request;
 use Illuminate\Mail\Attachment as MailAttachment;
 use Illuminate\Notifications\Messages\MailMessage;
 use Illuminate\Notifications\Notification;
+use Illuminate\Routing\UrlGenerator;
 use Symfony\Component\Mime\Email;
 
 /**
@@ -67,6 +69,7 @@ final class FormSubmissionNotification extends Notification
         public readonly ?string $tenantId = null,
         public readonly ?string $notificationLogId = null,
         public readonly bool $preEscaped = true,
+        public readonly ?string $unsubscribeOneClickUrl = null,
     ) {
         if ($this->localeCode !== null && $this->localeCode !== '') {
             $this->locale($this->localeCode);
@@ -116,6 +119,13 @@ final class FormSubmissionNotification extends Notification
             }
         }
 
+        $explicitOneClick = $this->unsubscribeOneClickUrl !== null && $this->unsubscribeOneClickUrl !== ''
+            ? $this->unsubscribeOneClickUrl
+            : null;
+        $oneClickUrl = $this->category === FormNotificationLog::CATEGORY_REMINDER
+            ? ($explicitOneClick ?? $this->deriveOneClickUnsubscribeUrl($this->unsubscribeUrl) ?? $this->unsubscribeUrl)
+            : $explicitOneClick;
+
         $viewData = [
             'ruleKey' => $this->ruleKey,
             'formKey' => $this->formKey,
@@ -132,6 +142,7 @@ final class FormSubmissionNotification extends Notification
             'pdfFallbackNotice' => $this->pdfFallbackNotice,
             'attachmentNotes' => $this->attachmentNotes,
             'unsubscribeUrl' => $this->unsubscribeUrl,
+            'unsubscribeOneClickUrl' => $oneClickUrl,
         ];
 
         $container = IlluminateContainer::getInstance();
@@ -182,8 +193,8 @@ final class FormSubmissionNotification extends Notification
             $message->attach($attachment);
         }
 
-        if ($this->unsubscribeUrl !== null && $this->unsubscribeUrl !== '' && $this->category === FormNotificationLog::CATEGORY_REMINDER) {
-            $unsubUrl = AnswerPipingRenderer::sanitizeSingleLine($this->unsubscribeUrl);
+        if ($oneClickUrl !== null && $oneClickUrl !== '' && $this->category === FormNotificationLog::CATEGORY_REMINDER) {
+            $unsubUrl = AnswerPipingRenderer::sanitizeSingleLine($oneClickUrl);
             if ($unsubUrl !== '') {
                 $message->withSymfonyMessage(static function (Email $email) use ($unsubUrl): void {
                     $headers = $email->getHeaders();
@@ -194,6 +205,68 @@ final class FormSubmissionNotification extends Notification
         }
 
         return $message;
+    }
+
+    private function deriveOneClickUnsubscribeUrl(?string $showUrl): ?string
+    {
+        if ($showUrl === null || $showUrl === '') {
+            return null;
+        }
+
+        $container = IlluminateContainer::getInstance();
+        if (! $container->bound('router') || ! $container->bound('url')) {
+            return null;
+        }
+
+        $router = $container->make('router');
+        if (
+            ! $router->has('form-builder.notifications.unsubscribe.show')
+            || ! $router->has('form-builder.notifications.unsubscribe.one-click')
+        ) {
+            return null;
+        }
+
+        $urlGenerator = $container->make('url');
+        if (! $urlGenerator instanceof UrlGenerator) {
+            return null;
+        }
+
+        $parsed = parse_url($showUrl);
+        if (! is_array($parsed) || ! isset($parsed['path'], $parsed['query'])) {
+            return null;
+        }
+
+        $expectedPath = parse_url($urlGenerator->route('form-builder.notifications.unsubscribe.show'), PHP_URL_PATH);
+        if (! is_string($expectedPath) || rtrim($parsed['path'], '/') !== rtrim($expectedPath, '/')) {
+            return null;
+        }
+
+        if (! $urlGenerator->hasValidSignature(Request::create($showUrl))) {
+            return null;
+        }
+
+        $query = [];
+        parse_str($parsed['query'], $query);
+        $emailHash = $query['email_hash'] ?? null;
+        $scope = $query['scope'] ?? null;
+        if (! is_string($emailHash) || preg_match('/\A[a-f0-9]{64}\z/', $emailHash) !== 1) {
+            return null;
+        }
+        if (! is_string($scope) || $scope === '') {
+            return null;
+        }
+
+        $params = [
+            'email_hash' => $emailHash,
+            'scope' => $scope,
+        ];
+
+        $tenantId = $query['tenant_id'] ?? null;
+        if (is_string($tenantId) && $tenantId !== '') {
+            $params['tenant_id'] = $tenantId;
+        }
+
+        return $urlGenerator->signedRoute('form-builder.notifications.unsubscribe.one-click', $params);
     }
 
     /**

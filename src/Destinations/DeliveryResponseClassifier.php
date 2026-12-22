@@ -141,6 +141,22 @@ final class DeliveryResponseClassifier
     {
         $message = strtolower($exception->getMessage());
 
+        $isResponseTooLarge = str_contains($message, 'curl error 23')
+            || str_contains($message, 'failed writing body')
+            || str_contains($message, 'failure writing output to destination')
+            || str_contains($message, 'response body exceeded')
+            || str_contains($message, 'response_too_large');
+
+        if ($isResponseTooLarge) {
+            return new DeliveryResult(
+                outcome: AttemptOutcome::Permanent,
+                latencyMs: max(0, $latencyMs),
+                errorCode: 'response_too_large',
+                errorMessage: 'Destination response body exceeded maximum allowed size.',
+                outcomeUncertain: true,
+            );
+        }
+
         $isTimeout = str_contains($message, 'timed out')
             || str_contains($message, 'curl error 28')
             || str_contains($message, 'operation timeout');

@@ -13,6 +13,7 @@ use Illuminate\Http\Client\PendingRequest;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\StreamInterface;
+use RuntimeException;
 
 final class DestinationHttpClientFactory
 {
@@ -76,9 +77,11 @@ final class DestinationHttpClientFactory
         ];
 
         $hasPsr7 = interface_exists(StreamInterface::class) && interface_exists(ResponseInterface::class);
+        $sink = null;
         if ($hasPsr7) {
             // Keep Guzzle on CurlHandler (do not set stream => true, which drops CURLOPT_RESOLVE/CURLOPT_PROXY).
-            $clientOptions['sink'] = new CappedBufferStream($maxResponseBytes);
+            $sink = new CappedBufferStream($maxResponseBytes);
+            $clientOptions['sink'] = $sink;
         }
 
         $isIpLiteral = filter_var($safe['host'], FILTER_VALIDATE_IP) !== false;
@@ -108,8 +111,8 @@ final class DestinationHttpClientFactory
 
         $client = $this->resolveHttpFactory()->withOptions($clientOptions);
         if ($hasPsr7) {
-            $client = $client->withMiddleware(static function (callable $handler) use ($maxResponseBytes): callable {
-                return new class($handler, $maxResponseBytes)
+            $client = $client->withMiddleware(static function (callable $handler) use ($maxResponseBytes, $sink): callable {
+                return new class($handler, $maxResponseBytes, $sink)
                 {
                     /** @var callable */
                     private $handler;
@@ -117,6 +120,7 @@ final class DestinationHttpClientFactory
                     public function __construct(
                         callable $handler,
                         private readonly int $maxResponseBytes,
+                        private readonly ?CappedBufferStream $sink,
                     ) {
                         $this->handler = $handler;
                     }
@@ -132,11 +136,18 @@ final class DestinationHttpClientFactory
                         }
 
                         $maxResponseBytes = $this->maxResponseBytes;
+                        $sink = $this->sink;
 
                         return $promise->then(
-                            static fn (mixed $response): mixed => $response instanceof ResponseInterface
-                                ? DestinationHttpClientFactory::capResponseBody($response, $maxResponseBytes)
-                                : $response,
+                            static function (mixed $response) use ($maxResponseBytes, $sink): mixed {
+                                if ($sink !== null && $sink->hasOverflowed()) {
+                                    throw new RuntimeException("Response body exceeded maximum allowed size of {$maxResponseBytes} bytes.");
+                                }
+
+                                return $response instanceof ResponseInterface
+                                    ? DestinationHttpClientFactory::capResponseBody($response, $maxResponseBytes)
+                                    : $response;
+                            },
                         );
                     }
                 };
@@ -151,18 +162,25 @@ final class DestinationHttpClientFactory
 
     public static function capResponseBody(ResponseInterface $response, int $maxResponseBytes): ResponseInterface
     {
+        $maxBytes = max(1, $maxResponseBytes);
         $body = $response->getBody();
         $size = $body->getSize();
-        if ($size !== null && $size <= $maxResponseBytes) {
+        if ($size !== null && $size <= $maxBytes) {
             return $response;
+        }
+
+        if ($size !== null && $size > $maxBytes) {
+            $body->close();
+
+            throw new RuntimeException("Response body exceeded maximum allowed size of {$maxBytes} bytes.");
         }
 
         if ($body->isSeekable()) {
             $body->rewind();
         }
 
-        $capped = new CappedBufferStream($maxResponseBytes);
-        $remaining = $maxResponseBytes;
+        $capped = new CappedBufferStream($maxBytes);
+        $remaining = $maxBytes;
         while ($remaining > 0 && ! $body->eof()) {
             $chunk = $body->read(min(8192, $remaining));
             if ($chunk === '') {
@@ -173,7 +191,11 @@ final class DestinationHttpClientFactory
         }
 
         if (! $body->eof()) {
+            $overflow = $remaining === 0 ? $body->read(1) : '';
             $body->close();
+            if ($overflow !== '') {
+                throw new RuntimeException("Response body exceeded maximum allowed size of {$maxBytes} bytes.");
+            }
         }
 
         $capped->rewind();
@@ -353,6 +375,7 @@ final class DestinationHttpClientFactory
         $allowedPorts = $this->intersectAllowedPorts(
             $configured['allowed_ports'] ?? [],
             $options['allowed_ports'] ?? [],
+            $globalAllowHttp,
         );
         if ($allowedPorts !== []) {
             $merged['allowed_ports'] = $allowedPorts;
@@ -453,14 +476,14 @@ final class DestinationHttpClientFactory
      *
      * @throws WebhookSecurityException
      */
-    private function intersectAllowedPorts(mixed $globalRaw, mixed $optionRaw): array
+    private function intersectAllowedPorts(mixed $globalRaw, mixed $optionRaw, bool $globalAllowHttp): array
     {
         $globalPorts = $this->extractPortList($globalRaw);
-        $optionPorts = $this->extractPortList($optionRaw);
-
         if ($globalPorts === []) {
-            return $optionPorts;
+            $globalPorts = $globalAllowHttp ? [80, 443] : [443];
         }
+
+        $optionPorts = $this->extractPortList($optionRaw);
 
         if ($optionPorts === []) {
             return $globalPorts;
