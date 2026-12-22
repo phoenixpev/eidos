@@ -756,8 +756,9 @@ async function save(): Promise<void> {
                                     !sessionRecovery.authMismatch.value
                                 );
                             }
+                            let refreshed: string | null = null;
                             if (status === 419 && csrfEndpoint) {
-                                await sessionRecovery.refreshCsrf();
+                                refreshed = await sessionRecovery.refreshCsrf();
                                 if (isDisposed || sessionRecovery.authMismatch.value) {
                                     return false;
                                 }
@@ -765,7 +766,7 @@ async function save(): Promise<void> {
                             if (refreshEndpoint) {
                                 return await sessionRecovery.recover();
                             }
-                            return status === 419 && Boolean(csrfEndpoint);
+                            return Boolean(refreshed);
                         };
 
                         void runRecover().then((recovered) => {
