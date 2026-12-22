@@ -5,10 +5,8 @@ declare(strict_types=1);
 namespace Eidos\Forms\Privacy\Resources;
 
 use Carbon\CarbonImmutable;
-use Eidos\Forms\Contracts\DraftDriverContract;
 use Eidos\Forms\Contracts\RetainableResourceContract;
 use Eidos\Forms\Contracts\SubjectDataResourceContract;
-use Eidos\Forms\Drivers\Draft\DraftManager;
 use Eidos\Forms\Privacy\Dsr\DsrExportWriter;
 use Eidos\Forms\Privacy\Dsr\ErasureOutcome;
 use Eidos\Forms\Privacy\Dsr\ErasurePlanItem;
@@ -545,17 +543,18 @@ final class GuestResumesPrivacyResource implements RetainableResourceContract, S
     private function purgeLinkedDraft(string $ownerKey, ?string $tenantId): void
     {
         try {
-            $container = $this->resolveContainer();
-            if (! $container->bound(DraftManager::class)) {
-                return;
-            }
+            $privacy = $this->resolvePrivacyManager();
+            $resource = $privacy->subjectResource(DraftsPrivacyResource::RESOURCE_NAME)
+                ?? $privacy->retainableResource(DraftsPrivacyResource::RESOURCE_NAME);
 
-            /** @var DraftManager $manager */
-            $manager = $container->make(DraftManager::class);
-            $driver = $manager->driver();
-            if ($driver instanceof DraftDriverContract) {
-                $driver->deleteForOwner($ownerKey, TenantContext::normalize($tenantId));
-            }
+            $draftsResource = $resource instanceof DraftsPrivacyResource
+                ? $resource
+                : new DraftsPrivacyResource(
+                    normalizer: $this->resolveNormalizer(),
+                    privacy: $privacy,
+                );
+
+            $draftsResource->deleteForOwner($ownerKey, TenantContext::normalize($tenantId));
         } catch (Throwable) {
             // Best-effort purge: linked draft may already have been deleted by DraftsPrivacyResource.
         }

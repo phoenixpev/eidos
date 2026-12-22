@@ -895,9 +895,22 @@ final class NotificationDispatcher
             : (is_string($mailFrom) ? $mailFrom : null);
         $fromName = is_array($mailFrom) && is_string($mailFrom['name'] ?? null) ? $mailFrom['name'] : null;
 
-        $unsubscribeUrl = ($channel === 'mail' && $rule->getCategory() === FormNotificationLog::CATEGORY_REMINDER)
-            ? $this->buildUnsubscribeUrl($recipientHash, $submission->form_key, $submission->tenant_id)
-            : null;
+        $unsubscribeShowUrl = null;
+        $unsubscribeOneClickUrl = null;
+        if ($channel === 'mail' && $rule->getCategory() === FormNotificationLog::CATEGORY_REMINDER) {
+            $unsubscribeShowUrl = $this->buildUnsubscribeUrl(
+                $recipientHash,
+                $submission->form_key,
+                $submission->tenant_id,
+                'form-builder.notifications.unsubscribe.show',
+            );
+            $unsubscribeOneClickUrl = $this->buildUnsubscribeUrl(
+                $recipientHash,
+                $submission->form_key,
+                $submission->tenant_id,
+                'form-builder.notifications.unsubscribe.one-click',
+            );
+        }
 
         return [
             'submissionReference' => $submission->reference,
@@ -910,7 +923,8 @@ final class NotificationDispatcher
             'viewUrl' => $rule->includesViewLink() ? $context->viewUrl : null,
             'editUrl' => $rule->includesEditLink() ? $context->editUrl : null,
             'inboxUrl' => $isStaff ? $context->inboxUrl : null,
-            'unsubscribeUrl' => $unsubscribeUrl,
+            'unsubscribeUrl' => $unsubscribeShowUrl ?? $unsubscribeOneClickUrl,
+            'unsubscribeOneClickUrl' => $unsubscribeOneClickUrl,
             'locale' => $locale,
             'mailer' => $mailerName,
             'fromAddress' => $fromAddress,
@@ -1161,8 +1175,12 @@ final class NotificationDispatcher
         return $log instanceof FormNotificationLog ? $log : null;
     }
 
-    private function buildUnsubscribeUrl(string $recipientHash, string $formKey, ?string $tenantId): ?string
-    {
+    private function buildUnsubscribeUrl(
+        string $recipientHash,
+        string $formKey,
+        ?string $tenantId,
+        string $routeName = 'form-builder.notifications.unsubscribe.show',
+    ): ?string {
         if (preg_match('/\A[a-f0-9]{64}\z/', $recipientHash) !== 1) {
             return null;
         }
@@ -1172,7 +1190,7 @@ final class NotificationDispatcher
         }
 
         $router = $this->container->make('router');
-        if (! $router->has('form-builder.notifications.unsubscribe.one-click')) {
+        if (! $router->has($routeName)) {
             return null;
         }
 
@@ -1190,7 +1208,7 @@ final class NotificationDispatcher
             $params['tenant_id'] = $tenantId;
         }
 
-        return URL::signedRoute('form-builder.notifications.unsubscribe.one-click', $params);
+        return URL::signedRoute($routeName, $params);
     }
 
     private function resolveLocale(

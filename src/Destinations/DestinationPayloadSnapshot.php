@@ -70,8 +70,9 @@ final readonly class DestinationPayloadSnapshot
     /**
      * @param  array<string, mixed>  $data
      * @param  list<string>  $excludedFields
+     * @param  list<array{field: string, index: int, disk: string, path: string, name: string, mime: string, size: int}>|null  $files
      */
-    public function withFilteredData(array $data, array $excludedFields): self
+    public function withFilteredData(array $data, array $excludedFields, ?array $files = null): self
     {
         return new self(
             event: $this->event,
@@ -87,7 +88,7 @@ final readonly class DestinationPayloadSnapshot
             locale: $this->locale,
             subjectRef: $this->subjectRef,
             subjectRevision: $this->subjectRevision,
-            files: $this->files,
+            files: $files ?? $this->files,
             excludedFields: $excludedFields,
             transition: $this->transition,
             meta: $this->meta,
