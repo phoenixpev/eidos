@@ -1,5 +1,8 @@
 <script lang="ts">
-import type { MaskedRemaskCause } from '../../../composables/useMaskedField';
+import type {
+    MaskedReasonMode,
+    MaskedRemaskCause,
+} from '../../../composables/useMaskedField';
 
 export interface FormMaskedValueProps {
     /** Concrete field path (e.g. `tax_id` or `items.2.passport_no`). */
@@ -22,6 +25,8 @@ export interface FormMaskedValueProps {
     hasValue?: boolean;
     /** Whether a justification reason modal is required prior to revealing. */
     reasonRequired?: boolean;
+    /** Reason collection mode (`'none'`, `'optional'`, or `'required'`). Overrides `reasonRequired` when set. */
+    reasonMode?: MaskedReasonMode;
     /** Minimum trimmed character length for a required reason (default 10). */
     reasonMinLength?: number;
     /** Seconds before an active reveal is automatically re-masked (default 30). */
@@ -141,6 +146,7 @@ const props = withDefaults(defineProps<FormMaskedValueProps>(), {
     revealable: true,
     hasValue: true,
     reasonRequired: false,
+    reasonMode: undefined,
     reasonMinLength: DEFAULT_REASON_MIN_LENGTH,
     remaskAfterSeconds: DEFAULT_REMASK_SECONDS,
     maxExtensions: DEFAULT_MAX_EXTENSIONS,
@@ -202,6 +208,12 @@ function clearCopyTimer(): void {
     copied.value = false;
 }
 
+const effectiveReasonMode = computed<MaskedReasonMode>(() =>
+    props.reasonMode ?? (props.reasonRequired ? 'required' : 'none'),
+);
+const isReasonRequired = computed<boolean>(() => effectiveReasonMode.value === 'required');
+const showsReasonDialog = computed<boolean>(() => effectiveReasonMode.value !== 'none');
+
 const masked = useMaskedField(() => props.path, {
     revealEndpoint: () => props.revealEndpoint,
     maskToken: () => props.maskToken,
@@ -210,7 +222,8 @@ const masked = useMaskedField(() => props.path, {
     locale: () => props.locale,
     revealable: () => props.revealable,
     hasValue: () => props.hasValue,
-    reasonRequired: () => props.reasonRequired,
+    reasonRequired: () => isReasonRequired.value,
+    reasonMode: () => effectiveReasonMode.value,
     reasonMinLength: () => props.reasonMinLength,
     remaskAfterSeconds: () => props.remaskAfterSeconds,
     maxExtensions: () => props.maxExtensions,
@@ -258,6 +271,28 @@ const minReasonLength = computed<number>(() =>
     Number.isFinite(props.reasonMinLength) && props.reasonMinLength >= 0
         ? Math.floor(props.reasonMinLength)
         : DEFAULT_REASON_MIN_LENGTH,
+);
+
+const reasonDescriptionText = computed<string>(() =>
+    isReasonRequired.value
+        ? 'Enter a reason to view this protected value. Your reason is recorded in the audit log.'
+        : 'Optionally enter a reason to view this protected value. If provided, your reason is recorded in the audit log.',
+);
+
+const reasonLabelText = computed<string>(() =>
+    isReasonRequired.value ? 'Reason' : 'Reason (optional)',
+);
+
+const reasonPlaceholderText = computed<string>(() =>
+    isReasonRequired.value
+        ? 'Describe why you need to view this value'
+        : 'Describe why you need to view this value (optional)',
+);
+
+const reasonHintText = computed<string>(() =>
+    isReasonRequired.value
+        ? `Minimum ${minReasonLength.value} ${minReasonLength.value === 1 ? 'character' : 'characters'}. Your reason is recorded.`
+        : 'Optional. If provided, your reason is recorded in the audit log.',
 );
 
 const reasonDescribedBy = computed<string>(() =>
@@ -343,7 +378,7 @@ function handleRevealClick(): void {
         return;
     }
     masked.clearError();
-    if (props.reasonRequired) {
+    if (showsReasonDialog.value) {
         reasonInput.value = '';
         reasonError.value = null;
         pendingReasonSubmit = false;
@@ -388,22 +423,24 @@ function handleReasonCancel(): void {
 
 function handleReasonSubmit(): void {
     const trimmed = reasonInput.value.trim();
-    if (trimmed.length === 0) {
-        reasonError.value = 'Please provide a reason before revealing this value.';
-        reasonTextareaRef.value?.focus();
-        return;
-    }
-    if (trimmed.length < minReasonLength.value) {
-        reasonError.value = `Please enter at least ${minReasonLength.value} characters.`;
-        reasonTextareaRef.value?.focus();
-        return;
+    if (isReasonRequired.value) {
+        if (trimmed.length === 0) {
+            reasonError.value = 'Please provide a reason before revealing this value.';
+            reasonTextareaRef.value?.focus();
+            return;
+        }
+        if (trimmed.length < minReasonLength.value) {
+            reasonError.value = `Please enter at least ${minReasonLength.value} characters.`;
+            reasonTextareaRef.value?.focus();
+            return;
+        }
     }
 
     pendingReasonSubmit = true;
     reasonError.value = null;
     reasonInput.value = '';
     reasonDialogOpen.value = false;
-    void runReveal(trimmed);
+    void runReveal(trimmed.length > 0 ? trimmed : undefined);
 }
 
 function handleExtend(): void {
@@ -713,7 +750,7 @@ onBeforeUnmount(() => {
                                 Reveal {{ props.label }}
                             </DialogTitle>
                             <DialogDescription class="text-sm text-fb-muted">
-                                Enter a reason to view this protected value. Your reason is recorded in the audit log.
+                                {{ reasonDescriptionText }}
                             </DialogDescription>
                         </div>
 
@@ -722,7 +759,7 @@ onBeforeUnmount(() => {
                                 :for="reasonInputId"
                                 class="block text-sm font-medium text-fb-foreground"
                             >
-                                Reason
+                                {{ reasonLabelText }}
                             </label>
                             <textarea
                                 :id="reasonInputId"
@@ -732,10 +769,10 @@ onBeforeUnmount(() => {
                                 :aria-describedby="reasonDescribedBy"
                                 :aria-invalid="reasonError ? 'true' : undefined"
                                 class="w-full rounded-[var(--radius-fb-input)] border border-fb-border bg-fb-surface px-3 py-2 text-sm text-fb-foreground placeholder:text-fb-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
-                                placeholder="Describe why you need to view this value"
+                                :placeholder="reasonPlaceholderText"
                             />
                             <p :id="reasonHintId" class="text-xs text-fb-muted">
-                                Minimum {{ minReasonLength }} {{ minReasonLength === 1 ? 'character' : 'characters' }}. Your reason is recorded.
+                                {{ reasonHintText }}
                             </p>
                             <p
                                 v-if="reasonError"

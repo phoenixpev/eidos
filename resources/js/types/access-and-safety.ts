@@ -65,6 +65,23 @@ export interface FieldDuplicateCheckSchema {
     live: boolean;
 }
 
+export type WarningActionMethod = 'get' | 'post';
+
+export interface WarningAction {
+    label: string;
+    url?: string | null;
+    method?: WarningActionMethod;
+    event?: string | null;
+    external?: boolean;
+}
+
+export interface WarningActionItem {
+    message: string;
+    action: WarningAction;
+}
+
+export type WarningActionMap = Record<string, WarningActionItem[]>;
+
 export type FormSessionReauthMode = 'popup' | 'modal' | 'redirect' | 'none';
 
 export type SessionRecoveryBannerKind =

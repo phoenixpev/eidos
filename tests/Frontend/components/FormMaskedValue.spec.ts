@@ -377,6 +377,81 @@ describe('FormMaskedValue', () => {
         expect(wrapper.get('output[data-slot="masked-revealed"]').text()).toBe('MED-RECORD-42');
     });
 
+    it('opens optional reason dialog for reasonMode="optional", allows blank submit, and forwards trimmed reason', async () => {
+        fetchMock
+            .mockResolvedValueOnce(
+                makeJsonResponse({
+                    value: 'OPT-SECRET-1',
+                    remaskAfterSeconds: 30,
+                    accessLogId: 'log_opt_1',
+                }),
+            )
+            .mockResolvedValueOnce(
+                makeJsonResponse({
+                    value: 'OPT-SECRET-2',
+                    remaskAfterSeconds: 30,
+                    accessLogId: 'log_opt_2',
+                }),
+            );
+
+        const wrapper = track(
+            mount(FormMaskedValue, {
+                attachTo: document.body,
+                props: {
+                    path: 'national_id',
+                    label: 'National ID',
+                    display: '•••• 1234',
+                    maskToken: 'mt_opt',
+                    revealEndpoint: '/forms/hr/fields/national_id/reveal',
+                    reasonRequired: false,
+                    reasonMode: 'optional',
+                    reasonMinLength: 10,
+                },
+            }),
+        );
+
+        // Blank submit succeeds without blocking or sending a reason field.
+        await wrapper.get('[data-slot="masked-reveal"]').trigger('click');
+        await flushUi();
+
+        let dialog = document.body.querySelector('[data-slot="masked-reason"]');
+        expect(dialog).not.toBeNull();
+        expect(dialog?.querySelector('label')?.textContent?.trim()).toBe('Reason (optional)');
+        dialog?.querySelector('form')?.dispatchEvent(new Event('submit', { cancelable: true }));
+        await flushUi();
+
+        expect(document.body.querySelector('[data-slot="masked-reason"]')).toBeNull();
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({
+            maskToken: 'mt_opt',
+        });
+        expect(wrapper.get('output[data-slot="masked-revealed"]').text()).toBe('OPT-SECRET-1');
+
+        // Re-mask, then submit a short provided reason -> trimmed and forwarded without min-length blocking.
+        await wrapper.get('[data-slot="masked-hide"]').trigger('click');
+        await flushUi();
+        await wrapper.get('[data-slot="masked-reveal"]').trigger('click');
+        await flushUi();
+
+        dialog = document.body.querySelector('[data-slot="masked-reason"]');
+        const textarea = dialog?.querySelector<HTMLTextAreaElement>('textarea');
+        if (textarea) {
+            textarea.value = '  Case #7  ';
+            textarea.dispatchEvent(new Event('input'));
+        }
+        await nextTick();
+        dialog?.querySelector('form')?.dispatchEvent(new Event('submit', { cancelable: true }));
+        await flushUi();
+
+        expect(document.body.querySelector('[data-slot="masked-reason"]')).toBeNull();
+        expect(fetchMock).toHaveBeenCalledTimes(2);
+        expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toEqual({
+            maskToken: 'mt_opt',
+            reason: 'Case #7',
+        });
+        expect(wrapper.get('output[data-slot="masked-revealed"]').text()).toBe('OPT-SECRET-2');
+    });
+
     it('renders server errors as plain text and keeps plaintext absent from the DOM', async () => {
         const xssPayload = '<img src=x onerror=alert(1)>';
         fetchMock.mockResolvedValueOnce(

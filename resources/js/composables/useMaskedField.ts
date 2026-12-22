@@ -34,6 +34,8 @@ export interface MaskedValue {
     display: string;
 }
 
+export type MaskedReasonMode = 'none' | 'optional' | 'required';
+
 export interface MaskedFieldConfig {
     display: string | null;
     maskToken: string | null;
@@ -42,7 +44,7 @@ export interface MaskedFieldConfig {
     remaskAfterSeconds: number;
     hasValue: boolean;
     revealEndpointTemplate?: string | null;
-    reasonMode?: 'none' | 'optional' | 'required';
+    reasonMode?: MaskedReasonMode;
     reasonMinLength?: number;
     maxExtensions?: number;
 }
@@ -103,6 +105,8 @@ export interface UseMaskedFieldOptions {
     hasValue?: MaybeRefOrGetter<boolean>;
     /** Whether a justification reason is required before revealing (default false). */
     reasonRequired?: MaybeRefOrGetter<boolean>;
+    /** Reason collection mode (`'none'`, `'optional'`, or `'required'`). Overrides `reasonRequired` when set. */
+    reasonMode?: MaybeRefOrGetter<MaskedReasonMode | undefined>;
     /** Minimum trimmed length for a required reveal reason (default 10). */
     reasonMinLength?: MaybeRefOrGetter<number>;
     /** Auto re-mask duration in seconds (default 30). */
@@ -627,7 +631,12 @@ export function useMaskedField(
             DEFAULT_REASON_MIN_LENGTH,
         );
         const trimmedReason = typeof reason === 'string' ? reason.trim() : '';
-        if (toValue(options.reasonRequired ?? false)) {
+        const rawReasonMode = toValue(options.reasonMode);
+        const isReasonRequired =
+            rawReasonMode !== undefined
+                ? rawReasonMode === 'required'
+                : toValue(options.reasonRequired ?? false);
+        if (isReasonRequired) {
             if (trimmedReason.length === 0) {
                 wipePlaintext();
                 _state.value = 'error';
