@@ -7,7 +7,17 @@ import type {
     WarningActionMap,
 } from './access-and-safety';
 import type { BotDetectionSchema } from './bot-detection';
+import type {
+    DisplayFormat,
+    EngineSchema,
+    LookupTableSpec,
+    NativeConstraints,
+    RepeaterCountFrom,
+    SchemaVariables,
+    ServerConditionSpec,
+} from './engine';
 import type { MaskedFieldSchema } from './privacy';
+import type { GuestResumeConfig, ReceiptEmailMeta } from './resume';
 import type {
     FileFieldScanSchema,
     TempUploadStatusResponse,
@@ -141,11 +151,14 @@ export type ActionType =
     | 'submit'
     | 'save_draft'
     | 'discard_draft'
+    | 'resume_later'
     | 'cancel'
     | 'reset'
     | 'next_step'
     | 'previous_step'
     | 'custom';
+
+export type NativeConstraintMode = 'hints' | 'browser' | 'off';
 
 export type ActionVariant =
     | 'primary'
@@ -467,6 +480,12 @@ export interface FieldSchema {
     masked?: MaskedFieldSchema | null;
     moderation?: FieldModerationSchema | null;
     duplicateCheck?: FieldDuplicateCheckSchema | null;
+    native?: NativeConstraints | null;
+    format?: DisplayFormat;
+    dependsOn?: string[];
+    emptyDisplay?: string;
+    announce?: 'polite' | 'off';
+    serverOnly?: boolean;
 }
 
 export interface ContainerSchema {
@@ -484,6 +503,11 @@ export interface ContainerSchema {
     conditions: ContainerConditions;
     props: Record<string, unknown>;
     children: SchemaNode[];
+    countFrom?: RepeaterCountFrom | null;
+}
+
+export interface RepeaterNode extends ContainerSchema {
+    countFrom?: RepeaterCountFrom | null;
 }
 
 export interface DisplaySchema {
@@ -661,6 +685,7 @@ export interface FormValidationConfig {
     endpoint: string;
     debounceMs: number;
     softMode?: SoftValidationMode;
+    validationMode?: NativeConstraintMode;
 }
 
 export interface FormAutosaveConfig {
@@ -821,6 +846,13 @@ export interface FormEndpointConfig {
     method: HttpMethod;
 }
 
+export interface FormResponseMeta {
+    variables?: Partial<SchemaVariables>;
+    serverConditions?: Record<string, boolean>;
+    calculated?: Record<string, unknown>;
+    receiptEmail?: ReceiptEmailMeta | null;
+}
+
 export interface FormSchema {
     id: string;
     version: number;
@@ -829,6 +861,7 @@ export interface FormSchema {
     structureHash?: string;
     contextToken: string;
     contextRefreshEndpoint?: string | null;
+    serverConditionsEndpoint?: string | null;
     errorBag: string;
     mode: FormMode;
     endpoint: FormEndpointConfig;
@@ -842,6 +875,13 @@ export interface FormSchema {
     schema: SchemaNode[];
     actions: ActionAreaSchema;
     computedVariables?: ComputedVariableSchema[];
+    engine?: EngineSchema | null;
+    variables?: SchemaVariables | null;
+    lookupTables?: Record<string, LookupTableSpec>;
+    serverConditions?: Record<string, ServerConditionSpec>;
+    evaluationOrder?: string[];
+    guestResume?: GuestResumeConfig | null;
+    meta?: FormResponseMeta | null;
     templates?: FormTemplatesConfig;
     revisions?: FormRevisionsConfig;
     dev?: FormDevConfig | null;
@@ -894,6 +934,7 @@ export interface FormReceiptPayload {
     actions?: ReceiptActionItem[];
     allowNewSubmission?: boolean;
     printable?: boolean;
+    receiptEmail?: ReceiptEmailMeta | null;
 }
 
 export interface FormFlashPayload {
@@ -912,6 +953,7 @@ export interface FormFlashPayload {
     info?: Record<string, string>;
     actionableErrors?: Record<string, ActionableErrorPayload[]>;
     warningActions?: WarningActionMap;
+    meta?: FormResponseMeta;
 }
 
 export interface FieldComponentProps<TValue = unknown> {

@@ -1,9 +1,149 @@
 import { MAX_REGEX_LENGTH, MAX_REGEX_SUBJECT_LENGTH } from '../registry/constants';
-import type { ConditionAst, ConditionLeaf, RepeaterRowScope } from '../types';
+import type {
+    ConditionAst,
+    ConditionAstV2,
+    ConditionLeaf,
+    EvaluateConditionV2Options,
+    EvaluationContext,
+    EvaluationScope,
+    RepeaterRowScope,
+} from '../types';
+import {
+    collectConditionV2Dependencies,
+    evaluateConditionV2,
+} from './conditions';
 import { getByPath, isSafeKey } from './path';
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const VARIABLE_REF_RE = /^\$([A-Za-z_][A-Za-z0-9_]*)$/;
+
+const V2_ONLY_OPS = new Set<string>([
+    'and',
+    'or',
+    'not',
+    'const',
+    'server',
+    'any',
+    'all',
+    'none',
+    'count',
+    'before',
+    'after',
+    'on_or_before',
+    'on_or_after',
+    'within_last_days',
+    'within_next_days',
+    'between',
+    'length_eq',
+    'length_gt',
+    'length_gte',
+    'length_lt',
+    'length_lte',
+]);
+
+export function isEvaluationContext(value: unknown): value is EvaluationContext {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+        return false;
+    }
+    const record = value as Record<string, unknown>;
+    return (
+        typeof record.state === 'object' &&
+        record.state !== null &&
+        typeof record.variables === 'object' &&
+        record.variables !== null &&
+        typeof record.engine === 'object' &&
+        record.engine !== null &&
+        typeof record.isHidden === 'function'
+    );
+}
+
+export function isV2ConditionAst(
+    condition: ConditionAst | ConditionAstV2 | null | undefined,
+): condition is ConditionAstV2 {
+    if (!condition || typeof condition !== 'object') {
+        return false;
+    }
+    if ('and' in condition) {
+        return condition.and.some((child) => isV2ConditionAst(child));
+    }
+    if ('or' in condition) {
+        return condition.or.some((child) => isV2ConditionAst(child));
+    }
+    if ('not' in condition) {
+        return isV2ConditionAst(condition.not);
+    }
+    const record = condition as unknown as Record<string, unknown>;
+    if (typeof record.op === 'string' && V2_ONLY_OPS.has(record.op)) {
+        return true;
+    }
+    return (
+        record.valueField !== undefined ||
+        record.ci !== undefined ||
+        record.flags !== undefined
+    );
+}
+
+export function toEvaluationScope(
+    rowScope: RepeaterRowScope | null | undefined,
+): EvaluationScope | undefined {
+    if (!rowScope) {
+        return undefined;
+    }
+    const parent = rowScope.parent ? toEvaluationScope(rowScope.parent) : undefined;
+    return {
+        rowPath: rowScope.path,
+        index: rowScope.index,
+        ...(parent !== undefined ? { parent } : {}),
+    };
+}
+
+export function normalizeToConditionAstV2(
+    condition: ConditionAst | ConditionAstV2,
+): ConditionAstV2 {
+    if ('and' in condition) {
+        return {
+            op: 'and',
+            rules: condition.and.map((child) => normalizeToConditionAstV2(child)),
+        };
+    }
+    if ('or' in condition) {
+        return {
+            op: 'or',
+            rules: condition.or.map((child) => normalizeToConditionAstV2(child)),
+        };
+    }
+    if ('not' in condition) {
+        return {
+            op: 'not',
+            rule: normalizeToConditionAstV2(condition.not),
+        };
+    }
+    return condition as ConditionAstV2;
+}
+
+function buildDefaultEvaluationContext(
+    state: Record<string, unknown>,
+    rowScope: RepeaterRowScope | null,
+    variables: Record<string, unknown>,
+): EvaluationContext {
+    return {
+        state,
+        scope: toEvaluationScope(rowScope),
+        computed: variables,
+        variables: {
+            context: {},
+            user: { authenticated: false },
+        },
+        lookupTables: {},
+        serverFlags: {},
+        isHidden: () => false,
+        engine: {
+            timezone: 'UTC',
+            locale: 'en',
+            now: () => Date.now(),
+        },
+    };
+}
 
 function readVariable(variables: Record<string, unknown>, name: string): unknown {
     if (!isSafeKey(name) || !Object.prototype.hasOwnProperty.call(variables, name)) {
@@ -187,42 +327,92 @@ function evaluateLeaf(
 
 /**
  * Evaluates a Condition AST node against form `state`, optional repeater `rowScope`,
- * and optional computed `variables` (for `$varName` references).
- * Parity-locked with PHP `Eidos\Forms\Conditions\ConditionEvaluator` (Spec §6.1, Addendum §3.1.6).
+ * and optional computed `variables` (for `$varName` references) using legacy v1
+ * semantics when given raw state, or delegates to normative Engine v2 when given
+ * an `EvaluationContext` or a v2 AST node (`{ op: 'and'|'or'|'not' }`, quantifiers,
+ * date/length operators, `valueField`, `ci`, `flags`, `const`, `server`).
+ * Parity-locked with PHP `Eidos\Forms\Conditions\ConditionEvaluator`.
  */
 export function evaluateCondition(
-    condition: ConditionAst | null | undefined,
+    condition: ConditionAst | ConditionAstV2 | null | undefined,
+    context: EvaluationContext,
+    options?: EvaluateConditionV2Options,
+): boolean;
+export function evaluateCondition(
+    condition: ConditionAst | ConditionAstV2 | null | undefined,
     state: Record<string, unknown>,
-    rowScope: RepeaterRowScope | null = null,
+    rowScope?: RepeaterRowScope | null,
+    defaultWhenNull?: boolean,
+    variables?: Record<string, unknown>,
+): boolean;
+export function evaluateCondition(
+    condition: ConditionAst | ConditionAstV2 | null | undefined,
+    stateOrContext: Record<string, unknown> | EvaluationContext,
+    rowScopeOrOptions: RepeaterRowScope | null | EvaluateConditionV2Options | undefined = null,
     defaultWhenNull = true,
     variables: Record<string, unknown> = {},
 ): boolean {
     if (!condition) {
-        return defaultWhenNull;
+        return isEvaluationContext(stateOrContext) ? true : defaultWhenNull;
+    }
+
+    if (isEvaluationContext(stateOrContext)) {
+        const v2Options =
+            rowScopeOrOptions &&
+            typeof rowScopeOrOptions === 'object' &&
+            'onUnknownOperator' in rowScopeOrOptions
+                ? rowScopeOrOptions
+                : undefined;
+        return evaluateConditionV2(
+            normalizeToConditionAstV2(condition),
+            stateOrContext,
+            v2Options,
+        );
+    }
+
+    const rowScope =
+        rowScopeOrOptions &&
+        typeof rowScopeOrOptions === 'object' &&
+        'path' in rowScopeOrOptions &&
+        'index' in rowScopeOrOptions
+            ? rowScopeOrOptions
+            : null;
+
+    if (isV2ConditionAst(condition)) {
+        return evaluateConditionV2(
+            normalizeToConditionAstV2(condition),
+            buildDefaultEvaluationContext(stateOrContext, rowScope, variables),
+        );
     }
 
     if ('and' in condition) {
         return condition.and.every((child) =>
-            evaluateCondition(child, state, rowScope, true, variables),
+            evaluateCondition(child, stateOrContext, rowScope, true, variables),
         );
     }
 
     if ('or' in condition) {
         return condition.or.some((child) =>
-            evaluateCondition(child, state, rowScope, false, variables),
+            evaluateCondition(child, stateOrContext, rowScope, false, variables),
         );
     }
 
     if ('not' in condition) {
-        return !evaluateCondition(condition.not, state, rowScope, true, variables);
+        return !evaluateCondition(condition.not, stateOrContext, rowScope, true, variables);
     }
 
-    return evaluateLeaf(condition, state, rowScope, variables);
+    return evaluateLeaf(condition, stateOrContext, rowScope, variables);
 }
 
-export function collectConditionDependencies(condition: ConditionAst | null | undefined): string[] {
+export function collectConditionDependencies(
+    condition: ConditionAst | ConditionAstV2 | null | undefined,
+): string[] {
     if (!condition) {
         return [];
+    }
+
+    if (isV2ConditionAst(condition)) {
+        return collectConditionV2Dependencies(normalizeToConditionAstV2(condition));
     }
 
     const deps = new Set<string>();
