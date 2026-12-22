@@ -1,0 +1,634 @@
+{
+  "format": "fb-parity/1",
+  "suite": "conditions/server-node",
+  "engineVersion": 2,
+  "cases": [
+    {
+      "id": "srv-true",
+      "kind": "condition",
+      "ast": {
+        "op": "server",
+        "key": "approved"
+      },
+      "state": {},
+      "expect": true,
+      "env": {
+        "serverFlags": {
+          "approved": true
+        }
+      }
+    },
+    {
+      "id": "srv-false",
+      "kind": "condition",
+      "ast": {
+        "op": "server",
+        "key": "approved"
+      },
+      "state": {},
+      "expect": false,
+      "env": {
+        "serverFlags": {
+          "approved": false
+        }
+      }
+    },
+    {
+      "id": "srv-missing-false",
+      "kind": "condition",
+      "ast": {
+        "op": "server",
+        "key": "unknown_flag"
+      },
+      "state": {},
+      "expect": false,
+      "env": {
+        "serverFlags": {
+          "approved": true
+        }
+      }
+    },
+    {
+      "id": "srv-empty-flags",
+      "kind": "condition",
+      "ast": {
+        "op": "server",
+        "key": "approved"
+      },
+      "state": {},
+      "expect": false
+    },
+    {
+      "id": "srv-not-true",
+      "kind": "condition",
+      "ast": {
+        "op": "not",
+        "rule": {
+          "op": "server",
+          "key": "approved"
+        }
+      },
+      "state": {},
+      "expect": false,
+      "env": {
+        "serverFlags": {
+          "approved": true
+        }
+      }
+    },
+    {
+      "id": "srv-not-missing",
+      "kind": "condition",
+      "ast": {
+        "op": "not",
+        "rule": {
+          "op": "server",
+          "key": "missing"
+        }
+      },
+      "state": {},
+      "expect": true
+    },
+    {
+      "id": "srv-and-both-true",
+      "kind": "condition",
+      "ast": {
+        "op": "and",
+        "rules": [
+          {
+            "op": "server",
+            "key": "a"
+          },
+          {
+            "op": "equals",
+            "field": "x",
+            "value": 1
+          }
+        ]
+      },
+      "state": {
+        "x": 1
+      },
+      "expect": true,
+      "env": {
+        "serverFlags": {
+          "a": true
+        }
+      }
+    },
+    {
+      "id": "srv-and-flag-false",
+      "kind": "condition",
+      "ast": {
+        "op": "and",
+        "rules": [
+          {
+            "op": "server",
+            "key": "a"
+          },
+          {
+            "op": "equals",
+            "field": "x",
+            "value": 1
+          }
+        ]
+      },
+      "state": {
+        "x": 1
+      },
+      "expect": false,
+      "env": {
+        "serverFlags": {
+          "a": false
+        }
+      }
+    },
+    {
+      "id": "srv-or-flag-true",
+      "kind": "condition",
+      "ast": {
+        "op": "or",
+        "rules": [
+          {
+            "op": "equals",
+            "field": "x",
+            "value": 9
+          },
+          {
+            "op": "server",
+            "key": "bypass"
+          }
+        ]
+      },
+      "state": {
+        "x": 1
+      },
+      "expect": true,
+      "env": {
+        "serverFlags": {
+          "bypass": true
+        }
+      }
+    },
+    {
+      "id": "srv-or-both-false",
+      "kind": "condition",
+      "ast": {
+        "op": "or",
+        "rules": [
+          {
+            "op": "server",
+            "key": "f1"
+          },
+          {
+            "op": "server",
+            "key": "f2"
+          }
+        ]
+      },
+      "state": {},
+      "expect": false,
+      "env": {
+        "serverFlags": {
+          "f1": false,
+          "f2": false
+        }
+      }
+    },
+    {
+      "id": "srv-scoped-row-override-true",
+      "kind": "condition",
+      "ast": {
+        "op": "server",
+        "key": "ok"
+      },
+      "state": {
+        "items": [
+          {
+            "code": "A"
+          },
+          {
+            "code": "B"
+          },
+          {
+            "code": "C"
+          }
+        ]
+      },
+      "expect": true,
+      "env": {
+        "scope": {
+          "row": "items.1"
+        },
+        "serverFlags": {
+          "ok": false,
+          "ok@items.1": true
+        }
+      }
+    },
+    {
+      "id": "srv-scoped-row-override-false",
+      "kind": "condition",
+      "ast": {
+        "op": "server",
+        "key": "ok"
+      },
+      "state": {
+        "items": [
+          {
+            "code": "A"
+          },
+          {
+            "code": "B"
+          },
+          {
+            "code": "C"
+          }
+        ]
+      },
+      "expect": false,
+      "env": {
+        "scope": {
+          "row": "items.1"
+        },
+        "serverFlags": {
+          "ok": true,
+          "ok@items.1": false
+        }
+      }
+    },
+    {
+      "id": "srv-scoped-row-fallback",
+      "kind": "condition",
+      "ast": {
+        "op": "server",
+        "key": "ok"
+      },
+      "state": {
+        "items": [
+          {
+            "code": "A"
+          },
+          {
+            "code": "B"
+          },
+          {
+            "code": "C"
+          }
+        ]
+      },
+      "expect": true,
+      "env": {
+        "scope": {
+          "row": "items.2"
+        },
+        "serverFlags": {
+          "ok": true,
+          "ok@items.1": false
+        }
+      }
+    },
+    {
+      "id": "srv-in-any-hit",
+      "kind": "condition",
+      "ast": {
+        "op": "any",
+        "field": "items",
+        "where": {
+          "op": "server",
+          "key": "elig"
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "code": "A"
+          },
+          {
+            "code": "B"
+          },
+          {
+            "code": "C"
+          }
+        ]
+      },
+      "expect": true,
+      "env": {
+        "serverFlags": {
+          "elig@items.1": true
+        }
+      }
+    },
+    {
+      "id": "srv-in-any-miss",
+      "kind": "condition",
+      "ast": {
+        "op": "any",
+        "field": "items",
+        "where": {
+          "op": "server",
+          "key": "elig"
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "code": "A"
+          },
+          {
+            "code": "B"
+          },
+          {
+            "code": "C"
+          }
+        ]
+      },
+      "expect": false,
+      "env": {
+        "serverFlags": {
+          "elig@items.9": true
+        }
+      }
+    },
+    {
+      "id": "srv-in-all-true",
+      "kind": "condition",
+      "ast": {
+        "op": "all",
+        "field": "items",
+        "where": {
+          "op": "server",
+          "key": "elig"
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "code": "A"
+          },
+          {
+            "code": "B"
+          },
+          {
+            "code": "C"
+          }
+        ]
+      },
+      "expect": true,
+      "env": {
+        "serverFlags": {
+          "elig": true
+        }
+      }
+    },
+    {
+      "id": "srv-in-all-one-false",
+      "kind": "condition",
+      "ast": {
+        "op": "all",
+        "field": "items",
+        "where": {
+          "op": "server",
+          "key": "elig"
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "code": "A"
+          },
+          {
+            "code": "B"
+          },
+          {
+            "code": "C"
+          }
+        ]
+      },
+      "expect": false,
+      "env": {
+        "serverFlags": {
+          "elig": true,
+          "elig@items.2": false
+        }
+      }
+    },
+    {
+      "id": "srv-in-none-true",
+      "kind": "condition",
+      "ast": {
+        "op": "none",
+        "field": "items",
+        "where": {
+          "op": "server",
+          "key": "bad"
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "code": "A"
+          },
+          {
+            "code": "B"
+          },
+          {
+            "code": "C"
+          }
+        ]
+      },
+      "expect": true,
+      "env": {
+        "serverFlags": {
+          "bad": false
+        }
+      }
+    },
+    {
+      "id": "srv-in-none-false",
+      "kind": "condition",
+      "ast": {
+        "op": "none",
+        "field": "items",
+        "where": {
+          "op": "server",
+          "key": "bad"
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "code": "A"
+          },
+          {
+            "code": "B"
+          },
+          {
+            "code": "C"
+          }
+        ]
+      },
+      "expect": false,
+      "env": {
+        "serverFlags": {
+          "bad": false,
+          "bad@items.0": true
+        }
+      }
+    },
+    {
+      "id": "srv-in-count-2",
+      "kind": "condition",
+      "ast": {
+        "op": "count",
+        "field": "items",
+        "cmp": "equals",
+        "value": 2,
+        "where": {
+          "op": "server",
+          "key": "elig"
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "code": "A"
+          },
+          {
+            "code": "B"
+          },
+          {
+            "code": "C"
+          }
+        ]
+      },
+      "expect": true,
+      "env": {
+        "serverFlags": {
+          "elig@items.0": true,
+          "elig@items.2": true
+        }
+      }
+    },
+    {
+      "id": "srv-in-count-fallback-minus-one",
+      "kind": "condition",
+      "ast": {
+        "op": "count",
+        "field": "items",
+        "cmp": "equals",
+        "value": 2,
+        "where": {
+          "op": "server",
+          "key": "elig"
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "code": "A"
+          },
+          {
+            "code": "B"
+          },
+          {
+            "code": "C"
+          }
+        ]
+      },
+      "expect": true,
+      "env": {
+        "serverFlags": {
+          "elig": true,
+          "elig@items.1": false
+        }
+      }
+    },
+    {
+      "id": "srv-dotted-key",
+      "kind": "condition",
+      "ast": {
+        "op": "server",
+        "key": "quota.available"
+      },
+      "state": {},
+      "expect": true,
+      "env": {
+        "serverFlags": {
+          "quota.available": true
+        }
+      }
+    },
+    {
+      "id": "srv-hyphen-key",
+      "kind": "condition",
+      "ast": {
+        "op": "server",
+        "key": "is-vip"
+      },
+      "state": {},
+      "expect": true,
+      "env": {
+        "serverFlags": {
+          "is-vip": true
+        }
+      }
+    },
+    {
+      "id": "srv-and-const",
+      "kind": "condition",
+      "ast": {
+        "op": "and",
+        "rules": [
+          {
+            "op": "const",
+            "value": true
+          },
+          {
+            "op": "server",
+            "key": "ready"
+          }
+        ]
+      },
+      "state": {},
+      "expect": true,
+      "env": {
+        "serverFlags": {
+          "ready": true
+        }
+      }
+    },
+    {
+      "id": "srv-deep-scoped",
+      "kind": "condition",
+      "ast": {
+        "op": "any",
+        "field": "orders",
+        "where": {
+          "op": "any",
+          "field": "$.lines",
+          "where": {
+            "op": "server",
+            "key": "ok"
+          }
+        }
+      },
+      "state": {
+        "orders": [
+          {
+            "lines": [
+              {},
+              {}
+            ]
+          }
+        ]
+      },
+      "expect": true,
+      "env": {
+        "serverFlags": {
+          "ok@orders.0.lines.1": true
+        }
+      }
+    }
+  ]
+}

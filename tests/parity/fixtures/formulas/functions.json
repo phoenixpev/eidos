@@ -1,0 +1,3421 @@
+{
+  "format": "fb-parity/1",
+  "suite": "formulas/functions",
+  "engineVersion": 2,
+  "cases": [
+    {
+      "id": "fn-abs-1",
+      "kind": "formula",
+      "expression": "abs(-7)",
+      "state": {},
+      "expect": 7
+    },
+    {
+      "id": "fn-abs-2",
+      "kind": "formula",
+      "expression": "ABS(7)",
+      "state": {},
+      "expect": 7
+    },
+    {
+      "id": "fn-abs-3",
+      "kind": "formula",
+      "expression": "abs(-0.001)",
+      "state": {},
+      "expect": 0.001
+    },
+    {
+      "id": "fn-abs-4",
+      "kind": "formula",
+      "expression": "abs('-12.5')",
+      "state": {},
+      "expect": 12.5
+    },
+    {
+      "id": "fn-abs-5",
+      "kind": "formula",
+      "expression": "abs('abc')",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "fn-adddays-1",
+      "kind": "formula",
+      "expression": "addDays('2026-06-15', 10)",
+      "state": {},
+      "expect": "2026-06-25"
+    },
+    {
+      "id": "fn-adddays-2",
+      "kind": "formula",
+      "expression": "add_days('2026-06-15', -15)",
+      "state": {},
+      "expect": "2026-05-31"
+    },
+    {
+      "id": "fn-adddays-3",
+      "kind": "formula",
+      "expression": "ADDDAYS('2024-02-28', 1)",
+      "state": {},
+      "expect": "2024-02-29"
+    },
+    {
+      "id": "fn-adddays-4",
+      "kind": "formula",
+      "expression": "addDays('2026-02-28', 1)",
+      "state": {},
+      "expect": "2026-03-01"
+    },
+    {
+      "id": "fn-adddays-5",
+      "kind": "formula",
+      "expression": "addDays('bad', 1)",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "fn-avg-1",
+      "kind": "formula",
+      "expression": "avg(10, 20, 30)",
+      "state": {},
+      "expect": 20
+    },
+    {
+      "id": "fn-avg-2",
+      "kind": "formula",
+      "expression": "AVG(items.*.price)",
+      "state": {
+        "items": [
+          {
+            "name": "Alpha",
+            "price": 10,
+            "qty": 2
+          },
+          {
+            "name": "Beta",
+            "price": 25,
+            "qty": 1
+          },
+          {
+            "name": "Gamma",
+            "price": 5,
+            "qty": null
+          }
+        ],
+        "sparse": [
+          10,
+          null,
+          "",
+          "20",
+          "bad",
+          30
+        ],
+        "empty": [],
+        "dash-field": 77
+      },
+      "expect": 13.333333333333334
+    },
+    {
+      "id": "fn-avg-3",
+      "kind": "formula",
+      "expression": "avg(sparse)",
+      "state": {
+        "items": [
+          {
+            "name": "Alpha",
+            "price": 10,
+            "qty": 2
+          },
+          {
+            "name": "Beta",
+            "price": 25,
+            "qty": 1
+          },
+          {
+            "name": "Gamma",
+            "price": 5,
+            "qty": null
+          }
+        ],
+        "sparse": [
+          10,
+          null,
+          "",
+          "20",
+          "bad",
+          30
+        ],
+        "empty": [],
+        "dash-field": 77
+      },
+      "expect": 20
+    },
+    {
+      "id": "fn-avg-4",
+      "kind": "formula",
+      "expression": "avg(empty)",
+      "state": {
+        "items": [
+          {
+            "name": "Alpha",
+            "price": 10,
+            "qty": 2
+          },
+          {
+            "name": "Beta",
+            "price": 25,
+            "qty": 1
+          },
+          {
+            "name": "Gamma",
+            "price": 5,
+            "qty": null
+          }
+        ],
+        "sparse": [
+          10,
+          null,
+          "",
+          "20",
+          "bad",
+          30
+        ],
+        "empty": [],
+        "dash-field": 77
+      },
+      "expect": null
+    },
+    {
+      "id": "fn-avg-5",
+      "kind": "formula",
+      "expression": "avg(null, null)",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "fn-avg-6",
+      "kind": "formula",
+      "expression": "avg('10', 20, 'skip', 30)",
+      "state": {},
+      "expect": 20
+    },
+    {
+      "id": "fn-ceil-1",
+      "kind": "formula",
+      "expression": "ceil(1.01)",
+      "state": {},
+      "expect": 2
+    },
+    {
+      "id": "fn-ceil-2",
+      "kind": "formula",
+      "expression": "CEIL(-1.01)",
+      "state": {},
+      "expect": -1
+    },
+    {
+      "id": "fn-ceil-3",
+      "kind": "formula",
+      "expression": "ceil(0)",
+      "state": {},
+      "expect": 0
+    },
+    {
+      "id": "fn-ceil-4",
+      "kind": "formula",
+      "expression": "ceil('4.2')",
+      "state": {},
+      "expect": 5
+    },
+    {
+      "id": "fn-ceil-5",
+      "kind": "formula",
+      "expression": "ceil('x')",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "fn-coalesce-1",
+      "kind": "formula",
+      "expression": "coalesce(null, 'b', 'c')",
+      "state": {},
+      "expect": "b"
+    },
+    {
+      "id": "fn-coalesce-2",
+      "kind": "formula",
+      "expression": "COALESCE(a, b, 'fallback')",
+      "state": {
+        "a": "  ",
+        "b": ""
+      },
+      "expect": "fallback"
+    },
+    {
+      "id": "fn-coalesce-3",
+      "kind": "formula",
+      "expression": "coalesce(0, 5)",
+      "state": {},
+      "expect": 0
+    },
+    {
+      "id": "fn-coalesce-4",
+      "kind": "formula",
+      "expression": "coalesce(false, true)",
+      "state": {},
+      "expect": false
+    },
+    {
+      "id": "fn-coalesce-5",
+      "kind": "formula",
+      "expression": "coalesce(a, b, 'hit')",
+      "state": {
+        "a": [],
+        "b": {}
+      },
+      "expect": "hit"
+    },
+    {
+      "id": "fn-coalesce-6",
+      "kind": "formula",
+      "expression": "coalesce(null, null)",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "fn-coalesce-7-lazy",
+      "kind": "formula",
+      "expression": "coalesce(10, 1 / 0)",
+      "state": {},
+      "expect": 10
+    },
+    {
+      "id": "fn-concat-1",
+      "kind": "formula",
+      "expression": "concat('a', 'b', 'c')",
+      "state": {},
+      "expect": "abc"
+    },
+    {
+      "id": "fn-concat-2",
+      "kind": "formula",
+      "expression": "CONCAT('qty=', 5, ', ok=', true)",
+      "state": {},
+      "expect": "qty=5, ok=true"
+    },
+    {
+      "id": "fn-concat-3",
+      "kind": "formula",
+      "expression": "concat('x', null, 'y')",
+      "state": {},
+      "expect": "xy"
+    },
+    {
+      "id": "fn-concat-4",
+      "kind": "formula",
+      "expression": "concat('only')",
+      "state": {},
+      "expect": "only"
+    },
+    {
+      "id": "fn-concat-5",
+      "kind": "formula",
+      "expression": "concat(arr)",
+      "state": {
+        "arr": [
+          "one",
+          "two"
+        ]
+      },
+      "expect": "one, two"
+    },
+    {
+      "id": "fn-concat-6",
+      "kind": "formula",
+      "expression": "concat(null)",
+      "state": {},
+      "expect": ""
+    },
+    {
+      "id": "fn-count-1",
+      "kind": "formula",
+      "expression": "count(items)",
+      "state": {
+        "items": [
+          {
+            "name": "Alpha",
+            "price": 10,
+            "qty": 2
+          },
+          {
+            "name": "Beta",
+            "price": 25,
+            "qty": 1
+          },
+          {
+            "name": "Gamma",
+            "price": 5,
+            "qty": null
+          }
+        ],
+        "sparse": [
+          10,
+          null,
+          "",
+          "20",
+          "bad",
+          30
+        ],
+        "empty": [],
+        "dash-field": 77
+      },
+      "expect": 3
+    },
+    {
+      "id": "fn-count-2",
+      "kind": "formula",
+      "expression": "COUNT(items.*.price)",
+      "state": {
+        "items": [
+          {
+            "name": "Alpha",
+            "price": 10,
+            "qty": 2
+          },
+          {
+            "name": "Beta",
+            "price": 25,
+            "qty": 1
+          },
+          {
+            "name": "Gamma",
+            "price": 5,
+            "qty": null
+          }
+        ],
+        "sparse": [
+          10,
+          null,
+          "",
+          "20",
+          "bad",
+          30
+        ],
+        "empty": [],
+        "dash-field": 77
+      },
+      "expect": 3
+    },
+    {
+      "id": "fn-count-3",
+      "kind": "formula",
+      "expression": "count(empty)",
+      "state": {
+        "items": [
+          {
+            "name": "Alpha",
+            "price": 10,
+            "qty": 2
+          },
+          {
+            "name": "Beta",
+            "price": 25,
+            "qty": 1
+          },
+          {
+            "name": "Gamma",
+            "price": 5,
+            "qty": null
+          }
+        ],
+        "sparse": [
+          10,
+          null,
+          "",
+          "20",
+          "bad",
+          30
+        ],
+        "empty": [],
+        "dash-field": 77
+      },
+      "expect": 0
+    },
+    {
+      "id": "fn-count-4",
+      "kind": "formula",
+      "expression": "count(null)",
+      "state": {},
+      "expect": 0
+    },
+    {
+      "id": "fn-count-5",
+      "kind": "formula",
+      "expression": "count(items.*.qty)",
+      "state": {
+        "items": [
+          {
+            "name": "Alpha",
+            "price": 10,
+            "qty": 2
+          },
+          {
+            "name": "Beta",
+            "price": 25,
+            "qty": 1
+          },
+          {
+            "name": "Gamma",
+            "price": 5,
+            "qty": null
+          }
+        ],
+        "sparse": [
+          10,
+          null,
+          "",
+          "20",
+          "bad",
+          30
+        ],
+        "empty": [],
+        "dash-field": 77
+      },
+      "expect": 3
+    },
+    {
+      "id": "fn-count-6",
+      "kind": "formula",
+      "expression": "count(missing)",
+      "state": {
+        "items": [
+          {
+            "name": "Alpha",
+            "price": 10,
+            "qty": 2
+          },
+          {
+            "name": "Beta",
+            "price": 25,
+            "qty": 1
+          },
+          {
+            "name": "Gamma",
+            "price": 5,
+            "qty": null
+          }
+        ],
+        "sparse": [
+          10,
+          null,
+          "",
+          "20",
+          "bad",
+          30
+        ],
+        "empty": [],
+        "dash-field": 77
+      },
+      "expect": 0
+    },
+    {
+      "id": "fn-countfilled-1",
+      "kind": "formula",
+      "expression": "countFilled(items.*.qty)",
+      "state": {
+        "items": [
+          {
+            "name": "Alpha",
+            "price": 10,
+            "qty": 2
+          },
+          {
+            "name": "Beta",
+            "price": 25,
+            "qty": 1
+          },
+          {
+            "name": "Gamma",
+            "price": 5,
+            "qty": null
+          }
+        ],
+        "sparse": [
+          10,
+          null,
+          "",
+          "20",
+          "bad",
+          30
+        ],
+        "empty": [],
+        "dash-field": 77
+      },
+      "expect": 2
+    },
+    {
+      "id": "fn-countfilled-2",
+      "kind": "formula",
+      "expression": "count_filled(sparse)",
+      "state": {
+        "items": [
+          {
+            "name": "Alpha",
+            "price": 10,
+            "qty": 2
+          },
+          {
+            "name": "Beta",
+            "price": 25,
+            "qty": 1
+          },
+          {
+            "name": "Gamma",
+            "price": 5,
+            "qty": null
+          }
+        ],
+        "sparse": [
+          10,
+          null,
+          "",
+          "20",
+          "bad",
+          30
+        ],
+        "empty": [],
+        "dash-field": 77
+      },
+      "expect": 4
+    },
+    {
+      "id": "fn-countfilled-3",
+      "kind": "formula",
+      "expression": "COUNTFILLED(empty)",
+      "state": {
+        "items": [
+          {
+            "name": "Alpha",
+            "price": 10,
+            "qty": 2
+          },
+          {
+            "name": "Beta",
+            "price": 25,
+            "qty": 1
+          },
+          {
+            "name": "Gamma",
+            "price": 5,
+            "qty": null
+          }
+        ],
+        "sparse": [
+          10,
+          null,
+          "",
+          "20",
+          "bad",
+          30
+        ],
+        "empty": [],
+        "dash-field": 77
+      },
+      "expect": 0
+    },
+    {
+      "id": "fn-countfilled-4",
+      "kind": "formula",
+      "expression": "countFilled(null)",
+      "state": {},
+      "expect": 0
+    },
+    {
+      "id": "fn-countfilled-5",
+      "kind": "formula",
+      "expression": "countFilled(rows)",
+      "state": {
+        "rows": [
+          {
+            "a": "  "
+          },
+          {
+            "a": "ok"
+          }
+        ]
+      },
+      "expect": 2
+    },
+    {
+      "id": "fn-countfilled-6",
+      "kind": "formula",
+      "expression": "countFilled(arr)",
+      "state": {
+        "arr": [
+          0,
+          false,
+          "",
+          null,
+          " "
+        ]
+      },
+      "expect": 2
+    },
+    {
+      "id": "fn-diffdays-1",
+      "kind": "formula",
+      "expression": "diffDays('2026-01-03', '2026-01-10')",
+      "state": {},
+      "expect": 7
+    },
+    {
+      "id": "fn-diffdays-2",
+      "kind": "formula",
+      "expression": "diff_days('2026-01-10', '2026-01-03')",
+      "state": {},
+      "expect": -7
+    },
+    {
+      "id": "fn-diffdays-3",
+      "kind": "formula",
+      "expression": "DIFFDAYS('2026-06-15', '2026-06-15')",
+      "state": {},
+      "expect": 0
+    },
+    {
+      "id": "fn-diffdays-4",
+      "kind": "formula",
+      "expression": "diffDays('2024-02-28', '2024-03-01')",
+      "state": {},
+      "expect": 2
+    },
+    {
+      "id": "fn-diffdays-5",
+      "kind": "formula",
+      "expression": "diffDays('2026-02-28', '2026-03-01')",
+      "state": {},
+      "expect": 1
+    },
+    {
+      "id": "fn-diffdays-6",
+      "kind": "formula",
+      "expression": "diffDays('bad', '2026-01-01')",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "fn-diffyears-1",
+      "kind": "formula",
+      "expression": "diffYears('2000-02-29', '2026-02-28')",
+      "state": {},
+      "expect": 25
+    },
+    {
+      "id": "fn-diffyears-2",
+      "kind": "formula",
+      "expression": "diff_years('2000-02-29', '2026-03-01')",
+      "state": {},
+      "expect": 26
+    },
+    {
+      "id": "fn-diffyears-3",
+      "kind": "formula",
+      "expression": "DIFFYEARS('2026-03-01', '2000-02-29')",
+      "state": {},
+      "expect": -26
+    },
+    {
+      "id": "fn-diffyears-4",
+      "kind": "formula",
+      "expression": "diffYears('2020-06-15', '2026-06-15')",
+      "state": {},
+      "expect": 6
+    },
+    {
+      "id": "fn-diffyears-5",
+      "kind": "formula",
+      "expression": "diffYears('2020-06-16', '2026-06-15')",
+      "state": {},
+      "expect": 5
+    },
+    {
+      "id": "fn-diffyears-6",
+      "kind": "formula",
+      "expression": "diffYears('2026-06-15', null)",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "fn-field-1",
+      "kind": "formula",
+      "expression": "field('dash-field')",
+      "state": {
+        "items": [
+          {
+            "name": "Alpha",
+            "price": 10,
+            "qty": 2
+          },
+          {
+            "name": "Beta",
+            "price": 25,
+            "qty": 1
+          },
+          {
+            "name": "Gamma",
+            "price": 5,
+            "qty": null
+          }
+        ],
+        "sparse": [
+          10,
+          null,
+          "",
+          "20",
+          "bad",
+          30
+        ],
+        "empty": [],
+        "dash-field": 77
+      },
+      "expect": 77
+    },
+    {
+      "id": "fn-field-2",
+      "kind": "formula",
+      "expression": "FIELD('items.1.price')",
+      "state": {
+        "items": [
+          {
+            "name": "Alpha",
+            "price": 10,
+            "qty": 2
+          },
+          {
+            "name": "Beta",
+            "price": 25,
+            "qty": 1
+          },
+          {
+            "name": "Gamma",
+            "price": 5,
+            "qty": null
+          }
+        ],
+        "sparse": [
+          10,
+          null,
+          "",
+          "20",
+          "bad",
+          30
+        ],
+        "empty": [],
+        "dash-field": 77
+      },
+      "expect": 25
+    },
+    {
+      "id": "fn-field-3",
+      "kind": "formula",
+      "expression": "sum(field('items.*.price'))",
+      "state": {
+        "items": [
+          {
+            "name": "Alpha",
+            "price": 10,
+            "qty": 2
+          },
+          {
+            "name": "Beta",
+            "price": 25,
+            "qty": 1
+          },
+          {
+            "name": "Gamma",
+            "price": 5,
+            "qty": null
+          }
+        ],
+        "sparse": [
+          10,
+          null,
+          "",
+          "20",
+          "bad",
+          30
+        ],
+        "empty": [],
+        "dash-field": 77
+      },
+      "expect": 40
+    },
+    {
+      "id": "fn-field-4",
+      "kind": "formula",
+      "expression": "field('$context.tier')",
+      "state": {},
+      "expect": "pro",
+      "env": {
+        "timezone": "UTC",
+        "locale": "en",
+        "now": "2026-06-15T12:34:56.789Z",
+        "lookupTables": {
+          "rates": {
+            "type": "map",
+            "entries": {
+              "GB": 0.2,
+              "US": 0.08,
+              "DE": 0.19
+            },
+            "default": 0
+          },
+          "tiers": {
+            "type": "ranges",
+            "entries": [
+              [
+                0,
+                "bronze"
+              ],
+              [
+                100,
+                "silver"
+              ],
+              [
+                500,
+                "gold"
+              ]
+            ],
+            "default": "none"
+          }
+        },
+        "variables": {
+          "context": {
+            "tier": "pro",
+            "factor": 1.5
+          },
+          "user": {
+            "authenticated": true,
+            "role": "admin"
+          }
+        }
+      }
+    },
+    {
+      "id": "fn-field-5",
+      "kind": "formula",
+      "expression": "field('$user.role')",
+      "state": {},
+      "expect": "admin",
+      "env": {
+        "timezone": "UTC",
+        "locale": "en",
+        "now": "2026-06-15T12:34:56.789Z",
+        "lookupTables": {
+          "rates": {
+            "type": "map",
+            "entries": {
+              "GB": 0.2,
+              "US": 0.08,
+              "DE": 0.19
+            },
+            "default": 0
+          },
+          "tiers": {
+            "type": "ranges",
+            "entries": [
+              [
+                0,
+                "bronze"
+              ],
+              [
+                100,
+                "silver"
+              ],
+              [
+                500,
+                "gold"
+              ]
+            ],
+            "default": "none"
+          }
+        },
+        "variables": {
+          "context": {
+            "tier": "pro",
+            "factor": 1.5
+          },
+          "user": {
+            "authenticated": true,
+            "role": "admin"
+          }
+        }
+      }
+    },
+    {
+      "id": "fn-field-6",
+      "kind": "formula",
+      "expression": "field('$.qty')",
+      "state": {
+        "items": [
+          {
+            "name": "Alpha",
+            "price": 10,
+            "qty": 2
+          },
+          {
+            "name": "Beta",
+            "price": 25,
+            "qty": 1
+          },
+          {
+            "name": "Gamma",
+            "price": 5,
+            "qty": null
+          }
+        ],
+        "sparse": [
+          10,
+          null,
+          "",
+          "20",
+          "bad",
+          30
+        ],
+        "empty": [],
+        "dash-field": 77
+      },
+      "expect": 2,
+      "env": {
+        "scope": {
+          "row": "items.0"
+        }
+      }
+    },
+    {
+      "id": "fn-field-7",
+      "kind": "formula",
+      "expression": "field('nonexistent')",
+      "state": {
+        "items": [
+          {
+            "name": "Alpha",
+            "price": 10,
+            "qty": 2
+          },
+          {
+            "name": "Beta",
+            "price": 25,
+            "qty": 1
+          },
+          {
+            "name": "Gamma",
+            "price": 5,
+            "qty": null
+          }
+        ],
+        "sparse": [
+          10,
+          null,
+          "",
+          "20",
+          "bad",
+          30
+        ],
+        "empty": [],
+        "dash-field": 77
+      },
+      "expect": null
+    },
+    {
+      "id": "fn-floor-1",
+      "kind": "formula",
+      "expression": "floor(9.99)",
+      "state": {},
+      "expect": 9
+    },
+    {
+      "id": "fn-floor-2",
+      "kind": "formula",
+      "expression": "FLOOR(-9.01)",
+      "state": {},
+      "expect": -10
+    },
+    {
+      "id": "fn-floor-3",
+      "kind": "formula",
+      "expression": "floor(0)",
+      "state": {},
+      "expect": 0
+    },
+    {
+      "id": "fn-floor-4",
+      "kind": "formula",
+      "expression": "floor('3.7')",
+      "state": {},
+      "expect": 3
+    },
+    {
+      "id": "fn-floor-5",
+      "kind": "formula",
+      "expression": "floor('bad')",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "fn-fmtdate-1",
+      "kind": "formula",
+      "expression": "format_date('2026-06-15', 'yyyy-MM-dd')",
+      "state": {},
+      "expect": "2026-06-15",
+      "env": {
+        "timezone": "UTC",
+        "locale": "en",
+        "now": "2026-06-15T12:34:56.789Z",
+        "lookupTables": {
+          "rates": {
+            "type": "map",
+            "entries": {
+              "GB": 0.2,
+              "US": 0.08,
+              "DE": 0.19
+            },
+            "default": 0
+          },
+          "tiers": {
+            "type": "ranges",
+            "entries": [
+              [
+                0,
+                "bronze"
+              ],
+              [
+                100,
+                "silver"
+              ],
+              [
+                500,
+                "gold"
+              ]
+            ],
+            "default": "none"
+          }
+        },
+        "variables": {
+          "context": {
+            "tier": "pro",
+            "factor": 1.5
+          },
+          "user": {
+            "authenticated": true,
+            "role": "admin"
+          }
+        }
+      }
+    },
+    {
+      "id": "fn-fmtdate-2",
+      "kind": "formula",
+      "expression": "formatDate('2026-06-15', 'dd MMM yyyy')",
+      "state": {},
+      "expect": "15 Jun 2026",
+      "env": {
+        "timezone": "UTC",
+        "locale": "en",
+        "now": "2026-06-15T12:34:56.789Z",
+        "lookupTables": {
+          "rates": {
+            "type": "map",
+            "entries": {
+              "GB": 0.2,
+              "US": 0.08,
+              "DE": 0.19
+            },
+            "default": 0
+          },
+          "tiers": {
+            "type": "ranges",
+            "entries": [
+              [
+                0,
+                "bronze"
+              ],
+              [
+                100,
+                "silver"
+              ],
+              [
+                500,
+                "gold"
+              ]
+            ],
+            "default": "none"
+          }
+        },
+        "variables": {
+          "context": {
+            "tier": "pro",
+            "factor": 1.5
+          },
+          "user": {
+            "authenticated": true,
+            "role": "admin"
+          }
+        }
+      }
+    },
+    {
+      "id": "fn-fmtdate-3",
+      "kind": "formula",
+      "expression": "FORMAT_DATE('2026-06-15', 'EEEE')",
+      "state": {},
+      "expect": "Monday",
+      "env": {
+        "timezone": "UTC",
+        "locale": "en",
+        "now": "2026-06-15T12:34:56.789Z",
+        "lookupTables": {
+          "rates": {
+            "type": "map",
+            "entries": {
+              "GB": 0.2,
+              "US": 0.08,
+              "DE": 0.19
+            },
+            "default": 0
+          },
+          "tiers": {
+            "type": "ranges",
+            "entries": [
+              [
+                0,
+                "bronze"
+              ],
+              [
+                100,
+                "silver"
+              ],
+              [
+                500,
+                "gold"
+              ]
+            ],
+            "default": "none"
+          }
+        },
+        "variables": {
+          "context": {
+            "tier": "pro",
+            "factor": 1.5
+          },
+          "user": {
+            "authenticated": true,
+            "role": "admin"
+          }
+        }
+      }
+    },
+    {
+      "id": "fn-fmtdate-4",
+      "kind": "formula",
+      "expression": "format_date('2026-06-15')",
+      "state": {},
+      "expect": "2026-06-15",
+      "env": {
+        "timezone": "UTC",
+        "locale": "en",
+        "now": "2026-06-15T12:34:56.789Z",
+        "lookupTables": {
+          "rates": {
+            "type": "map",
+            "entries": {
+              "GB": 0.2,
+              "US": 0.08,
+              "DE": 0.19
+            },
+            "default": 0
+          },
+          "tiers": {
+            "type": "ranges",
+            "entries": [
+              [
+                0,
+                "bronze"
+              ],
+              [
+                100,
+                "silver"
+              ],
+              [
+                500,
+                "gold"
+              ]
+            ],
+            "default": "none"
+          }
+        },
+        "variables": {
+          "context": {
+            "tier": "pro",
+            "factor": 1.5
+          },
+          "user": {
+            "authenticated": true,
+            "role": "admin"
+          }
+        }
+      }
+    },
+    {
+      "id": "fn-fmtdate-5",
+      "kind": "formula",
+      "expression": "format_date('2026-06-15', 'dd MMMM yyyy', 'de-DE')",
+      "state": {},
+      "expect": "15 Juni 2026",
+      "env": {
+        "timezone": "UTC",
+        "locale": "en",
+        "now": "2026-06-15T12:34:56.789Z",
+        "lookupTables": {
+          "rates": {
+            "type": "map",
+            "entries": {
+              "GB": 0.2,
+              "US": 0.08,
+              "DE": 0.19
+            },
+            "default": 0
+          },
+          "tiers": {
+            "type": "ranges",
+            "entries": [
+              [
+                0,
+                "bronze"
+              ],
+              [
+                100,
+                "silver"
+              ],
+              [
+                500,
+                "gold"
+              ]
+            ],
+            "default": "none"
+          }
+        },
+        "variables": {
+          "context": {
+            "tier": "pro",
+            "factor": 1.5
+          },
+          "user": {
+            "authenticated": true,
+            "role": "admin"
+          }
+        }
+      }
+    },
+    {
+      "id": "fn-fmtdate-6",
+      "kind": "formula",
+      "expression": "format_date(null, 'yyyy-MM-dd')",
+      "state": {},
+      "expect": null,
+      "env": {
+        "timezone": "UTC",
+        "locale": "en",
+        "now": "2026-06-15T12:34:56.789Z",
+        "lookupTables": {
+          "rates": {
+            "type": "map",
+            "entries": {
+              "GB": 0.2,
+              "US": 0.08,
+              "DE": 0.19
+            },
+            "default": 0
+          },
+          "tiers": {
+            "type": "ranges",
+            "entries": [
+              [
+                0,
+                "bronze"
+              ],
+              [
+                100,
+                "silver"
+              ],
+              [
+                500,
+                "gold"
+              ]
+            ],
+            "default": "none"
+          }
+        },
+        "variables": {
+          "context": {
+            "tier": "pro",
+            "factor": 1.5
+          },
+          "user": {
+            "authenticated": true,
+            "role": "admin"
+          }
+        }
+      }
+    },
+    {
+      "id": "fn-fmtnum-1",
+      "kind": "formula",
+      "expression": "format_number(1234.5, 2)",
+      "state": {},
+      "expect": "1,234.50",
+      "env": {
+        "timezone": "UTC",
+        "locale": "en",
+        "now": "2026-06-15T12:34:56.789Z",
+        "lookupTables": {
+          "rates": {
+            "type": "map",
+            "entries": {
+              "GB": 0.2,
+              "US": 0.08,
+              "DE": 0.19
+            },
+            "default": 0
+          },
+          "tiers": {
+            "type": "ranges",
+            "entries": [
+              [
+                0,
+                "bronze"
+              ],
+              [
+                100,
+                "silver"
+              ],
+              [
+                500,
+                "gold"
+              ]
+            ],
+            "default": "none"
+          }
+        },
+        "variables": {
+          "context": {
+            "tier": "pro",
+            "factor": 1.5
+          },
+          "user": {
+            "authenticated": true,
+            "role": "admin"
+          }
+        }
+      }
+    },
+    {
+      "id": "fn-fmtnum-2",
+      "kind": "formula",
+      "expression": "formatNumber(1234.567, 2)",
+      "state": {},
+      "expect": "1,234.57",
+      "env": {
+        "timezone": "UTC",
+        "locale": "en",
+        "now": "2026-06-15T12:34:56.789Z",
+        "lookupTables": {
+          "rates": {
+            "type": "map",
+            "entries": {
+              "GB": 0.2,
+              "US": 0.08,
+              "DE": 0.19
+            },
+            "default": 0
+          },
+          "tiers": {
+            "type": "ranges",
+            "entries": [
+              [
+                0,
+                "bronze"
+              ],
+              [
+                100,
+                "silver"
+              ],
+              [
+                500,
+                "gold"
+              ]
+            ],
+            "default": "none"
+          }
+        },
+        "variables": {
+          "context": {
+            "tier": "pro",
+            "factor": 1.5
+          },
+          "user": {
+            "authenticated": true,
+            "role": "admin"
+          }
+        }
+      }
+    },
+    {
+      "id": "fn-fmtnum-3",
+      "kind": "formula",
+      "expression": "FORMAT_NUMBER(1234.5, 2, 'de-DE')",
+      "state": {},
+      "expect": "1.234,50",
+      "env": {
+        "timezone": "UTC",
+        "locale": "en",
+        "now": "2026-06-15T12:34:56.789Z",
+        "lookupTables": {
+          "rates": {
+            "type": "map",
+            "entries": {
+              "GB": 0.2,
+              "US": 0.08,
+              "DE": 0.19
+            },
+            "default": 0
+          },
+          "tiers": {
+            "type": "ranges",
+            "entries": [
+              [
+                0,
+                "bronze"
+              ],
+              [
+                100,
+                "silver"
+              ],
+              [
+                500,
+                "gold"
+              ]
+            ],
+            "default": "none"
+          }
+        },
+        "variables": {
+          "context": {
+            "tier": "pro",
+            "factor": 1.5
+          },
+          "user": {
+            "authenticated": true,
+            "role": "admin"
+          }
+        }
+      }
+    },
+    {
+      "id": "fn-fmtnum-4",
+      "kind": "formula",
+      "expression": "format_number(1234)",
+      "state": {},
+      "expect": "1,234",
+      "env": {
+        "timezone": "UTC",
+        "locale": "en",
+        "now": "2026-06-15T12:34:56.789Z",
+        "lookupTables": {
+          "rates": {
+            "type": "map",
+            "entries": {
+              "GB": 0.2,
+              "US": 0.08,
+              "DE": 0.19
+            },
+            "default": 0
+          },
+          "tiers": {
+            "type": "ranges",
+            "entries": [
+              [
+                0,
+                "bronze"
+              ],
+              [
+                100,
+                "silver"
+              ],
+              [
+                500,
+                "gold"
+              ]
+            ],
+            "default": "none"
+          }
+        },
+        "variables": {
+          "context": {
+            "tier": "pro",
+            "factor": 1.5
+          },
+          "user": {
+            "authenticated": true,
+            "role": "admin"
+          }
+        }
+      }
+    },
+    {
+      "id": "fn-fmtnum-5",
+      "kind": "formula",
+      "expression": "format_number(1234567.89, 2, 'hi-IN')",
+      "state": {},
+      "expect": "12,34,567.89",
+      "env": {
+        "timezone": "UTC",
+        "locale": "en",
+        "now": "2026-06-15T12:34:56.789Z",
+        "lookupTables": {
+          "rates": {
+            "type": "map",
+            "entries": {
+              "GB": 0.2,
+              "US": 0.08,
+              "DE": 0.19
+            },
+            "default": 0
+          },
+          "tiers": {
+            "type": "ranges",
+            "entries": [
+              [
+                0,
+                "bronze"
+              ],
+              [
+                100,
+                "silver"
+              ],
+              [
+                500,
+                "gold"
+              ]
+            ],
+            "default": "none"
+          }
+        },
+        "variables": {
+          "context": {
+            "tier": "pro",
+            "factor": 1.5
+          },
+          "user": {
+            "authenticated": true,
+            "role": "admin"
+          }
+        }
+      }
+    },
+    {
+      "id": "fn-fmtnum-6",
+      "kind": "formula",
+      "expression": "format_number(null, 2)",
+      "state": {},
+      "expect": null,
+      "env": {
+        "timezone": "UTC",
+        "locale": "en",
+        "now": "2026-06-15T12:34:56.789Z",
+        "lookupTables": {
+          "rates": {
+            "type": "map",
+            "entries": {
+              "GB": 0.2,
+              "US": 0.08,
+              "DE": 0.19
+            },
+            "default": 0
+          },
+          "tiers": {
+            "type": "ranges",
+            "entries": [
+              [
+                0,
+                "bronze"
+              ],
+              [
+                100,
+                "silver"
+              ],
+              [
+                500,
+                "gold"
+              ]
+            ],
+            "default": "none"
+          }
+        },
+        "variables": {
+          "context": {
+            "tier": "pro",
+            "factor": 1.5
+          },
+          "user": {
+            "authenticated": true,
+            "role": "admin"
+          }
+        }
+      }
+    },
+    {
+      "id": "fn-iif-1",
+      "kind": "formula",
+      "expression": "iif(true, 'yes', 'no')",
+      "state": {},
+      "expect": "yes"
+    },
+    {
+      "id": "fn-iif-2",
+      "kind": "formula",
+      "expression": "IIF(false, 'yes', 'no')",
+      "state": {},
+      "expect": "no"
+    },
+    {
+      "id": "fn-iif-3",
+      "kind": "formula",
+      "expression": "iif(1, 't', 'f')",
+      "state": {},
+      "expect": "t"
+    },
+    {
+      "id": "fn-iif-4",
+      "kind": "formula",
+      "expression": "iif(0, 't', 'f')",
+      "state": {},
+      "expect": "f"
+    },
+    {
+      "id": "fn-iif-5",
+      "kind": "formula",
+      "expression": "iif('0', 't', 'f')",
+      "state": {},
+      "expect": "t"
+    },
+    {
+      "id": "fn-iif-6-lazy-then",
+      "kind": "formula",
+      "expression": "iif(true, 42, 1 / 0)",
+      "state": {},
+      "expect": 42
+    },
+    {
+      "id": "fn-iif-7-lazy-else",
+      "kind": "formula",
+      "expression": "iif(false, 1 / 0, 99)",
+      "state": {},
+      "expect": 99
+    },
+    {
+      "id": "fn-len-1",
+      "kind": "formula",
+      "expression": "len('hello')",
+      "state": {},
+      "expect": 5
+    },
+    {
+      "id": "fn-len-2",
+      "kind": "formula",
+      "expression": "LEN(items)",
+      "state": {
+        "items": [
+          {
+            "name": "Alpha",
+            "price": 10,
+            "qty": 2
+          },
+          {
+            "name": "Beta",
+            "price": 25,
+            "qty": 1
+          },
+          {
+            "name": "Gamma",
+            "price": 5,
+            "qty": null
+          }
+        ],
+        "sparse": [
+          10,
+          null,
+          "",
+          "20",
+          "bad",
+          30
+        ],
+        "empty": [],
+        "dash-field": 77
+      },
+      "expect": 3
+    },
+    {
+      "id": "fn-len-3",
+      "kind": "formula",
+      "expression": "len(null)",
+      "state": {},
+      "expect": 0
+    },
+    {
+      "id": "fn-len-4",
+      "kind": "formula",
+      "expression": "len(12345)",
+      "state": {},
+      "expect": 5
+    },
+    {
+      "id": "fn-len-5",
+      "kind": "formula",
+      "expression": "len(true)",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "fn-len-6",
+      "kind": "formula",
+      "expression": "len('😀🚀')",
+      "state": {},
+      "expect": 2
+    },
+    {
+      "id": "fn-lookup-1",
+      "kind": "formula",
+      "expression": "lookup('rates', 'GB')",
+      "state": {},
+      "expect": 0.2,
+      "env": {
+        "timezone": "UTC",
+        "locale": "en",
+        "now": "2026-06-15T12:34:56.789Z",
+        "lookupTables": {
+          "rates": {
+            "type": "map",
+            "entries": {
+              "GB": 0.2,
+              "US": 0.08,
+              "DE": 0.19
+            },
+            "default": 0
+          },
+          "tiers": {
+            "type": "ranges",
+            "entries": [
+              [
+                0,
+                "bronze"
+              ],
+              [
+                100,
+                "silver"
+              ],
+              [
+                500,
+                "gold"
+              ]
+            ],
+            "default": "none"
+          }
+        },
+        "variables": {
+          "context": {
+            "tier": "pro",
+            "factor": 1.5
+          },
+          "user": {
+            "authenticated": true,
+            "role": "admin"
+          }
+        }
+      }
+    },
+    {
+      "id": "fn-lookup-2",
+      "kind": "formula",
+      "expression": "LOOKUP('rates', 'US')",
+      "state": {},
+      "expect": 0.08,
+      "env": {
+        "timezone": "UTC",
+        "locale": "en",
+        "now": "2026-06-15T12:34:56.789Z",
+        "lookupTables": {
+          "rates": {
+            "type": "map",
+            "entries": {
+              "GB": 0.2,
+              "US": 0.08,
+              "DE": 0.19
+            },
+            "default": 0
+          },
+          "tiers": {
+            "type": "ranges",
+            "entries": [
+              [
+                0,
+                "bronze"
+              ],
+              [
+                100,
+                "silver"
+              ],
+              [
+                500,
+                "gold"
+              ]
+            ],
+            "default": "none"
+          }
+        },
+        "variables": {
+          "context": {
+            "tier": "pro",
+            "factor": 1.5
+          },
+          "user": {
+            "authenticated": true,
+            "role": "admin"
+          }
+        }
+      }
+    },
+    {
+      "id": "fn-lookup-3",
+      "kind": "formula",
+      "expression": "lookup('rates', 'XX')",
+      "state": {},
+      "expect": 0,
+      "env": {
+        "timezone": "UTC",
+        "locale": "en",
+        "now": "2026-06-15T12:34:56.789Z",
+        "lookupTables": {
+          "rates": {
+            "type": "map",
+            "entries": {
+              "GB": 0.2,
+              "US": 0.08,
+              "DE": 0.19
+            },
+            "default": 0
+          },
+          "tiers": {
+            "type": "ranges",
+            "entries": [
+              [
+                0,
+                "bronze"
+              ],
+              [
+                100,
+                "silver"
+              ],
+              [
+                500,
+                "gold"
+              ]
+            ],
+            "default": "none"
+          }
+        },
+        "variables": {
+          "context": {
+            "tier": "pro",
+            "factor": 1.5
+          },
+          "user": {
+            "authenticated": true,
+            "role": "admin"
+          }
+        }
+      }
+    },
+    {
+      "id": "fn-lookup-4",
+      "kind": "formula",
+      "expression": "lookup('rates', 'XX', 0.15)",
+      "state": {},
+      "expect": 0.15,
+      "env": {
+        "timezone": "UTC",
+        "locale": "en",
+        "now": "2026-06-15T12:34:56.789Z",
+        "lookupTables": {
+          "rates": {
+            "type": "map",
+            "entries": {
+              "GB": 0.2,
+              "US": 0.08,
+              "DE": 0.19
+            },
+            "default": 0
+          },
+          "tiers": {
+            "type": "ranges",
+            "entries": [
+              [
+                0,
+                "bronze"
+              ],
+              [
+                100,
+                "silver"
+              ],
+              [
+                500,
+                "gold"
+              ]
+            ],
+            "default": "none"
+          }
+        },
+        "variables": {
+          "context": {
+            "tier": "pro",
+            "factor": 1.5
+          },
+          "user": {
+            "authenticated": true,
+            "role": "admin"
+          }
+        }
+      }
+    },
+    {
+      "id": "fn-lookup-5",
+      "kind": "formula",
+      "expression": "lookup('rates', null, -1)",
+      "state": {},
+      "expect": -1,
+      "env": {
+        "timezone": "UTC",
+        "locale": "en",
+        "now": "2026-06-15T12:34:56.789Z",
+        "lookupTables": {
+          "rates": {
+            "type": "map",
+            "entries": {
+              "GB": 0.2,
+              "US": 0.08,
+              "DE": 0.19
+            },
+            "default": 0
+          },
+          "tiers": {
+            "type": "ranges",
+            "entries": [
+              [
+                0,
+                "bronze"
+              ],
+              [
+                100,
+                "silver"
+              ],
+              [
+                500,
+                "gold"
+              ]
+            ],
+            "default": "none"
+          }
+        },
+        "variables": {
+          "context": {
+            "tier": "pro",
+            "factor": 1.5
+          },
+          "user": {
+            "authenticated": true,
+            "role": "admin"
+          }
+        }
+      }
+    },
+    {
+      "id": "fn-lookup-6",
+      "kind": "formula",
+      "expression": "lookup('rates', code)",
+      "state": {
+        "code": "DE"
+      },
+      "expect": 0.19,
+      "env": {
+        "timezone": "UTC",
+        "locale": "en",
+        "now": "2026-06-15T12:34:56.789Z",
+        "lookupTables": {
+          "rates": {
+            "type": "map",
+            "entries": {
+              "GB": 0.2,
+              "US": 0.08,
+              "DE": 0.19
+            },
+            "default": 0
+          },
+          "tiers": {
+            "type": "ranges",
+            "entries": [
+              [
+                0,
+                "bronze"
+              ],
+              [
+                100,
+                "silver"
+              ],
+              [
+                500,
+                "gold"
+              ]
+            ],
+            "default": "none"
+          }
+        },
+        "variables": {
+          "context": {
+            "tier": "pro",
+            "factor": 1.5
+          },
+          "user": {
+            "authenticated": true,
+            "role": "admin"
+          }
+        }
+      }
+    },
+    {
+      "id": "fn-lkrange-1",
+      "kind": "formula",
+      "expression": "lookup_range('tiers', -1)",
+      "state": {},
+      "expect": "none",
+      "env": {
+        "timezone": "UTC",
+        "locale": "en",
+        "now": "2026-06-15T12:34:56.789Z",
+        "lookupTables": {
+          "rates": {
+            "type": "map",
+            "entries": {
+              "GB": 0.2,
+              "US": 0.08,
+              "DE": 0.19
+            },
+            "default": 0
+          },
+          "tiers": {
+            "type": "ranges",
+            "entries": [
+              [
+                0,
+                "bronze"
+              ],
+              [
+                100,
+                "silver"
+              ],
+              [
+                500,
+                "gold"
+              ]
+            ],
+            "default": "none"
+          }
+        },
+        "variables": {
+          "context": {
+            "tier": "pro",
+            "factor": 1.5
+          },
+          "user": {
+            "authenticated": true,
+            "role": "admin"
+          }
+        }
+      }
+    },
+    {
+      "id": "fn-lkrange-2",
+      "kind": "formula",
+      "expression": "lookupRange('tiers', 0)",
+      "state": {},
+      "expect": "bronze",
+      "env": {
+        "timezone": "UTC",
+        "locale": "en",
+        "now": "2026-06-15T12:34:56.789Z",
+        "lookupTables": {
+          "rates": {
+            "type": "map",
+            "entries": {
+              "GB": 0.2,
+              "US": 0.08,
+              "DE": 0.19
+            },
+            "default": 0
+          },
+          "tiers": {
+            "type": "ranges",
+            "entries": [
+              [
+                0,
+                "bronze"
+              ],
+              [
+                100,
+                "silver"
+              ],
+              [
+                500,
+                "gold"
+              ]
+            ],
+            "default": "none"
+          }
+        },
+        "variables": {
+          "context": {
+            "tier": "pro",
+            "factor": 1.5
+          },
+          "user": {
+            "authenticated": true,
+            "role": "admin"
+          }
+        }
+      }
+    },
+    {
+      "id": "fn-lkrange-3",
+      "kind": "formula",
+      "expression": "LOOKUP_RANGE('tiers', 99.9)",
+      "state": {},
+      "expect": "bronze",
+      "env": {
+        "timezone": "UTC",
+        "locale": "en",
+        "now": "2026-06-15T12:34:56.789Z",
+        "lookupTables": {
+          "rates": {
+            "type": "map",
+            "entries": {
+              "GB": 0.2,
+              "US": 0.08,
+              "DE": 0.19
+            },
+            "default": 0
+          },
+          "tiers": {
+            "type": "ranges",
+            "entries": [
+              [
+                0,
+                "bronze"
+              ],
+              [
+                100,
+                "silver"
+              ],
+              [
+                500,
+                "gold"
+              ]
+            ],
+            "default": "none"
+          }
+        },
+        "variables": {
+          "context": {
+            "tier": "pro",
+            "factor": 1.5
+          },
+          "user": {
+            "authenticated": true,
+            "role": "admin"
+          }
+        }
+      }
+    },
+    {
+      "id": "fn-lkrange-4",
+      "kind": "formula",
+      "expression": "lookup_range('tiers', 100)",
+      "state": {},
+      "expect": "silver",
+      "env": {
+        "timezone": "UTC",
+        "locale": "en",
+        "now": "2026-06-15T12:34:56.789Z",
+        "lookupTables": {
+          "rates": {
+            "type": "map",
+            "entries": {
+              "GB": 0.2,
+              "US": 0.08,
+              "DE": 0.19
+            },
+            "default": 0
+          },
+          "tiers": {
+            "type": "ranges",
+            "entries": [
+              [
+                0,
+                "bronze"
+              ],
+              [
+                100,
+                "silver"
+              ],
+              [
+                500,
+                "gold"
+              ]
+            ],
+            "default": "none"
+          }
+        },
+        "variables": {
+          "context": {
+            "tier": "pro",
+            "factor": 1.5
+          },
+          "user": {
+            "authenticated": true,
+            "role": "admin"
+          }
+        }
+      }
+    },
+    {
+      "id": "fn-lkrange-5",
+      "kind": "formula",
+      "expression": "lookup_range('tiers', 9999)",
+      "state": {},
+      "expect": "gold",
+      "env": {
+        "timezone": "UTC",
+        "locale": "en",
+        "now": "2026-06-15T12:34:56.789Z",
+        "lookupTables": {
+          "rates": {
+            "type": "map",
+            "entries": {
+              "GB": 0.2,
+              "US": 0.08,
+              "DE": 0.19
+            },
+            "default": 0
+          },
+          "tiers": {
+            "type": "ranges",
+            "entries": [
+              [
+                0,
+                "bronze"
+              ],
+              [
+                100,
+                "silver"
+              ],
+              [
+                500,
+                "gold"
+              ]
+            ],
+            "default": "none"
+          }
+        },
+        "variables": {
+          "context": {
+            "tier": "pro",
+            "factor": 1.5
+          },
+          "user": {
+            "authenticated": true,
+            "role": "admin"
+          }
+        }
+      }
+    },
+    {
+      "id": "fn-lkrange-6",
+      "kind": "formula",
+      "expression": "lookup_range('tiers', -5, 'fallback')",
+      "state": {},
+      "expect": "fallback",
+      "env": {
+        "timezone": "UTC",
+        "locale": "en",
+        "now": "2026-06-15T12:34:56.789Z",
+        "lookupTables": {
+          "rates": {
+            "type": "map",
+            "entries": {
+              "GB": 0.2,
+              "US": 0.08,
+              "DE": 0.19
+            },
+            "default": 0
+          },
+          "tiers": {
+            "type": "ranges",
+            "entries": [
+              [
+                0,
+                "bronze"
+              ],
+              [
+                100,
+                "silver"
+              ],
+              [
+                500,
+                "gold"
+              ]
+            ],
+            "default": "none"
+          }
+        },
+        "variables": {
+          "context": {
+            "tier": "pro",
+            "factor": 1.5
+          },
+          "user": {
+            "authenticated": true,
+            "role": "admin"
+          }
+        }
+      }
+    },
+    {
+      "id": "fn-lower-1",
+      "kind": "formula",
+      "expression": "lower('HELLO')",
+      "state": {},
+      "expect": "hello"
+    },
+    {
+      "id": "fn-lower-2",
+      "kind": "formula",
+      "expression": "LOWER('CafÉ')",
+      "state": {},
+      "expect": "café"
+    },
+    {
+      "id": "fn-lower-3",
+      "kind": "formula",
+      "expression": "lower(null)",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "fn-lower-4",
+      "kind": "formula",
+      "expression": "lower(123)",
+      "state": {},
+      "expect": "123"
+    },
+    {
+      "id": "fn-lower-5",
+      "kind": "formula",
+      "expression": "lower(true)",
+      "state": {},
+      "expect": "true"
+    },
+    {
+      "id": "fn-max-1",
+      "kind": "formula",
+      "expression": "max(3, 9, 1)",
+      "state": {},
+      "expect": 9
+    },
+    {
+      "id": "fn-max-2",
+      "kind": "formula",
+      "expression": "MAX(items.*.price)",
+      "state": {
+        "items": [
+          {
+            "name": "Alpha",
+            "price": 10,
+            "qty": 2
+          },
+          {
+            "name": "Beta",
+            "price": 25,
+            "qty": 1
+          },
+          {
+            "name": "Gamma",
+            "price": 5,
+            "qty": null
+          }
+        ],
+        "sparse": [
+          10,
+          null,
+          "",
+          "20",
+          "bad",
+          30
+        ],
+        "empty": [],
+        "dash-field": 77
+      },
+      "expect": 25
+    },
+    {
+      "id": "fn-max-3",
+      "kind": "formula",
+      "expression": "max(-5, -1, -10)",
+      "state": {},
+      "expect": -1
+    },
+    {
+      "id": "fn-max-4",
+      "kind": "formula",
+      "expression": "max(sparse)",
+      "state": {
+        "items": [
+          {
+            "name": "Alpha",
+            "price": 10,
+            "qty": 2
+          },
+          {
+            "name": "Beta",
+            "price": 25,
+            "qty": 1
+          },
+          {
+            "name": "Gamma",
+            "price": 5,
+            "qty": null
+          }
+        ],
+        "sparse": [
+          10,
+          null,
+          "",
+          "20",
+          "bad",
+          30
+        ],
+        "empty": [],
+        "dash-field": 77
+      },
+      "expect": 30
+    },
+    {
+      "id": "fn-max-5",
+      "kind": "formula",
+      "expression": "max(empty)",
+      "state": {
+        "items": [
+          {
+            "name": "Alpha",
+            "price": 10,
+            "qty": 2
+          },
+          {
+            "name": "Beta",
+            "price": 25,
+            "qty": 1
+          },
+          {
+            "name": "Gamma",
+            "price": 5,
+            "qty": null
+          }
+        ],
+        "sparse": [
+          10,
+          null,
+          "",
+          "20",
+          "bad",
+          30
+        ],
+        "empty": [],
+        "dash-field": 77
+      },
+      "expect": null
+    },
+    {
+      "id": "fn-max-6",
+      "kind": "formula",
+      "expression": "max(null)",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "fn-min-1",
+      "kind": "formula",
+      "expression": "min(3, 9, 1)",
+      "state": {},
+      "expect": 1
+    },
+    {
+      "id": "fn-min-2",
+      "kind": "formula",
+      "expression": "MIN(items.*.price)",
+      "state": {
+        "items": [
+          {
+            "name": "Alpha",
+            "price": 10,
+            "qty": 2
+          },
+          {
+            "name": "Beta",
+            "price": 25,
+            "qty": 1
+          },
+          {
+            "name": "Gamma",
+            "price": 5,
+            "qty": null
+          }
+        ],
+        "sparse": [
+          10,
+          null,
+          "",
+          "20",
+          "bad",
+          30
+        ],
+        "empty": [],
+        "dash-field": 77
+      },
+      "expect": 5
+    },
+    {
+      "id": "fn-min-3",
+      "kind": "formula",
+      "expression": "min(-5, -1, -10)",
+      "state": {},
+      "expect": -10
+    },
+    {
+      "id": "fn-min-4",
+      "kind": "formula",
+      "expression": "min(sparse)",
+      "state": {
+        "items": [
+          {
+            "name": "Alpha",
+            "price": 10,
+            "qty": 2
+          },
+          {
+            "name": "Beta",
+            "price": 25,
+            "qty": 1
+          },
+          {
+            "name": "Gamma",
+            "price": 5,
+            "qty": null
+          }
+        ],
+        "sparse": [
+          10,
+          null,
+          "",
+          "20",
+          "bad",
+          30
+        ],
+        "empty": [],
+        "dash-field": 77
+      },
+      "expect": 10
+    },
+    {
+      "id": "fn-min-5",
+      "kind": "formula",
+      "expression": "min(empty)",
+      "state": {
+        "items": [
+          {
+            "name": "Alpha",
+            "price": 10,
+            "qty": 2
+          },
+          {
+            "name": "Beta",
+            "price": 25,
+            "qty": 1
+          },
+          {
+            "name": "Gamma",
+            "price": 5,
+            "qty": null
+          }
+        ],
+        "sparse": [
+          10,
+          null,
+          "",
+          "20",
+          "bad",
+          30
+        ],
+        "empty": [],
+        "dash-field": 77
+      },
+      "expect": null
+    },
+    {
+      "id": "fn-min-6",
+      "kind": "formula",
+      "expression": "min(null)",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "fn-now-1",
+      "kind": "formula",
+      "expression": "now()",
+      "state": {},
+      "expect": "2026-06-15T12:34:56.789Z",
+      "env": {
+        "timezone": "UTC",
+        "locale": "en",
+        "now": "2026-06-15T12:34:56.789Z",
+        "lookupTables": {
+          "rates": {
+            "type": "map",
+            "entries": {
+              "GB": 0.2,
+              "US": 0.08,
+              "DE": 0.19
+            },
+            "default": 0
+          },
+          "tiers": {
+            "type": "ranges",
+            "entries": [
+              [
+                0,
+                "bronze"
+              ],
+              [
+                100,
+                "silver"
+              ],
+              [
+                500,
+                "gold"
+              ]
+            ],
+            "default": "none"
+          }
+        },
+        "variables": {
+          "context": {
+            "tier": "pro",
+            "factor": 1.5
+          },
+          "user": {
+            "authenticated": true,
+            "role": "admin"
+          }
+        }
+      }
+    },
+    {
+      "id": "fn-now-2",
+      "kind": "formula",
+      "expression": "NOW()",
+      "state": {},
+      "expect": "2026-01-01T00:00:00.000Z",
+      "env": {
+        "now": "2026-01-01T00:00:00.000Z"
+      }
+    },
+    {
+      "id": "fn-now-3",
+      "kind": "formula",
+      "expression": "now()",
+      "state": {},
+      "expect": "2026-06-15T12:34:56.789Z",
+      "env": {
+        "timezone": "America/New_York",
+        "locale": "en",
+        "now": "2026-06-15T12:34:56.789Z",
+        "lookupTables": {
+          "rates": {
+            "type": "map",
+            "entries": {
+              "GB": 0.2,
+              "US": 0.08,
+              "DE": 0.19
+            },
+            "default": 0
+          },
+          "tiers": {
+            "type": "ranges",
+            "entries": [
+              [
+                0,
+                "bronze"
+              ],
+              [
+                100,
+                "silver"
+              ],
+              [
+                500,
+                "gold"
+              ]
+            ],
+            "default": "none"
+          }
+        },
+        "variables": {
+          "context": {
+            "tier": "pro",
+            "factor": 1.5
+          },
+          "user": {
+            "authenticated": true,
+            "role": "admin"
+          }
+        }
+      }
+    },
+    {
+      "id": "fn-now-4",
+      "kind": "formula",
+      "expression": "now()",
+      "state": {},
+      "expect": "2026-06-15T12:34:56.789Z",
+      "env": {
+        "timezone": "Australia/Lord_Howe",
+        "locale": "en",
+        "now": "2026-06-15T12:34:56.789Z",
+        "lookupTables": {
+          "rates": {
+            "type": "map",
+            "entries": {
+              "GB": 0.2,
+              "US": 0.08,
+              "DE": 0.19
+            },
+            "default": 0
+          },
+          "tiers": {
+            "type": "ranges",
+            "entries": [
+              [
+                0,
+                "bronze"
+              ],
+              [
+                100,
+                "silver"
+              ],
+              [
+                500,
+                "gold"
+              ]
+            ],
+            "default": "none"
+          }
+        },
+        "variables": {
+          "context": {
+            "tier": "pro",
+            "factor": 1.5
+          },
+          "user": {
+            "authenticated": true,
+            "role": "admin"
+          }
+        }
+      }
+    },
+    {
+      "id": "fn-now-5",
+      "kind": "formula",
+      "expression": "diffDays('2026-06-15', now())",
+      "state": {},
+      "expect": 0,
+      "env": {
+        "timezone": "UTC",
+        "locale": "en",
+        "now": "2026-06-15T12:34:56.789Z",
+        "lookupTables": {
+          "rates": {
+            "type": "map",
+            "entries": {
+              "GB": 0.2,
+              "US": 0.08,
+              "DE": 0.19
+            },
+            "default": 0
+          },
+          "tiers": {
+            "type": "ranges",
+            "entries": [
+              [
+                0,
+                "bronze"
+              ],
+              [
+                100,
+                "silver"
+              ],
+              [
+                500,
+                "gold"
+              ]
+            ],
+            "default": "none"
+          }
+        },
+        "variables": {
+          "context": {
+            "tier": "pro",
+            "factor": 1.5
+          },
+          "user": {
+            "authenticated": true,
+            "role": "admin"
+          }
+        }
+      }
+    },
+    {
+      "id": "fn-round-1",
+      "kind": "formula",
+      "expression": "round(3.14159, 2)",
+      "state": {},
+      "expect": 3.14
+    },
+    {
+      "id": "fn-round-2",
+      "kind": "formula",
+      "expression": "ROUND(2.5)",
+      "state": {},
+      "expect": 3
+    },
+    {
+      "id": "fn-round-3",
+      "kind": "formula",
+      "expression": "round(1.005, 2)",
+      "state": {},
+      "expect": 1.01
+    },
+    {
+      "id": "fn-round-4",
+      "kind": "formula",
+      "expression": "round(1234, -2)",
+      "state": {},
+      "expect": 1200
+    },
+    {
+      "id": "fn-round-5",
+      "kind": "formula",
+      "expression": "round(-2.5)",
+      "state": {},
+      "expect": -3
+    },
+    {
+      "id": "fn-substr-1",
+      "kind": "formula",
+      "expression": "substr('abcdef', 2, 3)",
+      "state": {},
+      "expect": "cde"
+    },
+    {
+      "id": "fn-substr-2",
+      "kind": "formula",
+      "expression": "SUBSTR('abcdef', 2)",
+      "state": {},
+      "expect": "cdef"
+    },
+    {
+      "id": "fn-substr-3",
+      "kind": "formula",
+      "expression": "substr('abcdef', -2, 2)",
+      "state": {},
+      "expect": "ef"
+    },
+    {
+      "id": "fn-substr-4",
+      "kind": "formula",
+      "expression": "substr('abcdef', 1, -1)",
+      "state": {},
+      "expect": "bcde"
+    },
+    {
+      "id": "fn-substr-5",
+      "kind": "formula",
+      "expression": "substr('😀😁😂', 1, 1)",
+      "state": {},
+      "expect": "😁"
+    },
+    {
+      "id": "fn-substr-6",
+      "kind": "formula",
+      "expression": "substr(null, 0, 2)",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "fn-sum-1",
+      "kind": "formula",
+      "expression": "sum(1, 2, 3, 4)",
+      "state": {},
+      "expect": 10
+    },
+    {
+      "id": "fn-sum-2",
+      "kind": "formula",
+      "expression": "SUM(items.*.price)",
+      "state": {
+        "items": [
+          {
+            "name": "Alpha",
+            "price": 10,
+            "qty": 2
+          },
+          {
+            "name": "Beta",
+            "price": 25,
+            "qty": 1
+          },
+          {
+            "name": "Gamma",
+            "price": 5,
+            "qty": null
+          }
+        ],
+        "sparse": [
+          10,
+          null,
+          "",
+          "20",
+          "bad",
+          30
+        ],
+        "empty": [],
+        "dash-field": 77
+      },
+      "expect": 40
+    },
+    {
+      "id": "fn-sum-3",
+      "kind": "formula",
+      "expression": "sum(sparse)",
+      "state": {
+        "items": [
+          {
+            "name": "Alpha",
+            "price": 10,
+            "qty": 2
+          },
+          {
+            "name": "Beta",
+            "price": 25,
+            "qty": 1
+          },
+          {
+            "name": "Gamma",
+            "price": 5,
+            "qty": null
+          }
+        ],
+        "sparse": [
+          10,
+          null,
+          "",
+          "20",
+          "bad",
+          30
+        ],
+        "empty": [],
+        "dash-field": 77
+      },
+      "expect": 60
+    },
+    {
+      "id": "fn-sum-4",
+      "kind": "formula",
+      "expression": "sum(empty)",
+      "state": {
+        "items": [
+          {
+            "name": "Alpha",
+            "price": 10,
+            "qty": 2
+          },
+          {
+            "name": "Beta",
+            "price": 25,
+            "qty": 1
+          },
+          {
+            "name": "Gamma",
+            "price": 5,
+            "qty": null
+          }
+        ],
+        "sparse": [
+          10,
+          null,
+          "",
+          "20",
+          "bad",
+          30
+        ],
+        "empty": [],
+        "dash-field": 77
+      },
+      "expect": 0
+    },
+    {
+      "id": "fn-sum-5",
+      "kind": "formula",
+      "expression": "sum(null)",
+      "state": {},
+      "expect": 0
+    },
+    {
+      "id": "fn-sum-6",
+      "kind": "formula",
+      "expression": "sum(items.*.price, 5, sparse)",
+      "state": {
+        "items": [
+          {
+            "name": "Alpha",
+            "price": 10,
+            "qty": 2
+          },
+          {
+            "name": "Beta",
+            "price": 25,
+            "qty": 1
+          },
+          {
+            "name": "Gamma",
+            "price": 5,
+            "qty": null
+          }
+        ],
+        "sparse": [
+          10,
+          null,
+          "",
+          "20",
+          "bad",
+          30
+        ],
+        "empty": [],
+        "dash-field": 77
+      },
+      "expect": 105
+    },
+    {
+      "id": "fn-today-1",
+      "kind": "formula",
+      "expression": "today()",
+      "state": {},
+      "expect": "2026-06-15",
+      "env": {
+        "timezone": "UTC",
+        "now": "2026-06-15T12:00:00.000Z"
+      }
+    },
+    {
+      "id": "fn-today-2",
+      "kind": "formula",
+      "expression": "TODAY()",
+      "state": {},
+      "expect": "2026-06-14",
+      "tags": [
+        "tzdata"
+      ],
+      "env": {
+        "timezone": "America/New_York",
+        "now": "2026-06-15T02:00:00.000Z"
+      }
+    },
+    {
+      "id": "fn-today-3",
+      "kind": "formula",
+      "expression": "today()",
+      "state": {},
+      "expect": "2026-06-16",
+      "tags": [
+        "tzdata"
+      ],
+      "env": {
+        "timezone": "Europe/London",
+        "now": "2026-06-15T23:30:00.000Z"
+      }
+    },
+    {
+      "id": "fn-today-4",
+      "kind": "formula",
+      "expression": "today()",
+      "state": {},
+      "expect": "2026-06-16",
+      "tags": [
+        "tzdata"
+      ],
+      "env": {
+        "timezone": "Australia/Lord_Howe",
+        "now": "2026-06-15T14:00:00.000Z"
+      }
+    },
+    {
+      "id": "fn-today-5",
+      "kind": "formula",
+      "expression": "addDays(today(), 1)",
+      "state": {},
+      "expect": "2026-06-16",
+      "env": {
+        "timezone": "UTC",
+        "now": "2026-06-15T12:00:00.000Z"
+      }
+    },
+    {
+      "id": "fn-trim-1",
+      "kind": "formula",
+      "expression": "trim('  hi  ')",
+      "state": {},
+      "expect": "hi"
+    },
+    {
+      "id": "fn-trim-2",
+      "kind": "formula",
+      "expression": "TRIM('\\u200Bhello\\uFEFF')",
+      "state": {},
+      "expect": "hello"
+    },
+    {
+      "id": "fn-trim-3",
+      "kind": "formula",
+      "expression": "trim('\\u00A0\\u202F')",
+      "state": {},
+      "expect": ""
+    },
+    {
+      "id": "fn-trim-4",
+      "kind": "formula",
+      "expression": "trim(null)",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "fn-trim-5",
+      "kind": "formula",
+      "expression": "trim(42)",
+      "state": {},
+      "expect": "42"
+    },
+    {
+      "id": "fn-upper-1",
+      "kind": "formula",
+      "expression": "upper('hello')",
+      "state": {},
+      "expect": "HELLO"
+    },
+    {
+      "id": "fn-upper-2",
+      "kind": "formula",
+      "expression": "UPPER('café')",
+      "state": {},
+      "expect": "CAFÉ"
+    },
+    {
+      "id": "fn-upper-3",
+      "kind": "formula",
+      "expression": "upper(null)",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "fn-upper-4",
+      "kind": "formula",
+      "expression": "upper(123)",
+      "state": {},
+      "expect": "123"
+    },
+    {
+      "id": "fn-upper-5",
+      "kind": "formula",
+      "expression": "upper(false)",
+      "state": {},
+      "expect": "FALSE"
+    },
+    {
+      "id": "fn-ctx-calc",
+      "kind": "formula",
+      "expression": "round(sum(items.*.price) * $context.factor, 2)",
+      "state": {
+        "items": [
+          {
+            "name": "Alpha",
+            "price": 10,
+            "qty": 2
+          },
+          {
+            "name": "Beta",
+            "price": 25,
+            "qty": 1
+          },
+          {
+            "name": "Gamma",
+            "price": 5,
+            "qty": null
+          }
+        ],
+        "sparse": [
+          10,
+          null,
+          "",
+          "20",
+          "bad",
+          30
+        ],
+        "empty": [],
+        "dash-field": 77
+      },
+      "expect": 60,
+      "env": {
+        "timezone": "UTC",
+        "locale": "en",
+        "now": "2026-06-15T12:34:56.789Z",
+        "lookupTables": {
+          "rates": {
+            "type": "map",
+            "entries": {
+              "GB": 0.2,
+              "US": 0.08,
+              "DE": 0.19
+            },
+            "default": 0
+          },
+          "tiers": {
+            "type": "ranges",
+            "entries": [
+              [
+                0,
+                "bronze"
+              ],
+              [
+                100,
+                "silver"
+              ],
+              [
+                500,
+                "gold"
+              ]
+            ],
+            "default": "none"
+          }
+        },
+        "variables": {
+          "context": {
+            "tier": "pro",
+            "factor": 1.5
+          },
+          "user": {
+            "authenticated": true,
+            "role": "admin"
+          }
+        }
+      }
+    },
+    {
+      "id": "fn-case-underscore-chain",
+      "kind": "formula",
+      "expression": "UPPER(TRIM(CONCAT('  ', 'ok', '  ')))",
+      "state": {},
+      "expect": "OK"
+    },
+    {
+      "id": "fn-nested-iif-lookup",
+      "kind": "formula",
+      "expression": "iif($user.authenticated, lookup('rates', 'GB'), lookup('rates', 'US'))",
+      "state": {},
+      "expect": 0.2,
+      "env": {
+        "timezone": "UTC",
+        "locale": "en",
+        "now": "2026-06-15T12:34:56.789Z",
+        "lookupTables": {
+          "rates": {
+            "type": "map",
+            "entries": {
+              "GB": 0.2,
+              "US": 0.08,
+              "DE": 0.19
+            },
+            "default": 0
+          },
+          "tiers": {
+            "type": "ranges",
+            "entries": [
+              [
+                0,
+                "bronze"
+              ],
+              [
+                100,
+                "silver"
+              ],
+              [
+                500,
+                "gold"
+              ]
+            ],
+            "default": "none"
+          }
+        },
+        "variables": {
+          "context": {
+            "tier": "pro",
+            "factor": 1.5
+          },
+          "user": {
+            "authenticated": true,
+            "role": "admin"
+          }
+        }
+      }
+    },
+    {
+      "id": "fn-escaped-unicode-lit",
+      "kind": "formula",
+      "expression": "concat('\\u0041', '\\u00E9', '\\u202F', 'Z')",
+      "state": {},
+      "expect": "Aé Z"
+    }
+  ]
+}

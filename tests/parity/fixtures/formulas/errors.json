@@ -1,0 +1,555 @@
+{
+  "format": "fb-parity/1",
+  "suite": "formulas/errors",
+  "engineVersion": 2,
+  "cases": [
+    {
+      "id": "err-parse-empty",
+      "kind": "formula",
+      "expression": "",
+      "state": {},
+      "expectError": "E_PARSE"
+    },
+    {
+      "id": "err-parse-ws-only",
+      "kind": "formula",
+      "expression": "   \t\n  ",
+      "state": {},
+      "expectError": "E_PARSE"
+    },
+    {
+      "id": "err-parse-trailing-op",
+      "kind": "formula",
+      "expression": "1 +",
+      "state": {},
+      "expectError": "E_PARSE"
+    },
+    {
+      "id": "err-parse-unclosed-paren",
+      "kind": "formula",
+      "expression": "(1 + 2",
+      "state": {},
+      "expectError": "E_PARSE"
+    },
+    {
+      "id": "err-parse-extra-rparen",
+      "kind": "formula",
+      "expression": "1 + 2)",
+      "state": {},
+      "expectError": "E_PARSE"
+    },
+    {
+      "id": "err-parse-chain-lt",
+      "kind": "formula",
+      "expression": "1 < 2 < 3",
+      "state": {},
+      "expectError": "E_PARSE"
+    },
+    {
+      "id": "err-parse-chain-eq",
+      "kind": "formula",
+      "expression": "1 == 1 == true",
+      "state": {},
+      "expectError": "E_PARSE"
+    },
+    {
+      "id": "err-parse-chain-neq",
+      "kind": "formula",
+      "expression": "1 != 2 == false",
+      "state": {},
+      "expectError": "E_PARSE"
+    },
+    {
+      "id": "err-parse-unary-plus",
+      "kind": "formula",
+      "expression": "+5",
+      "state": {},
+      "expectError": "E_PARSE"
+    },
+    {
+      "id": "err-parse-leading-dot-num",
+      "kind": "formula",
+      "expression": ".5",
+      "state": {},
+      "expectError": "E_PARSE"
+    },
+    {
+      "id": "err-parse-trailing-dot-num",
+      "kind": "formula",
+      "expression": "5.",
+      "state": {},
+      "expectError": "E_PARSE"
+    },
+    {
+      "id": "err-parse-bad-exp",
+      "kind": "formula",
+      "expression": "1e",
+      "state": {},
+      "expectError": "E_PARSE"
+    },
+    {
+      "id": "err-parse-unterminated-str",
+      "kind": "formula",
+      "expression": "'hello",
+      "state": {},
+      "expectError": "E_PARSE"
+    },
+    {
+      "id": "err-parse-bad-char",
+      "kind": "formula",
+      "expression": "1 @ 2",
+      "state": {},
+      "expectError": "E_PARSE"
+    },
+    {
+      "id": "err-parse-field-nonliteral",
+      "kind": "formula",
+      "expression": "field(123)",
+      "state": {},
+      "expectError": "E_PARSE"
+    },
+    {
+      "id": "err-parse-proto-segment",
+      "kind": "formula",
+      "expression": "__proto__.x",
+      "state": {},
+      "expectError": "E_PARSE"
+    },
+    {
+      "id": "err-unkfn-bogus",
+      "kind": "formula",
+      "expression": "bogus_fn(1)",
+      "state": {},
+      "expectError": "E_UNKNOWN_FUNCTION"
+    },
+    {
+      "id": "err-unkfn-ifempty-v1",
+      "kind": "formula",
+      "expression": "ifempty(a, 1)",
+      "state": {},
+      "expectError": "E_UNKNOWN_FUNCTION"
+    },
+    {
+      "id": "err-unkfn-clamp-v1",
+      "kind": "formula",
+      "expression": "clamp(5, 0, 10)",
+      "state": {},
+      "expectError": "E_UNKNOWN_FUNCTION"
+    },
+    {
+      "id": "err-unkfn-eval",
+      "kind": "formula",
+      "expression": "eval('1+1')",
+      "state": {},
+      "expectError": "E_UNKNOWN_FUNCTION"
+    },
+    {
+      "id": "err-unkfn-pow",
+      "kind": "formula",
+      "expression": "pow(2, 3)",
+      "state": {},
+      "expectError": "E_UNKNOWN_FUNCTION"
+    },
+    {
+      "id": "err-unkfn-sqrt",
+      "kind": "formula",
+      "expression": "sqrt(9)",
+      "state": {},
+      "expectError": "E_UNKNOWN_FUNCTION"
+    },
+    {
+      "id": "err-arity-abs-0",
+      "kind": "formula",
+      "expression": "abs()",
+      "state": {},
+      "expectError": "E_ARITY"
+    },
+    {
+      "id": "err-arity-abs-2",
+      "kind": "formula",
+      "expression": "abs(1, 2)",
+      "state": {},
+      "expectError": "E_ARITY"
+    },
+    {
+      "id": "err-arity-round-0",
+      "kind": "formula",
+      "expression": "round()",
+      "state": {},
+      "expectError": "E_ARITY"
+    },
+    {
+      "id": "err-arity-round-3",
+      "kind": "formula",
+      "expression": "round(1, 2, 3)",
+      "state": {},
+      "expectError": "E_ARITY"
+    },
+    {
+      "id": "err-arity-iif-2",
+      "kind": "formula",
+      "expression": "iif(true, 1)",
+      "state": {},
+      "expectError": "E_ARITY"
+    },
+    {
+      "id": "err-arity-iif-4",
+      "kind": "formula",
+      "expression": "iif(true, 1, 2, 3)",
+      "state": {},
+      "expectError": "E_ARITY"
+    },
+    {
+      "id": "err-arity-today-1",
+      "kind": "formula",
+      "expression": "today(1)",
+      "state": {},
+      "expectError": "E_ARITY"
+    },
+    {
+      "id": "err-arity-now-1",
+      "kind": "formula",
+      "expression": "now('UTC')",
+      "state": {},
+      "expectError": "E_ARITY"
+    },
+    {
+      "id": "err-arity-adddays-1",
+      "kind": "formula",
+      "expression": "addDays('2026-01-01')",
+      "state": {},
+      "expectError": "E_ARITY"
+    },
+    {
+      "id": "err-arity-lookup-1",
+      "kind": "formula",
+      "expression": "lookup('t')",
+      "state": {},
+      "expectError": "E_ARITY"
+    },
+    {
+      "id": "err-arity-substr-1",
+      "kind": "formula",
+      "expression": "substr('abc')",
+      "state": {},
+      "expectError": "E_ARITY"
+    },
+    {
+      "id": "err-arity-sum-0",
+      "kind": "formula",
+      "expression": "sum()",
+      "state": {},
+      "expectError": "E_ARITY"
+    },
+    {
+      "id": "err-depth-parens",
+      "kind": "formula",
+      "expression": "((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))",
+      "state": {},
+      "expectError": "E_DEPTH"
+    },
+    {
+      "id": "err-depth-unary",
+      "kind": "formula",
+      "expression": "----------------------------------------------------------------------1",
+      "state": {},
+      "expectError": "E_DEPTH"
+    },
+    {
+      "id": "err-depth-too-long",
+      "kind": "formula",
+      "expression": "1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1",
+      "state": {},
+      "expectError": "E_DEPTH"
+    },
+    {
+      "id": "err-fmt-bad-quarter",
+      "kind": "formula",
+      "expression": "format_date('2026-01-15', 'yyyy-QQ-dd')",
+      "state": {},
+      "expectError": "E_FORMAT"
+    },
+    {
+      "id": "err-fmt-5-ys",
+      "kind": "formula",
+      "expression": "format_date('2026-01-15', 'yyyyy-MM-dd')",
+      "state": {},
+      "expectError": "E_FORMAT"
+    },
+    {
+      "id": "err-fmt-unclosed-quote",
+      "kind": "formula",
+      "expression": "format_date('2026-01-15', \"yyyy 'open\")",
+      "state": {},
+      "expectError": "E_FORMAT"
+    },
+    {
+      "id": "err-fmt-unknown-D",
+      "kind": "formula",
+      "expression": "format_date('2026-01-15', 'D')",
+      "state": {},
+      "expectError": "E_FORMAT"
+    },
+    {
+      "id": "err-fmt-5-Ms",
+      "kind": "formula",
+      "expression": "format_date('2026-01-15', 'MMMMM')",
+      "state": {},
+      "expectError": "E_FORMAT"
+    },
+    {
+      "id": "err-scope-index",
+      "kind": "formula",
+      "expression": "$index",
+      "state": {},
+      "expectError": "E_SCOPE"
+    },
+    {
+      "id": "err-scope-dollar-dot",
+      "kind": "formula",
+      "expression": "$.price",
+      "state": {},
+      "expectError": "E_SCOPE"
+    },
+    {
+      "id": "err-scope-parent",
+      "kind": "formula",
+      "expression": "../tax",
+      "state": {},
+      "expectError": "E_SCOPE"
+    },
+    {
+      "id": "err-scope-field-dollar-dot",
+      "kind": "formula",
+      "expression": "field('$.qty')",
+      "state": {},
+      "expectError": "E_SCOPE"
+    },
+    {
+      "id": "err-srv-submission-id",
+      "kind": "formula",
+      "expression": "$submission.id",
+      "state": {},
+      "expectError": "E_SERVER_ONLY"
+    },
+    {
+      "id": "err-srv-submission-ref",
+      "kind": "formula",
+      "expression": "$submission.reference",
+      "state": {},
+      "expectError": "E_SERVER_ONLY"
+    },
+    {
+      "id": "err-srv-quiz-score",
+      "kind": "formula",
+      "expression": "$quiz.score",
+      "state": {},
+      "expectError": "E_SERVER_ONLY"
+    },
+    {
+      "id": "err-srv-field-submission",
+      "kind": "formula",
+      "expression": "field('$submission.email')",
+      "state": {},
+      "expectError": "E_SERVER_ONLY"
+    },
+    {
+      "id": "err-srv-lookup-table",
+      "kind": "formula",
+      "expression": "lookup('secret_tbl', 'a')",
+      "state": {},
+      "expectError": "E_SERVER_ONLY",
+      "env": {
+        "lookupTables": {
+          "secret_tbl": {
+            "type": "map",
+            "entries": {
+              "a": 1
+            },
+            "default": 0,
+            "serverOnly": true
+          }
+        }
+      }
+    },
+    {
+      "id": "err-tblorder-unsorted",
+      "kind": "formula",
+      "expression": "lookup_range('unsorted', 10)",
+      "state": {},
+      "expectError": "E_TABLE_ORDER",
+      "env": {
+        "lookupTables": {
+          "unsorted": {
+            "type": "ranges",
+            "entries": [
+              [
+                50,
+                "b"
+              ],
+              [
+                10,
+                "a"
+              ]
+            ],
+            "default": null
+          }
+        }
+      }
+    },
+    {
+      "id": "err-tblorder-duplicate",
+      "kind": "formula",
+      "expression": "lookup_range('dup', 10)",
+      "state": {},
+      "expectError": "E_TABLE_ORDER",
+      "env": {
+        "lookupTables": {
+          "dup": {
+            "type": "ranges",
+            "entries": [
+              [
+                10,
+                "a"
+              ],
+              [
+                10,
+                "b"
+              ]
+            ],
+            "default": null
+          }
+        }
+      }
+    },
+    {
+      "id": "err-tblorder-descending",
+      "kind": "formula",
+      "expression": "lookup_range('desc', 50)",
+      "state": {},
+      "expectError": "E_TABLE_ORDER",
+      "env": {
+        "lookupTables": {
+          "desc": {
+            "type": "ranges",
+            "entries": [
+              [
+                100,
+                "hi"
+              ],
+              [
+                20,
+                "mid"
+              ],
+              [
+                1,
+                "lo"
+              ]
+            ],
+            "default": null
+          }
+        }
+      }
+    },
+    {
+      "id": "err-unktbl-map",
+      "kind": "formula",
+      "expression": "lookup('no_such_table', 'a')",
+      "state": {},
+      "expectError": "E_UNKNOWN_TABLE",
+      "env": {
+        "lookupTables": {}
+      }
+    },
+    {
+      "id": "err-unktbl-range",
+      "kind": "formula",
+      "expression": "lookup_range('no_such_range', 10)",
+      "state": {},
+      "expectError": "E_UNKNOWN_TABLE",
+      "env": {
+        "lookupTables": {}
+      }
+    },
+    {
+      "id": "err-unktbl-map-with-default",
+      "kind": "formula",
+      "expression": "lookup('missing', 'a', 0)",
+      "state": {},
+      "expectError": "E_UNKNOWN_TABLE",
+      "env": {
+        "lookupTables": {}
+      }
+    },
+    {
+      "id": "err-wc-toplevel",
+      "kind": "formula",
+      "expression": "items.*.price",
+      "state": {
+        "items": []
+      },
+      "expectError": "E_WILDCARD_CONTEXT"
+    },
+    {
+      "id": "err-wc-add",
+      "kind": "formula",
+      "expression": "items.*.price + 1",
+      "state": {
+        "items": []
+      },
+      "expectError": "E_WILDCARD_CONTEXT"
+    },
+    {
+      "id": "err-wc-round",
+      "kind": "formula",
+      "expression": "round(items.*.price, 2)",
+      "state": {
+        "items": []
+      },
+      "expectError": "E_WILDCARD_CONTEXT"
+    },
+    {
+      "id": "err-wc-inside-sum-expr",
+      "kind": "formula",
+      "expression": "sum(items.*.price + 1)",
+      "state": {
+        "items": []
+      },
+      "expectError": "E_WILDCARD_CONTEXT"
+    },
+    {
+      "id": "err-wc-iif",
+      "kind": "formula",
+      "expression": "iif(true, items.*.price, 0)",
+      "state": {
+        "items": []
+      },
+      "expectError": "E_WILDCARD_CONTEXT"
+    },
+    {
+      "id": "err-unkref-field",
+      "kind": "formula",
+      "expression": "no_such_field + 1",
+      "state": {},
+      "expectError": "E_UNKNOWN_REFERENCE",
+      "env": {
+        "knownReferences": [
+          "qty",
+          "price"
+        ]
+      }
+    },
+    {
+      "id": "err-unkref-context",
+      "kind": "formula",
+      "expression": "$context.missing",
+      "state": {},
+      "expectError": "E_UNKNOWN_REFERENCE",
+      "env": {
+        "knownReferences": [
+          "$context.tier"
+        ]
+      }
+    }
+  ]
+}

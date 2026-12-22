@@ -1,0 +1,974 @@
+{
+  "format": "fb-parity/1",
+  "suite": "conditions/equality",
+  "engineVersion": 2,
+  "cases": [
+    {
+      "id": "eq-null-null",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": null
+      },
+      "state": {
+        "a": null
+      },
+      "expect": true
+    },
+    {
+      "id": "eq-missing-null",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": null
+      },
+      "state": {},
+      "expect": true
+    },
+    {
+      "id": "eq-empty-str-null",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": null
+      },
+      "state": {
+        "a": ""
+      },
+      "expect": true
+    },
+    {
+      "id": "eq-ws-null",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": null
+      },
+      "state": {
+        "a": "​﻿"
+      },
+      "expect": true
+    },
+    {
+      "id": "eq-null-vs-empty-str-ast",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": ""
+      },
+      "state": {
+        "a": null
+      },
+      "expect": false
+    },
+    {
+      "id": "eq-null-vs-0",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": 0
+      },
+      "state": {
+        "a": null
+      },
+      "expect": false
+    },
+    {
+      "id": "eq-null-vs-empty-arr",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": []
+      },
+      "state": {
+        "a": null
+      },
+      "expect": false
+    },
+    {
+      "id": "neq-null-null",
+      "kind": "condition",
+      "ast": {
+        "op": "not_equals",
+        "field": "a",
+        "value": null
+      },
+      "state": {
+        "a": null
+      },
+      "expect": false
+    },
+    {
+      "id": "neq-null-str",
+      "kind": "condition",
+      "ast": {
+        "op": "not_equals",
+        "field": "a",
+        "value": null
+      },
+      "state": {
+        "a": "x"
+      },
+      "expect": true
+    },
+    {
+      "id": "neq-null-0",
+      "kind": "condition",
+      "ast": {
+        "op": "not_equals",
+        "field": "a",
+        "value": 0
+      },
+      "state": {
+        "a": null
+      },
+      "expect": true
+    },
+    {
+      "id": "eq-list-empty-empty",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": []
+      },
+      "state": {
+        "a": []
+      },
+      "expect": true
+    },
+    {
+      "id": "eq-list-obj-arr-empty",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": []
+      },
+      "state": {
+        "a": {}
+      },
+      "expect": true
+    },
+    {
+      "id": "eq-list-arr-obj-empty",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": {}
+      },
+      "state": {
+        "a": []
+      },
+      "expect": true
+    },
+    {
+      "id": "eq-list-order",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": [
+          "b",
+          "a"
+        ]
+      },
+      "state": {
+        "a": [
+          "a",
+          "b"
+        ]
+      },
+      "expect": true
+    },
+    {
+      "id": "eq-list-dupes",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": [
+          "a",
+          "b"
+        ]
+      },
+      "state": {
+        "a": [
+          "a",
+          "a",
+          "b",
+          "b"
+        ]
+      },
+      "expect": true
+    },
+    {
+      "id": "eq-list-coercion",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": [
+          1,
+          true
+        ]
+      },
+      "state": {
+        "a": [
+          "1",
+          "yes"
+        ]
+      },
+      "expect": true
+    },
+    {
+      "id": "eq-list-ci",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": [
+          "foo",
+          "BAR"
+        ],
+        "ci": true
+      },
+      "state": {
+        "a": [
+          "FOO",
+          "bar"
+        ]
+      },
+      "expect": true
+    },
+    {
+      "id": "eq-list-ci-false",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": [
+          "foo"
+        ]
+      },
+      "state": {
+        "a": [
+          "FOO"
+        ]
+      },
+      "expect": false
+    },
+    {
+      "id": "eq-list-mismatch",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": [
+          "a",
+          "b"
+        ]
+      },
+      "state": {
+        "a": [
+          "a",
+          "c"
+        ]
+      },
+      "expect": false
+    },
+    {
+      "id": "eq-list-subset-false",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": [
+          "a",
+          "b"
+        ]
+      },
+      "state": {
+        "a": [
+          "a"
+        ]
+      },
+      "expect": false
+    },
+    {
+      "id": "eq-list-nested",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": [
+          [
+            1,
+            2
+          ],
+          [
+            3
+          ]
+        ]
+      },
+      "state": {
+        "a": [
+          [
+            3
+          ],
+          [
+            2,
+            1
+          ]
+        ]
+      },
+      "expect": true
+    },
+    {
+      "id": "eq-list-null-item",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": [
+          null,
+          "a"
+        ]
+      },
+      "state": {
+        "a": [
+          "a",
+          "  "
+        ]
+      },
+      "expect": true
+    },
+    {
+      "id": "neq-list-diff",
+      "kind": "condition",
+      "ast": {
+        "op": "not_equals",
+        "field": "a",
+        "value": [
+          "a"
+        ]
+      },
+      "state": {
+        "a": [
+          "b"
+        ]
+      },
+      "expect": true
+    },
+    {
+      "id": "neq-list-same-order",
+      "kind": "condition",
+      "ast": {
+        "op": "not_equals",
+        "field": "a",
+        "value": [
+          "b",
+          "a"
+        ]
+      },
+      "state": {
+        "a": [
+          "a",
+          "b"
+        ]
+      },
+      "expect": false
+    },
+    {
+      "id": "eq-map-same-diff-order",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": {
+          "b": 2,
+          "a": 1
+        }
+      },
+      "state": {
+        "a": {
+          "a": 1,
+          "b": 2
+        }
+      },
+      "expect": true
+    },
+    {
+      "id": "eq-map-coerced-values",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": {
+          "n": 1,
+          "ok": true
+        }
+      },
+      "state": {
+        "a": {
+          "n": "1",
+          "ok": "yes"
+        }
+      },
+      "expect": true
+    },
+    {
+      "id": "eq-map-extra-key",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": {
+          "a": 1
+        }
+      },
+      "state": {
+        "a": {
+          "a": 1,
+          "b": 2
+        }
+      },
+      "expect": false
+    },
+    {
+      "id": "eq-map-missing-key",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": {
+          "a": 1,
+          "b": null
+        }
+      },
+      "state": {
+        "a": {
+          "a": 1
+        }
+      },
+      "expect": false
+    },
+    {
+      "id": "eq-map-ci-value",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": {
+          "name": "ALICE"
+        },
+        "ci": true
+      },
+      "state": {
+        "a": {
+          "name": "alice"
+        }
+      },
+      "expect": true
+    },
+    {
+      "id": "eq-map-ci-key-sensitive",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": {
+          "NAME": "alice"
+        },
+        "ci": true
+      },
+      "state": {
+        "a": {
+          "name": "alice"
+        }
+      },
+      "expect": false
+    },
+    {
+      "id": "eq-map-nested-empty",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": {
+          "x": []
+        }
+      },
+      "state": {
+        "a": {
+          "x": {}
+        }
+      },
+      "expect": true
+    },
+    {
+      "id": "neq-map-diff",
+      "kind": "condition",
+      "ast": {
+        "op": "not_equals",
+        "field": "a",
+        "value": {
+          "a": 1
+        }
+      },
+      "state": {
+        "a": {
+          "a": 2
+        }
+      },
+      "expect": true
+    },
+    {
+      "id": "eq-list-vs-scalar",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": "x"
+      },
+      "state": {
+        "a": [
+          "x"
+        ]
+      },
+      "expect": false
+    },
+    {
+      "id": "eq-empty-list-vs-false",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": false
+      },
+      "state": {
+        "a": []
+      },
+      "expect": false
+    },
+    {
+      "id": "eq-empty-list-vs-0",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": 0
+      },
+      "state": {
+        "a": []
+      },
+      "expect": false
+    },
+    {
+      "id": "eq-map-vs-list",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": [
+          "a"
+        ]
+      },
+      "state": {
+        "a": {
+          "0": "a"
+        }
+      },
+      "expect": false
+    },
+    {
+      "id": "eq-map-vs-scalar",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": "a"
+      },
+      "state": {
+        "a": {
+          "x": "a"
+        }
+      },
+      "expect": false
+    },
+    {
+      "id": "eq-str-exact",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": "hello"
+      },
+      "state": {
+        "a": "hello"
+      },
+      "expect": true
+    },
+    {
+      "id": "eq-str-case-sens",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": "Hello"
+      },
+      "state": {
+        "a": "hello"
+      },
+      "expect": false
+    },
+    {
+      "id": "eq-str-ci-ascii",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": "Hello",
+        "ci": true
+      },
+      "state": {
+        "a": "hello"
+      },
+      "expect": true
+    },
+    {
+      "id": "eq-str-ci-utf8-fr",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": "CAFÉ",
+        "ci": true
+      },
+      "state": {
+        "a": "café"
+      },
+      "expect": true
+    },
+    {
+      "id": "eq-str-ci-utf8-de",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": "MÜLLER",
+        "ci": true
+      },
+      "state": {
+        "a": "müller"
+      },
+      "expect": true
+    },
+    {
+      "id": "eq-str-nfc-vs-nfd",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": "café"
+      },
+      "state": {
+        "a": "café"
+      },
+      "expect": false
+    },
+    {
+      "id": "eq-str-lead-zero-strings",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": "007"
+      },
+      "state": {
+        "a": "7"
+      },
+      "expect": false
+    },
+    {
+      "id": "eq-num-lead-zero",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": 7
+      },
+      "state": {
+        "a": "007"
+      },
+      "expect": true
+    },
+    {
+      "id": "eq-num-valueField",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "valueField": "b"
+      },
+      "state": {
+        "a": "10",
+        "b": 10
+      },
+      "expect": true
+    },
+    {
+      "id": "neq-str-ci",
+      "kind": "condition",
+      "ast": {
+        "op": "not_equals",
+        "field": "a",
+        "value": "ABC",
+        "ci": true
+      },
+      "state": {
+        "a": "abc"
+      },
+      "expect": false
+    },
+    {
+      "id": "neq-str-exact",
+      "kind": "condition",
+      "ast": {
+        "op": "not_equals",
+        "field": "a",
+        "value": "ABC"
+      },
+      "state": {
+        "a": "abc"
+      },
+      "expect": true
+    },
+    {
+      "id": "in-str-hit",
+      "kind": "condition",
+      "ast": {
+        "op": "in",
+        "field": "a",
+        "value": [
+          "us",
+          "gb",
+          "de"
+        ]
+      },
+      "state": {
+        "a": "gb"
+      },
+      "expect": true
+    },
+    {
+      "id": "in-str-miss",
+      "kind": "condition",
+      "ast": {
+        "op": "in",
+        "field": "a",
+        "value": [
+          "us",
+          "gb",
+          "de"
+        ]
+      },
+      "state": {
+        "a": "fr"
+      },
+      "expect": false
+    },
+    {
+      "id": "in-ci-hit",
+      "kind": "condition",
+      "ast": {
+        "op": "in",
+        "field": "a",
+        "value": [
+          "US",
+          "GB"
+        ],
+        "ci": true
+      },
+      "state": {
+        "a": "gb"
+      },
+      "expect": true
+    },
+    {
+      "id": "in-num-coerced",
+      "kind": "condition",
+      "ast": {
+        "op": "in",
+        "field": "a",
+        "value": [
+          1,
+          2,
+          3
+        ]
+      },
+      "state": {
+        "a": "2"
+      },
+      "expect": true
+    },
+    {
+      "id": "in-null-member",
+      "kind": "condition",
+      "ast": {
+        "op": "in",
+        "field": "a",
+        "value": [
+          null,
+          "x"
+        ]
+      },
+      "state": {
+        "a": ""
+      },
+      "expect": true
+    },
+    {
+      "id": "in-empty-list",
+      "kind": "condition",
+      "ast": {
+        "op": "in",
+        "field": "a",
+        "value": []
+      },
+      "state": {
+        "a": "x"
+      },
+      "expect": false
+    },
+    {
+      "id": "in-nonlist-target",
+      "kind": "condition",
+      "ast": {
+        "op": "in",
+        "field": "a",
+        "value": "abc"
+      },
+      "state": {
+        "a": "a"
+      },
+      "expect": false
+    },
+    {
+      "id": "in-email-example",
+      "kind": "condition",
+      "ast": {
+        "op": "in",
+        "field": "email",
+        "value": [
+          "alice@example.com",
+          "bob@example.test"
+        ]
+      },
+      "state": {
+        "email": "alice@example.com"
+      },
+      "expect": true
+    },
+    {
+      "id": "not-in-hit",
+      "kind": "condition",
+      "ast": {
+        "op": "not_in",
+        "field": "a",
+        "value": [
+          "us",
+          "gb"
+        ]
+      },
+      "state": {
+        "a": "ca"
+      },
+      "expect": true
+    },
+    {
+      "id": "not-in-miss",
+      "kind": "condition",
+      "ast": {
+        "op": "not_in",
+        "field": "a",
+        "value": [
+          "us",
+          "gb"
+        ]
+      },
+      "state": {
+        "a": "us"
+      },
+      "expect": false
+    },
+    {
+      "id": "not-in-ci-miss",
+      "kind": "condition",
+      "ast": {
+        "op": "not_in",
+        "field": "a",
+        "value": [
+          "US",
+          "GB"
+        ],
+        "ci": true
+      },
+      "state": {
+        "a": "us"
+      },
+      "expect": false
+    },
+    {
+      "id": "not-in-empty-list",
+      "kind": "condition",
+      "ast": {
+        "op": "not_in",
+        "field": "a",
+        "value": []
+      },
+      "state": {
+        "a": "us"
+      },
+      "expect": true
+    },
+    {
+      "id": "not-in-num-coerced",
+      "kind": "condition",
+      "ast": {
+        "op": "not_in",
+        "field": "a",
+        "value": [
+          10,
+          20
+        ]
+      },
+      "state": {
+        "a": "1e1"
+      },
+      "expect": false
+    },
+    {
+      "id": "not-in-null-present",
+      "kind": "condition",
+      "ast": {
+        "op": "not_in",
+        "field": "a",
+        "value": [
+          null,
+          "x"
+        ]
+      },
+      "state": {},
+      "expect": false
+    }
+  ]
+}

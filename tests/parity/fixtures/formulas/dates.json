@@ -1,0 +1,604 @@
+{
+  "format": "fb-parity/1",
+  "suite": "formulas/dates",
+  "engineVersion": 2,
+  "defaults": {
+    "timezone": "UTC",
+    "now": "2026-06-15T12:00:00.000Z"
+  },
+  "cases": [
+    {
+      "id": "fdt-add-simple",
+      "kind": "formula",
+      "expression": "addDays('2026-06-15', 5)",
+      "state": {},
+      "expect": "2026-06-20"
+    },
+    {
+      "id": "fdt-add-zero",
+      "kind": "formula",
+      "expression": "addDays('2026-06-15', 0)",
+      "state": {},
+      "expect": "2026-06-15"
+    },
+    {
+      "id": "fdt-add-neg",
+      "kind": "formula",
+      "expression": "addDays('2026-06-01', -1)",
+      "state": {},
+      "expect": "2026-05-31"
+    },
+    {
+      "id": "fdt-add-year-end",
+      "kind": "formula",
+      "expression": "addDays('2026-12-31', 1)",
+      "state": {},
+      "expect": "2027-01-01"
+    },
+    {
+      "id": "fdt-add-year-start",
+      "kind": "formula",
+      "expression": "addDays('2026-01-01', -1)",
+      "state": {},
+      "expect": "2025-12-31"
+    },
+    {
+      "id": "fdt-add-leap-in",
+      "kind": "formula",
+      "expression": "addDays('2024-02-28', 1)",
+      "state": {},
+      "expect": "2024-02-29"
+    },
+    {
+      "id": "fdt-add-leap-out",
+      "kind": "formula",
+      "expression": "addDays('2024-02-29', 1)",
+      "state": {},
+      "expect": "2024-03-01"
+    },
+    {
+      "id": "fdt-add-leap-366",
+      "kind": "formula",
+      "expression": "addDays('2024-01-01', 366)",
+      "state": {},
+      "expect": "2025-01-01"
+    },
+    {
+      "id": "fdt-add-nonleap-365",
+      "kind": "formula",
+      "expression": "addDays('2026-01-01', 365)",
+      "state": {},
+      "expect": "2027-01-01"
+    },
+    {
+      "id": "fdt-add-century-2000",
+      "kind": "formula",
+      "expression": "addDays('2000-02-28', 1)",
+      "state": {},
+      "expect": "2000-02-29"
+    },
+    {
+      "id": "fdt-add-century-1900",
+      "kind": "formula",
+      "expression": "addDays('1900-02-28', 1)",
+      "state": {},
+      "expect": "1900-03-01"
+    },
+    {
+      "id": "fdt-add-trunc-pos",
+      "kind": "formula",
+      "expression": "addDays('2026-06-15', 2.9)",
+      "state": {},
+      "expect": "2026-06-17"
+    },
+    {
+      "id": "fdt-add-trunc-neg",
+      "kind": "formula",
+      "expression": "addDays('2026-06-15', -2.9)",
+      "state": {},
+      "expect": "2026-06-13"
+    },
+    {
+      "id": "fdt-add-month-30",
+      "kind": "formula",
+      "expression": "addDays('2026-04-30', 1)",
+      "state": {},
+      "expect": "2026-05-01"
+    },
+    {
+      "id": "fdt-add-date-no-dst-shift",
+      "kind": "formula",
+      "expression": "addDays('2026-03-28', 2)",
+      "state": {},
+      "expect": "2026-03-30",
+      "tags": [
+        "tzdata"
+      ],
+      "env": {
+        "timezone": "Europe/London"
+      }
+    },
+    {
+      "id": "fdt-add-date-no-dst-ny",
+      "kind": "formula",
+      "expression": "addDays('2026-03-07', 2)",
+      "state": {},
+      "expect": "2026-03-09",
+      "tags": [
+        "tzdata"
+      ],
+      "env": {
+        "timezone": "America/New_York"
+      }
+    },
+    {
+      "id": "fdt-add-date-no-dst-lh",
+      "kind": "formula",
+      "expression": "addDays('2026-10-03', 2)",
+      "state": {},
+      "expect": "2026-10-05",
+      "tags": [
+        "tzdata"
+      ],
+      "env": {
+        "timezone": "Australia/Lord_Howe"
+      }
+    },
+    {
+      "id": "fdt-add-dt-utc",
+      "kind": "formula",
+      "expression": "addDays('2026-06-15T12:00:00Z', 1)",
+      "state": {},
+      "expect": "2026-06-16T12:00:00.000Z"
+    },
+    {
+      "id": "fdt-add-dt-utc-neg",
+      "kind": "formula",
+      "expression": "addDays('2026-06-15T12:00:00.500Z', -3)",
+      "state": {},
+      "expect": "2026-06-12T12:00:00.500Z"
+    },
+    {
+      "id": "fdt-add-dt-offset",
+      "kind": "formula",
+      "expression": "addDays('2026-06-15T14:00:00+02:00', 1)",
+      "state": {},
+      "expect": "2026-06-16T12:00:00.000Z"
+    },
+    {
+      "id": "fdt-add-dt-ldn-gap-86400",
+      "kind": "formula",
+      "expression": "addDays('2026-03-29T00:30:00', 1)",
+      "state": {},
+      "expect": "2026-03-30T00:30:00.000Z",
+      "tags": [
+        "tzdata"
+      ],
+      "env": {
+        "timezone": "Europe/London"
+      }
+    },
+    {
+      "id": "fdt-add-dt-ldn-inside-gap",
+      "kind": "formula",
+      "expression": "addDays('2026-03-29T01:30:00', 1)",
+      "state": {},
+      "expect": "2026-03-30T01:30:00.000Z",
+      "tags": [
+        "tzdata"
+      ],
+      "env": {
+        "timezone": "Europe/London"
+      }
+    },
+    {
+      "id": "fdt-add-dt-ldn-fall-back",
+      "kind": "formula",
+      "expression": "addDays('2026-10-25T01:30:00', 1)",
+      "state": {},
+      "expect": "2026-10-26T00:30:00.000Z",
+      "tags": [
+        "tzdata"
+      ],
+      "env": {
+        "timezone": "Europe/London"
+      }
+    },
+    {
+      "id": "fdt-add-dt-ny-gap",
+      "kind": "formula",
+      "expression": "addDays('2026-03-08T01:30:00', 1)",
+      "state": {},
+      "expect": "2026-03-09T06:30:00.000Z",
+      "tags": [
+        "tzdata"
+      ],
+      "env": {
+        "timezone": "America/New_York"
+      }
+    },
+    {
+      "id": "fdt-add-dt-ny-inside-gap",
+      "kind": "formula",
+      "expression": "addDays('2026-03-08T02:30:00', 1)",
+      "state": {},
+      "expect": "2026-03-09T07:30:00.000Z",
+      "tags": [
+        "tzdata"
+      ],
+      "env": {
+        "timezone": "America/New_York"
+      }
+    },
+    {
+      "id": "fdt-add-dt-ny-fall-back",
+      "kind": "formula",
+      "expression": "addDays('2026-11-01T01:30:00', 1)",
+      "state": {},
+      "expect": "2026-11-02T05:30:00.000Z",
+      "tags": [
+        "tzdata"
+      ],
+      "env": {
+        "timezone": "America/New_York"
+      }
+    },
+    {
+      "id": "fdt-add-dt-lh-gap",
+      "kind": "formula",
+      "expression": "addDays('2026-10-04T02:15:00', 1)",
+      "state": {},
+      "expect": "2026-10-04T15:45:00.000Z",
+      "tags": [
+        "tzdata"
+      ],
+      "env": {
+        "timezone": "Australia/Lord_Howe"
+      }
+    },
+    {
+      "id": "fdt-add-dt-lh-fall-back",
+      "kind": "formula",
+      "expression": "addDays('2026-04-05T01:45:00', 1)",
+      "state": {},
+      "expect": "2026-04-05T14:45:00.000Z",
+      "tags": [
+        "tzdata"
+      ],
+      "env": {
+        "timezone": "Australia/Lord_Howe"
+      }
+    },
+    {
+      "id": "fdt-add-dt-time-null",
+      "kind": "formula",
+      "expression": "addDays('12:30', 1)",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "fdt-add-dt-invalid-null",
+      "kind": "formula",
+      "expression": "addDays('2026-13-01', 1)",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "fdt-add-dt-null-n",
+      "kind": "formula",
+      "expression": "addDays('2026-06-15', null)",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "fdt-diff-forward",
+      "kind": "formula",
+      "expression": "diffDays('2026-01-01', '2026-01-31')",
+      "state": {},
+      "expect": 30
+    },
+    {
+      "id": "fdt-diff-backward",
+      "kind": "formula",
+      "expression": "diffDays('2026-01-31', '2026-01-01')",
+      "state": {},
+      "expect": -30
+    },
+    {
+      "id": "fdt-diff-same",
+      "kind": "formula",
+      "expression": "diffDays('2026-06-15', '2026-06-15')",
+      "state": {},
+      "expect": 0
+    },
+    {
+      "id": "fdt-diff-leap-year",
+      "kind": "formula",
+      "expression": "diffDays('2024-01-01', '2025-01-01')",
+      "state": {},
+      "expect": 366
+    },
+    {
+      "id": "fdt-diff-common-year",
+      "kind": "formula",
+      "expression": "diffDays('2026-01-01', '2027-01-01')",
+      "state": {},
+      "expect": 365
+    },
+    {
+      "id": "fdt-diff-ldn-spring-dst",
+      "kind": "formula",
+      "expression": "diffDays('2026-03-29T00:30:00Z', '2026-03-30T00:30:00Z')",
+      "state": {},
+      "expect": 1,
+      "tags": [
+        "tzdata"
+      ],
+      "env": {
+        "timezone": "Europe/London"
+      }
+    },
+    {
+      "id": "fdt-diff-ldn-bst-midnight",
+      "kind": "formula",
+      "expression": "diffDays('2026-06-15T22:59:59Z', '2026-06-15T23:00:00Z')",
+      "state": {},
+      "expect": 1,
+      "tags": [
+        "tzdata"
+      ],
+      "env": {
+        "timezone": "Europe/London"
+      }
+    },
+    {
+      "id": "fdt-diff-ldn-utc-same-day",
+      "kind": "formula",
+      "expression": "diffDays('2026-06-15T22:59:59Z', '2026-06-15T23:00:00Z')",
+      "state": {},
+      "expect": 0,
+      "env": {
+        "timezone": "UTC"
+      }
+    },
+    {
+      "id": "fdt-diff-ny-edt-midnight",
+      "kind": "formula",
+      "expression": "diffDays('2026-06-15T03:59:59Z', '2026-06-15T04:00:00Z')",
+      "state": {},
+      "expect": 1,
+      "tags": [
+        "tzdata"
+      ],
+      "env": {
+        "timezone": "America/New_York"
+      }
+    },
+    {
+      "id": "fdt-diff-ny-fall-dst",
+      "kind": "formula",
+      "expression": "diffDays('2026-11-01T00:00:00', '2026-11-02T00:00:00')",
+      "state": {},
+      "expect": 1,
+      "tags": [
+        "tzdata"
+      ],
+      "env": {
+        "timezone": "America/New_York"
+      }
+    },
+    {
+      "id": "fdt-diff-lh-midnight",
+      "kind": "formula",
+      "expression": "diffDays('2026-06-15T13:29:59Z', '2026-06-15T13:30:00Z')",
+      "state": {},
+      "expect": 1,
+      "tags": [
+        "tzdata"
+      ],
+      "env": {
+        "timezone": "Australia/Lord_Howe"
+      }
+    },
+    {
+      "id": "fdt-diff-lh-spring-dst",
+      "kind": "formula",
+      "expression": "diffDays('2026-10-03T15:00:00Z', '2026-10-04T15:00:00Z')",
+      "state": {},
+      "expect": 1,
+      "tags": [
+        "tzdata"
+      ],
+      "env": {
+        "timezone": "Australia/Lord_Howe"
+      }
+    },
+    {
+      "id": "fdt-diff-date-vs-dt",
+      "kind": "formula",
+      "expression": "diffDays('2026-06-15', '2026-06-16T23:59:59Z')",
+      "state": {},
+      "expect": 1
+    },
+    {
+      "id": "fdt-diff-time-null",
+      "kind": "formula",
+      "expression": "diffDays('09:00', '17:00')",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "fdt-diff-null-null",
+      "kind": "formula",
+      "expression": "diffDays(null, null)",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "fdt-diff-invalid-feb30",
+      "kind": "formula",
+      "expression": "diffDays('2026-02-30', '2026-03-01')",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "fdt-diffy-exact",
+      "kind": "formula",
+      "expression": "diffYears('1990-06-15', '2026-06-15')",
+      "state": {},
+      "expect": 36
+    },
+    {
+      "id": "fdt-diffy-day-before",
+      "kind": "formula",
+      "expression": "diffYears('1990-06-16', '2026-06-15')",
+      "state": {},
+      "expect": 35
+    },
+    {
+      "id": "fdt-diffy-day-after",
+      "kind": "formula",
+      "expression": "diffYears('1990-06-14', '2026-06-15')",
+      "state": {},
+      "expect": 36
+    },
+    {
+      "id": "fdt-diffy-neg-exact",
+      "kind": "formula",
+      "expression": "diffYears('2026-06-15', '1990-06-15')",
+      "state": {},
+      "expect": -36
+    },
+    {
+      "id": "fdt-diffy-neg-partial",
+      "kind": "formula",
+      "expression": "diffYears('2026-06-15', '1990-06-16')",
+      "state": {},
+      "expect": -35
+    },
+    {
+      "id": "fdt-diffy-leap-2024",
+      "kind": "formula",
+      "expression": "diffYears('2000-02-29', '2024-02-29')",
+      "state": {},
+      "expect": 24
+    },
+    {
+      "id": "fdt-diffy-leap-2024-pre",
+      "kind": "formula",
+      "expression": "diffYears('2000-02-29', '2024-02-28')",
+      "state": {},
+      "expect": 23
+    },
+    {
+      "id": "fdt-diffy-leap-2026-feb28",
+      "kind": "formula",
+      "expression": "diffYears('2000-02-29', '2026-02-28')",
+      "state": {},
+      "expect": 25
+    },
+    {
+      "id": "fdt-diffy-leap-2026-mar01",
+      "kind": "formula",
+      "expression": "diffYears('2000-02-29', '2026-03-01')",
+      "state": {},
+      "expect": 26
+    },
+    {
+      "id": "fdt-diffy-same-year",
+      "kind": "formula",
+      "expression": "diffYears('2026-01-01', '2026-12-31')",
+      "state": {},
+      "expect": 0
+    },
+    {
+      "id": "fdt-diffy-same-year-rev",
+      "kind": "formula",
+      "expression": "diffYears('2026-12-31', '2026-01-01')",
+      "state": {},
+      "expect": 0
+    },
+    {
+      "id": "fdt-diffy-tz-ny-birthday",
+      "kind": "formula",
+      "expression": "diffYears('2000-06-15', '2026-06-15T03:59:59Z')",
+      "state": {},
+      "expect": 25,
+      "tags": [
+        "tzdata"
+      ],
+      "env": {
+        "timezone": "America/New_York"
+      }
+    },
+    {
+      "id": "fdt-diffy-tz-ldn-birthday",
+      "kind": "formula",
+      "expression": "diffYears('2000-06-15', '2026-06-14T23:00:00Z')",
+      "state": {},
+      "expect": 26,
+      "tags": [
+        "tzdata"
+      ],
+      "env": {
+        "timezone": "Europe/London"
+      }
+    },
+    {
+      "id": "fdt-diffy-tz-lh-birthday",
+      "kind": "formula",
+      "expression": "diffYears('2000-06-15', '2026-06-14T13:30:00Z')",
+      "state": {},
+      "expect": 26,
+      "tags": [
+        "tzdata"
+      ],
+      "env": {
+        "timezone": "Australia/Lord_Howe"
+      }
+    },
+    {
+      "id": "fdt-diffy-time-null",
+      "kind": "formula",
+      "expression": "diffYears('09:00', '17:00')",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "fdt-today-utc",
+      "kind": "formula",
+      "expression": "today()",
+      "state": {},
+      "expect": "2026-10-03",
+      "env": {
+        "timezone": "UTC",
+        "now": "2026-10-03T15:30:00.000Z"
+      }
+    },
+    {
+      "id": "fdt-today-lh-dst",
+      "kind": "formula",
+      "expression": "today()",
+      "state": {},
+      "expect": "2026-10-04",
+      "tags": [
+        "tzdata"
+      ],
+      "env": {
+        "timezone": "Australia/Lord_Howe",
+        "now": "2026-10-03T15:30:00.000Z"
+      }
+    },
+    {
+      "id": "fdt-now-utc-ms",
+      "kind": "formula",
+      "expression": "now()",
+      "state": {},
+      "expect": "2026-03-08T07:00:00.123Z",
+      "env": {
+        "timezone": "America/New_York",
+        "now": "2026-03-08T07:00:00.123Z"
+      }
+    }
+  ]
+}
