@@ -16,6 +16,7 @@ use Illuminate\Contracts\Bus\Dispatcher as BusDispatcher;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Events\Dispatcher as EventDispatcher;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Throwable;
 
@@ -306,13 +307,14 @@ final class DuplicateDetectionService
             ];
         }
 
-        $this->persistSubmissionMeta($submissionId, $tenantId, [
+        $checkKey = $attachField.'|'.$matcherName;
+        $shouldDispatch = $this->persistSubmissionMeta($submissionId, $tenantId, $checkKey, [
             'suspected' => $summaries !== [],
             'matched_count' => count($summaries),
             'matcher' => $matcherName,
         ]);
 
-        if ($summaries !== []) {
+        if ($shouldDispatch && $summaries !== []) {
             $this->dispatchEvent(new DuplicateSuspected(
                 formKey: $formKey,
                 tenantId: $tenantId,
@@ -605,39 +607,85 @@ final class DuplicateDetectionService
     }
 
     /**
+     * Persist per-check duplicate metadata atomically under a row lock.
+     *
+     * Returns true when the caller should dispatch DuplicateSuspected (i.e. matched and not previously recorded for this check).
+     *
      * @param  array{suspected: bool, matched_count: int, matcher: string}  $duplicateMeta
      */
     private function persistSubmissionMeta(
         ?string $submissionId,
         int|string|null $tenantId,
+        string $checkKey,
         array $duplicateMeta,
-    ): void {
+    ): bool {
         if ($submissionId === null || trim($submissionId) === '') {
-            return;
+            return $duplicateMeta['suspected'];
         }
 
         try {
-            $submission = FormSubmission::query()
-                ->forTenant($tenantId)
-                ->whereKey($submissionId)
-                ->first();
+            /** @var bool $shouldDispatch */
+            $shouldDispatch = DB::transaction(static function () use ($submissionId, $tenantId, $checkKey, $duplicateMeta): bool {
+                $submission = FormSubmission::query()
+                    ->forTenant($tenantId)
+                    ->whereKey($submissionId)
+                    ->lockForUpdate()
+                    ->first();
 
-            if (! $submission instanceof FormSubmission) {
-                return;
-            }
+                if (! $submission instanceof FormSubmission) {
+                    return $duplicateMeta['suspected'];
+                }
 
-            $rawMeta = $submission->getAttribute('meta');
-            /** @var array<string, mixed> $meta */
-            $meta = is_array($rawMeta) ? $rawMeta : [];
-            $meta['duplicates'] = $duplicateMeta;
+                $rawMeta = $submission->getAttribute('meta');
+                /** @var array<string, mixed> $meta */
+                $meta = is_array($rawMeta) ? $rawMeta : [];
 
-            $submission->forceFill(['meta' => $meta])->save();
+                $existingDuplicates = is_array($meta['duplicates'] ?? null) ? $meta['duplicates'] : [];
+                /** @var array<string, array{suspected: bool, matched_count: int, matcher: string}> $checks */
+                $checks = is_array($existingDuplicates['checks'] ?? null) ? $existingDuplicates['checks'] : [];
+
+                $previousForCheck = $checks[$checkKey] ?? null;
+                $alreadySuspectedForCheck = is_array($previousForCheck) && ($previousForCheck['suspected'] ?? false) === true;
+
+                $checks[$checkKey] = $duplicateMeta;
+
+                $anySuspected = false;
+                $totalMatched = 0;
+                foreach ($checks as $entry) {
+                    if (! is_array($entry)) {
+                        continue;
+                    }
+
+                    if (($entry['suspected'] ?? false) === true) {
+                        $anySuspected = true;
+                    }
+
+                    if (isset($entry['matched_count']) && is_numeric($entry['matched_count'])) {
+                        $totalMatched += (int) $entry['matched_count'];
+                    }
+                }
+
+                $meta['duplicates'] = [
+                    'suspected' => $anySuspected,
+                    'matched_count' => $totalMatched,
+                    'matcher' => $duplicateMeta['matcher'],
+                    'checks' => $checks,
+                ];
+
+                $submission->forceFill(['meta' => $meta])->save();
+
+                return $duplicateMeta['suspected'] && ! $alreadySuspectedForCheck;
+            });
+
+            return $shouldDispatch;
         } catch (Throwable $exception) {
             $this->logWarning('Failed to persist duplicate detection metadata on submission.', [
                 'submission_id' => $submissionId,
                 'tenant_id' => $tenantId,
                 'exception' => $exception::class,
             ]);
+
+            return $duplicateMeta['suspected'];
         }
     }
 

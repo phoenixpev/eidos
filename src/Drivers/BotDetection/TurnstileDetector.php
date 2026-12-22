@@ -14,6 +14,7 @@ use Eidos\Forms\Contracts\ChallengeableBotDetectorContract;
 use Eidos\Forms\Exceptions\BotDetectionMisconfiguredException;
 use Eidos\Forms\Support\DevToolsGate;
 use Illuminate\Container\Container as IlluminateContainer;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Factory as HttpFactory;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Support\Facades\Http;
@@ -138,6 +139,9 @@ final class TurnstileDetector implements ChallengeableBotDetectorContract
         $sendRemoteIp = array_key_exists('send_remote_ip', $effective) ? (bool) $effective['send_remote_ip'] : true;
         $retries = min(self::MAX_RETRIES, $this->nonNegativeInt($effective['retries'] ?? null, self::DEFAULT_RETRIES));
         $timeouts = $this->resolveTimeouts($effective);
+        $budgetNs = $timeouts['timeoutMs'] * 1_000_000;
+        $deadlineNs = hrtime(true) + $budgetNs;
+        $retryableStatuses = [502, 503, 504];
 
         // Reuse the same idempotency_key across retries so Cloudflare deduplicates safely.
         $idempotencyKey = (string) Str::uuid();
@@ -150,20 +154,55 @@ final class TurnstileDetector implements ChallengeableBotDetectorContract
 
         $response = null;
         for ($attempt = 0; $attempt <= $retries; $attempt++) {
+            $remainingMs = (int) floor(($deadlineNs - hrtime(true)) / 1_000_000);
+            if ($attempt > 0 && $remainingMs < 100) {
+                break;
+            }
+
+            $attemptTimeoutMs = $attempt === 0
+                ? $timeouts['timeoutMs']
+                : max(100, min($timeouts['timeoutMs'], $remainingMs));
+            $attemptConnectTimeoutMs = min($timeouts['connectTimeoutMs'], $attemptTimeoutMs);
+
+            $shouldRetry = false;
             try {
-                $candidate = $this->pendingRequest($timeouts['timeoutMs'], $timeouts['connectTimeoutMs'])
+                $candidate = $this->pendingRequest($attemptTimeoutMs, $attemptConnectTimeoutMs)
                     ->asForm()
                     ->acceptJson()
                     ->withoutRedirecting()
                     ->post($verifyUrl, $body);
+            } catch (ConnectionException $exception) {
+                $candidate = null;
+                $message = strtolower($exception->getMessage());
+                $isTimeout = str_contains($message, 'timed out') || str_contains($message, 'timeout') || str_contains($message, 'curl error 28');
+                $shouldRetry = ! $isTimeout;
             } catch (Throwable) {
                 $candidate = null;
+                $shouldRetry = false;
             }
 
-            if ($candidate !== null && $candidate->status() < 500) {
+            if ($candidate !== null) {
+                $status = $candidate->status();
+                if ($status < 500 || ! in_array($status, $retryableStatuses, true)) {
+                    $response = $candidate;
+                    break;
+                }
+
                 $response = $candidate;
+                $shouldRetry = true;
+            }
+
+            if (! $shouldRetry || $attempt >= $retries) {
                 break;
             }
+
+            $remainingAfterMs = (int) floor(($deadlineNs - hrtime(true)) / 1_000_000);
+            $backoffUs = random_int(50_000, 150_000);
+            if ($remainingAfterMs <= (int) ceil($backoffUs / 1000) + 100) {
+                break;
+            }
+
+            usleep($backoffUs);
         }
 
         if ($response === null || ! $response->successful()) {

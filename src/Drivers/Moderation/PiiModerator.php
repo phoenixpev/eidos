@@ -217,10 +217,12 @@ final class PiiModerator implements ModeratorContract
         $pattern = '/\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,63}\b/u';
         $matches = $this->matchAllWithOffsets($pattern, $text);
         $spans = [];
+        $cursorByte = 0;
+        $cursorChar = 0;
 
         foreach ($matches as [$value, $byteOffset]) {
             if (filter_var($value, FILTER_VALIDATE_EMAIL) !== false) {
-                $spans[] = $this->byteToCodePointSpan($text, $byteOffset, $value);
+                $spans[] = $this->byteToCodePointSpan($text, $byteOffset, $value, $cursorByte, $cursorChar);
             }
         }
 
@@ -235,11 +237,13 @@ final class PiiModerator implements ModeratorContract
         $pattern = '/(?<!\d)\d(?:[ \-]?\d){12,18}(?!\d)/u';
         $matches = $this->matchAllWithOffsets($pattern, $text);
         $spans = [];
+        $cursorByte = 0;
+        $cursorChar = 0;
 
         foreach ($matches as [$value, $byteOffset]) {
             $digits = preg_replace('/\D+/', '', $value) ?? '';
             if ($this->passesLuhn($digits)) {
-                $spans[] = $this->byteToCodePointSpan($text, $byteOffset, $value);
+                $spans[] = $this->byteToCodePointSpan($text, $byteOffset, $value, $cursorByte, $cursorChar);
             }
         }
 
@@ -254,10 +258,12 @@ final class PiiModerator implements ModeratorContract
         $pattern = '/(?<![A-Za-z0-9])[A-Za-z]{2}\d{2}(?:[ ]?[A-Za-z0-9]{4}){2,7}(?:[ ]?[A-Za-z0-9]{1,4})?(?![A-Za-z0-9])/u';
         $matches = $this->matchAllWithOffsets($pattern, $text);
         $spans = [];
+        $cursorByte = 0;
+        $cursorChar = 0;
 
         foreach ($matches as [$value, $byteOffset]) {
             if ($this->isValidIban($value)) {
-                $spans[] = $this->byteToCodePointSpan($text, $byteOffset, $value);
+                $spans[] = $this->byteToCodePointSpan($text, $byteOffset, $value, $cursorByte, $cursorChar);
             }
         }
 
@@ -272,9 +278,11 @@ final class PiiModerator implements ModeratorContract
         $pattern = '/(?<![A-Za-z0-9])(?!BG|GB|NK|KN|TN|NT|ZZ)[A-CEGHJ-PR-TW-Z][A-CEGHJ-NPR-TW-Z](?:[ ]?\d{2}){3}[ ]?[A-D](?![A-Za-z0-9])/iu';
         $matches = $this->matchAllWithOffsets($pattern, $text);
         $spans = [];
+        $cursorByte = 0;
+        $cursorChar = 0;
 
         foreach ($matches as [$value, $byteOffset]) {
-            $spans[] = $this->byteToCodePointSpan($text, $byteOffset, $value);
+            $spans[] = $this->byteToCodePointSpan($text, $byteOffset, $value, $cursorByte, $cursorChar);
         }
 
         return $spans;
@@ -288,9 +296,11 @@ final class PiiModerator implements ModeratorContract
         $pattern = '/(?<![\dA-Za-z])(?!000|666|9\d{2})\d{3}([ \-]?)(?!00)\d{2}\1(?!0000)\d{4}(?![\dA-Za-z])/u';
         $matches = $this->matchAllWithOffsets($pattern, $text);
         $spans = [];
+        $cursorByte = 0;
+        $cursorChar = 0;
 
         foreach ($matches as [$value, $byteOffset]) {
-            $spans[] = $this->byteToCodePointSpan($text, $byteOffset, $value);
+            $spans[] = $this->byteToCodePointSpan($text, $byteOffset, $value, $cursorByte, $cursorChar);
         }
 
         return $spans;
@@ -304,10 +314,12 @@ final class PiiModerator implements ModeratorContract
         $pattern = '/(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])/u';
         $matches = $this->matchAllWithOffsets($pattern, $text);
         $spans = [];
+        $cursorByte = 0;
+        $cursorChar = 0;
 
         foreach ($matches as [$value, $byteOffset]) {
             if (filter_var($value, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false) {
-                $spans[] = $this->byteToCodePointSpan($text, $byteOffset, $value);
+                $spans[] = $this->byteToCodePointSpan($text, $byteOffset, $value, $cursorByte, $cursorChar);
             }
         }
 
@@ -331,6 +343,8 @@ final class PiiModerator implements ModeratorContract
         $pattern = '/(?<!\w)(?:\+\d{9,15}|(?:\+?\d{1,3}[\s.\-]?)?(?:\(\d{1,5}\)[\s.\-]?|\d{1,5}[\s.\-])(?:\d[\s.\-]?){5,12}\d)(?!\w)/u';
         $matches = $this->matchAllWithOffsets($pattern, $text);
         $spans = [];
+        $cursorByte = 0;
+        $cursorChar = 0;
 
         foreach ($matches as [$value, $byteOffset]) {
             $digits = preg_replace('/\D+/', '', $value) ?? '';
@@ -339,7 +353,7 @@ final class PiiModerator implements ModeratorContract
                 continue;
             }
 
-            $span = $this->byteToCodePointSpan($text, $byteOffset, $value);
+            $span = $this->byteToCodePointSpan($text, $byteOffset, $value, $cursorByte, $cursorChar);
             if ($this->overlapsAny($span, $excludedSpans)) {
                 continue;
             }
@@ -376,6 +390,8 @@ final class PiiModerator implements ModeratorContract
         }
 
         $spans = [];
+        $cursorByte = 0;
+        $cursorChar = 0;
         foreach ($matches as $match) {
             if (! is_object($match) || ! method_exists($match, 'start') || ! method_exists($match, 'rawString')) {
                 continue;
@@ -387,7 +403,7 @@ final class PiiModerator implements ModeratorContract
                 continue;
             }
 
-            $span = $this->byteToCodePointSpan($text, $byteStart, $raw);
+            $span = $this->byteToCodePointSpan($text, $byteStart, $raw, $cursorByte, $cursorChar);
             if (! $this->overlapsAny($span, $excludedSpans)) {
                 $spans[] = $span;
             }
@@ -491,14 +507,31 @@ final class PiiModerator implements ModeratorContract
     }
 
     /**
+     * Convert a UTF-8 byte offset and matched substring into a code-point [start, length] span
+     * using a monotonic cursor so scanning all matches runs in O(N).
+     *
      * @return array{0: int, 1: int}
      */
-    private function byteToCodePointSpan(string $text, int $byteOffset, string $matched): array
-    {
-        $start = mb_strlen(substr($text, 0, $byteOffset), 'UTF-8');
+    private function byteToCodePointSpan(
+        string $text,
+        int $byteOffset,
+        string $matched,
+        int &$cursorByte = 0,
+        int &$cursorChar = 0,
+    ): array {
+        if ($byteOffset < $cursorByte) {
+            $cursorByte = 0;
+            $cursorChar = 0;
+        }
+
+        if ($byteOffset > $cursorByte) {
+            $cursorChar += mb_strlen(substr($text, $cursorByte, $byteOffset - $cursorByte), 'UTF-8');
+            $cursorByte = $byteOffset;
+        }
+
         $length = mb_strlen($matched, 'UTF-8');
 
-        return [$start, $length];
+        return [$cursorChar, $length];
     }
 
     /**

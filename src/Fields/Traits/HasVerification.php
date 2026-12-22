@@ -7,6 +7,7 @@ namespace Eidos\Forms\Fields\Traits;
 use Closure;
 use Eidos\Forms\Verification\FieldVerificationConfig;
 use Eidos\Forms\Verification\VerificationChannel;
+use Illuminate\Contracts\Auth\Authenticatable;
 use InvalidArgumentException;
 
 trait HasVerification
@@ -135,6 +136,9 @@ trait HasVerification
         return $this;
     }
 
+    /**
+     * @param  Closure(?Authenticatable, string): bool  $callback
+     */
     public function skipVerificationWhen(Closure $callback): static
     {
         $existing = $this->verificationConfig;

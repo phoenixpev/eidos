@@ -359,7 +359,7 @@ final class ModerationService
     }
 
     /**
-     * Build the redacted `meta.moderation` summary and dispatch ContentFlagged after commit when needed.
+     * Build the redacted `meta.moderation` summary without dispatching events.
      *
      * @param  array<string, ModerationOutcome>  $outcomes  Keyed by concrete field path.
      * @param  list<string>  $redactedPaths
@@ -370,13 +370,8 @@ final class ModerationService
      *     redacted_paths: list<string>,
      * }
      */
-    public function recordFlags(
-        string $formKey,
-        int|string|null $tenantId,
-        ?string $submissionId,
-        array $outcomes,
-        array $redactedPaths = [],
-    ): array {
+    public static function buildSummaryMeta(array $outcomes, array $redactedPaths = []): array
+    {
         $metaFlags = [];
         $hasErrors = false;
         $hasFlagAction = false;
@@ -405,21 +400,45 @@ final class ModerationService
             $status = 'warned';
         }
 
-        if ($hasFlagAction || ($hasErrors && $metaFlags !== [])) {
-            $this->dispatchEvent(new ContentFlagged(
-                formKey: $formKey,
-                tenantId: $tenantId,
-                submissionId: $submissionId,
-                flags: $metaFlags,
-            ));
-        }
-
         return [
             'status' => $status,
             'error' => $hasErrors,
             'flags' => $metaFlags,
             'redacted_paths' => $normalizedRedacted,
         ];
+    }
+
+    /**
+     * Build the redacted `meta.moderation` summary and dispatch ContentFlagged after commit when needed.
+     *
+     * @param  array<string, ModerationOutcome>  $outcomes  Keyed by concrete field path.
+     * @param  list<string>  $redactedPaths
+     * @return array{
+     *     status: string,
+     *     error: bool,
+     *     flags: list<array{field: string, category: string, score: float, moderator: string}>,
+     *     redacted_paths: list<string>,
+     * }
+     */
+    public function recordFlags(
+        string $formKey,
+        int|string|null $tenantId,
+        ?string $submissionId,
+        array $outcomes,
+        array $redactedPaths = [],
+    ): array {
+        $summary = self::buildSummaryMeta($outcomes, $redactedPaths);
+
+        if ($summary['status'] === 'flagged' || ($summary['error'] && $summary['flags'] !== [])) {
+            $this->dispatchEvent(new ContentFlagged(
+                formKey: $formKey,
+                tenantId: $tenantId,
+                submissionId: $submissionId,
+                flags: $summary['flags'],
+            ));
+        }
+
+        return $summary;
     }
 
     /**
@@ -508,10 +527,10 @@ final class ModerationService
     private function shouldRevealMatches(): bool
     {
         if (! $this->container->bound('config')) {
-            return true;
+            return false;
         }
 
-        return $this->container->make('config')->get('form-builder.moderation.reveal_matches', true) !== false;
+        return $this->container->make('config')->get('form-builder.moderation.reveal_matches', false) === true;
     }
 
     private function buildMemoKey(
@@ -651,13 +670,13 @@ final class ModerationService
             return html_entity_decode(strip_tags($html), ENT_QUOTES | ENT_HTML5, 'UTF-8');
         }
 
-        $wrapper = $dom->getElementById('__fb_mod_root__');
-        if (! $wrapper instanceof DOMElement) {
+        $body = $dom->getElementsByTagName('body')->item(0);
+        if (! $body instanceof DOMElement) {
             return html_entity_decode(strip_tags($html), ENT_QUOTES | ENT_HTML5, 'UTF-8');
         }
 
         $segments = [];
-        $this->collectDomTextSegments($wrapper, $segments);
+        $this->collectDomTextSegments($body, $segments);
 
         return implode('', $segments);
     }
@@ -672,17 +691,17 @@ final class ModerationService
             return $html;
         }
 
-        $wrapper = $dom->getElementById('__fb_mod_root__');
-        if (! $wrapper instanceof DOMElement) {
+        $body = $dom->getElementsByTagName('body')->item(0);
+        if (! $body instanceof DOMElement) {
             return $html;
         }
 
         $offset = 0;
         $endsWithNewline = false;
-        $this->redactDomNode($wrapper, $mergedSpans, $placeholder, $offset, $endsWithNewline);
+        $this->redactDomNode($body, $mergedSpans, $placeholder, $offset, $endsWithNewline);
 
         $output = '';
-        foreach ($wrapper->childNodes as $child) {
+        foreach ($body->childNodes as $child) {
             $fragment = $dom->saveHTML($child);
             if ($fragment !== false) {
                 $output .= $fragment;
@@ -698,7 +717,7 @@ final class ModerationService
 
         try {
             $dom = new DOMDocument('1.0', 'UTF-8');
-            $wrapped = '<!DOCTYPE html><html><head><meta http-equiv="Content-Type" content="text/html; charset=utf-8"></head><body><div id="__fb_mod_root__">'.$html.'</div></body></html>';
+            $wrapped = '<!DOCTYPE html><html><head><meta http-equiv="Content-Type" content="text/html; charset=utf-8"></head><body>'.$html.'</body></html>';
             $loaded = $dom->loadHTML($wrapped, LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING);
 
             return $loaded ? $dom : null;
@@ -723,8 +742,7 @@ final class ModerationService
         }
 
         $tag = $node instanceof DOMElement ? strtolower($node->tagName) : '';
-        $isRoot = $node instanceof DOMElement && $node->getAttribute('id') === '__fb_mod_root__';
-        $isBlock = ! $isRoot && in_array($tag, self::BLOCK_HTML_TAGS, true);
+        $isBlock = $tag !== 'body' && in_array($tag, self::BLOCK_HTML_TAGS, true);
 
         if ($isBlock && $segments !== [] && ! str_ends_with($segments[count($segments) - 1], "\n")) {
             $segments[] = "\n";
@@ -764,8 +782,7 @@ final class ModerationService
         }
 
         $tag = $node instanceof DOMElement ? strtolower($node->tagName) : '';
-        $isRoot = $node instanceof DOMElement && $node->getAttribute('id') === '__fb_mod_root__';
-        $isBlock = ! $isRoot && in_array($tag, self::BLOCK_HTML_TAGS, true);
+        $isBlock = $tag !== 'body' && in_array($tag, self::BLOCK_HTML_TAGS, true);
 
         if ($isBlock && $offset > 0 && ! $endsWithNewline) {
             $offset++;

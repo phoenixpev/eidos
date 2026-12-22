@@ -40,6 +40,7 @@ class PasswordInput extends AbstractField
     ): static {
         if (is_bool($ability) && $reason === null && $remaskAfter === null) {
             $this->revealable = $ability;
+            $this->markExplicitPrivacyAttribute('revealable');
 
             return $this;
         }
