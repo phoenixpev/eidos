@@ -16,15 +16,19 @@ use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Http\Middleware\RunFormMiddleware;
 use Eidos\Forms\Http\Middleware\VerifyFormContextToken;
+use Eidos\Forms\Resume\GuestResumeService;
 use Eidos\Forms\Support\ContextTokenPayload;
 use Eidos\Forms\Support\FieldEncryption;
+use Eidos\Forms\Support\FormErrorCode;
 use Eidos\Forms\Support\PathResolver;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Validation\Factory as ValidatorFactory;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Session\Store;
+use Illuminate\Support\Facades\DB;
 use Symfony\Component\HttpFoundation\Response;
+use Throwable;
 
 final class AutosaveController
 {
@@ -50,6 +54,10 @@ final class AutosaveController
         }
 
         [$context, $form] = $resolved;
+        if ($this->isResumeSessionSuperseded($request, $formKey, $context->tenantId)) {
+            return $this->resumeSessionSupersededResponse();
+        }
+
         $driver = $this->resolveDriver($form);
 
         if ($driver instanceof NullAutosaveDriver || $driver instanceof PassthroughClientAutosaveDriver) {
@@ -115,6 +123,8 @@ final class AutosaveController
             return new Response('', 204);
         }
 
+        $this->touchBoundResumeDraftActivity($request, $formKey, $context->tenantId);
+
         return new JsonResponse([
             'savedAt' => $record->savedAt->setTimezone('UTC')->format(DateTimeInterface::ATOM),
             'version' => $record->version,
@@ -129,6 +139,10 @@ final class AutosaveController
         }
 
         [$context, $form] = $resolved;
+        if ($this->isResumeSessionSuperseded($request, $formKey, $context->tenantId)) {
+            return $this->resumeSessionSupersededResponse();
+        }
+
         $driver = $this->resolveDriver($form);
 
         $driver->delete($this->buildAutosaveKey($context));
@@ -175,6 +189,59 @@ final class AutosaveController
             subjectId: $context->subjectId,
             tenantId: $context->tenantId,
         );
+    }
+
+    private function isResumeSessionSuperseded(Request $request, string $formKey, int|string|null $tenantId): bool
+    {
+        if (! $request->hasSession() || ! $this->container->bound(GuestResumeService::class)) {
+            return false;
+        }
+
+        return $this->container->make(GuestResumeService::class)->isSessionSuperseded(
+            formKey: $formKey,
+            session: $request->session(),
+            tenantId: $tenantId,
+        );
+    }
+
+    private function touchBoundResumeDraftActivity(Request $request, string $formKey, int|string|null $tenantId): void
+    {
+        if (! $request->hasSession() || ! $this->container->bound(GuestResumeService::class)) {
+            return;
+        }
+
+        try {
+            $bound = $this->container->make(GuestResumeService::class)->resolveBoundResume(
+                formKey: $formKey,
+                session: $request->session(),
+                tenantId: $tenantId,
+            );
+            if ($bound === null || $bound['superseded'] || ! $bound['resume']->isActive()) {
+                return;
+            }
+
+            $table = $this->container->bound('config')
+                ? (string) $this->container->make('config')->get('form-builder.drafts.table', 'form_drafts')
+                : 'form_drafts';
+            DB::table($table)
+                ->where('id', $bound['resume']->draft_id)
+                ->update(['last_activity_at' => CarbonImmutable::now('UTC')]);
+        } catch (Throwable) {
+            // Activity timestamp updates must never fail autosave persistence.
+        }
+    }
+
+    private function resumeSessionSupersededResponse(): JsonResponse
+    {
+        $translated = trans('form-builder::form-builder.resume.superseded');
+
+        return new JsonResponse([
+            'error' => FormErrorCode::ResumeSessionSuperseded->value,
+            'code' => FormErrorCode::ResumeSessionSuperseded->value,
+            'message' => is_string($translated) && $translated !== 'form-builder::form-builder.resume.superseded'
+                ? $translated
+                : 'This form session has been superseded by a newer resume link.',
+        ], Response::HTTP_CONFLICT);
     }
 
     private function invalidContextResponse(): JsonResponse

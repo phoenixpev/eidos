@@ -165,4 +165,40 @@ return [
         'form_closed' => 'This form is not currently accepting submissions.',
         'quota_exceeded' => 'This form has reached its maximum number of submissions.',
     ],
+
+    'resume' => [
+        'link_sent' => 'If you can continue this form by email, we have sent a link to your address.',
+        'link_resent' => 'If matching saved progress exists, we have sent a fresh resume link.',
+        'superseded' => 'This form session has been superseded by a newer resume link.',
+        'unavailable' => 'Guest save-and-resume is not enabled for this form.',
+        'invalid_link' => 'This resume link is invalid, expired, or has already been used.',
+        'confirm_title' => 'Continue your saved form',
+        'confirm_button' => 'Continue to form',
+    ],
+
+    'notifications' => [
+        'unsubscribed' => 'You have been unsubscribed from reminder emails.',
+        'invalid_unsubscribe_link' => 'This unsubscribe link is invalid or has expired.',
+        'suppressed' => 'This recipient is currently suppressed and cannot receive this notification.',
+        'not_resendable' => 'This notification cannot be resent.',
+        'receipt_subject' => 'We received your submission (:reference)',
+    ],
+
+    'integrations' => [
+        'body_unavailable' => 'The stored delivery payload is no longer available.',
+        'endpoint_disabled' => 'This destination endpoint is disabled.',
+        'endpoint_config_managed' => 'This endpoint is config-managed. Rotate its secret via environment variables.',
+        'not_cancellable' => 'This delivery cannot be cancelled in its current state.',
+        'too_many' => 'A maximum of :max deliveries may be replayed in a single request.',
+        'teams_connector_retired' => 'Office 365 incoming webhook connectors are retired. Use a Microsoft Teams Workflows URL instead.',
+        'teams_payload_too_large' => 'The Teams Adaptive Card payload exceeds the maximum allowed size.',
+        'invalid_destination_config' => 'The destination configuration is invalid.',
+    ],
+
+    'logic' => [
+        'repeater_count_mismatch' => 'This section must contain exactly :expected item(s); found :actual.',
+        'server_condition_forbidden' => 'You are not allowed to evaluate one or more requested conditions.',
+        'server_condition_limit' => 'A maximum of :max condition keys may be evaluated per request.',
+        'condition_cycle' => 'A circular condition dependency was detected.',
+    ],
 ];

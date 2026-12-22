@@ -7,10 +7,13 @@ namespace Eidos\Forms\Commands;
 use Eidos\Forms\Collaboration\DraftHandoffStore;
 use Eidos\Forms\Contracts\AutosaveDriverContract;
 use Eidos\Forms\Contracts\DraftDriverContract;
+use Eidos\Forms\Destinations\Models\FormIdempotencyRecord;
 use Eidos\Forms\Drivers\Autosave\AutosaveManager;
 use Eidos\Forms\Drivers\Draft\DraftManager;
+use Eidos\Forms\Persistence\DatabaseIdempotencyStore;
 use Eidos\Forms\Persistence\PartialSubmissionStore;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\Schema;
 use InvalidArgumentException;
 use Throwable;
 
@@ -151,6 +154,17 @@ final class PruneDraftsCommand extends Command
             }
         }
 
+        $idempotencyPruned = 0;
+        try {
+            $idempotencyTable = FormIdempotencyRecord::configuredTable();
+            if (Schema::hasTable($idempotencyTable)) {
+                $idempotencyPruned = (new DatabaseIdempotencyStore)->pruneExpired();
+            }
+        } catch (Throwable $exception) {
+            $this->warn('Skipped idempotency record pruning: '.$exception->getMessage());
+        }
+
         $this->info("Pruned {$handoffPruned} expired draft handoff(s) and {$partialPruned} expired partial submission(s).");
+        $this->info("Pruned {$idempotencyPruned} expired idempotency record(s).");
     }
 }

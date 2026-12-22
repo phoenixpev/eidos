@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Validation;
 
+use Carbon\CarbonImmutable;
 use Closure;
 use Eidos\Forms\Conditions\HiddenStateCleaner;
 use Eidos\Forms\Contracts\ContainerContract;
@@ -14,10 +15,13 @@ use Eidos\Forms\Contracts\OptionProviderContract;
 use Eidos\Forms\Contracts\PiiCategoryContract;
 use Eidos\Forms\DataProviders\OptionContext;
 use Eidos\Forms\DataProviders\OptionItem;
+use Eidos\Forms\Engine\EvaluationContext;
+use Eidos\Forms\Engine\LocaleData;
 use Eidos\Forms\Enums\SoftValidationMode;
 use Eidos\Forms\Exceptions\FormulaException;
 use Eidos\Forms\Fields\AbstractField;
 use Eidos\Forms\Fields\AbstractOptionField;
+use Eidos\Forms\Fields\Calculated;
 use Eidos\Forms\Fields\CheckboxGroup;
 use Eidos\Forms\Fields\Combobox;
 use Eidos\Forms\Fields\MatrixField;
@@ -29,6 +33,9 @@ use Eidos\Forms\Layouts\AbstractContainer;
 use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
+use Eidos\Forms\Logic\FunctionRegistry;
+use Eidos\Forms\Logic\LookupTable;
+use Eidos\Forms\Logic\RepeaterCountValidator;
 use Eidos\Forms\Moderation\ModerationAction;
 use Eidos\Forms\Moderation\ModerationContext;
 use Eidos\Forms\Moderation\ModerationOutcome;
@@ -112,6 +119,7 @@ final class FormValidator
             context: $context,
         );
         $this->normalizeWireValues($nodes, $normalizedInput);
+        $calculatedPaths = $this->stripCalculatedFieldValues($nodes, $normalizedInput);
 
         $hasFormulas = $computedVariables !== [] || $this->hasFormulaFields($nodes);
         /** @var array<string, mixed> $variables */
@@ -242,6 +250,19 @@ final class FormValidator
             baseContext: $optionContext,
             errors: $errors,
         );
+
+        $this->validateRepeaterCounts(
+            nodes: $nodes,
+            sanitized: $sanitized,
+            context: $context,
+            variables: $variables,
+            onlyKeys: $onlyKeys,
+            errors: $errors,
+        );
+
+        if ($calculatedPaths !== []) {
+            $this->evaluateCalculatedFields($nodes, $sanitized, $variables, $context, $today);
+        }
 
         $softResult = $this->resolveSoftValidator()->validate(
             softRules: $compiled['softRules'],
@@ -1139,7 +1160,7 @@ final class FormValidator
                 continue;
             }
 
-            if ($node instanceof AbstractField && $node->getFormula() !== null) {
+            if ($node instanceof AbstractField && ! $node instanceof Calculated && $node->getFormula() !== null) {
                 return true;
             }
         }
@@ -1338,7 +1359,7 @@ final class FormValidator
                 continue;
             }
 
-            if ($node instanceof AbstractField && $node->getFormula() !== null) {
+            if ($node instanceof AbstractField && ! $node instanceof Calculated && $node->getFormula() !== null) {
                 $fieldAsts[$node] = $parser->parse($node->getFormula());
             }
         }
@@ -1831,6 +1852,389 @@ final class FormValidator
             if ($node instanceof FieldContract && $inherited !== []) {
                 $map[$this->joinPath($prefix, $node->getName())] = $inherited;
             }
+        }
+    }
+
+    /**
+     * Strip any client-submitted values targeting Calculated fields so clients can never tamper with them.
+     *
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $state
+     * @return list<string>
+     */
+    private function stripCalculatedFieldValues(array $nodes, array &$state, ?string $prefix = null): array
+    {
+        $paths = [];
+
+        foreach ($nodes as $node) {
+            if ($node instanceof Repeater) {
+                $repeaterPath = $this->joinPath($prefix, $node->getName());
+                $rows = PathResolver::get($state, $repeaterPath);
+                if (is_array($rows)) {
+                    $children = [...$node->getChildren(), ...$node->getPivotSchema()];
+                    foreach ($rows as $index => $row) {
+                        if (is_array($row)) {
+                            foreach ($this->stripCalculatedFieldValues($children, $state, "{$repeaterPath}.{$index}") as $p) {
+                                $paths[] = $p;
+                            }
+                        }
+                    }
+                } else {
+                    foreach ($this->collectCalculatedTemplatePaths([...$node->getChildren(), ...$node->getPivotSchema()], "{$repeaterPath}.*") as $p) {
+                        $paths[] = $p;
+                    }
+                }
+
+                continue;
+            }
+
+            if ($node instanceof ContainerContract) {
+                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
+                    ? $this->joinPath($prefix, $groupPrefix)
+                    : $prefix;
+                foreach ($this->stripCalculatedFieldValues($node->getChildren(), $state, $nextPrefix) as $p) {
+                    $paths[] = $p;
+                }
+
+                continue;
+            }
+
+            if ($node instanceof Calculated) {
+                $fieldPath = $this->joinPath($prefix, $node->getName());
+                if ($fieldPath !== '') {
+                    PathResolver::forget($state, $fieldPath);
+                    $paths[] = $fieldPath;
+                }
+            }
+        }
+
+        return $paths;
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
+     * @return list<string>
+     */
+    private function collectCalculatedTemplatePaths(array $nodes, ?string $prefix = null): array
+    {
+        $paths = [];
+
+        foreach ($nodes as $node) {
+            if ($node instanceof ContainerContract) {
+                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
+                    ? $this->joinPath($prefix, $groupPrefix)
+                    : $prefix;
+                foreach ($this->collectCalculatedTemplatePaths($node->getChildren(), $nextPrefix) as $p) {
+                    $paths[] = $p;
+                }
+
+                continue;
+            }
+
+            if ($node instanceof Calculated) {
+                $fieldPath = $this->joinPath($prefix, $node->getName());
+                if ($fieldPath !== '') {
+                    $paths[] = $fieldPath;
+                }
+            }
+        }
+
+        return $paths;
+    }
+
+    /**
+     * Authoritatively evaluate Calculated fields using Engine v2 EvaluationContext.
+     *
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $variables
+     * @param  array<string, mixed>  $context
+     */
+    private function evaluateCalculatedFields(
+        array $nodes,
+        array &$state,
+        array $variables,
+        array $context,
+        ?string $today,
+    ): void {
+        $parser = $this->resolveFormulaParser();
+        $evaluator = $this->resolveFormulaEvaluator($parser);
+        $container = $this->resolveContainer();
+
+        /** @var array<string, mixed> $contextVars */
+        $contextVars = is_array($context['engine_context_vars'] ?? null) ? $context['engine_context_vars'] : [];
+        /** @var array<string, mixed> $userVars */
+        $userVars = is_array($context['engine_user_vars'] ?? null) ? $context['engine_user_vars'] : ['authenticated' => ($context['user'] ?? null) !== null];
+        /** @var array<string, LookupTable> $lookupTables */
+        $lookupTables = [];
+        if (is_array($context['engine_lookup_tables'] ?? null)) {
+            foreach ($context['engine_lookup_tables'] as $name => $table) {
+                if (is_string($name) && $table instanceof LookupTable) {
+                    $lookupTables[$name] = $table;
+                }
+            }
+        }
+        /** @var array<string, bool> $serverFlags */
+        $serverFlags = [];
+        if (is_array($context['engine_server_flags'] ?? null)) {
+            foreach ($context['engine_server_flags'] as $flagKey => $flagValue) {
+                if (is_string($flagKey)) {
+                    $serverFlags[$flagKey] = (bool) $flagValue;
+                }
+            }
+        }
+
+        $timezone = is_string($context['engine_timezone'] ?? null) && $context['engine_timezone'] !== ''
+            ? $context['engine_timezone']
+            : 'UTC';
+        $locale = is_string($context['engine_locale'] ?? null) && $context['engine_locale'] !== ''
+            ? $context['engine_locale']
+            : ($container->bound('translator') ? (string) $container->make('translator')->getLocale() : 'en');
+        if ($locale === '') {
+            $locale = 'en';
+        }
+
+        $now = $today !== null && $today !== ''
+            ? CarbonImmutable::parse($today, $timezone)->setTimezone('UTC')
+            : CarbonImmutable::now('UTC');
+        $functions = $container->bound(FunctionRegistry::class)
+            ? $container->make(FunctionRegistry::class)
+            : new FunctionRegistry;
+        $localeData = $container->bound(LocaleData::class)
+            ? $container->make(LocaleData::class)
+            : LocaleData::default();
+
+        $this->walkEvaluateCalculated(
+            nodes: $nodes,
+            state: $state,
+            variables: $variables,
+            contextVars: $contextVars,
+            userVars: $userVars,
+            lookupTables: $lookupTables,
+            serverFlags: $serverFlags,
+            timezone: $timezone,
+            locale: $locale,
+            now: $now,
+            localeData: $localeData,
+            functions: $functions,
+            parser: $parser,
+            evaluator: $evaluator,
+            prefix: null,
+            rowScope: null,
+        );
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $variables
+     * @param  array<string, mixed>  $contextVars
+     * @param  array<string, mixed>  $userVars
+     * @param  array<string, LookupTable>  $lookupTables
+     * @param  array<string, bool>  $serverFlags
+     * @param  array{rowPath: string, index: int, parent: array<string, mixed>|null}|null  $rowScope
+     */
+    private function walkEvaluateCalculated(
+        array $nodes,
+        array &$state,
+        array $variables,
+        array $contextVars,
+        array $userVars,
+        array $lookupTables,
+        array $serverFlags,
+        string $timezone,
+        string $locale,
+        CarbonImmutable $now,
+        LocaleData $localeData,
+        FunctionRegistry $functions,
+        FormulaParser $parser,
+        FormulaEvaluator $evaluator,
+        ?string $prefix,
+        ?array $rowScope,
+    ): void {
+        foreach ($nodes as $node) {
+            if ($node instanceof Repeater) {
+                $repeaterPath = $this->joinPath($prefix, $node->getName());
+                $rows = PathResolver::get($state, $repeaterPath);
+                if (! is_array($rows)) {
+                    continue;
+                }
+
+                $children = [...$node->getChildren(), ...$node->getPivotSchema()];
+                foreach ($rows as $index => $row) {
+                    if (! is_array($row) || ! is_int($index)) {
+                        continue;
+                    }
+
+                    $childScope = [
+                        'rowPath' => "{$repeaterPath}.{$index}",
+                        'index' => $index,
+                        'parent' => $rowScope,
+                    ];
+
+                    $this->walkEvaluateCalculated(
+                        nodes: $children,
+                        state: $state,
+                        variables: $variables,
+                        contextVars: $contextVars,
+                        userVars: $userVars,
+                        lookupTables: $lookupTables,
+                        serverFlags: $serverFlags,
+                        timezone: $timezone,
+                        locale: $locale,
+                        now: $now,
+                        localeData: $localeData,
+                        functions: $functions,
+                        parser: $parser,
+                        evaluator: $evaluator,
+                        prefix: "{$repeaterPath}.{$index}",
+                        rowScope: $childScope,
+                    );
+                }
+
+                continue;
+            }
+
+            if ($node instanceof ContainerContract) {
+                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
+                    ? $this->joinPath($prefix, $groupPrefix)
+                    : $prefix;
+
+                $this->walkEvaluateCalculated(
+                    nodes: $node->getChildren(),
+                    state: $state,
+                    variables: $variables,
+                    contextVars: $contextVars,
+                    userVars: $userVars,
+                    lookupTables: $lookupTables,
+                    serverFlags: $serverFlags,
+                    timezone: $timezone,
+                    locale: $locale,
+                    now: $now,
+                    localeData: $localeData,
+                    functions: $functions,
+                    parser: $parser,
+                    evaluator: $evaluator,
+                    prefix: $nextPrefix,
+                    rowScope: $rowScope,
+                );
+
+                continue;
+            }
+
+            if (! $node instanceof Calculated) {
+                continue;
+            }
+
+            $formula = $node->getFormula();
+            if ($formula === null || trim($formula) === '') {
+                continue;
+            }
+
+            $fieldPath = $this->joinPath($prefix, $node->getName());
+            $evalCtx = new EvaluationContext(
+                state: $state,
+                scope: $rowScope,
+                computed: $variables,
+                variables: [
+                    'context' => $contextVars,
+                    'user' => $userVars,
+                ],
+                lookupTables: $lookupTables,
+                serverFlags: $serverFlags,
+                timezone: $timezone,
+                locale: $locale,
+                now: $now,
+                localeData: $localeData,
+                functions: $functions,
+                allowServerOnly: true,
+            );
+
+            $ast = $parser->parseV2(
+                expression: $formula,
+                registry: $functions,
+                allowServerOnly: true,
+                lookupTables: $lookupTables,
+                inRowScope: $rowScope !== null,
+            );
+            $value = $evaluator->evaluateV2($ast, $evalCtx);
+            PathResolver::set($state, $fieldPath, $value);
+        }
+    }
+
+    /**
+     * Enforce E10 §7 Repeater::countFrom() target row count validation.
+     *
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $sanitized
+     * @param  array<string, mixed>  $context
+     * @param  array<string, mixed>  $variables
+     * @param  list<string>|null  $onlyKeys
+     * @param  array<string, list<string>>  $errors
+     */
+    private function validateRepeaterCounts(
+        array $nodes,
+        array $sanitized,
+        array $context,
+        array $variables,
+        ?array $onlyKeys,
+        array &$errors,
+        ?string $prefix = null,
+    ): void {
+        $evalContext = $variables === []
+            ? $context
+            : [...$context, HiddenStateCleaner::CONTEXT_VARIABLES_KEY => $variables];
+        $validator = new RepeaterCountValidator;
+
+        foreach ($nodes as $node) {
+            if (! $node instanceof ContainerContract) {
+                continue;
+            }
+
+            if (! $this->nodeCanBeSeen($node, $context) || ! $node->isVisible($sanitized, $evalContext)) {
+                continue;
+            }
+
+            if ($node instanceof Repeater) {
+                $repeaterPath = $this->joinPath($prefix, $node->getName());
+                $countFrom = $node->getCountFrom();
+
+                if ($countFrom !== null && $this->matchesOnlyKeys($repeaterPath, $onlyKeys)) {
+                    $rows = PathResolver::get($sanitized, $repeaterPath);
+                    $effectiveSource = PathResolver::get($sanitized, $countFrom['field']);
+                    $mismatch = $validator->validate($rows, $effectiveSource, $node->getMinItems(), $node->getMaxItems());
+                    if ($mismatch !== null) {
+                        $message = trans($mismatch['messageKey'], [
+                            'expected' => $mismatch['expected'],
+                            'actual' => $mismatch['actual'],
+                        ]);
+                        $errors[$repeaterPath][] = is_string($message) && $message !== $mismatch['messageKey']
+                            ? $message
+                            : "This section must contain exactly {$mismatch['expected']} item(s); found {$mismatch['actual']}.";
+                    }
+                }
+
+                $rows = PathResolver::get($sanitized, $repeaterPath);
+                if (is_array($rows)) {
+                    $children = [...$node->getChildren(), ...$node->getPivotSchema()];
+                    foreach ($rows as $index => $row) {
+                        if (is_array($row)) {
+                            $this->validateRepeaterCounts($children, $sanitized, $context, $variables, $onlyKeys, $errors, "{$repeaterPath}.{$index}");
+                        }
+                    }
+                }
+
+                continue;
+            }
+
+            $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+            $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
+                ? $this->joinPath($prefix, $groupPrefix)
+                : $prefix;
+            $this->validateRepeaterCounts($node->getChildren(), $sanitized, $context, $variables, $onlyKeys, $errors, $nextPrefix);
         }
     }
 

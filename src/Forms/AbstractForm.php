@@ -24,6 +24,7 @@ use Eidos\Forms\Conditions\StepBranchEvaluator;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\DestinationDriverContract;
 use Eidos\Forms\Contracts\FieldContract;
+use Eidos\Forms\Contracts\IdempotencyStoreContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\PdfDriverContract;
 use Eidos\Forms\Contracts\PiiCategoryContract;
@@ -31,6 +32,9 @@ use Eidos\Forms\Contracts\SchemaArchiveContract;
 use Eidos\Forms\Contracts\TelemetryDriverContract;
 use Eidos\Forms\DataProviders\OptionContext;
 use Eidos\Forms\DataProviders\OptionItem;
+use Eidos\Forms\Destinations\DestinationDispatcher;
+use Eidos\Forms\Destinations\DestinationEvent;
+use Eidos\Forms\Destinations\DestinationPayloadSnapshot;
 use Eidos\Forms\Drivers\Autosave\AutosaveKey;
 use Eidos\Forms\Drivers\Autosave\AutosaveManager;
 use Eidos\Forms\Drivers\Destination\DestinationManager;
@@ -61,7 +65,9 @@ use Eidos\Forms\Exceptions\QuotaExceededException;
 use Eidos\Forms\Exceptions\UploadScanBlockedException;
 use Eidos\Forms\Export\FormHtmlRenderer;
 use Eidos\Forms\Export\JsonSchemaExporter;
+use Eidos\Forms\Fields\AbstractDisplayElement;
 use Eidos\Forms\Fields\AbstractField;
+use Eidos\Forms\Fields\Calculated;
 use Eidos\Forms\Fields\CheckboxGroup;
 use Eidos\Forms\Fields\Combobox;
 use Eidos\Forms\Fields\DateRangePicker;
@@ -80,6 +86,10 @@ use Eidos\Forms\Jobs\ProcessDeferredSubmissionJob;
 use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
+use Eidos\Forms\Logic\ContextVariable;
+use Eidos\Forms\Logic\ContextVariableResolver;
+use Eidos\Forms\Logic\ServerConditionDefinition;
+use Eidos\Forms\Logic\ServerConditionEvaluator;
 use Eidos\Forms\Models\FormSubmission;
 use Eidos\Forms\Models\TempUpload;
 use Eidos\Forms\Moderation\ModerationContext;
@@ -89,12 +99,14 @@ use Eidos\Forms\Persistence\DeferredSubmissionStore;
 use Eidos\Forms\Persistence\DtoHydrator;
 use Eidos\Forms\Persistence\EloquentPersister;
 use Eidos\Forms\Persistence\FormTransactionManager;
+use Eidos\Forms\Persistence\IdempotencyKey;
 use Eidos\Forms\Persistence\IdempotencyStore;
 use Eidos\Forms\Persistence\Media\SpatieMediaLibraryAdapter;
 use Eidos\Forms\Persistence\MediaPromotionCoordinator;
 use Eidos\Forms\Persistence\OptimisticLockGuard;
 use Eidos\Forms\Persistence\PartialSubmissionStore;
 use Eidos\Forms\Persistence\RevisionStore;
+use Eidos\Forms\Persistence\StoredResponse;
 use Eidos\Forms\Persistence\TempUploadStore;
 use Eidos\Forms\Pipelines\SubmissionContext;
 use Eidos\Forms\Pipelines\SubmissionPipeline;
@@ -106,6 +118,7 @@ use Eidos\Forms\Privacy\PrivacyDefaultsResolver;
 use Eidos\Forms\Privacy\PrivacySchemaWalker;
 use Eidos\Forms\Privacy\Retention\RetentionPolicy;
 use Eidos\Forms\Privacy\Sensitivity;
+use Eidos\Forms\Resume\GuestResumeService;
 use Eidos\Forms\Schema\History\SchemaArchive;
 use Eidos\Forms\SchemaSerializer;
 use Eidos\Forms\Security\SpamGuard;
@@ -200,6 +213,9 @@ abstract class AbstractForm
     private ?array $comparisonProposedValues = null;
 
     private ?FormSubmission $lastStoredSubmission = null;
+
+    /** @var array<string, mixed> */
+    private array $lastResponseMeta = [];
 
     public static function make(mixed ...$args): static
     {
@@ -955,6 +971,7 @@ abstract class AbstractForm
      *     positive: array<string, string>,
      *     info: array<string, string>,
      *     actionableErrors: array<string, list<array{message: string, action: array{label: string, url: string|null, method: string, event: string|null, external: bool}|null}>>,
+     *     meta?: array<string, mixed>,
      * }
      */
     public function validateRequest(Request $request, ?array $onlyKeys = null, bool $isSubmit = false): array
@@ -981,6 +998,17 @@ abstract class AbstractForm
         $effective = $serializer->resolveEffectiveSchema($this, $request, $authContext);
         $config = $effective['config'];
         $nodes = $effective['nodes'];
+
+        $logicMeta = $this->hydrateEnterpriseLogicContext(
+            container: $container,
+            config: $config,
+            nodes: $nodes,
+            payload: $verifiedToken,
+            request: $request,
+            input: $input,
+            authContext: $authContext,
+            bypassServerConditionCache: false,
+        );
 
         $requestedOnlyKeys = $onlyKeys;
         if ($requestedOnlyKeys === null && $request->hasHeader('Precognition-Validate-Only')) {
@@ -1173,6 +1201,14 @@ abstract class AbstractForm
             $result['valid'] = false;
         }
 
+        $calculatedMeta = $this->extractCalculatedMeta($nodes, $result['data']);
+        if ($calculatedMeta !== []) {
+            $logicMeta['calculated'] = $calculatedMeta;
+        }
+        if ($logicMeta !== []) {
+            $result['meta'] = $logicMeta;
+        }
+
         return $result;
     }
 
@@ -1243,15 +1279,78 @@ abstract class AbstractForm
                 );
             }
 
-            if ($config->usesIdempotency()) {
-                $idempotencyStore = $container->make(IdempotencyStore::class);
-
-                $replay = $idempotencyStore->remember(
-                    key: $payload->idempotencyKey,
-                    callback: $execute,
-                    ttlSeconds: $this->idempotencyTtlSeconds($container),
-                    tenantId: $payload->tenantId,
+            if (
+                $request->hasSession()
+                && $container->bound(GuestResumeService::class)
+                && $container->make(GuestResumeService::class)->isSessionSuperseded(
+                    formKey: $this->id(),
+                    session: $request->session(),
+                    tenantId: $payload->tenantId !== null ? (string) $payload->tenantId : null,
+                )
+            ) {
+                throw new FormBuilderException(
+                    message: $this->translatedError($container, 'form-builder::form-builder.resume.superseded', [], 'This form session has been superseded by a newer resume link.'),
+                    errorCode: FormErrorCode::ResumeSessionSuperseded->value,
+                    statusCode: 409,
                 );
+            }
+
+            if ($config->usesIdempotency()) {
+                $idempotencyDriver = $this->readConfigString($container, 'form-builder.security.idempotency_store', 'cache');
+                if ($idempotencyDriver === 'database' && $container->bound(IdempotencyStoreContract::class)) {
+                    $durableStore = $container->make(IdempotencyStoreContract::class);
+                    $idemKey = new IdempotencyKey(
+                        tenantId: $payload->tenantId !== null ? (string) $payload->tenantId : null,
+                        formKey: $this->id(),
+                        key: $payload->idempotencyKey,
+                        ownerKey: $payload->ownerKey,
+                        tokenId: $payload->tokenId,
+                    );
+                    $fingerprint = hash(
+                        'sha256',
+                        json_encode(['action' => $actionName, 'payload' => $this->extractRequestPayload($request)], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) ?: '',
+                    );
+                    $claim = $durableStore->claim($idemKey, $fingerprint);
+
+                    if ($claim->isCompleted()) {
+                        $replay = $claim->response !== null ? $claim->response->body : [];
+                    } elseif ($claim->isInProgress()) {
+                        throw new FormBuilderException(
+                            message: 'A submission with this idempotency key is already being processed.',
+                            errorCode: FormErrorCode::IdempotencyInProgress->value,
+                            statusCode: 409,
+                        );
+                    } elseif ($claim->isMismatch()) {
+                        throw new FormBuilderException(
+                            message: 'This idempotency key was already used with a different payload.',
+                            errorCode: FormErrorCode::IdempotencyPayloadMismatch->value,
+                            statusCode: 409,
+                        );
+                    } else {
+                        try {
+                            $replay = $execute();
+                            $status = isset($replay['status']) && is_int($replay['status']) ? $replay['status'] : 200;
+                            $durableStore->complete(
+                                $idemKey,
+                                new StoredResponse(status: $status, body: $replay, submissionId: $this->lastStoredSubmission?->id),
+                                $this->lastStoredSubmission?->id,
+                            );
+                        } catch (\Throwable $exception) {
+                            $durableStore->release($idemKey);
+
+                            throw $exception;
+                        }
+                    }
+                } else {
+                    $idempotencyStore = $container->make(IdempotencyStore::class);
+
+                    $replay = $idempotencyStore->remember(
+                        key: $payload->idempotencyKey,
+                        callback: $execute,
+                        ttlSeconds: $this->idempotencyTtlSeconds($container),
+                        tenantId: $payload->tenantId,
+                    );
+                }
             } else {
                 $replay = $execute();
             }
@@ -1266,7 +1365,14 @@ abstract class AbstractForm
         } catch (FormBuilderException $exception) {
             if (
                 ($exception->statusCode === 403 && in_array($exception->errorCode, ['forbidden_inline_field', 'forbidden_action', 'guest_link_disabled'], true))
-                || in_array($exception->errorCode, [FormClosedException::ERROR_CODE, QuotaExceededException::ERROR_CODE, 'guest_link_consumed'], true)
+                || in_array($exception->errorCode, [
+                    FormClosedException::ERROR_CODE,
+                    QuotaExceededException::ERROR_CODE,
+                    'guest_link_consumed',
+                    FormErrorCode::ResumeSessionSuperseded->value,
+                    FormErrorCode::IdempotencyInProgress->value,
+                    FormErrorCode::IdempotencyPayloadMismatch->value,
+                ], true)
             ) {
                 if ($request->expectsJson() && ! $request->header('X-Inertia')) {
                     return new JsonResponse($exception->toArray(), $exception->statusCode);
@@ -1307,6 +1413,7 @@ abstract class AbstractForm
         $this->bulkModes = [];
         $this->lastValidatedData = null;
         $this->currentChanges = [];
+        $this->lastResponseMeta = [];
 
         $authContext = [
             'user' => $request->user(),
@@ -1582,6 +1689,17 @@ abstract class AbstractForm
             }
         }
 
+        $this->lastResponseMeta = $this->hydrateEnterpriseLogicContext(
+            container: $container,
+            config: $config,
+            nodes: $nodes,
+            payload: $payload,
+            request: $request,
+            input: $input,
+            authContext: $authContext,
+            bypassServerConditionCache: true,
+        );
+
         $validator = $container->make(FormValidator::class);
 
         $today = CarbonImmutable::now($config->getTimezone())->toDateString();
@@ -1706,6 +1824,11 @@ abstract class AbstractForm
             );
         }
         $this->lastValidatedData = $validated;
+
+        $calculatedMeta = $this->extractCalculatedMeta($nodes, $validated);
+        if ($calculatedMeta !== []) {
+            $this->lastResponseMeta['calculated'] = $calculatedMeta;
+        }
 
         $verificationFields = $container->bound(VerificationService::class)
             ? $this->collectVerificationFields($nodes, null)
@@ -1847,6 +1970,23 @@ abstract class AbstractForm
         }
 
         $this->consumeHoneypotToken($container, $request, $config, $spamDrivers);
+
+        if ($request->hasSession() && $container->bound(GuestResumeService::class)) {
+            try {
+                $container->make(GuestResumeService::class)->revokeForSession(
+                    formKey: $this->id(),
+                    session: $request->session(),
+                    tenantId: $payload->tenantId !== null ? (string) $payload->tenantId : null,
+                );
+            } catch (\Throwable $exception) {
+                $this->logPostCommitWarning(
+                    $container,
+                    'Failed to revoke guest resume binding after submission commit.',
+                    $payload,
+                    $exception,
+                );
+            }
+        }
 
         return $this->buildPostSubmitOutcome(
             request: $request,
@@ -2920,6 +3060,45 @@ abstract class AbstractForm
             }
         }
 
+        $outboundFluent = $config->getOutboundDestinations();
+        if ($outboundFluent !== [] && $container->bound(DestinationDispatcher::class)) {
+            try {
+                $snapshot = new DestinationPayloadSnapshot(
+                    event: $originalSubjectId !== null ? DestinationEvent::SubmissionUpdated : DestinationEvent::SubmissionCreated,
+                    formKey: $this->id(),
+                    formVersion: $payload->version,
+                    schemaHash: $payload->schemaHash,
+                    data: $persistable,
+                    tenantId: $payload->tenantId !== null ? (string) $payload->tenantId : null,
+                    submissionId: $this->lastStoredSubmission?->id,
+                    submissionReference: $this->lastStoredSubmission?->reference,
+                    submissionStatus: $this->lastStoredSubmission?->status,
+                    submittedAt: CarbonImmutable::now('UTC'),
+                    excludedFields: $this->getExcludedFromDestinationPaths(),
+                    meta: ['action' => $actionName, 'source' => $source],
+                    occurredAt: CarbonImmutable::now('UTC'),
+                    triggeredBy: $source ?? 'system',
+                );
+
+                $container->make(DestinationDispatcher::class)->dispatch(
+                    destinations: $outboundFluent,
+                    payload: $snapshot,
+                    sensitivePaths: $this->getSensitivePaths(),
+                    afterCommit: false,
+                );
+            } catch (\Throwable $exception) {
+                $this->logPostCommitWarning(
+                    $container,
+                    'E03 outbound destination dispatch threw after transaction commit.',
+                    $payload,
+                    $exception,
+                    reasonCode: 'destination_failed',
+                    deferredSubmissionId: $deferredSubmissionId,
+                    deferredIdempotencyHash: $deferredIdempotencyHash,
+                );
+            }
+        }
+
         try {
             $this->afterSave($result, $this->currentChanges);
         } catch (\Throwable $exception) {
@@ -3131,6 +3310,180 @@ abstract class AbstractForm
         }
 
         return $meta;
+    }
+
+    /**
+     * Resolve E10 context variables, lookup tables, and server conditions into `$authContext`
+     * and return response `meta` (`variables`, `serverConditions`).
+     *
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $input
+     * @param  array<string, mixed>  $authContext
+     * @return array<string, mixed>
+     */
+    private function hydrateEnterpriseLogicContext(
+        Container $container,
+        FormConfig $config,
+        array $nodes,
+        ?ContextTokenPayload $payload,
+        Request $request,
+        array $input,
+        array &$authContext,
+        bool $bypassServerConditionCache,
+    ): array {
+        $meta = [];
+        $authContext['engine_timezone'] = $config->getTimezone();
+        $authContext['engine_lookup_tables'] = $config->getLookupTables();
+
+        $payloadVars = $payload !== null && is_array($payload->vars) ? $payload->vars : [];
+        $frozenContext = is_array($payloadVars['context'] ?? null) ? $payloadVars['context'] : [];
+        $frozenUser = is_array($payloadVars['user'] ?? null) ? $payloadVars['user'] : [];
+        $viewer = $request->user() instanceof Authenticatable ? $request->user() : null;
+        if (! array_key_exists('authenticated', $frozenUser)) {
+            $frozenUser['authenticated'] = $viewer !== null;
+        }
+
+        $contextDefs = $config->getContextVariables();
+        if ($contextDefs !== []) {
+            $resolver = $container->bound(ContextVariableResolver::class)
+                ? $container->make(ContextVariableResolver::class)
+                : new ContextVariableResolver;
+            $resolved = $resolver->resolvePerRequest(
+                formKey: $this->id(),
+                contextDefinitions: $contextDefs,
+                frozenContext: $frozenContext,
+                request: $request,
+                user: $viewer,
+            );
+            $contextVars = $resolved['context'];
+
+            $perRequestMeta = [];
+            foreach ($contextDefs as $key => $def) {
+                if ($def instanceof ContextVariable && $def->isPerRequest()) {
+                    $perRequestMeta[$key] = $contextVars[$key] ?? null;
+                }
+            }
+            if ($perRequestMeta !== []) {
+                $meta['variables'] = ['context' => $perRequestMeta];
+            }
+        } else {
+            $contextVars = $frozenContext;
+        }
+
+        $authContext['engine_context_vars'] = $contextVars;
+        $authContext['engine_user_vars'] = $frozenUser;
+
+        /** @var array<string, ServerConditionDefinition> $serverDefs */
+        $serverDefs = $config->getServerConditions();
+        $collectServerDefs = static function (array $items) use (&$collectServerDefs, &$serverDefs): void {
+            foreach ($items as $node) {
+                if ($node instanceof AbstractField || $node instanceof AbstractDisplayElement) {
+                    foreach ($node->getServerConditions() as $def) {
+                        $serverDefs[$def->key] = $def;
+                    }
+                }
+                if ($node instanceof BlockBuilder) {
+                    foreach ($node->getBlocks() as $block) {
+                        $collectServerDefs($block->getSchema());
+                    }
+                } elseif ($node instanceof Repeater) {
+                    $collectServerDefs([...$node->getChildren(), ...$node->getPivotSchema()]);
+                } elseif ($node instanceof ContainerContract) {
+                    $collectServerDefs($node->getChildren());
+                }
+            }
+        };
+        $collectServerDefs($nodes);
+
+        if ($serverDefs !== []) {
+            $evaluator = $container->bound(ServerConditionEvaluator::class)
+                ? $container->make(ServerConditionEvaluator::class)
+                : new ServerConditionEvaluator(container: $container);
+            $flags = [];
+            $guestKey = $viewer === null ? $payload?->ownerKey : null;
+            foreach ($serverDefs as $condKey => $definition) {
+                $declaredValues = [];
+                foreach ($definition->dependsOn as $dep) {
+                    if (str_starts_with($dep, '$context.')) {
+                        $declaredValues[$dep] = PathResolver::get($contextVars, substr($dep, 9));
+                    } elseif (str_starts_with($dep, '$user.')) {
+                        $declaredValues[$dep] = PathResolver::get($frozenUser, substr($dep, 6));
+                    } else {
+                        $declaredValues[$dep] = PathResolver::get($input, $dep);
+                    }
+                }
+
+                $flags[$condKey] = $evaluator->evaluate(
+                    formKey: $this->id(),
+                    definition: $definition,
+                    declaredValues: $declaredValues,
+                    scope: null,
+                    scopeRow: null,
+                    user: $viewer,
+                    tenantId: $payload?->tenantId,
+                    subject: $this->record,
+                    variables: ['context' => $contextVars, 'user' => $frozenUser],
+                    guestKey: $guestKey,
+                    bypassCache: $bypassServerConditionCache,
+                );
+            }
+            $authContext['engine_server_flags'] = $flags;
+            $meta['serverConditions'] = $flags;
+        }
+
+        return $meta;
+    }
+
+    /**
+     * Collect evaluated Calculated field values from validated data for `meta.calculated`.
+     *
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $data
+     * @return array<string, mixed>
+     */
+    private function extractCalculatedMeta(array $nodes, array $data, ?string $prefix = null): array
+    {
+        $calculated = [];
+
+        foreach ($nodes as $node) {
+            if ($node instanceof Repeater) {
+                $repeaterPath = $this->joinPath($prefix, $node->getName());
+                $rows = PathResolver::get($data, $repeaterPath);
+                if (is_array($rows)) {
+                    $children = [...$node->getChildren(), ...$node->getPivotSchema()];
+                    foreach ($rows as $index => $row) {
+                        if (is_array($row) && is_int($index)) {
+                            foreach ($this->extractCalculatedMeta($children, $data, "{$repeaterPath}.{$index}") as $k => $v) {
+                                $calculated[$k] = $v;
+                            }
+                        }
+                    }
+                }
+
+                continue;
+            }
+
+            if ($node instanceof ContainerContract) {
+                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
+                    ? $this->joinPath($prefix, $groupPrefix)
+                    : $prefix;
+                foreach ($this->extractCalculatedMeta($node->getChildren(), $data, $nextPrefix) as $k => $v) {
+                    $calculated[$k] = $v;
+                }
+
+                continue;
+            }
+
+            if ($node instanceof Calculated) {
+                $fieldPath = $this->joinPath($prefix, $node->getName());
+                if (PathResolver::exists($data, $fieldPath)) {
+                    $calculated[$fieldPath] = PathResolver::get($data, $fieldPath);
+                }
+            }
+        }
+
+        return $calculated;
     }
 
     private function readConfigString(Container $container, string $key, string $default): string
@@ -4336,6 +4689,16 @@ abstract class AbstractForm
         if ($sanitizedReceipt !== null && $this->lastStoredSubmission !== null && ! array_key_exists('reference', $sanitizedReceipt)) {
             $sanitizedReceipt['reference'] = $this->lastStoredSubmission->reference;
         }
+        if ($sanitizedReceipt !== null && $this->lastStoredSubmission !== null && $config->getReceipt() !== null) {
+            $emailedTo = is_string($this->lastStoredSubmission->guest_email) && $this->lastStoredSubmission->guest_email !== ''
+                ? GuestResumeService::maskEmail($this->lastStoredSubmission->guest_email)
+                : null;
+            $sanitizedReceipt['receiptEmail'] = [
+                'reference' => $this->lastStoredSubmission->reference,
+                'emailedTo' => $emailedTo,
+                'pdfAvailable' => $config->getReceipt()->hasPdfAttachment(),
+            ];
+        }
 
         $submissionResult = new FormSubmissionResult(
             postSubmit: $postSubmit,
@@ -4354,6 +4717,9 @@ abstract class AbstractForm
         );
 
         $flashPayload = $submissionResult->toFlashPayload($this->id());
+        if ($this->lastResponseMeta !== []) {
+            $flashPayload['meta'] = $this->lastResponseMeta;
+        }
 
         if ($submissionResult->response instanceof RedirectResponse) {
             $response = $submissionResult->response->with('formBuilder', $flashPayload);

@@ -3,22 +3,29 @@
 declare(strict_types=1);
 
 use Eidos\Forms\Http\Controllers\AccessUnlockController;
+use Eidos\Forms\Http\Controllers\Admin\IntegrationConnectionController;
+use Eidos\Forms\Http\Controllers\Admin\IntegrationDeliveryController;
+use Eidos\Forms\Http\Controllers\Admin\IntegrationEndpointController;
 use Eidos\Forms\Http\Controllers\Admin\PrivacyAccessLogController;
 use Eidos\Forms\Http\Controllers\Admin\PrivacyDsrController;
 use Eidos\Forms\Http\Controllers\Admin\PrivacyHoldController;
 use Eidos\Forms\Http\Controllers\Admin\PrivacyRetentionController;
+use Eidos\Forms\Http\Controllers\Admin\SubmissionNotificationController;
 use Eidos\Forms\Http\Controllers\AutosaveController;
 use Eidos\Forms\Http\Controllers\BotVerificationController;
 use Eidos\Forms\Http\Controllers\ContextRefreshController;
 use Eidos\Forms\Http\Controllers\DeferredSubmissionStatusController;
+use Eidos\Forms\Http\Controllers\DestinationFileDownloadController;
 use Eidos\Forms\Http\Controllers\DraftController;
 use Eidos\Forms\Http\Controllers\DraftHandoffController;
 use Eidos\Forms\Http\Controllers\FieldRevealController;
 use Eidos\Forms\Http\Controllers\FieldVerificationController;
 use Eidos\Forms\Http\Controllers\GuestFormController;
+use Eidos\Forms\Http\Controllers\GuestResumeController;
 use Eidos\Forms\Http\Controllers\InvitationResendController;
 use Eidos\Forms\Http\Controllers\LookupController;
 use Eidos\Forms\Http\Controllers\McpController;
+use Eidos\Forms\Http\Controllers\NotificationUnsubscribeController;
 use Eidos\Forms\Http\Controllers\OptionsController;
 use Eidos\Forms\Http\Controllers\PartialSubmissionController;
 use Eidos\Forms\Http\Controllers\PdfExportController;
@@ -26,6 +33,7 @@ use Eidos\Forms\Http\Controllers\PlaygroundController;
 use Eidos\Forms\Http\Controllers\ReviewCommentController;
 use Eidos\Forms\Http\Controllers\RevisionController;
 use Eidos\Forms\Http\Controllers\SchemaController;
+use Eidos\Forms\Http\Controllers\ServerConditionController;
 use Eidos\Forms\Http\Controllers\SessionRecoveryController;
 use Eidos\Forms\Http\Controllers\TelemetryController;
 use Eidos\Forms\Http\Controllers\TemplateController;
@@ -37,6 +45,7 @@ use Eidos\Forms\Http\Middleware\RunFormMiddleware;
 use Eidos\Forms\Http\Middleware\VerifyBotDetection;
 use Eidos\Forms\Http\Middleware\VerifyFormContextToken;
 use Eidos\Forms\Support\DevToolsGate;
+use Illuminate\Foundation\Http\Middleware\ValidateCsrfToken;
 use Illuminate\Support\Facades\Route;
 
 $prefix = config('form-builder.route_prefix', '_form-builder');
@@ -81,6 +90,32 @@ Route::prefix($resolvedPrefix)
                 FormRateLimiter::class.':drafts',
             ])
             ->name('handoff.show');
+
+        Route::get('/files/{token}', DestinationFileDownloadController::class)
+            ->middleware([
+                'signed',
+                FormRateLimiter::class.':options',
+            ])
+            ->name('files.download');
+
+        Route::get('/notifications/unsubscribe', [NotificationUnsubscribeController::class, 'show'])
+            ->middleware(['signed'])
+            ->name('notifications.unsubscribe.show');
+
+        Route::post('/notifications/unsubscribe', [NotificationUnsubscribeController::class, 'store'])
+            ->middleware([
+                'signed',
+                FormRateLimiter::class.':unsubscribe',
+            ])
+            ->name('notifications.unsubscribe.store');
+
+        Route::post('/notifications/unsubscribe/one-click', [NotificationUnsubscribeController::class, 'oneClick'])
+            ->middleware([
+                'signed',
+                FormRateLimiter::class.':unsubscribe',
+            ])
+            ->withoutMiddleware([ValidateCsrfToken::class])
+            ->name('notifications.unsubscribe.one-click');
 
         Route::get('/reauth/start', [SessionRecoveryController::class, 'reauthStart'])
             ->name('reauth.start');
@@ -167,6 +202,41 @@ Route::prefix($resolvedPrefix)
                 FormRateLimiter::class.':drafts',
             ])
             ->name('drafts.handoff');
+
+        Route::post('/{formKey}/resume-links', [GuestResumeController::class, 'store'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':resume',
+                VerifyBotDetection::class.':guest_resume',
+            ])
+            ->name('resume.store');
+
+        Route::post('/{formKey}/resume-links/resend', [GuestResumeController::class, 'resend'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':resume',
+                VerifyBotDetection::class.':guest_resume',
+            ])
+            ->name('resume.resend');
+
+        Route::get('/{formKey}/resume/{token}', [GuestResumeController::class, 'confirm'])
+            ->name('resume.confirm');
+
+        Route::post('/{formKey}/resume/{token}', [GuestResumeController::class, 'consume'])
+            ->middleware([
+                FormRateLimiter::class.':resume-consume',
+            ])
+            ->name('resume.consume');
+
+        Route::post('/{formKey}/conditions/evaluate', [ServerConditionController::class, 'evaluate'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':conditions',
+            ])
+            ->name('conditions.evaluate');
 
         Route::get('/{formKey}/reviews', [ReviewCommentController::class, 'index'])
             ->middleware([
@@ -431,11 +501,11 @@ if (config('form-builder.admin.enabled') === true) {
         ->middleware([
             ...$resolvedAdminMiddleware,
             FormRateLimiter::class.':admin',
-            FormRateLimiter::class.':privacy-admin',
         ])
         ->name('form-builder.admin.')
         ->group(static function (): void {
             Route::prefix('privacy')
+                ->middleware([FormRateLimiter::class.':privacy-admin'])
                 ->name('privacy.')
                 ->group(static function (): void {
                     Route::get('/retention/runs', [PrivacyRetentionController::class, 'index'])
@@ -478,6 +548,51 @@ if (config('form-builder.admin.enabled') === true) {
 
                     Route::get('/access-logs', [PrivacyAccessLogController::class, 'index'])
                         ->name('access-logs.index');
+                });
+
+            Route::prefix('integrations')
+                ->middleware([FormRateLimiter::class.':integrations-admin'])
+                ->name('integrations.')
+                ->group(static function (): void {
+                    Route::get('/deliveries', [IntegrationDeliveryController::class, 'index'])
+                        ->name('deliveries.index');
+                    Route::get('/deliveries/{delivery}', [IntegrationDeliveryController::class, 'show'])
+                        ->name('deliveries.show');
+                    Route::post('/deliveries/{delivery}/replay', [IntegrationDeliveryController::class, 'replay'])
+                        ->name('deliveries.replay');
+                    Route::post('/deliveries/{delivery}/cancel', [IntegrationDeliveryController::class, 'cancel'])
+                        ->name('deliveries.cancel');
+
+                    Route::get('/endpoints', [IntegrationEndpointController::class, 'index'])
+                        ->name('endpoints.index');
+                    Route::get('/endpoints/{endpoint}', [IntegrationEndpointController::class, 'show'])
+                        ->name('endpoints.show');
+                    Route::post('/endpoints/{endpoint}/replay', [IntegrationEndpointController::class, 'replay'])
+                        ->name('endpoints.replay');
+                    Route::post('/endpoints/{endpoint}/test', [IntegrationEndpointController::class, 'test'])
+                        ->name('endpoints.test');
+                    Route::post('/endpoints/{endpoint}/enable', [IntegrationEndpointController::class, 'enable'])
+                        ->name('endpoints.enable');
+                    Route::post('/endpoints/{endpoint}/disable', [IntegrationEndpointController::class, 'disable'])
+                        ->name('endpoints.disable');
+                    Route::post('/endpoints/{endpoint}/rotate-secret', [IntegrationEndpointController::class, 'rotateSecret'])
+                        ->name('endpoints.rotate-secret');
+                    Route::post('/endpoints/{endpoint}/preview', [IntegrationEndpointController::class, 'preview'])
+                        ->name('endpoints.preview');
+
+                    Route::get('/connections', [IntegrationConnectionController::class, 'index'])
+                        ->name('connections.index');
+                    Route::post('/connections/{connection}/revoke', [IntegrationConnectionController::class, 'revoke'])
+                        ->name('connections.revoke');
+                });
+
+            Route::prefix('inbox')
+                ->name('inbox.')
+                ->group(static function (): void {
+                    Route::get('/{formKey}/submissions/{submission}/notifications', [SubmissionNotificationController::class, 'index'])
+                        ->name('submissions.notifications.index');
+                    Route::post('/{formKey}/submissions/{submission}/notifications/{log}/resend', [SubmissionNotificationController::class, 'resend'])
+                        ->name('submissions.notifications.resend');
                 });
         });
 }

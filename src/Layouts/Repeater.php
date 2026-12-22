@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Eidos\Forms\Layouts;
 
 use Eidos\Forms\Contracts\NodeContract;
+use Eidos\Forms\Logic\ShrinkBehavior;
 use InvalidArgumentException;
 
 class Repeater extends AbstractContainer
@@ -33,6 +34,12 @@ class Repeater extends AbstractContainer
 
     /** @var list<NodeContract> */
     protected array $pivotSchema = [];
+
+    protected ?string $countFromField = null;
+
+    protected ShrinkBehavior $countFromShrink = ShrinkBehavior::ConfirmIfFilled;
+
+    protected int $countFromDebounceMs = 600;
 
     final protected function __construct(string $name)
     {
@@ -198,6 +205,42 @@ class Repeater extends AbstractContainer
     public function getCsvMaxRows(): ?int
     {
         return $this->csvMaxRows;
+    }
+
+    public function countFrom(
+        string $field,
+        ShrinkBehavior|string $shrink = ShrinkBehavior::ConfirmIfFilled,
+        int $debounceMs = 600,
+    ): static {
+        $trimmed = trim($field);
+        if ($trimmed === '') {
+            throw new InvalidArgumentException('Repeater countFrom field path cannot be empty.');
+        }
+
+        $this->countFromField = $trimmed;
+        $this->countFromShrink = $shrink instanceof ShrinkBehavior ? $shrink : ShrinkBehavior::from($shrink);
+        $this->countFromDebounceMs = max(0, $debounceMs);
+
+        return $this;
+    }
+
+    /**
+     * @return array{field: string, shrink: 'confirm_if_filled'|'silent', debounceMs: int}|null
+     */
+    public function getCountFrom(): ?array
+    {
+        if ($this->countFromField === null) {
+            return null;
+        }
+
+        /** @var 'confirm_if_filled'|'silent' $shrink */
+        $shrink = $this->countFromShrink->value;
+
+        return [
+            'field' => $this->countFromField,
+            'shrink' => $shrink,
+            'debounceMs' => $this->countFromDebounceMs,
+        ];
     }
 
     /**

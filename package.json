@@ -64,8 +64,11 @@
     },
     "scripts": {
         "build": "vite build",
+        "engine:registry": "node scripts/engine-registry.mjs",
         "typecheck": "vue-tsc --noEmit",
         "test": "vitest run",
+        "test:parity": "vitest run tests/Frontend/parity/parity.spec.ts",
+        "test:fuzz": "vitest run --config vitest.fuzz.config.mjs",
         "test:e2e": "playwright test",
         "test:e2e:ui": "playwright test --ui",
         "prepublishOnly": "pnpm exec vue-tsc --noEmit && pnpm run build"
