@@ -4,22 +4,13 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Privacy;
 
-use Eidos\Forms\Contracts\ContainerContract;
-use Eidos\Forms\Contracts\FieldContract;
-use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\PiiCategoryContract;
 use Eidos\Forms\Fields\AbstractField;
 use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
-use Eidos\Forms\Layouts\BlockBuilder;
-use Eidos\Forms\Layouts\Group;
-use Eidos\Forms\Layouts\Repeater;
-use Eidos\Forms\Privacy\Retention\RetentionPolicy;
-use Eidos\Forms\Support\CapabilityAllowlistCollector;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Container\Container;
 use ReflectionClass;
-use ReflectionObject;
 
 final class PrivacyMap
 {
@@ -167,9 +158,9 @@ final class PrivacyMap
             }
 
             $config = $form->getConfig();
-            $privacyConfig = self::extractPrivacyConfig($config);
-            $formDefaults = self::extractFormPrivacyDefaults($config);
-            $retentionPolicies = self::extractRetentionPolicies($config);
+            $privacyConfig = $config->getPrivacyConfig();
+            $formDefaults = $config->getPrivacyDefaults();
+            $retentionPolicies = $config->getRetentionPolicies();
             $destinationNames = array_map(
                 static fn (array $dest): string => $dest['driver'],
                 $config->getDestinations(),
@@ -178,16 +169,36 @@ final class PrivacyMap
             $fieldEntries = [];
             $hasSpecialFields = false;
 
-            $this->walkNodes(
-                nodes: $form->resolvedSchema(),
-                resolver: $resolver,
-                formDefaults: $formDefaults,
-                destinationNames: $destinationNames,
-                prefix: null,
-                inheritedCategories: [],
-                entries: $fieldEntries,
-                hasSpecialFields: $hasSpecialFields,
-            );
+            foreach (PrivacySchemaWalker::walk($form->resolvedSchema(), $resolver, $formDefaults) as $walked) {
+                $node = $walked['field'];
+                $resolved = $walked['resolved'];
+
+                if ($resolved['sensitivity'] === Sensitivity::Special) {
+                    $hasSpecialFields = true;
+                }
+
+                $categories = array_map(
+                    static fn (PiiCategoryContract $cat): string => $cat->key(),
+                    $resolved['categories'],
+                );
+
+                $subjectIdType = $node instanceof AbstractField ? $node->getSubjectIdentifierType() : null;
+                $notPii = $node instanceof AbstractField && $node->isNotPii();
+                $retention = $resolved['retention'];
+
+                $fieldEntries[] = new FieldPrivacyEntry(
+                    path: $walked['path'],
+                    categories: $categories,
+                    sensitivity: $resolved['sensitivity'],
+                    encrypted: $resolved['encrypted'],
+                    redacted: $resolved['redacted'],
+                    masked: $resolved['masked']?->describe(),
+                    retention: $retention?->describe(),
+                    subjectIdentifier: $subjectIdType,
+                    destinations: $resolved['destinations'] ? $destinationNames : [],
+                    notPii: $notPii,
+                );
+            }
 
             $this->fieldsByForm[$formKey] = $fieldEntries;
             $this->forms[$formKey] = new FormPrivacyEntry(
@@ -202,203 +213,6 @@ final class PrivacyMap
                 hasRetentionPolicy: $retentionPolicies !== [],
             );
         }
-    }
-
-    /**
-     * @param  list<NodeContract>  $nodes
-     * @param  array<string, mixed>  $formDefaults
-     * @param  list<string>  $destinationNames
-     * @param  list<PiiCategoryContract>  $inheritedCategories
-     * @param  list<FieldPrivacyEntry>  $entries
-     */
-    private function walkNodes(
-        array $nodes,
-        PrivacyDefaultsResolver $resolver,
-        array $formDefaults,
-        array $destinationNames,
-        ?string $prefix,
-        array $inheritedCategories,
-        array &$entries,
-        bool &$hasSpecialFields,
-    ): void {
-        foreach ($nodes as $node) {
-            $nodeCategories = $this->extractNodeCategories($node);
-            $effectiveInherited = $nodeCategories !== [] ? $nodeCategories : $inheritedCategories;
-
-            if ($node instanceof BlockBuilder) {
-                $containerPath = CapabilityAllowlistCollector::joinPath($prefix, $node->getName());
-                foreach ($node->getBlocks() as $block) {
-                    $this->walkNodes(
-                        nodes: $block->getSchema(),
-                        resolver: $resolver,
-                        formDefaults: $formDefaults,
-                        destinationNames: $destinationNames,
-                        prefix: "{$containerPath}.*.{$node->getDataKey()}",
-                        inheritedCategories: $effectiveInherited,
-                        entries: $entries,
-                        hasSpecialFields: $hasSpecialFields,
-                    );
-                }
-
-                continue;
-            }
-
-            if ($node instanceof Repeater) {
-                $containerPath = CapabilityAllowlistCollector::joinPath($prefix, $node->getName());
-                $this->walkNodes(
-                    nodes: [...$node->getChildren(), ...$node->getPivotSchema()],
-                    resolver: $resolver,
-                    formDefaults: $formDefaults,
-                    destinationNames: $destinationNames,
-                    prefix: "{$containerPath}.*",
-                    inheritedCategories: $effectiveInherited,
-                    entries: $entries,
-                    hasSpecialFields: $hasSpecialFields,
-                );
-
-                continue;
-            }
-
-            if ($node instanceof ContainerContract) {
-                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
-                $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
-                    ? CapabilityAllowlistCollector::joinPath($prefix, $groupPrefix)
-                    : $prefix;
-
-                $this->walkNodes(
-                    nodes: $node->getChildren(),
-                    resolver: $resolver,
-                    formDefaults: $formDefaults,
-                    destinationNames: $destinationNames,
-                    prefix: $nextPrefix,
-                    inheritedCategories: $effectiveInherited,
-                    entries: $entries,
-                    hasSpecialFields: $hasSpecialFields,
-                );
-
-                continue;
-            }
-
-            if (! $node instanceof FieldContract) {
-                continue;
-            }
-
-            $path = CapabilityAllowlistCollector::joinPath($prefix, $node->getName());
-            $resolved = $resolver->resolve($node, $formDefaults, $inheritedCategories);
-
-            if ($resolved['sensitivity'] === Sensitivity::Special) {
-                $hasSpecialFields = true;
-            }
-
-            $categories = array_map(
-                static fn (PiiCategoryContract $cat): string => $cat->key(),
-                $resolved['categories'],
-            );
-
-            $subjectIdType = $node instanceof AbstractField ? $node->getSubjectIdentifierType() : null;
-            $notPii = $node instanceof AbstractField && $node->isNotPii();
-            $retention = $resolved['retention'];
-
-            $entries[] = new FieldPrivacyEntry(
-                path: $path,
-                categories: $categories,
-                sensitivity: $resolved['sensitivity'],
-                encrypted: $resolved['encrypted'],
-                redacted: $resolved['redacted'],
-                masked: $resolved['masked']?->describe(),
-                retention: $retention?->describe(),
-                subjectIdentifier: $subjectIdType,
-                destinations: $resolved['destinations'] ? $destinationNames : [],
-                notPii: $notPii,
-            );
-        }
-    }
-
-    /**
-     * @return list<PiiCategoryContract>
-     */
-    private function extractNodeCategories(NodeContract $node): array
-    {
-        if (! $node instanceof ContainerContract) {
-            return [];
-        }
-
-        $reflection = new ReflectionObject($node);
-        if (! $reflection->hasMethod('getPiiCategories')) {
-            return [];
-        }
-
-        $raw = $reflection->getMethod('getPiiCategories')->invoke($node);
-        if (! is_array($raw)) {
-            return [];
-        }
-
-        $categories = [];
-        foreach ($raw as $item) {
-            if ($item instanceof PiiCategoryContract) {
-                $categories[] = $item;
-            }
-        }
-
-        return $categories;
-    }
-
-    private static function extractPrivacyConfig(object $config): ?PrivacyConfig
-    {
-        $reflection = new ReflectionObject($config);
-        if (! $reflection->hasMethod('getPrivacyConfig')) {
-            return null;
-        }
-
-        $raw = $reflection->getMethod('getPrivacyConfig')->invoke($config);
-
-        return $raw instanceof PrivacyConfig ? $raw : null;
-    }
-
-    /**
-     * @return array<string, mixed>
-     */
-    private static function extractFormPrivacyDefaults(object $config): array
-    {
-        $reflection = new ReflectionObject($config);
-        if (! $reflection->hasMethod('getPrivacyDefaults')) {
-            return [];
-        }
-
-        $raw = $reflection->getMethod('getPrivacyDefaults')->invoke($config);
-        if (! is_array($raw)) {
-            return [];
-        }
-
-        /** @var array<string, mixed> $defaults */
-        $defaults = $raw;
-
-        return $defaults;
-    }
-
-    /**
-     * @return list<RetentionPolicy>
-     */
-    private static function extractRetentionPolicies(object $config): array
-    {
-        $reflection = new ReflectionObject($config);
-        if (! $reflection->hasMethod('getRetentionPolicies')) {
-            return [];
-        }
-
-        $raw = $reflection->getMethod('getRetentionPolicies')->invoke($config);
-        if (! is_array($raw)) {
-            return [];
-        }
-
-        $policies = [];
-        foreach ($raw as $item) {
-            if ($item instanceof RetentionPolicy) {
-                $policies[] = $item;
-            }
-        }
-
-        return $policies;
     }
 
     private function escapeMd(string $value): string

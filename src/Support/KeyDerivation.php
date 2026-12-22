@@ -36,7 +36,14 @@ final class KeyDerivation
         }
 
         $env = strtolower(trim($environment ?? DevToolsGate::currentEnvironment(IlluminateContainer::getInstance())));
-        $rawMaster = trim($masterKey ?? self::readStringConfig('form-builder.security.blind_index_key'));
+        if ($masterKey !== null) {
+            $rawMaster = trim($masterKey);
+        } else {
+            $rawMaster = trim(self::readStringConfig('form-builder.security.blind_index_key'));
+            if ($rawMaster === '') {
+                $rawMaster = trim(self::readStringConfig('form-builder.privacy.blind_index.key'));
+            }
+        }
 
         if ($rawMaster !== '') {
             $ikm = self::decodeKey($rawMaster);

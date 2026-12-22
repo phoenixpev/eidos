@@ -12,6 +12,10 @@ use LogicException;
  *
  * Uses a stack-scoped re-entrant depth counter cleared strictly in `finally`,
  * never persisted across requests or Octane workers.
+ *
+ * Fiber caveat: because `$depth` is process-static, callbacks executed via
+ * `run()` must not suspend/yield across PHP Fibers (an interleaved Fiber would
+ * observe the elevated depth while suspended).
  */
 final class PrivacyMaintenance
 {

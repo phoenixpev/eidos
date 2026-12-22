@@ -24,6 +24,7 @@ final readonly class ErasurePlanItem
         public ?string $tenantId = null,
         public ?string $formKey = null,
         public string $matchedBy = 'index',
+        public ?string $submissionId = null,
     ) {}
 
     /**
@@ -44,6 +45,26 @@ final readonly class ErasurePlanItem
             tenantId: $this->tenantId,
             formKey: $this->formKey,
             matchedBy: $this->matchedBy,
+            submissionId: $this->submissionId,
+        );
+    }
+
+    public function withSubmissionId(?string $submissionId): self
+    {
+        return new self(
+            resource: $this->resource,
+            recordId: $this->recordId,
+            role: $this->role,
+            action: $this->action,
+            fieldPaths: $this->fieldPaths,
+            fileCount: $this->fileCount,
+            fileBytes: $this->fileBytes,
+            holdIds: $this->holdIds,
+            reason: $this->reason,
+            tenantId: $this->tenantId,
+            formKey: $this->formKey,
+            matchedBy: $this->matchedBy,
+            submissionId: $submissionId,
         );
     }
 
@@ -72,6 +93,7 @@ final readonly class ErasurePlanItem
             'tenant_id' => $this->tenantId,
             'form_key' => $this->formKey,
             'matched_by' => $this->matchedBy,
+            'submission_id' => $this->submissionId,
         ];
     }
 
@@ -116,6 +138,7 @@ final readonly class ErasurePlanItem
             tenantId: isset($data['tenant_id']) && is_string($data['tenant_id']) ? $data['tenant_id'] : null,
             formKey: isset($data['form_key']) && is_string($data['form_key']) ? $data['form_key'] : null,
             matchedBy: isset($data['matched_by']) && is_string($data['matched_by']) ? $data['matched_by'] : 'index',
+            submissionId: isset($data['submission_id']) && is_string($data['submission_id']) ? $data['submission_id'] : null,
         );
     }
 }

@@ -22,6 +22,9 @@ final class DsrExportWriter
 
     private readonly string $tempPath;
 
+    /** @var list<string> */
+    private array $tempEntryPaths = [];
+
     private readonly ?string $password;
 
     private bool $closed = false;
@@ -112,19 +115,53 @@ final class DsrExportWriter
 
     public function addFileFromDisk(string $disk, string $sourcePath, string $archivePath): bool
     {
+        $safePath = $this->sanitizeArchivePath($archivePath);
         $storage = Storage::disk($disk);
         if (! $storage->exists($sourcePath)) {
             return false;
         }
 
-        $contents = $storage->get($sourcePath);
-        if (! is_string($contents)) {
+        $sourceStream = $storage->readStream($sourcePath);
+        if (! is_resource($sourceStream)) {
             return false;
         }
 
-        $this->addString($archivePath, $contents);
+        try {
+            $tmpFile = tempnam(sys_get_temp_dir(), 'fb_dsr_entry_');
+            if ($tmpFile === false) {
+                $this->abort();
+                throw new RuntimeException('Unable to allocate temporary file for DSR export entry.');
+            }
+            $this->tempEntryPaths[] = $tmpFile;
 
-        return true;
+            $targetStream = fopen($tmpFile, 'wb');
+            if ($targetStream === false) {
+                $this->abort();
+                throw new RuntimeException('Unable to open temporary file for DSR export entry.');
+            }
+
+            try {
+                $copied = stream_copy_to_stream($sourceStream, $targetStream);
+                if ($copied === false) {
+                    $this->abort();
+                    throw new RuntimeException("Failed to stream file into DSR export entry [{$safePath}].");
+                }
+            } finally {
+                fclose($targetStream);
+            }
+
+            if (! $this->zip->addFile($tmpFile, $safePath)) {
+                $this->abort();
+                throw new RuntimeException("Failed to add file entry [{$safePath}] to DSR export archive.");
+            }
+
+            $this->applyEncryption($safePath);
+            $this->entryCount++;
+
+            return true;
+        } finally {
+            fclose($sourceStream);
+        }
     }
 
     public function getPassword(): ?string
@@ -180,9 +217,7 @@ final class DsrExportWriter
                 'encrypted' => $this->encrypt,
             ];
         } finally {
-            if (is_file($this->tempPath)) {
-                @unlink($this->tempPath);
-            }
+            $this->cleanupTempFiles();
         }
     }
 
@@ -193,9 +228,22 @@ final class DsrExportWriter
             $this->closed = true;
         }
 
+        $this->cleanupTempFiles();
+    }
+
+    private function cleanupTempFiles(): void
+    {
         if (is_file($this->tempPath)) {
             @unlink($this->tempPath);
         }
+
+        foreach ($this->tempEntryPaths as $entryPath) {
+            if (is_file($entryPath)) {
+                @unlink($entryPath);
+            }
+        }
+
+        $this->tempEntryPaths = [];
     }
 
     private function applyEncryption(string $safePath): void
