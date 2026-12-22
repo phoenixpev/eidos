@@ -67,10 +67,12 @@ use Eidos\Forms\Moderation\FieldModerationConfig;
 use Eidos\Forms\Persistence\EloquentPersister;
 use Eidos\Forms\Persistence\OptimisticLockGuard;
 use Eidos\Forms\Privacy\Masking\MaskedValue;
+use Eidos\Forms\Privacy\Masking\MaskStrategy;
 use Eidos\Forms\Privacy\Masking\MaskTokenService;
 use Eidos\Forms\Privacy\Masking\RevealReason;
 use Eidos\Forms\Privacy\Masking\RevealService;
 use Eidos\Forms\Privacy\PrivacyDefaultsResolver;
+use Eidos\Forms\Privacy\PrivacySchemaWalker;
 use Eidos\Forms\Security\InertiaHistoryEncryptor;
 use Eidos\Forms\Security\SpamGuard;
 use Eidos\Forms\Support\CapabilityAllowlistCollector;
@@ -287,6 +289,31 @@ final class SchemaSerializer
                             'conversational' => $config->getConversational(),
                             'history' => $config->getHistoryConfig(),
                         ],
+                        'validation' => [
+                            'mode' => $config->getValidationMode()->value,
+                            'usePrecognition' => false,
+                            'endpoint' => '',
+                            'debounceMs' => $config->getValidationDebounceMs(),
+                            'softMode' => $config->getSoftValidationMode()->value,
+                        ],
+                        'autosave' => [
+                            'enabled' => false,
+                            'driver' => 'null',
+                            'debounceMs' => $config->getAutosaveDebounceMs(),
+                            'endpoint' => '',
+                            'ttlHours' => 0,
+                            'storageScope' => '',
+                            'subjectKey' => null,
+                            'offlineQueue' => false,
+                            'crossTabSync' => false,
+                            'pendingRestore' => null,
+                        ],
+                        'drafts' => [
+                            'enabled' => false,
+                            'activeDraftId' => null,
+                            'endpoint' => '',
+                            'availableDrafts' => [],
+                        ],
                         'initialValues' => new stdClass,
                         'readOnlyValues' => new stdClass,
                         'deprecatedFields' => new stdClass,
@@ -471,6 +498,23 @@ final class SchemaSerializer
         $this->stripPrunedValuesWithNodes($rawNodes, $initialValues, $featureGate, $featureScope);
         $this->stripUnauthorizedRepeaterChildValues($nodes, $authContext, $initialValues, null);
 
+        if ($subjectId !== null && $this->container->bound(PrivacyDefaultsResolver::class) && $this->container->bound(MaskTokenService::class)) {
+            $this->maskValuesForNodes(
+                nodes: $nodes,
+                values: $initialValues,
+                formDefaults: $config->getPrivacyDefaults(),
+                formId: $formId,
+                subjectType: $subjectType,
+                subjectId: $subjectId,
+                submissionId: null,
+                tenantId: $tenantId,
+                ownerKey: $tokenOwnerKey,
+                expiresAt: $now + ($ttlMinutes * 60),
+                onlyIfInSource: $modelData,
+                readOnlyValues: $readOnlyValues,
+            );
+        }
+
         // Server-side autosave pending restore.
         $pendingRestore = null;
         if ($config->autosaveEnabled() && $ownerKeyForDrivers !== null) {
@@ -634,10 +678,7 @@ final class SchemaSerializer
             'actions' => $actions,
         ];
 
-        $sensitivePaths = $this->collectSecurityPathsFromNodes(
-            $rawNodes,
-            static fn (FieldContract $field): bool => $field->isRedacted() || $field->isEncrypted() || $field->isSensitive(),
-        );
+        $sensitivePaths = $this->collectEffectiveSensitivePaths($rawNodes, $config);
 
         if ($request !== null) {
             $payload['session'] = $this->serializeSessionSchema(
@@ -786,13 +827,7 @@ final class SchemaSerializer
             $this->stripPrunedValuesWithNodes($rawNodes, $comparisonProposed, $featureGate, $featureScope);
             $this->stripUnauthorizedValuesFromNodes($nodes, $authContext, $comparisonProposed);
 
-            $sensitiveComparisonPaths = $this->collectSecurityPathsFromNodes(
-                $rawNodes,
-                static fn (FieldContract $field): bool => $field instanceof PasswordInput
-                    || $field->isRedacted()
-                    || $field->isEncrypted()
-                    || $field->isSensitive(),
-            );
+            $sensitiveComparisonPaths = $this->collectEffectiveSensitivePaths($rawNodes, $config, includePasswords: true);
             if ($sensitiveComparisonPaths !== []) {
                 /** @var array<string, mixed> $redactedOriginal */
                 $redactedOriginal = PathResolver::forgetAtPaths($comparisonOriginal, $sensitiveComparisonPaths);
@@ -800,6 +835,33 @@ final class SchemaSerializer
                 /** @var array<string, mixed> $redactedProposed */
                 $redactedProposed = PathResolver::forgetAtPaths($comparisonProposed, $sensitiveComparisonPaths);
                 $comparisonProposed = $redactedProposed;
+            }
+
+            if ($this->container->bound(PrivacyDefaultsResolver::class) && $this->container->bound(MaskTokenService::class)) {
+                $this->maskValuesForNodes(
+                    nodes: $nodes,
+                    values: $comparisonOriginal,
+                    formDefaults: $config->getPrivacyDefaults(),
+                    formId: $formId,
+                    subjectType: $subjectType,
+                    subjectId: $subjectId,
+                    submissionId: null,
+                    tenantId: $tenantId,
+                    ownerKey: $tokenOwnerKey,
+                    expiresAt: $tokenExpiresAt,
+                );
+                $this->maskValuesForNodes(
+                    nodes: $nodes,
+                    values: $comparisonProposed,
+                    formDefaults: $config->getPrivacyDefaults(),
+                    formId: $formId,
+                    subjectType: $subjectType,
+                    subjectId: $subjectId,
+                    submissionId: null,
+                    tenantId: $tenantId,
+                    ownerKey: $tokenOwnerKey,
+                    expiresAt: $tokenExpiresAt,
+                );
             }
 
             $payload['originalValues'] = $comparisonOriginal === [] ? new stdClass : $comparisonOriginal;
@@ -899,6 +961,361 @@ final class SchemaSerializer
         $this->walkSecurityPaths($nodes, null, $predicate, $paths);
 
         return array_values(array_unique($paths));
+    }
+
+    /**
+     * Collect effective sensitive/redacted/encrypted paths resolving container inheritance and PrivacyDefaultsResolver.
+     *
+     * @param  list<NodeContract>  $nodes
+     * @return list<string>
+     */
+    public function collectEffectiveSensitivePaths(array $nodes, FormConfig $config, bool $includePasswords = false): array
+    {
+        if (! $this->container->bound(PrivacyDefaultsResolver::class)) {
+            return $this->collectSecurityPathsFromNodes(
+                $nodes,
+                static fn (FieldContract $field): bool => ($includePasswords && $field instanceof PasswordInput)
+                    || $field->isRedacted()
+                    || $field->isEncrypted()
+                    || $field->isSensitive(),
+            );
+        }
+
+        $resolver = $this->container->make(PrivacyDefaultsResolver::class);
+        $paths = [];
+        foreach (PrivacySchemaWalker::walk($nodes, $resolver, $config->getPrivacyDefaults()) as $entry) {
+            $resolved = $entry['resolved'];
+            if (
+                ($includePasswords && $entry['field'] instanceof PasswordInput)
+                || $resolved['redacted']
+                || $resolved['encrypted']
+                || $resolved['sensitive']
+            ) {
+                $paths[] = $entry['path'];
+            }
+        }
+
+        return array_values(array_unique($paths));
+    }
+
+    /**
+     * Recursively mask values for all fields whose effective privacy resolves to a MaskStrategy
+     * (including Repeater items, pivotSchema, and BlockBuilder items).
+     *
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $values
+     * @param  array<string, mixed>  $formDefaults
+     * @param  array<string, mixed>|null  $onlyIfInSource
+     * @param  array<string, mixed>|null  $readOnlyValues
+     */
+    public function maskValuesForNodes(
+        array $nodes,
+        array &$values,
+        array $formDefaults,
+        string $formId,
+        ?string $subjectType,
+        int|string|null $subjectId,
+        ?string $submissionId,
+        int|string|null $tenantId,
+        string $ownerKey,
+        int $expiresAt,
+        ?array $onlyIfInSource = null,
+        ?array &$readOnlyValues = null,
+    ): void {
+        if (! $this->container->bound(PrivacyDefaultsResolver::class) || ! $this->container->bound(MaskTokenService::class)) {
+            return;
+        }
+
+        $resolver = $this->container->make(PrivacyDefaultsResolver::class);
+        $maskTokens = $this->container->make(MaskTokenService::class);
+
+        $this->applyRecursiveMasks(
+            nodes: $nodes,
+            values: $values,
+            resolver: $resolver,
+            maskTokens: $maskTokens,
+            formDefaults: $formDefaults,
+            formId: $formId,
+            subjectType: $subjectType,
+            subjectId: $subjectId,
+            submissionId: $submissionId,
+            tenantId: $tenantId,
+            ownerKey: $ownerKey,
+            expiresAt: $expiresAt,
+            prefix: null,
+            inheritedPiiCategories: [],
+            onlyIfInSource: $onlyIfInSource,
+            readOnlyValues: $readOnlyValues,
+        );
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $values
+     * @param  array<string, mixed>  $formDefaults
+     * @param  list<PiiCategoryContract>  $inheritedPiiCategories
+     * @param  array<string, mixed>|null  $onlyIfInSource
+     * @param  array<string, mixed>|null  $readOnlyValues
+     */
+    private function applyRecursiveMasks(
+        array $nodes,
+        array &$values,
+        PrivacyDefaultsResolver $resolver,
+        MaskTokenService $maskTokens,
+        array $formDefaults,
+        string $formId,
+        ?string $subjectType,
+        int|string|null $subjectId,
+        ?string $submissionId,
+        int|string|null $tenantId,
+        string $ownerKey,
+        int $expiresAt,
+        ?string $prefix,
+        array $inheritedPiiCategories,
+        ?array $onlyIfInSource,
+        ?array &$readOnlyValues,
+    ): void {
+        foreach ($nodes as $node) {
+            $nextPiiCategories = $inheritedPiiCategories;
+            if ($node instanceof AbstractContainer) {
+                if ($node->isNotPii()) {
+                    $nextPiiCategories = [];
+                } elseif ($node->getPiiCategories() !== []) {
+                    $nextPiiCategories = $node->getPiiCategories();
+                }
+            }
+
+            if ($node instanceof BlockBuilder) {
+                $containerPath = $this->joinPath($prefix, $node->getName());
+                $rows = PathResolver::get($values, $containerPath);
+                if (! is_array($rows)) {
+                    continue;
+                }
+
+                $typeKey = $node->getTypeKey();
+                $dataKey = $node->getDataKey();
+                $blocksByType = [];
+                foreach ($node->getBlocks() as $block) {
+                    $blocksByType[$block->getType()] = $block;
+                }
+
+                foreach ($rows as $rowIndex => $row) {
+                    if (! is_array($row)) {
+                        continue;
+                    }
+                    $rowType = $row[$typeKey] ?? null;
+                    if (! is_string($rowType) || ! isset($blocksByType[$rowType])) {
+                        continue;
+                    }
+
+                    $this->applyRecursiveMasks(
+                        nodes: $blocksByType[$rowType]->getSchema(),
+                        values: $values,
+                        resolver: $resolver,
+                        maskTokens: $maskTokens,
+                        formDefaults: $formDefaults,
+                        formId: $formId,
+                        subjectType: $subjectType,
+                        subjectId: $subjectId,
+                        submissionId: $submissionId,
+                        tenantId: $tenantId,
+                        ownerKey: $ownerKey,
+                        expiresAt: $expiresAt,
+                        prefix: "{$containerPath}.{$rowIndex}.{$dataKey}",
+                        inheritedPiiCategories: $nextPiiCategories,
+                        onlyIfInSource: $onlyIfInSource,
+                        readOnlyValues: $readOnlyValues,
+                    );
+                }
+
+                continue;
+            }
+
+            if ($node instanceof Repeater) {
+                $containerPath = $this->joinPath($prefix, $node->getName());
+                $rows = PathResolver::get($values, $containerPath);
+                if (! is_array($rows)) {
+                    continue;
+                }
+
+                $children = [...$node->getChildren(), ...$node->getPivotSchema()];
+                foreach ($rows as $rowIndex => $row) {
+                    if (! is_array($row)) {
+                        continue;
+                    }
+
+                    $this->applyRecursiveMasks(
+                        nodes: $children,
+                        values: $values,
+                        resolver: $resolver,
+                        maskTokens: $maskTokens,
+                        formDefaults: $formDefaults,
+                        formId: $formId,
+                        subjectType: $subjectType,
+                        subjectId: $subjectId,
+                        submissionId: $submissionId,
+                        tenantId: $tenantId,
+                        ownerKey: $ownerKey,
+                        expiresAt: $expiresAt,
+                        prefix: "{$containerPath}.{$rowIndex}",
+                        inheritedPiiCategories: $nextPiiCategories,
+                        onlyIfInSource: $onlyIfInSource,
+                        readOnlyValues: $readOnlyValues,
+                    );
+                }
+
+                continue;
+            }
+
+            if ($node instanceof ContainerContract) {
+                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
+                    ? $this->joinPath($prefix, $groupPrefix)
+                    : $prefix;
+
+                $this->applyRecursiveMasks(
+                    nodes: $node->getChildren(),
+                    values: $values,
+                    resolver: $resolver,
+                    maskTokens: $maskTokens,
+                    formDefaults: $formDefaults,
+                    formId: $formId,
+                    subjectType: $subjectType,
+                    subjectId: $subjectId,
+                    submissionId: $submissionId,
+                    tenantId: $tenantId,
+                    ownerKey: $ownerKey,
+                    expiresAt: $expiresAt,
+                    prefix: $nextPrefix,
+                    inheritedPiiCategories: $nextPiiCategories,
+                    onlyIfInSource: $onlyIfInSource,
+                    readOnlyValues: $readOnlyValues,
+                );
+
+                continue;
+            }
+
+            if (! $node instanceof FieldContract) {
+                continue;
+            }
+
+            $fieldPath = $this->joinPath($prefix, $node->getName());
+            if (! PathResolver::exists($values, $fieldPath)) {
+                continue;
+            }
+
+            if ($onlyIfInSource !== null && ! PathResolver::exists($onlyIfInSource, $fieldPath)) {
+                continue;
+            }
+
+            $rawValue = PathResolver::get($values, $fieldPath);
+            if ($rawValue === null || $rawValue === '' || MaskedValue::isMaskedPayload($rawValue)) {
+                continue;
+            }
+
+            $effectivePrivacy = $resolver->resolve(
+                field: $node,
+                formDefaults: $formDefaults,
+                inheritedCategories: $inheritedPiiCategories,
+            );
+            $maskStrategy = $effectivePrivacy['masked'];
+            if ($maskStrategy instanceof MaskStrategy) {
+                $display = self::applyMaskForField($maskStrategy, $node, $rawValue);
+                $maskToken = $maskTokens->issue(
+                    tenantId: $tenantId,
+                    formKey: $formId,
+                    fieldPath: $fieldPath,
+                    subjectType: $subjectType,
+                    subjectId: $subjectId,
+                    submissionId: $submissionId,
+                    viewerKey: $ownerKey,
+                    value: $rawValue,
+                    expiresAt: $expiresAt,
+                );
+                $maskedPayload = (new MaskedValue($maskToken, $display))->toArray();
+                PathResolver::set($values, $fieldPath, $maskedPayload);
+                if ($readOnlyValues !== null && array_key_exists($fieldPath, $readOnlyValues)) {
+                    $readOnlyValues[$fieldPath] = $maskedPayload;
+                }
+            } elseif ($node instanceof MatrixField && $node->getExpandableDetailSchema() !== [] && is_array($rawValue)) {
+                $detailInherited = $node->isNotPii()
+                    ? []
+                    : ($node->getPiiCategories() !== [] ? $node->getPiiCategories() : $inheritedPiiCategories);
+
+                foreach ($rawValue as $rowIndex => $row) {
+                    if (! is_array($row)) {
+                        continue;
+                    }
+
+                    $this->applyRecursiveMasks(
+                        nodes: $node->getExpandableDetailSchema(),
+                        values: $values,
+                        resolver: $resolver,
+                        maskTokens: $maskTokens,
+                        formDefaults: $formDefaults,
+                        formId: $formId,
+                        subjectType: $subjectType,
+                        subjectId: $subjectId,
+                        submissionId: $submissionId,
+                        tenantId: $tenantId,
+                        ownerKey: $ownerKey,
+                        expiresAt: $expiresAt,
+                        prefix: "{$fieldPath}.{$rowIndex}",
+                        inheritedPiiCategories: $detailInherited,
+                        onlyIfInSource: $onlyIfInSource,
+                        readOnlyValues: $readOnlyValues,
+                    );
+                }
+            }
+        }
+    }
+
+    private static function applyMaskForField(MaskStrategy $strategy, FieldContract $field, mixed $value): string
+    {
+        if ($field instanceof FileUpload) {
+            $meta = self::extractFileMaskMeta($value);
+
+            return $strategy->apply(
+                $value,
+                isFile: true,
+                mimeType: $meta['mimeType'],
+                sizeBytes: $meta['sizeBytes'],
+            );
+        }
+
+        return $strategy->apply($value);
+    }
+
+    /**
+     * @return array{mimeType: string|null, sizeBytes: int|null}
+     */
+    private static function extractFileMaskMeta(mixed $value): array
+    {
+        if (! is_array($value)) {
+            return ['mimeType' => null, 'sizeBytes' => null];
+        }
+
+        $target = array_is_list($value) && count($value) === 1 && is_array($value[0])
+            ? $value[0]
+            : $value;
+
+        $mime = null;
+        foreach (['mime', 'mime_type', 'mimeType', 'content_type'] as $key) {
+            if (isset($target[$key]) && is_string($target[$key]) && trim($target[$key]) !== '') {
+                $mime = trim($target[$key]);
+                break;
+            }
+        }
+
+        $size = null;
+        foreach (['size', 'size_bytes', 'sizeBytes'] as $key) {
+            if (isset($target[$key]) && is_int($target[$key]) && $target[$key] >= 0) {
+                $size = $target[$key];
+                break;
+            }
+        }
+
+        return ['mimeType' => $mime, 'sizeBytes' => $size];
     }
 
     /**
@@ -1748,59 +2165,94 @@ final class SchemaSerializer
                         }
                     }
 
-                    if ($repeaterPath === null && $subjectId !== null && $this->container->bound(PrivacyDefaultsResolver::class) && $this->container->bound(MaskTokenService::class)) {
+                    if ($this->container->bound(PrivacyDefaultsResolver::class)) {
                         $effectivePrivacy = $this->container->make(PrivacyDefaultsResolver::class)->resolve(
                             field: $node,
                             formDefaults: $config->getPrivacyDefaults(),
                             inheritedCategories: $inheritedPiiCategories,
                         );
-                        $maskStrategy = $effectivePrivacy['masked'];
-                        if ($maskStrategy !== null && PathResolver::exists($modelData, $trackingPath)) {
-                            $rawStored = PathResolver::get($modelData, $trackingPath);
-                            if ($rawStored !== null && $rawStored !== '' && ! MaskedValue::isMaskedPayload($rawStored)) {
-                                $subjectRecord = $authContext['record'] ?? null;
-                                $subjectType = $subjectRecord instanceof Model ? $subjectRecord::class : null;
-                                $viewerUser = $authContext['user'] ?? null;
-                                $canReveal = $effectivePrivacy['revealable']
-                                    && $this->container->bound(RevealService::class)
-                                    && $this->container->make(RevealService::class)->canReveal(
-                                        viewer: $viewerUser instanceof Authenticatable ? $viewerUser : null,
-                                        subject: $subjectRecord,
-                                        fieldPath: $trackingPath,
-                                        categories: $effectivePrivacy['categories'],
-                                        ability: $effectivePrivacy['revealAbility'],
-                                        canSee: true,
-                                    );
-                                $maskToken = $this->container->make(MaskTokenService::class)->issue(
-                                    tenantId: $tenantId,
-                                    formKey: $formId,
-                                    fieldPath: $trackingPath,
-                                    subjectType: $subjectType,
-                                    subjectId: $subjectId,
-                                    submissionId: null,
-                                    viewerKey: $ownerKey,
-                                    value: $rawStored,
-                                    expiresAt: $issuedAt + ($ttlMinutes * 60),
-                                );
-                                $display = $maskStrategy->apply($rawStored);
-                                $maskedPayload = (new MaskedValue($maskToken, $display))->toArray();
-                                PathResolver::set($initialValues, $trackingPath, $maskedPayload);
-                                if (array_key_exists($trackingPath, $readOnlyValues)) {
-                                    $readOnlyValues[$trackingPath] = $maskedPayload;
-                                }
 
+                        if ($effectivePrivacy['excludeFromAutosave']) {
+                            $serializedField['excludeFromAutosave'] = true;
+                        }
+
+                        if ($effectivePrivacy['sensitive']) {
+                            if (! isset($serializedField['props']) || ! is_array($serializedField['props'])) {
+                                $serializedField['props'] = [];
+                            }
+                            $serializedField['props']['sensitive'] = true;
+                        }
+
+                        $maskStrategy = $effectivePrivacy['masked'];
+                        if ($subjectId !== null && $maskStrategy instanceof MaskStrategy && $this->container->bound(MaskTokenService::class)) {
+                            $subjectRecord = $authContext['record'] ?? null;
+                            $subjectType = $subjectRecord instanceof Model ? $subjectRecord::class : null;
+                            $viewerUser = $authContext['user'] ?? null;
+                            $canReveal = $effectivePrivacy['revealable']
+                                && $this->container->bound(RevealService::class)
+                                && $this->container->make(RevealService::class)->canReveal(
+                                    viewer: $viewerUser instanceof Authenticatable ? $viewerUser : null,
+                                    subject: $subjectRecord,
+                                    fieldPath: $trackingPath,
+                                    categories: $effectivePrivacy['categories'],
+                                    ability: $effectivePrivacy['revealAbility'],
+                                    canSee: true,
+                                );
+                            $reasonMode = $effectivePrivacy['revealReason']->value;
+                            $reasonRequired = $effectivePrivacy['revealReason'] === RevealReason::Required;
+                            $reasonMinLength = $this->readConfigPositiveInt('form-builder.privacy.masking.reason_min_length', 10);
+                            $maxExtensions = $this->readConfigPositiveInt('form-builder.privacy.masking.max_extensions', 3);
+
+                            if ($repeaterPath === null) {
+                                if (PathResolver::exists($modelData, $trackingPath)) {
+                                    $rawStored = PathResolver::get($modelData, $trackingPath);
+                                    if ($rawStored !== null && $rawStored !== '' && ! MaskedValue::isMaskedPayload($rawStored)) {
+                                        $maskToken = $this->container->make(MaskTokenService::class)->issue(
+                                            tenantId: $tenantId,
+                                            formKey: $formId,
+                                            fieldPath: $trackingPath,
+                                            subjectType: $subjectType,
+                                            subjectId: $subjectId,
+                                            submissionId: null,
+                                            viewerKey: $ownerKey,
+                                            value: $rawStored,
+                                            expiresAt: $issuedAt + ($ttlMinutes * 60),
+                                        );
+                                        $display = self::applyMaskForField($maskStrategy, $node, $rawStored);
+                                        $maskedPayload = (new MaskedValue($maskToken, $display))->toArray();
+                                        PathResolver::set($initialValues, $trackingPath, $maskedPayload);
+                                        if (array_key_exists($trackingPath, $readOnlyValues)) {
+                                            $readOnlyValues[$trackingPath] = $maskedPayload;
+                                        }
+
+                                        $serializedField['masked'] = [
+                                            'display' => $display,
+                                            'maskToken' => $maskToken,
+                                            'revealable' => $canReveal,
+                                            'reasonMode' => $reasonMode,
+                                            'reasonRequired' => $reasonRequired,
+                                            'remaskAfterSeconds' => $effectivePrivacy['remaskAfter'],
+                                            'hasValue' => true,
+                                            'reasonMinLength' => $reasonMinLength,
+                                            'maxExtensions' => $maxExtensions,
+                                            'revealEndpoint' => $canReveal
+                                                ? $this->routeUrl($routePrefix, "{$formId}/fields/{$trackingPath}/reveal")
+                                                : null,
+                                        ];
+                                    }
+                                }
+                            } else {
                                 $serializedField['masked'] = [
-                                    'display' => $display,
-                                    'maskToken' => $maskToken,
+                                    'display' => null,
+                                    'maskToken' => null,
                                     'revealable' => $canReveal,
-                                    'reasonRequired' => $effectivePrivacy['revealReason'] === RevealReason::Required,
+                                    'reasonMode' => $reasonMode,
+                                    'reasonRequired' => $reasonRequired,
                                     'remaskAfterSeconds' => $effectivePrivacy['remaskAfter'],
-                                    'hasValue' => true,
-                                    'reasonMinLength' => $this->readConfigPositiveInt('form-builder.privacy.masking.reason_min_length', 10),
-                                    'maxExtensions' => $this->readConfigPositiveInt('form-builder.privacy.masking.max_extensions', 3),
-                                    'revealEndpoint' => $canReveal
-                                        ? $this->routeUrl($routePrefix, "{$formId}/fields/{$trackingPath}/reveal")
-                                        : null,
+                                    'hasValue' => false,
+                                    'reasonMinLength' => $reasonMinLength,
+                                    'maxExtensions' => $maxExtensions,
+                                    'revealEndpoint' => null,
                                 ];
                             }
                         }
@@ -4106,10 +4558,7 @@ final class SchemaSerializer
         }
 
         $guard = $this->container->make(BotDetectionGuard::class);
-        $applyByDefault = $this->container->bound('config')
-            && $this->container->make('config')->get('form-builder.bot_detection.apply_by_default', false) === true;
-        $stack = $config->getBotDetectionStack()
-            ?? ($applyByDefault ? BotDetectionStack::make() : null);
+        $stack = $guard->resolveStackForConfig($config);
 
         if (! $stack instanceof BotDetectionStack) {
             return null;

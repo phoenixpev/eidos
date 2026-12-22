@@ -28,6 +28,9 @@ final class FormValidationException extends ValidationException
     /** @var array<string, list<array{message: string, action: array{label: string, url: string|null, method: string, event: string|null, external: bool}|null}>> */
     public array $actionableErrors = [];
 
+    /** @var array<string, list<array{message: string, action: array<string, mixed>}>> */
+    public array $warningActions = [];
+
     /**
      * @param  array<string, list<string>>  $errors
      * @param  array<string, list<string>>  $warnings
@@ -35,6 +38,7 @@ final class FormValidationException extends ValidationException
      * @param  array<string, string>  $positive
      * @param  array<string, string>  $info
      * @param  array<string, list<array{message: string, action: array{label: string, url: string|null, method: string, event: string|null, external: bool}|null}>>  $actionableErrors
+     * @param  array<string, list<array{message: string, action: array<string, mixed>}>>  $warningActions
      */
     public static function fromFeedback(
         array $errors,
@@ -47,6 +51,7 @@ final class FormValidationException extends ValidationException
         array $actionableErrors = [],
         bool $asJsonResponse = false,
         ?string $formId = null,
+        array $warningActions = [],
     ): self {
         $exception = self::withMessages($errors);
         $exception->errorBag($errorBag);
@@ -56,9 +61,10 @@ final class FormValidationException extends ValidationException
         $exception->positive = $positive;
         $exception->info = $info;
         $exception->actionableErrors = $actionableErrors;
+        $exception->warningActions = $warningActions;
 
         if ($asJsonResponse) {
-            $exception->response = new JsonResponse([
+            $body = [
                 'message' => PrecognitionResponse::summarizeErrors($errors),
                 'errors' => $errors === [] ? new \stdClass : $errors,
                 'warnings' => $exception->warnings === [] ? new \stdClass : $exception->warnings,
@@ -67,7 +73,11 @@ final class FormValidationException extends ValidationException
                 'positive' => $exception->positive === [] ? new \stdClass : $exception->positive,
                 'info' => $exception->info === [] ? new \stdClass : $exception->info,
                 'actionableErrors' => $exception->actionableErrors === [] ? new \stdClass : $exception->actionableErrors,
-            ], 422);
+            ];
+            if ($exception->warningActions !== []) {
+                $body['warningActions'] = $exception->warningActions;
+            }
+            $exception->response = new JsonResponse($body, 422);
 
             return $exception;
         }
@@ -97,6 +107,10 @@ final class FormValidationException extends ValidationException
                 $flashPayload['actionableErrors'] = $exception->actionableErrors;
             }
 
+            if ($exception->warningActions !== []) {
+                $flashPayload['warningActions'] = $exception->warningActions;
+            }
+
             if ($formId !== null && $formId !== '') {
                 $flashPayload['formId'] = $formId;
             }
@@ -114,7 +128,8 @@ final class FormValidationException extends ValidationException
             || $this->warningsRequireAcknowledgement
             || $this->positive !== []
             || $this->info !== []
-            || $this->actionableErrors !== [];
+            || $this->actionableErrors !== []
+            || $this->warningActions !== [];
     }
 
     /**

@@ -44,10 +44,8 @@ use Eidos\Forms\Commands\QuarantineCommand;
 use Eidos\Forms\Commands\ScannerHealthCommand;
 use Eidos\Forms\Compliance\ConsentSnapshotRecorder;
 use Eidos\Forms\Conditions\HiddenStateCleaner;
-use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\FeatureFlagResolverContract;
 use Eidos\Forms\Contracts\FormPluginContract;
-use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\ReferenceGeneratorContract;
 use Eidos\Forms\Contracts\SchemaArchiveContract;
 use Eidos\Forms\Contracts\TempUploadRepositoryContract;
@@ -69,15 +67,11 @@ use Eidos\Forms\Events\SubmissionReceived;
 use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\Export\FormHtmlRenderer;
 use Eidos\Forms\Export\JsonSchemaExporter;
-use Eidos\Forms\Fields\AbstractField;
-use Eidos\Forms\Fields\RichText;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Formulas\FormulaEvaluator;
 use Eidos\Forms\Formulas\FormulaParser;
 use Eidos\Forms\Http\Middleware\HandleFormInvitation;
 use Eidos\Forms\Http\Middleware\VerifyBotDetection;
-use Eidos\Forms\Layouts\BlockBuilder;
-use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Mcp\McpDraftTool;
 use Eidos\Forms\Mcp\McpFormServer;
 use Eidos\Forms\Mcp\McpToolRegistry;
@@ -364,12 +358,13 @@ final class FormBuilderServiceProvider extends ServiceProvider
             },
         );
 
-        $this->app->scoped(
+        $this->bindScopedManager(
             BotDetectionManager::class,
             static fn (Application $app): BotDetectionManager => new BotDetectionManager(
                 container: $app,
                 circuitBreaker: $app->make(BotCircuitBreaker::class),
             ),
+            static fn (FormBuilderRegistry $registry): array => $registry->getBotDetectors(),
         );
 
         $this->app->scoped(
@@ -422,14 +417,16 @@ final class FormBuilderServiceProvider extends ServiceProvider
             },
         );
 
-        $this->app->scoped(
+        $this->bindScopedManager(
             SmsManager::class,
             static fn (Application $app): SmsManager => new SmsManager($app),
+            static fn (FormBuilderRegistry $registry): array => $registry->getSmsDrivers(),
         );
 
-        $this->app->scoped(
+        $this->bindScopedManager(
             VerificationManager::class,
             static fn (Application $app): VerificationManager => new VerificationManager($app),
+            static fn (FormBuilderRegistry $registry): array => $registry->getVerificationChannels(),
         );
 
         $this->app->scoped(
@@ -444,9 +441,10 @@ final class FormBuilderServiceProvider extends ServiceProvider
             },
         );
 
-        $this->app->scoped(
+        $this->bindScopedManager(
             ModerationManager::class,
             static fn (Application $app): ModerationManager => new ModerationManager($app),
+            static fn (FormBuilderRegistry $registry): array => $registry->getModerators(),
         );
 
         $this->app->scoped(
@@ -464,7 +462,14 @@ final class FormBuilderServiceProvider extends ServiceProvider
 
         $this->app->scoped(
             SubjectNormalizer::class,
-            static fn (Application $app): SubjectNormalizer => new SubjectNormalizer($app),
+            static function (Application $app): SubjectNormalizer {
+                $normalizer = new SubjectNormalizer($app);
+                if ($app->bound(PrivacyManager::class)) {
+                    $app->make(PrivacyManager::class)->applyNormalizerHooks($normalizer);
+                }
+
+                return $normalizer;
+            },
         );
 
         $this->app->scoped(
@@ -482,7 +487,14 @@ final class FormBuilderServiceProvider extends ServiceProvider
 
         $this->app->scoped(
             PrivacyDefaultsResolver::class,
-            static fn (Application $app): PrivacyDefaultsResolver => new PrivacyDefaultsResolver($app),
+            static function (Application $app): PrivacyDefaultsResolver {
+                $resolver = new PrivacyDefaultsResolver($app);
+                if ($app->bound(PrivacyManager::class)) {
+                    $app->make(PrivacyManager::class)->applyDefaultsResolverHooks($resolver);
+                }
+
+                return $resolver;
+            },
         );
 
         $this->app->scoped(
@@ -507,10 +519,17 @@ final class FormBuilderServiceProvider extends ServiceProvider
 
         $this->app->scoped(
             RevealService::class,
-            static fn (Application $app): RevealService => new RevealService(
-                tokens: $app->make(MaskTokenService::class),
-                container: $app,
-            ),
+            static function (Application $app): RevealService {
+                $reveal = new RevealService(
+                    tokens: $app->make(MaskTokenService::class),
+                    container: $app,
+                );
+                if ($app->bound(PrivacyManager::class)) {
+                    $app->make(PrivacyManager::class)->applyRevealHooks($reveal);
+                }
+
+                return $reveal;
+            },
         );
 
         // Register all 14 built-in privacy resources inside the singleton PrivacyManager factory
@@ -1220,11 +1239,12 @@ final class FormBuilderServiceProvider extends ServiceProvider
             $indexMentions = $app->bound('config')
                 && $app->make('config')->get('form-builder.privacy.dsr.index_mentions', false) === true;
 
-            if ($extra === [] && ! self::schemaHasIndexableFields($nodes, $indexMentions)) {
+            $indexer = $app->make(SubjectIndexer::class);
+            if ($extra === [] && ! $indexer->hasIndexableFields($nodes, $indexMentions)) {
                 return;
             }
 
-            $app->make(SubjectIndexer::class)->indexPayload(
+            $indexer->indexPayload(
                 resource: SubmissionsPrivacyResource::RESOURCE_NAME,
                 recordId: $submission->id,
                 tenantId: $submission->tenant_id,
@@ -1233,60 +1253,6 @@ final class FormBuilderServiceProvider extends ServiceProvider
                 extraIdentifiers: $extra,
             );
         });
-    }
-
-    /**
-     * @param  list<NodeContract>  $nodes
-     */
-    private static function schemaHasIndexableFields(array $nodes, bool $indexMentions): bool
-    {
-        foreach ($nodes as $node) {
-            if ($node instanceof BlockBuilder) {
-                foreach ($node->getBlocks() as $block) {
-                    if (self::schemaHasIndexableFields($block->getSchema(), $indexMentions)) {
-                        return true;
-                    }
-                }
-
-                continue;
-            }
-
-            if ($node instanceof Repeater) {
-                if (self::schemaHasIndexableFields([...$node->getChildren(), ...$node->getPivotSchema()], $indexMentions)) {
-                    return true;
-                }
-
-                continue;
-            }
-
-            if ($node instanceof ContainerContract) {
-                if (self::schemaHasIndexableFields($node->getChildren(), $indexMentions)) {
-                    return true;
-                }
-
-                continue;
-            }
-
-            if ($node instanceof AbstractField) {
-                if ($node->isSubjectIdentifier()) {
-                    return true;
-                }
-
-                if ($indexMentions) {
-                    if ($node instanceof RichText && $node->getMentionsProvider() !== null) {
-                        return true;
-                    }
-
-                    foreach ($node->getPiiCategories() as $category) {
-                        if (SubjectIdentifierType::inferFromCategory($category) !== null) {
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
-
-        return false;
     }
 
     private function registerExceptionRenderables(): void

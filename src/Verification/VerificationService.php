@@ -731,6 +731,87 @@ final class VerificationService
     }
 
     /**
+     * Check without consuming whether a submitted verification token is currently valid for a field value.
+     */
+    public function isTokenValidForField(
+        string $token,
+        string $formKey,
+        int|string|null $tenantId,
+        string $templatePath,
+        FieldContract $field,
+        string $channel,
+        string $submittedValue,
+        ?string $idempotencyKey = null,
+        ?string $sessionId = null,
+    ): bool {
+        $claims = $this->decryptToken($token);
+        if ($claims === null) {
+            return false;
+        }
+
+        $normalizedTenant = TenantContext::normalize($tenantId);
+        $now = CarbonImmutable::now('UTC');
+
+        if (
+            ($claims['v'] ?? null) !== 1
+            || ($claims['f'] ?? null) !== $formKey
+            || ($claims['t'] ?? null) !== $normalizedTenant
+            || ($claims['p'] ?? null) !== $templatePath
+        ) {
+            return false;
+        }
+
+        $exp = $claims['exp'] ?? null;
+        if (! is_int($exp) || $exp <= $now->getTimestamp()) {
+            return false;
+        }
+
+        $id = $claims['id'] ?? null;
+        $claimTargetHash = $claims['h'] ?? null;
+        $claimContext = $claims['c'] ?? null;
+
+        if (! is_string($id) || $id === '' || ! is_string($claimTargetHash) || ! is_string($claimContext)) {
+            return false;
+        }
+
+        $channelDriver = $this->manager->channel($channel);
+        $normalized = $channelDriver->normalize($submittedValue, $field);
+        $expectedTargetHash = $this->blindIndex($channelDriver->name(), $normalized);
+
+        if (! hash_equals($expectedTargetHash, $claimTargetHash)) {
+            return false;
+        }
+
+        $row = FormVerification::query()
+            ->where('id', $id)
+            ->where('form_key', $formKey)
+            ->where('field_path', $templatePath)
+            ->where('target_hash', $expectedTargetHash)
+            ->whereNotNull('verified_at')
+            ->whereNull('consumed_at')
+            ->forTenant($normalizedTenant)
+            ->first();
+
+        if ($row === null) {
+            return false;
+        }
+
+        $contextFingerprint = ($idempotencyKey !== null && $idempotencyKey !== '')
+            ? $this->contextFingerprint($idempotencyKey)
+            : null;
+        $sessionHash = $this->hashSession($sessionId);
+
+        $contextMatches = $contextFingerprint !== null
+            && hash_equals($claimContext, $contextFingerprint)
+            && hash_equals($row->context_fingerprint, $contextFingerprint);
+        $sessionMatches = $sessionHash !== null
+            && $row->session_hash !== null
+            && hash_equals($row->session_hash, $sessionHash);
+
+        return $contextMatches || $sessionMatches;
+    }
+
+    /**
      * Find a recently verified, unconsumed verification matching the same session and value.
      *
      * @return array{value: string, token: string}|null

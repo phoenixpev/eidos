@@ -8,6 +8,7 @@ use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\PiiCategoryContract;
+use Eidos\Forms\Fields\MatrixField;
 use Eidos\Forms\Layouts\AbstractContainer;
 use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Group;
@@ -176,6 +177,21 @@ final class PrivacySchemaWalker
                 'inheritedCategories' => $inheritedCategories,
                 'resolved' => $resolver->resolve($node, $formDefaults, $inheritedCategories),
             ];
+
+            if ($node instanceof MatrixField && $node->getExpandableDetailSchema() !== []) {
+                $detailInherited = $node->isNotPii()
+                    ? []
+                    : ($node->getPiiCategories() !== [] ? $node->getPiiCategories() : $inheritedCategories);
+
+                self::collect(
+                    nodes: $node->getExpandableDetailSchema(),
+                    resolver: $resolver,
+                    formDefaults: $formDefaults,
+                    prefix: "{$path}.*",
+                    inheritedCategories: $detailInherited,
+                    results: $results,
+                );
+            }
         }
     }
 }
