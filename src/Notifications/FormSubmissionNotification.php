@@ -11,7 +11,6 @@ use Illuminate\Http\Request;
 use Illuminate\Mail\Attachment as MailAttachment;
 use Illuminate\Notifications\Messages\MailMessage;
 use Illuminate\Notifications\Notification;
-use Illuminate\Routing\UrlGenerator;
 use Symfony\Component\Mime\Email;
 
 /**
@@ -227,9 +226,6 @@ final class FormSubmissionNotification extends Notification
         }
 
         $urlGenerator = $container->make('url');
-        if (! $urlGenerator instanceof UrlGenerator) {
-            return null;
-        }
 
         $parsed = parse_url($showUrl);
         if (! is_array($parsed) || ! isset($parsed['path'], $parsed['query'])) {
