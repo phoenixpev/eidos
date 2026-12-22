@@ -17,6 +17,7 @@ export interface UnlockResult {
     reload?: boolean;
     schema?: Record<string, unknown>;
     csrfToken?: string;
+    accessGrant?: string;
     attemptsRemaining?: number | null;
     lockedUntil?: string | null;
     retryAfterSeconds?: number | null;

@@ -7,10 +7,19 @@ import {
     AlertDialogRoot,
     AlertDialogTitle,
 } from 'reka-ui';
-import { computed, shallowRef, useTemplateRef, watch } from 'vue';
+import {
+    computed,
+    getCurrentInstance,
+    inject,
+    shallowRef,
+    useTemplateRef,
+    watch,
+    type InjectionKey,
+} from 'vue';
 import { cn } from '../../engine/cn';
 import { ACTION_VARIANT_CLASSES } from '../../engine/theme';
 
+const FORM_MODAL_DEPTH_KEY: InjectionKey<number> = Symbol.for('eidos:form-builder:modal-depth');
 const ANNOUNCEMENT_THRESHOLDS = [120, 60, 30, 10] as const;
 
 const props = withDefaults(
@@ -19,6 +28,8 @@ const props = withDefaults(
         secondsRemaining: number;
         draftsEnabled?: boolean;
         pending?: boolean;
+        savingDraft?: boolean;
+        draftSaved?: boolean;
         guest?: boolean;
         title?: string;
         stayLabel?: string;
@@ -27,6 +38,8 @@ const props = withDefaults(
     {
         draftsEnabled: false,
         pending: false,
+        savingDraft: false,
+        draftSaved: false,
         guest: false,
         title: 'Are you still there?',
         stayLabel: undefined,
@@ -42,7 +55,11 @@ const emit = defineEmits<{
 
 const stayButtonRef = useTemplateRef<HTMLButtonElement>('stayButton');
 const announcement = shallowRef('');
-let lastAnnouncedThreshold: number | null = null;
+const initialOpenAnnouncement = shallowRef('');
+const announcedThresholds = new Set<number>();
+
+const parentModalDepth = getCurrentInstance() ? inject(FORM_MODAL_DEPTH_KEY, 0) : 0;
+const modalZIndexStyle = computed(() => ({ zIndex: 50 + parentModalDepth * 10 }));
 
 const clampedSeconds = computed<number>(() =>
     Math.max(0, Math.floor(Number.isFinite(props.secondsRemaining) ? props.secondsRemaining : 0)),
@@ -76,31 +93,36 @@ function formatAnnouncement(seconds: number): string {
         : `Your session will end in ${seconds} seconds.`;
 }
 
-function maybeAnnounce(seconds: number, isInitialOpen: boolean): void {
-    const matchingThreshold = ANNOUNCEMENT_THRESHOLDS.find((threshold) => seconds === threshold);
-    if (matchingThreshold !== undefined) {
-        if (lastAnnouncedThreshold !== matchingThreshold) {
-            lastAnnouncedThreshold = matchingThreshold;
-            announcement.value = formatAnnouncement(matchingThreshold);
+function handleThresholdCrossing(seconds: number): void {
+    let mostUrgent: number | null = null;
+    for (const threshold of ANNOUNCEMENT_THRESHOLDS) {
+        if (seconds <= threshold && !announcedThresholds.has(threshold)) {
+            announcedThresholds.add(threshold);
+            if (mostUrgent === null || threshold < mostUrgent) {
+                mostUrgent = threshold;
+            }
         }
-        return;
     }
-
-    if (isInitialOpen) {
-        lastAnnouncedThreshold = null;
-        announcement.value = formatAnnouncement(seconds);
+    if (mostUrgent !== null) {
+        announcement.value = formatAnnouncement(mostUrgent);
     }
 }
 
 watch(
     () => props.open,
     (isOpen) => {
+        announcedThresholds.clear();
+        announcement.value = '';
         if (isOpen) {
-            lastAnnouncedThreshold = null;
-            maybeAnnounce(clampedSeconds.value, true);
+            const initial = clampedSeconds.value;
+            initialOpenAnnouncement.value = `For your security, ${formatAnnouncement(initial).replace(/^Your /, 'your ')} Choose to stay signed in${props.draftsEnabled && !props.guest ? ' or save a draft' : ''}.`;
+            for (const threshold of ANNOUNCEMENT_THRESHOLDS) {
+                if (initial <= threshold) {
+                    announcedThresholds.add(threshold);
+                }
+            }
         } else {
-            lastAnnouncedThreshold = null;
-            announcement.value = '';
+            initialOpenAnnouncement.value = '';
         }
     },
     { immediate: true },
@@ -110,7 +132,7 @@ watch(clampedSeconds, (nextSeconds) => {
     if (!props.open) {
         return;
     }
-    maybeAnnounce(nextSeconds, false);
+    handleThresholdCrossing(nextSeconds);
 });
 
 function handleOpenAutoFocus(event: Event): void {
@@ -139,7 +161,7 @@ function handleStay(): void {
 }
 
 function handleSaveDraft(): void {
-    if (props.pending) {
+    if (props.pending || props.savingDraft) {
         return;
     }
     emit('saveDraft');
@@ -150,12 +172,14 @@ function handleSaveDraft(): void {
     <AlertDialogRoot :open="props.open" @update:open="handleOpenChange">
         <AlertDialogPortal>
             <AlertDialogOverlay
-                class="fixed inset-0 z-50 bg-black/50 backdrop-blur-[1px] motion-safe:transition-opacity"
+                :style="modalZIndexStyle"
+                class="fixed inset-0 bg-black/50 backdrop-blur-[1px] motion-safe:transition-opacity"
             />
             <AlertDialogContent
                 data-slot="idle-warning"
                 :data-state="props.open ? 'open' : 'closed'"
-                class="fixed start-1/2 top-1/2 z-50 max-h-[calc(100vh-2rem)] w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-y-auto overscroll-contain rounded-[var(--radius-fb-card)] border border-fb-border bg-fb-surface p-5 text-start text-fb-foreground shadow-xl focus:outline-none sm:p-6 rtl:translate-x-1/2 motion-safe:transition-opacity motion-safe:duration-150"
+                :style="modalZIndexStyle"
+                class="fixed start-1/2 top-1/2 max-h-[calc(100vh-2rem)] w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-y-auto overscroll-contain rounded-[var(--radius-fb-card)] border border-fb-border bg-fb-surface p-5 text-start text-fb-foreground shadow-xl focus:outline-none sm:p-6 rtl:translate-x-1/2 motion-safe:transition-opacity motion-safe:duration-150"
                 @open-auto-focus="handleOpenAutoFocus"
                 @escape-key-down="handleEscapeKeyDown"
                 @pointer-down-outside="(event) => event.preventDefault()"
@@ -165,15 +189,29 @@ function handleSaveDraft(): void {
                         {{ props.title }}
                     </AlertDialogTitle>
                     <AlertDialogDescription class="text-sm text-fb-muted">
-                        For your security, your session will end in
+                        {{ initialOpenAnnouncement }}
+                    </AlertDialogDescription>
+                    <p aria-hidden="true" class="text-sm text-fb-muted">
+                        Time remaining:
                         <span
                             aria-hidden="true"
                             class="font-semibold text-fb-foreground tabular-nums"
                         >
                             {{ formattedCountdown }}
-                        </span>.
-                    </AlertDialogDescription>
+                        </span>
+                    </p>
                 </div>
+
+                <p
+                    v-if="props.draftSaved"
+                    data-slot="idle-draft-saved"
+                    role="status"
+                    aria-live="polite"
+                    aria-atomic="true"
+                    class="mt-3 text-sm font-medium text-fb-success"
+                >
+                    Draft saved.
+                </p>
 
                 <span
                     role="status"
@@ -188,24 +226,26 @@ function handleSaveDraft(): void {
                     <button
                         v-if="props.draftsEnabled && !props.guest"
                         type="button"
-                        :disabled="props.pending"
+                        :aria-disabled="props.pending || props.savingDraft ? 'true' : undefined"
+                        :aria-busy="props.savingDraft ? 'true' : undefined"
                         :class="
                             cn(
-                                'inline-flex items-center justify-center rounded-[var(--radius-fb-input)] px-4 py-2 text-sm font-medium fb-touch-target motion-safe:transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50',
+                                'inline-flex items-center justify-center rounded-[var(--radius-fb-input)] px-4 py-2 text-sm font-medium fb-touch-target motion-safe:transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 aria-disabled:cursor-not-allowed aria-disabled:opacity-50',
                                 ACTION_VARIANT_CLASSES.outline,
                             )
                         "
                         @click="handleSaveDraft"
                     >
-                        {{ props.saveDraftLabel }}
+                        {{ props.savingDraft ? 'Saving draft…' : props.saveDraftLabel }}
                     </button>
                     <button
                         ref="stayButton"
                         type="button"
-                        :disabled="props.pending"
+                        :aria-disabled="props.pending ? 'true' : undefined"
+                        :aria-busy="props.pending ? 'true' : undefined"
                         :class="
                             cn(
-                                'inline-flex items-center justify-center rounded-[var(--radius-fb-input)] px-4 py-2 text-sm font-medium fb-touch-target motion-safe:transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50',
+                                'inline-flex items-center justify-center rounded-[var(--radius-fb-input)] px-4 py-2 text-sm font-medium fb-touch-target motion-safe:transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 aria-disabled:cursor-not-allowed aria-disabled:opacity-50',
                                 ACTION_VARIANT_CLASSES.primary,
                             )
                         "

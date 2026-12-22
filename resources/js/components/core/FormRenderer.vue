@@ -1,70 +1,40 @@
 <script lang="ts">
 import { defineAsyncComponent } from 'vue';
 
-const AsyncFormDebugInspector = defineAsyncComponent(
-    () => import('../dev/FormDebugInspector.vue'),
+const AsyncFormAccessGate = defineAsyncComponent(
+    () => import('./FormAccessGate.vue'),
 );
 </script>
 
 <script setup lang="ts">
-import { computed, provide, shallowRef, useSlots, useTemplateRef, watch, type Component } from 'vue';
+import {
+    computed,
+    shallowRef,
+    useTemplateRef,
+    watch,
+    type Component,
+} from 'vue';
 import {
     provideFormBuilderPlugin,
-    provideFormRuntime,
     provideHeadingLevel,
     useFormBuilderRegistry,
 } from '../../composables/context';
-import { useFieldSpotlight } from '../../composables/useFieldSpotlight';
-import { useFormBuilder } from '../../composables/useFormBuilder';
-import { useFormShortcuts } from '../../composables/useFormShortcuts';
+import { useBotDetection } from '../../composables/useBotDetection';
 import { cn } from '../../engine/cn';
-import { collectFieldNodes, isPlainObject } from '../../engine/path';
-import {
-    ACTION_VARIANT_CLASSES,
-    DENSITY_CLASSES,
-    THEME_PRESET_CLASSES,
-    resolveGapClass,
-    resolveGridColsClass,
-} from '../../engine/theme';
+import { isPlainObject } from '../../engine/path';
+import { DENSITY_CLASSES, THEME_PRESET_CLASSES } from '../../engine/theme';
 import { DATA_SLOT, DEFAULT_BASE_HEADING_LEVEL } from '../../registry/constants';
 import type {
+    ActionSchema,
     Density,
     FormBuilderEvents,
-    FormOutlineSidebarConfig,
+    FormBuilderRuntime,
     FormSchema,
     ThemeConfig,
     ThemePreset,
 } from '../../types';
-import ActionArea from '../actions/ActionArea.vue';
-import ConfirmModal from '../actions/ConfirmModal.vue';
-import FormBulkEdit from '../modes/FormBulkEdit.vue';
-import FormComparisonView from '../modes/FormComparisonView.vue';
-import FormConversational from '../modes/FormConversational.vue';
-import FormFilterBar from '../modes/FormFilterBar.vue';
-import FormSplitPreview from '../modes/FormSplitPreview.vue';
-import AutosaveBanner from './AutosaveBanner.vue';
-import AutosaveStatus from './AutosaveStatus.vue';
-import FormAccessGate from './FormAccessGate.vue';
-import FormBotDetection from './FormBotDetection.vue';
-import FormClosedView from './FormClosedView.vue';
-import FormErrorSummary from './FormErrorSummary.vue';
-import FormIdleWarning from './FormIdleWarning.vue';
-import FormModal from './FormModal.vue';
-import FormNode from './FormNode.vue';
-import FormOutlineSidebar from './FormOutlineSidebar.vue';
-import FormPresenceBanner from './FormPresenceBanner.vue';
-import FormReauthModal from './FormReauthModal.vue';
-import FormReceiptView from './FormReceiptView.vue';
-import FormSessionBanner from './FormSessionBanner.vue';
-import FormSpamField from './FormSpamField.vue';
-import {
-    FORM_SLOTS_KEY,
-    FORM_VIEW_MODE_KEY,
-    createMergedRegistry,
-    handleFormSubmit,
-} from './FormProvider.vue';
-import FormView from './FormView.vue';
-import FormWizard from './FormWizard.vue';
+import { createMergedRegistry } from './FormProvider.vue';
+import FormRendererBody from './FormRendererBody.vue';
 
 const props = withDefaults(
     defineProps<{
@@ -105,7 +75,6 @@ const emit = defineEmits<
     }
 >();
 
-const slots = useSlots();
 const parentRegistry = useFormBuilderRegistry();
 const mergedRegistry = createMergedRegistry(parentRegistry, {
     components: props.components,
@@ -117,211 +86,44 @@ const mergedRegistry = createMergedRegistry(parentRegistry, {
 });
 
 provideFormBuilderPlugin({ registry: mergedRegistry });
-provide(FORM_SLOTS_KEY, slots);
-provide(
-    FORM_VIEW_MODE_KEY,
-    computed(
-        () =>
-            props.schema.mode === 'view' ||
-            props.schema.mode === 'comparison' ||
-            props.schema.availability?.open === false,
-    ),
-);
-
 provideHeadingLevel(
     () => props.baseHeadingLevel ?? props.theme?.baseHeadingLevel ?? DEFAULT_BASE_HEADING_LEVEL,
 );
 
-const internalOpen = shallowRef<boolean>(props.open ?? true);
+const unlockedSchema = shallowRef<FormSchema | null>(null);
+const unlockVersion = shallowRef(0);
 
 watch(
-    () => props.open,
-    (next) => {
-        if (next !== undefined) {
-            internalOpen.value = next;
-        }
+    () =>
+        [
+            props.schema.id,
+            props.schema.version,
+            props.schema.access?.state ?? null,
+            props.schema.access?.reason ?? null,
+        ] as const,
+    () => {
+        unlockedSchema.value = null;
     },
 );
 
-function handleModalOpenChange(nextOpen: boolean): void {
-    internalOpen.value = nextOpen;
-    emit('update:open', nextOpen);
-    if (!nextOpen) {
-        emit('close');
-    }
-}
+const activeSchema = computed<FormSchema>(() => unlockedSchema.value ?? props.schema);
 
-const runtime = useFormBuilder(() => props.schema, {
-    referenceUpdatedAt: () => props.referenceUpdatedAt ?? null,
-    onCloseModal: () => handleModalOpenChange(false),
-    onEvent: (event, ...args) => {
-        switch (event) {
-            case 'field-change':
-                emit('field-change', args[0] as FormBuilderEvents['field-change'][0]);
-                break;
-            case 'step-change':
-                emit('step-change', args[0] as FormBuilderEvents['step-change'][0]);
-                break;
-            case 'step-early-end':
-                emit('step-early-end', args[0] as FormBuilderEvents['step-early-end'][0]);
-                break;
-            case 'validation-failed':
-                emit('validation-failed', args[0] as FormBuilderEvents['validation-failed'][0]);
-                break;
-            case 'warnings-received':
-                emit('warnings-received', args[0] as FormBuilderEvents['warnings-received'][0]);
-                break;
-            case 'error-action':
-                emit('error-action', args[0] as FormBuilderEvents['error-action'][0]);
-                break;
-            case 'draft-saved':
-                emit('draft-saved', args[0] as FormBuilderEvents['draft-saved'][0]);
-                break;
-            case 'autosave-status':
-                emit('autosave-status', args[0] as FormBuilderEvents['autosave-status'][0]);
-                break;
-            case 'remote-loaded':
-                emit('remote-loaded', args[0] as FormBuilderEvents['remote-loaded'][0]);
-                break;
-            case 'submit-success':
-                emit('submit-success', args[0] as FormBuilderEvents['submit-success'][0]);
-                break;
-            case 'lookup-completed':
-                emit('lookup-completed', args[0] as FormBuilderEvents['lookup-completed'][0]);
-                break;
-            case 'option-created':
-                emit('option-created', args[0] as FormBuilderEvents['option-created'][0]);
-                break;
-            case 'submit-error':
-                emit('submit-error', args[0] as FormBuilderEvents['submit-error'][0]);
-                break;
-            case 'shortcut-triggered':
-                emit('shortcut-triggered', args[0] as FormBuilderEvents['shortcut-triggered'][0]);
-                break;
-            case 'cross-tab-update':
-                emit('cross-tab-update', args[0] as FormBuilderEvents['cross-tab-update'][0]);
-                break;
-            case 'receipt-shown':
-                emit('receipt-shown', args[0] as FormBuilderEvents['receipt-shown'][0]);
-                break;
-            case 'review-comment':
-                emit('review-comment', args[0] as FormBuilderEvents['review-comment'][0]);
-                break;
-            case 'review-status':
-                emit('review-status', args[0] as FormBuilderEvents['review-status'][0]);
-                break;
-            case 'field-revealed':
-                emit('field-revealed', args[0] as FormBuilderEvents['field-revealed'][0]);
-                break;
-            case 'field-remasked':
-                emit('field-remasked', args[0] as FormBuilderEvents['field-remasked'][0]);
-                break;
-            case 'bot-status':
-                emit('bot-status', args[0] as FormBuilderEvents['bot-status'][0]);
-                break;
-            case 'bot-challenge':
-                emit('bot-challenge', args[0] as FormBuilderEvents['bot-challenge'][0]);
-                break;
-            case 'bot-blocked':
-                emit('bot-blocked', args[0] as FormBuilderEvents['bot-blocked'][0]);
-                break;
-            case 'session-expired':
-                emit('session-expired', args[0] as FormBuilderEvents['session-expired'][0]);
-                break;
-        }
-    },
-});
-
-provideFormRuntime(runtime);
-
-const formEl = useTemplateRef<HTMLFormElement>('formEl');
-
-useFormShortcuts({
-    target: formEl,
-    runtime,
-});
-
-useFieldSpotlight({
-    runtime,
-    root: formEl,
-});
-
-const activeReceipt = computed(() => runtime.receipt.value);
-const remoteTabUpdate = computed(() => runtime.remoteTabUpdate.value);
-const crossTabInfoIcon = computed(() => mergedRegistry.resolveIcon('info'));
-
-const crossTabBannerMessage = computed<string>(() => {
-    switch (remoteTabUpdate.value?.type) {
-        case 'draft_saved':
-            return 'A newer draft was saved in another tab.';
-        case 'form_submitted':
-            return 'This form was submitted in another tab.';
-        default:
-            return 'This form was updated in another tab.';
-    }
-});
-
-const crossTabApplyLabel = computed<string>(() =>
-    remoteTabUpdate.value?.type === 'draft_saved' ? 'Load draft' : 'Apply update',
+const lockedAccess = computed(() =>
+    activeSchema.value.access &&
+    (activeSchema.value.access.state === 'locked' ||
+        activeSchema.value.access.state === 'denied')
+        ? activeSchema.value.access
+        : null,
 );
 
-const canApplyCrossTabUpdate = computed<boolean>(() => {
-    const message = remoteTabUpdate.value;
-    if (!message) {
-        return false;
-    }
-    if (message.type === 'draft_saved') {
-        return typeof message.draftId === 'string' && message.draftId.length > 0;
-    }
-    if (message.type === 'autosave_updated') {
-        return isPlainObject(message.values);
-    }
-    return false;
-});
-
-const crossTabButtonBase =
-    'inline-flex items-center justify-center rounded-[var(--radius-fb-input)] px-3 py-1.5 text-xs font-medium fb-touch-target motion-safe:transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2';
-
-function handleNewSubmission(): void {
-    runtime.clearReceipt();
-    runtime.reset();
-}
-
-const pendingConfirmAction = computed(() => runtime.pendingConfirmAction.value);
-
-const isPendingConfirmLoading = computed<boolean>(() => {
-    const action = pendingConfirmAction.value;
-    if (!action) {
-        return false;
-    }
-    if (action.type === 'submit' || (action.type === 'custom' && action.url)) {
-        return runtime.submitting.value;
-    }
-    if (action.type === 'save_draft' || action.type === 'discard_draft') {
-        return runtime.savingDraft.value;
-    }
-    if (action.type === 'next_step') {
-        return runtime.validating.value;
-    }
-    return false;
-});
-
-function handleConfirmOpenChange(nextOpen: boolean): void {
-    if (!nextOpen) {
-        runtime.cancelPendingAction();
-    }
-}
-
-function handleConfirmPendingAction(): void {
-    void runtime.confirmPendingAction();
-}
+const lockedBot = useBotDetection(() => (lockedAccess.value ? activeSchema.value : null));
 
 const effectivePreset = computed<ThemePreset>(
-    () => props.theme?.preset ?? props.schema.ui.theme ?? 'default',
+    () => props.theme?.preset ?? activeSchema.value.ui.theme ?? 'default',
 );
 
 const effectiveDensity = computed<Density>(
-    () => props.theme?.density ?? props.schema.ui.density ?? 'comfortable',
+    () => props.theme?.density ?? activeSchema.value.ui.density ?? 'comfortable',
 );
 
 const rootClasses = computed<string>(() =>
@@ -333,956 +135,114 @@ const rootClasses = computed<string>(() =>
     ),
 );
 
-const gridClasses = computed<string>(() =>
-    cn(
-        'grid',
-        resolveGridColsClass(props.schema.ui.columns),
-        resolveGapClass(props.schema.ui.gap),
-    ),
-);
+const unlockKey = computed<string>(() => `${activeSchema.value.id}:${unlockVersion.value}`);
 
-const actionPosition = computed(() => props.schema.actions.position);
-const showHeaderActions = computed(
-    () => actionPosition.value === 'header' || actionPosition.value === 'both',
-);
-const showFooterActions = computed(
-    () =>
-        actionPosition.value === 'footer' ||
-        actionPosition.value === 'footer_sticky' ||
-        actionPosition.value === 'both',
-);
-const isCustomActions = computed(() => actionPosition.value === 'custom');
-
-const closedAvailability = computed(() =>
-    props.schema.availability && props.schema.availability.open === false
-        ? props.schema.availability
-        : null,
-);
-
-const lockedAccess = computed(() =>
-    props.schema.access &&
-    (props.schema.access.state === 'locked' || props.schema.access.state === 'denied')
-        ? props.schema.access
-        : null,
-);
-
-const hasSessionConfig = computed<boolean>(() => Boolean(props.schema.session));
-const sessionBannerKind = computed(() => runtime.sessionRecovery?.bannerKind.value ?? null);
-const sessionIdleOpen = computed<boolean>(() => runtime.sessionRecovery?.idleWarningOpen.value ?? false);
-const sessionIdleSeconds = computed<number>(
-    () => runtime.sessionRecovery?.idleSecondsRemaining.value ?? 0,
-);
-const sessionKeepalivePending = computed<boolean>(
-    () => runtime.sessionRecovery?.keepalivePending.value ?? false,
-);
-const sessionReauthOpen = computed<boolean>(() => runtime.sessionRecovery?.reauthOpen.value ?? false);
-const sessionPopupBlocked = computed<boolean>(
-    () => runtime.sessionRecovery?.popupBlocked.value ?? false,
-);
-const sessionResubmitConfirm = computed<boolean>(
-    () => runtime.sessionRecovery?.resubmitConfirm.value ?? false,
-);
-
-function handleSessionBannerAction(): void {
-    if (
-        (sessionBannerKind.value === 'schema-changed' || sessionBannerKind.value === 'mismatch') &&
-        typeof window !== 'undefined'
-    ) {
-        window.location.reload();
-    }
+function isUnlockedFormSchema(raw: unknown): raw is FormSchema {
+    return (
+        isPlainObject(raw) &&
+        typeof raw.id === 'string' &&
+        Array.isArray(raw.schema) &&
+        isPlainObject(raw.ui) &&
+        isPlainObject(raw.actions)
+    );
 }
 
-function handleIdleSaveDraft(): void {
-    void runtime.saveDraft();
-}
-
-function handleReauthOpenChange(nextOpen: boolean): void {
-    if (!nextOpen) {
-        runtime.sessionRecovery?.cancelReauth();
-    }
-}
-
-function handleReauthSuccess(): void {
-    runtime.sessionRecovery?.completeReauth();
-}
-
-function handleReauthResubmit(): void {
-    runtime.sessionRecovery?.dismissResubmit();
-    void runtime.submit();
-}
-
-const isComparisonMode = computed<boolean>(() => props.schema.mode === 'comparison');
-
-const isViewOrComparisonMode = computed<boolean>(
-    () => props.schema.mode === 'view' || props.schema.mode === 'comparison',
-);
-
-const comparisonLabels = computed<Record<string, string>>(() => {
-    if (!isComparisonMode.value) {
-        return {};
-    }
-    const labels: Record<string, string> = {};
-    for (const field of collectFieldNodes(props.schema.schema, { includeRepeaters: false })) {
-        if (field.path && field.label) {
-            labels[field.path] = field.label;
+function handleSchemaUnlocked(nextSchema: Record<string, unknown>, csrfToken?: string): void {
+    if (csrfToken && typeof document !== 'undefined') {
+        const meta = document.querySelector<HTMLMetaElement>('meta[name="csrf-token"]');
+        if (meta) {
+            meta.content = csrfToken;
         }
     }
-    return labels;
-});
-
-const presencePeers = computed(() => runtime.presence?.peers.value ?? []);
-const presenceSoftLockedFields = computed(() => runtime.softLockedFields?.value ?? []);
-const presenceActiveEditors = computed(() => runtime.presence?.activeEditorsByField.value);
-const presenceFieldLabels = computed<Record<string, string>>(() => {
-    if (!props.schema.presence?.enabled) {
-        return {};
+    if (isUnlockedFormSchema(nextSchema)) {
+        unlockedSchema.value = nextSchema;
+        unlockVersion.value += 1;
     }
-    const labels: Record<string, string> = {};
-    for (const field of collectFieldNodes(props.schema.schema, { includeRepeaters: false })) {
-        if (field.path && field.label) {
-            labels[field.path] = field.label;
-        }
-    }
-    return labels;
-});
-
-const isModalMode = computed<boolean>(
-    () => props.schema.mode === 'modal' || props.schema.mode === 'slide_over',
-);
-
-const isSplitPreview = computed<boolean>(
-    () => props.schema.ui.layout === 'split_preview',
-);
-
-const splitPreviewConfig = computed(() => props.schema.ui.splitPreview);
-
-const outlineSidebarConfig = computed<FormOutlineSidebarConfig>(() => {
-    const raw = props.schema.ui.outlineSidebar;
-    if (typeof raw === 'boolean') {
-        return { enabled: raw, position: 'right' };
-    }
-    if (raw && typeof raw === 'object') {
-        return {
-            enabled: raw.enabled === true,
-            position: raw.position === 'left' ? 'left' : 'right',
-        };
-    }
-    return { enabled: false, position: 'right' };
-});
-
-function hasVisibleSection(nodes: FormSchema['schema']): boolean {
-    for (const node of nodes) {
-        if (node.nodeType !== 'container') {
-            continue;
-        }
-        if (
-            node.component === 'repeater' ||
-            node.component === 'table_repeater' ||
-            node.component === 'block_builder' ||
-            node.component === 'step'
-        ) {
-            continue;
-        }
-        if (node.component === 'section') {
-            if (runtime.getContainerState(node).visible) {
-                return true;
-            }
-            continue;
-        }
-        if (runtime.getContainerState(node).visible && hasVisibleSection(node.children)) {
-            return true;
-        }
-    }
-    return false;
 }
 
-const showOutlineSidebar = computed<boolean>(
-    () =>
-        props.schema.mode === 'single_page' &&
-        outlineSidebarConfig.value.enabled &&
-        !isSplitPreview.value &&
-        hasVisibleSection(props.schema.schema),
-);
-
-const filterConfig = computed(() => props.schema.ui.filter);
-const conversationalConfig = computed(() => props.schema.ui.conversational);
-const hasPreviewSlot = computed<boolean>(() => Boolean(slots.preview));
-
-function handleHoneypotUpdate(value: string): void {
-    runtime.setHoneypotValue?.(value);
-}
-
-function handleCaptchaTokenUpdate(token: string): void {
-    runtime.setCaptchaToken?.(token);
-}
-
-function hasStepContainer(nodes: FormSchema['schema']): boolean {
-    for (const node of nodes) {
-        if (node.nodeType === 'container') {
-            if (node.component === 'step' || hasStepContainer(node.children)) {
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
-const hasSteps = computed<boolean>(() => hasStepContainer(props.schema.schema));
-
-const isInspectorActive = computed<boolean>(
-    () => props.schema.dev?.inspectorEnabled === true && !isComparisonMode.value,
-);
-
-const slotScope = computed(() => ({
-    form: runtime,
-    state: runtime.formState.value,
-    submit: runtime.submit,
-    processing: runtime.submitting.value,
-    validating: runtime.validating.value,
-    isDirty: runtime.isDirty.value,
-    errors: runtime.errors.value,
-    reset: runtime.reset,
-    saveDraft: runtime.saveDraft,
-}));
+const bodyRef = useTemplateRef<{
+    runtime: FormBuilderRuntime;
+    submit: FormBuilderRuntime['submit'];
+    reset: FormBuilderRuntime['reset'];
+    saveDraft: FormBuilderRuntime['saveDraft'];
+}>('bodyRef');
 
 defineExpose({
-    runtime,
-    submit: runtime.submit,
-    reset: runtime.reset,
-    saveDraft: runtime.saveDraft,
+    get runtime(): FormBuilderRuntime | undefined {
+        return bodyRef.value?.runtime;
+    },
+    submit: (action?: ActionSchema | null) =>
+        bodyRef.value?.submit(action) ?? Promise.resolve(),
+    reset: (preserveFields?: string[]) => bodyRef.value?.reset(preserveFields),
+    saveDraft: (label?: string) =>
+        bodyRef.value?.saveDraft(label) ?? Promise.resolve(null),
 });
 </script>
 
 <template>
     <div
-        v-if="closedAvailability"
-        :data-form-id="props.schema.id"
-        :data-form-state="runtime.formState.value"
+        v-if="lockedAccess"
+        :data-form-id="activeSchema.id"
+        data-form-state="idle"
         :data-slot="DATA_SLOT.formRoot"
         :data-theme="effectivePreset"
         :data-density="effectiveDensity"
         :class="rootClasses"
     >
-        <FormClosedView
-            :availability="closedAvailability"
-            :base-heading-level="props.baseHeadingLevel"
-        />
-    </div>
-
-    <div
-        v-else-if="lockedAccess"
-        :data-form-id="props.schema.id"
-        :data-form-state="runtime.formState.value"
-        :data-slot="DATA_SLOT.formRoot"
-        :data-theme="effectivePreset"
-        :data-density="effectiveDensity"
-        :class="rootClasses"
-    >
-        <FormAccessGate
+        <AsyncFormAccessGate
             :access="lockedAccess"
-            :context-token="runtime.contextToken.value"
-            :bot="runtime.botDetection"
+            :context-token="activeSchema.contextToken"
+            :bot="lockedBot.enabled.value ? lockedBot : null"
+            :on-schema-unlocked="handleSchemaUnlocked"
         />
     </div>
 
-    <div
-        v-else-if="isComparisonMode"
-        :data-form-id="props.schema.id"
-        :data-form-state="runtime.formState.value"
-        :data-slot="DATA_SLOT.formRoot"
-        :data-theme="effectivePreset"
-        :data-density="effectiveDensity"
-        :class="rootClasses"
-    >
-        <FormComparisonView
-            :original-values="props.schema.originalValues ?? {}"
-            :proposed-values="props.schema.proposedValues ?? {}"
-            :labels="comparisonLabels"
-            :base-heading-level="props.baseHeadingLevel"
-        />
-    </div>
-
-    <div
-        v-else-if="props.schema.mode === 'view'"
-        :data-form-id="props.schema.id"
-        :data-form-state="runtime.formState.value"
-        :data-slot="DATA_SLOT.formRoot"
-        :data-theme="effectivePreset"
-        :data-density="effectiveDensity"
-        :class="rootClasses"
-    >
-        <FormView />
-    </div>
-
-    <FormModal
-        v-else-if="isModalMode"
-        :open="internalOpen"
-        :schema="props.schema"
-        :mode="props.schema.mode === 'slide_over' ? 'slide_over' : 'modal'"
-        :size="props.schema.ui.modal.size"
-        :side="props.schema.ui.modal.side"
+    <FormRendererBody
+        v-else
+        :key="unlockKey"
+        ref="bodyRef"
+        :schema="activeSchema"
+        :components="props.components"
+        :fields="props.fields"
+        :display="props.display"
+        :layouts="props.layouts"
+        :actions="props.actions"
+        :theme="props.theme"
+        :base-heading-level="props.baseHeadingLevel"
+        :open="props.open"
         :title="props.title"
         :description="props.description"
-        :hide-title="props.schema.ui.modal.hideTitle"
-        :dirty-guard="props.schema.ui.dirtyGuard"
-        @update:open="handleModalOpenChange"
+        :reference-updated-at="props.referenceUpdatedAt"
+        :record-ids="props.recordIds"
+        @update:open="emit('update:open', $event)"
+        @close="emit('close')"
+        @field-change="emit('field-change', $event)"
+        @step-change="emit('step-change', $event)"
+        @step-early-end="emit('step-early-end', $event)"
+        @validation-failed="emit('validation-failed', $event)"
+        @warnings-received="emit('warnings-received', $event)"
+        @error-action="emit('error-action', $event)"
+        @draft-saved="emit('draft-saved', $event)"
+        @autosave-status="emit('autosave-status', $event)"
+        @remote-loaded="emit('remote-loaded', $event)"
+        @submit-success="emit('submit-success', $event)"
+        @lookup-completed="emit('lookup-completed', $event)"
+        @option-created="emit('option-created', $event)"
+        @submit-error="emit('submit-error', $event)"
+        @shortcut-triggered="emit('shortcut-triggered', $event)"
+        @cross-tab-update="emit('cross-tab-update', $event)"
+        @receipt-shown="emit('receipt-shown', $event)"
+        @review-comment="emit('review-comment', $event)"
+        @review-status="emit('review-status', $event)"
+        @field-revealed="emit('field-revealed', $event)"
+        @field-remasked="emit('field-remasked', $event)"
+        @bot-status="emit('bot-status', $event)"
+        @bot-challenge="emit('bot-challenge', $event)"
+        @bot-blocked="emit('bot-blocked', $event)"
+        @session-expired="emit('session-expired', $event)"
     >
-        <div v-if="activeReceipt" :class="rootClasses">
-            <FormReceiptView
-                :receipt="activeReceipt"
-                :context-token="runtime.contextToken.value"
-                @new-submission="handleNewSubmission"
-            />
-        </div>
-
-        <form
-            v-else
-            ref="formEl"
-            :data-form-id="props.schema.id"
-            :data-form-state="runtime.formState.value"
-            :data-slot="DATA_SLOT.formRoot"
-            :data-theme="effectivePreset"
-            :data-density="effectiveDensity"
-            :class="rootClasses"
-            novalidate
-            @submit.prevent="handleFormSubmit(runtime)"
-        >
-            <FormPresenceBanner
-                v-if="props.schema.presence?.enabled"
-                :peers="presencePeers"
-                :soft-locked-fields="presenceSoftLockedFields"
-                :active-editors-by-field="presenceActiveEditors"
-                :field-labels="presenceFieldLabels"
-            />
-
-            <FormSessionBanner
-                v-if="sessionBannerKind"
-                :kind="sessionBannerKind"
-                :dismissible="sessionBannerKind === 'error' || sessionBannerKind === 'popup-blocked'"
-                @action="handleSessionBannerAction"
-                @dismiss="runtime.sessionRecovery?.dismissBanner()"
-            />
-
-            <div
-                v-if="remoteTabUpdate"
-                :data-slot="DATA_SLOT.crossTabBanner"
-                :data-event-type="remoteTabUpdate.type"
-                role="status"
-                aria-live="polite"
-                class="flex flex-col gap-3 rounded-[var(--radius-fb-card)] border border-fb-primary/40 bg-fb-surface-muted px-4 py-3 text-sm text-fb-foreground sm:flex-row sm:items-center sm:justify-between print:hidden"
-            >
-                <div class="flex items-start gap-2.5 text-start">
-                    <component
-                        :is="crossTabInfoIcon"
-                        v-if="crossTabInfoIcon"
-                        class="mt-0.5 size-4 shrink-0 text-fb-primary"
-                        aria-hidden="true"
-                    />
-                    <svg
-                        v-else
-                        class="mt-0.5 size-4 shrink-0 text-fb-primary"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        stroke-width="2"
-                        aria-hidden="true"
-                    >
-                        <circle cx="12" cy="12" r="9" />
-                        <path d="M12 16v-4m0-4h.01" stroke-linecap="round" />
-                    </svg>
-                    <p class="font-medium">{{ crossTabBannerMessage }}</p>
-                </div>
-                <div class="flex shrink-0 items-center gap-2">
-                    <button
-                        v-if="canApplyCrossTabUpdate"
-                        type="button"
-                        data-cross-tab-action="apply"
-                        :class="cn(crossTabButtonBase, ACTION_VARIANT_CLASSES.primary)"
-                        @click="runtime.applyRemoteTabUpdate()"
-                    >
-                        {{ crossTabApplyLabel }}
-                    </button>
-                    <button
-                        type="button"
-                        data-cross-tab-action="dismiss"
-                        :class="cn(crossTabButtonBase, ACTION_VARIANT_CLASSES.outline)"
-                        @click="runtime.dismissRemoteTabUpdate()"
-                    >
-                        Dismiss
-                    </button>
-                </div>
-            </div>
-
-            <AutosaveBanner />
-
-            <FormErrorSummary />
-
-            <ActionArea
-                v-if="showHeaderActions"
-                :actions="props.schema.actions"
-                :sticky="false"
-            />
-
-            <FormWizard v-if="hasSteps" />
-
-            <div v-else :class="gridClasses">
-                <FormNode
-                    v-for="node in props.schema.schema"
-                    :key="node.path || node.name"
-                    :node="node"
-                />
-            </div>
-
-            <slot v-if="isCustomActions" name="actions" v-bind="slotScope" />
-
-            <FormSpamField
-                v-if="props.schema.spam"
-                :spam="props.schema.spam"
-                :honeypot-value="runtime.spamState?.honeypotValue ?? ''"
-                :captcha-token="runtime.spamState?.captchaToken ?? ''"
-                @update:honeypot-value="handleHoneypotUpdate"
-                @update:captcha-token="handleCaptchaTokenUpdate"
-            >
-                <template v-if="$slots.captcha" #captcha="captchaScope">
-                    <slot name="captcha" v-bind="captchaScope" />
-                </template>
-            </FormSpamField>
-
-            <FormBotDetection
-                v-if="runtime.botDetection?.enabled.value"
-                :bot="runtime.botDetection"
-            />
-
-            <ActionArea
-                v-if="showFooterActions"
-                :actions="props.schema.actions"
-                :sticky="actionPosition === 'footer_sticky'"
-            />
-
-            <AutosaveStatus />
-        </form>
-    </FormModal>
-
-    <div
-        v-else-if="activeReceipt"
-        :data-form-id="props.schema.id"
-        :data-form-state="runtime.formState.value"
-        :data-slot="DATA_SLOT.formRoot"
-        :data-theme="effectivePreset"
-        :data-density="effectiveDensity"
-        :class="rootClasses"
-    >
-        <FormReceiptView
-            :receipt="activeReceipt"
-            :context-token="runtime.contextToken.value"
-            @new-submission="handleNewSubmission"
-        />
-    </div>
-
-    <div
-        v-else-if="props.schema.mode === 'filter'"
-        :data-form-id="props.schema.id"
-        :data-form-state="runtime.formState.value"
-        :data-slot="DATA_SLOT.formRoot"
-        :data-theme="effectivePreset"
-        :data-density="effectiveDensity"
-        :class="rootClasses"
-    >
-        <FormFilterBar
-            :debounce-ms="filterConfig?.debounceMs"
-            :sync-query="filterConfig?.syncQuery"
-            :only="filterConfig?.only"
-            :preserve-scroll="filterConfig?.preserveScroll"
-            :auto-submit="filterConfig?.autoSubmit"
-        />
-    </div>
-
-    <form
-        v-else
-        ref="formEl"
-        :data-form-id="props.schema.id"
-        :data-form-state="runtime.formState.value"
-        :data-slot="DATA_SLOT.formRoot"
-        :data-theme="effectivePreset"
-        :data-density="effectiveDensity"
-        :class="rootClasses"
-        novalidate
-        @submit.prevent="handleFormSubmit(runtime)"
-    >
-        <FormPresenceBanner
-            v-if="props.schema.presence?.enabled"
-            :peers="presencePeers"
-            :soft-locked-fields="presenceSoftLockedFields"
-            :active-editors-by-field="presenceActiveEditors"
-            :field-labels="presenceFieldLabels"
-        />
-
-        <FormSessionBanner
-            v-if="sessionBannerKind"
-            :kind="sessionBannerKind"
-            :dismissible="sessionBannerKind === 'error' || sessionBannerKind === 'popup-blocked'"
-            @action="handleSessionBannerAction"
-            @dismiss="runtime.sessionRecovery?.dismissBanner()"
-        />
-
-        <div
-            v-if="remoteTabUpdate"
-            :data-slot="DATA_SLOT.crossTabBanner"
-            :data-event-type="remoteTabUpdate.type"
-            role="status"
-            aria-live="polite"
-            class="flex flex-col gap-3 rounded-[var(--radius-fb-card)] border border-fb-primary/40 bg-fb-surface-muted px-4 py-3 text-sm text-fb-foreground sm:flex-row sm:items-center sm:justify-between print:hidden"
-        >
-            <div class="flex items-start gap-2.5 text-start">
-                <component
-                    :is="crossTabInfoIcon"
-                    v-if="crossTabInfoIcon"
-                    class="mt-0.5 size-4 shrink-0 text-fb-primary"
-                    aria-hidden="true"
-                />
-                <svg
-                    v-else
-                    class="mt-0.5 size-4 shrink-0 text-fb-primary"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    aria-hidden="true"
-                >
-                    <circle cx="12" cy="12" r="9" />
-                    <path d="M12 16v-4m0-4h.01" stroke-linecap="round" />
-                </svg>
-                <p class="font-medium">{{ crossTabBannerMessage }}</p>
-            </div>
-            <div class="flex shrink-0 items-center gap-2">
-                <button
-                    v-if="canApplyCrossTabUpdate"
-                    type="button"
-                    data-cross-tab-action="apply"
-                    :class="cn(crossTabButtonBase, ACTION_VARIANT_CLASSES.primary)"
-                    @click="runtime.applyRemoteTabUpdate()"
-                >
-                    {{ crossTabApplyLabel }}
-                </button>
-                <button
-                    type="button"
-                    data-cross-tab-action="dismiss"
-                    :class="cn(crossTabButtonBase, ACTION_VARIANT_CLASSES.outline)"
-                    @click="runtime.dismissRemoteTabUpdate()"
-                >
-                    Dismiss
-                </button>
-            </div>
-        </div>
-
-        <template v-if="props.schema.mode === 'bulk_edit'">
-            <AutosaveBanner />
-
-            <FormErrorSummary />
-
-            <FormBulkEdit :record-ids="props.recordIds" />
-
-            <FormSpamField
-                v-if="props.schema.spam"
-                :spam="props.schema.spam"
-                :honeypot-value="runtime.spamState?.honeypotValue ?? ''"
-                :captcha-token="runtime.spamState?.captchaToken ?? ''"
-                @update:honeypot-value="handleHoneypotUpdate"
-                @update:captcha-token="handleCaptchaTokenUpdate"
-            >
-                <template v-if="$slots.captcha" #captcha="captchaScope">
-                    <slot name="captcha" v-bind="captchaScope" />
-                </template>
-            </FormSpamField>
-
-            <FormBotDetection
-                v-if="runtime.botDetection?.enabled.value"
-                :bot="runtime.botDetection"
-            />
-
-            <slot v-if="isCustomActions" name="actions" v-bind="slotScope" />
+        <template v-for="(_, slotName) in $slots" #[slotName]="slotProps">
+            <slot :name="slotName" v-bind="slotProps ?? {}" />
         </template>
-
-        <template v-else-if="props.schema.mode === 'conversational'">
-            <FormSplitPreview
-                v-if="isSplitPreview"
-                :ratio="splitPreviewConfig?.ratio"
-                :preview-position="splitPreviewConfig?.previewPosition"
-                :sticky="splitPreviewConfig?.sticky"
-            >
-                <div :class="DENSITY_CLASSES[effectiveDensity].formGap">
-                    <AutosaveBanner />
-                    <FormErrorSummary />
-                    <FormConversational
-                        :show-progress="props.schema.ui.showProgress"
-                        :show-question-numbers="conversationalConfig?.showQuestionNumbers"
-                        :allow-keyboard-enter="conversationalConfig?.allowKeyboardEnter"
-                    />
-                    <FormSpamField
-                        v-if="props.schema.spam"
-                        :spam="props.schema.spam"
-                        :honeypot-value="runtime.spamState?.honeypotValue ?? ''"
-                        :captcha-token="runtime.spamState?.captchaToken ?? ''"
-                        @update:honeypot-value="handleHoneypotUpdate"
-                        @update:captcha-token="handleCaptchaTokenUpdate"
-                    >
-                        <template v-if="$slots.captcha" #captcha="captchaScope">
-                            <slot name="captcha" v-bind="captchaScope" />
-                        </template>
-                    </FormSpamField>
-                    <FormBotDetection
-                        v-if="runtime.botDetection?.enabled.value"
-                        :bot="runtime.botDetection"
-                    />
-                    <slot v-if="isCustomActions" name="actions" v-bind="slotScope" />
-                    <AutosaveStatus />
-                </div>
-                <template v-if="hasPreviewSlot" #preview="previewScope">
-                    <slot name="preview" v-bind="previewScope" />
-                </template>
-            </FormSplitPreview>
-            <template v-else>
-                <AutosaveBanner />
-                <FormErrorSummary />
-                <FormConversational
-                    :show-progress="props.schema.ui.showProgress"
-                    :show-question-numbers="conversationalConfig?.showQuestionNumbers"
-                    :allow-keyboard-enter="conversationalConfig?.allowKeyboardEnter"
-                />
-                <FormSpamField
-                    v-if="props.schema.spam"
-                    :spam="props.schema.spam"
-                    :honeypot-value="runtime.spamState?.honeypotValue ?? ''"
-                    :captcha-token="runtime.spamState?.captchaToken ?? ''"
-                    @update:honeypot-value="handleHoneypotUpdate"
-                    @update:captcha-token="handleCaptchaTokenUpdate"
-                >
-                    <template v-if="$slots.captcha" #captcha="captchaScope">
-                        <slot name="captcha" v-bind="captchaScope" />
-                    </template>
-                </FormSpamField>
-                <FormBotDetection
-                    v-if="runtime.botDetection?.enabled.value"
-                    :bot="runtime.botDetection"
-                />
-                <slot v-if="isCustomActions" name="actions" v-bind="slotScope" />
-                <AutosaveStatus />
-            </template>
-        </template>
-
-        <template v-else-if="props.schema.mode === 'freeform'">
-            <FormSplitPreview
-                v-if="isSplitPreview"
-                :ratio="splitPreviewConfig?.ratio"
-                :preview-position="splitPreviewConfig?.previewPosition"
-                :sticky="splitPreviewConfig?.sticky"
-            >
-                <slot v-bind="slotScope" />
-                <template v-if="hasPreviewSlot" #preview="previewScope">
-                    <slot name="preview" v-bind="previewScope" />
-                </template>
-            </FormSplitPreview>
-            <slot v-else v-bind="slotScope" />
-            <FormSpamField
-                v-if="props.schema.spam"
-                :spam="props.schema.spam"
-                :honeypot-value="runtime.spamState?.honeypotValue ?? ''"
-                :captcha-token="runtime.spamState?.captchaToken ?? ''"
-                @update:honeypot-value="handleHoneypotUpdate"
-                @update:captcha-token="handleCaptchaTokenUpdate"
-            >
-                <template v-if="$slots.captcha" #captcha="captchaScope">
-                    <slot name="captcha" v-bind="captchaScope" />
-                </template>
-            </FormSpamField>
-            <FormBotDetection
-                v-if="runtime.botDetection?.enabled.value"
-                :bot="runtime.botDetection"
-            />
-        </template>
-
-        <template v-else-if="props.schema.mode === 'multi_step'">
-            <FormSplitPreview
-                v-if="isSplitPreview"
-                :ratio="splitPreviewConfig?.ratio"
-                :preview-position="splitPreviewConfig?.previewPosition"
-                :sticky="splitPreviewConfig?.sticky"
-            >
-                <div :class="DENSITY_CLASSES[effectiveDensity].formGap">
-                    <AutosaveBanner />
-                    <FormErrorSummary />
-                    <ActionArea
-                        v-if="showHeaderActions"
-                        :actions="props.schema.actions"
-                        :sticky="false"
-                    />
-                    <FormWizard />
-                    <slot v-if="isCustomActions" name="actions" v-bind="slotScope" />
-                    <FormSpamField
-                        v-if="props.schema.spam"
-                        :spam="props.schema.spam"
-                        :honeypot-value="runtime.spamState?.honeypotValue ?? ''"
-                        :captcha-token="runtime.spamState?.captchaToken ?? ''"
-                        @update:honeypot-value="handleHoneypotUpdate"
-                        @update:captcha-token="handleCaptchaTokenUpdate"
-                    >
-                        <template v-if="$slots.captcha" #captcha="captchaScope">
-                            <slot name="captcha" v-bind="captchaScope" />
-                        </template>
-                    </FormSpamField>
-                    <FormBotDetection
-                        v-if="runtime.botDetection?.enabled.value"
-                        :bot="runtime.botDetection"
-                    />
-                    <ActionArea
-                        v-if="showFooterActions"
-                        :actions="props.schema.actions"
-                        :sticky="actionPosition === 'footer_sticky'"
-                    />
-                    <AutosaveStatus />
-                </div>
-                <template v-if="hasPreviewSlot" #preview="previewScope">
-                    <slot name="preview" v-bind="previewScope" />
-                </template>
-            </FormSplitPreview>
-            <template v-else>
-                <AutosaveBanner />
-                <FormErrorSummary />
-                <ActionArea
-                    v-if="showHeaderActions"
-                    :actions="props.schema.actions"
-                    :sticky="false"
-                />
-                <FormWizard />
-                <slot v-if="isCustomActions" name="actions" v-bind="slotScope" />
-                <FormSpamField
-                    v-if="props.schema.spam"
-                    :spam="props.schema.spam"
-                    :honeypot-value="runtime.spamState?.honeypotValue ?? ''"
-                    :captcha-token="runtime.spamState?.captchaToken ?? ''"
-                    @update:honeypot-value="handleHoneypotUpdate"
-                    @update:captcha-token="handleCaptchaTokenUpdate"
-                >
-                    <template v-if="$slots.captcha" #captcha="captchaScope">
-                        <slot name="captcha" v-bind="captchaScope" />
-                    </template>
-                </FormSpamField>
-                <FormBotDetection
-                    v-if="runtime.botDetection?.enabled.value"
-                    :bot="runtime.botDetection"
-                />
-                <ActionArea
-                    v-if="showFooterActions"
-                    :actions="props.schema.actions"
-                    :sticky="actionPosition === 'footer_sticky'"
-                />
-                <AutosaveStatus />
-            </template>
-        </template>
-
-        <template v-else>
-            <FormSplitPreview
-                v-if="isSplitPreview"
-                :ratio="splitPreviewConfig?.ratio"
-                :preview-position="splitPreviewConfig?.previewPosition"
-                :sticky="splitPreviewConfig?.sticky"
-            >
-                <div :class="DENSITY_CLASSES[effectiveDensity].formGap">
-                    <AutosaveBanner />
-                    <FormErrorSummary />
-                    <ActionArea
-                        v-if="showHeaderActions"
-                        :actions="props.schema.actions"
-                        :sticky="false"
-                    />
-                    <div :class="gridClasses">
-                        <FormNode
-                            v-for="node in props.schema.schema"
-                            :key="node.path || node.name"
-                            :node="node"
-                        />
-                    </div>
-                    <slot v-if="isCustomActions" name="actions" v-bind="slotScope" />
-                    <FormSpamField
-                        v-if="props.schema.spam"
-                        :spam="props.schema.spam"
-                        :honeypot-value="runtime.spamState?.honeypotValue ?? ''"
-                        :captcha-token="runtime.spamState?.captchaToken ?? ''"
-                        @update:honeypot-value="handleHoneypotUpdate"
-                        @update:captcha-token="handleCaptchaTokenUpdate"
-                    >
-                        <template v-if="$slots.captcha" #captcha="captchaScope">
-                            <slot name="captcha" v-bind="captchaScope" />
-                        </template>
-                    </FormSpamField>
-                    <FormBotDetection
-                        v-if="runtime.botDetection?.enabled.value"
-                        :bot="runtime.botDetection"
-                    />
-                    <ActionArea
-                        v-if="showFooterActions"
-                        :actions="props.schema.actions"
-                        :sticky="actionPosition === 'footer_sticky'"
-                    />
-                    <AutosaveStatus />
-                </div>
-                <template v-if="hasPreviewSlot" #preview="previewScope">
-                    <slot name="preview" v-bind="previewScope" />
-                </template>
-            </FormSplitPreview>
-
-            <div
-                v-else-if="showOutlineSidebar"
-                class="grid grid-cols-1 items-start gap-6 lg:grid-cols-12"
-            >
-                <aside
-                    v-if="outlineSidebarConfig.position === 'left'"
-                    class="hidden w-full print:hidden lg:sticky lg:top-6 lg:col-span-3 lg:block"
-                >
-                    <FormOutlineSidebar :position="outlineSidebarConfig.position" />
-                </aside>
-
-                <div
-                    :class="
-                        cn(
-                            'min-w-0 lg:col-span-9',
-                            DENSITY_CLASSES[effectiveDensity].formGap,
-                        )
-                    "
-                >
-                    <AutosaveBanner />
-                    <FormErrorSummary />
-                    <ActionArea
-                        v-if="showHeaderActions"
-                        :actions="props.schema.actions"
-                        :sticky="false"
-                    />
-                    <div :class="gridClasses">
-                        <FormNode
-                            v-for="node in props.schema.schema"
-                            :key="node.path || node.name"
-                            :node="node"
-                        />
-                    </div>
-                    <slot v-if="isCustomActions" name="actions" v-bind="slotScope" />
-                    <FormSpamField
-                        v-if="props.schema.spam"
-                        :spam="props.schema.spam"
-                        :honeypot-value="runtime.spamState?.honeypotValue ?? ''"
-                        :captcha-token="runtime.spamState?.captchaToken ?? ''"
-                        @update:honeypot-value="handleHoneypotUpdate"
-                        @update:captcha-token="handleCaptchaTokenUpdate"
-                    >
-                        <template v-if="$slots.captcha" #captcha="captchaScope">
-                            <slot name="captcha" v-bind="captchaScope" />
-                        </template>
-                    </FormSpamField>
-                    <FormBotDetection
-                        v-if="runtime.botDetection?.enabled.value"
-                        :bot="runtime.botDetection"
-                    />
-                    <ActionArea
-                        v-if="showFooterActions"
-                        :actions="props.schema.actions"
-                        :sticky="actionPosition === 'footer_sticky'"
-                    />
-                    <AutosaveStatus />
-                </div>
-
-                <aside
-                    v-if="outlineSidebarConfig.position !== 'left'"
-                    class="hidden w-full print:hidden lg:sticky lg:top-6 lg:col-span-3 lg:block"
-                >
-                    <FormOutlineSidebar :position="outlineSidebarConfig.position" />
-                </aside>
-            </div>
-
-            <template v-else>
-                <AutosaveBanner />
-
-                <FormErrorSummary />
-
-                <ActionArea
-                    v-if="showHeaderActions"
-                    :actions="props.schema.actions"
-                    :sticky="false"
-                />
-
-                <div :class="gridClasses">
-                    <FormNode
-                        v-for="node in props.schema.schema"
-                        :key="node.path || node.name"
-                        :node="node"
-                    />
-                </div>
-
-                <slot v-if="isCustomActions" name="actions" v-bind="slotScope" />
-
-                <FormSpamField
-                    v-if="props.schema.spam"
-                    :spam="props.schema.spam"
-                    :honeypot-value="runtime.spamState?.honeypotValue ?? ''"
-                    :captcha-token="runtime.spamState?.captchaToken ?? ''"
-                    @update:honeypot-value="handleHoneypotUpdate"
-                    @update:captcha-token="handleCaptchaTokenUpdate"
-                >
-                    <template v-if="$slots.captcha" #captcha="captchaScope">
-                        <slot name="captcha" v-bind="captchaScope" />
-                    </template>
-                </FormSpamField>
-
-                <FormBotDetection
-                    v-if="runtime.botDetection?.enabled.value"
-                    :bot="runtime.botDetection"
-                />
-
-                <ActionArea
-                    v-if="showFooterActions"
-                    :actions="props.schema.actions"
-                    :sticky="actionPosition === 'footer_sticky'"
-                />
-
-                <AutosaveStatus />
-            </template>
-        </template>
-    </form>
-
-    <ConfirmModal
-        v-if="!closedAvailability && !lockedAccess && !isViewOrComparisonMode"
-        :open="pendingConfirmAction !== null"
-        :title="pendingConfirmAction?.confirm?.title ?? ''"
-        :description="pendingConfirmAction?.confirm?.description ?? ''"
-        :confirm-label="pendingConfirmAction?.confirm?.confirmLabel ?? 'Confirm'"
-        :cancel-label="pendingConfirmAction?.confirm?.cancelLabel ?? 'Cancel'"
-        :destructive="pendingConfirmAction?.confirm?.destructive ?? false"
-        :loading="isPendingConfirmLoading"
-        @update:open="handleConfirmOpenChange"
-        @confirm="handleConfirmPendingAction"
-        @cancel="runtime.cancelPendingAction()"
-    />
-
-    <FormIdleWarning
-        v-if="hasSessionConfig && !closedAvailability && !lockedAccess && !isViewOrComparisonMode"
-        :open="sessionIdleOpen"
-        :seconds-remaining="sessionIdleSeconds"
-        :drafts-enabled="props.schema.session?.draftsEnabled ?? props.schema.drafts.enabled"
-        :pending="sessionKeepalivePending"
-        :guest="props.schema.session?.guest === true"
-        @stay="runtime.sessionRecovery?.keepAlive()"
-        @save-draft="handleIdleSaveDraft"
-    />
-
-    <FormReauthModal
-        v-if="hasSessionConfig && !closedAvailability && !lockedAccess && !isViewOrComparisonMode"
-        :open="sessionReauthOpen"
-        :popup-blocked="sessionPopupBlocked"
-        :resubmit-confirm="sessionResubmitConfirm"
-        @update:open="handleReauthOpenChange"
-        @success="handleReauthSuccess"
-        @cancel="runtime.sessionRecovery?.cancelReauth()"
-        @resubmit="handleReauthResubmit"
-        @dismiss-resubmit="runtime.sessionRecovery?.dismissResubmit()"
-    />
-
-    <AsyncFormDebugInspector v-if="isInspectorActive" />
+    </FormRendererBody>
 </template>

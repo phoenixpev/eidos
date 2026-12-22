@@ -74,6 +74,7 @@ export function createHcaptchaDriver(): BotClientDriver {
     let context: BotDriverContext | null = null;
     let api: HcaptchaApi | null = null;
     let widgetId: string | null = null;
+    let renderedContainer: HTMLElement | null = null;
     let currentToken: string | null = null;
     let loadError: BotClientError | null = null;
     let destroyed = false;
@@ -145,13 +146,20 @@ export function createHcaptchaDriver(): BotClientDriver {
                 return;
             }
 
-            if (widgetId !== null && typeof api.remove === 'function') {
-                try {
-                    api.remove(widgetId);
-                } catch {
-                    // Ignore provider removal errors.
+            if (widgetId !== null && renderedContainer === el) {
+                return;
+            }
+
+            if (widgetId !== null) {
+                if (typeof api.remove === 'function') {
+                    try {
+                        api.remove(widgetId);
+                    } catch {
+                        // Ignore provider removal errors.
+                    }
                 }
                 widgetId = null;
+                renderedContainer = null;
             }
 
             const resolvedTheme =
@@ -191,6 +199,7 @@ export function createHcaptchaDriver(): BotClientDriver {
                     settlePending(null);
                 },
             });
+            renderedContainer = el;
         },
 
         async payload(): Promise<BotDetectorPayload> {
@@ -282,6 +291,7 @@ export function createHcaptchaDriver(): BotClientDriver {
                     // Ignore provider removal errors.
                 }
             }
+            renderedContainer = null;
             widgetId = null;
             api = null;
             context = null;

@@ -75,11 +75,19 @@ const bannerClasses = computed<string>(() =>
 </script>
 
 <template>
-    <div
-        v-if="props.kind"
+    <span
+        data-slot="session-banner-status"
         role="status"
         aria-live="polite"
         aria-atomic="true"
+        class="sr-only"
+    >
+        {{ resolvedMessage }}
+    </span>
+    <div
+        v-if="props.kind"
+        role="region"
+        aria-label="Session status"
         data-slot="session-banner"
         :data-state="props.kind"
         :class="bannerClasses"
