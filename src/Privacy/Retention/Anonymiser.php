@@ -88,13 +88,13 @@ final class Anonymiser
         }
 
         if ($this->mode === self::MODE_GENERALISE) {
-            return $this->generalise($value, $category);
+            return $this->generaliseValue($value, $category);
         }
 
         return null;
     }
 
-    private function generalise(mixed $value, ?PiiCategoryContract $category): mixed
+    private function generaliseValue(mixed $value, ?PiiCategoryContract $category): mixed
     {
         $categoryKey = $category?->key();
 

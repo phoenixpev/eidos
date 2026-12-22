@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Fields;
 
+use Eidos\Forms\Privacy\Masking\RevealReason;
+
 class PasswordInput extends AbstractField
 {
-    protected bool $revealable = true;
+    protected ?bool $revealable = true;
 
     protected bool $showStrengthMeter = false;
 
@@ -31,16 +33,23 @@ class PasswordInput extends AbstractField
         return 'password';
     }
 
-    public function revealable(bool $revealable = true): static
-    {
-        $this->revealable = $revealable;
+    public function revealable(
+        bool|string|null $ability = true,
+        RevealReason|string|null $reason = null,
+        ?int $remaskAfter = null,
+    ): static {
+        if (is_bool($ability) && $reason === null && $remaskAfter === null) {
+            $this->revealable = $ability;
 
-        return $this;
+            return $this;
+        }
+
+        return parent::revealable($ability, $reason, $remaskAfter);
     }
 
     public function isRevealable(): bool
     {
-        return $this->revealable;
+        return $this->revealable ?? true;
     }
 
     public function showStrengthMeter(bool $show = true): static
@@ -110,7 +119,7 @@ class PasswordInput extends AbstractField
     protected function getComponentProps(array $context = []): array
     {
         return [
-            'revealable' => $this->revealable,
+            'revealable' => $this->isRevealable(),
             'showStrengthMeter' => $this->showStrengthMeter,
             'minLength' => $this->minLength,
             'maxLength' => $this->maxLength,

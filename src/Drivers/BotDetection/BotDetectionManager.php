@@ -29,9 +29,11 @@ use Eidos\Forms\Support\KeyDerivation;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Debug\ExceptionHandler;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Manager;
+use LogicException;
 use Symfony\Component\HttpFoundation\IpUtils;
 use Throwable;
 
@@ -780,7 +782,7 @@ final class BotDetectionManager extends Manager
                 return new class($name, $driver, $passesCallback) implements BotDetectorContract
                 {
                     /**
-                     * @param  Closure(\Illuminate\Http\Request): mixed  $passes
+                     * @param  Closure(Request): mixed  $passes
                      */
                     public function __construct(
                         private readonly string $detectorName,
@@ -1257,7 +1259,7 @@ final class BotDetectionManager extends Manager
     private function requireFakeInstance(): FakeDetector
     {
         if ($this->fakeInstance === null) {
-            throw new \LogicException('BotDetection::fake() must be called before making bot detection fake assertions.');
+            throw new LogicException('BotDetection::fake() must be called before making bot detection fake assertions.');
         }
 
         return $this->fakeInstance;
