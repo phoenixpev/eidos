@@ -156,6 +156,96 @@ jobs:
       - name: Build demo
         run: pnpm --dir demo run build
 
+  engine-parity:
+    name: Engine Parity
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup PHP 8.4
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: mbstring, intl, gd, exif, fileinfo, pdo_sqlite, sqlite3, zip, sodium
+          coverage: none
+          tools: composer:v2
+
+      - name: Get Composer cache directory
+        id: composer-cache
+        run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Composer packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.composer-cache.outputs.dir }}
+          key: ${{ runner.os }}-php-8.4-composer-${{ hashFiles('composer.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-php-8.4-composer-
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: '12'
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Install Composer dependencies
+        run: composer install --prefer-dist --no-progress --no-interaction
+
+      - name: Install Node dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check PHP engine registry
+        run: php scripts/engine-registry.php --check
+
+      - name: Check TS engine registry
+        # Invoke directly (not "pnpm run engine:registry -- --check") so pnpm 12 does not pass literal "--" (see 0d43631).
+        run: node scripts/engine-registry.mjs --check
+
+      - name: Run PHP parity corpus (Pest)
+        run: vendor/bin/pest --group=parity
+
+      - name: Run TS parity corpus (UTC)
+        env:
+          TZ: UTC
+        run: pnpm exec vitest run tests/Frontend/parity/parity.spec.ts
+
+      - name: Run TS parity corpus (America/Los_Angeles)
+        env:
+          TZ: America/Los_Angeles
+        run: pnpm exec vitest run tests/Frontend/parity/parity.spec.ts
+
+      - name: Run TS parity corpus (Asia/Kolkata)
+        env:
+          TZ: Asia/Kolkata
+        run: pnpm exec vitest run tests/Frontend/parity/parity.spec.ts
+
+      - name: Run cross-engine deterministic fuzzer
+        env:
+          FB_FUZZ_SEED: '20261220'
+        run: pnpm run test:fuzz
+
+      - name: Upload fuzz regression artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: parity-fuzz-regressions
+          path: tests/parity/fixtures/regressions/fuzz-*.json
+          retention-days: 14
+          if-no-files-found: ignore
+
   e2e:
     name: E2E (Chromium)
     if: github.event_name == 'push' || github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.cross_browser != true)
