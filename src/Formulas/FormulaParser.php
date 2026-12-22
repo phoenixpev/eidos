@@ -1069,9 +1069,6 @@ final class FormulaParser
                         throw FormulaException::syntaxError('Surrogate code points are not allowed in \\uXXXX escapes.', $pos - 2);
                     }
                     $chr = mb_chr($codePoint, 'UTF-8');
-                    if ($chr === false) {
-                        throw FormulaException::syntaxError('Invalid Unicode code point in \\uXXXX escape.', $pos - 2);
-                    }
                     $out .= $chr;
                     $pos += 4;
 

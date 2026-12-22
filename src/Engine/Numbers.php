@@ -47,7 +47,7 @@ final class Numbers
             }
         }
 
-        if (! is_string($encoded) || $encoded === '') {
+        if (! is_string($encoded)) {
             return '';
         }
 
@@ -247,7 +247,7 @@ final class Numbers
 
         $body = $frac !== '' ? $intPart.'.'.$frac : $intPart;
         if (self::isAllZero(str_replace('.', '', $body))) {
-            return $padDecimals && $p > 0 ? '0.'.str_repeat('0', $p) : '0';
+            return $padDecimals ? '0.'.str_repeat('0', $p) : '0';
         }
 
         return $negative ? '-'.$body : $body;

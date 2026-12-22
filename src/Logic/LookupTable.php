@@ -24,7 +24,6 @@ final readonly class LookupTable
         private array $rangeEntries,
         private string|int|float|bool|null $default = null,
         private bool $serverOnly = false,
-        private string $name = '',
     ) {}
 
     /**
@@ -53,12 +52,11 @@ final readonly class LookupTable
             rangeEntries: [],
             default: self::validateScalar($name, $default),
             serverOnly: $serverOnly,
-            name: $name,
         );
     }
 
     /**
-     * @param  list<array{0: int|float, 1: string|int|float|bool|null}>  $entries
+     * @param  list<mixed>  $entries
      */
     public static function ranges(
         array $entries,
@@ -103,7 +101,6 @@ final readonly class LookupTable
             rangeEntries: $normalized,
             default: self::validateScalar($name, $default),
             serverOnly: $serverOnly,
-            name: $name,
         );
     }
 
@@ -133,7 +130,6 @@ final readonly class LookupTable
         }
 
         if ($type === 'ranges' && is_array($entries) && array_is_list($entries)) {
-            /** @var list<array{0: int|float, 1: string|int|float|bool|null}> $entries */
             return self::ranges($entries, $default, $serverOnly, $maxEntries, $name);
         }
 

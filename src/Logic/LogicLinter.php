@@ -36,7 +36,6 @@ final class LogicLinter
      * @param  list<string>  $userKeys  Keys declared in `exposeUser()`.
      * @param  list<string>  $hiddenUserAttributes  User model `$hidden` attributes.
      * @param  array<string, ServerConditionDefinition>  $serverConditions
-     * @param  bool  $isGuestReachable
      * @param  array<string, LookupTable>  $lookupTables
      * @param  list<string>  $redactedRegexFields  Paths of redacted() fields that carry a regex rule.
      * @param  list<string>  $requiredClientFunctions  Names from `logic.formulas.client_functions`.
