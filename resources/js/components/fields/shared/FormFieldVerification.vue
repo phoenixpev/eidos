@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue';
+import { computed, nextTick, shallowRef, useId, useTemplateRef, watch } from 'vue';
 import { useFormBuilderRegistry } from '../../../composables/context';
 import type { BotPayload } from '../../../composables/useBotDetection';
 import {
@@ -45,6 +45,8 @@ const registry = useFormBuilderRegistry();
 const verifyButtonRef = useTemplateRef<HTMLButtonElement>('verifyButton');
 const codeContainerRef = useTemplateRef<HTMLDivElement>('codeContainer');
 const codeInputRef = useTemplateRef<HTMLInputElement>('codeInput');
+const verifiedStatusRef = useTemplateRef<HTMLDivElement>('verifiedStatus');
+const lockedNoticeRef = useTemplateRef<HTMLParagraphElement>('lockedNotice');
 
 const localCode = shallowRef('');
 
@@ -74,11 +76,20 @@ const codeLength = computed<number>(() => {
         : 6;
 });
 
-const safeIdSuffix = computed<string>(() =>
-    props.fieldPath.replace(/[^A-Za-z0-9_-]/g, '-'),
-);
-const codeInputId = computed<string>(() => `fb-verify-${safeIdSuffix.value}-code`);
-const errorId = computed<string>(() => `fb-verify-${safeIdSuffix.value}-error`);
+const idBase = useId();
+const codeInputId = `${idBase}-code`;
+const errorId = `${idBase}-error`;
+
+const verifyDescribedBy = computed<string | undefined>(() => {
+    const ids: string[] = [];
+    if (props.hintId) {
+        ids.push(props.hintId);
+    }
+    if (ctrl.error.value) {
+        ids.push(errorId);
+    }
+    return ids.length > 0 ? ids.join(' ') : undefined;
+});
 
 const otpFieldSchema = computed<FieldSchema>(() => ({
     nodeType: 'field',
@@ -100,8 +111,8 @@ const otpFieldSchema = computed<FieldSchema>(() => ({
     inputClass: null,
     default: null,
     required: true,
-    disabled: props.disabled || ctrl.status.value === 'confirming',
-    readonly: false,
+    disabled: props.disabled || ctrl.status.value === 'locked',
+    readonly: ctrl.status.value === 'confirming',
     clearWhenHidden: null,
     validateOn: null,
     validationDebounceMs: null,
@@ -133,16 +144,21 @@ const isCodeEntryVisible = computed<boolean>(
         ctrl.status.value === 'locked',
 );
 
-const resendDisabled = computed<boolean>(
+const resendNativelyDisabled = computed<boolean>(
     () =>
         props.disabled ||
         ctrl.cooldownSecondsRemaining.value > 0 ||
-        ctrl.sendsRemaining.value === 0 ||
-        ctrl.status.value === 'sending' ||
-        ctrl.status.value === 'confirming',
+        ctrl.sendsRemaining.value === 0,
+);
+
+const resendBusy = computed<boolean>(
+    () => ctrl.status.value === 'sending' || ctrl.status.value === 'confirming',
 );
 
 const resendLabel = computed<string>(() => {
+    if (ctrl.sendsRemaining.value === 0) {
+        return 'No resends remaining';
+    }
     if (ctrl.cooldownSecondsRemaining.value > 0) {
         return `Resend in ${formatResendCountdown(ctrl.cooldownSecondsRemaining.value)}`;
     }
@@ -157,6 +173,15 @@ const sentToMessage = computed<string>(() =>
 
 const errorList = computed<string[]>(() => (ctrl.error.value ? [ctrl.error.value] : []));
 
+function focusCodeInput(): void {
+    if (otpComponent.value) {
+        const firstInput = codeContainerRef.value?.querySelector<HTMLInputElement>('input');
+        firstInput?.focus();
+    } else {
+        codeInputRef.value?.focus();
+    }
+}
+
 watch(
     () => ctrl.otpCode.value,
     (nextCode) => {
@@ -169,26 +194,38 @@ watch(
 watch(
     () => ctrl.status.value,
     async (nextStatus, prevStatus) => {
-        if (nextStatus === 'code_sent' && prevStatus !== 'code_sent' && prevStatus !== 'confirming') {
+        if (nextStatus === 'code_sent' && prevStatus !== 'code_sent') {
             await nextTick();
-            if (otpComponent.value) {
-                const firstInput = codeContainerRef.value?.querySelector<HTMLInputElement>('input');
-                firstInput?.focus();
-            } else {
-                codeInputRef.value?.focus();
-            }
-        } else if (nextStatus === 'verified' && ctrl.verificationToken.value) {
+            focusCodeInput();
+            return;
+        }
+        if (nextStatus === 'error' && prevStatus === 'sending') {
+            await nextTick();
+            verifyButtonRef.value?.focus();
+            return;
+        }
+        if (nextStatus === 'locked') {
+            await nextTick();
+            lockedNoticeRef.value?.focus();
+            return;
+        }
+        if (nextStatus === 'verified' && ctrl.verificationToken.value) {
             emit('verified', {
                 fieldPath: props.fieldPath,
                 token: ctrl.verificationToken.value,
                 alreadySubmitted: ctrl.alreadySubmitted.value,
             });
+            await nextTick();
+            verifiedStatusRef.value?.focus();
         }
     },
 );
 
 function handleSend(): void {
-    if (props.disabled) {
+    if (props.disabled || ctrl.status.value === 'sending' || ctrl.status.value === 'confirming') {
+        return;
+    }
+    if (ctrl.cooldownSecondsRemaining.value > 0 || ctrl.sendsRemaining.value === 0) {
         return;
     }
     localCode.value = '';
@@ -196,10 +233,16 @@ function handleSend(): void {
 }
 
 function handleCodeUpdate(nextValue: string | null): void {
-    localCode.value = typeof nextValue === 'string' ? nextValue.replace(/[^0-9]/g, '').slice(0, codeLength.value) : '';
+    localCode.value =
+        typeof nextValue === 'string'
+            ? nextValue.replace(/[^0-9]/g, '').slice(0, codeLength.value)
+            : '';
 }
 
 function handleNativeCodeInput(event: Event): void {
+    if (ctrl.status.value === 'confirming') {
+        return;
+    }
     const target = event.target;
     if (target instanceof HTMLInputElement) {
         const clean = target.value.replace(/[^0-9]/g, '').slice(0, codeLength.value);
@@ -208,16 +251,30 @@ function handleNativeCodeInput(event: Event): void {
     }
 }
 
+function handleContainerEnter(event: KeyboardEvent): void {
+    if (event.target instanceof HTMLInputElement) {
+        event.preventDefault();
+        handleConfirm();
+    }
+}
+
 function handleConfirm(): void {
-    if (props.disabled || localCode.value.length === 0 || ctrl.status.value === 'locked') {
+    if (
+        props.disabled ||
+        ctrl.status.value === 'confirming' ||
+        ctrl.status.value === 'locked' ||
+        localCode.value.length === 0
+    ) {
         return;
     }
     void ctrl.confirm(localCode.value);
 }
 
-function handleChangeTarget(): void {
+async function handleChangeTarget(): Promise<void> {
     localCode.value = '';
     ctrl.reset({ announce: `Enter a different ${props.fieldLabel.toLowerCase()} to verify.` });
+    await nextTick();
+    verifyButtonRef.value?.focus();
 }
 
 function focusVerify(): void {
@@ -247,7 +304,9 @@ defineExpose({
 
         <div
             v-if="ctrl.status.value === 'verified'"
-            class="flex flex-wrap items-center gap-2 text-sm font-medium text-fb-success"
+            ref="verifiedStatus"
+            tabindex="-1"
+            class="flex flex-wrap items-center gap-2 text-sm font-medium text-fb-success focus:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
         >
             <svg
                 class="size-4 shrink-0"
@@ -273,6 +332,7 @@ defineExpose({
             data-slot="verification-code"
             ref="codeContainer"
             class="space-y-3 rounded-[var(--radius-fb-card)] border border-fb-border-subtle bg-fb-surface-muted p-3"
+            @keydown.enter="handleContainerEnter"
         >
             <p class="text-sm text-fb-foreground">
                 {{ sentToMessage }}
@@ -287,8 +347,8 @@ defineExpose({
                         :field="otpFieldSchema"
                         :model-value="localCode"
                         :errors="errorList"
-                        :disabled="props.disabled || ctrl.status.value === 'confirming' || ctrl.status.value === 'locked'"
-                        :readonly="false"
+                        :disabled="props.disabled || ctrl.status.value === 'locked'"
+                        :readonly="ctrl.status.value === 'confirming'"
                         :required="true"
                         :loading="ctrl.status.value === 'confirming'"
                         @update:model-value="handleCodeUpdate"
@@ -305,12 +365,14 @@ defineExpose({
                             autocomplete="one-time-code"
                             :maxlength="codeLength"
                             :value="localCode"
-                            :disabled="props.disabled || ctrl.status.value === 'confirming' || ctrl.status.value === 'locked'"
+                            :disabled="props.disabled || ctrl.status.value === 'locked'"
+                            :readonly="ctrl.status.value === 'confirming'"
+                            :aria-disabled="ctrl.status.value === 'confirming' ? 'true' : undefined"
+                            :aria-busy="ctrl.status.value === 'confirming' ? 'true' : undefined"
                             :aria-invalid="ctrl.error.value ? 'true' : undefined"
                             :aria-describedby="ctrl.error.value ? errorId : undefined"
-                            class="w-full max-w-[14rem] rounded-[var(--radius-fb-input)] border border-fb-border bg-fb-surface px-3 py-2 font-mono text-sm tracking-widest text-fb-foreground tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring disabled:cursor-not-allowed disabled:opacity-60"
+                            class="w-full max-w-[14rem] rounded-[var(--radius-fb-input)] border border-fb-border bg-fb-surface px-3 py-2 font-mono text-sm tracking-widest text-fb-foreground tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring disabled:cursor-not-allowed disabled:opacity-60 aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
                             @input="handleNativeCodeInput"
-                            @keydown.enter.prevent="handleConfirm"
                         />
                     </div>
                 </div>
@@ -319,11 +381,12 @@ defineExpose({
                     type="button"
                     :disabled="
                         props.disabled ||
-                        ctrl.status.value === 'confirming' ||
                         ctrl.status.value === 'locked' ||
                         localCode.length === 0
                     "
-                    class="inline-flex shrink-0 items-center justify-center rounded-[var(--radius-fb-input)] bg-fb-primary px-3.5 py-2 text-sm font-medium text-fb-primary-foreground fb-touch-target motion-safe:transition-colors hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+                    :aria-disabled="ctrl.status.value === 'confirming' ? 'true' : undefined"
+                    :aria-busy="ctrl.status.value === 'confirming' ? 'true' : undefined"
+                    class="inline-flex shrink-0 items-center justify-center rounded-[var(--radius-fb-input)] bg-fb-primary px-3.5 py-2 text-sm font-medium text-fb-primary-foreground fb-touch-target motion-safe:transition-colors hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
                     @click="handleConfirm"
                 >
                     {{ ctrl.status.value === 'confirming' ? 'Checking…' : 'Confirm' }}
@@ -333,25 +396,42 @@ defineExpose({
             <p
                 v-if="ctrl.error.value && !otpComponent"
                 :id="errorId"
+                ref="lockedNotice"
+                tabindex="-1"
                 role="alert"
-                class="text-sm text-fb-danger"
+                class="text-sm text-fb-danger focus:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
             >
                 {{ ctrl.error.value }}
+            </p>
+            <p
+                v-else-if="ctrl.status.value === 'locked' && !ctrl.error.value"
+                ref="lockedNotice"
+                tabindex="-1"
+                class="text-sm text-fb-danger focus:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
+            >
+                Too many incorrect attempts. Request a new code.
             </p>
 
             <div class="flex flex-wrap items-center gap-3 text-xs">
                 <button
                     type="button"
                     data-slot="verification-resend"
-                    :disabled="resendDisabled"
-                    :aria-disabled="resendDisabled ? 'true' : undefined"
-                    class="inline-flex items-center justify-center rounded-[var(--radius-fb-input)] px-2 py-1 font-medium text-fb-primary underline-offset-2 fb-touch-target hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring disabled:cursor-not-allowed disabled:text-fb-muted disabled:no-underline"
+                    :disabled="resendNativelyDisabled"
+                    :aria-disabled="resendNativelyDisabled || resendBusy ? 'true' : undefined"
+                    :aria-busy="ctrl.status.value === 'sending' ? 'true' : undefined"
+                    class="inline-flex items-center justify-center rounded-[var(--radius-fb-input)] px-2 py-1 font-medium text-fb-primary underline-offset-2 fb-touch-target hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring disabled:cursor-not-allowed disabled:text-fb-muted disabled:no-underline aria-disabled:cursor-not-allowed aria-disabled:text-fb-muted aria-disabled:no-underline"
                     @click="handleSend"
                 >
-                    <span v-if="ctrl.cooldownSecondsRemaining.value > 0" aria-hidden="true">
+                    <span
+                        v-if="ctrl.cooldownSecondsRemaining.value > 0 && ctrl.sendsRemaining.value !== 0"
+                        aria-hidden="true"
+                    >
                         {{ resendLabel }}
                     </span>
-                    <span v-if="ctrl.cooldownSecondsRemaining.value > 0" class="sr-only">
+                    <span
+                        v-if="ctrl.cooldownSecondsRemaining.value > 0 && ctrl.sendsRemaining.value !== 0"
+                        class="sr-only"
+                    >
                         Resend code unavailable during cooldown
                     </span>
                     <span v-else>{{ resendLabel }}</span>
@@ -374,12 +454,14 @@ defineExpose({
                 type="button"
                 data-slot="verification-action"
                 :data-form-action="`verify-${props.fieldPath}`"
-                :aria-describedby="props.hintId"
-                :disabled="props.disabled || ctrl.status.value === 'sending'"
-                class="inline-flex items-center justify-center rounded-[var(--radius-fb-input)] border border-fb-border bg-fb-surface px-3 py-1.5 text-sm font-medium text-fb-foreground fb-touch-target motion-safe:transition-colors hover:bg-fb-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+                :aria-describedby="verifyDescribedBy"
+                :disabled="props.disabled"
+                :aria-disabled="props.disabled || ctrl.status.value === 'sending' ? 'true' : undefined"
+                :aria-busy="ctrl.status.value === 'sending' ? 'true' : undefined"
+                class="inline-flex items-center justify-center rounded-[var(--radius-fb-input)] border border-fb-border bg-fb-surface px-3 py-1.5 text-sm font-medium text-fb-foreground fb-touch-target motion-safe:transition-colors hover:bg-fb-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
                 @click="handleSend"
             >
-                {{ ctrl.status.value === 'sending' ? 'Sending…' : 'Verify' }}
+                {{ ctrl.status.value === 'sending' ? 'Sending…' : 'Verify' }}<span class="sr-only"> {{ props.fieldLabel.toLowerCase() }}</span>
             </button>
             <p
                 v-if="ctrl.error.value"

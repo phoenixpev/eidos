@@ -15,7 +15,7 @@ import {
     FormHttpError,
     SERVER_TIME_HEADER,
     SESSION_EXPIRES_HEADER,
-    getFormHeaders,
+    formFetch,
     isAbortError,
     readResponseHeader,
     readSessionExpiresHeader,
@@ -23,6 +23,7 @@ import {
 } from '../engine/http';
 import { sanitizeSameOriginUrl } from '../engine/urlSafety';
 import type { FormSessionSchema, SessionRecoveryBannerKind } from '../types/access-and-safety';
+import type { BotDetectionSchema } from '../types/bot-detection';
 
 export { CONTEXT_TOKEN_HEADER, SERVER_TIME_HEADER, SESSION_EXPIRES_HEADER };
 
@@ -49,12 +50,20 @@ const ACTIVITY_THROTTLE_MS = 5_000;
 const IDLE_TICK_MS = 1_000;
 const POPUP_POLL_MS = 400;
 
+export interface RecoveredSessionPayload {
+    botDetection?: BotDetectionSchema | null;
+    schemaHash?: string | null;
+    expiresAt?: number | null;
+}
+
 export interface UseSessionRecoveryOptions {
     contextRefreshEndpoint: MaybeRefOrGetter<string | null | undefined>;
     contextToken?: Ref<string> | string;
     formId?: MaybeRefOrGetter<string | null | undefined>;
     session?: MaybeRefOrGetter<FormSessionSchema | null | undefined>;
-    onRecovered?: (token: string) => void;
+    locale?: MaybeRefOrGetter<string | null | undefined>;
+    fetchImpl?: typeof fetch;
+    onRecovered?: (token: string, payload?: RecoveredSessionPayload) => void;
     onRecoveryFailed?: (error: unknown) => void;
     onAuthMismatch?: () => void;
     onIdleExpired?: () => void;
@@ -85,7 +94,11 @@ export interface UseSessionRecoveryReturn {
     keepAlive: () => Promise<boolean>;
     recordActivity: (options?: { broadcast?: boolean; atMs?: number }) => void;
     startReauth: () => Promise<boolean>;
-    completeReauth: (payload?: { authHash?: string | null; csrfToken?: string | null }) => void;
+    completeReauth: (payload?: {
+        authHash?: string | null;
+        csrfToken?: string | null;
+        expiresAt?: string | number | null;
+    }) => Promise<void>;
     cancelReauth: () => void;
     dismissResubmit: () => void;
     dismissBanner: () => void;
@@ -219,31 +232,100 @@ function extractContextToken(payload: unknown): string | null {
     return null;
 }
 
-async function isRecoverableResponse(response: Response): Promise<boolean> {
-    if (response.ok || response.status === 410) {
-        return false;
-    }
-    if (response.status !== 419 && response.status !== 403 && response.status !== 401) {
-        return false;
-    }
-
-    let code: string | null = null;
+async function readResponseErrorCode(response: Response): Promise<string | null> {
     const contentType = readResponseHeader(response.headers, 'content-type') ?? '';
     if (
-        contentType.toLowerCase().includes('application/json') &&
-        typeof response.clone === 'function'
+        !contentType.toLowerCase().includes('application/json') ||
+        typeof response.clone !== 'function'
     ) {
-        try {
-            const body: unknown = await response.clone().json();
-            if (typeof body === 'object' && body !== null) {
-                code = readCodeFromRecord(body as Record<string, unknown>);
-            }
-        } catch {
-            code = null;
+        return null;
+    }
+    try {
+        const body: unknown = await response.clone().json();
+        if (typeof body === 'object' && body !== null) {
+            return readCodeFromRecord(body as Record<string, unknown>);
         }
+    } catch {
+        return null;
+    }
+    return null;
+}
+
+async function isAuthMismatchResponse(response: Response): Promise<boolean> {
+    if (response.status !== 409) {
+        return false;
+    }
+    const code = await readResponseErrorCode(response);
+    return code === 'context_user_mismatch';
+}
+
+async function inspectRecoverableResponse(response: Response): Promise<{
+    recoverable: boolean;
+    csrfMismatch: boolean;
+}> {
+    if (response.ok || response.status === 410) {
+        return { recoverable: false, csrfMismatch: false };
+    }
+    if (response.status !== 419 && response.status !== 403 && response.status !== 401) {
+        return { recoverable: false, csrfMismatch: false };
     }
 
-    return isRecoverableStatusAndCode(response.status, code);
+    const code = await readResponseErrorCode(response);
+    return {
+        recoverable: isRecoverableStatusAndCode(response.status, code),
+        csrfMismatch: response.status === 419 && code === 'csrf_token_mismatch',
+    };
+}
+
+function isCsrfMismatchError(error: unknown): boolean {
+    if (isAbortError(error)) {
+        return false;
+    }
+    const { status, code } = extractErrorStatusAndCode(error);
+    return status === 419 && code === 'csrf_token_mismatch';
+}
+
+function extractExpiresAtMs(payload: unknown): number | null {
+    if (typeof payload !== 'object' || payload === null) {
+        return null;
+    }
+    const record = payload as Record<string, unknown>;
+    const raw = record.expiresAt ?? record.expires_at;
+    if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+        return parseSessionExpiresHeader(String(raw));
+    }
+    if (typeof raw === 'string') {
+        return parseSessionExpiresHeader(raw);
+    }
+    return null;
+}
+
+function extractBotDetection(payload: unknown): BotDetectionSchema | null {
+    if (typeof payload !== 'object' || payload === null) {
+        return null;
+    }
+    const candidate: unknown = (payload as Record<string, unknown>).botDetection;
+    if (typeof candidate !== 'object' || candidate === null || Array.isArray(candidate)) {
+        return null;
+    }
+    const rec = candidate as Record<string, unknown>;
+    if (
+        rec.version === 1 &&
+        Array.isArray(rec.detectors) &&
+        typeof rec.endpoints === 'object' &&
+        rec.endpoints !== null
+    ) {
+        return candidate as BotDetectionSchema;
+    }
+    return null;
+}
+
+function extractSchemaHash(payload: unknown): string | null {
+    if (typeof payload !== 'object' || payload === null) {
+        return null;
+    }
+    const candidate = (payload as Record<string, unknown>).schemaHash;
+    return typeof candidate === 'string' && candidate.trim().length > 0 ? candidate.trim() : null;
 }
 
 function extractAuthHash(payload: unknown): string | null {
@@ -319,6 +401,7 @@ export function useSessionRecovery(
 
     let initialAuthHash: string | null = nonEmptyString(toValue(options.session)?.authHash);
     let inFlightRecovery: Promise<boolean> | null = null;
+    let inFlightReauth: Promise<boolean> | null = null;
     let activeAbort: AbortController | null = null;
     let activeCancel: (() => void) | null = null;
     let keepaliveAbort: AbortController | null = null;
@@ -399,6 +482,15 @@ export function useSessionRecovery(
         popupRef = null;
     }
 
+    function settleReauth(ok: boolean): void {
+        inFlightReauth = null;
+        if (resolveReauthPromise) {
+            const finish = resolveReauthPromise;
+            resolveReauthPromise = null;
+            finish(ok);
+        }
+    }
+
     function triggerAuthMismatch(): void {
         if (disposed) {
             return;
@@ -410,11 +502,7 @@ export function useSessionRecovery(
         idleWarningOpen.value = false;
         stopIdleTimer();
         cleanupPopup();
-        if (resolveReauthPromise) {
-            const finish = resolveReauthPromise;
-            resolveReauthPromise = null;
-            finish(false);
-        }
+        settleReauth(false);
         options.onAuthMismatch?.();
     }
 
@@ -597,29 +685,41 @@ export function useSessionRecovery(
         const controller = new AbortController();
         csrfAbort = controller;
         try {
-            const response = await fetch(endpoint, {
+            const payload = await formFetch<unknown>(endpoint, {
                 method: 'GET',
-                headers: getFormHeaders(tokenRef.value),
-                credentials: 'same-origin',
+                contextToken: tokenRef.value,
+                locale: toValue(options.locale) ?? null,
                 signal: controller.signal,
+                timeoutMs: rawTimeoutMs,
+                fetchImpl: options.fetchImpl,
+                onResponse: (res) => {
+                    if (!disposed && !controller.signal.aborted) {
+                        updateClockSkew(res.headers);
+                    }
+                },
             });
             if (disposed || controller.signal.aborted) {
                 return null;
             }
-            updateClockSkew(response.headers);
-            if (!response.ok) {
-                return null;
-            }
-            const payload: unknown = await response.json().catch(() => null);
             if (!checkAuthHash(extractAuthHash(payload))) {
                 return null;
+            }
+            const expiresAtMs = extractExpiresAtMs(payload);
+            if (expiresAtMs !== null) {
+                recordSessionExpires(expiresAtMs);
             }
             const csrfToken = extractCsrfToken(payload);
             if (csrfToken) {
                 applyCsrfMetaToken(csrfToken);
             }
             return csrfToken;
-        } catch {
+        } catch (err) {
+            if (disposed || controller.signal.aborted || isAbortError(err)) {
+                return null;
+            }
+            if (err instanceof FormHttpError && err.status === 409 && isAuthMismatchError(err)) {
+                triggerAuthMismatch();
+            }
             return null;
         } finally {
             if (csrfAbort === controller) {
@@ -658,37 +758,52 @@ export function useSessionRecovery(
         keepaliveAbort = controller;
         keepalivePending.value = true;
         try {
-            const response = await fetch(endpoint, {
+            const payload = await formFetch<unknown>(endpoint, {
                 method: 'POST',
-                headers: getFormHeaders(tokenRef.value),
-                credentials: 'same-origin',
+                contextToken: tokenRef.value,
+                locale: toValue(options.locale) ?? null,
                 signal: controller.signal,
+                timeoutMs: rawTimeoutMs,
+                fetchImpl: options.fetchImpl,
+                onResponse: (res) => {
+                    if (!disposed && !controller.signal.aborted) {
+                        updateClockSkew(res.headers);
+                    }
+                },
             });
             if (disposed || controller.signal.aborted) {
                 return false;
             }
-            updateClockSkew(response.headers);
-            if (response.status === 401) {
-                bannerKind.value = 'expired';
-                return false;
-            }
-            const payload: unknown = await response.json().catch(() => null);
             if (!checkAuthHash(extractAuthHash(payload))) {
                 return false;
             }
-            if (response.ok) {
-                idleWarningOpen.value = false;
-                idleSecondsRemaining.value = 0;
-                if (bannerKind.value === 'expired') {
-                    bannerKind.value = null;
-                }
-                return true;
+            const expiresAtMs = extractExpiresAtMs(payload);
+            if (expiresAtMs !== null) {
+                recordSessionExpires(expiresAtMs);
             }
-            bannerKind.value = 'error';
-            return false;
+            const csrfToken = extractCsrfToken(payload);
+            if (csrfToken) {
+                applyCsrfMetaToken(csrfToken);
+            }
+            idleWarningOpen.value = false;
+            idleSecondsRemaining.value = 0;
+            if (bannerKind.value === 'expired') {
+                bannerKind.value = null;
+            }
+            return true;
         } catch (err) {
-            if (isAbortError(err) || disposed) {
+            if (isAbortError(err) || disposed || controller.signal.aborted) {
                 return false;
+            }
+            if (err instanceof FormHttpError) {
+                if (err.status === 409 && isAuthMismatchError(err)) {
+                    triggerAuthMismatch();
+                    return false;
+                }
+                if (err.status === 401) {
+                    bannerKind.value = 'expired';
+                    return false;
+                }
             }
             bannerKind.value = 'error';
             return false;
@@ -702,9 +817,13 @@ export function useSessionRecovery(
         }
     }
 
-    function completeReauth(
-        payload: { authHash?: string | null; csrfToken?: string | null } = {},
-    ): void {
+    async function completeReauth(
+        payload: {
+            authHash?: string | null;
+            csrfToken?: string | null;
+            expiresAt?: string | number | null;
+        } = {},
+    ): Promise<void> {
         if (disposed) {
             return;
         }
@@ -713,22 +832,32 @@ export function useSessionRecovery(
         if (payload.authHash && !checkAuthHash(payload.authHash)) {
             return;
         }
+        if (payload.expiresAt !== undefined && payload.expiresAt !== null) {
+            const parsedExpires =
+                typeof payload.expiresAt === 'number'
+                    ? parseSessionExpiresHeader(String(payload.expiresAt))
+                    : parseSessionExpiresHeader(payload.expiresAt);
+            if (parsedExpires !== null) {
+                recordSessionExpires(parsedExpires);
+            }
+        }
         if (payload.csrfToken) {
             applyCsrfMetaToken(payload.csrfToken);
         } else if (toValue(options.session)?.csrfEndpoint) {
-            void refreshCsrf();
+            await refreshCsrf();
+            if (disposed || authMismatch.value) {
+                settleReauth(false);
+                return;
+            }
         }
-        bannerKind.value = bannerKind.value === 'expired' || bannerKind.value === 'popup-blocked'
-            ? null
-            : bannerKind.value;
+        bannerKind.value =
+            bannerKind.value === 'expired' || bannerKind.value === 'popup-blocked'
+                ? null
+                : bannerKind.value;
         resubmitConfirm.value = true;
         reauthOpen.value = true;
         recordActivity({ broadcast: true });
-        if (resolveReauthPromise) {
-            const finish = resolveReauthPromise;
-            resolveReauthPromise = null;
-            finish(true);
-        }
+        settleReauth(true);
     }
 
     function cancelReauth(): void {
@@ -736,11 +865,7 @@ export function useSessionRecovery(
         reauthOpen.value = false;
         popupBlocked.value = false;
         resubmitConfirm.value = false;
-        if (resolveReauthPromise) {
-            const finish = resolveReauthPromise;
-            resolveReauthPromise = null;
-            finish(false);
-        }
+        settleReauth(false);
     }
 
     function dismissResubmit(): void {
@@ -770,17 +895,25 @@ export function useSessionRecovery(
             return;
         }
         const data = event.data as Record<string, unknown>;
-        if (data.type !== 'fb_reauth_complete') {
+        if (data.type !== 'form-builder:reauth-complete') {
             return;
         }
         const nextHash = extractAuthHash(data);
         const nextCsrf = extractCsrfToken(data);
-        completeReauth({ authHash: nextHash, csrfToken: nextCsrf });
+        const nextExpires = extractExpiresAtMs(data);
+        void completeReauth({
+            authHash: nextHash,
+            csrfToken: nextCsrf,
+            expiresAt: nextExpires,
+        });
     }
 
     function startReauth(): Promise<boolean> {
         if (disposed || authMismatch.value) {
             return Promise.resolve(false);
+        }
+        if (inFlightReauth !== null) {
+            return inFlightReauth;
         }
         const session = toValue(options.session);
         const mode = session?.reauthMode ?? 'none';
@@ -807,9 +940,11 @@ export function useSessionRecovery(
             popupBlocked.value = false;
             resubmitConfirm.value = false;
             reauthOpen.value = true;
-            return new Promise<boolean>((resolve) => {
+            const promise = new Promise<boolean>((resolve) => {
                 resolveReauthPromise = resolve;
             });
+            inFlightReauth = promise;
+            return promise;
         }
 
         // Popup mode with automatic modal fallback when blocked.
@@ -829,9 +964,11 @@ export function useSessionRecovery(
             bannerKind.value = 'popup-blocked';
             resubmitConfirm.value = false;
             reauthOpen.value = true;
-            return new Promise<boolean>((resolve) => {
+            const promise = new Promise<boolean>((resolve) => {
                 resolveReauthPromise = resolve;
             });
+            inFlightReauth = promise;
+            return promise;
         }
 
         popupRef = opened;
@@ -839,22 +976,20 @@ export function useSessionRecovery(
         window.addEventListener('message', handleReauthMessage);
         messageListenerAttached = true;
 
-        return new Promise<boolean>((resolve) => {
+        const promise = new Promise<boolean>((resolve) => {
             resolveReauthPromise = resolve;
             popupPollId = setInterval(() => {
                 if (disposed || !popupRef || popupRef.closed) {
                     cleanupPopup();
-                    if (resolveReauthPromise) {
-                        const finish = resolveReauthPromise;
-                        resolveReauthPromise = null;
-                        finish(false);
-                    }
+                    settleReauth(false);
                 }
             }, POPUP_POLL_MS);
         });
+        inFlightReauth = promise;
+        return promise;
     }
 
-    function recover(): Promise<boolean> {
+    function recoverInternal(allowCsrfRetry: boolean): Promise<boolean> {
         if (disposed) {
             return Promise.resolve(false);
         }
@@ -953,40 +1088,60 @@ export function useSessionRecovery(
             }
 
             void (async (): Promise<void> => {
-                try {
-                    const response = await fetch(endpoint, {
+                const postRefresh = async (): Promise<unknown> =>
+                    await formFetch<unknown>(endpoint, {
                         method: 'POST',
-                        headers: getFormHeaders(tokenRef.value),
-                        credentials: 'same-origin',
+                        contextToken: tokenRef.value,
+                        locale: toValue(options.locale) ?? null,
                         signal: controller.signal,
+                        timeoutMs: shouldTimeout ? rawTimeoutMs : 0,
+                        fetchImpl: options.fetchImpl,
+                        onResponse: (res) => {
+                            if (!disposed && !timedOut && !settled && !controller.signal.aborted) {
+                                updateClockSkew(res.headers);
+                            }
+                        },
                     });
 
-                    if (disposed || timedOut || settled || controller.signal.aborted) {
-                        settle(false);
-                        return;
-                    }
-
-                    updateClockSkew(response.headers);
-
-                    if (response.status !== 200) {
-                        const err = new FormHttpError(
-                            `Session refresh failed with status ${response.status}.`,
-                            response.status,
-                        );
-                        fail(err, err.message);
-                        return;
-                    }
-
+                try {
                     let payload: unknown;
                     try {
-                        payload = await response.json();
-                    } catch (parseErr) {
-                        if (disposed || timedOut || settled || controller.signal.aborted) {
-                            settle(false);
-                            return;
+                        payload = await postRefresh();
+                    } catch (firstErr) {
+                        if (
+                            allowCsrfRetry &&
+                            firstErr instanceof FormHttpError &&
+                            isCsrfMismatchError(firstErr) &&
+                            toValue(options.session)?.csrfEndpoint &&
+                            !disposed &&
+                            !timedOut &&
+                            !settled &&
+                            !controller.signal.aborted
+                        ) {
+                            const refreshed = await refreshCsrf();
+                            if (disposed || timedOut || settled || controller.signal.aborted) {
+                                settle(false);
+                                return;
+                            }
+                            if (authMismatch.value) {
+                                fail(
+                                    new FormHttpError(
+                                        'Authenticated user changed.',
+                                        409,
+                                        'context_user_mismatch',
+                                    ),
+                                    'Authenticated user changed.',
+                                );
+                                return;
+                            }
+                            if (!refreshed) {
+                                fail(firstErr, firstErr.message);
+                                return;
+                            }
+                            payload = await postRefresh();
+                        } else {
+                            throw firstErr;
                         }
-                        fail(parseErr, 'Invalid session refresh response.');
-                        return;
                     }
 
                     if (disposed || timedOut || settled || controller.signal.aborted) {
@@ -1014,12 +1169,27 @@ export function useSessionRecovery(
                         return;
                     }
 
+                    const nextExpires = extractExpiresAtMs(payload);
+                    if (nextExpires !== null) {
+                        recordSessionExpires(nextExpires);
+                    }
+                    const nextBotDetection = extractBotDetection(payload);
+                    const nextSchemaHash = extractSchemaHash(payload);
+
                     settled = true;
                     clearRefreshTimeout();
                     releaseSlot();
                     tokenRef.value = nextToken;
                     try {
-                        options.onRecovered?.(nextToken);
+                        if (nextBotDetection !== null) {
+                            options.onRecovered?.(nextToken, {
+                                botDetection: nextBotDetection,
+                                schemaHash: nextSchemaHash,
+                                expiresAt: nextExpires,
+                            });
+                        } else {
+                            options.onRecovered?.(nextToken);
+                        }
                     } finally {
                         resolve(true);
                     }
@@ -1032,6 +1202,20 @@ export function useSessionRecovery(
                         isAbortError(err)
                     ) {
                         settle(false);
+                        return;
+                    }
+                    if (err instanceof FormHttpError) {
+                        if (err.status === 409 && isAuthMismatchError(err)) {
+                            triggerAuthMismatch();
+                            fail(err, err.message);
+                            return;
+                        }
+                        fail(err, `Session refresh failed with status ${err.status}.`);
+                        return;
+                    }
+                    if (err instanceof Error && err.name === 'TimeoutError') {
+                        const timeoutError = createTimeoutError(rawTimeoutMs);
+                        fail(timeoutError, timeoutError.message);
                         return;
                     }
                     const message = err instanceof Error ? err.message : 'Session refresh failed.';
@@ -1051,18 +1235,28 @@ export function useSessionRecovery(
         return task;
     }
 
+    function recover(): Promise<boolean> {
+        return recoverInternal(true);
+    }
+
     async function withRecovery<T>(fn: (contextToken: string) => Promise<T>): Promise<T> {
         const usedToken = tokenRef.value;
-        const ensureFreshToken = async (): Promise<boolean> => {
+        const ensureFreshToken = async (csrfMismatch: boolean): Promise<boolean> => {
             if (disposed) {
                 return false;
             }
+            if (csrfMismatch && toValue(options.session)?.csrfEndpoint) {
+                await refreshCsrf();
+                if (disposed || authMismatch.value) {
+                    return false;
+                }
+            }
             // Reuse a token already rotated by another concurrent call without a redundant refresh POST.
-            if (tokenRef.value !== '' && tokenRef.value !== usedToken) {
+            if (!csrfMismatch && tokenRef.value !== '' && tokenRef.value !== usedToken) {
                 return true;
             }
-            const recovered = await recover();
-            return recovered && !disposed;
+            const recovered = await recoverInternal(!csrfMismatch);
+            return recovered && !disposed && !authMismatch.value;
         };
 
         let result: T;
@@ -1073,9 +1267,13 @@ export function useSessionRecovery(
                 triggerAuthMismatch();
                 throw error;
             }
-            if (isUnauthorizedError(error) && toValue(options.session)?.reauthMode && toValue(options.session)?.reauthMode !== 'none') {
+            if (
+                isUnauthorizedError(error) &&
+                toValue(options.session)?.reauthMode &&
+                toValue(options.session)?.reauthMode !== 'none'
+            ) {
                 const reauthed = await startReauth();
-                if (reauthed && !disposed && !authMismatch.value) {
+                if (reauthed && !resubmitConfirm.value && !disposed && !authMismatch.value) {
                     return await fn(tokenRef.value);
                 }
                 throw error;
@@ -1083,7 +1281,7 @@ export function useSessionRecovery(
             if (isAbortError(error) || !isRecoverableSessionError(error)) {
                 throw error;
             }
-            if (!(await ensureFreshToken())) {
+            if (!(await ensureFreshToken(isCsrfMismatchError(error)))) {
                 throw error;
             }
             // Strictly cap retries at 1 per failing call.
@@ -1092,9 +1290,17 @@ export function useSessionRecovery(
 
         if (typeof Response !== 'undefined' && result instanceof Response) {
             updateClockSkew(result.headers);
-            if (result.status === 401 && toValue(options.session)?.reauthMode && toValue(options.session)?.reauthMode !== 'none') {
+            if (await isAuthMismatchResponse(result)) {
+                triggerAuthMismatch();
+                return result;
+            }
+            if (
+                result.status === 401 &&
+                toValue(options.session)?.reauthMode &&
+                toValue(options.session)?.reauthMode !== 'none'
+            ) {
                 const reauthed = await startReauth();
-                if (reauthed && !disposed && !authMismatch.value) {
+                if (reauthed && !resubmitConfirm.value && !disposed && !authMismatch.value) {
                     const retryResult = await fn(tokenRef.value);
                     if (retryResult instanceof Response) {
                         updateClockSkew(retryResult.headers);
@@ -1103,8 +1309,9 @@ export function useSessionRecovery(
                 }
                 return result;
             }
-            if (await isRecoverableResponse(result)) {
-                if (!(await ensureFreshToken())) {
+            const inspection = await inspectRecoverableResponse(result);
+            if (inspection.recoverable) {
+                if (!(await ensureFreshToken(inspection.csrfMismatch))) {
                     return result;
                 }
                 // Strictly cap retries at 1 per failing call.
@@ -1154,11 +1361,7 @@ export function useSessionRecovery(
         detachActivityListeners();
         closeActivityChannel();
         cleanupPopup();
-        if (resolveReauthPromise) {
-            const finish = resolveReauthPromise;
-            resolveReauthPromise = null;
-            finish(false);
-        }
+        settleReauth(false);
         recovering.value = false;
         keepalivePending.value = false;
     }

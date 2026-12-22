@@ -22,7 +22,7 @@ import { sanitizeSameOriginUrl } from '../engine/urlSafety';
 export { CONTEXT_TOKEN_HEADER };
 
 export const DEFAULT_REMASK_SECONDS = 30;
-export const DEFAULT_MAX_EXTENSIONS = 10;
+export const DEFAULT_MAX_EXTENSIONS = 3;
 export const DEFAULT_REASON_MIN_LENGTH = 10;
 export const TEN_SECOND_WARNING_THRESHOLD = 10;
 
@@ -188,19 +188,38 @@ function normalizeRevealFile(raw: unknown): MaskedFileReveal | null {
     return { url: safeUrl, expiresAt };
 }
 
+function formatRevealedValue(raw: unknown): string | null {
+    if (raw === null || raw === undefined) {
+        return null;
+    }
+    if (typeof raw === 'string') {
+        return raw;
+    }
+    if (typeof raw === 'number' || typeof raw === 'boolean') {
+        return String(raw);
+    }
+    if (typeof raw === 'object') {
+        try {
+            return JSON.stringify(raw);
+        } catch {
+            return String(raw);
+        }
+    }
+    return String(raw);
+}
+
 function normalizeRevealResponse(raw: unknown): RevealFieldResponse | null {
     if (!isRecord(raw)) {
         return null;
     }
 
-    const rawValue = raw.value;
-    const hasValidValue = typeof rawValue === 'string' || rawValue === null;
-    if (!hasValidValue) {
+    const file = normalizeRevealFile(raw.file);
+    if (!Object.prototype.hasOwnProperty.call(raw, 'value') && file === null) {
         return null;
     }
 
-    const file = normalizeRevealFile(raw.file);
-    if (rawValue === null && file === null) {
+    const value = formatRevealedValue(raw.value);
+    if (value === null && file === null) {
         return null;
     }
 
@@ -224,7 +243,7 @@ function normalizeRevealResponse(raw: unknown): RevealFieldResponse | null {
             : null;
 
     return {
-        value: rawValue,
+        value,
         file,
         remaskAfterSeconds,
         maxExtensions,

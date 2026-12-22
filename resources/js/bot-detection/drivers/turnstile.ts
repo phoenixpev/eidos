@@ -57,6 +57,7 @@ export function createTurnstileDriver(): BotClientDriver {
     let context: BotDriverContext | null = null;
     let api: TurnstileApi | null = null;
     let widgetId: string | null = null;
+    let renderedContainer: HTMLElement | null = null;
     let currentToken: string | null = null;
     let loadError: BotClientError | null = null;
     let destroyed = false;
@@ -128,13 +129,20 @@ export function createTurnstileDriver(): BotClientDriver {
                 return;
             }
 
-            if (widgetId !== null && typeof api.remove === 'function') {
-                try {
-                    api.remove(widgetId);
-                } catch {
-                    // Ignore provider removal errors.
+            if (widgetId !== null && renderedContainer === el) {
+                return;
+            }
+
+            if (widgetId !== null) {
+                if (typeof api.remove === 'function') {
+                    try {
+                        api.remove(widgetId);
+                    } catch {
+                        // Ignore provider removal errors.
+                    }
                 }
                 widgetId = null;
+                renderedContainer = null;
             }
 
             const resolvedTheme =
@@ -176,6 +184,7 @@ export function createTurnstileDriver(): BotClientDriver {
                     settlePending(null);
                 },
             });
+            renderedContainer = el;
         },
 
         async payload(endpoint: BotEndpoint): Promise<BotDetectorPayload> {
@@ -257,6 +266,7 @@ export function createTurnstileDriver(): BotClientDriver {
                     // Ignore provider removal errors.
                 }
             }
+            renderedContainer = null;
             widgetId = null;
             api = null;
             context = null;

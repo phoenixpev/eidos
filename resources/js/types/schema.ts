@@ -775,6 +775,7 @@ export interface FormDevConfig {
     inspectorEnabled: boolean;
     redactedPaths: string[];
     fakeDataEndpoint: string | null;
+    showPii?: boolean;
 }
 
 export type PlaygroundVisualState =

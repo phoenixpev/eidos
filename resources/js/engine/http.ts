@@ -149,6 +149,8 @@ export interface FormFetchOptions {
     signal?: AbortSignal;
     timeoutMs?: number;
     keepalive?: boolean;
+    fetchImpl?: typeof fetch;
+    onResponse?: (response: Response) => void;
     onSessionExpires?: (expiresAtMs: number) => void;
 }
 
@@ -277,9 +279,10 @@ export async function formFetch<T = unknown>(
         }, timeoutMs);
     }
 
+    const doFetch: typeof fetch = options.fetchImpl ?? fetch;
     let response: Response;
     try {
-        response = await fetch(url, {
+        response = await doFetch(url, {
             method,
             headers,
             body,
@@ -297,6 +300,8 @@ export async function formFetch<T = unknown>(
             onCallerAbort = null;
         }
     }
+
+    options.onResponse?.(response);
 
     if (options.onSessionExpires) {
         const expiresAtMs = readSessionExpiresHeader(response.headers);

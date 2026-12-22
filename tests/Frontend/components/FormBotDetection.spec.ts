@@ -194,7 +194,7 @@ describe('FormBotDetection', () => {
         expect(challenge.attributes('aria-labelledby')).toBe('fb-contact-form-bot-challenge-heading');
         expect(challenge.attributes('aria-describedby')).toBe('fb-contact-form-bot-challenge-hint');
 
-        const heading = challenge.find('h3');
+        const heading = challenge.find('h2');
         expect(document.activeElement).toBe(heading.element);
         expect(renderSpy).toHaveBeenCalled();
 
