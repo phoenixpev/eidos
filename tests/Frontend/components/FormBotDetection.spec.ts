@@ -231,6 +231,7 @@ describe('FormBotDetection', () => {
         expect(consentBox.exists()).toBe(true);
         await consentBox.find('button').trigger('click');
         await flushPromises();
+        await nextTick();
 
         expect(request).toHaveBeenCalledWith('functional', 'reCAPTCHA');
         expect(wrapper.find('[data-slot="bot-consent"]').exists()).toBe(false);

@@ -1,3 +1,5 @@
+import type { BotClientStatus, BotFormErrorCode } from './bot-detection';
+import type { FieldRemaskedEventPayload, FieldRevealedEventPayload } from './privacy';
 import type { AutosaveStatusState, CrossTabMessage } from './runtime';
 import type {
     DraftRecord,
@@ -73,6 +75,12 @@ export interface FormBuilderEvents {
             comment: ReviewCommentItem;
         },
     ];
+    'field-revealed': [payload: FieldRevealedEventPayload];
+    'field-remasked': [payload: FieldRemaskedEventPayload];
+    'bot-status': [payload: { formId: string; detector: string; status: BotClientStatus }];
+    'bot-challenge': [payload: { formId: string; detector: string }];
+    'bot-blocked': [payload: { formId: string; code: BotFormErrorCode }];
+    'session-expired': [payload: { formId: string; reason: 'idle' | 'unauthorized' | 'mismatch' }];
 }
 
 export type FormBuilderEventName = keyof FormBuilderEvents;

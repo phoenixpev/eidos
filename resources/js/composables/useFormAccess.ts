@@ -11,46 +11,29 @@ import {
     type MaybeRefOrGetter,
     type Ref,
 } from 'vue';
-import { getCsrfHeaders, isAbortError } from '../engine/http';
-import { sanitizeSameOriginUrl } from '../engine/urlSafety';
 import {
+    CONTEXT_TOKEN_HEADER,
     FORM_BUILDER_HEADER,
-    FORM_CONTEXT_HEADER,
-    type BotPayload,
-} from './useBotDetection';
+    getCsrfHeaders,
+    isAbortError,
+} from '../engine/http';
+import { sanitizeSameOriginUrl } from '../engine/urlSafety';
+import type {
+    FormAccessGateName,
+    FormAccessGateState,
+    FormAccessSchema,
+    ResendInvitationResult,
+    UnlockResult,
+} from '../types/access-and-safety';
+import type { BotPayload } from '../types/bot-detection';
 
-export type FormAccessGateState = 'locked' | 'denied';
-export type FormAccessGateName = 'password' | 'invitation' | (string & {});
-
-export interface FormAccessSchema {
-    state: FormAccessGateState;
-    gate: FormAccessGateName;
-    reason: string | null;
-    title: string;
-    message: string;
-    unlockEndpoint?: string | null;
-    lockedUntil?: string | null;
-    invitationResendEndpoint?: string | null;
-}
-
-export interface UnlockResult {
-    granted: boolean;
-    reload?: boolean;
-    schema?: Record<string, unknown>;
-    csrfToken?: string;
-    attemptsRemaining?: number | null;
-    lockedUntil?: string | null;
-    retryAfterSeconds?: number | null;
-    errorCode?: string | null;
-    message?: string | null;
-}
-
-export interface ResendInvitationResult {
-    accepted: boolean;
-    message: string;
-    errorCode?: string | null;
-    retryAfterSeconds?: number | null;
-}
+export type {
+    FormAccessGateName,
+    FormAccessGateState,
+    FormAccessSchema,
+    ResendInvitationResult,
+    UnlockResult,
+};
 
 export interface UseFormAccessOptions {
     contextToken?: MaybeRefOrGetter<string | null | undefined>;
@@ -224,7 +207,7 @@ export function useFormAccess(
             'X-Requested-With': 'XMLHttpRequest',
             [FORM_BUILDER_HEADER]: '1',
             ...getCsrfHeaders(),
-            ...(contextToken ? { [FORM_CONTEXT_HEADER]: contextToken } : {}),
+            ...(contextToken ? { [CONTEXT_TOKEN_HEADER]: contextToken } : {}),
         };
     }
 

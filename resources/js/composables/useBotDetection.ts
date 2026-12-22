@@ -11,218 +11,73 @@ import {
     type Ref,
 } from 'vue';
 import {
+    BOT_CLEARANCE_HEADER,
+    CONTEXT_TOKEN_HEADER,
+    FORM_BUILDER_HEADER,
     FormHttpError,
     formFetch,
     isAbortError,
     type FormFetchOptions,
 } from '../engine/http';
 import { sanitizeSameOriginUrl } from '../engine/urlSafety';
-import type { FormSchema } from '../types';
+import type {
+    BotClientDriver,
+    BotClientError,
+    BotClientStatus,
+    BotConsentAdapter,
+    BotConsentDescriptor,
+    BotDetectionSchema,
+    BotDetectorDescriptor,
+    BotDetectorPayload,
+    BotDisclosure,
+    BotDisclosureLink,
+    BotDriverContext,
+    BotDriverLoader,
+    BotEndpoint,
+    BotErrorDetails,
+    BotFormErrorCode,
+    BotPayload,
+    BotProtectionMode,
+    BotStepUpDescriptor,
+    FakeDescriptor,
+    HcaptchaDescriptor,
+    HoneypotDescriptor,
+    RecaptchaDescriptor,
+    TurnstileDescriptor,
+} from '../types/bot-detection';
+import type { FormSchema } from '../types/schema';
 
-export const BOT_CLEARANCE_HEADER = 'X-Form-Bot-Clearance' as const;
-export const FORM_BUILDER_HEADER = 'X-Form-Builder' as const;
-export const FORM_CONTEXT_HEADER = 'X-Form-Context' as const;
+export { BOT_CLEARANCE_HEADER, CONTEXT_TOKEN_HEADER, FORM_BUILDER_HEADER };
 
-export type BotEndpoint =
-    | 'submit'
-    | 'verify'
-    | 'drafts'
-    | 'autosave'
-    | 'uploads'
-    | 'options'
-    | 'submission_lookup'
-    | 'guest_resume'
-    | 'otp_send'
-    | 'access_unlock'
-    | 'invitation_resend'
-    | 'address'
-    | 'payments'
-    | 'capacity_hold'
-    | 'quiz_attempt'
-    | (string & {});
-
-export type BotProtectionMode = 'token' | 'clearance' | 'off';
-
-export type BotClientStatus =
-    | 'idle'
-    | 'consent-required'
-    | 'loading'
-    | 'ready'
-    | 'executing'
-    | 'challenge'
-    | 'verified'
-    | 'expired'
-    | 'error';
-
-export type BotClientError =
-    | 'script_blocked'
-    | 'timeout'
-    | 'network'
-    | 'consent_denied'
-    | 'expired'
-    | 'unknown';
-
-export type BotFormErrorCode =
-    | 'bot_check_failed'
-    | 'bot_challenge_required'
-    | 'bot_clearance_required'
-    | 'bot_unavailable'
-    | 'bot_unavailable_client';
-
-export type BotDetectorPayload =
-    | {
-          driver: 'recaptcha' | 'turnstile' | 'hcaptcha';
-          token: string | null;
-          action?: string;
-          error?: BotClientError;
-      }
-    | {
-          driver: 'honeypot';
-          value: string;
-          nonce: string;
-          proof: string | null;
-      }
-    | {
-          driver: 'fake';
-          token: string;
-      }
-    | {
-          driver: string;
-          [key: string]: unknown;
-      };
-
-export interface BotPayload {
-    v: 1;
-    detectors: Record<string, BotDetectorPayload>;
-    stepUp?: BotDetectorPayload & { name: string };
-}
-
-export interface BotDisclosureLink {
-    label: string;
-    url: string;
-}
-
-export interface BotDisclosure {
-    key: string;
-    text: string;
-    links: BotDisclosureLink[];
-}
-
-export interface BotConsentDescriptor {
-    required: true;
-    category: string;
-    provider: string;
-}
-
-export interface BotConsentAdapter {
-    granted: (category: string) => boolean | Promise<boolean>;
-    request: (category: string, provider: string) => Promise<boolean>;
-    subscribe?: (cb: () => void) => () => void;
-}
-
-interface DescriptorBase {
-    name: string;
-    driver: string;
-    headless?: boolean;
-}
-
-export interface HoneypotDescriptor extends DescriptorBase {
-    driver: 'honeypot';
-    fieldName: string;
-    nonce: string;
-    jsProof: { enabled: boolean; difficulty: number };
-}
-
-export interface RecaptchaDescriptor extends DescriptorBase {
-    driver: 'recaptcha';
-    version: 'v3' | 'v2_checkbox' | 'v2_invisible' | 'enterprise';
-    enterpriseKeyType?: 'score' | 'checkbox';
-    siteKey: string;
-    scriptSrc: string;
-    actions?: Partial<Record<BotEndpoint, string>>;
-    render: {
-        badge: 'bottomright' | 'bottomleft' | 'inline' | 'hidden';
-        theme: 'light' | 'dark' | 'auto';
-        size: 'normal' | 'compact' | 'invisible';
-        isolated: boolean;
-    };
-}
-
-export interface TurnstileDescriptor extends DescriptorBase {
-    driver: 'turnstile';
-    siteKey: string;
-    scriptSrc: string;
-    actions?: Partial<Record<BotEndpoint, string>>;
-    render: {
-        theme: 'light' | 'dark' | 'auto';
-        appearance: 'always' | 'execute' | 'interaction-only';
-    };
-}
-
-export interface HcaptchaDescriptor extends DescriptorBase {
-    driver: 'hcaptcha';
-    siteKey: string;
-    scriptSrc: string;
-    render: {
-        theme: 'light' | 'dark' | 'auto';
-        size: 'normal' | 'compact' | 'invisible';
-    };
-}
-
-export interface FakeDescriptor extends DescriptorBase {
-    driver: 'fake';
-    token: string;
-}
-
-export type BotDetectorDescriptor =
-    | HoneypotDescriptor
-    | RecaptchaDescriptor
-    | TurnstileDescriptor
-    | HcaptchaDescriptor
-    | FakeDescriptor
-    | (DescriptorBase & Record<string, unknown>);
-
-export type BotStepUpDescriptor = BotDetectorDescriptor & { autoResubmit: boolean };
-
-export interface BotDetectionSchema {
-    version: 1;
-    endpoints: Partial<Record<BotEndpoint, BotProtectionMode>>;
-    verifyEndpoint: string | null;
-    load: 'eager' | 'interaction' | 'submit';
-    clientTimeoutMs: number;
-    detectors: BotDetectorDescriptor[];
-    stepUp: BotStepUpDescriptor | null;
-    disclosure: BotDisclosure | null;
-    consent: BotConsentDescriptor | null;
-}
+export type {
+    BotClientDriver,
+    BotClientError,
+    BotClientStatus,
+    BotConsentAdapter,
+    BotConsentDescriptor,
+    BotDetectionSchema,
+    BotDetectorDescriptor,
+    BotDetectorPayload,
+    BotDisclosure,
+    BotDisclosureLink,
+    BotDriverContext,
+    BotDriverLoader,
+    BotEndpoint,
+    BotErrorDetails,
+    BotFormErrorCode,
+    BotPayload,
+    BotProtectionMode,
+    BotStepUpDescriptor,
+    FakeDescriptor,
+    HcaptchaDescriptor,
+    HoneypotDescriptor,
+    RecaptchaDescriptor,
+    TurnstileDescriptor,
+};
 
 export type FormSchemaWithBotDetection = FormSchema & {
     botDetection?: BotDetectionSchema | null;
 };
-
-export interface BotDriverContext {
-    formId: string;
-    nonce: string | null;
-    locale: string;
-    colorScheme: 'light' | 'dark';
-    onStatus: (status: BotClientStatus) => void;
-    onToken: (token: string | null) => void;
-}
-
-export interface BotClientDriver {
-    load: (descriptor: BotDetectorDescriptor, ctx: BotDriverContext) => Promise<void>;
-    payload: (endpoint: BotEndpoint) => Promise<BotDetectorPayload>;
-    render?: (el: HTMLElement) => Promise<void>;
-    reset?: () => void;
-    destroy?: () => void;
-}
-
-export type BotDriverLoader = () => Promise<BotClientDriver>;
-
-export interface BotErrorDetails {
-    reason?: string;
-    message?: string;
-}
 
 export interface UseBotDetectionOptions {
     cspNonce?: string | null;
@@ -743,7 +598,7 @@ export function useBotDetection(
         return task;
     }
 
-    function load(): Promise<void> {
+    function loadInternal(skipConsentCheck: boolean): Promise<void> {
         if (disposed || !enabled.value) {
             return Promise.resolve();
         }
@@ -760,7 +615,10 @@ export function useBotDetection(
         const timeoutMs = cfg.clientTimeoutMs > 0 ? cfg.clientTimeoutMs : DEFAULT_CLIENT_TIMEOUT_MS;
         const task = (async (): Promise<void> => {
             const hasRemote = cfg.detectors.some((d) => !isLocalDriver(d.driver));
-            const remoteAllowed = !hasRemote || (await checkConsentGranted());
+            const remoteAllowed =
+                !hasRemote ||
+                (skipConsentCheck && consentGrantedState === true) ||
+                (await checkConsentGranted());
 
             if (!remoteAllowed) {
                 status.value = 'consent-required';
@@ -796,6 +654,10 @@ export function useBotDetection(
         return task;
     }
 
+    function load(): Promise<void> {
+        return loadInternal(false);
+    }
+
     async function grantConsent(): Promise<boolean> {
         const consentCfg = consent.value;
         if (!consentCfg || !options.consent) {
@@ -810,7 +672,7 @@ export function useBotDetection(
                 error.value = null;
                 errorMessage.value = null;
                 loadPromise = null;
-                await load();
+                await loadInternal(true);
             } else {
                 status.value = 'consent-required';
             }
@@ -1030,7 +892,7 @@ export function useBotDetection(
             const token = contextToken.value;
             const requestHeaders: Record<string, string> = {
                 [FORM_BUILDER_HEADER]: '1',
-                ...(token ? { [FORM_CONTEXT_HEADER]: token } : {}),
+                ...(token ? { [CONTEXT_TOKEN_HEADER]: token } : {}),
             };
 
             const body: Record<string, unknown> = {
@@ -1124,6 +986,7 @@ export function useBotDetection(
             };
             return await formFetch<T>(url, {
                 ...fetchOptions,
+                botClearance: clearance,
                 headers,
             });
         };

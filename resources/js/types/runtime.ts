@@ -1,4 +1,6 @@
 import type { ComputedRef, DeepReadonly, Ref } from 'vue';
+import type { UseBotDetection } from '../composables/useBotDetection';
+import type { UseSessionRecoveryReturn } from '../composables/useSessionRecovery';
 import type { FormBuilderEvents } from './events';
 import type {
     ActionableErrorPayload,
@@ -7,6 +9,7 @@ import type {
     DraftRecord,
     DraftSummary,
     FieldSchema,
+    FormAccessSchema,
     FormAvailabilityState,
     FormReceiptPayload,
     FormReviewsConfig,
@@ -405,4 +408,10 @@ export interface FormBuilderRuntime {
         status: ReviewCommentStatus,
     ) => Promise<ReviewCommentItem | null>;
     announceEditing?: (fieldPath: string | null) => void;
+    botDetection?: UseBotDetection;
+    sessionRecovery?: UseSessionRecoveryReturn;
+    verificationTokens?: Readonly<Ref<Record<string, string>>>;
+    setVerificationToken?: (fieldPath: string, token: string | null) => void;
+    access?: ComputedRef<FormAccessSchema | null>;
+    isFieldMasked?: (fieldPath: string) => boolean;
 }
