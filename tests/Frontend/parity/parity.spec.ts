@@ -17,10 +17,13 @@ import { canonicalNumberToString } from '@/engine/numbers';
 import { normalizeValue } from '@/engine/values';
 import { ENGINE_VERSION } from '@/engine/version';
 import type {
+    ContextScalar,
+    ContextValue,
     EngineJsonValue,
     EvaluationContext,
     EvaluationScope,
     LookupTableSpec,
+    SchemaVariables,
 } from '@/types/engine';
 import type {
     ParityCase,
@@ -115,6 +118,45 @@ function buildScopeChain(rowPath: string): EvaluationScope {
     return scope ?? { rowPath, index: 0 };
 }
 
+function isContextScalar(value: EngineJsonValue): value is ContextScalar {
+    return (
+        value === null ||
+        typeof value === 'string' ||
+        typeof value === 'number' ||
+        typeof value === 'boolean'
+    );
+}
+
+function toContextMap(
+    source?: Record<string, EngineJsonValue>,
+): Record<string, ContextValue> {
+    const out: Record<string, ContextValue> = {};
+    if (source === undefined) {
+        return out;
+    }
+    for (const [key, value] of Object.entries(source)) {
+        if (isContextScalar(value)) {
+            out[key] = value;
+        } else if (Array.isArray(value)) {
+            out[key] = value.map((item) => (isContextScalar(item) ? item : null));
+        } else {
+            out[key] = null;
+        }
+    }
+    return out;
+}
+
+function toVariables(raw?: ParityEnv['variables']): SchemaVariables {
+    const userVars = toContextMap(raw?.user);
+    return {
+        context: toContextMap(raw?.context),
+        user: {
+            ...userVars,
+            authenticated: userVars.authenticated === true,
+        },
+    };
+}
+
 function buildContext(state: Record<string, EngineJsonValue>, env: ParityEnv): EvaluationContext {
     const hiddenSet = new Set(env.hidden ?? []);
     const nowMs = Date.parse(env.now ?? '2026-01-15T12:00:00.000Z');
@@ -142,13 +184,7 @@ function buildContext(state: Record<string, EngineJsonValue>, env: ParityEnv): E
         state,
         scope: env.scope !== undefined ? buildScopeChain(env.scope.row) : undefined,
         computed: env.computed ?? {},
-        variables: {
-            context: env.variables?.context ?? {},
-            user: {
-                authenticated: false,
-                ...(env.variables?.user ?? {}),
-            },
-        },
+        variables: toVariables(env.variables),
         lookupTables,
         serverFlags: env.serverFlags ?? {},
         isHidden: (concretePath: string): boolean => hiddenSet.has(concretePath),
@@ -290,6 +326,7 @@ function runSingleCase(entry: LoadedParityEntry): string | null {
             inRowScope: ctx.scope !== undefined,
             lookupTables: ctx.lookupTables,
             serverOnlyTables,
+            knownReferences: env.knownReferences,
         });
         const actual = evaluateFormulaAst(ast, ctx);
 
