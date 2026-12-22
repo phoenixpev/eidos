@@ -23,4 +23,16 @@ enum Operator: string
     case StartsWith = 'starts_with';
     case EndsWith = 'ends_with';
     case Regex = 'regex';
+    case Before = 'before';
+    case After = 'after';
+    case OnOrBefore = 'on_or_before';
+    case OnOrAfter = 'on_or_after';
+    case WithinLastDays = 'within_last_days';
+    case WithinNextDays = 'within_next_days';
+    case Between = 'between';
+    case LengthEq = 'length_eq';
+    case LengthGt = 'length_gt';
+    case LengthGte = 'length_gte';
+    case LengthLt = 'length_lt';
+    case LengthLte = 'length_lte';
 }
