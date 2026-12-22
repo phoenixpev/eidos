@@ -9,6 +9,7 @@ use Eidos\Forms\Contracts\TempUploadRepositoryContract;
 use Eidos\Forms\Enums\TempUploadStatus;
 use Eidos\Forms\Models\TempUpload;
 use Eidos\Forms\Persistence\TempUploadLedger;
+use Eidos\Forms\Support\TenantContext;
 use Illuminate\Console\Command;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\Eloquent\Builder as EloquentBuilder;
@@ -27,7 +28,10 @@ final class QuarantineCommand extends Command
     protected $signature = 'form-builder:quarantine
         {action=list : Action to perform (list, purge, delete)}
         {--id= : Specific quarantined upload ULID to delete}
-        {--older-than= : Override retention days for purge}';
+        {--older-than= : Override retention days for purge}
+        {--tenant= : Filter quarantined uploads by tenant ID}
+        {--since= : Filter quarantined uploads scanned at or after this ISO date/time}
+        {--reveal-names : Decrypt and display original filenames}';
 
     protected $description = 'Inspect, purge, or delete quarantined form uploads without exposing filenames';
 
@@ -52,19 +56,60 @@ final class QuarantineCommand extends Command
 
     private function handleList(TempUploadRepositoryContract $ledger): int
     {
-        $rows = $this->newQuery($ledger)
-            ->select([
-                'id',
-                'tenant_id',
-                'form_key',
-                'field_path',
-                'scan_driver',
-                'scan_signatures',
-                'size',
-                'checksum_sha256',
-                'scanned_at',
-            ])
-            ->where('status', TempUploadStatus::Quarantined->value)
+        $rawTenant = $this->option('tenant');
+        $tenantFilter = null;
+        if (is_string($rawTenant) && trim($rawTenant) !== '') {
+            try {
+                $tenantFilter = TenantContext::normalize($rawTenant);
+            } catch (Throwable) {
+                $this->error('The --tenant option contains an invalid tenant identifier.');
+
+                return self::FAILURE;
+            }
+        }
+
+        $rawSince = $this->option('since');
+        $sinceCutoff = null;
+        if (is_string($rawSince) && trim($rawSince) !== '') {
+            try {
+                $sinceCutoff = CarbonImmutable::parse(trim($rawSince), 'UTC')->utc()->toDateTimeString();
+            } catch (Throwable) {
+                $this->error('The --since option must be a valid date or datetime string.');
+
+                return self::FAILURE;
+            }
+        }
+
+        $revealNames = (bool) $this->option('reveal-names');
+
+        $columns = [
+            'id',
+            'tenant_id',
+            'form_key',
+            'field_path',
+            'scan_driver',
+            'scan_signatures',
+            'size',
+            'checksum_sha256',
+            'scanned_at',
+        ];
+        if ($revealNames) {
+            $columns[] = 'original_name';
+        }
+
+        $baseQuery = $this->newQuery($ledger)
+            ->where('status', TempUploadStatus::Quarantined->value);
+
+        if ($tenantFilter !== null) {
+            $baseQuery->where('tenant_id', $tenantFilter);
+        }
+
+        if ($sinceCutoff !== null) {
+            $this->applyQuarantineSince($baseQuery->getQuery(), $sinceCutoff);
+        }
+
+        $rows = (clone $baseQuery)
+            ->select($columns)
             ->orderByDesc('scanned_at')
             ->orderByDesc('id')
             ->limit(self::LIST_LIMIT)
@@ -76,14 +121,19 @@ final class QuarantineCommand extends Command
             return self::SUCCESS;
         }
 
-        /** @var list<array{0: string, 1: string, 2: string, 3: string, 4: string, 5: string, 6: string, 7: string, 8: string}> $tableRows */
+        $headers = ['ID', 'Tenant', 'Form', 'Field', 'Driver', 'Signatures', 'Size (bytes)', 'SHA-256', 'Scanned At'];
+        if ($revealNames) {
+            $headers[] = 'Filename';
+        }
+
+        /** @var list<list<string>> $tableRows */
         $tableRows = [];
         foreach ($rows as $row) {
             $signatures = is_array($row->scan_signatures) && $row->scan_signatures !== []
                 ? implode(', ', $row->scan_signatures)
                 : '-';
 
-            $tableRows[] = [
+            $entry = [
                 $row->id,
                 $row->tenant_id ?? '-',
                 $row->form_key,
@@ -94,17 +144,23 @@ final class QuarantineCommand extends Command
                 $row->checksum_sha256 ?? '-',
                 $row->scanned_at?->toIso8601String() ?? '-',
             ];
+
+            if ($revealNames) {
+                try {
+                    $name = $row->original_name;
+                    $entry[] = $name !== '' ? $name : '-';
+                } catch (Throwable) {
+                    $entry[] = '[unreadable]';
+                }
+            }
+
+            $tableRows[] = $entry;
         }
 
-        $this->table(
-            ['ID', 'Tenant', 'Form', 'Field', 'Driver', 'Signatures', 'Size (bytes)', 'SHA-256', 'Scanned At'],
-            $tableRows,
-        );
+        $this->table($headers, $tableRows);
 
         if ($rows->count() === self::LIST_LIMIT) {
-            $totalCount = $this->newQuery($ledger)
-                ->where('status', TempUploadStatus::Quarantined->value)
-                ->count();
+            $totalCount = (clone $baseQuery)->count();
 
             if ($totalCount > $rows->count()) {
                 $this->warn("Output truncated: showing {$rows->count()} of {$totalCount} quarantined upload(s).");
@@ -277,6 +333,19 @@ final class QuarantineCommand extends Command
         } catch (Throwable) {
             return false;
         }
+    }
+
+    private function applyQuarantineSince(QueryBuilder $query, string $sinceString): void
+    {
+        $query->where(static function (QueryBuilder $nested) use ($sinceString): void {
+            $nested->where(static function (QueryBuilder $withScanned) use ($sinceString): void {
+                $withScanned->whereNotNull('scanned_at')
+                    ->where('scanned_at', '>=', $sinceString);
+            })->orWhere(static function (QueryBuilder $withoutScanned) use ($sinceString): void {
+                $withoutScanned->whereNull('scanned_at')
+                    ->where('updated_at', '>=', $sinceString);
+            });
+        });
     }
 
     private function applyQuarantineCutoff(QueryBuilder $query, string $cutoffString): void
