@@ -7,6 +7,7 @@ import {
     shallowRef,
     toValue,
     watch,
+    type DeepReadonly,
     type MaybeRefOrGetter,
 } from 'vue';
 import { formFetch, isAbortError } from '../engine/http';
@@ -68,12 +69,17 @@ function toSelectedScalarArray(
     return [];
 }
 
-function cloneTree(items: readonly TreeOptionItem[]): TreeOptionItem[] {
-    return items.map((item) => ({
+function cloneNode(item: DeepReadonly<TreeOptionItem>): TreeOptionItem {
+    return {
         ...item,
+        meta: item.meta ? { ...item.meta } : undefined,
         children: item.children ? cloneTree(item.children) : item.children,
         path: item.path ? item.path.map((seg) => ({ ...seg })) : item.path,
-    }));
+    };
+}
+
+function cloneTree(items: readonly DeepReadonly<TreeOptionItem>[]): TreeOptionItem[] {
+    return items.map(cloneNode);
 }
 
 function collectInitialExpandedKeys(
@@ -183,7 +189,7 @@ function attachChildrenToNode(
     });
 }
 
-function isNodeBranch(node: TreeOptionItem): boolean {
+function isNodeBranch(node: DeepReadonly<TreeOptionItem>): boolean {
     if (node.hasChildren === true) {
         return true;
     }
@@ -350,7 +356,7 @@ export function useTreeOptions(options: UseTreeOptionsOptions) {
         }
     }
 
-    function isNodeSelectable(node: TreeOptionItem): boolean {
+    function isNodeSelectable(node: DeepReadonly<TreeOptionItem>): boolean {
         if (node.disabled === true || node.selectable === false) {
             return false;
         }
@@ -572,15 +578,18 @@ export function useTreeOptions(options: UseTreeOptionsOptions) {
         options.onUpdateValue?.(next);
     }
 
-    function pinItem(item: TreeOptionItem): void {
+    function pinItem(item: DeepReadonly<TreeOptionItem>): void {
         const key = toNodeKey(item.value);
         if (pinnedItems.value.some((existing) => toNodeKey(existing.value) === key)) {
             return;
         }
-        pinnedItems.value = [...pinnedItems.value, item];
+        pinnedItems.value = [...pinnedItems.value, cloneNode(item)];
     }
 
-    function findCheckedAncestorKey(key: string, node?: TreeOptionItem): string | null {
+    function findCheckedAncestorKey(
+        key: string,
+        node?: DeepReadonly<TreeOptionItem>,
+    ): string | null {
         const idx = nodeIndex.value;
         let current = idx.get(key)?.parentKey ?? null;
         while (current !== null) {
@@ -739,10 +748,10 @@ export function useTreeOptions(options: UseTreeOptionsOptions) {
         }
     }
 
-    async function toggle(itemOrValue: TreeOptionItem | string | number): Promise<void> {
+    async function toggle(itemOrValue: DeepReadonly<TreeOptionItem> | string | number): Promise<void> {
         const rawValue = typeof itemOrValue === 'object' ? itemOrValue.value : itemOrValue;
         const key = toStringKey(rawValue);
-        const node =
+        const node: DeepReadonly<TreeOptionItem> | undefined =
             typeof itemOrValue === 'object'
                 ? itemOrValue
                 : itemLookupByStringKey.value.get(key);
