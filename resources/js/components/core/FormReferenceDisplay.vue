@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, shallowRef, watch } from 'vue';
+import { nextTick, onBeforeUnmount, shallowRef, watch } from 'vue';
 import { cn } from '../../engine/cn';
 import { ACTION_VARIANT_CLASSES } from '../../engine/theme';
 
@@ -27,12 +27,24 @@ const emit = defineEmits<{
 const copied = shallowRef(false);
 const announcement = shallowRef('');
 let resetTimer: ReturnType<typeof setTimeout> | null = null;
+let unmounted = false;
 
 function clearResetTimer(): void {
     if (resetTimer !== null) {
         clearTimeout(resetTimer);
         resetTimer = null;
     }
+}
+
+async function setAnnouncement(message: string, expectedValue: string): Promise<void> {
+    if (announcement.value !== '') {
+        announcement.value = '';
+        await nextTick();
+        if (unmounted || expectedValue !== props.reference) {
+            return;
+        }
+    }
+    announcement.value = message;
 }
 
 function scheduleReset(): void {
@@ -56,6 +68,8 @@ function legacyCopyFallback(text: string): boolean {
     const textarea = document.createElement('textarea');
     textarea.value = text;
     textarea.setAttribute('readonly', '');
+    textarea.setAttribute('aria-hidden', 'true');
+    textarea.tabIndex = -1;
     textarea.style.position = 'fixed';
     textarea.style.top = '-9999px';
     textarea.style.left = '-9999px';
@@ -101,20 +115,35 @@ async function handleCopy(): Promise<void> {
     }
     try {
         const succeeded = await copyText(value);
+        if (unmounted || value !== props.reference) {
+            return;
+        }
         if (succeeded) {
             copied.value = true;
-            announcement.value = props.copiedText;
+            await setAnnouncement(props.copiedText, value);
+            if (unmounted || value !== props.reference) {
+                return;
+            }
             emit('copied', value);
             scheduleReset();
         } else {
             copied.value = false;
-            announcement.value = 'Could not copy reference';
+            await setAnnouncement('Could not copy reference', value);
+            if (unmounted || value !== props.reference) {
+                return;
+            }
             emit('copyError', new Error('Clipboard copy is not available.'));
             scheduleReset();
         }
     } catch (error) {
+        if (unmounted || value !== props.reference) {
+            return;
+        }
         copied.value = false;
-        announcement.value = 'Could not copy reference';
+        await setAnnouncement('Could not copy reference', value);
+        if (unmounted || value !== props.reference) {
+            return;
+        }
         emit('copyError', error);
         scheduleReset();
     }
@@ -130,6 +159,7 @@ watch(
 );
 
 onBeforeUnmount(() => {
+    unmounted = true;
     clearResetTimer();
 });
 </script>

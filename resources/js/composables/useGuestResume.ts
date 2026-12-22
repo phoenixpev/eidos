@@ -19,6 +19,7 @@ import {
 } from '../engine/path';
 import { sanitizeSameOriginUrl } from '../engine/urlSafety';
 import { REPEATER_COMPONENTS } from '../registry/constants';
+import type { BotPayload, BotProtectionMode } from '../types/bot-detection';
 import type {
     GuestResumeConfig,
     GuestResumeIssuePayload,
@@ -50,6 +51,9 @@ export interface UseGuestResumeOptions {
     schemaNodes?: MaybeRefOrGetter<readonly SchemaNode[] | null | undefined>;
     returnUrl?: MaybeRefOrGetter<string | null | undefined>;
     botClearance?: MaybeRefOrGetter<string | null | undefined>;
+    getBotMode?: () => BotProtectionMode;
+    getBotPayload?: () => Promise<BotPayload | null>;
+    getBotClearance?: () => Promise<string | null>;
     fetchImpl?: typeof fetch;
     onSessionExpires?: (expiresAtMs: number) => void;
     onSent?: (response: GuestResumeIssueResponse) => void;
@@ -63,12 +67,12 @@ export interface GuestResumeSendOptions {
     returnUrl?: string | null;
     timezone?: string | null;
     botClearance?: string | null;
-    botPayload?: Record<string, unknown> | null;
+    botPayload?: BotPayload | Record<string, unknown> | null;
 }
 
 export interface GuestResumeResendOptions {
     botClearance?: string | null;
-    botPayload?: Record<string, unknown> | null;
+    botPayload?: BotPayload | Record<string, unknown> | null;
 }
 
 export interface UseGuestResumeReturn {
@@ -181,8 +185,14 @@ function collectDraftExcludedPaths(nodes: readonly SchemaNode[]): string[] {
 
 function extractValidationErrorMessage(error: FormHttpError, fallback: string): string {
     if (isPlainObject(error.payload)) {
-        const errors = error.payload.errors;
-        if (isPlainObject(errors)) {
+        const details = isPlainObject(error.payload.details) ? error.payload.details : null;
+        const errors =
+            details && isPlainObject(details.errors)
+                ? details.errors
+                : isPlainObject(error.payload.errors)
+                  ? error.payload.errors
+                  : null;
+        if (errors) {
             const emailErrors = errors.email;
             if (Array.isArray(emailErrors)) {
                 const first = emailErrors.find(
@@ -366,23 +376,41 @@ export function useGuestResume(options: UseGuestResumeOptions = {}): UseGuestRes
                 ? sendOptions.lastActiveStep
                 : (options.getActiveStep?.() ?? null);
 
-        const body: GuestResumeIssuePayload = {
-            ...(sendOptions.botPayload ? sendOptions.botPayload : {}),
-            ...(contextToken ? { contextToken } : {}),
-            ...(trimmedEmail.length > 0 ? { email: trimmedEmail } : {}),
-            values: sanitizedValues,
-            returnUrl: safeReturnUrl,
-            ...(lastActiveStep !== null ? { lastActiveStep } : {}),
-            ...(timezone ? { timezone } : {}),
-            reminderConsent: sendOptions.reminderConsent === true,
-        };
-
         try {
+            let resolvedBotPayload: Record<string, unknown> | BotPayload | null =
+                sendOptions.botPayload ?? null;
+            let resolvedBotClearance: string | null =
+                sendOptions.botClearance ?? toValue(options.botClearance) ?? null;
+
+            if (sendOptions.botPayload === undefined && sendOptions.botClearance === undefined) {
+                const botMode = options.getBotMode?.() ?? 'off';
+                if (botMode === 'token' && options.getBotPayload) {
+                    resolvedBotPayload = await options.getBotPayload();
+                } else if (botMode === 'clearance' && options.getBotClearance) {
+                    resolvedBotClearance = await options.getBotClearance();
+                }
+            }
+
+            if (disposed || seq !== requestSeq || controller.signal.aborted) {
+                return null;
+            }
+
+            const body: GuestResumeIssuePayload = {
+                ...(resolvedBotPayload ? { _fb_bot: resolvedBotPayload } : {}),
+                ...(contextToken ? { contextToken } : {}),
+                ...(trimmedEmail.length > 0 ? { email: trimmedEmail } : {}),
+                values: sanitizedValues,
+                returnUrl: safeReturnUrl,
+                ...(lastActiveStep !== null ? { lastActiveStep } : {}),
+                ...(timezone ? { timezone } : {}),
+                reminderConsent: sendOptions.reminderConsent === true,
+            };
+
             const response = await formFetch<GuestResumeIssueResponse>(endpoint, {
                 method: 'POST',
                 body,
                 contextToken,
-                botClearance: sendOptions.botClearance ?? toValue(options.botClearance) ?? null,
+                botClearance: resolvedBotClearance,
                 locale: toValue(options.locale) ?? null,
                 signal: controller.signal,
                 fetchImpl: options.fetchImpl,
@@ -457,18 +485,37 @@ export function useGuestResume(options: UseGuestResumeOptions = {}): UseGuestRes
         errorCode.value = null;
 
         const contextToken = toValue(options.contextToken) ?? null;
-        const body: GuestResumeResendPayload = {
-            ...(resendOptions.botPayload ? resendOptions.botPayload : {}),
-            ...(contextToken ? { contextToken } : {}),
-            email: trimmedEmail,
-        };
 
         try {
+            let resolvedBotPayload: Record<string, unknown> | BotPayload | null =
+                resendOptions.botPayload ?? null;
+            let resolvedBotClearance: string | null =
+                resendOptions.botClearance ?? toValue(options.botClearance) ?? null;
+
+            if (resendOptions.botPayload === undefined && resendOptions.botClearance === undefined) {
+                const botMode = options.getBotMode?.() ?? 'off';
+                if (botMode === 'token' && options.getBotPayload) {
+                    resolvedBotPayload = await options.getBotPayload();
+                } else if (botMode === 'clearance' && options.getBotClearance) {
+                    resolvedBotClearance = await options.getBotClearance();
+                }
+            }
+
+            if (disposed || seq !== requestSeq || controller.signal.aborted) {
+                return null;
+            }
+
+            const body: GuestResumeResendPayload = {
+                ...(resolvedBotPayload ? { _fb_bot: resolvedBotPayload } : {}),
+                ...(contextToken ? { contextToken } : {}),
+                email: trimmedEmail,
+            };
+
             const response = await formFetch<GuestResumeResendResponse>(endpoint, {
                 method: 'POST',
                 body,
                 contextToken,
-                botClearance: resendOptions.botClearance ?? toValue(options.botClearance) ?? null,
+                botClearance: resolvedBotClearance,
                 locale: toValue(options.locale) ?? null,
                 signal: controller.signal,
                 fetchImpl: options.fetchImpl,
@@ -493,14 +540,28 @@ export function useGuestResume(options: UseGuestResumeOptions = {}): UseGuestRes
         }
     }
 
+    function clearTransientState(): void {
+        status.value = 'idle';
+        errorMessage.value = null;
+        errorCode.value = null;
+        responseMessage.value = null;
+        resumeUrl.value = null;
+    }
+
     function openDialog(): void {
         if (disposed) {
             return;
         }
+        clearTransientState();
         open.value = true;
     }
 
     function closeDialog(): void {
+        if (status.value === 'sending') {
+            requestSeq += 1;
+            abortInFlight();
+            clearTransientState();
+        }
         open.value = false;
     }
 

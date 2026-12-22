@@ -1,10 +1,16 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import { useOptionalFormRuntime } from '../../composables/context';
 import { cn } from '../../engine/cn';
 import type { FieldComponentProps } from '../../types';
 import FieldWrapper from './shared/FieldWrapper.vue';
 
 const props = defineProps<FieldComponentProps<string | null>>();
+const runtime = useOptionalFormRuntime();
+const isNativeOff = computed(() => runtime?.schema.value.validation?.validationMode === 'off');
+const nativeRequired = computed<boolean | undefined>(() =>
+    isNativeOff.value ? undefined : (props.nativeAttrs?.required ?? props.required),
+);
 
 const emit = defineEmits<{
     'update:modelValue': [value: string | null];
@@ -69,12 +75,14 @@ function handleInput(event: Event): void {
                     :name="field.path"
                     type="datetime-local"
                     :value="normalizedValue"
-                    :min="min"
-                    :max="max"
-                    :step="step"
+                    :min="props.nativeAttrs?.min ?? min"
+                    :max="props.nativeAttrs?.max ?? max"
+                    :step="props.nativeAttrs?.step ?? step"
                     :disabled="disabled"
                     :readonly="readonly"
-                    :required="required"
+                    :required="nativeRequired"
+                    :autocomplete="props.nativeAttrs?.autocomplete"
+                    :enterkeyhint="props.nativeAttrs?.enterkeyhint"
                     :aria-describedby="describedBy"
                     :aria-invalid="invalid"
                     :aria-required="ariaRequired"

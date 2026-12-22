@@ -35,7 +35,7 @@ import {
     MAX_WILDCARD_ITEMS,
     evaluateFormula,
 } from '../engine/evaluateFormula';
-import { evaluateFormulaV2 } from '../engine/formula';
+import { evaluateFormulaAst, parseFormula as parseFormulaV2 } from '../engine/formula';
 import {
     BOT_CLEARANCE_HEADER,
     CONTEXT_TOKEN_HEADER,
@@ -114,6 +114,8 @@ import type {
     FormState,
     FormSubmitMode,
     FormulaAst,
+    FormulaAstV2,
+    LookupTableSpec,
     OptionItem,
     PendingAutosaveRestore,
     PostSubmitBehavior,
@@ -688,9 +690,13 @@ function evaluateFormulaSafely(
         rowScope: RepeaterRowScope | null;
         variables: Record<string, unknown>;
         today: string;
+        context?: EvaluationContext;
     },
 ): unknown {
     try {
+        if (evalOptions.context) {
+            return evaluateFormula(ast, state, { context: evalOptions.context });
+        }
         return evaluateFormula(ast, state, evalOptions);
     } catch (err) {
         if (err instanceof FormulaError) {
@@ -700,9 +706,255 @@ function evaluateFormulaSafely(
     }
 }
 
+const MAX_FORMULA_AST_CACHE = 256;
+const parsedFormulaV2Cache = new Map<string, FormulaAstV2 | null>();
+
+function buildLookupTablesSignature(
+    lookupTables: Record<string, LookupTableSpec> | undefined,
+): string {
+    if (!lookupTables) {
+        return '';
+    }
+    const keys = Object.keys(lookupTables);
+    if (keys.length === 0) {
+        return '';
+    }
+    keys.sort();
+    return JSON.stringify(
+        keys.map((key) => [key, lookupTables[key]]),
+    );
+}
+
+function getCachedFormulaAstV2(
+    expression: string,
+    lookupTables: Record<string, LookupTableSpec> | undefined,
+): FormulaAstV2 | null {
+    const cacheKey = `${buildLookupTablesSignature(lookupTables)}\0${expression}`;
+    if (parsedFormulaV2Cache.has(cacheKey)) {
+        const hit = parsedFormulaV2Cache.get(cacheKey) ?? null;
+        parsedFormulaV2Cache.delete(cacheKey);
+        parsedFormulaV2Cache.set(cacheKey, hit);
+        return hit;
+    }
+
+    let parsed: FormulaAstV2 | null = null;
+    try {
+        parsed = parseFormulaV2(expression, { lookupTables });
+    } catch {
+        parsed = null;
+    }
+
+    if (parsedFormulaV2Cache.size >= MAX_FORMULA_AST_CACHE) {
+        const oldestKey = parsedFormulaV2Cache.keys().next().value;
+        if (oldestKey !== undefined) {
+            parsedFormulaV2Cache.delete(oldestKey);
+        }
+    }
+    parsedFormulaV2Cache.set(cacheKey, parsed);
+    return parsed;
+}
+
 function getCalculatedFormula(field: FieldSchema): string | null {
-    const raw: unknown = field.formula;
-    return typeof raw === 'string' && raw.trim().length > 0 ? raw : null;
+    return typeof field.formula === 'string' && field.formula.trim().length > 0
+        ? field.formula
+        : null;
+}
+
+interface IndexedVisibilityStep {
+    kind: 'container' | 'repeater' | 'block_container' | 'block_def' | 'field';
+    templatePath: string;
+    containerTemplatePath?: string;
+    typeKey?: string;
+    dataKey?: string;
+    blockType?: string;
+    condition: SchemaNode['conditions']['visible'];
+    anonKey?: string;
+}
+
+function buildVisibilityIndex(
+    nodes: readonly SchemaNode[],
+): Map<string, IndexedVisibilityStep[][]> {
+    const index = new Map<string, IndexedVisibilityStep[][]>();
+    let anonSeq = 0;
+
+    const addChain = (templatePath: string, chain: IndexedVisibilityStep[]): void => {
+        if (!templatePath) {
+            return;
+        }
+        const existing = index.get(templatePath);
+        if (existing) {
+            existing.push(chain);
+        } else {
+            index.set(templatePath, [chain]);
+        }
+    };
+
+    const resolveTemplateNodePath = (nodePath: string, scopePrefix: string): string => {
+        if (!nodePath) {
+            return '';
+        }
+        if (!scopePrefix) {
+            return nodePath.startsWith('$.') ? nodePath.slice(2) : nodePath;
+        }
+        const pseudoScope: RepeaterRowScope = {
+            path: scopePrefix,
+            index: 0,
+            row: {},
+            parent: null,
+        };
+        return resolveFieldModelPath(nodePath, pseudoScope);
+    };
+
+    const walk = (
+        list: readonly SchemaNode[],
+        scopePrefix: string,
+        ancestors: IndexedVisibilityStep[],
+    ): void => {
+        for (const node of list) {
+            if (node.nodeType === 'display') {
+                continue;
+            }
+            const templatePath = resolveTemplateNodePath(node.path, scopePrefix);
+            if (node.nodeType === 'field') {
+                const step: IndexedVisibilityStep = {
+                    kind: 'field',
+                    templatePath,
+                    condition: node.conditions.visible,
+                };
+                addChain(templatePath, [...ancestors, step]);
+                continue;
+            }
+
+            if (REPEATER_COMPONENTS.has(node.component)) {
+                const step: IndexedVisibilityStep = {
+                    kind: 'repeater',
+                    templatePath,
+                    condition: node.conditions.visible,
+                };
+                const nextChain = [...ancestors, step];
+                addChain(templatePath, nextChain);
+                if (templatePath) {
+                    addChain(`${templatePath}.*`, nextChain);
+                    walk(node.children, `${templatePath}.*`, nextChain);
+                } else {
+                    walk(node.children, scopePrefix, nextChain);
+                }
+                continue;
+            }
+
+            if (isBlockBuilderNode(node)) {
+                const { typeKey, dataKey } = getBlockBuilderKeys(node);
+                const containerStep: IndexedVisibilityStep = {
+                    kind: 'block_container',
+                    templatePath,
+                    condition: node.conditions.visible,
+                };
+                const containerChain = [...ancestors, containerStep];
+                addChain(templatePath, containerChain);
+                if (templatePath) {
+                    addChain(`${templatePath}.*`, containerChain);
+                }
+                for (const blockDef of getBlockDefinitions(node)) {
+                    const blockStep: IndexedVisibilityStep = {
+                        kind: 'block_def',
+                        templatePath: templatePath ? `${templatePath}.*` : '',
+                        containerTemplatePath: templatePath,
+                        typeKey,
+                        dataKey,
+                        blockType: blockDef.type,
+                        condition: blockDef.conditions.visible,
+                    };
+                    const blockChain = [...containerChain, blockStep];
+                    if (templatePath) {
+                        walk(blockDef.children, `${templatePath}.*.${dataKey}`, blockChain);
+                    } else {
+                        walk(blockDef.children, scopePrefix, blockChain);
+                    }
+                }
+                continue;
+            }
+
+            const anonKey = !templatePath ? `__anon_${++anonSeq}` : undefined;
+            const containerStep: IndexedVisibilityStep = {
+                kind: 'container',
+                templatePath,
+                condition: node.conditions.visible,
+                ...(anonKey !== undefined ? { anonKey } : {}),
+            };
+            const nextChain =
+                templatePath || node.conditions.visible !== null
+                    ? [...ancestors, containerStep]
+                    : ancestors;
+            if (templatePath) {
+                addChain(templatePath, nextChain);
+            }
+            walk(node.children, scopePrefix, nextChain);
+        }
+    };
+
+    walk(nodes, '', []);
+    return index;
+}
+
+function instantiateTemplatePath(
+    templatePath: string,
+    concreteSegments: readonly string[],
+): string {
+    if (!templatePath) {
+        return '';
+    }
+    const templateSegs = templatePath.split('.');
+    const count = Math.min(templateSegs.length, concreteSegments.length);
+    const out: string[] = [];
+    for (let i = 0; i < count; i += 1) {
+        const seg = templateSegs[i];
+        out.push(seg === '*' ? (concreteSegments[i] ?? '*') : (seg ?? ''));
+    }
+    return out.join('.');
+}
+
+function buildInitialServerFlags(schema: FormSchema): Record<string, boolean> {
+    const out: Record<string, boolean> = {};
+    const specs = schema.serverConditions;
+    if (!specs) {
+        return out;
+    }
+    for (const [key, spec] of Object.entries(specs)) {
+        if (!isSafeKey(key)) {
+            continue;
+        }
+        if (spec.scope) {
+            if (spec.values && isPlainObject(spec.values)) {
+                for (const [scopePath, val] of Object.entries(spec.values)) {
+                    if (typeof val === 'boolean') {
+                        out[`${key}@${scopePath}`] = val;
+                    }
+                }
+            }
+        } else if (typeof spec.value === 'boolean') {
+            out[key] = spec.value;
+        }
+    }
+    return out;
+}
+
+function findStepContainerByNameForLayout(
+    nodes: readonly SchemaNode[],
+    stepName: string,
+): ContainerSchema | null {
+    for (const node of nodes) {
+        if (node.nodeType !== 'container') {
+            continue;
+        }
+        if (node.component === 'step' && node.name === stepName) {
+            return node;
+        }
+        const nested = findStepContainerByNameForLayout(node.children, stepName);
+        if (nested) {
+            return nested;
+        }
+    }
+    return null;
 }
 
 function buildDefaultSchemaVariables(
@@ -817,6 +1069,7 @@ function computeDefaultFromValue(
     rowScope: RepeaterRowScope | null,
     variables: Record<string, unknown>,
     today: string,
+    context?: EvaluationContext,
 ): unknown {
     if (config.kind === 'formula') {
         return cloneValue(
@@ -824,6 +1077,7 @@ function computeDefaultFromValue(
                 rowScope,
                 variables,
                 today,
+                ...(context ? { context } : {}),
             }),
         );
     }
@@ -1447,6 +1701,7 @@ export function useFormBuilder(
     const maskedFieldPaths = computed<string[]>(() => {
         return collectExcludedPaths(schema.value.schema, (field) => Boolean(field.masked));
     });
+    const visibilityIndex = computed(() => buildVisibilityIndex(schema.value.schema));
     const redactedPaths = computed<ReadonlySet<string>>(() => {
         return new Set(
             collectExcludedPaths(
@@ -1454,7 +1709,7 @@ export function useFormBuilder(
                 (field) =>
                     Boolean(field.masked) ||
                     field.component === 'password' ||
-                    field.props.sensitive === true,
+                    field.props?.sensitive === true,
             ),
         );
     });
@@ -1716,19 +1971,37 @@ export function useFormBuilder(
     };
 
     let serverConditionsRef: ReturnType<typeof useServerConditions> | null = null;
+    const initialServerFlags = computed<Record<string, boolean>>(() =>
+        buildInitialServerFlags(schema.value),
+    );
 
     function buildEvaluationContext(
         rowScope: RepeaterRowScope | null = null,
         visiting: Set<string> = new Set(),
+        memo: Map<string, boolean> = new Map(),
+        computedOverride?: Record<string, unknown>,
+        stateOverride?: Record<string, unknown>,
+        cycleFlag?: { hit: boolean },
     ): EvaluationContext {
+        const activeState = stateOverride ?? values;
         return {
-            state: values,
+            state: activeState,
             scope: toEvaluationScope(rowScope),
-            computed: computedVariablesRef.value,
+            computed: computedOverride ?? computedVariablesRef.value,
             variables: variables.value,
             lookupTables: schema.value.lookupTables ?? {},
-            serverFlags: serverConditionsRef ? serverConditionsRef.flags : {},
-            isHidden: (concretePath: string) => isConcretePathHidden(concretePath, visiting),
+            serverFlags: serverConditionsRef
+                ? serverConditionsRef.flags
+                : initialServerFlags.value,
+            isHidden: (concretePath: string) =>
+                isConcretePathHidden(
+                    concretePath,
+                    visiting,
+                    memo,
+                    activeState,
+                    computedOverride,
+                    cycleFlag,
+                ),
             engine: {
                 timezone: schema.value.engine?.timezone ?? schema.value.ui.timezone ?? 'UTC',
                 locale: schema.value.engine?.locale ?? 'en',
@@ -1737,164 +2010,217 @@ export function useFormBuilder(
         };
     }
 
-    function evaluateNodeVisibilityForPath(
-        nodes: readonly SchemaNode[],
+    function evaluateVisibilityChain(
+        chain: readonly IndexedVisibilityStep[],
+        concreteSegments: readonly string[],
         targetPath: string,
-        parentVisible: boolean,
-        rowScope: RepeaterRowScope | null,
+        activeState: Record<string, unknown>,
         visiting: Set<string>,
+        memo: Map<string, boolean>,
+        computedOverride: Record<string, unknown> | undefined,
+        localCycle: { hit: boolean },
     ): boolean | null {
-        for (const node of nodes) {
-            if (node.nodeType === 'display') {
+        let currentScope: RepeaterRowScope | null = null;
+
+        for (let stepIdx = 0; stepIdx < chain.length; stepIdx += 1) {
+            const step = chain[stepIdx];
+            if (!step) {
                 continue;
             }
-            if (node.nodeType === 'container') {
-                const containerPath = rowScope
-                    ? resolveFieldModelPath(node.path, rowScope)
-                    : node.path;
-                const isContainerMatch = containerPath === targetPath;
-                const isPrefixMatch = targetPath.startsWith(`${containerPath}.`);
-                const isRepeater = REPEATER_COMPONENTS.has(node.component);
-                const isBlock = isBlockBuilderNode(node);
-
-                if (isRepeater || isBlock) {
-                    if (!isContainerMatch && !isPrefixMatch) {
-                        continue;
-                    }
-                    const ownVisible = node.conditions.visible
-                        ? evaluateConditionV2(
-                              normalizeToConditionAstV2(node.conditions.visible),
-                              buildEvaluationContext(rowScope, visiting),
-                          )
-                        : true;
-                    const containerVisible = parentVisible && ownVisible;
-                    if (isContainerMatch || !containerVisible) {
-                        return containerVisible;
-                    }
-                    const rest = targetPath.slice(containerPath.length + 1);
-                    const idxMatch = /^(\d+)(?:\.|$)/.exec(rest);
-                    if (!idxMatch || idxMatch[1] === undefined) {
-                        return containerVisible;
-                    }
-                    const idx = Number(idxMatch[1]);
-                    const rawRows = getByPath(values, containerPath, null);
-                    const rawRow = Array.isArray(rawRows) ? rawRows[idx] : null;
-                    if (!isPlainObject(rawRow)) {
-                        return containerVisible;
-                    }
-                    if (isRepeater) {
-                        const nextScope: RepeaterRowScope = {
-                            path: `${containerPath}.${idx}`,
-                            index: idx,
-                            row: rawRow,
-                            parent: rowScope,
-                        };
-                        if (targetPath === nextScope.path) {
-                            return containerVisible;
-                        }
-                        return evaluateNodeVisibilityForPath(
-                            node.children,
-                            targetPath,
-                            containerVisible,
-                            nextScope,
-                            visiting,
-                        );
-                    }
-                    const { typeKey, dataKey } = getBlockBuilderKeys(node);
-                    const blockType = rawRow[typeKey];
-                    const blockData = rawRow[dataKey];
-                    if (typeof blockType !== 'string' || !isPlainObject(blockData)) {
-                        return containerVisible;
-                    }
-                    const blockDef = getBlockDefinitions(node).find((d) => d.type === blockType);
-                    if (!blockDef) {
-                        return containerVisible;
-                    }
-                    const blockOwnVisible = blockDef.conditions.visible
-                        ? evaluateConditionV2(
-                              normalizeToConditionAstV2(blockDef.conditions.visible),
-                              buildEvaluationContext(rowScope, visiting),
-                          )
-                        : true;
-                    const blockVisible = containerVisible && blockOwnVisible;
-                    if (!blockVisible) {
-                        return false;
-                    }
-                    const nextScope: RepeaterRowScope = {
-                        path: `${containerPath}.${idx}.${dataKey}`,
-                        index: idx,
-                        row: blockData,
-                        parent: rowScope,
-                    };
-                    return evaluateNodeVisibilityForPath(
-                        blockDef.children,
-                        targetPath,
-                        blockVisible,
-                        nextScope,
-                        visiting,
-                    );
-                }
-
-                const ownVisible = node.conditions.visible
-                    ? evaluateConditionV2(
-                          normalizeToConditionAstV2(node.conditions.visible),
-                          buildEvaluationContext(rowScope, visiting),
-                      )
-                    : true;
-                const containerVisible = parentVisible && ownVisible;
-                if (isContainerMatch) {
-                    return containerVisible;
-                }
-                const found = evaluateNodeVisibilityForPath(
-                    node.children,
-                    targetPath,
-                    containerVisible,
-                    rowScope,
-                    visiting,
+            if (step.kind === 'block_def') {
+                const containerPath = instantiateTemplatePath(
+                    step.containerTemplatePath ?? '',
+                    concreteSegments,
                 );
-                if (found !== null) {
-                    return found;
+                const containerLen = step.containerTemplatePath
+                    ? step.containerTemplatePath.split('.').length
+                    : 0;
+                const idxStr = concreteSegments[containerLen];
+                if (idxStr === undefined || !/^\d+$/.test(idxStr)) {
+                    return null;
                 }
+                const idx = Number(idxStr);
+                const rawItem = getByPath(activeState, `${containerPath}.${idx}`, null);
+                if (
+                    !isPlainObject(rawItem) ||
+                    !step.typeKey ||
+                    !step.dataKey ||
+                    rawItem[step.typeKey] !== step.blockType
+                ) {
+                    return null;
+                }
+                const blockData = rawItem[step.dataKey];
+                if (!isPlainObject(blockData)) {
+                    return null;
+                }
+                if (step.condition) {
+                    const stepKey = `${containerPath}.${idx}:block:${step.blockType ?? ''}`;
+                    if (visiting.has(stepKey)) {
+                        localCycle.hit = true;
+                    } else {
+                        visiting.add(stepKey);
+                        try {
+                            const visible = evaluateConditionV2(
+                                normalizeToConditionAstV2(step.condition),
+                                buildEvaluationContext(
+                                    currentScope,
+                                    visiting,
+                                    memo,
+                                    computedOverride,
+                                    activeState,
+                                    localCycle,
+                                ),
+                            );
+                            if (!visible) {
+                                return false;
+                            }
+                        } finally {
+                            visiting.delete(stepKey);
+                        }
+                    }
+                }
+                currentScope = {
+                    path: `${containerPath}.${idx}.${step.dataKey}`,
+                    index: idx,
+                    row: blockData,
+                    parent: currentScope,
+                };
                 continue;
             }
 
-            const concretePath = resolveFieldModelPath(node.path, rowScope);
-            if (concretePath !== targetPath) {
-                continue;
+            const stepConcretePath = step.templatePath
+                ? instantiateTemplatePath(step.templatePath, concreteSegments)
+                : (step.anonKey ?? '');
+            const isTargetSelf =
+                stepIdx === chain.length - 1 && stepConcretePath === targetPath;
+
+            if (step.condition) {
+                const alreadyVisiting =
+                    !isTargetSelf && stepConcretePath !== '' && visiting.has(stepConcretePath);
+                if (alreadyVisiting) {
+                    localCycle.hit = true;
+                } else {
+                    const addedStep =
+                        !isTargetSelf && stepConcretePath !== '' && !visiting.has(stepConcretePath);
+                    if (addedStep) {
+                        visiting.add(stepConcretePath);
+                    }
+                    try {
+                        const visible = evaluateConditionV2(
+                            normalizeToConditionAstV2(step.condition),
+                            buildEvaluationContext(
+                                currentScope,
+                                visiting,
+                                memo,
+                                computedOverride,
+                                activeState,
+                                localCycle,
+                            ),
+                        );
+                        if (!visible) {
+                            return false;
+                        }
+                    } finally {
+                        if (addedStep) {
+                            visiting.delete(stepConcretePath);
+                        }
+                    }
+                }
             }
-            if (!parentVisible) {
-                return false;
+
+            if (step.kind === 'repeater' && step.templatePath) {
+                const containerLen = step.templatePath.split('.').length;
+                const idxStr = concreteSegments[containerLen];
+                if (idxStr !== undefined && /^\d+$/.test(idxStr)) {
+                    const idx = Number(idxStr);
+                    const framePath = `${stepConcretePath}.${idx}`;
+                    const rawRow = getByPath(activeState, framePath, null);
+                    if (!isPlainObject(rawRow)) {
+                        return true;
+                    }
+                    currentScope = {
+                        path: framePath,
+                        index: idx,
+                        row: rawRow,
+                        parent: currentScope,
+                    };
+                }
             }
-            return node.conditions.visible
-                ? evaluateConditionV2(
-                      normalizeToConditionAstV2(node.conditions.visible),
-                      buildEvaluationContext(rowScope, visiting),
-                  )
-                : true;
         }
-        return null;
+
+        return true;
     }
 
     function isConcretePathHidden(
         concretePath: string,
         visiting: Set<string> = new Set(),
+        memo: Map<string, boolean> = new Map(),
+        stateOverride?: Record<string, unknown>,
+        computedOverride?: Record<string, unknown>,
+        cycleFlag?: { hit: boolean },
     ): boolean {
-        if (!isV2EngineActive.value || concretePath === '' || visiting.has(concretePath)) {
+        if (!isV2EngineActive.value || concretePath === '') {
             return false;
         }
+        if (visiting.has(concretePath)) {
+            if (cycleFlag) {
+                cycleFlag.hit = true;
+            }
+            return false;
+        }
+        const cached = memo.get(concretePath);
+        if (cached !== undefined) {
+            return cached;
+        }
+
+        const index = visibilityIndex.value;
+        const concreteSegments = concretePath.split('.');
+        let chains = index.get(concretePath);
+        if (!chains) {
+            const wildcardKey = concreteSegments
+                .map((seg) => (/^\d+$/.test(seg) ? '*' : seg))
+                .join('.');
+            chains = index.get(wildcardKey);
+        }
+        if (!chains || chains.length === 0) {
+            memo.set(concretePath, false);
+            return false;
+        }
+
+        const activeState = stateOverride ?? values;
+        const localCycle = { hit: false };
         visiting.add(concretePath);
+        let hidden = false;
         try {
-            const visible = evaluateNodeVisibilityForPath(
-                schema.value.schema,
-                concretePath,
-                true,
-                null,
-                visiting,
-            );
-            return visible === false;
+            for (const chain of chains) {
+                const visible = evaluateVisibilityChain(
+                    chain,
+                    concreteSegments,
+                    concretePath,
+                    activeState,
+                    visiting,
+                    memo,
+                    computedOverride,
+                    localCycle,
+                );
+                if (visible === null) {
+                    continue;
+                }
+                hidden = !visible;
+                break;
+            }
         } finally {
             visiting.delete(concretePath);
         }
+
+        if (localCycle.hit) {
+            if (cycleFlag) {
+                cycleFlag.hit = true;
+            }
+        } else {
+            memo.set(concretePath, hidden);
+        }
+        return hidden;
     }
 
     function applyMeta(meta: FormResponseMeta | null | undefined): void {
@@ -2030,6 +2356,18 @@ export function useFormBuilder(
             values,
             schema.value.ui.clearWhenHidden,
             computedVariablesRef.value,
+            isV2EngineActive.value
+                ? {
+                      evaluationContext: (rowScope, snapshotState) =>
+                          buildEvaluationContext(
+                              rowScope,
+                              new Set(),
+                              new Map(),
+                              computedVariablesRef.value,
+                              snapshotState,
+                          ),
+                  }
+                : undefined,
         );
         const snapshot = payloadTransformer
             ? cloneValue(payloadTransformer(baseSnapshot))
@@ -2153,6 +2491,50 @@ export function useFormBuilder(
         });
     });
 
+    const lastEditableFieldPath = computed<string | null>(() => {
+        const schemaNodes = schema.value.schema;
+        if (!Array.isArray(schemaNodes)) {
+            return null;
+        }
+        const isWizard = visibleSteps.value.length > 0;
+        const scopeNodes =
+            isWizard && activeStep.value
+                ? (findStepContainerByNameForLayout(schemaNodes, activeStep.value)?.children ??
+                  schemaNodes)
+                : schemaNodes;
+
+        let lastPath: string | null = null;
+        const walk = (nodes: readonly SchemaNode[], parentVisible: boolean): void => {
+            for (const node of nodes) {
+                if (node.nodeType === 'display') {
+                    continue;
+                }
+                if (node.nodeType === 'container') {
+                    if (REPEATER_COMPONENTS.has(node.component)) {
+                        continue;
+                    }
+                    const visible = conditions.evaluateContainer(node, { parentVisible }).visible;
+                    if (!visible) {
+                        continue;
+                    }
+                    walk(node.children, visible);
+                    continue;
+                }
+                if (node.component === 'hidden' || node.component === 'calculated') {
+                    continue;
+                }
+                const visible = conditions.evaluateField(node, { parentVisible }).visible;
+                if (!visible) {
+                    continue;
+                }
+                lastPath = node.path;
+            }
+        };
+
+        walk(scopeNodes, true);
+        return lastPath;
+    });
+
     const currentStepIndex = computed(() => {
         if (!activeStep.value) {
             return visibleSteps.value.length > 0 ? 0 : -1;
@@ -2196,6 +2578,10 @@ export function useFormBuilder(
         getActiveStep: () => activeStep.value,
         excludePaths: excludeFromDraftPaths,
         schemaNodes: () => schema.value.schema,
+        getBotMode: () =>
+            botDetection.enabled.value ? botDetection.endpointMode('guest_resume') : 'off',
+        getBotPayload: () => botDetection.getPayload('guest_resume'),
+        getBotClearance: () => botDetection.getClearance(),
         onSessionExpires: sessionRecovery.recordSessionExpires,
         onSent: (response) => {
             emitEvent('resume-link-sent', {
@@ -2259,6 +2645,16 @@ export function useFormBuilder(
                     lastActiveStep: entry.lastActiveStep,
                     values: stripExcludedPaths(entry.values, crossTabExcludedPaths.value),
                 });
+            }
+        },
+        onError: (err) => {
+            if (
+                !disposed &&
+                err instanceof FormHttpError &&
+                err.status === 409 &&
+                err.code === RESUME_SESSION_SUPERSEDED_CODE
+            ) {
+                guestResume.markSuperseded(err.message);
             }
         },
         onStatusChange: (payload) => {
@@ -3142,8 +3538,10 @@ export function useFormBuilder(
         variablesMap: Record<string, unknown>,
         today: string,
         nextCalculated: Record<string, unknown>,
+        memo: Map<string, boolean>,
     ): boolean {
         let changed = false;
+        const v2Active = isV2EngineActive.value;
 
         for (const node of nodes) {
             if (node.nodeType === 'display') {
@@ -3153,7 +3551,12 @@ export function useFormBuilder(
             if (node.nodeType === 'container') {
                 const effectiveVisible =
                     parentVisible &&
-                    conditions.evaluate(node.conditions.visible, true, rowScope);
+                    (v2Active && node.conditions.visible
+                        ? evaluateConditionV2(
+                              normalizeToConditionAstV2(node.conditions.visible),
+                              buildEvaluationContext(rowScope, new Set(), memo, variablesMap),
+                          )
+                        : conditions.evaluate(node.conditions.visible, true, rowScope));
                 if (!effectiveVisible) {
                     continue;
                 }
@@ -3187,6 +3590,7 @@ export function useFormBuilder(
                                     variablesMap,
                                     today,
                                     nextCalculated,
+                                    memo,
                                 )
                             ) {
                                 changed = true;
@@ -3223,11 +3627,22 @@ export function useFormBuilder(
                             if (!blockDef) {
                                 continue;
                             }
-                            const blockVisible = conditions.evaluate(
-                                blockDef.conditions.visible,
-                                true,
-                                rowScope,
-                            );
+                            const blockVisible =
+                                v2Active && blockDef.conditions.visible
+                                    ? evaluateConditionV2(
+                                          normalizeToConditionAstV2(blockDef.conditions.visible),
+                                          buildEvaluationContext(
+                                              rowScope,
+                                              new Set(),
+                                              memo,
+                                              variablesMap,
+                                          ),
+                                      )
+                                    : conditions.evaluate(
+                                          blockDef.conditions.visible,
+                                          true,
+                                          rowScope,
+                                      );
                             if (!blockVisible) {
                                 continue;
                             }
@@ -3246,6 +3661,7 @@ export function useFormBuilder(
                                     variablesMap,
                                     today,
                                     nextCalculated,
+                                    memo,
                                 )
                             ) {
                                 changed = true;
@@ -3264,6 +3680,7 @@ export function useFormBuilder(
                         variablesMap,
                         today,
                         nextCalculated,
+                        memo,
                     )
                 ) {
                     changed = true;
@@ -3278,42 +3695,56 @@ export function useFormBuilder(
 
             const isCalculatedField = node.component === 'calculated';
             const calcExpr = isCalculatedField ? getCalculatedFormula(node) : null;
-            const hasLegacyAst = Boolean(
-                node.formula && typeof node.formula === 'object' && node.formula.ast,
-            );
+            const formulaObj =
+                node.formula && typeof node.formula === 'object' && node.formula.ast
+                    ? node.formula
+                    : null;
             if (isCalculatedField && node.serverOnly) {
                 continue;
             }
-            if (!calcExpr && !hasLegacyAst) {
+            if (!calcExpr && !formulaObj) {
                 continue;
             }
 
+            const evalCtx =
+                calcExpr !== null || v2Active
+                    ? buildEvaluationContext(rowScope, new Set(), memo, variablesMap)
+                    : undefined;
+
             const fieldVisible =
                 parentVisible &&
-                conditions.evaluate(node.conditions.visible, true, rowScope);
+                (v2Active && evalCtx && node.conditions.visible
+                    ? evaluateConditionV2(
+                          normalizeToConditionAstV2(node.conditions.visible),
+                          evalCtx,
+                      )
+                    : conditions.evaluate(node.conditions.visible, true, rowScope));
             if (!fieldVisible) {
                 continue;
             }
 
             const concretePath = resolveFieldModelPath(node.path, rowScope);
-            const nextVal =
-                calcExpr !== null
-                    ? evaluateFormulaV2(calcExpr, buildEvaluationContext(rowScope))
-                    : evaluateFormulaSafely(
-                          (node.formula as NonNullable<FieldSchema['formula']>).ast,
-                          values,
-                          {
-                              rowScope,
-                              variables: variablesMap,
-                              today,
-                          },
-                      );
+            let nextVal: unknown;
+            if (calcExpr !== null && evalCtx) {
+                const cachedAst = getCachedFormulaAstV2(calcExpr, schema.value.lookupTables);
+                nextVal = cachedAst !== null ? evaluateFormulaAst(cachedAst, evalCtx) : null;
+            } else if (formulaObj) {
+                nextVal = evaluateFormulaSafely(formulaObj.ast, values, {
+                    rowScope,
+                    variables: variablesMap,
+                    today,
+                    ...(v2Active && evalCtx ? { context: evalCtx } : {}),
+                });
+            } else {
+                nextVal = null;
+            }
             if (isCalculatedField) {
                 nextCalculated[concretePath] = cloneValue(nextVal);
             }
             const currentVal = getByPath(values, concretePath, null);
             if (!deepEqual(currentVal, nextVal)) {
                 setByPathMutable(values, concretePath, cloneValue(nextVal));
+                memo.clear();
                 changed = true;
             }
         }
@@ -3334,6 +3765,7 @@ export function useFormBuilder(
         }
 
         let anyChanged = false;
+        const v2Active = isV2EngineActive.value;
         const nextVars: Record<string, unknown> = { ...computedVariablesRef.value };
         const nextCalculated: Record<string, unknown> = { ...calculatedValuesRef.value };
         const varsList = schema.value.computedVariables ?? [];
@@ -3345,6 +3777,7 @@ export function useFormBuilder(
         // -> 3. Non-repeater field formulas -> early exit when unchanged.
         for (let pass = 0; pass < MAX_CASCADE_PASSES; pass += 1) {
             let passChanged = false;
+            const passMemo = new Map<string, boolean>();
 
             if (
                 hasNodeDerivations &&
@@ -3356,6 +3789,7 @@ export function useFormBuilder(
                     nextVars,
                     today,
                     nextCalculated,
+                    passMemo,
                 )
             ) {
                 passChanged = true;
@@ -3366,10 +3800,14 @@ export function useFormBuilder(
                 if (!isSafeKey(variable.name)) {
                     continue;
                 }
+                const varCtx = v2Active
+                    ? buildEvaluationContext(null, new Set(), passMemo, computedNow)
+                    : undefined;
                 computedNow[variable.name] = evaluateFormulaSafely(variable.ast, values, {
                     rowScope: null,
                     variables: computedNow,
                     today,
+                    ...(varCtx ? { context: varCtx } : {}),
                 });
             }
             if (!deepEqual(nextVars, computedNow)) {
@@ -3390,6 +3828,7 @@ export function useFormBuilder(
                     nextVars,
                     today,
                     nextCalculated,
+                    passMemo,
                 )
             ) {
                 passChanged = true;
@@ -3415,12 +3854,30 @@ export function useFormBuilder(
         nodes: SchemaNode[],
         rowScope: RepeaterRowScope | null,
         parentVisible: boolean,
-        variables: Record<string, unknown>,
+        variablesMap: Record<string, unknown>,
         today: string,
         isMount: boolean,
         seenPaths: Set<string>,
+        memo: Map<string, boolean>,
     ): boolean {
         let changed = false;
+        const v2Active = isV2EngineActive.value;
+
+        const evalCond = (
+            cond: SchemaNode['conditions']['visible'],
+            scope: RepeaterRowScope | null,
+        ): boolean => {
+            if (!cond) {
+                return true;
+            }
+            if (v2Active) {
+                return evaluateConditionV2(
+                    normalizeToConditionAstV2(cond),
+                    buildEvaluationContext(scope, new Set(), memo, variablesMap),
+                );
+            }
+            return evaluateCondition(cond, values, scope, true, variablesMap);
+        };
 
         for (const node of nodes) {
             if (node.nodeType === 'display') {
@@ -3428,9 +3885,7 @@ export function useFormBuilder(
             }
 
             if (node.nodeType === 'container') {
-                const effectiveVisible =
-                    parentVisible &&
-                    evaluateCondition(node.conditions.visible, values, rowScope, true, variables);
+                const effectiveVisible = parentVisible && evalCond(node.conditions.visible, rowScope);
                 const containerPath = rowScope
                     ? resolveFieldModelPath(node.path, rowScope)
                     : node.path;
@@ -3454,10 +3909,11 @@ export function useFormBuilder(
                                     node.children,
                                     nextScope,
                                     effectiveVisible,
-                                    variables,
+                                    variablesMap,
                                     today,
                                     isMount,
                                     seenPaths,
+                                    memo,
                                 )
                             ) {
                                 changed = true;
@@ -3488,13 +3944,7 @@ export function useFormBuilder(
                             if (!blockDef) {
                                 continue;
                             }
-                            const blockVisible = evaluateCondition(
-                                blockDef.conditions.visible,
-                                values,
-                                rowScope,
-                                true,
-                                variables,
-                            );
+                            const blockVisible = evalCond(blockDef.conditions.visible, rowScope);
                             const nextScope: RepeaterRowScope = {
                                 path: `${containerPath}.${idx}.${dataKey}`,
                                 index: idx,
@@ -3506,10 +3956,11 @@ export function useFormBuilder(
                                     blockDef.children,
                                     nextScope,
                                     effectiveVisible && blockVisible,
-                                    variables,
+                                    variablesMap,
                                     today,
                                     isMount,
                                     seenPaths,
+                                    memo,
                                 )
                             ) {
                                 changed = true;
@@ -3524,10 +3975,11 @@ export function useFormBuilder(
                         node.children,
                         rowScope,
                         effectiveVisible,
-                        variables,
+                        variablesMap,
                         today,
                         isMount,
                         seenPaths,
+                        memo,
                     )
                 ) {
                     changed = true;
@@ -3542,20 +3994,23 @@ export function useFormBuilder(
             const concretePath = resolveFieldModelPath(node.path, rowScope);
             seenPaths.add(concretePath);
 
-            const fieldVisible =
-                parentVisible &&
-                evaluateCondition(node.conditions.visible, values, rowScope, true, variables);
+            const fieldVisible = parentVisible && evalCond(node.conditions.visible, rowScope);
             if (!fieldVisible) {
                 if (isMount && !lastDefaultDeps.has(concretePath)) {
                     lastDefaultDeps.set(
                         concretePath,
-                        getDefaultFromDeps(node.defaultFrom, values, rowScope, variables),
+                        getDefaultFromDeps(node.defaultFrom, values, rowScope, variablesMap),
                     );
                 }
                 continue;
             }
 
-            const currentDeps = getDefaultFromDeps(node.defaultFrom, values, rowScope, variables);
+            const currentDeps = getDefaultFromDeps(
+                node.defaultFrom,
+                values,
+                rowScope,
+                variablesMap,
+            );
             const hasPrev = lastDefaultDeps.has(concretePath);
             const prevDeps = lastDefaultDeps.get(concretePath);
 
@@ -3563,15 +4018,20 @@ export function useFormBuilder(
                 lastDefaultDeps.set(concretePath, currentDeps);
                 const currentVal = getByPath(values, concretePath, null);
                 if (isEmptyValue(currentVal) && !isTouchedByUser(concretePath)) {
+                    const defaultCtx = v2Active
+                        ? buildEvaluationContext(rowScope, new Set(), memo, variablesMap)
+                        : undefined;
                     const nextDefault = computeDefaultFromValue(
                         node.defaultFrom,
                         values,
                         rowScope,
-                        variables,
+                        variablesMap,
                         today,
+                        defaultCtx,
                     );
                     if (!deepEqual(currentVal, nextDefault)) {
                         setByPathMutable(values, concretePath, nextDefault);
+                        memo.clear();
                         changed = true;
                     }
                 }
@@ -3582,15 +4042,20 @@ export function useFormBuilder(
                 lastDefaultDeps.set(concretePath, currentDeps);
                 if (!isTouchedByUser(concretePath)) {
                     const currentVal = getByPath(values, concretePath, null);
+                    const defaultCtx = v2Active
+                        ? buildEvaluationContext(rowScope, new Set(), memo, variablesMap)
+                        : undefined;
                     const nextDefault = computeDefaultFromValue(
                         node.defaultFrom,
                         values,
                         rowScope,
-                        variables,
+                        variablesMap,
                         today,
+                        defaultCtx,
                     );
                     if (!deepEqual(currentVal, nextDefault)) {
                         setByPathMutable(values, concretePath, nextDefault);
+                        memo.clear();
                         changed = true;
                     }
                 }
@@ -3602,11 +4067,25 @@ export function useFormBuilder(
 
     function runLiveClearHidden(): boolean {
         let anyChanged = false;
+        const v2Active = isV2EngineActive.value;
         for (let pass = 0; pass < MAX_CASCADE_PASSES; pass += 1) {
+            const passMemo = new Map<string, boolean>();
             const toClear = collectHiddenFieldsToClear(schema.value.schema, values, {
                 formDefault: schema.value.ui.clearWhenHidden,
                 phase: 'live',
                 variables: computedVariablesRef.value,
+                ...(v2Active
+                    ? {
+                          evaluationContext: (rowScope, stateOverride) =>
+                              buildEvaluationContext(
+                                  rowScope,
+                                  new Set(),
+                                  passMemo,
+                                  computedVariablesRef.value,
+                                  stateOverride,
+                              ),
+                      }
+                    : {}),
             });
 
             let changed = false;
@@ -3661,6 +4140,7 @@ export function useFormBuilder(
                                 today,
                                 Boolean(stabilizeOptions.isMount && pass === 0),
                                 seenPaths,
+                                new Map(),
                             )
                         ) {
                             passChanged = true;
@@ -3925,7 +4405,12 @@ export function useFormBuilder(
         const targetField = field ?? matched.field;
         const effectiveScope = rowScope ?? matched.rowScope;
 
-        if (targetField?.component === 'calculated' || targetField?.formula?.ast) {
+        if (
+            targetField?.component === 'calculated' ||
+            (targetField?.formula &&
+                typeof targetField.formula === 'object' &&
+                targetField.formula.ast)
+        ) {
             runStabilization();
             return;
         }
@@ -3948,6 +4433,7 @@ export function useFormBuilder(
                 effectiveScope,
                 computedVariablesRef.value,
                 today,
+                isV2EngineActive.value ? buildEvaluationContext(effectiveScope) : undefined,
             );
         } else if (targetField && targetField.default !== undefined) {
             nextValue = cloneValue(targetField.default);
@@ -4058,7 +4544,8 @@ export function useFormBuilder(
                 let passed = true;
                 let recoveringRetry = false;
                 const headers = buildPrecognitionHeaders();
-                const startedAt = isDebugInspectorEnabled() ? getNowMs() : 0;
+                const reqStartedAt = getNowMs();
+                const startedAt = isDebugInspectorEnabled() ? reqStartedAt : 0;
 
                 const handleAuthError = (
                     fallbackStatus: 401 | 403,
@@ -4127,11 +4614,19 @@ export function useFormBuilder(
                         if (isInactive()) {
                             return;
                         }
+                        const durationMs = Math.max(0, getNowMs() - reqStartedAt);
+                        applyServerTime(
+                            readResponseHeader(response?.headers, SERVER_TIME_HEADER),
+                            durationMs,
+                        );
+                        if (isPlainObject(response?.data) && isPlainObject(response.data.meta)) {
+                            applyMeta(response.data.meta as FormResponseMeta);
+                        }
                         recordDebugLog({
                             kind: 'precognition',
                             url: schema.value.validation?.endpoint ?? '',
                             status: response?.status ?? 200,
-                            durationMs: getNowMs() - startedAt,
+                            durationMs,
                             paths: targetPaths,
                             ok: true,
                             errorCount: 0,
@@ -4162,7 +4657,15 @@ export function useFormBuilder(
                             return;
                         }
                         passed = false;
+                        const durationMs = Math.max(0, getNowMs() - reqStartedAt);
+                        applyServerTime(
+                            readResponseHeader(response?.headers, SERVER_TIME_HEADER),
+                            durationMs,
+                        );
                         const rawData = isPlainObject(response?.data) ? response.data : null;
+                        if (rawData && isPlainObject(rawData.meta)) {
+                            applyMeta(rawData.meta as FormResponseMeta);
+                        }
                         const rawErrors =
                             rawData && isPlainObject(rawData.errors) ? rawData.errors : {};
                         const responseErrors = normalizeErrorsMap(rawErrors);
@@ -4170,7 +4673,7 @@ export function useFormBuilder(
                             kind: 'precognition',
                             url: schema.value.validation?.endpoint ?? '',
                             status: response?.status ?? 422,
-                            durationMs: getNowMs() - startedAt,
+                            durationMs,
                             paths: targetPaths,
                             ok: false,
                             errorCount: Object.values(responseErrors).reduce(
@@ -5409,6 +5912,11 @@ export function useFormBuilder(
             truncatedHistory,
             values,
             computedVariablesRef.value,
+            isV2EngineActive.value
+                ? {
+                      evaluationContext: (scope) => buildEvaluationContext(scope ?? null),
+                  }
+                : undefined,
         );
 
         if (transition.kind === 'end_early') {
@@ -5811,6 +6319,13 @@ export function useFormBuilder(
             }
             return true;
         } catch (err) {
+            if (
+                err instanceof FormHttpError &&
+                err.status === 409 &&
+                err.code === RESUME_SESSION_SUPERSEDED_CODE
+            ) {
+                guestResume.markSuperseded(err.message);
+            }
             if (!isAbortError(err)) {
                 recordDebugLog({
                     kind: 'draft',
@@ -6313,5 +6828,6 @@ export function useFormBuilder(
         applyMeta,
         applyServerTime,
         evaluationContext: (rowScope = null) => buildEvaluationContext(rowScope),
+        lastEditableFieldPath,
     };
 }

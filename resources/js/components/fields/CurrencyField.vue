@@ -1,10 +1,16 @@
 <script setup lang="ts">
 import { computed, shallowRef, watch } from 'vue';
+import { useOptionalFormRuntime } from '../../composables/context';
 import { cn } from '../../engine/cn';
 import type { FieldComponentProps } from '../../types';
 import FieldWrapper from './shared/FieldWrapper.vue';
 
 const props = defineProps<FieldComponentProps<number | string | null>>();
+const runtime = useOptionalFormRuntime();
+const isNativeOff = computed(() => runtime?.schema.value.validation?.validationMode === 'off');
+const nativeRequired = computed<boolean | undefined>(() =>
+    isNativeOff.value ? undefined : (props.nativeAttrs?.required ?? props.required),
+);
 
 const emit = defineEmits<{
     'update:modelValue': [value: number | null];
@@ -176,14 +182,16 @@ function handleBlur(event: FocusEvent): void {
                 :name="field.path"
                 type="number"
                 :value="draft"
-                :min="minAttr"
-                :max="maxAttr"
-                :step="stepAttr"
+                :min="props.nativeAttrs?.min ?? minAttr"
+                :max="props.nativeAttrs?.max ?? maxAttr"
+                :step="props.nativeAttrs?.step ?? stepAttr"
                 :placeholder="field.placeholder ?? undefined"
                 :disabled="disabled"
                 :readonly="readonly"
-                :required="required"
-                :inputmode="precision === 0 ? 'numeric' : 'decimal'"
+                :required="nativeRequired"
+                :autocomplete="props.nativeAttrs?.autocomplete"
+                :enterkeyhint="props.nativeAttrs?.enterkeyhint"
+                :inputmode="props.nativeAttrs?.inputmode ?? (precision === 0 ? 'numeric' : 'decimal')"
                 :aria-describedby="describedBy"
                 :aria-invalid="invalid"
                 :aria-required="ariaRequired"

@@ -299,18 +299,6 @@ function evalCall(
             return Array.isArray(target) ? target.length : 0;
         }
 
-        case 'countfilled': {
-            const target = args[0];
-            if (!Array.isArray(target)) return 0;
-            let count = 0;
-            for (const item of target) {
-                if (!isBlank(item)) {
-                    count += 1;
-                }
-            }
-            return count;
-        }
-
         case 'today': {
             const today = todayInTimezone(ctx.engine.now(), ctx.engine.timezone);
             return formatIsoDate(today.year, today.month, today.day);

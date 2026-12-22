@@ -56,7 +56,10 @@ export interface UseRepeaterCountOptions {
     sourceValue: MaybeRefOrGetter<unknown>;
     setSource: (value: number) => void;
     rows: MaybeRefOrGetter<Array<Record<string, unknown>>>;
-    setRows: (rows: Array<Record<string, unknown>>) => void;
+    setRows: (
+        rows: Array<Record<string, unknown>>,
+        meta?: { source?: 'user' | 'system' },
+    ) => void;
     minItems?: MaybeRefOrGetter<number>;
     maxItems?: MaybeRefOrGetter<number | null>;
     visible?: MaybeRefOrGetter<boolean>;
@@ -213,13 +216,16 @@ export function useRepeaterCount(options: UseRepeaterCountOptions) {
         from: number,
         to: number,
         confirmed: boolean,
+        source?: 'user' | 'system',
     ): void {
         const path = toValue(options.path);
         const runMutation = (): void => {
-            options.setRows(nextRows);
+            options.setRows(nextRows, source ? { source } : undefined);
         };
 
-        if (options.history?.runBatched) {
+        if (source === 'system') {
+            runMutation();
+        } else if (options.history?.runBatched) {
             options.history.runBatched(runMutation);
         } else {
             runMutation();
@@ -267,18 +273,22 @@ export function useRepeaterCount(options: UseRepeaterCountOptions) {
         };
     }
 
-    function growRowsTo(currentRows: Array<Record<string, unknown>>, to: number): void {
+    function growRowsTo(
+        currentRows: Array<Record<string, unknown>>,
+        to: number,
+        isHydration = false,
+    ): void {
         const from = currentRows.length;
         if (to <= from) {
             return;
         }
-        const nextRows = currentRows.map((row) => cloneValue(row));
+        const nextRows = [...currentRows];
         for (let i = from; i < to; i += 1) {
             nextRows.push(createRow(i));
         }
         pendingShrink.value = null;
         hydrationExcess.value = null;
-        commitRowsMutation(nextRows, from, to, false);
+        commitRowsMutation(nextRows, from, to, false, isHydration ? 'system' : undefined);
     }
 
     function shrinkRows(
@@ -304,7 +314,7 @@ export function useRepeaterCount(options: UseRepeaterCountOptions) {
 
         pendingShrink.value = null;
         hydrationExcess.value = null;
-        const nextRows = currentRows.slice(0, to).map((row) => cloneValue(row));
+        const nextRows = currentRows.slice(0, to);
         commitRowsMutation(nextRows, from, to, false);
     }
 
@@ -323,7 +333,7 @@ export function useRepeaterCount(options: UseRepeaterCountOptions) {
         const desired = target.value;
 
         if (currentRows.length < desired) {
-            growRowsTo(currentRows, desired);
+            growRowsTo(currentRows, desired, isHydration);
             return;
         }
 
@@ -377,7 +387,9 @@ export function useRepeaterCount(options: UseRepeaterCountOptions) {
     }
 
     function onSourceBlur(): void {
-        flush();
+        if (debounceTimer !== null) {
+            flush();
+        }
     }
 
     function resolveHydrationExcess(): void {
@@ -408,7 +420,7 @@ export function useRepeaterCount(options: UseRepeaterCountOptions) {
         const to = Math.min(from, Math.max(0, pending.to));
         pendingShrink.value = null;
         hydrationExcess.value = null;
-        const nextRows = currentRows.slice(0, to).map((row) => cloneValue(row));
+        const nextRows = currentRows.slice(0, to);
         commitRowsMutation(nextRows, from, to, true);
         return true;
     }

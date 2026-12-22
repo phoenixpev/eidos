@@ -1,16 +1,18 @@
 import { mount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { effectScope, nextTick, ref } from 'vue';
+import { defineComponent, effectScope, h, nextTick, ref } from 'vue';
+import { FormProvider } from '@/components/core';
 import CalculatedField, {
     type CalculatedFieldProps,
 } from '@/components/fields/CalculatedField.vue';
+import { provideRepeaterRow } from '@/composables/context';
 import { useFormHistory } from '@/composables/useFormHistory';
 import {
     useRepeaterCount,
     type RepeaterCountFrom,
     type UseRepeaterCountOptions,
 } from '@/composables/useRepeaterCount';
-import type { FieldSchema } from '@/types';
+import type { FieldSchema, FormSchema } from '@/types';
 
 function makeCalculatedFieldSchema(overrides: Partial<FieldSchema> = {}): FieldSchema {
     return {
@@ -141,37 +143,131 @@ describe('CalculatedField', () => {
         wrapper.unmount();
     });
 
-    it('debounces aria-live="polite" by 750ms after rapid changes and stays "off" when announce="off"', async () => {
+    it('debounces persistent sr-only role="status" announcer by 750ms while keeping <output aria-live="off">', async () => {
         const wrapper = mountCalculated({ modelValue: 10 });
         const output = wrapper.find('output');
+        const announcer = wrapper.find('[data-slot="calculated-announcer"]');
 
-        // Initial mount remains "off".
         expect(output.attributes('aria-live')).toBe('off');
+        expect(announcer.exists()).toBe(true);
+        expect(announcer.attributes('role')).toBe('status');
+        expect(announcer.attributes('aria-live')).toBe('polite');
+        expect(announcer.attributes('aria-atomic')).toBe('true');
+        expect(announcer.classes()).toContain('sr-only');
+        expect(announcer.text()).toBe('');
 
         await wrapper.setProps({ modelValue: 20 });
         expect(output.text()).toBe('£20.00');
         expect(output.attributes('aria-live')).toBe('off');
+        expect(announcer.text()).toBe('');
 
         await vi.advanceTimersByTimeAsync(400);
         await wrapper.setProps({ modelValue: 30 });
         expect(output.text()).toBe('£30.00');
         expect(output.attributes('aria-live')).toBe('off');
+        expect(announcer.text()).toBe('');
 
         await vi.advanceTimersByTimeAsync(749);
-        expect(output.attributes('aria-live')).toBe('off');
+        expect(announcer.text()).toBe('');
 
         await vi.advanceTimersByTimeAsync(1);
         await nextTick();
-        expect(output.attributes('aria-live')).toBe('polite');
-
-        // Entering pending resets aria-live to "off".
-        await wrapper.setProps({ pending: true });
         expect(output.attributes('aria-live')).toBe('off');
+        expect(announcer.text()).toBe('Total due: £30.00');
 
-        // Explicit announce="off" never switches to "polite".
+        // Entering pending prevents announcing intermediate changes.
+        await wrapper.setProps({ pending: true, modelValue: 40 });
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(announcer.text()).toBe('Total due: £30.00');
+
+        // Explicit announce="off" unmounts announcer and keeps <output> at "off".
         await wrapper.setProps({ pending: false, announce: 'off', modelValue: 50 });
         await vi.advanceTimersByTimeAsync(2000);
         expect(output.attributes('aria-live')).toBe('off');
+        expect(wrapper.find('[data-slot="calculated-announcer"]').exists()).toBe(false);
+
+        wrapper.unmount();
+    });
+
+    it('handles missing field.props, formats with Engine v2 locale-data.json, and resolves repeater deps for `for`', () => {
+        const schema: FormSchema = {
+            id: 'order',
+            version: 1,
+            contextToken: 'ctx-1',
+            errorBag: 'order',
+            mode: 'single_page',
+            endpoint: { url: '/submit', method: 'POST' },
+            engine: {
+                version: 2,
+                timezone: 'UTC',
+                locale: 'de-DE',
+                serverNow: '2026-06-15T12:00:00.000Z',
+                normalizeStrings: true,
+            },
+            ui: {
+                theme: 'default',
+                density: 'comfortable',
+                columns: 12,
+                gap: 4,
+                labelPosition: 'top',
+                showProgress: false,
+                dirtyGuard: false,
+                clearWhenHidden: 'on_submit',
+                timezone: 'UTC',
+                wizardNavigation: 'linear',
+                errorDisplay: { strategy: 'first', placement: 'inline' },
+                modal: { size: 'lg', side: 'right', hideTitle: false },
+            },
+            validation: { mode: 'on_submit', usePrecognition: false, endpoint: '', debounceMs: 300 },
+            autosave: { enabled: false, driver: 'null', debounceMs: 50, endpoint: null, ttlHours: 72, pendingRestore: null },
+            drafts: { enabled: false, activeDraftId: null, endpoint: null, availableDrafts: [] },
+            initialValues: {},
+            readOnlyValues: {},
+            deprecatedFields: {},
+            schema: [],
+            actions: { position: 'footer', align: 'end', items: [] },
+        };
+
+        const fieldWithoutProps = makeCalculatedFieldSchema({
+            path: '$.line_total',
+            prefix: '€',
+        });
+        delete (fieldWithoutProps as { props?: Record<string, unknown> }).props;
+
+        const RepeaterCalcProbe = defineComponent({
+            setup() {
+                provideRepeaterRow({
+                    path: 'items.1',
+                    index: 1,
+                    row: { qty: 2 },
+                    parent: null,
+                });
+                return () =>
+                    h(CalculatedField, {
+                        field: fieldWithoutProps,
+                        modelValue: 1234.5,
+                        id: 'fb-order-items-1-line_total',
+                        errors: [],
+                        disabled: false,
+                        readonly: true,
+                        required: false,
+                        loading: false,
+                        dependsOn: ['$.qty', '../discount', '$context.tax', 'items.*.x'],
+                        format: { kind: 'number', decimals: 2 },
+                    });
+            },
+        });
+
+        const wrapper = mount(FormProvider, {
+            props: { schema },
+            slots: {
+                default: () => h(RepeaterCalcProbe),
+            },
+        });
+
+        const output = wrapper.find('output');
+        expect(output.text()).toBe('€1.234,50');
+        expect(output.attributes('for')).toBe('fb-order-items-1-qty fb-order-discount');
 
         wrapper.unmount();
     });
@@ -415,6 +511,40 @@ describe('useRepeaterCount', () => {
         ctrl.confirmShrink();
         expect(rows.value).toEqual([{ name: 'Ada' }]);
         expect(ctrl.hydrationExcess.value).toBeNull();
+
+        dispose();
+    });
+
+    it('uses source="system" on mount hydration, preserves surviving row references, and ignores idle blur', async () => {
+        const firstRow = { name: 'Ada' };
+        const source = ref<unknown>(2);
+        const rows = ref<Array<Record<string, unknown>>>([firstRow]);
+        const setRowsCalls: Array<{ len: number; meta?: { source?: 'user' | 'system' } }> = [];
+        const recordImmediate = vi.fn();
+
+        const { ctrl, dispose } = createRepeaterCountHarness({
+            path: 'children',
+            config: baseConfig,
+            sourceValue: source,
+            setSource: (v) => {
+                source.value = v;
+            },
+            rows,
+            setRows: (next, meta) => {
+                setRowsCalls.push({ len: next.length, meta });
+                rows.value = next;
+            },
+            createDefaultRow: () => ({ name: '' }),
+            history: { recordImmediate },
+        });
+
+        expect(setRowsCalls).toEqual([{ len: 2, meta: { source: 'system' } }]);
+        expect(recordImmediate).not.toHaveBeenCalled();
+        expect(rows.value[0]).toBe(firstRow);
+
+        // Idle blur with no pending debounce timer does not call setRows.
+        ctrl.onSourceBlur();
+        expect(setRowsCalls).toHaveLength(1);
 
         dispose();
     });

@@ -185,6 +185,12 @@ const emit = defineEmits<{
 }>();
 
 const runtime = useOptionalFormRuntime();
+const isNativeOff = computed(() => runtime?.schema.value.validation?.validationMode === 'off');
+const nativeRequired = computed<boolean | undefined>(() =>
+    isNativeOff.value
+        ? undefined
+        : (props.nativeAttrs?.required ?? props.required) && items.value.length === 0,
+);
 const rootEl = useTemplateRef<HTMLElement>('rootEl');
 const fileInputRef = useTemplateRef<HTMLInputElement>('fileInput');
 
@@ -1116,10 +1122,10 @@ function mergeDescribedBy(base: string | undefined): string | undefined {
                         tabindex="-1"
                         class="sr-only"
                         :name="field.path"
-                        :accept="accept"
+                        :accept="props.nativeAttrs?.accept ?? accept"
                         :multiple="isMultiple"
                         :disabled="isControlDisabled"
-                        :required="required && items.length === 0"
+                        :required="nativeRequired"
                         :aria-describedby="mergeDescribedBy(describedBy)"
                         :aria-invalid="invalid"
                         :aria-required="ariaRequired"
