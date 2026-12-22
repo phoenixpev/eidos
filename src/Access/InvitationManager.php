@@ -7,21 +7,26 @@ namespace Eidos\Forms\Access;
 use Carbon\CarbonImmutable;
 use DateTimeInterface;
 use Eidos\Forms\Access\Models\FormInvitation;
+use Eidos\Forms\Access\Notifications\FormInvitationNotification;
 use Eidos\Forms\Events\FormInvitationCreated;
 use Eidos\Forms\Events\FormInvitationOpened;
 use Eidos\Forms\Events\FormInvitationRedeemed;
 use Eidos\Forms\Events\FormInvitationRevoked;
+use Eidos\Forms\Events\FormInvitationSent;
 use Eidos\Forms\Exceptions\FormBuilderException;
 use Eidos\Forms\Support\FormErrorCode;
 use Eidos\Forms\Support\KeyDerivation;
 use Eidos\Forms\Support\PathResolver;
 use Eidos\Forms\Support\ScopeHash;
 use Eidos\Forms\Support\TenantContext;
+use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Notifications\Notification as BaseNotification;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 use RuntimeException;
@@ -238,7 +243,7 @@ final class InvitationManager
         $maxSends = $this->readIntConfig('form-builder.access.invitations.max_sends', 5);
         $cooldown = $this->readIntConfig('form-builder.access.invitations.resend_cooldown_seconds', 60);
 
-        /** @var array{invitation: FormInvitation, plainToken: string}|null $sent */
+        /** @var array{invitation: FormInvitation, plainToken: string, url: string}|null $sent */
         $sent = DB::transaction(static function () use (
             $invitation,
             $resolvedLandingRoute,
@@ -271,23 +276,29 @@ final class InvitationManager
             $plainToken = Str::random(48);
             $locked->setPlainTokenContext($plainToken, $resolvedLandingRoute, $resolvedRouteParams);
 
-            if ($locked->url() === null) {
+            $url = $locked->url();
+            if ($url === null) {
                 return null;
             }
 
             $locked->token_hash = self::hashToken($plainToken);
+            $locked->send_count++;
+            $locked->last_sent_at = CarbonImmutable::now('UTC');
             $locked->save();
-            $locked->send();
 
             return [
                 'invitation' => $locked,
                 'plainToken' => $plainToken,
+                'url' => $url,
             ];
         });
 
         if ($sent === null) {
             return false;
         }
+
+        // Dispatch notification and event after commit so mail I/O never holds the SELECT ... FOR UPDATE lock.
+        $this->dispatchInvitationNotification($sent['invitation'], $sent['url']);
 
         $invitation->setRawAttributes($sent['invitation']->getAttributes(), true);
         $invitation->setPlainTokenContext($sent['plainToken'], $resolvedLandingRoute, $resolvedRouteParams);
@@ -643,6 +654,57 @@ final class InvitationManager
         }
 
         return trim($resolved);
+    }
+
+    private function dispatchInvitationNotification(FormInvitation $invitation, string $url): void
+    {
+        $container = IlluminateContainer::getInstance();
+        $config = $this->config ?? ($container->bound('config') ? $container->make('config') : null);
+
+        $configuredClass = $config?->get('form-builder.access.invitations.notification', FormInvitationNotification::class);
+        $resolvedClass = is_string($configuredClass) && $configuredClass !== ''
+            ? $configuredClass
+            : FormInvitationNotification::class;
+
+        $configuredQueue = $config?->get('form-builder.access.invitations.queue');
+        $resolvedQueue = is_string($configuredQueue) && $configuredQueue !== '' ? $configuredQueue : null;
+
+        if (! class_exists($resolvedClass) || ! is_a($resolvedClass, BaseNotification::class, true)) {
+            throw new RuntimeException("Configured invitation notification [{$resolvedClass}] must extend ".BaseNotification::class.'.');
+        }
+
+        if ($resolvedClass === FormInvitationNotification::class) {
+            $notification = new FormInvitationNotification(
+                formKey: $invitation->form_key,
+                invitationUrl: $url,
+                inviteeName: $invitation->name,
+                expiresAt: $invitation->expires_at,
+                queue: $resolvedQueue,
+            );
+        } else {
+            $made = $container->make($resolvedClass, [
+                'formKey' => $invitation->form_key,
+                'invitationUrl' => $url,
+                'inviteeName' => $invitation->name,
+                'expiresAt' => $invitation->expires_at,
+                'queue' => $resolvedQueue,
+            ]);
+
+            if (! $made instanceof BaseNotification) {
+                throw new RuntimeException("Configured invitation notification [{$resolvedClass}] must extend ".BaseNotification::class.'.');
+            }
+
+            $notification = $made;
+        }
+
+        Notification::route('mail', $invitation->email)->notify($notification);
+
+        Event::dispatch(new FormInvitationSent(
+            invitationId: $invitation->id,
+            formKey: $invitation->form_key,
+            tenantId: $invitation->tenant_id,
+            sendCount: $invitation->send_count,
+        ));
     }
 
     private function readIntConfig(string $key, int $default): int

@@ -6,12 +6,15 @@ namespace Eidos\Forms\Privacy\Retention;
 
 use Carbon\CarbonImmutable;
 use DateTimeInterface;
+use Eidos\Forms\Access\OnePerEmailConstraint;
 use Eidos\Forms\Events\LegalHoldPlaced;
 use Eidos\Forms\Events\LegalHoldReleased;
 use Eidos\Forms\Exceptions\InvalidPrivacyStateException;
 use Eidos\Forms\Privacy\Dsr\SubjectNormalizer;
 use Eidos\Forms\Privacy\Models\FormLegalHold;
 use Eidos\Forms\Privacy\Models\FormSubjectIndex;
+use Eidos\Forms\Privacy\SubjectIdentifierType;
+use Eidos\Forms\Support\KeyDerivation;
 use Eidos\Forms\Support\TenantContext;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Auth\Authenticatable;
@@ -51,10 +54,62 @@ final class LegalHoldService
 
         $subjectHashes = null;
         if ($scope->type === LegalHoldScope::TYPE_SUBJECT && $scope->subject !== null) {
-            $subjectHashes = $this->resolveNormalizer()->hashesForIdentity($scope->subject);
-            if ($subjectHashes === []) {
+            $normalizer = $this->resolveNormalizer();
+            /** @var list<array{type: string, hash: string}> $resolvedHashes */
+            $resolvedHashes = $normalizer->hashesForIdentity($scope->subject);
+            /** @var array<string, true> $seenHashes */
+            $seenHashes = [];
+            foreach ($resolvedHashes as $entry) {
+                $seenHashes[$entry['type'].'|'.$entry['hash']] = true;
+            }
+
+            $addHash = static function (string $type, string $hash) use (&$seenHashes, &$resolvedHashes): void {
+                if ($type === '' || $hash === '') {
+                    return;
+                }
+
+                $key = $type.'|'.$hash;
+                if (! isset($seenHashes[$key])) {
+                    $seenHashes[$key] = true;
+                    $resolvedHashes[] = ['type' => $type, 'hash' => $hash];
+                }
+            };
+
+            $ownerKey = $scope->subject->ownerKey();
+            if ($ownerKey !== null && $ownerKey !== '') {
+                $addHash('owner_key_hash', hash('sha256', $ownerKey));
+            }
+
+            $blindIndexKey = null;
+            foreach ($scope->subject->identifiers() as $identifier) {
+                if ($identifier['type'] === SubjectIdentifierType::Phone->value) {
+                    $normalizedPhone = OnePerEmailConstraint::normalizePhone($identifier['value']);
+                    if ($normalizedPhone !== '') {
+                        $blindIndexKey ??= KeyDerivation::deriveKey(KeyDerivation::INFO_BLIND_INDEX);
+                        $addHash('sms', hash_hmac('sha256', 'sms:'.$normalizedPhone, $blindIndexKey));
+                    }
+                } elseif ($identifier['type'] === SubjectIdentifierType::Email->value) {
+                    $normalizedEmail = OnePerEmailConstraint::normalizeEmail($identifier['value'], false);
+                    if ($normalizedEmail !== '') {
+                        $blindIndexKey ??= KeyDerivation::deriveKey(KeyDerivation::INFO_BLIND_INDEX);
+                        $addHash('guest_email', hash_hmac('sha256', 'type:guest_email:'.$normalizedEmail, $blindIndexKey));
+
+                        $canonicalEmail = OnePerEmailConstraint::normalizeEmail($identifier['value'], true);
+                        if ($canonicalEmail !== '' && $canonicalEmail !== $normalizedEmail) {
+                            $addHash(
+                                SubjectIdentifierType::Email->value,
+                                hash_hmac('sha256', SubjectIdentifierType::Email->value.':'.$canonicalEmail, $blindIndexKey),
+                            );
+                        }
+                    }
+                }
+            }
+
+            if ($resolvedHashes === []) {
                 throw new InvalidArgumentException('Subject legal hold resolved zero indexable identifiers.');
             }
+
+            $subjectHashes = $resolvedHashes;
         }
 
         $hold = new FormLegalHold;

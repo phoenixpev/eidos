@@ -545,7 +545,7 @@ final class RetentionRunner
             return (bool) $resource->supportsFormScope();
         }
 
-        return $resource->name() !== 'form_dsr_requests';
+        return false;
     }
 
     private function supportsTenantScope(RetainableResourceContract $resource): bool
@@ -654,6 +654,17 @@ final class RetentionRunner
                             $group['policy']->getAnchor(RetentionAnchor::createdAt()),
                             $group['cutoff'],
                         );
+
+                        $targetPaths = $group['paths'];
+                        if ($targetPaths !== [] && count($targetPaths) <= 20) {
+                            $purgedCol = $groupScope->getModel()->qualifyColumn('privacy_purged_fields');
+                            $groupScope->where(static function (Builder $unpurged) use ($purgedCol, $targetPaths): void {
+                                $unpurged->whereNull($purgedCol);
+                                foreach ($targetPaths as $targetPath) {
+                                    $unpurged->orWhereJsonDoesntContain($purgedCol, $targetPath);
+                                }
+                            });
+                        }
                     });
                 }
             });
