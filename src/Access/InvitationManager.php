@@ -242,6 +242,8 @@ final class InvitationManager
         $resolvedRouteParams = $routeParams !== [] ? $routeParams : $this->defaultRouteParams;
         $maxSends = $this->readIntConfig('form-builder.access.invitations.max_sends', 5);
         $cooldown = $this->readIntConfig('form-builder.access.invitations.resend_cooldown_seconds', 60);
+        // Validate the configured notification class before rotating the token or incrementing send_count.
+        $notificationConfig = $this->resolveInvitationNotificationConfig();
 
         /** @var array{invitation: FormInvitation, plainToken: string, url: string}|null $sent */
         $sent = DB::transaction(static function () use (
@@ -298,7 +300,7 @@ final class InvitationManager
         }
 
         // Dispatch notification and event after commit so mail I/O never holds the SELECT ... FOR UPDATE lock.
-        $this->dispatchInvitationNotification($sent['invitation'], $sent['url']);
+        $this->dispatchInvitationNotification($sent['invitation'], $sent['url'], $notificationConfig);
 
         $invitation->setRawAttributes($sent['invitation']->getAttributes(), true);
         $invitation->setPlainTokenContext($sent['plainToken'], $resolvedLandingRoute, $resolvedRouteParams);
@@ -656,7 +658,10 @@ final class InvitationManager
         return trim($resolved);
     }
 
-    private function dispatchInvitationNotification(FormInvitation $invitation, string $url): void
+    /**
+     * @return array{class: class-string<BaseNotification>, queue: string|null}
+     */
+    private function resolveInvitationNotificationConfig(): array
     {
         $container = IlluminateContainer::getInstance();
         $config = $this->config ?? ($container->bound('config') ? $container->make('config') : null);
@@ -673,6 +678,20 @@ final class InvitationManager
             throw new RuntimeException("Configured invitation notification [{$resolvedClass}] must extend ".BaseNotification::class.'.');
         }
 
+        return [
+            'class' => $resolvedClass,
+            'queue' => $resolvedQueue,
+        ];
+    }
+
+    /**
+     * @param  array{class: class-string<BaseNotification>, queue: string|null}  $notificationConfig
+     */
+    private function dispatchInvitationNotification(FormInvitation $invitation, string $url, array $notificationConfig): void
+    {
+        $resolvedClass = $notificationConfig['class'];
+        $resolvedQueue = $notificationConfig['queue'];
+
         if ($resolvedClass === FormInvitationNotification::class) {
             $notification = new FormInvitationNotification(
                 formKey: $invitation->form_key,
@@ -682,6 +701,7 @@ final class InvitationManager
                 queue: $resolvedQueue,
             );
         } else {
+            $container = IlluminateContainer::getInstance();
             $made = $container->make($resolvedClass, [
                 'formKey' => $invitation->form_key,
                 'invitationUrl' => $url,
