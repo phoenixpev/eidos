@@ -20,7 +20,6 @@ import {
 import { useFormBuilderRegistry } from '../../composables/context';
 import { cn } from '../../engine/cn';
 import { ACTION_VARIANT_CLASSES } from '../../engine/theme';
-import { sanitizeSameOriginUrl } from '../../engine/urlSafety';
 
 const FORM_MODAL_DEPTH_KEY: InjectionKey<number> = Symbol.for('eidos:form-builder:modal-depth');
 
@@ -65,8 +64,10 @@ const resolvedReauthComponent = computed<Component | null>(
     () => props.reauthComponent ?? registry.resolveComponent('reauth'),
 );
 
-const safeReauthStartUrl = computed<string | null>(() =>
-    sanitizeSameOriginUrl(props.reauthStartUrl ?? null),
+const fallbackCopy = computed<string>(() =>
+    props.popupBlocked
+        ? 'Your browser blocked the sign-in pop-up. Select "Open sign-in window" below to continue signing in.'
+        : 'No inline sign-in component is registered. Please sign in in another tab or reload this page to continue.',
 );
 
 const liveAnnouncement = computed<string>(() => {
@@ -219,26 +220,12 @@ function handleCloseAutoFocus(event: Event): void {
                         v-else
                         class="rounded-[var(--radius-fb-input)] border border-fb-border-subtle bg-fb-surface-muted p-3 text-sm text-fb-muted"
                     >
-                        No inline sign-in component is registered. Please sign in in another tab or reload this page to continue.
+                        {{ fallbackCopy }}
                     </div>
 
                     <div v-if="!resolvedReauthComponent" class="flex flex-wrap justify-end gap-2">
-                        <a
-                            v-if="props.popupBlocked && safeReauthStartUrl"
-                            :href="safeReauthStartUrl"
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            :class="
-                                cn(
-                                    'inline-flex items-center justify-center rounded-[var(--radius-fb-input)] px-4 py-2 text-sm font-medium fb-touch-target motion-safe:transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2',
-                                    ACTION_VARIANT_CLASSES.primary,
-                                )
-                            "
-                        >
-                            Open sign-in window<span class="sr-only"> (opens in a new tab)</span>
-                        </a>
                         <button
-                            v-else-if="props.popupBlocked"
+                            v-if="props.popupBlocked"
                             type="button"
                             :class="
                                 cn(

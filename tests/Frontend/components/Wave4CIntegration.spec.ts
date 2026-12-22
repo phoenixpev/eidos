@@ -1,6 +1,8 @@
+import { router } from '@inertiajs/vue3';
 import { flushPromises, mount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defineComponent, effectScope, h, nextTick, ref } from 'vue';
+import FormFieldInline from '@/components/core/FormFieldInline.vue';
 import { createHcaptchaDriver } from '@/bot-detection/drivers/hcaptcha';
 import { createRecaptchaDriver } from '@/bot-detection/drivers/recaptcha';
 import { createTurnstileDriver } from '@/bot-detection/drivers/turnstile';
@@ -994,6 +996,7 @@ describe('Wave4CIntegration', () => {
                 source: fakePopup,
                 data: {
                     type: 'form-builder:reauth-complete',
+                    authHash: 'user-hash-1',
                     expiresAt: expiresIso,
                 },
             }),
@@ -1001,6 +1004,7 @@ describe('Wave4CIntegration', () => {
 
         await expect(wrappedPromise).rejects.toBeInstanceOf(FormHttpError);
         expect(await secondStart).toBe(true);
+        expect(recovery.authMismatch.value).toBe(false);
         expect(csrfFetch).toHaveBeenCalledTimes(1);
         expect(csrfMeta.content).toBe('csrf-refreshed');
         expect(recovery.sessionExpiresAtMs.value).toBe(Date.parse(expiresIso));
@@ -1304,5 +1308,734 @@ describe('Wave4CIntegration', () => {
         expect(provider.emitted('bot-blocked')).toHaveLength(1);
         expect(provider.emitted('session-expired')).toHaveLength(1);
         provider.unmount();
+    });
+
+    it('FE-R1: defers widget render until driver.load resolves for regular and step-up widgets, and avoids duplicate token_expired announcement', async () => {
+        let resolveMainLoad!: () => void;
+        let resolveStepLoad!: () => void;
+        const mainRender = vi.fn(async () => undefined);
+        const stepRender = vi.fn(async () => undefined);
+
+        const mainDriver: BotClientDriver = {
+            load: (_d, ctx) =>
+                new Promise<void>((resolve) => {
+                    resolveMainLoad = () => {
+                        ctx.onStatus('ready');
+                        resolve();
+                    };
+                }),
+            render: mainRender,
+            payload: async () => ({ driver: 'turnstile', token: 'ok' }),
+        };
+        const stepDriver: BotClientDriver = {
+            load: (_d, ctx) =>
+                new Promise<void>((resolve) => {
+                    resolveStepLoad = () => {
+                        ctx.onStatus('ready');
+                        resolve();
+                    };
+                }),
+            render: stepRender,
+            payload: async () => ({ driver: 'turnstile', token: 'step-ok' }),
+        };
+
+        let driverLoadIndex = 0;
+        const bot = useBotDetection(
+            ref(
+                makeSchema({
+                    botDetection: {
+                        version: 1,
+                        endpoints: { submit: 'token' },
+                        verifyEndpoint: '/_form-builder/wave4c-form/bot/verify',
+                        load: 'eager',
+                        clientTimeoutMs: 2000,
+                        detectors: [
+                            {
+                                name: 'ts_main',
+                                driver: 'turnstile',
+                                siteKey: 'pk',
+                                scriptSrc: 'https://challenges.cloudflare.com/turnstile/v0/api.js',
+                                render: { theme: 'auto', appearance: 'always' },
+                            },
+                        ],
+                        stepUp: {
+                            name: 'ts_step',
+                            driver: 'turnstile',
+                            siteKey: 'pk2',
+                            scriptSrc: 'https://challenges.cloudflare.com/turnstile/v0/api.js',
+                            render: { theme: 'auto', appearance: 'always' },
+                            autoResubmit: false,
+                        },
+                        disclosure: null,
+                        consent: null,
+                    },
+                }),
+            ),
+            {
+                loadDriver: async () => (driverLoadIndex++ === 0 ? mainDriver : stepDriver),
+            },
+        );
+
+        const loadTask = bot.load();
+        await flushPromises();
+        const mainEl = document.createElement('div');
+        await bot.mountWidget('ts_main', mainEl);
+        // Must NOT render before driver.load() resolves.
+        expect(mainRender).not.toHaveBeenCalled();
+
+        resolveMainLoad();
+        await loadTask;
+        await flushPromises();
+        expect(mainRender).toHaveBeenCalledTimes(1);
+        expect(mainRender).toHaveBeenCalledWith(mainEl);
+
+        // Step-up widget mounted while stepUp driver.load() is in flight.
+        await bot.handleError('bot_challenge_required');
+        await flushPromises();
+        const stepEl = document.createElement('div');
+        const stepMountTask = bot.mountWidget('ts_step', stepEl);
+        expect(stepRender).not.toHaveBeenCalled();
+
+        resolveStepLoad();
+        await stepMountTask;
+        await flushPromises();
+        expect(stepRender).toHaveBeenCalledTimes(1);
+        expect(stepRender).toHaveBeenCalledWith(stepEl);
+
+        // token_expired on visible widget sets errorMessage (role="alert") without duplicating liveAnnouncement.
+        bot.reset();
+        expect(await bot.handleError('bot_check_failed', { reason: 'token_expired' })).toBe('fail');
+        expect(bot.errorMessage.value).toBeTruthy();
+        expect(bot.liveAnnouncement.value).toBe('');
+
+        bot.dispose();
+    });
+
+    it('FE-R2: handles inertia:invalid 409/401/419 in useFormBuilder and FormFieldInline while keeping X-Form-Builder: 1', async () => {
+        const csrfMeta = document.createElement('meta');
+        csrfMeta.setAttribute('name', 'csrf-token');
+        csrfMeta.setAttribute('content', 'csrf-initial');
+        document.head.appendChild(csrfMeta);
+
+        type InertiaOpts = NonNullable<Parameters<typeof router.post>[2]>;
+        type InertiaVisitArg = Parameters<NonNullable<InertiaOpts['onStart']>>[0];
+        const noop = (): void => {};
+        const fakeVisit = {
+            method: 'post',
+            data: {},
+            replace: false,
+            preserveScroll: true,
+            preserveState: true,
+            only: [],
+            except: [],
+            headers: {},
+            errorBag: null,
+            forceFormData: false,
+            queryStringArrayFormat: 'brackets',
+            async: false,
+            showProgress: true,
+            prefetch: false,
+            fresh: false,
+            reset: [],
+            preserveUrl: false,
+            invalidateCacheTags: [],
+            viewTransition: false,
+            url: new URL('http://localhost/wave4c-submit'),
+            completed: true,
+            cancelled: false,
+            interrupted: false,
+            onCancelToken: noop,
+            onBefore: noop,
+            onBeforeUpdate: noop,
+            onStart: noop,
+            onProgress: noop,
+            onFinish: noop,
+            onCancel: noop,
+            onSuccess: noop,
+            onError: noop,
+            onFlash: noop,
+            onHttpException: noop,
+            onNetworkError: noop,
+            onInvalid: noop,
+        } as unknown as InertiaVisitArg;
+
+        const dispatchInvalid = (status: number, data: unknown): CustomEvent => {
+            const ev = new CustomEvent('inertia:invalid', {
+                cancelable: true,
+                detail: { response: { status, data } },
+            });
+            document.dispatchEvent(ev);
+            return ev;
+        };
+
+        // 1) 409 context_user_mismatch
+        const postSpy = vi.spyOn(router, 'post').mockImplementation((_url, _data, opts) => {
+            opts?.onStart?.(fakeVisit);
+        });
+        const events409: Array<{ status?: number }> = [];
+        const mismatch = mountFormRuntime(makeSchema(), {
+            onEvent: (event, ...args) => {
+                if (event === 'submit-error') {
+                    events409.push(args[0] as { status?: number });
+                }
+            },
+        });
+        const submit409 = mismatch.runtime.submit();
+        await flushPromises();
+        const ev409 = dispatchInvalid(409, { code: 'context_user_mismatch' });
+        await submit409;
+        expect(ev409.defaultPrevented).toBe(true);
+        expect(mismatch.runtime.sessionRecovery?.authMismatch.value).toBe(true);
+        expect(events409[0]?.status).toBe(409);
+        mismatch.unmount();
+
+        // 2) 401 starts reauth when reauthMode !== 'none'
+        const fakePopup = { closed: false } as Window;
+        const open401Spy = vi.spyOn(window, 'open').mockReturnValue(fakePopup);
+        const reauth = mountFormRuntime(
+            makeSchema({
+                session: {
+                    reauthMode: 'popup',
+                    reauthStartUrl: '/_form-builder/reauth/start',
+                    reauthCompleteOrigin: window.location.origin,
+                    authHash: 'u-1',
+                },
+            }),
+        );
+        const submit401 = reauth.runtime.submit();
+        await flushPromises();
+        const ev401 = dispatchInvalid(401, { message: 'Unauthenticated' });
+        expect(ev401.defaultPrevented).toBe(true);
+        expect(open401Spy).toHaveBeenCalledTimes(1);
+        expect(reauth.runtime.sessionRecovery?.reauthOpen.value).toBe(false);
+        // Complete popup so promise settles without hanging.
+        window.dispatchEvent(
+            new MessageEvent('message', {
+                origin: window.location.origin,
+                source: fakePopup,
+                data: { type: 'form-builder:reauth-complete', authHash: 'u-1' },
+            }),
+        );
+        await submit401;
+        expect(reauth.runtime.sessionRecovery?.reauthOpen.value).toBe(true);
+        expect(reauth.runtime.sessionRecovery?.resubmitConfirm.value).toBe(true);
+        reauth.unmount();
+
+        // 3) 419 csrf_token_mismatch refreshes CSRF and retries exactly once
+        const csrfFetch = vi.fn<typeof fetch>(async () =>
+            jsonResponse({ csrfToken: 'csrf-renewed' }),
+        );
+        vi.stubGlobal('fetch', csrfFetch);
+        let postAttempts = 0;
+        postSpy.mockImplementation((_url, _data, opts) => {
+            postAttempts += 1;
+            expect(opts?.headers?.['X-Form-Builder']).toBe('1');
+            opts?.onStart?.(fakeVisit);
+            if (postAttempts === 2) {
+                opts?.onFinish?.(fakeVisit);
+            }
+        });
+        const retry419 = mountFormRuntime(
+            makeSchema({
+                session: {
+                    csrfEndpoint: '/_form-builder/wave4c-form/session/csrf',
+                },
+            }),
+        );
+        const submit419 = retry419.runtime.submit();
+        await flushPromises();
+        const ev419 = dispatchInvalid(419, { code: 'csrf_token_mismatch' });
+        await submit419;
+        expect(ev419.defaultPrevented).toBe(true);
+        expect(csrfFetch).toHaveBeenCalledTimes(1);
+        expect(csrfMeta.content).toBe('csrf-renewed');
+        expect(postAttempts).toBe(2);
+        retry419.unmount();
+
+        // 4) FormFieldInline keeps X-Form-Builder: 1 and prevents default on inertia:invalid 409/401/419
+        const visitSpy = vi.spyOn(router, 'visit').mockImplementation((_url, opts) => {
+            expect(opts?.headers).toMatchObject({ 'X-Form-Builder': '1' });
+            opts?.onStart?.(fakeVisit);
+        });
+        const inlineWrapper = mount(FormFieldInline, {
+            attachTo: document.body,
+            props: {
+                schema: makeSchema({
+                    initialValues: { email: 'ada@example.com' },
+                }),
+                field: 'email',
+                submitMode: 'inertia',
+                placement: 'inline',
+            },
+        });
+        await flushPromises();
+        await inlineWrapper.get('[data-inline-trigger]').trigger('click');
+        await flushPromises();
+        await inlineWrapper.get('[data-inline-save]').trigger('click');
+        await flushPromises();
+        const inlineEv409 = dispatchInvalid(409, { code: 'context_user_mismatch' });
+        await flushPromises();
+        expect(inlineEv409.defaultPrevented).toBe(true);
+        expect(inlineWrapper.emitted('error')?.[0]?.[0]).toMatchObject({ status: 409 });
+
+        await inlineWrapper.get('[data-inline-save]').trigger('click');
+        await flushPromises();
+        const inlineEv401 = dispatchInvalid(401, { message: 'Sign in required' });
+        await flushPromises();
+        expect(inlineEv401.defaultPrevented).toBe(true);
+        expect(inlineWrapper.emitted('error')?.[1]?.[0]).toMatchObject({ status: 401 });
+
+        await inlineWrapper.get('[data-inline-save]').trigger('click');
+        await flushPromises();
+        const inlineEv419 = dispatchInvalid(419, { message: 'CSRF expired' });
+        await flushPromises();
+        expect(inlineEv419.defaultPrevented).toBe(true);
+        expect(inlineWrapper.emitted('error')?.[2]?.[0]).toMatchObject({ status: 419 });
+        expect(visitSpy).toHaveBeenCalledTimes(3);
+
+        inlineWrapper.unmount();
+    });
+
+    it('FE-R4: resets empty masked field to null on cancel-change and handles repeater masked rows + empty new row', async () => {
+        const revealRequests: Array<{ url: string; body: Record<string, unknown> }> = [];
+        vi.stubGlobal(
+            'fetch',
+            vi.fn<typeof fetch>(async (url, init) => {
+                revealRequests.push({
+                    url: String(url),
+                    body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>,
+                });
+                return jsonResponse({ value: '999-00-1111', remaskAfterSeconds: 30 });
+            }),
+        );
+
+        const wrapper = mount(FormRenderer, {
+            props: {
+                schema: makeSchema({
+                    initialValues: {
+                        empty_secret: null,
+                        items: [
+                            { ssn: { $masked: true, maskToken: 'mtok-row-0', display: '•••• 1111' } },
+                            { ssn: null },
+                        ],
+                    },
+                    schema: [
+                        makeField({
+                            name: 'empty_secret',
+                            path: 'empty_secret',
+                            label: 'Empty Secret',
+                            masked: {
+                                display: null,
+                                maskToken: null,
+                                revealable: false,
+                                reasonRequired: false,
+                                reasonMode: 'none',
+                                remaskAfterSeconds: 30,
+                                hasValue: false,
+                            },
+                        }),
+                        {
+                            nodeType: 'container',
+                            component: 'repeater',
+                            name: 'items',
+                            path: 'items',
+                            label: 'People',
+                            description: null,
+                            icon: null,
+                            columnSpan: { default: 12 },
+                            columnStart: null,
+                            disabled: false,
+                            readonly: false,
+                            conditions: { visible: null, disabled: null, readonly: null },
+                            props: { minItems: 0, maxItems: 5, addLabel: 'Add person' },
+                            children: [
+                                makeField({
+                                    name: 'ssn',
+                                    path: '$.ssn',
+                                    label: 'SSN',
+                                    masked: {
+                                        display: null,
+                                        maskToken: null,
+                                        revealEndpointTemplate:
+                                            '/_form-builder/wave4c-form/fields/__FIELD_PATH__/reveal',
+                                        revealable: true,
+                                        reasonRequired: false,
+                                        reasonMode: 'none',
+                                        remaskAfterSeconds: 30,
+                                        hasValue: false,
+                                    },
+                                }),
+                            ],
+                        },
+                    ],
+                }),
+            },
+            attachTo: document.body,
+        });
+
+        await vi.dynamicImportSettled();
+        await flushPromises();
+        await nextTick();
+
+        // Empty top-level masked field: Change -> type -> Cancel change resets value to null.
+        const emptyWrapper = wrapper.find('[data-form-field="empty_secret"]');
+        await emptyWrapper.find('[data-slot="masked-change"]').trigger('click');
+        await nextTick();
+        await emptyWrapper.find('[data-slot="masked-edit-input"]').setValue('typed-temp');
+        expect(wrapper.vm.runtime.values.empty_secret).toBe('typed-temp');
+        await emptyWrapper.find('[data-slot="masked-cancel-change"]').trigger('click');
+        await nextTick();
+        expect(wrapper.vm.runtime.values.empty_secret).toBeNull();
+
+        // Repeater row 0 has maskedValuePayload -> displays •••• 1111 + Reveal and posts expanded endpoint.
+        const maskedDisplays = wrapper.findAll('[data-form-field="$.ssn"] [data-slot="masked-value"]');
+        expect(maskedDisplays).toHaveLength(1);
+        expect(maskedDisplays[0]?.text()).toContain('•••• 1111');
+        const revealBtn = maskedDisplays[0]?.find('[data-slot="masked-reveal"]');
+        expect(revealBtn?.exists()).toBe(true);
+        await revealBtn?.trigger('click');
+        await flushPromises();
+        expect(revealRequests).toHaveLength(1);
+        expect(revealRequests[0]?.url).toBe('/_form-builder/wave4c-form/fields/items.0.ssn/reveal');
+        expect(revealRequests[0]?.body.maskToken).toBe('mtok-row-0');
+
+        // Repeater row 1 is empty -> renders normal editable input slot, not masked display.
+        const regularInputs = wrapper.findAll('[data-form-field="$.ssn"] input[data-slot="field-input"]');
+        expect(regularInputs).toHaveLength(1);
+
+        wrapper.unmount();
+    });
+
+    it('FE-R3/R5 & SEC-C2-L3: eager/interaction locked bot loading, popup-blocked retry button, and missing authHash rejection', async () => {
+        // FE-R3: Locked FormRenderer eager-loads bot & forwards bot-status; interaction loads on input.
+        const eagerStatuses: Array<{ detector: string; status: string }> = [];
+        const eagerWrapper = mount(FormRenderer, {
+            props: {
+                schema: makeSchema({
+                    access: {
+                        state: 'locked',
+                        gate: 'password',
+                        reason: null,
+                        title: 'Locked',
+                        message: 'Enter password.',
+                        unlockEndpoint: '/_form-builder/wave4c-form/access/unlock',
+                    },
+                    botDetection: {
+                        version: 1,
+                        endpoints: { access_unlock: 'token' },
+                        verifyEndpoint: '/_form-builder/wave4c-form/bot/verify',
+                        load: 'eager',
+                        clientTimeoutMs: 1000,
+                        detectors: [{ name: 'fake_eager', driver: 'fake', token: 'ok' }],
+                        stepUp: null,
+                        disclosure: null,
+                        consent: null,
+                    },
+                }),
+            },
+        });
+        await vi.dynamicImportSettled();
+        await flushPromises();
+        const emittedStatuses = eagerWrapper.emitted('bot-status') ?? [];
+        for (const entry of emittedStatuses) {
+            eagerStatuses.push(entry[0] as { detector: string; status: string });
+        }
+        expect(eagerStatuses.some((e) => e.detector === 'fake_eager' && e.status === 'ready')).toBe(
+            true,
+        );
+        eagerWrapper.unmount();
+
+        // Interaction load in FormAccessGate.
+        const interactionLoad = vi.fn(async () => undefined);
+        const interactionBot = useBotDetection(
+            ref(
+                makeSchema({
+                    botDetection: {
+                        version: 1,
+                        endpoints: { access_unlock: 'token' },
+                        verifyEndpoint: '/_form-builder/wave4c-form/bot/verify',
+                        load: 'interaction',
+                        clientTimeoutMs: 1000,
+                        detectors: [{ name: 'fake_int', driver: 'fake', token: 'ok' }],
+                        stepUp: null,
+                        disclosure: null,
+                        consent: null,
+                    },
+                }),
+            ),
+            {
+                loadDriver: async () => ({
+                    load: interactionLoad,
+                    payload: async () => ({ driver: 'fake', token: 'ok' }),
+                }),
+            },
+        );
+        const gateWrapper = mount(FormAccessGate, {
+            props: {
+                access: {
+                    state: 'locked',
+                    gate: 'password',
+                    reason: null,
+                    title: 'Locked',
+                    message: 'Enter password.',
+                    unlockEndpoint: '/_form-builder/wave4c-form/access/unlock',
+                },
+                bot: interactionBot,
+            },
+        });
+        await flushPromises();
+        expect(interactionLoad).not.toHaveBeenCalled();
+        await gateWrapper.find('input[name="password"]').setValue('p');
+        await flushPromises();
+        expect(interactionLoad).toHaveBeenCalledTimes(1);
+        gateWrapper.unmount();
+        interactionBot.dispose();
+
+        // FE-R5: FormReauthModal uses button (not target="_blank" anchor) & retryPopup reopens popup and resolves original promise.
+        const modalWrapper = mount(FormReauthModal, {
+            props: {
+                open: true,
+                popupBlocked: true,
+                reauthStartUrl: '/_form-builder/reauth/start',
+            },
+            attachTo: document.body,
+        });
+        await nextTick();
+        const modalEl = document.body.querySelector('[data-slot="reauth-modal"]');
+        expect(modalEl?.querySelector('a[target="_blank"]')).toBeNull();
+        expect(modalEl?.textContent).toContain('blocked the sign-in pop-up');
+        const retryBtn = Array.from(modalEl?.querySelectorAll('button') ?? []).find((btn) =>
+            btn.textContent?.includes('Open sign-in window'),
+        );
+        expect(retryBtn).toBeDefined();
+        retryBtn?.click();
+        await nextTick();
+        expect(modalWrapper.emitted('retryPopup')).toHaveLength(1);
+        modalWrapper.unmount();
+
+        const fakePopup = { closed: false } as Window;
+        const openSpy = vi
+            .spyOn(window, 'open')
+            .mockReturnValueOnce(null)
+            .mockReturnValueOnce(fakePopup);
+        const r5Scope = effectScope();
+        const r5Recovery = r5Scope.run(() =>
+            useSessionRecovery({
+                contextRefreshEndpoint: '/_form-builder/wave4c-form/context',
+                contextToken: ref('ctx-r5'),
+                session: {
+                    reauthMode: 'popup',
+                    reauthStartUrl: '/_form-builder/reauth/start',
+                    reauthCompleteOrigin: window.location.origin,
+                    authHash: 'hash-r5',
+                },
+            }),
+        )!;
+        const initialPromise = r5Recovery.startReauth();
+        expect(r5Recovery.popupBlocked.value).toBe(true);
+        const retryPromise = r5Recovery.startReauth();
+        expect(retryPromise).toBe(initialPromise);
+        expect(r5Recovery.popupBlocked.value).toBe(false);
+        expect(openSpy).toHaveBeenCalledTimes(2);
+        window.dispatchEvent(
+            new MessageEvent('message', {
+                origin: window.location.origin,
+                source: fakePopup,
+                data: { type: 'form-builder:reauth-complete', authHash: 'hash-r5' },
+            }),
+        );
+        expect(await initialPromise).toBe(true);
+        r5Scope.stop();
+
+        // SEC-C2-L3: Missing authHash on reauth-complete when initialAuthHash is set triggers authMismatch.
+        const secPopup = { closed: false } as Window;
+        openSpy.mockReturnValueOnce(secPopup);
+        const secScope = effectScope();
+        const secRecovery = secScope.run(() =>
+            useSessionRecovery({
+                contextRefreshEndpoint: '/_form-builder/wave4c-form/context',
+                contextToken: ref('ctx-sec'),
+                session: {
+                    reauthMode: 'popup',
+                    reauthStartUrl: '/_form-builder/reauth/start',
+                    reauthCompleteOrigin: window.location.origin,
+                    authHash: 'hash-expected',
+                },
+            }),
+        )!;
+        const secPromise = secRecovery.startReauth();
+        window.dispatchEvent(
+            new MessageEvent('message', {
+                origin: window.location.origin,
+                source: secPopup,
+                data: { type: 'form-builder:reauth-complete' },
+            }),
+        );
+        expect(await secPromise).toBe(false);
+        expect(secRecovery.authMismatch.value).toBe(true);
+        secScope.stop();
+    });
+
+    it('a11y: renders session banner without schema.session, focuses verification container on locked OTP, and fixes FormIdleWarning announcements', async () => {
+        // 1) Session banner mounts when schema.session is omitted.
+        const noSessionWrapper = mount(FormRenderer, {
+            props: { schema: makeSchema() },
+            attachTo: document.body,
+        });
+        await vi.dynamicImportSettled();
+        await flushPromises();
+        expect(noSessionWrapper.find('[data-slot="session-banner"]').exists()).toBe(false);
+        noSessionWrapper.vm.runtime.sessionRecovery?.triggerAuthMismatch();
+        await vi.dynamicImportSettled();
+        await flushPromises();
+        await nextTick();
+        expect(noSessionWrapper.find('[data-slot="session-banner"]').exists()).toBe(true);
+        expect(noSessionWrapper.find('[data-slot="session-banner"]').attributes('data-state')).toBe(
+            'mismatch',
+        );
+        noSessionWrapper.unmount();
+
+        // 2) FormFieldVerification focuses codeContainer (tabindex="-1") when OTP plugin is registered and locked.
+        const StubOtp = defineComponent({
+            name: 'StubOtp',
+            props: { modelValue: { type: String, default: '' } },
+            emits: ['update:modelValue'],
+            setup(props, { emit }) {
+                return () =>
+                    h('input', {
+                        type: 'text',
+                        value: props.modelValue,
+                        'data-testid': 'stub-otp',
+                        onInput: (ev: Event) => {
+                            emit(
+                                'update:modelValue',
+                                ev.target instanceof HTMLInputElement ? ev.target.value : '',
+                            );
+                        },
+                    });
+            },
+        });
+        const vFetch = vi.fn<typeof fetch>(async (url) => {
+            if (String(url).endsWith('/send')) {
+                return jsonResponse({ verificationId: 'v-lock', status: 'sent' }, 202);
+            }
+            return jsonResponse({ code: 'max_attempts', message: 'Locked' }, 423);
+        });
+        const lockWrapper = mount(FormProvider, {
+            props: {
+                schema: makeSchema(),
+                fields: { otp: StubOtp },
+            },
+            slots: {
+                default: () =>
+                    h(FormFieldVerification, {
+                        fieldPath: 'email',
+                        fieldLabel: 'Email',
+                        verification: {
+                            channel: 'email',
+                            required: true,
+                            codeLength: 6,
+                            sendEndpoint:
+                                '/_form-builder/wave4c-form/fields/email/verification/send',
+                            confirmEndpoint:
+                                '/_form-builder/wave4c-form/fields/email/verification/confirm',
+                        },
+                        value: 'ada@example.com',
+                        fetchImpl: vFetch,
+                    }),
+            },
+            attachTo: document.body,
+        });
+        await flushPromises();
+        await lockWrapper.find('[data-slot="verification-action"]').trigger('click');
+        await flushPromises();
+        await nextTick();
+        const codeContainer = lockWrapper.find('[data-slot="verification-code"]');
+        expect(codeContainer.attributes('tabindex')).toBe('-1');
+        await lockWrapper.find('[data-testid="stub-otp"]').setValue('123456');
+        await nextTick();
+        const confirmBtn = lockWrapper
+            .findAll('button')
+            .find((b) => b.text().trim() === 'Confirm');
+        expect(confirmBtn).toBeDefined();
+        await confirmBtn?.trigger('click');
+        await flushPromises();
+        await nextTick();
+        await nextTick();
+        expect(lockWrapper.find('[data-slot="verification"]').attributes('data-state')).toBe(
+            'locked',
+        );
+        expect(document.activeElement).toBe(codeContainer.element);
+        lockWrapper.unmount();
+
+        // 2b) FormBotDetection ignores disabled activeElement when capturing previousChallengeFocusEl.
+        const disabledBtn = document.createElement('button');
+        disabledBtn.disabled = true;
+        document.body.appendChild(disabledBtn);
+        disabledBtn.focus();
+        const botFocusWrapper = mount(FormProvider, {
+            props: {
+                schema: makeSchema({
+                    botDetection: {
+                        version: 1,
+                        endpoints: { submit: 'token' },
+                        verifyEndpoint: '/_form-builder/wave4c-form/bot/verify',
+                        load: 'submit',
+                        clientTimeoutMs: 1000,
+                        detectors: [{ name: 'fake', driver: 'fake', token: 'ok' }],
+                        stepUp: {
+                            name: 'step_fake',
+                            driver: 'fake',
+                            token: 'step-ok',
+                            autoResubmit: false,
+                        },
+                        disclosure: null,
+                        consent: null,
+                    },
+                }),
+            },
+            slots: {
+                default: ({ form }: { form: FormBuilderRuntime }) =>
+                    h('div', [
+                        h('button', { type: 'submit', 'data-testid': 'submit-fallback' }, 'Send'),
+                        form.botDetection ? h(FormBotDetection, { bot: form.botDetection }) : null,
+                    ]),
+            },
+            attachTo: document.body,
+        });
+        const focusBot = botFocusWrapper.vm.runtime.botDetection!;
+        await focusBot.handleError('bot_challenge_required');
+        await flushPromises();
+        await nextTick();
+        focusBot.reset();
+        await nextTick();
+        await nextTick();
+        expect(document.activeElement).not.toBe(disabledBtn);
+        expect(document.activeElement).not.toBe(document.body);
+        botFocusWrapper.unmount();
+        disabledBtn.remove();
+
+        // 3) FormIdleWarning uses persistent role="status" live region for Draft saved and lowercase guest stay label.
+        const idleWrapper = mount(FormIdleWarning, {
+            props: {
+                open: true,
+                secondsRemaining: 90,
+                guest: true,
+                draftsEnabled: true,
+                stayLabel: 'Keep going',
+            },
+            attachTo: document.body,
+        });
+        await nextTick();
+        await nextTick();
+        const dialog = document.body.querySelector('[data-slot="idle-warning"]');
+        expect(dialog?.textContent).toContain('Choose to keep going.');
+        await idleWrapper.setProps({ draftSaved: true });
+        await nextTick();
+        const draftSavedEl = dialog?.querySelector('[data-slot="idle-draft-saved"]');
+        expect(draftSavedEl?.getAttribute('role')).toBeNull();
+        const statusEl = dialog?.querySelector('[role="status"]');
+        expect(statusEl?.textContent?.trim()).toBe('Draft saved.');
+        idleWrapper.unmount();
     });
 });

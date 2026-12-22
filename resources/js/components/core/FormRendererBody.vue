@@ -403,9 +403,13 @@ watch(sessionIdleOpen, (isOpen) => {
 
 watch(sessionReauthOpen, (isOpen, wasOpen) => {
     if (isOpen && !wasOpen) {
+        const active = typeof document !== 'undefined' ? document.activeElement : null;
         reauthReturnFocusTo.value =
-            typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
-                ? document.activeElement
+            active instanceof HTMLElement &&
+            active !== document.body &&
+            active !== document.documentElement &&
+            !active.hasAttribute('disabled')
+                ? active
                 : formEl.value;
     }
 });
@@ -695,7 +699,7 @@ defineExpose({
             />
 
             <AsyncFormSessionBanner
-                v-if="hasSessionConfig"
+                v-if="hasSessionConfig || sessionBannerKind !== null"
                 :kind="sessionBannerKind"
                 :dismissible="sessionBannerKind === 'error' || sessionBannerKind === 'popup-blocked'"
                 @action="handleSessionBannerAction"
@@ -858,7 +862,7 @@ defineExpose({
         />
 
         <AsyncFormSessionBanner
-            v-if="hasSessionConfig"
+            v-if="hasSessionConfig || sessionBannerKind !== null"
             :kind="sessionBannerKind"
             :dismissible="sessionBannerKind === 'error' || sessionBannerKind === 'popup-blocked'"
             @action="handleSessionBannerAction"

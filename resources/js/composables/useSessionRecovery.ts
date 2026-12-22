@@ -102,6 +102,7 @@ export interface UseSessionRecoveryReturn {
     cancelReauth: () => void;
     dismissResubmit: () => void;
     dismissBanner: () => void;
+    triggerAuthMismatch: () => void;
     cancel: () => void;
     dispose: () => void;
 }
@@ -506,8 +507,12 @@ export function useSessionRecovery(
         options.onAuthMismatch?.();
     }
 
-    function checkAuthHash(nextHash: string | null): boolean {
+    function checkAuthHash(nextHash: string | null, requireWhenInitialized = false): boolean {
         if (!nextHash) {
+            if (requireWhenInitialized && initialAuthHash !== null) {
+                triggerAuthMismatch();
+                return false;
+            }
             return true;
         }
         if (!initialAuthHash) {
@@ -829,7 +834,7 @@ export function useSessionRecovery(
         }
         cleanupPopup();
         popupBlocked.value = false;
-        if (payload.authHash && !checkAuthHash(payload.authHash)) {
+        if (!checkAuthHash(nonEmptyString(payload.authHash), true)) {
             return;
         }
         if (payload.expiresAt !== undefined && payload.expiresAt !== null) {
@@ -912,7 +917,7 @@ export function useSessionRecovery(
         if (disposed || authMismatch.value) {
             return Promise.resolve(false);
         }
-        if (inFlightReauth !== null) {
+        if (inFlightReauth !== null && !popupBlocked.value) {
             return inFlightReauth;
         }
         const session = toValue(options.session);
@@ -954,6 +959,9 @@ export function useSessionRecovery(
             bannerKind.value = 'popup-blocked';
             resubmitConfirm.value = false;
             reauthOpen.value = true;
+            if (inFlightReauth !== null) {
+                return inFlightReauth;
+            }
             return Promise.resolve(false);
         }
 
@@ -964,6 +972,9 @@ export function useSessionRecovery(
             bannerKind.value = 'popup-blocked';
             resubmitConfirm.value = false;
             reauthOpen.value = true;
+            if (inFlightReauth !== null) {
+                return inFlightReauth;
+            }
             const promise = new Promise<boolean>((resolve) => {
                 resolveReauthPromise = resolve;
             });
@@ -973,17 +984,29 @@ export function useSessionRecovery(
 
         popupRef = opened;
         popupBlocked.value = false;
+        if (bannerKind.value === 'popup-blocked') {
+            bannerKind.value = null;
+        }
         window.addEventListener('message', handleReauthMessage);
         messageListenerAttached = true;
 
-        const promise = new Promise<boolean>((resolve) => {
-            resolveReauthPromise = resolve;
+        const attachPoll = (): void => {
             popupPollId = setInterval(() => {
                 if (disposed || !popupRef || popupRef.closed) {
                     cleanupPopup();
                     settleReauth(false);
                 }
             }, POPUP_POLL_MS);
+        };
+
+        if (inFlightReauth !== null && resolveReauthPromise !== null) {
+            attachPoll();
+            return inFlightReauth;
+        }
+
+        const promise = new Promise<boolean>((resolve) => {
+            resolveReauthPromise = resolve;
+            attachPoll();
         });
         inFlightReauth = promise;
         return promise;
@@ -1433,6 +1456,7 @@ export function useSessionRecovery(
         cancelReauth,
         dismissResubmit,
         dismissBanner,
+        triggerAuthMismatch,
         cancel,
         dispose,
     };

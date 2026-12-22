@@ -300,9 +300,13 @@ watch(
     () => props.bot.challengeRequired.value,
     async (required, wasRequired) => {
         if (required) {
+            const active = typeof document !== 'undefined' ? document.activeElement : null;
             previousChallengeFocusEl =
-                typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
-                    ? document.activeElement
+                active instanceof HTMLElement &&
+                active !== document.body &&
+                active !== document.documentElement &&
+                !active.hasAttribute('disabled')
+                    ? active
                     : null;
             await nextTick();
             challengeHeadingRef.value?.focus();

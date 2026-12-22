@@ -9,6 +9,7 @@ const AsyncFormAccessGate = defineAsyncComponent(
 <script setup lang="ts">
 import {
     computed,
+    onMounted,
     shallowRef,
     useTemplateRef,
     watch,
@@ -116,7 +117,38 @@ const lockedAccess = computed(() =>
         : null,
 );
 
-const lockedBot = useBotDetection(() => (lockedAccess.value ? activeSchema.value : null));
+const lockedBot = useBotDetection(() => (lockedAccess.value ? activeSchema.value : null), {
+    onStatusChange: (payload) => {
+        emit('bot-status', payload);
+    },
+    onChallenge: (payload) => {
+        emit('bot-challenge', payload);
+    },
+    onBlocked: (payload) => {
+        emit('bot-blocked', payload);
+    },
+});
+
+function maybeEagerLoadLockedBot(): void {
+    if (
+        lockedAccess.value &&
+        lockedBot.enabled.value &&
+        activeSchema.value.botDetection?.load === 'eager'
+    ) {
+        void lockedBot.load();
+    }
+}
+
+onMounted(maybeEagerLoadLockedBot);
+watch(
+    () =>
+        [
+            Boolean(lockedAccess.value),
+            lockedBot.enabled.value,
+            activeSchema.value.botDetection?.load ?? null,
+        ] as const,
+    maybeEagerLoadLockedBot,
+);
 
 const effectivePreset = computed<ThemePreset>(
     () => props.theme?.preset ?? activeSchema.value.ui.theme ?? 'default',
