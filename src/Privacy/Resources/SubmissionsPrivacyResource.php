@@ -15,6 +15,7 @@ use Eidos\Forms\Contracts\SubjectDataResourceContract;
 use Eidos\Forms\Events\SubmissionDeleted;
 use Eidos\Forms\Fields\AbstractField;
 use Eidos\Forms\Forms\AbstractForm;
+use Eidos\Forms\Layouts\AbstractContainer;
 use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
@@ -27,11 +28,14 @@ use Eidos\Forms\Privacy\Dsr\SubjectIdentity;
 use Eidos\Forms\Privacy\Dsr\SubjectIndex;
 use Eidos\Forms\Privacy\Dsr\SubjectNormalizer;
 use Eidos\Forms\Privacy\ErasureStrategy;
+use Eidos\Forms\Privacy\Models\FormLegalHold;
+use Eidos\Forms\Privacy\Models\FormSubjectIndex;
 use Eidos\Forms\Privacy\PrivacyConfig;
 use Eidos\Forms\Privacy\PrivacyDefaultsResolver;
 use Eidos\Forms\Privacy\PrivacyManager;
 use Eidos\Forms\Privacy\Retention\AnonymisationPlan;
 use Eidos\Forms\Privacy\Retention\Anonymiser;
+use Eidos\Forms\Privacy\Retention\LegalHoldScope;
 use Eidos\Forms\Privacy\Retention\LegalHoldSubjectRef;
 use Eidos\Forms\Privacy\Retention\RetentionAnchor;
 use Eidos\Forms\Privacy\Retention\RetentionPolicy;
@@ -54,14 +58,15 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\LazyCollection;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
-use ReflectionObject;
+use RuntimeException;
 use Throwable;
 
 final class SubmissionsPrivacyResource implements RetainableResourceContract, SubjectDataResourceContract
 {
     public const RESOURCE_NAME = 'form_submissions';
 
-    private readonly Container $container;
+    /** @var array<string, ArchivedSchema> */
+    private array $archivedSchemaCache = [];
 
     public function __construct(
         private readonly ?SchemaArchiveContract $schemaArchive = null,
@@ -69,12 +74,23 @@ final class SubmissionsPrivacyResource implements RetainableResourceContract, Su
         private readonly ?PrivacyManager $privacy = null,
         ?Container $container = null,
     ) {
-        $this->container = $container ?? IlluminateContainer::getInstance();
+        // Ignore boot-time container capture so dependencies resolve against the active Octane sandbox.
+        unset($container);
     }
 
     public function name(): string
     {
         return self::RESOURCE_NAME;
+    }
+
+    public function supportsFormScope(): bool
+    {
+        return true;
+    }
+
+    public function supportsTenantScope(): bool
+    {
+        return true;
     }
 
     public function defaultPolicy(): ?RetentionPolicy
@@ -165,7 +181,7 @@ final class SubmissionsPrivacyResource implements RetainableResourceContract, Su
         if ($fileResult['errors'] > 0) {
             $this->logFileDeleteFailure($submission->id, $fileResult['errors']);
 
-            return;
+            throw new RuntimeException("Failed to delete {$fileResult['errors']} stored file(s) for submission [{$submission->id}].");
         }
 
         $this->hardDeleteSubmission($submission);
@@ -174,7 +190,10 @@ final class SubmissionsPrivacyResource implements RetainableResourceContract, Su
     public function anonymise(Model $record, AnonymisationPlan $plan): void
     {
         $submission = $this->requireSubmission($record);
-        $this->performAnonymise($submission, $plan);
+        $result = $this->performAnonymise($submission, $plan);
+        if ($result['fileErrors'] > 0) {
+            throw new RuntimeException("Failed to delete {$result['fileErrors']} stored file(s) while anonymising submission [{$submission->id}].");
+        }
     }
 
     /**
@@ -183,18 +202,56 @@ final class SubmissionsPrivacyResource implements RetainableResourceContract, Su
     public function purgeFields(Model $record, array $paths, Anonymiser $anonymiser): void
     {
         $submission = $this->requireSubmission($record);
-        $this->performPurgeFields($submission, $paths, $anonymiser);
+        $result = $this->performPurgeFields($submission, $paths, $anonymiser);
+        if ($result['fileErrors'] > 0) {
+            throw new RuntimeException("Failed to delete {$result['fileErrors']} stored file(s) while purging fields on submission [{$submission->id}].");
+        }
     }
 
     public function legalHoldKey(Model $record): LegalHoldSubjectRef
     {
         $submission = $this->requireSubmission($record);
+        $normalizedTenant = TenantContext::normalize($submission->tenant_id);
+        $normalizer = $this->resolveNormalizer();
+        $seen = [];
+        $hashes = [];
+
+        $addHash = static function (string $type, string $hash) use (&$seen, &$hashes): void {
+            if ($type === '' || $hash === '') {
+                return;
+            }
+            $key = $type.'|'.$hash;
+            if (! isset($seen[$key])) {
+                $seen[$key] = true;
+                $hashes[] = ['type' => $type, 'hash' => $hash];
+            }
+        };
+
+        if ($submission->guest_email !== null && trim($submission->guest_email) !== '') {
+            $addHash(
+                SubjectIdentifierType::Email->value,
+                $normalizer->hash(SubjectIdentifierType::Email->value, $submission->guest_email),
+            );
+        }
+
+        if ($submission->guest_email_hash !== null && $submission->guest_email_hash !== '') {
+            $addHash('guest_email', $submission->guest_email_hash);
+        }
+
+        if ($submission->submitter_id !== null && trim($submission->submitter_id) !== '') {
+            $addHash(
+                SubjectIdentifierType::UserId->value,
+                $normalizer->hash(SubjectIdentifierType::UserId->value, $submission->submitter_id),
+            );
+        }
+
+        $hashes = $this->mergeIndexHashes($hashes, $normalizedTenant, $submission->id);
 
         return new LegalHoldSubjectRef(
-            tenantId: $submission->tenant_id,
+            tenantId: $normalizedTenant,
             formKey: $submission->form_key,
             submissionId: $submission->id,
-            subjectHashes: [],
+            subjectHashes: $hashes,
             resource: self::RESOURCE_NAME,
             recordId: $submission->id,
         );
@@ -236,28 +293,33 @@ final class SubmissionsPrivacyResource implements RetainableResourceContract, Su
         $hasUserRef = $userType !== null && $userId !== null;
 
         if ($hasUserRef || $guestEmailHashes !== []) {
-            $directQuery->where(static function (Builder $nested) use ($userType, $userId, $hasUserRef, $guestEmailHashes): void {
-                if ($hasUserRef) {
-                    $nested->orWhere(static function (Builder $userMatch) use ($userType, $userId): void {
-                        $userMatch->where('submitter_type', $userType)
-                            ->where('submitter_id', $userId);
-                    });
-                }
+            $emailChunks = $guestEmailHashes !== [] ? array_chunk($guestEmailHashes, 500) : [[]];
+            foreach ($emailChunks as $chunkIndex => $hashChunk) {
+                $chunkQuery = clone $directQuery;
+                $includeUser = $hasUserRef && $chunkIndex === 0;
+                $chunkQuery->where(static function (Builder $nested) use ($userType, $userId, $includeUser, $hashChunk): void {
+                    if ($includeUser && $userType !== null && $userId !== null) {
+                        $nested->orWhere(static function (Builder $userMatch) use ($userType, $userId): void {
+                            $userMatch->where('submitter_type', $userType)
+                                ->where('submitter_id', $userId);
+                        });
+                    }
 
-                if ($guestEmailHashes !== []) {
-                    $nested->orWhereIn('guest_email_hash', $guestEmailHashes);
-                }
-            });
+                    if ($hashChunk !== []) {
+                        $nested->orWhereIn('guest_email_hash', $hashChunk);
+                    }
+                });
 
-            foreach ($directQuery->get(['id']) as $row) {
-                if (! isset($matches[$row->id])) {
-                    $matches[$row->id] = [
-                        'role' => 'subject',
-                        'fieldPaths' => [],
-                        'matchedBy' => 'direct',
-                    ];
-                } else {
-                    $matches[$row->id]['role'] = 'subject';
+                foreach ($chunkQuery->get(['id']) as $row) {
+                    if (! isset($matches[$row->id])) {
+                        $matches[$row->id] = [
+                            'role' => 'subject',
+                            'fieldPaths' => [],
+                            'matchedBy' => 'direct',
+                        ];
+                    } else {
+                        $matches[$row->id]['role'] = 'subject';
+                    }
                 }
             }
         }
@@ -270,42 +332,45 @@ final class SubmissionsPrivacyResource implements RetainableResourceContract, Su
         }
 
         $ids = array_keys($matches);
+        sort($ids);
 
         return LazyCollection::make(function () use ($ids, $matches, $normalizedTenant) {
-            $query = FormSubmission::query()
-                ->withoutGlobalScope('tenant')
-                ->withTrashed()
-                ->withTransient()
-                ->whereIn('id', $ids);
+            foreach (array_chunk($ids, 500) as $idChunk) {
+                $query = FormSubmission::query()
+                    ->withoutGlobalScope('tenant')
+                    ->withTrashed()
+                    ->withTransient()
+                    ->whereIn('id', $idChunk);
 
-            if ($normalizedTenant !== null) {
-                $query->where('tenant_id', $normalizedTenant);
-            } else {
-                $query->whereNull('tenant_id');
-            }
-
-            foreach ($query->lazyById(200) as $submission) {
-                $match = $matches[$submission->id] ?? null;
-                if ($match === null) {
-                    continue;
+                if ($normalizedTenant !== null) {
+                    $query->where('tenant_id', $normalizedTenant);
+                } else {
+                    $query->whereNull('tenant_id');
                 }
 
-                $fileRefs = $this->normalizeFileList($this->files($submission));
-                $fileBytes = $this->sumFileBytes($fileRefs);
+                foreach ($query->lazyById(200) as $submission) {
+                    $match = $matches[$submission->id] ?? null;
+                    if ($match === null) {
+                        continue;
+                    }
 
-                yield new PrivacyRecordRef(
-                    resource: self::RESOURCE_NAME,
-                    recordId: $submission->id,
-                    role: $match['role'],
-                    matchedFieldPaths: $match['fieldPaths'],
-                    tenantId: $submission->tenant_id,
-                    formKey: $submission->form_key,
-                    submissionId: $submission->id,
-                    fileCount: count($fileRefs),
-                    fileBytes: $fileBytes,
-                    matchedBy: $match['matchedBy'],
-                    metadata: ['reference' => $submission->reference],
-                );
+                    $fileRefs = $this->normalizeFileList($this->files($submission));
+                    $fileBytes = $this->sumFileBytes($fileRefs);
+
+                    yield new PrivacyRecordRef(
+                        resource: self::RESOURCE_NAME,
+                        recordId: $submission->id,
+                        role: $match['role'],
+                        matchedFieldPaths: $match['fieldPaths'],
+                        tenantId: $submission->tenant_id,
+                        formKey: $submission->form_key,
+                        submissionId: $submission->id,
+                        fileCount: count($fileRefs),
+                        fileBytes: $fileBytes,
+                        matchedBy: $match['matchedBy'],
+                        metadata: ['reference' => $submission->reference],
+                    );
+                }
             }
         });
     }
@@ -317,7 +382,7 @@ final class SubmissionsPrivacyResource implements RetainableResourceContract, Su
             return;
         }
 
-        $archivedSchema = $this->resolveSchemaArchive()->find($submission->schema_hash);
+        $archivedSchema = $this->findArchivedSchema($submission->schema_hash);
         $historicalLabels = $archivedSchema !== null
             ? $this->extractHistoricalLabels($archivedSchema)
             : [];
@@ -488,7 +553,7 @@ final class SubmissionsPrivacyResource implements RetainableResourceContract, Su
      */
     private function performAnonymise(FormSubmission $submission, AnonymisationPlan $plan): array
     {
-        $archivedSchema = $this->resolveSchemaArchive()->find($submission->schema_hash);
+        $archivedSchema = $this->findArchivedSchema($submission->schema_hash);
         $rawPayload = $submission->getAttribute('payload');
         /** @var array<string, mixed> $payload */
         $payload = is_array($rawPayload) ? $rawPayload : [];
@@ -606,14 +671,33 @@ final class SubmissionsPrivacyResource implements RetainableResourceContract, Su
         $indexData = is_array($rawIndex) ? $rawIndex : null;
 
         $purged = $this->existingPurgedFields($submission);
+        $indexPathsToDelete = [];
 
         foreach ($cleanPaths as $path) {
             if (str_contains($path, '*')) {
-                $payload = PathResolver::forgetAtPaths($payload, [$path]);
+                $concretePaths = $this->expandPayloadPaths($payload, $path);
+                foreach ($concretePaths as $concretePath) {
+                    $replacement = $anonymiser->apply(PathResolver::get($payload, $concretePath), null);
+                    if ($replacement === null) {
+                        PathResolver::forget($payload, $concretePath);
+                    } else {
+                        PathResolver::set($payload, $concretePath, $replacement);
+                    }
+
+                    $purged[] = $concretePath;
+                    $indexPathsToDelete[] = $concretePath;
+                }
+
                 if ($displaySnapshot !== null) {
+                    foreach ($this->expandPayloadPaths($displaySnapshot, $path) as $snapshotPath) {
+                        $indexPathsToDelete[] = $snapshotPath;
+                    }
                     $displaySnapshot = PathResolver::forgetAtPaths($displaySnapshot, [$path]);
                 }
                 if ($indexData !== null) {
+                    foreach ($this->expandPayloadPaths($indexData, $path) as $indexPath) {
+                        $indexPathsToDelete[] = $indexPath;
+                    }
                     $indexData = PathResolver::forgetAtPaths($indexData, [$path]);
                 }
                 $purged[] = $path;
@@ -639,11 +723,13 @@ final class SubmissionsPrivacyResource implements RetainableResourceContract, Su
             }
 
             $purged[] = $path;
+            $indexPathsToDelete[] = $path;
         }
 
         $purged = $this->uniqueSortedStrings($purged);
+        $indexPathsToDelete = $this->uniqueSortedStrings($indexPathsToDelete);
 
-        DB::transaction(function () use ($submission, $payload, $displaySnapshot, $indexData, $purged, $cleanPaths): void {
+        DB::transaction(function () use ($submission, $payload, $displaySnapshot, $indexData, $purged, $indexPathsToDelete): void {
             $submission->forceFill([
                 'payload' => $payload,
                 'display_snapshot' => $displaySnapshot,
@@ -655,7 +741,7 @@ final class SubmissionsPrivacyResource implements RetainableResourceContract, Su
             $this->resolvePrivacyManager()->indexer()->deleteForFields(
                 self::RESOURCE_NAME,
                 $submission->id,
-                $cleanPaths,
+                $indexPathsToDelete,
                 $submission->tenant_id,
             );
         });
@@ -710,9 +796,10 @@ final class SubmissionsPrivacyResource implements RetainableResourceContract, Su
 
         $form = $this->resolveFormForSubmission($submission);
         if ($form !== null) {
-            $resolver = $this->container->bound(PrivacyDefaultsResolver::class)
-                ? $this->container->make(PrivacyDefaultsResolver::class)
-                : new PrivacyDefaultsResolver($this->container);
+            $container = $this->resolveContainer();
+            $resolver = $container->bound(PrivacyDefaultsResolver::class)
+                ? $container->make(PrivacyDefaultsResolver::class)
+                : new PrivacyDefaultsResolver($container);
 
             $archivedLookup = $archivedFieldPaths !== [] ? array_fill_keys($archivedFieldPaths, true) : null;
             $this->collectLiveFormPiiTargets($form->resolvedSchema(), $resolver, null, [], $archivedLookup, $targets);
@@ -806,8 +893,14 @@ final class SubmissionsPrivacyResource implements RetainableResourceContract, Su
         array &$targets,
     ): void {
         foreach ($nodes as $node) {
-            $nodeCategories = $this->extractNodeCategories($node);
-            $effectiveInherited = $nodeCategories !== [] ? $nodeCategories : $inheritedCategories;
+            $effectiveInherited = $inheritedCategories;
+            if ($node instanceof AbstractContainer) {
+                if ($node->isNotPii()) {
+                    $effectiveInherited = [];
+                } elseif ($node->getPiiCategories() !== []) {
+                    $effectiveInherited = $node->getPiiCategories();
+                }
+            }
 
             if ($node instanceof BlockBuilder) {
                 $containerPath = CapabilityAllowlistCollector::joinPath($prefix, $node->getName());
@@ -858,6 +951,10 @@ final class SubmissionsPrivacyResource implements RetainableResourceContract, Su
             }
 
             if (! $node instanceof FieldContract) {
+                continue;
+            }
+
+            if ($node instanceof AbstractField && $node->isNotPii()) {
                 continue;
             }
 
@@ -1270,13 +1367,7 @@ final class SubmissionsPrivacyResource implements RetainableResourceContract, Su
             return $fallback;
         }
 
-        $config = $form->getConfig();
-        $reflection = new ReflectionObject($config);
-        if (! $reflection->hasMethod('getPrivacyConfig')) {
-            return $fallback;
-        }
-
-        $privacyConfig = $reflection->getMethod('getPrivacyConfig')->invoke($config);
+        $privacyConfig = $form->getConfig()->getPrivacyConfig();
 
         return $privacyConfig instanceof PrivacyConfig ? $privacyConfig->erasure : $fallback;
     }
@@ -1289,7 +1380,7 @@ final class SubmissionsPrivacyResource implements RetainableResourceContract, Su
         }
 
         try {
-            $instance = $this->container->make($formClass);
+            $instance = $this->resolveContainer()->make($formClass);
 
             return $instance instanceof AbstractForm ? $instance : null;
         } catch (Throwable) {
@@ -1298,32 +1389,53 @@ final class SubmissionsPrivacyResource implements RetainableResourceContract, Su
     }
 
     /**
-     * @return list<PiiCategoryContract>
+     * @param  list<array{type: string, hash: string}>  $hashes
+     * @return list<array{type: string, hash: string}>
      */
-    private function extractNodeCategories(NodeContract $node): array
+    private function mergeIndexHashes(array $hashes, ?string $normalizedTenant, ?string $recordId): array
     {
-        if (! $node instanceof ContainerContract) {
-            return [];
+        if ($hashes === [] || $recordId === null) {
+            return $hashes;
         }
 
-        $reflection = new ReflectionObject($node);
-        if (! $reflection->hasMethod('getPiiCategories')) {
-            return [];
+        // LegalHoldService skips form_subject_index when subjectHashes is non-empty, so union index rows if a subject hold is active.
+        $holdQuery = FormLegalHold::query()
+            ->active()
+            ->where('scope_type', LegalHoldScope::TYPE_SUBJECT);
+        if ($normalizedTenant !== null) {
+            $holdQuery->where('tenant_id', $normalizedTenant);
+        } else {
+            $holdQuery->whereNull('tenant_id');
         }
 
-        $raw = $reflection->getMethod('getPiiCategories')->invoke($node);
-        if (! is_array($raw)) {
-            return [];
+        if (! $holdQuery->exists()) {
+            return $hashes;
         }
 
-        $categories = [];
-        foreach ($raw as $item) {
-            if ($item instanceof PiiCategoryContract) {
-                $categories[] = $item;
+        $seen = [];
+        foreach ($hashes as $entry) {
+            $seen[$entry['type'].'|'.$entry['hash']] = true;
+        }
+
+        $indexRows = FormSubjectIndex::query()
+            ->where('resource', self::RESOURCE_NAME)
+            ->where('record_id', $recordId)
+            ->when(
+                $normalizedTenant !== null,
+                static fn ($q) => $q->where('tenant_id', $normalizedTenant),
+                static fn ($q) => $q->whereNull('tenant_id'),
+            )
+            ->get(['identifier_type', 'identifier_hash']);
+
+        foreach ($indexRows as $row) {
+            $key = $row->identifier_type.'|'.$row->identifier_hash;
+            if (! isset($seen[$key])) {
+                $seen[$key] = true;
+                $hashes[] = ['type' => $row->identifier_type, 'hash' => $row->identifier_hash];
             }
         }
 
-        return $categories;
+        return $hashes;
     }
 
     private function findSubmission(string $id, ?string $tenantId): ?FormSubmission
@@ -1405,7 +1517,7 @@ final class SubmissionsPrivacyResource implements RetainableResourceContract, Su
     private function logFileDeleteFailure(string $submissionId, int $errorCount): void
     {
         try {
-            if ($this->container->bound('log')) {
+            if ($this->resolveContainer()->bound('log')) {
                 Log::warning('Skipping submission privacy mutation because stored file deletion failed.', [
                     'resource' => self::RESOURCE_NAME,
                     'submission_id' => $submissionId,
@@ -1417,21 +1529,46 @@ final class SubmissionsPrivacyResource implements RetainableResourceContract, Su
         }
     }
 
+    private function findArchivedSchema(string $schemaHash): ?ArchivedSchema
+    {
+        $normalized = strtolower(trim($schemaHash));
+        if ($normalized === '') {
+            return null;
+        }
+
+        $archive = $this->resolveSchemaArchive();
+        $cacheKey = spl_object_id($archive).'|'.spl_object_id(DB::connection()).'|'.$normalized;
+        if (array_key_exists($cacheKey, $this->archivedSchemaCache)) {
+            return $this->archivedSchemaCache[$cacheKey];
+        }
+
+        $found = $archive->find($normalized);
+        if ($found !== null) {
+            if (count($this->archivedSchemaCache) >= 128) {
+                array_shift($this->archivedSchemaCache);
+            }
+            $this->archivedSchemaCache[$cacheKey] = $found;
+        }
+
+        return $found;
+    }
+
     private function resolveSchemaArchive(): SchemaArchiveContract
     {
         if ($this->schemaArchive !== null) {
             return $this->schemaArchive;
         }
 
-        if ($this->container->bound(SchemaArchiveContract::class)) {
-            return $this->container->make(SchemaArchiveContract::class);
+        $container = $this->resolveContainer();
+        if ($container->bound(SchemaArchiveContract::class)) {
+            return $container->make(SchemaArchiveContract::class);
         }
 
-        if ($this->container->bound(SchemaArchive::class)) {
-            return $this->container->make(SchemaArchive::class);
+        if ($container->bound(SchemaArchive::class)) {
+            return $container->make(SchemaArchive::class);
         }
 
-        return new SchemaArchive($this->container);
+        return new SchemaArchive($container);
     }
 
     private function resolveNormalizer(): SubjectNormalizer
@@ -1440,11 +1577,12 @@ final class SubmissionsPrivacyResource implements RetainableResourceContract, Su
             return $this->normalizer;
         }
 
-        if ($this->container->bound(SubjectNormalizer::class)) {
-            return $this->container->make(SubjectNormalizer::class);
+        $container = $this->resolveContainer();
+        if ($container->bound(SubjectNormalizer::class)) {
+            return $container->make(SubjectNormalizer::class);
         }
 
-        return new SubjectNormalizer($this->container);
+        return new SubjectNormalizer($container);
     }
 
     private function resolvePrivacyManager(): PrivacyManager
@@ -1453,28 +1591,36 @@ final class SubmissionsPrivacyResource implements RetainableResourceContract, Su
             return $this->privacy;
         }
 
-        if ($this->container->bound(PrivacyManager::class)) {
-            return $this->container->make(PrivacyManager::class);
+        $container = $this->resolveContainer();
+        if ($container->bound(PrivacyManager::class)) {
+            return $container->make(PrivacyManager::class);
         }
 
-        return new PrivacyManager($this->container);
+        return new PrivacyManager($container);
     }
 
     private function resolveDefaultAnonymiser(): Anonymiser
     {
-        if (! $this->container->bound('config')) {
+        $container = $this->resolveContainer();
+        if (! $container->bound('config')) {
             return Anonymiser::null();
         }
 
-        $mode = $this->container->make('config')->get('form-builder.privacy.retention.anonymiser', 'null');
+        $mode = $container->make('config')->get('form-builder.privacy.retention.anonymiser', 'null');
 
         return Anonymiser::fromString(is_string($mode) ? $mode : 'null');
     }
 
     private function dispatch(object $event): void
     {
-        if ($this->container->bound(Dispatcher::class)) {
-            $this->container->make(Dispatcher::class)->dispatch($event);
+        $container = $this->resolveContainer();
+        if ($container->bound(Dispatcher::class)) {
+            $container->make(Dispatcher::class)->dispatch($event);
         }
+    }
+
+    private function resolveContainer(): Container
+    {
+        return IlluminateContainer::getInstance();
     }
 }

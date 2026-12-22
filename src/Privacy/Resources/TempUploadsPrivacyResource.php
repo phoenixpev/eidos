@@ -16,9 +16,12 @@ use Eidos\Forms\Privacy\Dsr\SubjectIdentity;
 use Eidos\Forms\Privacy\Dsr\SubjectIndex;
 use Eidos\Forms\Privacy\Dsr\SubjectNormalizer;
 use Eidos\Forms\Privacy\ErasureStrategy;
+use Eidos\Forms\Privacy\Models\FormLegalHold;
+use Eidos\Forms\Privacy\Models\FormSubjectIndex;
 use Eidos\Forms\Privacy\PrivacyManager;
 use Eidos\Forms\Privacy\Retention\AnonymisationPlan;
 use Eidos\Forms\Privacy\Retention\Anonymiser;
+use Eidos\Forms\Privacy\Retention\LegalHoldScope;
 use Eidos\Forms\Privacy\Retention\LegalHoldSubjectRef;
 use Eidos\Forms\Privacy\Retention\RetentionAnchor;
 use Eidos\Forms\Privacy\Retention\RetentionPolicy;
@@ -34,20 +37,20 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\LazyCollection;
 use InvalidArgumentException;
 use LogicException;
+use RuntimeException;
 use Throwable;
 
 final class TempUploadsPrivacyResource implements RetainableResourceContract, SubjectDataResourceContract
 {
     public const RESOURCE_NAME = 'form_temp_uploads';
 
-    private readonly Container $container;
-
     public function __construct(
         private readonly ?SubjectNormalizer $normalizer = null,
         private readonly ?PrivacyManager $privacy = null,
         ?Container $container = null,
     ) {
-        $this->container = $container ?? IlluminateContainer::getInstance();
+        // Ignore boot-time container capture so dependencies resolve against the active Octane sandbox.
+        unset($container);
     }
 
     public function name(): string
@@ -55,11 +58,22 @@ final class TempUploadsPrivacyResource implements RetainableResourceContract, Su
         return self::RESOURCE_NAME;
     }
 
+    public function supportsFormScope(): bool
+    {
+        return true;
+    }
+
+    public function supportsTenantScope(): bool
+    {
+        return true;
+    }
+
     public function defaultPolicy(): RetentionPolicy
     {
         $hours = 24;
-        if ($this->container->bound('config')) {
-            $raw = $this->container->make('config')->get('form-builder.uploads.prune_after_hours', 24);
+        $container = $this->resolveContainer();
+        if ($container->bound('config')) {
+            $raw = $container->make('config')->get('form-builder.uploads.prune_after_hours', 24);
             if (is_int($raw) && $raw >= 0) {
                 $hours = $raw;
             } elseif (is_numeric($raw) && (int) $raw >= 0) {
@@ -180,7 +194,7 @@ final class TempUploadsPrivacyResource implements RetainableResourceContract, Su
         if ($fileResult['errors'] > 0) {
             $this->logFileDeleteFailure($upload->id, $fileResult['errors']);
 
-            return;
+            throw new RuntimeException("Failed to delete {$fileResult['errors']} stored file(s) for temp upload [{$upload->id}].");
         }
 
         DB::transaction(function () use ($upload): void {
@@ -209,12 +223,17 @@ final class TempUploadsPrivacyResource implements RetainableResourceContract, Su
     public function legalHoldKey(Model $record): LegalHoldSubjectRef
     {
         $upload = $this->requireTempUpload($record);
+        $normalizedTenant = TenantContext::normalize($upload->tenant_id);
+        $hashes = $upload->owner_key_hash !== ''
+            ? [['type' => 'owner_key_hash', 'hash' => $upload->owner_key_hash]]
+            : [];
+        $hashes = $this->mergeIndexHashes($hashes, $normalizedTenant, $upload->id);
 
         return new LegalHoldSubjectRef(
-            tenantId: $upload->tenant_id,
+            tenantId: $normalizedTenant,
             formKey: $upload->form_key,
             submissionId: null,
-            subjectHashes: [],
+            subjectHashes: $hashes,
             resource: self::RESOURCE_NAME,
             recordId: $upload->id,
         );
@@ -270,37 +289,40 @@ final class TempUploadsPrivacyResource implements RetainableResourceContract, Su
         }
 
         $ids = array_keys($matches);
+        sort($ids);
 
         return LazyCollection::make(function () use ($ids, $matches, $normalizedTenant) {
-            $query = TempUpload::query()->whereIn('id', $ids);
-            if ($normalizedTenant !== null) {
-                $query->where('tenant_id', $normalizedTenant);
-            } else {
-                $query->whereNull('tenant_id');
-            }
-
-            foreach ($query->lazyById(200) as $upload) {
-                $match = $matches[$upload->id] ?? null;
-                if ($match === null) {
-                    continue;
+            foreach (array_chunk($ids, 500) as $idChunk) {
+                $query = TempUpload::query()->whereIn('id', $idChunk);
+                if ($normalizedTenant !== null) {
+                    $query->where('tenant_id', $normalizedTenant);
+                } else {
+                    $query->whereNull('tenant_id');
                 }
 
-                $fileRefs = [];
-                foreach ($this->files($upload) as $ref) {
-                    $fileRefs[] = $ref;
-                }
+                foreach ($query->lazyById(200) as $upload) {
+                    $match = $matches[$upload->id] ?? null;
+                    if ($match === null) {
+                        continue;
+                    }
 
-                yield new PrivacyRecordRef(
-                    resource: self::RESOURCE_NAME,
-                    recordId: $upload->id,
-                    role: $match['role'],
-                    matchedFieldPaths: $match['fieldPaths'] !== [] ? $match['fieldPaths'] : [$upload->field_path],
-                    tenantId: $upload->tenant_id,
-                    formKey: $upload->form_key,
-                    fileCount: count($fileRefs),
-                    fileBytes: $upload->size,
-                    matchedBy: $match['matchedBy'],
-                );
+                    $fileRefs = [];
+                    foreach ($this->files($upload) as $ref) {
+                        $fileRefs[] = $ref;
+                    }
+
+                    yield new PrivacyRecordRef(
+                        resource: self::RESOURCE_NAME,
+                        recordId: $upload->id,
+                        role: $match['role'],
+                        matchedFieldPaths: $match['fieldPaths'] !== [] ? $match['fieldPaths'] : [$upload->field_path],
+                        tenantId: $upload->tenant_id,
+                        formKey: $upload->form_key,
+                        fileCount: count($fileRefs),
+                        fileBytes: $upload->size,
+                        matchedBy: $match['matchedBy'],
+                    );
+                }
             }
         });
     }
@@ -463,10 +485,60 @@ final class TempUploadsPrivacyResource implements RetainableResourceContract, Su
         return $trimmed !== '' ? $trimmed : 'file';
     }
 
+    /**
+     * @param  list<array{type: string, hash: string}>  $hashes
+     * @return list<array{type: string, hash: string}>
+     */
+    private function mergeIndexHashes(array $hashes, ?string $normalizedTenant, ?string $recordId): array
+    {
+        if ($hashes === [] || $recordId === null) {
+            return $hashes;
+        }
+
+        // LegalHoldService skips form_subject_index when subjectHashes is non-empty, so union index rows if a subject hold is active.
+        $holdQuery = FormLegalHold::query()
+            ->active()
+            ->where('scope_type', LegalHoldScope::TYPE_SUBJECT);
+        if ($normalizedTenant !== null) {
+            $holdQuery->where('tenant_id', $normalizedTenant);
+        } else {
+            $holdQuery->whereNull('tenant_id');
+        }
+
+        if (! $holdQuery->exists()) {
+            return $hashes;
+        }
+
+        $seen = [];
+        foreach ($hashes as $entry) {
+            $seen[$entry['type'].'|'.$entry['hash']] = true;
+        }
+
+        $indexRows = FormSubjectIndex::query()
+            ->where('resource', self::RESOURCE_NAME)
+            ->where('record_id', $recordId)
+            ->when(
+                $normalizedTenant !== null,
+                static fn ($q) => $q->where('tenant_id', $normalizedTenant),
+                static fn ($q) => $q->whereNull('tenant_id'),
+            )
+            ->get(['identifier_type', 'identifier_hash']);
+
+        foreach ($indexRows as $row) {
+            $key = $row->identifier_type.'|'.$row->identifier_hash;
+            if (! isset($seen[$key])) {
+                $seen[$key] = true;
+                $hashes[] = ['type' => $row->identifier_type, 'hash' => $row->identifier_hash];
+            }
+        }
+
+        return $hashes;
+    }
+
     private function logFileDeleteFailure(string $uploadId, int $errorCount): void
     {
         try {
-            if ($this->container->bound('log')) {
+            if ($this->resolveContainer()->bound('log')) {
                 Log::warning('Skipping temp upload privacy deletion because disk object deletion failed.', [
                     'resource' => self::RESOURCE_NAME,
                     'upload_id' => $uploadId,
@@ -484,11 +556,12 @@ final class TempUploadsPrivacyResource implements RetainableResourceContract, Su
             return $this->normalizer;
         }
 
-        if ($this->container->bound(SubjectNormalizer::class)) {
-            return $this->container->make(SubjectNormalizer::class);
+        $container = $this->resolveContainer();
+        if ($container->bound(SubjectNormalizer::class)) {
+            return $container->make(SubjectNormalizer::class);
         }
 
-        return new SubjectNormalizer($this->container);
+        return new SubjectNormalizer($container);
     }
 
     private function resolvePrivacyManager(): PrivacyManager
@@ -497,10 +570,16 @@ final class TempUploadsPrivacyResource implements RetainableResourceContract, Su
             return $this->privacy;
         }
 
-        if ($this->container->bound(PrivacyManager::class)) {
-            return $this->container->make(PrivacyManager::class);
+        $container = $this->resolveContainer();
+        if ($container->bound(PrivacyManager::class)) {
+            return $container->make(PrivacyManager::class);
         }
 
-        return new PrivacyManager($this->container);
+        return new PrivacyManager($container);
+    }
+
+    private function resolveContainer(): Container
+    {
+        return IlluminateContainer::getInstance();
     }
 }

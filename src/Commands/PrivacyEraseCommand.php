@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Commands;
 
+use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\Privacy\Dsr\DsrService;
 use Eidos\Forms\Privacy\Dsr\DsrType;
 use Eidos\Forms\Privacy\Dsr\DsrVerification;
 use Eidos\Forms\Privacy\Dsr\SubjectIdentity;
 use Eidos\Forms\Privacy\Dsr\VerificationMethod;
 use Eidos\Forms\Privacy\Models\FormDsrRequest;
+use Eidos\Forms\Support\TenantContext;
 use Illuminate\Console\Command;
 
 final class PrivacyEraseCommand extends Command
@@ -30,7 +32,16 @@ final class PrivacyEraseCommand extends Command
     public function handle(DsrService $dsr): int
     {
         $rawTenant = $this->option('tenant');
-        $tenant = is_string($rawTenant) && trim($rawTenant) !== '' ? trim($rawTenant) : null;
+        $tenant = null;
+        if (is_string($rawTenant) && trim($rawTenant) !== '') {
+            try {
+                $tenant = TenantContext::normalize($rawTenant);
+            } catch (InvalidTenantContextException $exception) {
+                $this->error("Invalid --tenant value [{$rawTenant}]: {$exception->getMessage()}");
+
+                return self::FAILURE;
+            }
+        }
 
         $rawConfirm = $this->option('confirm');
         $confirmHash = is_string($rawConfirm) && trim($rawConfirm) !== '' ? trim($rawConfirm) : null;
@@ -42,6 +53,12 @@ final class PrivacyEraseCommand extends Command
 
         if (! $dryRun && $confirmHash === null) {
             $this->error('Erasure requires either --dry-run or --confirm=<hash> from a prior dry run.');
+
+            return self::FAILURE;
+        }
+
+        if ($confirmHash !== null && $requestId === null) {
+            $this->error('Confirming erasure with --confirm requires --request=<id> from a prior --dry-run.');
 
             return self::FAILURE;
         }
@@ -82,16 +99,10 @@ final class PrivacyEraseCommand extends Command
         );
 
         $report = $dsr->dryRun($request, scan: (bool) $this->option('scan'));
-        $this->line(json_encode($report->toArray(), JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
-
-        if ($dryRun) {
-            $this->info("Dry run complete for request [{$request->id}]. Confirm with --request={$request->id} --confirm={$report->hash}");
-
-            return self::SUCCESS;
-        }
-
-        $completed = $dsr->execute($request, $confirmHash);
-        $this->info("DSR erasure [{$completed->id}] finished with status [{$completed->status->value}].");
+        $payload = $report->toArray();
+        $payload['request_id'] = $request->id;
+        $payload['confirm_command'] = "--request={$request->id} --confirm={$report->hash}";
+        $this->line(json_encode($payload, JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
 
         return self::SUCCESS;
     }

@@ -15,8 +15,10 @@ use Eidos\Forms\Exceptions\InvalidPrivacyStateException;
 use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\Fields\FileUpload;
 use Eidos\Forms\Forms\AbstractForm;
+use Eidos\Forms\Forms\FormConfig;
 use Eidos\Forms\Http\Middleware\RunFormMiddleware;
 use Eidos\Forms\Http\Middleware\VerifyFormContextToken;
+use Eidos\Forms\Layouts\AbstractContainer;
 use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
@@ -31,6 +33,7 @@ use Eidos\Forms\Support\PathResolver;
 use Eidos\Forms\Support\TenantContext;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Container\Container;
+use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Contracts\Validation\Factory as ValidatorFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -40,9 +43,9 @@ use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\URL;
 use JsonException;
-use ReflectionObject;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpFoundation\StreamedResponse;
+use Throwable;
 
 final class FieldRevealController
 {
@@ -180,9 +183,9 @@ final class FieldRevealController
         $valueLoader = function (array $claims) use ($form, $context, $targetField, $field, $subject): mixed {
             if ($claims['submissionId'] !== null && $claims['submissionId'] !== '') {
                 if (
-                    $context->submissionId !== null
-                    && $context->submissionId !== ''
-                    && ! hash_equals($context->submissionId, $claims['submissionId'])
+                    $context->submissionId === null
+                    || $context->submissionId === ''
+                    || ! hash_equals($context->submissionId, $claims['submissionId'])
                 ) {
                     throw InvalidPrivacyStateException::revealForbidden('Mask token submission does not match the current context.');
                 }
@@ -239,6 +242,10 @@ final class FieldRevealController
                 requestId: $this->resolveRequestId($request),
             );
         } catch (FormBuilderException $exception) {
+            if ($exception->statusCode >= 500) {
+                $this->reportException($exception);
+            }
+
             return new JsonResponse(
                 $exception->toArray(),
                 $exception->statusCode,
@@ -316,6 +323,7 @@ final class FieldRevealController
 
         $tokenFormKey = $claims['formKey'] ?? null;
         $tokenFieldPath = $claims['fieldPath'] ?? null;
+        $tokenViewerType = $claims['viewerType'] ?? null;
         $tokenViewerId = $claims['viewerId'] ?? null;
         $tokenTenantId = $claims['tenantId'] ?? null;
         $issuedAt = $claims['iat'] ?? null;
@@ -349,8 +357,11 @@ final class FieldRevealController
 
         $currentViewerId = (string) $user->getAuthIdentifier();
         if (
-            ! hash_equals($formKey, $tokenFormKey)
+            ! is_string($tokenViewerType)
+            || $tokenViewerType === ''
+            || ! hash_equals($formKey, $tokenFormKey)
             || ! hash_equals($field, $tokenFieldPath)
+            || ! hash_equals($user::class, $tokenViewerType)
             || ! hash_equals($currentViewerId, $tokenViewerId)
             || ! hash_equals($currentTenant ?? '', $tokenTenantId)
         ) {
@@ -371,10 +382,15 @@ final class FieldRevealController
         }
 
         $detectedMime = $storage->mimeType($path);
-        $resolvedMime = is_string($mime) && trim($mime) !== ''
+        $normalizedDetectedMime = is_string($detectedMime) && trim($detectedMime) !== ''
+            ? strtolower(trim($detectedMime))
+            : null;
+        $normalizedClaimedMime = is_string($mime) && trim($mime) !== ''
             ? strtolower(trim($mime))
-            : (is_string($detectedMime) && trim($detectedMime) !== '' ? strtolower(trim($detectedMime)) : 'application/octet-stream');
-        $isSafeInline = in_array($resolvedMime, self::INLINE_IMAGE_MIMES, true);
+            : null;
+        $resolvedMime = $normalizedDetectedMime ?? $normalizedClaimedMime ?? 'application/octet-stream';
+        $isSafeInline = $normalizedDetectedMime !== null
+            && in_array($normalizedDetectedMime, self::INLINE_IMAGE_MIMES, true);
         $disposition = $isSafeInline ? 'inline' : 'attachment';
         $safeFilename = $this->sanitizeDownloadFilename(
             is_string($name) && trim($name) !== '' ? $name : basename($path),
@@ -439,6 +455,7 @@ final class FieldRevealController
             'v' => 1,
             'formKey' => $formKey,
             'fieldPath' => $fieldPath,
+            'viewerType' => $viewer::class,
             'viewerId' => (string) $viewer->getAuthIdentifier(),
             'tenantId' => TenantContext::normalize($tenantId) ?? '',
             'disk' => $entry['disk'],
@@ -545,20 +562,9 @@ final class FieldRevealController
     /**
      * @return array<string, mixed>
      */
-    private function resolveFormPrivacyDefaults(object $config): array
+    private function resolveFormPrivacyDefaults(FormConfig $config): array
     {
-        $reflection = new ReflectionObject($config);
-        if (! $reflection->hasMethod('getPrivacyDefaults')) {
-            return [];
-        }
-
-        $defaults = $reflection->getMethod('getPrivacyDefaults')->invoke($config);
-        if (! is_array($defaults)) {
-            return [];
-        }
-
-        /** @var array<string, mixed> $defaults */
-        return $defaults;
+        return $config->getPrivacyDefaults();
     }
 
     /**
@@ -580,18 +586,11 @@ final class FieldRevealController
             $canSee = $ancestorCanSee && CapabilityAllowlistCollector::nodeCanBeSeen($node, $authContext);
             $nodeCategories = $inheritedCategories;
 
-            if (method_exists($node, 'getPiiCategories')) {
-                $own = $node->getPiiCategories();
-                if (is_array($own) && $own !== []) {
-                    $valid = [];
-                    foreach ($own as $item) {
-                        if ($item instanceof PiiCategoryContract) {
-                            $valid[] = $item;
-                        }
-                    }
-                    if ($valid !== []) {
-                        $nodeCategories = $valid;
-                    }
+            if ($node instanceof AbstractContainer) {
+                if ($node->isNotPii()) {
+                    $nodeCategories = [];
+                } elseif ($node->getPiiCategories() !== []) {
+                    $nodeCategories = $node->getPiiCategories();
                 }
             }
 
@@ -733,6 +732,17 @@ final class FieldRevealController
         }
 
         return $headers;
+    }
+
+    private function reportException(Throwable $exception): void
+    {
+        try {
+            if ($this->container->bound(ExceptionHandler::class)) {
+                $this->container->make(ExceptionHandler::class)->report($exception);
+            }
+        } catch (Throwable) {
+            // Reporting failures must not suppress the fail-closed error response.
+        }
     }
 
     private function translatedMessage(string $key, string $fallback): string

@@ -16,13 +16,17 @@ use Eidos\Forms\Privacy\Dsr\SubjectIdentity;
 use Eidos\Forms\Privacy\Dsr\SubjectIndex;
 use Eidos\Forms\Privacy\Dsr\SubjectNormalizer;
 use Eidos\Forms\Privacy\ErasureStrategy;
+use Eidos\Forms\Privacy\Models\FormLegalHold;
+use Eidos\Forms\Privacy\Models\FormSubjectIndex;
 use Eidos\Forms\Privacy\PrivacyManager;
 use Eidos\Forms\Privacy\Retention\AnonymisationPlan;
 use Eidos\Forms\Privacy\Retention\Anonymiser;
+use Eidos\Forms\Privacy\Retention\LegalHoldScope;
 use Eidos\Forms\Privacy\Retention\LegalHoldSubjectRef;
 use Eidos\Forms\Privacy\Retention\RetentionAnchor;
 use Eidos\Forms\Privacy\Retention\RetentionPolicy;
 use Eidos\Forms\Privacy\Retention\StoredFileRef;
+use Eidos\Forms\Privacy\SubjectIdentifierType;
 use Eidos\Forms\Support\TenantContext;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Container\Container;
@@ -39,19 +43,28 @@ final class ConsentSnapshotsPrivacyResource implements RetainableResourceContrac
 
     private const ANONYMISED_OWNER_MARKER = 'anonymised';
 
-    private readonly Container $container;
-
     public function __construct(
         private readonly ?SubjectNormalizer $normalizer = null,
         private readonly ?PrivacyManager $privacy = null,
         ?Container $container = null,
     ) {
-        $this->container = $container ?? IlluminateContainer::getInstance();
+        // Ignore boot-time container capture so dependencies resolve against the active Octane sandbox.
+        unset($container);
     }
 
     public function name(): string
     {
         return self::RESOURCE_NAME;
+    }
+
+    public function supportsFormScope(): bool
+    {
+        return true;
+    }
+
+    public function supportsTenantScope(): bool
+    {
+        return true;
     }
 
     public function defaultPolicy(): ?RetentionPolicy
@@ -155,14 +168,41 @@ final class ConsentSnapshotsPrivacyResource implements RetainableResourceContrac
     public function legalHoldKey(Model $record): LegalHoldSubjectRef
     {
         $id = $this->stringAttribute($record, 'id');
+        $normalizedTenant = TenantContext::normalize($this->stringAttribute($record, 'tenant_id'));
         $subjectType = $this->stringAttribute($record, 'subject_type');
         $subjectId = $this->stringAttribute($record, 'subject_id');
 
+        $seen = [];
+        $hashes = [];
+        $addUserHash = function (string $userId) use (&$seen, &$hashes): void {
+            $trimmed = trim($userId);
+            if ($trimmed === '') {
+                return;
+            }
+            $hash = $this->resolveNormalizer()->hash(SubjectIdentifierType::UserId->value, $trimmed);
+            $key = SubjectIdentifierType::UserId->value.'|'.$hash;
+            if (! isset($seen[$key])) {
+                $seen[$key] = true;
+                $hashes[] = ['type' => SubjectIdentifierType::UserId->value, 'hash' => $hash];
+            }
+        };
+
+        $ownerKey = $this->stringAttribute($record, 'owner_key');
+        if ($ownerKey !== null && $ownerKey !== self::ANONYMISED_OWNER_MARKER && str_starts_with($ownerKey, 'user:')) {
+            $addUserHash(substr($ownerKey, 5));
+        }
+
+        if ($subjectType !== null && $subjectType !== FormSubmission::class && $subjectId !== null) {
+            $addUserHash($subjectId);
+        }
+
+        $hashes = $this->mergeIndexHashes($hashes, $normalizedTenant, $id);
+
         return new LegalHoldSubjectRef(
-            tenantId: $this->stringAttribute($record, 'tenant_id'),
+            tenantId: $normalizedTenant,
             formKey: $this->stringAttribute($record, 'form_key'),
             submissionId: $subjectType === FormSubmission::class ? $subjectId : null,
-            subjectHashes: [],
+            subjectHashes: $hashes,
             resource: self::RESOURCE_NAME,
             recordId: $id,
         );
@@ -237,37 +277,40 @@ final class ConsentSnapshotsPrivacyResource implements RetainableResourceContrac
         }
 
         $ids = array_keys($matches);
+        sort($ids);
 
         return LazyCollection::make(function () use ($ids, $matches, $normalizedTenant) {
-            $query = DB::table($this->tableName())->whereIn('id', $ids)->orderBy('id');
-            if ($normalizedTenant !== null) {
-                $query->where('tenant_id', $normalizedTenant);
-            } else {
-                $query->whereNull('tenant_id');
-            }
-
-            foreach ($query->get(['id', 'tenant_id', 'form_key', 'subject_type', 'subject_id']) as $row) {
-                $id = property_exists($row, 'id') && is_string($row->id) ? $row->id : null;
-                if ($id === null || ! isset($matches[$id])) {
-                    continue;
+            foreach (array_chunk($ids, 500) as $idChunk) {
+                $query = DB::table($this->tableName())->whereIn('id', $idChunk)->orderBy('id');
+                if ($normalizedTenant !== null) {
+                    $query->where('tenant_id', $normalizedTenant);
+                } else {
+                    $query->whereNull('tenant_id');
                 }
 
-                $match = $matches[$id];
-                $rowTenant = property_exists($row, 'tenant_id') && is_string($row->tenant_id) ? $row->tenant_id : null;
-                $formKey = property_exists($row, 'form_key') && is_string($row->form_key) ? $row->form_key : null;
-                $subjectType = property_exists($row, 'subject_type') && is_string($row->subject_type) ? $row->subject_type : null;
-                $subjectId = property_exists($row, 'subject_id') && is_string($row->subject_id) ? $row->subject_id : null;
+                foreach ($query->get(['id', 'tenant_id', 'form_key', 'subject_type', 'subject_id']) as $row) {
+                    $id = property_exists($row, 'id') && is_string($row->id) ? $row->id : null;
+                    if ($id === null || ! isset($matches[$id])) {
+                        continue;
+                    }
 
-                yield new PrivacyRecordRef(
-                    resource: self::RESOURCE_NAME,
-                    recordId: $id,
-                    role: $match['role'],
-                    matchedFieldPaths: $match['fieldPaths'],
-                    tenantId: $rowTenant,
-                    formKey: $formKey,
-                    submissionId: $subjectType === FormSubmission::class ? $subjectId : null,
-                    matchedBy: $match['matchedBy'],
-                );
+                    $match = $matches[$id];
+                    $rowTenant = property_exists($row, 'tenant_id') && is_string($row->tenant_id) ? $row->tenant_id : null;
+                    $formKey = property_exists($row, 'form_key') && is_string($row->form_key) ? $row->form_key : null;
+                    $subjectType = property_exists($row, 'subject_type') && is_string($row->subject_type) ? $row->subject_type : null;
+                    $subjectId = property_exists($row, 'subject_id') && is_string($row->subject_id) ? $row->subject_id : null;
+
+                    yield new PrivacyRecordRef(
+                        resource: self::RESOURCE_NAME,
+                        recordId: $id,
+                        role: $match['role'],
+                        matchedFieldPaths: $match['fieldPaths'],
+                        tenantId: $rowTenant,
+                        formKey: $formKey,
+                        submissionId: $subjectType === FormSubmission::class ? $subjectId : null,
+                        matchedBy: $match['matchedBy'],
+                    );
+                }
             }
         });
     }
@@ -411,13 +454,64 @@ final class ConsentSnapshotsPrivacyResource implements RetainableResourceContrac
      */
     private function configuredErasureAction(): string
     {
-        if (! $this->container->bound('config')) {
+        $container = $this->resolveContainer();
+        if (! $container->bound('config')) {
             return 'anonymise';
         }
 
-        $mode = $this->container->make('config')->get('form-builder.privacy.dsr.consent_snapshots_on_erasure', 'anonymise');
+        $mode = $container->make('config')->get('form-builder.privacy.dsr.consent_snapshots_on_erasure', 'anonymise');
 
         return is_string($mode) && strtolower(trim($mode)) === 'delete' ? 'delete' : 'anonymise';
+    }
+
+    /**
+     * @param  list<array{type: string, hash: string}>  $hashes
+     * @return list<array{type: string, hash: string}>
+     */
+    private function mergeIndexHashes(array $hashes, ?string $normalizedTenant, ?string $recordId): array
+    {
+        if ($hashes === [] || $recordId === null) {
+            return $hashes;
+        }
+
+        // LegalHoldService skips form_subject_index when subjectHashes is non-empty, so union index rows if a subject hold is active.
+        $holdQuery = FormLegalHold::query()
+            ->active()
+            ->where('scope_type', LegalHoldScope::TYPE_SUBJECT);
+        if ($normalizedTenant !== null) {
+            $holdQuery->where('tenant_id', $normalizedTenant);
+        } else {
+            $holdQuery->whereNull('tenant_id');
+        }
+
+        if (! $holdQuery->exists()) {
+            return $hashes;
+        }
+
+        $seen = [];
+        foreach ($hashes as $entry) {
+            $seen[$entry['type'].'|'.$entry['hash']] = true;
+        }
+
+        $indexRows = FormSubjectIndex::query()
+            ->where('resource', self::RESOURCE_NAME)
+            ->where('record_id', $recordId)
+            ->when(
+                $normalizedTenant !== null,
+                static fn ($q) => $q->where('tenant_id', $normalizedTenant),
+                static fn ($q) => $q->whereNull('tenant_id'),
+            )
+            ->get(['identifier_type', 'identifier_hash']);
+
+        foreach ($indexRows as $row) {
+            $key = $row->identifier_type.'|'.$row->identifier_hash;
+            if (! isset($seen[$key])) {
+                $seen[$key] = true;
+                $hashes[] = ['type' => $row->identifier_type, 'hash' => $row->identifier_hash];
+            }
+        }
+
+        return $hashes;
     }
 
     private function stringAttribute(Model $record, string $key): ?string
@@ -457,8 +551,9 @@ final class ConsentSnapshotsPrivacyResource implements RetainableResourceContrac
 
     private function tableName(): string
     {
-        if ($this->container->bound('config')) {
-            $configured = $this->container->make('config')->get('form-builder.compliance.consent_table', self::DEFAULT_TABLE);
+        $container = $this->resolveContainer();
+        if ($container->bound('config')) {
+            $configured = $container->make('config')->get('form-builder.compliance.consent_table', self::DEFAULT_TABLE);
             if (is_string($configured) && trim($configured) !== '') {
                 return trim($configured);
             }
@@ -473,11 +568,12 @@ final class ConsentSnapshotsPrivacyResource implements RetainableResourceContrac
             return $this->normalizer;
         }
 
-        if ($this->container->bound(SubjectNormalizer::class)) {
-            return $this->container->make(SubjectNormalizer::class);
+        $container = $this->resolveContainer();
+        if ($container->bound(SubjectNormalizer::class)) {
+            return $container->make(SubjectNormalizer::class);
         }
 
-        return new SubjectNormalizer($this->container);
+        return new SubjectNormalizer($container);
     }
 
     private function resolvePrivacyManager(): PrivacyManager
@@ -486,10 +582,16 @@ final class ConsentSnapshotsPrivacyResource implements RetainableResourceContrac
             return $this->privacy;
         }
 
-        if ($this->container->bound(PrivacyManager::class)) {
-            return $this->container->make(PrivacyManager::class);
+        $container = $this->resolveContainer();
+        if ($container->bound(PrivacyManager::class)) {
+            return $container->make(PrivacyManager::class);
         }
 
-        return new PrivacyManager($this->container);
+        return new PrivacyManager($container);
+    }
+
+    private function resolveContainer(): Container
+    {
+        return IlluminateContainer::getInstance();
     }
 }
