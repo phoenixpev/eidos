@@ -275,7 +275,7 @@ final class GuestResumeService
         $configuredReturnUrl ??= $form->getConfig()->getGuestResumeConfig()?->returnUrl;
         $effectiveReturnUrl = ($configuredReturnUrl !== null && trim($configuredReturnUrl) !== '')
             ? self::assertValidReturnUrl(trim($configuredReturnUrl))
-            : self::assertValidReturnUrl($returnUrl ?? $existing?->return_url ?? '/');
+            : self::assertValidReturnUrl($returnUrl ?? $existing->return_url ?? '/');
 
         $validatedTimezone = self::validateTimezone($clientTimezone) ?? $existing?->client_timezone;
 
@@ -920,18 +920,24 @@ final class GuestResumeService
         $key = $this->silentLimitCacheKey($tenantId, $formKey, $emailHash);
         $ttlSeconds = max(60, $decayMinutes * 60);
 
-        if ($cache->add($key, 1, $ttlSeconds)) {
-            return true;
-        }
+        foreach ([false, true] as $isRetry) {
+            if ($cache->add($key, 1, $ttlSeconds)) {
+                return true;
+            }
 
-        $next = $cache->increment($key);
-        if (is_int($next)) {
-            return $next <= $maxAttempts;
-        }
+            if ($isRetry) {
+                break;
+            }
 
-        // Key may have expired between add() and increment(); retry add() once.
-        if ($next === false && $cache->add($key, 1, $ttlSeconds)) {
-            return true;
+            $next = $cache->increment($key);
+            if (is_int($next)) {
+                return $next <= $maxAttempts;
+            }
+
+            // Key may have expired between add() and increment(); retry add() once.
+            if ($next !== false) {
+                return false;
+            }
         }
 
         return false;

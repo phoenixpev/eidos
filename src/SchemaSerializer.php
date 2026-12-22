@@ -5397,7 +5397,7 @@ final class SchemaSerializer
      * @param  array<string, ServerConditionDefinition>  $definitions
      * @param  array<string, mixed>  $initialValues
      * @param  array{context: array<string, mixed>, user: array<string, mixed>, perRequest?: array<string, list<string>>}|null  $resolvedVariables
-     * @return array<string, array{dependsOn: list<string>, debounceMs: int, pending: string, scope: string|null, value?: bool, values?: array<string, bool>}>
+     * @return array<string, array{dependsOn: list<string>, debounceMs: int, pending: string, scope: string|null, value?: bool, values?: array<string, bool>|stdClass}>
      */
     private function evaluateInitialServerConditions(
         string $formId,
