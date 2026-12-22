@@ -13,10 +13,13 @@ import { canonicalNumberToString } from '@/engine/numbers';
 import { normalizeValue } from '@/engine/values';
 import type {
     ConditionAstV2,
+    ContextScalar,
+    ContextValue,
     EngineJsonValue,
     EvaluationContext,
     FormulaErrorCodeV2,
     LookupTableSpec,
+    SchemaVariables,
 } from '@/types/engine';
 import type {
     ParityEnv,
@@ -456,6 +459,45 @@ function genPayload(rng: SeededRng): FuzzPayload {
     };
 }
 
+function isContextScalar(value: EngineJsonValue): value is ContextScalar {
+    return (
+        value === null ||
+        typeof value === 'string' ||
+        typeof value === 'number' ||
+        typeof value === 'boolean'
+    );
+}
+
+function toContextMap(
+    source?: Record<string, EngineJsonValue>,
+): Record<string, ContextValue> {
+    const out: Record<string, ContextValue> = {};
+    if (source === undefined) {
+        return out;
+    }
+    for (const [key, value] of Object.entries(source)) {
+        if (isContextScalar(value)) {
+            out[key] = value;
+        } else if (Array.isArray(value)) {
+            out[key] = value.map((item) => (isContextScalar(item) ? item : null));
+        } else {
+            out[key] = null;
+        }
+    }
+    return out;
+}
+
+function toVariables(raw?: ParityEnv['variables']): SchemaVariables {
+    const userVars = toContextMap(raw?.user);
+    return {
+        context: toContextMap(raw?.context),
+        user: {
+            ...userVars,
+            authenticated: userVars.authenticated === true,
+        },
+    };
+}
+
 function evalTs(payload: FuzzPayload): ParityEvalResponse {
     if (payload.kind === 'normalize') {
         return { ok: true, value: normalizeValue(payload.input) };
@@ -486,13 +528,7 @@ function evalTs(payload: FuzzPayload): ParityEvalResponse {
     const ctx: EvaluationContext = {
         state: payload.state,
         computed: payload.env.computed ?? {},
-        variables: {
-            context: payload.env.variables?.context ?? {},
-            user: {
-                authenticated: false,
-                ...(payload.env.variables?.user ?? {}),
-            },
-        },
+        variables: toVariables(payload.env.variables),
         lookupTables,
         serverFlags: payload.env.serverFlags ?? {},
         isHidden: (path: string): boolean => hiddenSet.has(path),
