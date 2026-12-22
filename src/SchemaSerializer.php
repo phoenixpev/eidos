@@ -396,6 +396,7 @@ final class SchemaSerializer
                 ? $this->hydrateCloneStateFromNodes(
                     nodes: $nodes,
                     source: $cloneSource['record'],
+                    config: $config,
                     context: $authContext,
                     except: $cloneSource['except'],
                     includeSensitive: $cloneSource['includeSensitive'],
@@ -827,7 +828,13 @@ final class SchemaSerializer
             $this->stripPrunedValuesWithNodes($rawNodes, $comparisonProposed, $featureGate, $featureScope);
             $this->stripUnauthorizedValuesFromNodes($nodes, $authContext, $comparisonProposed);
 
-            $sensitiveComparisonPaths = $this->collectEffectiveSensitivePaths($rawNodes, $config, includePasswords: true);
+            $maskingActive = $this->container->bound(PrivacyDefaultsResolver::class) && $this->container->bound(MaskTokenService::class);
+            $sensitiveComparisonPaths = $this->collectEffectiveSensitivePaths(
+                $rawNodes,
+                $config,
+                includePasswords: true,
+                includeMasked: ! $maskingActive,
+            );
             if ($sensitiveComparisonPaths !== []) {
                 /** @var array<string, mixed> $redactedOriginal */
                 $redactedOriginal = PathResolver::forgetAtPaths($comparisonOriginal, $sensitiveComparisonPaths);
@@ -837,7 +844,7 @@ final class SchemaSerializer
                 $comparisonProposed = $redactedProposed;
             }
 
-            if ($this->container->bound(PrivacyDefaultsResolver::class) && $this->container->bound(MaskTokenService::class)) {
+            if ($maskingActive) {
                 $this->maskValuesForNodes(
                     nodes: $nodes,
                     values: $comparisonOriginal,
@@ -964,20 +971,25 @@ final class SchemaSerializer
     }
 
     /**
-     * Collect effective sensitive/redacted/encrypted paths resolving container inheritance and PrivacyDefaultsResolver.
+     * Collect effective sensitive/redacted/encrypted/masked paths resolving container inheritance and PrivacyDefaultsResolver.
      *
      * @param  list<NodeContract>  $nodes
      * @return list<string>
      */
-    public function collectEffectiveSensitivePaths(array $nodes, FormConfig $config, bool $includePasswords = false): array
-    {
+    public function collectEffectiveSensitivePaths(
+        array $nodes,
+        FormConfig $config,
+        bool $includePasswords = false,
+        bool $includeMasked = true,
+    ): array {
         if (! $this->container->bound(PrivacyDefaultsResolver::class)) {
             return $this->collectSecurityPathsFromNodes(
                 $nodes,
                 static fn (FieldContract $field): bool => ($includePasswords && $field instanceof PasswordInput)
                     || $field->isRedacted()
                     || $field->isEncrypted()
-                    || $field->isSensitive(),
+                    || $field->isSensitive()
+                    || ($includeMasked && self::isPrivacyMaskedField($field)),
             );
         }
 
@@ -990,6 +1002,7 @@ final class SchemaSerializer
                 || $resolved['redacted']
                 || $resolved['encrypted']
                 || $resolved['sensitive']
+                || ($includeMasked && $resolved['masked'] !== null)
             ) {
                 $paths[] = $entry['path'];
             }
@@ -1560,6 +1573,7 @@ final class SchemaSerializer
         return $this->hydrateCloneStateFromNodes(
             nodes: $effective['nodes'],
             source: $source,
+            config: $effective['config'],
             context: $context,
             except: $except,
             includeSensitive: $includeSensitive,
@@ -1601,6 +1615,7 @@ final class SchemaSerializer
     private function hydrateCloneStateFromNodes(
         array $nodes,
         Model $source,
+        FormConfig $config,
         array $context = [],
         array $except = [],
         bool $includeSensitive = false,
@@ -1612,20 +1627,50 @@ final class SchemaSerializer
             $state = PathResolver::forgetAtPaths($state, $except);
         }
 
-        if (! $includeSensitive) {
-            $redactedPaths = $this->collectSecurityPathsFromNodes(
-                $nodes,
-                static fn (FieldContract $field): bool => $field->isRedacted() || $field->isEncrypted() || $field->isSensitive(),
-            );
-            if ($redactedPaths !== []) {
-                /** @var array<string, mixed> $state */
-                $state = PathResolver::forgetAtPaths($state, $redactedPaths);
-            }
+        // Always strip passwords and unmasked masked-field plaintext when cloning into create mode.
+        $pathsToStrip = $includeSensitive
+            ? $this->collectEffectiveMaskedAndPasswordPaths($nodes, $config)
+            : $this->collectEffectiveSensitivePaths($nodes, $config, includePasswords: true);
+        if ($pathsToStrip !== []) {
+            /** @var array<string, mixed> $state */
+            $state = PathResolver::forgetAtPaths($state, $pathsToStrip);
         }
 
         $this->stripRepeaterPrimaryKeys($nodes, $source, $state, null);
 
         return $state;
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
+     * @return list<string>
+     */
+    private function collectEffectiveMaskedAndPasswordPaths(array $nodes, FormConfig $config): array
+    {
+        if (! $this->container->bound(PrivacyDefaultsResolver::class)) {
+            return $this->collectSecurityPathsFromNodes(
+                $nodes,
+                static fn (FieldContract $field): bool => $field instanceof PasswordInput
+                    || self::isPrivacyMaskedField($field),
+            );
+        }
+
+        $resolver = $this->container->make(PrivacyDefaultsResolver::class);
+        $paths = [];
+        foreach (PrivacySchemaWalker::walk($nodes, $resolver, $config->getPrivacyDefaults()) as $entry) {
+            if ($entry['field'] instanceof PasswordInput || $entry['resolved']['masked'] !== null) {
+                $paths[] = $entry['path'];
+            }
+        }
+
+        return array_values(array_unique($paths));
+    }
+
+    private static function isPrivacyMaskedField(FieldContract $field): bool
+    {
+        return $field instanceof AbstractField
+            && $field->hasExplicitPrivacyAttribute('masked')
+            && ! $field->isMaskingExplicitlyDisabled();
     }
 
     /**
@@ -2253,6 +2298,9 @@ final class SchemaSerializer
                                     'reasonMinLength' => $reasonMinLength,
                                     'maxExtensions' => $maxExtensions,
                                     'revealEndpoint' => null,
+                                    'revealEndpointTemplate' => $canReveal
+                                        ? $this->routeUrl($routePrefix, "{$formId}/fields/{path}/reveal")
+                                        : null,
                                 ];
                             }
                         }
