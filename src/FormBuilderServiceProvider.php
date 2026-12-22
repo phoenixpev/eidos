@@ -76,6 +76,8 @@ use Eidos\Forms\Formulas\FormulaEvaluator;
 use Eidos\Forms\Formulas\FormulaParser;
 use Eidos\Forms\Http\Middleware\HandleFormInvitation;
 use Eidos\Forms\Http\Middleware\VerifyBotDetection;
+use Eidos\Forms\Layouts\BlockBuilder;
+use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Mcp\McpDraftTool;
 use Eidos\Forms\Mcp\McpFormServer;
 use Eidos\Forms\Mcp\McpToolRegistry;
@@ -1239,6 +1241,24 @@ final class FormBuilderServiceProvider extends ServiceProvider
     private static function schemaHasIndexableFields(array $nodes, bool $indexMentions): bool
     {
         foreach ($nodes as $node) {
+            if ($node instanceof BlockBuilder) {
+                foreach ($node->getBlocks() as $block) {
+                    if (self::schemaHasIndexableFields($block->getSchema(), $indexMentions)) {
+                        return true;
+                    }
+                }
+
+                continue;
+            }
+
+            if ($node instanceof Repeater) {
+                if (self::schemaHasIndexableFields([...$node->getChildren(), ...$node->getPivotSchema()], $indexMentions)) {
+                    return true;
+                }
+
+                continue;
+            }
+
             if ($node instanceof ContainerContract) {
                 if (self::schemaHasIndexableFields($node->getChildren(), $indexMentions)) {
                     return true;
@@ -1252,8 +1272,16 @@ final class FormBuilderServiceProvider extends ServiceProvider
                     return true;
                 }
 
-                if ($indexMentions && $node instanceof RichText && $node->getMentionsProvider() !== null) {
-                    return true;
+                if ($indexMentions) {
+                    if ($node instanceof RichText && $node->getMentionsProvider() !== null) {
+                        return true;
+                    }
+
+                    foreach ($node->getPiiCategories() as $category) {
+                        if (SubjectIdentifierType::inferFromCategory($category) !== null) {
+                            return true;
+                        }
+                    }
                 }
             }
         }

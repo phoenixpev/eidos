@@ -9,6 +9,7 @@ use Composer\InstalledVersions;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
+use Eidos\Forms\Contracts\PiiCategoryContract;
 use Eidos\Forms\Contracts\SchemaArchiveContract;
 use Eidos\Forms\DataProviders\OptionItem;
 use Eidos\Forms\Events\SchemaVersionArchived;
@@ -409,6 +410,7 @@ final class SchemaArchive implements SchemaArchiveContract
      * @param  list<NodeContract>  $nodes
      * @param  array<string, array<string, mixed>>  $formulaAsts
      * @param  array<string, array<string, mixed>>  $conditionAsts
+     * @param  list<PiiCategoryContract>  $inheritedPiiCategories
      * @return list<array<string, mixed>>
      */
     private function compileStaticNodes(
@@ -417,67 +419,78 @@ final class SchemaArchive implements SchemaArchiveContract
         string $fallbackLocale,
         array &$formulaAsts,
         array &$conditionAsts,
+        array $inheritedPiiCategories = [],
     ): array {
         $compiled = [];
 
         foreach ($nodes as $node) {
-            if ($node instanceof BlockBuilder) {
-                $containerPath = CapabilityAllowlistCollector::joinPath($trackingPrefix, $node->getName());
-                $dataKey = $node->getDataKey();
-                $compiledBlocks = [];
-
-                foreach ($node->getBlocks() as $block) {
-                    $blockPrefix = "{$containerPath}.{$block->getType()}.{$dataKey}";
-                    $visible = $block->getVisibleCondition()?->toArray();
-                    if ($visible !== null) {
-                        $conditionAsts["{$containerPath}.__block:{$block->getType()}"] = ['visible' => $visible];
+            if ($node instanceof ContainerContract) {
+                $nextPiiCategories = $inheritedPiiCategories;
+                if ($node instanceof AbstractContainer) {
+                    if ($node->isNotPii()) {
+                        $nextPiiCategories = [];
+                    } elseif ($node->getPiiCategories() !== []) {
+                        $nextPiiCategories = $node->getPiiCategories();
                     }
-
-                    $compiledBlocks[] = [
-                        'type' => $block->getType(),
-                        'label' => $block->getLabel(),
-                        'description' => $block->getDescription(),
-                        'icon' => $block->getIcon(),
-                        'maxInstances' => $block->getMaxInstances(),
-                        'canSee' => $this->extractCanSeeMarker($block),
-                        'conditions' => ['visible' => $visible],
-                        'children' => $this->compileStaticNodes($block->getSchema(), $blockPrefix, $fallbackLocale, $formulaAsts, $conditionAsts),
-                    ];
                 }
 
-                $compiled[] = [
-                    'nodeType' => 'container',
-                    'component' => $node->getComponent(),
-                    'name' => $node->getName(),
-                    'path' => $containerPath,
-                    'canSee' => $this->extractCanSeeMarker($node),
-                    'blocks' => $compiledBlocks,
-                ];
+                if ($node instanceof BlockBuilder) {
+                    $containerPath = CapabilityAllowlistCollector::joinPath($trackingPrefix, $node->getName());
+                    $dataKey = $node->getDataKey();
+                    $compiledBlocks = [];
 
-                continue;
-            }
+                    foreach ($node->getBlocks() as $block) {
+                        $blockPrefix = "{$containerPath}.{$block->getType()}.{$dataKey}";
+                        $visible = $block->getVisibleCondition()?->toArray();
+                        if ($visible !== null) {
+                            $conditionAsts["{$containerPath}.__block:{$block->getType()}"] = ['visible' => $visible];
+                        }
 
-            if ($node instanceof Repeater) {
-                $containerPath = CapabilityAllowlistCollector::joinPath($trackingPrefix, $node->getName());
-                $compiled[] = [
-                    'nodeType' => 'container',
-                    'component' => $node->getComponent(),
-                    'name' => $node->getName(),
-                    'path' => $containerPath,
-                    'canSee' => $this->extractCanSeeMarker($node),
-                    'children' => $this->compileStaticNodes(
-                        [...$node->getChildren(), ...$node->getPivotSchema()],
-                        $containerPath,
-                        $fallbackLocale,
-                        $formulaAsts,
-                        $conditionAsts,
-                    ),
-                ];
+                        $compiledBlocks[] = [
+                            'type' => $block->getType(),
+                            'label' => $block->getLabel(),
+                            'description' => $block->getDescription(),
+                            'icon' => $block->getIcon(),
+                            'maxInstances' => $block->getMaxInstances(),
+                            'canSee' => $this->extractCanSeeMarker($block),
+                            'conditions' => ['visible' => $visible],
+                            'children' => $this->compileStaticNodes($block->getSchema(), $blockPrefix, $fallbackLocale, $formulaAsts, $conditionAsts, $nextPiiCategories),
+                        ];
+                    }
 
-                continue;
-            }
+                    $compiled[] = [
+                        'nodeType' => 'container',
+                        'component' => $node->getComponent(),
+                        'name' => $node->getName(),
+                        'path' => $containerPath,
+                        'canSee' => $this->extractCanSeeMarker($node),
+                        'blocks' => $compiledBlocks,
+                    ];
 
-            if ($node instanceof ContainerContract) {
+                    continue;
+                }
+
+                if ($node instanceof Repeater) {
+                    $containerPath = CapabilityAllowlistCollector::joinPath($trackingPrefix, $node->getName());
+                    $compiled[] = [
+                        'nodeType' => 'container',
+                        'component' => $node->getComponent(),
+                        'name' => $node->getName(),
+                        'path' => $containerPath,
+                        'canSee' => $this->extractCanSeeMarker($node),
+                        'children' => $this->compileStaticNodes(
+                            [...$node->getChildren(), ...$node->getPivotSchema()],
+                            $containerPath,
+                            $fallbackLocale,
+                            $formulaAsts,
+                            $conditionAsts,
+                            $nextPiiCategories,
+                        ),
+                    ];
+
+                    continue;
+                }
+
                 $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
                 $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
                     ? CapabilityAllowlistCollector::joinPath($trackingPrefix, $groupPrefix)
@@ -498,6 +511,7 @@ final class SchemaArchive implements SchemaArchiveContract
                         $fallbackLocale,
                         $formulaAsts,
                         $conditionAsts,
+                        $nextPiiCategories,
                     ),
                 ];
 
@@ -532,6 +546,7 @@ final class SchemaArchive implements SchemaArchiveContract
 
             if ($node instanceof AbstractField) {
                 $this->attachStaticPresentation($compiledNode, $node, $fallbackLocale);
+                $this->attachStaticPrivacy($compiledNode, $node, $inheritedPiiCategories);
                 $this->attachFieldFormulaAndConditions($compiledNode, $node, $fieldPath, $formulaAsts, $conditionAsts);
             }
 
@@ -543,6 +558,9 @@ final class SchemaArchive implements SchemaArchiveContract
             }
 
             if ($node instanceof MatrixField && $node->getExpandableDetailSchema() !== []) {
+                $detailInherited = $node->isNotPii()
+                    ? []
+                    : ($node->getPiiCategories() !== [] ? $node->getPiiCategories() : $inheritedPiiCategories);
                 $compiledNode['props'] = [
                     'expandableDetailSchema' => $this->compileStaticNodes(
                         $node->getExpandableDetailSchema(),
@@ -550,6 +568,7 @@ final class SchemaArchive implements SchemaArchiveContract
                         $fallbackLocale,
                         $formulaAsts,
                         $conditionAsts,
+                        $detailInherited,
                     ),
                 ];
             }
@@ -558,6 +577,42 @@ final class SchemaArchive implements SchemaArchiveContract
         }
 
         return $compiled;
+    }
+
+    /**
+     * Persist compact privacy metadata matching `SubmissionsPrivacyResource::collectArchivedNodePrivacy()`.
+     * Non-PII fields remain unchanged with no `privacy` key.
+     *
+     * @param  array<string, mixed>  $compiledNode
+     * @param  list<PiiCategoryContract>  $inheritedPiiCategories
+     */
+    private function attachStaticPrivacy(array &$compiledNode, AbstractField $node, array $inheritedPiiCategories): void
+    {
+        if ($node->isNotPii()) {
+            return;
+        }
+
+        $ownCategories = $node->getPiiCategories();
+        $effectiveCategories = $ownCategories !== [] ? $ownCategories : $inheritedPiiCategories;
+        $isSubjectId = $node->isSubjectIdentifier();
+
+        if ($effectiveCategories === [] && ! $isSubjectId) {
+            return;
+        }
+
+        $categoryKeys = [];
+        foreach ($effectiveCategories as $category) {
+            $key = $category->key();
+            if (! in_array($key, $categoryKeys, true)) {
+                $categoryKeys[] = $key;
+            }
+        }
+        sort($categoryKeys, SORT_STRING);
+
+        $compiledNode['privacy'] = [
+            'pii' => true,
+            'categories' => $categoryKeys,
+        ];
     }
 
     /**
