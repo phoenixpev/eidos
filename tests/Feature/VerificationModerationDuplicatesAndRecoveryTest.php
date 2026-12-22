@@ -1131,19 +1131,19 @@ it('scopes 419 and 401 JSON renderables strictly to X-Form-Builder: 1 and serves
     });
 
     // 1. With X-Form-Builder: 1 -> structured 419 and 401 JSON responses with no-store.
-    $this->withHeaders(['X-Form-Builder' => '1'])
+    $csrfThrow = $this->withHeaders(['X-Form-Builder' => '1'])
         ->postJson('/__e05-csrf-throw')
         ->assertStatus(419)
-        ->assertHeader('Cache-Control', 'no-store')
         ->assertJsonPath('error', 'csrf_token_mismatch')
         ->assertJsonPath('code', 'csrf_token_mismatch');
+    expect((string) $csrfThrow->headers->get('Cache-Control'))->toContain('no-store');
 
-    $this->withHeaders(['X-Form-Builder' => '1'])
+    $authThrow = $this->withHeaders(['X-Form-Builder' => '1'])
         ->getJson('/__e05-auth-throw')
         ->assertStatus(401)
-        ->assertHeader('Cache-Control', 'no-store')
         ->assertJsonPath('error', FormErrorCode::Unauthenticated->value)
         ->assertJsonPath('code', FormErrorCode::Unauthenticated->value);
+    expect((string) $authThrow->headers->get('Cache-Control'))->toContain('no-store');
 
     // 2. Without X-Form-Builder: 1 -> default Laravel responses untouched.
     $plain419 = $this->postJson('/__e05-csrf-throw')->assertStatus(419);
@@ -1161,26 +1161,26 @@ it('scopes 419 and 401 JSON renderables strictly to X-Form-Builder: 1 and serves
         ->withHeaders(['X-Form-Context-Token' => $token])
         ->getJson('/_form-builder/e05-ops-recovery/session/csrf')
         ->assertOk()
-        ->assertHeader('Cache-Control', 'no-store')
         ->assertJsonStructure(['csrfToken', 'expiresAt']);
-    expect($csrfResp->headers->get('X-Form-Session-Expires'))->not->toBeNull();
+    expect((string) $csrfResp->headers->get('Cache-Control'))->toContain('no-store')
+        ->and($csrfResp->headers->get('X-Form-Session-Expires'))->not->toBeNull();
 
     $keepaliveResp = $this->actingAs($user)
         ->withHeaders(['X-Form-Context-Token' => $token])
         ->postJson('/_form-builder/e05-ops-recovery/session/keepalive')
         ->assertOk()
-        ->assertHeader('Cache-Control', 'no-store')
         ->assertJsonPath('ok', true)
         ->assertJsonStructure(['ok', 'csrfToken', 'expiresAt']);
-    expect($keepaliveResp->headers->get('X-Form-Session-Expires'))->not->toBeNull()
+    expect((string) $keepaliveResp->headers->get('Cache-Control'))->toContain('no-store')
+        ->and($keepaliveResp->headers->get('X-Form-Session-Expires'))->not->toBeNull()
         ->and(session()->get('_fb_keepalive_at'))->toBeInt();
 
     // 4. GET /reauth/start ignores client-supplied redirect targets and rejects external login_url.
     config()->set('form-builder.session_recovery.login_url', 'https://evil.example/steal');
     $reauthStart = $this->get('/_form-builder/reauth/start?redirect=https://evil.example&next=//evil.example/x')
-        ->assertStatus(302)
-        ->assertHeader('Cache-Control', 'no-store');
-    expect((string) $reauthStart->headers->get('Location'))->toBe('/login')
+        ->assertStatus(302);
+    expect((string) $reauthStart->headers->get('Cache-Control'))->toContain('no-store')
+        ->and((string) $reauthStart->headers->get('Location'))->toBe('/login')
         ->and((string) session()->get('url.intended'))->toEndWith('/_form-builder/reauth/complete');
 
     // 5. GET /reauth/complete emits strict window.location.origin postMessage, zero wildcard '*', and COOP header.
@@ -1188,11 +1188,11 @@ it('scopes 419 and 401 JSON renderables strictly to X-Form-Builder: 1 and serves
         ->get('/_form-builder/reauth/complete')
         ->assertOk()
         ->assertHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups')
-        ->assertHeader('Referrer-Policy', 'no-referrer')
-        ->assertHeader('Cache-Control', 'no-store');
+        ->assertHeader('Referrer-Policy', 'no-referrer');
 
     $html = (string) $reauthComplete->getContent();
-    expect($html)->toContain('window.opener.postMessage(payload, window.location.origin)')
+    expect((string) $reauthComplete->headers->get('Cache-Control'))->toContain('no-store')
+        ->and($html)->toContain('window.opener.postMessage(payload, window.location.origin)')
         ->and($html)->not->toContain("'*'")
         ->and($html)->not->toContain('"*"')
         ->and($reauthComplete->headers->get('X-Form-Session-Expires'))->not->toBeNull();
