@@ -145,13 +145,14 @@ final class LogicLinter
                     allowServerOnly: $isServerOnly,
                     lookupTables: $lookupTables,
                     inRowScope: str_contains($path, '.*.'),
-                    knownReferences: $knownReferences !== [] ? $knownReferences : null,
+                    knownReferences: null,
                 );
                 $deps = $ast->getDependencies();
                 $graphDeps[$path] = [...($graphDeps[$path] ?? []), ...$deps['fields']];
 
                 if ($knownReferences !== []) {
                     $this->checkHyphenSubtraction($ast, $path, $knownReferences, $diagnostics);
+                    $this->checkUnknownReferences($deps, $path, $knownReferences, $diagnostics);
                 }
             } catch (FormulaException $e) {
                 $rule = $e->parityErrorCode ?? 'E_PARSE';
@@ -285,6 +286,69 @@ final class LogicLinter
         } elseif ($node->type === 'call') {
             foreach ($node->args as $arg) {
                 $this->checkHyphenSubtraction($arg, $fieldPath, $knownReferences, $diagnostics);
+            }
+        }
+    }
+
+    /**
+     * Report E_UNKNOWN_REFERENCE diagnostics after W_HYPHEN_SUBTRACTION has run on the parsed AST.
+     *
+     * @param  array{fields: list<string>, variables: list<string>}  $deps
+     * @param  array<string, true>  $knownReferences
+     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>|stdClass}>  $diagnostics
+     */
+    private function checkUnknownReferences(
+        array $deps,
+        string $fieldPath,
+        array $knownReferences,
+        array &$diagnostics,
+    ): void {
+        foreach ($deps['variables'] as $name) {
+            if ($name === 'index' || $name === 'user.authenticated') {
+                continue;
+            }
+
+            $ns = explode('.', $name, 2)[0];
+            if (($ns === 'context' || $ns === 'user') && ! isset($knownReferences['$'.$name])) {
+                $diagnostics[] = $this->diagnostic(
+                    'E_UNKNOWN_REFERENCE',
+                    'error',
+                    $fieldPath,
+                    FormulaException::unknownReference('$'.$name)->getMessage(),
+                );
+            }
+        }
+
+        foreach ($deps['fields'] as $ref) {
+            if ($ref === '$index' || str_starts_with($ref, '$.') || str_starts_with($ref, '../') || str_contains($ref, '*')) {
+                continue;
+            }
+
+            if (str_starts_with($ref, '$')) {
+                $name = substr($ref, 1);
+                if ($name === 'user.authenticated') {
+                    continue;
+                }
+                $ns = explode('.', $name, 2)[0];
+                if (($ns === 'context' || $ns === 'user') && ! isset($knownReferences[$ref])) {
+                    $diagnostics[] = $this->diagnostic(
+                        'E_UNKNOWN_REFERENCE',
+                        'error',
+                        $fieldPath,
+                        FormulaException::unknownReference($ref)->getMessage(),
+                    );
+                }
+
+                continue;
+            }
+
+            if (! isset($knownReferences[$ref])) {
+                $diagnostics[] = $this->diagnostic(
+                    'E_UNKNOWN_REFERENCE',
+                    'error',
+                    $fieldPath,
+                    FormulaException::unknownReference($ref)->getMessage(),
+                );
             }
         }
     }

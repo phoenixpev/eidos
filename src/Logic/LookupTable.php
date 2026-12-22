@@ -7,6 +7,7 @@ namespace Eidos\Forms\Logic;
 use Eidos\Forms\Engine\Engine;
 use Eidos\Forms\Engine\Values;
 use Eidos\Forms\Exceptions\FormulaException;
+use stdClass;
 
 /**
  * Immutable lookup table definition for formula `lookup()` and `lookup_range()` (E10 §5.5).
@@ -200,14 +201,14 @@ final readonly class LookupTable
     }
 
     /**
-     * @return array{type: 'map', entries: array<string, string|int|float|bool|null>, default: string|int|float|bool|null}|array{type: 'ranges', entries: list<array{0: float, 1: string|int|float|bool|null}>, default: string|int|float|bool|null}
+     * @return array{type: 'map', entries: array<string, string|int|float|bool|null>|stdClass, default: string|int|float|bool|null}|array{type: 'ranges', entries: list<array{0: float, 1: string|int|float|bool|null}>, default: string|int|float|bool|null}
      */
     public function toSchemaArray(): array
     {
         if ($this->type === 'map') {
             return [
                 'type' => 'map',
-                'entries' => $this->mapEntries,
+                'entries' => $this->mapEntries === [] ? new stdClass : $this->mapEntries,
                 'default' => $this->default,
             ];
         }

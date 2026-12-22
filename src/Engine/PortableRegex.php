@@ -14,6 +14,15 @@ use Psr\Log\LoggerInterface;
  */
 final class PortableRegex
 {
+    private const MAX_COMPILED_CACHE = 256;
+
+    private const MAX_ADJACENT_UNBOUNDED_QUANTIFIERS = 3;
+
+    private const MAX_CODE_POINT = 0x10FFFF;
+
+    /** @var array<string, array{output: string, delimited: string}> */
+    private static array $compiledCache = [];
+
     /** @var list<string> */
     private const ALLOWED_UNICODE_PROPS = ['L', 'M', 'N', 'P', 'S', 'Z'];
 
@@ -30,6 +39,25 @@ final class PortableRegex
      */
     public static function compile(string $pattern, int $maxLength = Engine::MAX_REGEX_PATTERN_LENGTH): string
     {
+        return self::compileEntry($pattern, $maxLength)['output'];
+    }
+
+    /**
+     * @return array{output: string, delimited: string}
+     *
+     * @throws InvalidConditionException
+     */
+    private static function compileEntry(string $pattern, int $maxLength): array
+    {
+        $cacheKey = "{$maxLength}:{$pattern}";
+        if (isset(self::$compiledCache[$cacheKey])) {
+            $entry = self::$compiledCache[$cacheKey];
+            unset(self::$compiledCache[$cacheKey]);
+            self::$compiledCache[$cacheKey] = $entry;
+
+            return $entry;
+        }
+
         if (mb_strlen($pattern, 'UTF-8') > $maxLength) {
             throw new InvalidConditionException(
                 "Regex pattern exceeds maximum length of {$maxLength} characters.",
@@ -42,47 +70,31 @@ final class PortableRegex
         $len = strlen($pattern);
         $i = 0;
         $output = '';
-        $inCharClass = false;
-        $charClassStart = false;
         $atomCanQuantify = false;
 
-        /** @var list<array{hasQuantifier: bool}> $groupStack */
-        $groupStack = [['hasQuantifier' => false]];
+        /**
+         * @var list<array{
+         *     hasQuantifier: bool,
+         *     hasOverlappingAlternation: bool,
+         *     branches: list<array{
+         *         firstStarted: bool,
+         *         firstSet: array{ranges: list<array{0: int, 1: int}>, props: list<string>, unknown: bool},
+         *         adjacentUnbounded: int,
+         *         pendingReset: bool,
+         *     }>,
+         * }> $groupStack
+         */
+        $groupStack = [[
+            'hasQuantifier' => false,
+            'hasOverlappingAlternation' => false,
+            'branches' => [self::emptyBranch()],
+        ]];
         $closedGroupHasQuantifier = false;
+        $closedGroupHasOverlappingAlt = false;
         $justClosedGroup = false;
 
         while ($i < $len) {
             $ch = $pattern[$i];
-
-            if ($inCharClass) {
-                if ($ch === '\\') {
-                    if ($i + 1 >= $len) {
-                        throw new InvalidConditionException('Trailing backslash in regex character class.', 'invalid_regex');
-                    }
-                    $next = $pattern[$i + 1];
-                    $i += 2;
-                    $output .= self::rewriteClassEscape($next, $pattern, $i);
-                    $charClassStart = false;
-
-                    continue;
-                }
-
-                if ($ch === ']' && ! $charClassStart) {
-                    $output .= ']';
-                    $inCharClass = false;
-                    $atomCanQuantify = true;
-                    $justClosedGroup = false;
-                    $i++;
-
-                    continue;
-                }
-
-                $output .= $ch;
-                $charClassStart = ($ch === '^' && $charClassStart);
-                $i++;
-
-                continue;
-            }
 
             if ($ch === '\\') {
                 if ($i + 1 >= $len) {
@@ -90,7 +102,9 @@ final class PortableRegex
                 }
                 $next = $pattern[$i + 1];
                 $i += 2;
+                $atomSet = self::escapeFirstSet($next, $pattern, $i);
                 $output .= self::rewriteEscape($next, $pattern, $i);
+                self::recordConsumingAtom($groupStack, $atomSet);
                 $atomCanQuantify = true;
                 $justClosedGroup = false;
 
@@ -98,17 +112,18 @@ final class PortableRegex
             }
 
             if ($ch === '[') {
-                $inCharClass = true;
-                $charClassStart = true;
-                $output .= '[';
-                $atomCanQuantify = false;
+                $classResult = self::parseCharClass($pattern, $i, $len);
+                $output .= $classResult['output'];
+                $i = $classResult['nextIndex'];
+                self::recordConsumingAtom($groupStack, $classResult['firstSet']);
+                $atomCanQuantify = true;
                 $justClosedGroup = false;
-                $i++;
 
                 continue;
             }
 
             if ($ch === '(') {
+                self::commitPendingReset($groupStack);
                 $justClosedGroup = false;
                 $atomCanQuantify = false;
 
@@ -126,7 +141,11 @@ final class PortableRegex
                     $i++;
                 }
 
-                $groupStack[] = ['hasQuantifier' => false];
+                $groupStack[] = [
+                    'hasQuantifier' => false,
+                    'hasOverlappingAlternation' => false,
+                    'branches' => [self::emptyBranch()],
+                ];
 
                 continue;
             }
@@ -138,8 +157,34 @@ final class PortableRegex
 
                 $closed = array_pop($groupStack);
                 $closedGroupHasQuantifier = $closed['hasQuantifier'];
+                $analysis = self::analyzeClosedGroup($closed);
+                $closedGroupHasOverlappingAlt = $analysis['hasOverlappingAlternation'];
+
+                $parentIdx = count($groupStack) - 1;
                 if ($closedGroupHasQuantifier) {
-                    $groupStack[count($groupStack) - 1]['hasQuantifier'] = true;
+                    $groupStack[$parentIdx]['hasQuantifier'] = true;
+                }
+                if ($closedGroupHasOverlappingAlt) {
+                    $groupStack[$parentIdx]['hasOverlappingAlternation'] = true;
+                }
+
+                $branchIdx = count($groupStack[$parentIdx]['branches']) - 1;
+                if (! $groupStack[$parentIdx]['branches'][$branchIdx]['firstStarted'] && $analysis['isConsuming']) {
+                    $groupStack[$parentIdx]['branches'][$branchIdx]['firstStarted'] = true;
+                    $groupStack[$parentIdx]['branches'][$branchIdx]['firstSet'] = $analysis['firstSet'];
+                }
+
+                if ($analysis['maxAdjacentUnbounded'] > 0) {
+                    $groupStack[$parentIdx]['branches'][$branchIdx]['adjacentUnbounded'] += $analysis['maxAdjacentUnbounded'];
+                    $groupStack[$parentIdx]['branches'][$branchIdx]['pendingReset'] = false;
+                    if ($groupStack[$parentIdx]['branches'][$branchIdx]['adjacentUnbounded'] > self::MAX_ADJACENT_UNBOUNDED_QUANTIFIERS) {
+                        throw new InvalidConditionException(
+                            'Excessive adjacent unbounded quantifiers are rejected in portable regex to prevent ReDoS.',
+                            'invalid_regex',
+                        );
+                    }
+                } elseif ($analysis['isConsuming']) {
+                    $groupStack[$parentIdx]['branches'][$branchIdx]['pendingReset'] = true;
                 }
 
                 $output .= ')';
@@ -167,7 +212,30 @@ final class PortableRegex
                         );
                     }
 
-                    $groupStack[count($groupStack) - 1]['hasQuantifier'] = true;
+                    if ($justClosedGroup && $closedGroupHasOverlappingAlt && self::isRepeatingQuantifier($quantifier)) {
+                        throw new InvalidConditionException(
+                            'Quantified group with overlapping alternation is rejected in portable regex to prevent ReDoS.',
+                            'invalid_regex',
+                        );
+                    }
+
+                    $topIdx = count($groupStack) - 1;
+                    $branchIdx = count($groupStack[$topIdx]['branches']) - 1;
+                    $groupStack[$topIdx]['hasQuantifier'] = true;
+                    $groupStack[$topIdx]['branches'][$branchIdx]['pendingReset'] = false;
+
+                    if (self::isUnboundedQuantifier($quantifier)) {
+                        $groupStack[$topIdx]['branches'][$branchIdx]['adjacentUnbounded'] += 1;
+                        if ($groupStack[$topIdx]['branches'][$branchIdx]['adjacentUnbounded'] > self::MAX_ADJACENT_UNBOUNDED_QUANTIFIERS) {
+                            throw new InvalidConditionException(
+                                'Excessive adjacent unbounded quantifiers are rejected in portable regex to prevent ReDoS.',
+                                'invalid_regex',
+                            );
+                        }
+                    } else {
+                        $groupStack[$topIdx]['branches'][$branchIdx]['adjacentUnbounded'] = 0;
+                    }
+
                     $output .= $quantifier;
                     $atomCanQuantify = false;
                     $justClosedGroup = false;
@@ -181,7 +249,19 @@ final class PortableRegex
                 );
             }
 
-            if ($ch === '|' || $ch === '^' || $ch === '$') {
+            if ($ch === '|') {
+                $topIdx = count($groupStack) - 1;
+                $groupStack[$topIdx]['branches'][] = self::emptyBranch();
+                $output .= '|';
+                $atomCanQuantify = false;
+                $justClosedGroup = false;
+                $i++;
+
+                continue;
+            }
+
+            if ($ch === '^' || $ch === '$') {
+                self::commitPendingReset($groupStack);
                 $output .= $ch;
                 $atomCanQuantify = false;
                 $justClosedGroup = false;
@@ -190,14 +270,26 @@ final class PortableRegex
                 continue;
             }
 
-            $output .= $ch;
+            if ($ch === '.') {
+                self::recordConsumingAtom($groupStack, self::dotFirstSet());
+                $output .= '.';
+                $atomCanQuantify = true;
+                $justClosedGroup = false;
+                $i++;
+
+                continue;
+            }
+
+            $char = self::readUtf8Char($pattern, $i);
+            $ord = mb_ord($char, 'UTF-8');
+            $atomSet = $ord !== false
+                ? ['ranges' => [[$ord, $ord]], 'props' => [], 'unknown' => false]
+                : ['ranges' => [], 'props' => [], 'unknown' => true];
+            self::recordConsumingAtom($groupStack, $atomSet);
+            $output .= $char;
             $atomCanQuantify = true;
             $justClosedGroup = false;
-            $i++;
-        }
-
-        if ($inCharClass) {
-            throw new InvalidConditionException('Unclosed character class in regex pattern.', 'invalid_regex');
+            $i += strlen($char);
         }
 
         if (count($groupStack) !== 1) {
@@ -216,7 +308,20 @@ final class PortableRegex
             throw new InvalidConditionException('Regex pattern failed to compile.', 'invalid_regex');
         }
 
-        return $output;
+        $entry = [
+            'output' => $output,
+            'delimited' => $delimited,
+        ];
+
+        if (count(self::$compiledCache) >= self::MAX_COMPILED_CACHE) {
+            $oldestKey = array_key_first(self::$compiledCache);
+            if ($oldestKey !== null) {
+                unset(self::$compiledCache[$oldestKey]);
+            }
+        }
+        self::$compiledCache[$cacheKey] = $entry;
+
+        return $entry;
     }
 
     /**
@@ -239,12 +344,12 @@ final class PortableRegex
         }
 
         try {
-            $compiled = self::compile($pattern, $maxPatternLength);
+            $compiled = self::compileEntry($pattern, $maxPatternLength);
         } catch (InvalidConditionException) {
             return false;
         }
 
-        $delimited = '/'.self::escapeSlashDelimiter($compiled).'/u'.($flags === 'i' ? 'i' : '');
+        $delimited = $flags === 'i' ? $compiled['delimited'].'i' : $compiled['delimited'];
         $matched = false;
 
         set_error_handler(static fn (): bool => true);
@@ -404,5 +509,466 @@ final class PortableRegex
         }
 
         return $raw;
+    }
+
+    /**
+     * @return array{ranges: list<array{0: int, 1: int}>, props: list<string>, unknown: bool}
+     */
+    private static function emptyFirstSet(): array
+    {
+        return ['ranges' => [], 'props' => [], 'unknown' => false];
+    }
+
+    /**
+     * @return array{ranges: list<array{0: int, 1: int}>, props: list<string>, unknown: bool}
+     */
+    private static function dotFirstSet(): array
+    {
+        return [
+            'ranges' => [[0, 9], [11, 12], [14, 0x2027], [0x202A, self::MAX_CODE_POINT]],
+            'props' => [],
+            'unknown' => false,
+        ];
+    }
+
+    /**
+     * @return array{
+     *     firstStarted: bool,
+     *     firstSet: array{ranges: list<array{0: int, 1: int}>, props: list<string>, unknown: bool},
+     *     adjacentUnbounded: int,
+     *     pendingReset: bool,
+     * }
+     */
+    private static function emptyBranch(): array
+    {
+        return [
+            'firstStarted' => false,
+            'firstSet' => self::emptyFirstSet(),
+            'adjacentUnbounded' => 0,
+            'pendingReset' => false,
+        ];
+    }
+
+    /**
+     * @param  list<array{hasQuantifier: bool, hasOverlappingAlternation: bool, branches: list<array{firstStarted: bool, firstSet: array{ranges: list<array{0: int, 1: int}>, props: list<string>, unknown: bool}, adjacentUnbounded: int, pendingReset: bool}>}>  $groupStack
+     */
+    private static function commitPendingReset(array &$groupStack): void
+    {
+        $topIdx = count($groupStack) - 1;
+        $branchIdx = count($groupStack[$topIdx]['branches']) - 1;
+        if ($groupStack[$topIdx]['branches'][$branchIdx]['pendingReset']) {
+            $groupStack[$topIdx]['branches'][$branchIdx]['adjacentUnbounded'] = 0;
+            $groupStack[$topIdx]['branches'][$branchIdx]['pendingReset'] = false;
+        }
+    }
+
+    /**
+     * @param  list<array{hasQuantifier: bool, hasOverlappingAlternation: bool, branches: list<array{firstStarted: bool, firstSet: array{ranges: list<array{0: int, 1: int}>, props: list<string>, unknown: bool}, adjacentUnbounded: int, pendingReset: bool}>}>  $groupStack
+     * @param  array{ranges: list<array{0: int, 1: int}>, props: list<string>, unknown: bool}  $atomSet
+     */
+    private static function recordConsumingAtom(array &$groupStack, array $atomSet): void
+    {
+        $topIdx = count($groupStack) - 1;
+        $branchIdx = count($groupStack[$topIdx]['branches']) - 1;
+        if ($groupStack[$topIdx]['branches'][$branchIdx]['pendingReset']) {
+            $groupStack[$topIdx]['branches'][$branchIdx]['adjacentUnbounded'] = 0;
+        }
+        $groupStack[$topIdx]['branches'][$branchIdx]['pendingReset'] = true;
+        if (! $groupStack[$topIdx]['branches'][$branchIdx]['firstStarted']) {
+            $groupStack[$topIdx]['branches'][$branchIdx]['firstStarted'] = true;
+            $groupStack[$topIdx]['branches'][$branchIdx]['firstSet'] = $atomSet;
+        }
+    }
+
+    /**
+     * @param  array{hasQuantifier: bool, hasOverlappingAlternation: bool, branches: list<array{firstStarted: bool, firstSet: array{ranges: list<array{0: int, 1: int}>, props: list<string>, unknown: bool}, adjacentUnbounded: int, pendingReset: bool}>}  $closed
+     * @return array{hasOverlappingAlternation: bool, firstSet: array{ranges: list<array{0: int, 1: int}>, props: list<string>, unknown: bool}, isConsuming: bool, maxAdjacentUnbounded: int}
+     */
+    private static function analyzeClosedGroup(array $closed): array
+    {
+        $hasOverlapping = $closed['hasOverlappingAlternation'];
+        $union = self::emptyFirstSet();
+        $isConsuming = true;
+        $maxAdjacent = 0;
+        $hasMultipleBranches = count($closed['branches']) > 1;
+
+        foreach ($closed['branches'] as $branch) {
+            $trailing = $branch['pendingReset'] ? 0 : $branch['adjacentUnbounded'];
+            if ($trailing > $maxAdjacent) {
+                $maxAdjacent = $trailing;
+            }
+
+            if (! $branch['firstStarted']) {
+                $isConsuming = false;
+                if ($hasMultipleBranches) {
+                    $hasOverlapping = true;
+                }
+
+                continue;
+            }
+
+            if ($hasMultipleBranches && ! $hasOverlapping && self::setsOverlap($union, $branch['firstSet'])) {
+                $hasOverlapping = true;
+            }
+
+            $union = self::unionFirstSets($union, $branch['firstSet']);
+        }
+
+        return [
+            'hasOverlappingAlternation' => $hasOverlapping,
+            'firstSet' => $isConsuming ? $union : ['ranges' => [], 'props' => [], 'unknown' => true],
+            'isConsuming' => $isConsuming,
+            'maxAdjacentUnbounded' => $maxAdjacent,
+        ];
+    }
+
+    /**
+     * @return array{ranges: list<array{0: int, 1: int}>, props: list<string>, unknown: bool}
+     */
+    private static function escapeFirstSet(string $next, string $pattern, int $afterEscapeIdx): array
+    {
+        if ($next === 'd') {
+            return ['ranges' => [[48, 57]], 'props' => [], 'unknown' => false];
+        }
+        if ($next === 'w') {
+            return ['ranges' => [[48, 57], [65, 90], [95, 95], [97, 122]], 'props' => [], 'unknown' => false];
+        }
+        if ($next === 's') {
+            return ['ranges' => [[9, 13], [32, 32]], 'props' => [], 'unknown' => false];
+        }
+        if ($next === 'p') {
+            $tmp = $afterEscapeIdx;
+            $prop = self::parseUnicodeProperty($pattern, $tmp);
+
+            return ['ranges' => [], 'props' => [substr($prop, 3, 1)], 'unknown' => false];
+        }
+
+        $ord = match ($next) {
+            'n' => 10,
+            'r' => 13,
+            't' => 9,
+            'f' => 12,
+            'v' => 11,
+            default => ord($next),
+        };
+
+        return ['ranges' => [[$ord, $ord]], 'props' => [], 'unknown' => false];
+    }
+
+    /**
+     * @return array{output: string, nextIndex: int, firstSet: array{ranges: list<array{0: int, 1: int}>, props: list<string>, unknown: bool}}
+     *
+     * @throws InvalidConditionException
+     */
+    private static function parseCharClass(string $pattern, int $start, int $len): array
+    {
+        $i = $start + 1;
+        $output = '[';
+        $negated = false;
+        $charClassStart = true;
+
+        /** @var list<array{0: int, 1: int}> $ranges */
+        $ranges = [];
+        /** @var list<string> $props */
+        $props = [];
+        $unknown = false;
+
+        if ($i < $len && $pattern[$i] === '^') {
+            $negated = true;
+            $output .= '^';
+            $i++;
+        }
+
+        while ($i < $len) {
+            if ($pattern[$i] === ']' && ! $charClassStart) {
+                $output .= ']';
+                $i++;
+
+                $mergedRanges = self::normalizeRanges($ranges);
+                $uniqueProps = array_values(array_unique($props));
+
+                if ($negated) {
+                    if ($unknown || $uniqueProps !== []) {
+                        $firstSet = ['ranges' => [], 'props' => [], 'unknown' => true];
+                    } else {
+                        $firstSet = ['ranges' => self::complementRanges($mergedRanges), 'props' => [], 'unknown' => false];
+                    }
+                } else {
+                    $firstSet = ['ranges' => $mergedRanges, 'props' => $uniqueProps, 'unknown' => $unknown];
+                }
+
+                return [
+                    'output' => $output,
+                    'nextIndex' => $i,
+                    'firstSet' => $firstSet,
+                ];
+            }
+
+            $first = self::readCharClassAtom($pattern, $i, $len);
+            $output .= $first['output'];
+            $i = $first['nextIndex'];
+            $charClassStart = false;
+
+            if ($i < $len && $pattern[$i] === '-' && $i + 1 < $len && $pattern[$i + 1] !== ']') {
+                $second = self::readCharClassAtom($pattern, $i + 1, $len);
+                if ($first['shorthand'] || $second['shorthand']) {
+                    throw new InvalidConditionException('Shorthand escape cannot be used as a character range endpoint.', 'invalid_regex');
+                }
+                if ($first['ord'] === null || $second['ord'] === null || $first['ord'] > $second['ord']) {
+                    throw new InvalidConditionException('Character class range is out of order.', 'invalid_regex');
+                }
+                $output .= '-'.$second['output'];
+                $ranges[] = [$first['ord'], $second['ord']];
+                $i = $second['nextIndex'];
+
+                continue;
+            }
+
+            foreach ($first['ranges'] as $range) {
+                $ranges[] = $range;
+            }
+            foreach ($first['props'] as $prop) {
+                $props[] = $prop;
+            }
+            if ($first['unknown']) {
+                $unknown = true;
+            }
+        }
+
+        throw new InvalidConditionException('Unclosed character class in regex pattern.', 'invalid_regex');
+    }
+
+    /**
+     * @return array{output: string, nextIndex: int, ord: int|null, shorthand: bool, ranges: list<array{0: int, 1: int}>, props: list<string>, unknown: bool}
+     *
+     * @throws InvalidConditionException
+     */
+    private static function readCharClassAtom(string $pattern, int $i, int $len): array
+    {
+        if ($pattern[$i] === '\\') {
+            if ($i + 1 >= $len) {
+                throw new InvalidConditionException('Trailing backslash in regex character class.', 'invalid_regex');
+            }
+            $next = $pattern[$i + 1];
+            $nextIndex = $i + 2;
+            $output = self::rewriteClassEscape($next, $pattern, $nextIndex);
+
+            if ($next === 'd') {
+                return ['output' => $output, 'nextIndex' => $nextIndex, 'ord' => null, 'shorthand' => true, 'ranges' => [[48, 57]], 'props' => [], 'unknown' => false];
+            }
+            if ($next === 'w') {
+                return ['output' => $output, 'nextIndex' => $nextIndex, 'ord' => null, 'shorthand' => true, 'ranges' => [[48, 57], [65, 90], [95, 95], [97, 122]], 'props' => [], 'unknown' => false];
+            }
+            if ($next === 's') {
+                return ['output' => $output, 'nextIndex' => $nextIndex, 'ord' => null, 'shorthand' => true, 'ranges' => [[9, 13], [32, 32]], 'props' => [], 'unknown' => false];
+            }
+            if ($next === 'p') {
+                return ['output' => $output, 'nextIndex' => $nextIndex, 'ord' => null, 'shorthand' => true, 'ranges' => [], 'props' => [substr($output, 3, 1)], 'unknown' => false];
+            }
+
+            $ord = match ($next) {
+                'n' => 10,
+                'r' => 13,
+                't' => 9,
+                'f' => 12,
+                'v' => 11,
+                default => ord($next),
+            };
+
+            return ['output' => $output, 'nextIndex' => $nextIndex, 'ord' => $ord, 'shorthand' => false, 'ranges' => [[$ord, $ord]], 'props' => [], 'unknown' => false];
+        }
+
+        $char = self::readUtf8Char($pattern, $i);
+        $ord = mb_ord($char, 'UTF-8');
+
+        return [
+            'output' => $char,
+            'nextIndex' => $i + strlen($char),
+            'ord' => $ord !== false ? $ord : null,
+            'shorthand' => false,
+            'ranges' => $ord !== false ? [[$ord, $ord]] : [],
+            'props' => [],
+            'unknown' => $ord === false,
+        ];
+    }
+
+    private static function readUtf8Char(string $pattern, int $offset): string
+    {
+        if (preg_match('/\G./us', $pattern, $m, 0, $offset) === 1) {
+            return $m[0];
+        }
+
+        return $pattern[$offset];
+    }
+
+    /**
+     * @param  list<array{0: int, 1: int}>  $ranges
+     * @return list<array{0: int, 1: int}>
+     */
+    private static function normalizeRanges(array $ranges): array
+    {
+        if ($ranges === []) {
+            return [];
+        }
+
+        usort($ranges, static fn (array $a, array $b): int => $a[0] <=> $b[0] ?: $a[1] <=> $b[1]);
+        $merged = [$ranges[0]];
+
+        for ($idx = 1, $count = count($ranges); $idx < $count; $idx++) {
+            $lastIdx = count($merged) - 1;
+            $curr = $ranges[$idx];
+            if ($curr[0] <= $merged[$lastIdx][1] + 1) {
+                if ($curr[1] > $merged[$lastIdx][1]) {
+                    $merged[$lastIdx][1] = $curr[1];
+                }
+            } else {
+                $merged[] = $curr;
+            }
+        }
+
+        return $merged;
+    }
+
+    /**
+     * @param  list<array{0: int, 1: int}>  $ranges
+     * @return list<array{0: int, 1: int}>
+     */
+    private static function complementRanges(array $ranges): array
+    {
+        $complement = [];
+        $cursor = 0;
+
+        foreach ($ranges as [$lo, $hi]) {
+            if ($lo > $cursor) {
+                $complement[] = [$cursor, $lo - 1];
+            }
+            $cursor = max($cursor, $hi + 1);
+            if ($cursor > self::MAX_CODE_POINT) {
+                break;
+            }
+        }
+
+        if ($cursor <= self::MAX_CODE_POINT) {
+            $complement[] = [$cursor, self::MAX_CODE_POINT];
+        }
+
+        return $complement;
+    }
+
+    /**
+     * @param  array{ranges: list<array{0: int, 1: int}>, props: list<string>, unknown: bool}  $a
+     * @param  array{ranges: list<array{0: int, 1: int}>, props: list<string>, unknown: bool}  $b
+     * @return array{ranges: list<array{0: int, 1: int}>, props: list<string>, unknown: bool}
+     */
+    private static function unionFirstSets(array $a, array $b): array
+    {
+        if ($a['unknown'] || $b['unknown']) {
+            return ['ranges' => [], 'props' => [], 'unknown' => true];
+        }
+
+        return [
+            'ranges' => self::normalizeRanges([...$a['ranges'], ...$b['ranges']]),
+            'props' => array_values(array_unique([...$a['props'], ...$b['props']])),
+            'unknown' => false,
+        ];
+    }
+
+    /**
+     * @param  array{ranges: list<array{0: int, 1: int}>, props: list<string>, unknown: bool}  $a
+     * @param  array{ranges: list<array{0: int, 1: int}>, props: list<string>, unknown: bool}  $b
+     */
+    private static function setsOverlap(array $a, array $b): bool
+    {
+        if ($a['unknown'] || $b['unknown']) {
+            return true;
+        }
+
+        if ($a['props'] !== [] && $b['props'] !== []) {
+            foreach ($a['props'] as $prop) {
+                if (in_array($prop, $b['props'], true)) {
+                    return true;
+                }
+            }
+        }
+
+        $i = 0;
+        $j = 0;
+        $lenA = count($a['ranges']);
+        $lenB = count($b['ranges']);
+        while ($i < $lenA && $j < $lenB) {
+            $ra = $a['ranges'][$i];
+            $rb = $b['ranges'][$j];
+            if (max($ra[0], $rb[0]) <= min($ra[1], $rb[1])) {
+                return true;
+            }
+            if ($ra[1] < $rb[1]) {
+                $i++;
+            } else {
+                $j++;
+            }
+        }
+
+        if ($a['props'] !== [] && $b['ranges'] !== [] && self::propsOverlapRanges($a['props'], $b['ranges'])) {
+            return true;
+        }
+
+        if ($b['props'] !== [] && $a['ranges'] !== [] && self::propsOverlapRanges($b['props'], $a['ranges'])) {
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
+     * @param  list<string>  $props
+     * @param  list<array{0: int, 1: int}>  $ranges
+     */
+    private static function propsOverlapRanges(array $props, array $ranges): bool
+    {
+        foreach ($ranges as [$lo, $hi]) {
+            if ($hi > 0x7F) {
+                return true;
+            }
+
+            $sample = implode('', array_map('chr', range($lo, $hi)));
+            foreach ($props as $prop) {
+                if (preg_match('/\p{'.$prop.'}/u', $sample) === 1) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static function isUnboundedQuantifier(string $quantifier): bool
+    {
+        return str_starts_with($quantifier, '*')
+            || str_starts_with($quantifier, '+')
+            || preg_match('/^\{\d+,\}\??\z/', $quantifier) === 1;
+    }
+
+    private static function isRepeatingQuantifier(string $quantifier): bool
+    {
+        $base = rtrim($quantifier, '?');
+        if ($base === '*' || $base === '+') {
+            return true;
+        }
+        if ($base === '' || $base === '?') {
+            return false;
+        }
+        if (preg_match('/^\{(\d+)(,(\d*))?\}\z/', $base, $m) === 1) {
+            $min = (int) $m[1];
+            if (! isset($m[2])) {
+                return $min > 1;
+            }
+            if (! isset($m[3]) || $m[3] === '') {
+                return true;
+            }
+
+            return (int) $m[3] > 1;
+        }
+
+        return true;
     }
 }

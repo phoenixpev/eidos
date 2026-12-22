@@ -10,6 +10,7 @@ use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Engine\Values;
+use Eidos\Forms\Fields\AbstractDisplayElement;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Http\Middleware\RunFormMiddleware;
 use Eidos\Forms\Http\Middleware\VerifyFormContextToken;
@@ -344,7 +345,7 @@ final class ServerConditionController
                 continue;
             }
 
-            if ($node instanceof FieldContract) {
+            if ($node instanceof FieldContract || $node instanceof AbstractDisplayElement) {
                 $path = CapabilityAllowlistCollector::joinPath($prefix, $node->getName());
                 if ($canSee) {
                     $visiblePaths[$path] = true;
