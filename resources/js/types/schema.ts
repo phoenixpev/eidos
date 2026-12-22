@@ -4,6 +4,7 @@ import type {
     FieldVerificationSchema,
     FormAccessSchema,
     FormSessionSchema,
+    WarningActionMap,
 } from './access-and-safety';
 import type { BotDetectionSchema } from './bot-detection';
 import type { MaskedFieldSchema } from './privacy';
@@ -910,6 +911,7 @@ export interface FormFlashPayload {
     positive?: Record<string, string>;
     info?: Record<string, string>;
     actionableErrors?: Record<string, ActionableErrorPayload[]>;
+    warningActions?: WarningActionMap;
 }
 
 export interface FieldComponentProps<TValue = unknown> {
