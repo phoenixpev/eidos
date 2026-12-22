@@ -175,7 +175,7 @@ final class FormulaEvaluator
                 if (is_callable($resolver)) {
                     return Values::normalize($resolver($key, $context));
                 }
-                if (is_string($resolver) && class_exists($resolver)) {
+                if (class_exists($resolver)) {
                     $instance = new $resolver;
                     if (is_callable($instance)) {
                         return Values::normalize($instance($key, $context));

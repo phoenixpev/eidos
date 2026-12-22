@@ -203,11 +203,13 @@ final class Values
 
         // 2. Both lists (includes [] === []) -> set equality
         if (self::isList($a) && self::isList($b)) {
-            /** @var list<mixed> $a */
-            /** @var list<mixed> $b */
-            foreach ($a as $itemA) {
+            /** @var list<mixed> $listA */
+            $listA = $a;
+            /** @var list<mixed> $listB */
+            $listB = $b;
+            foreach ($listA as $itemA) {
                 $found = false;
-                foreach ($b as $itemB) {
+                foreach ($listB as $itemB) {
                     if (self::eq($itemA, $itemB, $ci)) {
                         $found = true;
                         break;
@@ -218,9 +220,9 @@ final class Values
                 }
             }
 
-            foreach ($b as $itemB) {
+            foreach ($listB as $itemB) {
                 $found = false;
-                foreach ($a as $itemA) {
+                foreach ($listA as $itemA) {
                     if (self::eq($itemA, $itemB, $ci)) {
                         $found = true;
                         break;

@@ -31,7 +31,7 @@ final readonly class ServerConditionDefinition
     public function toSchemaArray(?bool $value = null, array $values = []): array
     {
         $spec = [
-            'dependsOn' => array_values($this->dependsOn),
+            'dependsOn' => $this->dependsOn,
             'debounceMs' => max(0, $this->debounceMs),
             'pending' => $this->pending->value,
             'scope' => $this->scope,
