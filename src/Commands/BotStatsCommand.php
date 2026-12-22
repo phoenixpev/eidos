@@ -6,6 +6,8 @@ namespace Eidos\Forms\Commands;
 
 use Carbon\CarbonImmutable;
 use Eidos\Forms\BotDetection\BotStatsRecorder;
+use Eidos\Forms\Exceptions\InvalidTenantContextException;
+use Eidos\Forms\Support\TenantContext;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
 
@@ -19,6 +21,7 @@ final class BotStatsCommand extends Command
         {--since=7d : Time window such as 24h or 7d}
         {--detector= : Filter by detector name}
         {--action= : Filter by provider action}
+        {--tenant= : Filter by tenant ID}
         {--json : Output machine-readable JSON}';
 
     protected $description = 'Inspect aggregated bot detection score histograms, decisions, and top reasons';
@@ -40,6 +43,17 @@ final class BotStatsCommand extends Command
         $detector = is_string($detectorOpt) && trim($detectorOpt) !== '' ? trim($detectorOpt) : null;
         $actionOpt = $this->option('action');
         $action = is_string($actionOpt) && trim($actionOpt) !== '' ? trim($actionOpt) : null;
+        $tenantOpt = $this->option('tenant');
+        $tenantId = is_string($tenantOpt) && trim($tenantOpt) !== '' ? trim($tenantOpt) : null;
+        if ($tenantId !== null) {
+            try {
+                $tenantId = TenantContext::normalize($tenantId);
+            } catch (InvalidTenantContextException $exception) {
+                $this->error($exception->getMessage());
+
+                return self::FAILURE;
+            }
+        }
 
         $baseQuery = DB::table($table)
             ->where('period_start', '>=', $since->utc()->format('Y-m-d H:i:s'));
@@ -56,6 +70,10 @@ final class BotStatsCommand extends Command
 
         if ($action !== null) {
             $baseQuery->where('action', $action);
+        }
+
+        if ($tenantId !== null) {
+            $baseQuery->where('tenant_id', $tenantId);
         }
 
         $rows = $baseQuery->get(['decision', 'score_bucket', 'reason', 'count']);
@@ -104,6 +122,7 @@ final class BotStatsCommand extends Command
             'form' => $formKey,
             'detector' => $detector ?? BotStatsRecorder::STACK_DETECTOR,
             'action' => $action,
+            'tenant' => $tenantId,
             'decisions' => $decisions,
             'histogram' => $histogram,
             'top_reasons' => $topReasons,

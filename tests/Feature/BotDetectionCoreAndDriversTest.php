@@ -30,7 +30,6 @@ use Eidos\Forms\Support\FormErrorCode;
 use Eidos\Forms\Tests\Fixtures\Models\TestUser;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Request as HttpClientRequest;
-use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Session\ArraySessionHandler;
@@ -1027,8 +1026,7 @@ it('preserves the idempotency key when submission is blocked by bot detection an
 
     $retryReq->headers->set('Accept', 'application/json');
     $firstSuccess = BotCoreProtectedForm::make()->submit($retryReq);
-    expect($firstSuccess)->toBeInstanceOf(JsonResponse::class);
-    expect($firstSuccess->getStatusCode())->toBe(200);
+    expect($firstSuccess)->toBe(['name' => 'Ada']);
     expect(BotCoreProtectedForm::$handleCalls)->toBe(1);
 
     // 3. Third submit with the same contextToken replays the cached result without re-running handle().
@@ -1041,8 +1039,7 @@ it('preserves the idempotency key when submission is blocked by bot detection an
     $replayReq->setUserResolver(static fn (): TestUser => $user);
 
     $replayResp = BotCoreProtectedForm::make()->submit($replayReq);
-    expect($replayResp)->toBeInstanceOf(JsonResponse::class);
-    expect($replayResp->getStatusCode())->toBe(200);
+    expect($replayResp)->toBe(['name' => 'Ada']);
     expect(BotCoreProtectedForm::$handleCalls)->toBe(1);
 });
 
@@ -1291,8 +1288,7 @@ it('honors offlineReplay only when verified via server-side request attribute, n
     $verifiedReq->setUserResolver(static fn (): TestUser => $user);
 
     $resp = BotCoreProtectedForm::make()->submit($verifiedReq);
-    expect($resp)->toBeInstanceOf(JsonResponse::class);
-    expect($resp->getStatusCode())->toBe(200);
+    expect($resp)->toBe(['name' => 'Ada']);
     expect(BotCoreProtectedForm::$handleCalls)->toBe(1);
 
     // Guard reports skipReason === 'offline_replay'.
