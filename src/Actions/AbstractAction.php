@@ -4,12 +4,18 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Actions;
 
+use Carbon\CarbonImmutable;
 use Closure;
 use Eidos\Forms\Conditions\Condition;
 use Eidos\Forms\Conditions\ConditionEvaluator;
 use Eidos\Forms\Conditions\HiddenStateCleaner;
+use Eidos\Forms\Engine\EvaluationContext;
+use Eidos\Forms\Engine\LocaleData;
 use Eidos\Forms\Enums\PostSubmitBehavior;
+use Eidos\Forms\Logic\FunctionRegistry;
+use Eidos\Forms\Logic\LookupTable;
 use Eidos\Forms\Support\ShortcutValidator;
+use Illuminate\Container\Container as IlluminateContainer;
 use InvalidArgumentException;
 
 abstract class AbstractAction
@@ -279,12 +285,15 @@ abstract class AbstractAction
             $variables = $rawVariables;
         }
         $evaluator = new ConditionEvaluator;
+        $evalCtx = $this->hasEngineV2Context($context)
+            ? $this->buildEvaluationContext($state, $context, $variables)
+            : null;
 
         if ($this->visibleCondition === false) {
             return false;
         }
 
-        if ($this->visibleCondition instanceof Condition && ! $evaluator->evaluate($this->visibleCondition, $state, $frames, $variables)) {
+        if ($this->visibleCondition instanceof Condition && ! $this->evaluateActionCondition($evaluator, $this->visibleCondition, $state, $frames, $variables, $evalCtx)) {
             return false;
         }
 
@@ -296,7 +305,7 @@ abstract class AbstractAction
             return false;
         }
 
-        if ($this->hiddenCondition instanceof Condition && $evaluator->evaluate($this->hiddenCondition, $state, $frames, $variables)) {
+        if ($this->hiddenCondition instanceof Condition && $this->evaluateActionCondition($evaluator, $this->hiddenCondition, $state, $frames, $variables, $evalCtx)) {
             return false;
         }
 
@@ -427,5 +436,120 @@ abstract class AbstractAction
         }
 
         return $frames;
+    }
+
+    /**
+     * @param  array<string, mixed>  $context
+     */
+    private function hasEngineV2Context(array $context): bool
+    {
+        if (array_key_exists('engine_version', $context)) {
+            $rawVersion = $context['engine_version'];
+
+            return (is_int($rawVersion) ? $rawVersion : (is_numeric($rawVersion) ? (int) $rawVersion : 0)) >= 2;
+        }
+
+        foreach (['engine_context_vars', 'engine_user_vars', 'engine_lookup_tables', 'engine_server_flags', 'engine_timezone', 'engine_locale'] as $key) {
+            if (array_key_exists($key, $context)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $context
+     * @param  array<string, mixed>  $variables
+     */
+    private function buildEvaluationContext(array $state, array $context, array $variables): EvaluationContext
+    {
+        $container = IlluminateContainer::getInstance();
+
+        /** @var array<string, mixed> $contextVars */
+        $contextVars = is_array($context['engine_context_vars'] ?? null) ? $context['engine_context_vars'] : [];
+        /** @var array<string, mixed> $userVars */
+        $userVars = is_array($context['engine_user_vars'] ?? null)
+            ? $context['engine_user_vars']
+            : ['authenticated' => ($context['user'] ?? null) !== null];
+        if (! array_key_exists('authenticated', $userVars)) {
+            $userVars['authenticated'] = ($context['user'] ?? null) !== null;
+        }
+
+        /** @var array<string, LookupTable> $lookupTables */
+        $lookupTables = [];
+        if (is_array($context['engine_lookup_tables'] ?? null)) {
+            foreach ($context['engine_lookup_tables'] as $name => $table) {
+                if (is_string($name) && $table instanceof LookupTable) {
+                    $lookupTables[$name] = $table;
+                }
+            }
+        }
+
+        /** @var array<string, bool> $serverFlags */
+        $serverFlags = [];
+        if (is_array($context['engine_server_flags'] ?? null)) {
+            foreach ($context['engine_server_flags'] as $flagKey => $flagValue) {
+                if (is_string($flagKey)) {
+                    $serverFlags[$flagKey] = (bool) $flagValue;
+                }
+            }
+        }
+
+        $timezone = is_string($context['engine_timezone'] ?? null) && $context['engine_timezone'] !== ''
+            ? $context['engine_timezone']
+            : 'UTC';
+        $locale = is_string($context['engine_locale'] ?? null) && $context['engine_locale'] !== ''
+            ? $context['engine_locale']
+            : ($container->bound('translator') ? (string) $container->make('translator')->getLocale() : 'en');
+        if ($locale === '') {
+            $locale = 'en';
+        }
+
+        $localeData = $container->bound(LocaleData::class)
+            ? $container->make(LocaleData::class)
+            : LocaleData::default();
+        $functions = $container->bound(FunctionRegistry::class)
+            ? $container->make(FunctionRegistry::class)
+            : new FunctionRegistry;
+
+        return new EvaluationContext(
+            state: $state,
+            scope: null,
+            computed: $variables,
+            variables: [
+                'context' => $contextVars,
+                'user' => $userVars,
+            ],
+            lookupTables: $lookupTables,
+            serverFlags: $serverFlags,
+            timezone: $timezone,
+            locale: $locale,
+            now: CarbonImmutable::now('UTC'),
+            localeData: $localeData,
+            functions: $functions,
+            allowServerOnly: true,
+        );
+    }
+
+    /**
+     * @param  array<string, mixed>  $state
+     * @param  list<array<string, mixed>>  $frames
+     * @param  array<string, mixed>  $variables
+     */
+    private function evaluateActionCondition(
+        ConditionEvaluator $evaluator,
+        Condition $condition,
+        array $state,
+        array $frames,
+        array $variables,
+        ?EvaluationContext $evalCtx,
+    ): bool {
+        if ($evalCtx !== null) {
+            return $evaluator->evaluateV2($condition, $evalCtx);
+        }
+
+        return $evaluator->evaluate($condition, $state, $frames, $variables);
     }
 }
