@@ -163,10 +163,6 @@ final class GuestResumeController
             );
         } catch (GuestResumeDriverException $exception) {
             return new JsonResponse($exception->toArray(), $exception->statusCode, self::SECURITY_HEADERS);
-        } catch (InvalidArgumentException $exception) {
-            return $this->validationFailedResponse([
-                'request' => [$exception->getMessage()],
-            ]);
         }
 
         $this->resumes->padResponseTime($startedAtNs);

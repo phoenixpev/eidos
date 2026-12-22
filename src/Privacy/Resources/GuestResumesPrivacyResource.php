@@ -323,7 +323,9 @@ final class GuestResumesPrivacyResource implements RetainableResourceContract, S
         $email = null;
         if ($resume->email_hash !== '') {
             try {
-                $email = $resume->email !== '' ? $resume->email : null;
+                // Read via getAttribute() so encrypted-cast decryption failures stay catchable during export.
+                $rawEmail = $resume->getAttribute('email');
+                $email = is_string($rawEmail) && $rawEmail !== '' ? $rawEmail : null;
             } catch (Throwable) {
                 $email = null;
             }

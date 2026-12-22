@@ -17,8 +17,6 @@ use Eidos\Forms\Destinations\Models\FormWebhookDelivery;
 use Eidos\Forms\Events\DestinationEndpointDisabled;
 use Eidos\Forms\Events\DestinationEndpointReenabled;
 use Eidos\Forms\Events\DestinationSecretRotated;
-use Eidos\Forms\Exceptions\FormulaException;
-use Eidos\Forms\Exceptions\InvalidConditionException;
 use Eidos\Forms\Exceptions\InvalidDestinationConfigException;
 use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\Support\FormErrorCode;
@@ -493,7 +491,7 @@ final class IntegrationEndpointController
                 payload: $snapshot,
                 skipEmpty: $request->boolean('skip_empty', true),
             );
-        } catch (FormulaException|InvalidConditionException|Throwable $exception) {
+        } catch (Throwable $exception) {
             return new JsonResponse([
                 'error' => FormErrorCode::InvalidDestinationConfig->value,
                 'code' => FormErrorCode::InvalidDestinationConfig->value,
