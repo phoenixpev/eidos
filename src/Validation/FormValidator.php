@@ -15,6 +15,7 @@ use Eidos\Forms\Contracts\OptionProviderContract;
 use Eidos\Forms\Contracts\PiiCategoryContract;
 use Eidos\Forms\DataProviders\OptionContext;
 use Eidos\Forms\DataProviders\OptionItem;
+use Eidos\Forms\Engine\DependencyGraphCompiler;
 use Eidos\Forms\Engine\Engine;
 use Eidos\Forms\Engine\EvaluationContext;
 use Eidos\Forms\Engine\LocaleData;
@@ -1191,11 +1192,13 @@ final class FormValidator
     ): array {
         $parser = $this->resolveFormulaParser();
         $evaluator = $this->resolveFormulaEvaluator($parser);
+        $useV2 = $this->shouldUseEngineV2($context);
+        $lookupTables = $useV2 ? $this->extractLookupTables($context) : null;
 
-        $sortedVariables = $this->sortComputedVariables($computedVariables, $parser);
+        $sortedVariables = $this->sortComputedVariables($computedVariables, $parser, $lookupTables, $useV2);
         /** @var \SplObjectStorage<AbstractField, FormulaAst> $fieldAsts */
         $fieldAsts = new \SplObjectStorage;
-        $this->parseFieldFormulas($nodes, $parser, $fieldAsts);
+        $this->parseFieldFormulas($nodes, $parser, $fieldAsts, false, $lookupTables, $useV2);
 
         /** @var array<string, mixed> $variables */
         $variables = [];
@@ -1205,6 +1208,10 @@ final class FormValidator
             $previousVariables = $variables;
 
             // Pass step 1: repeater row field formulas.
+            $hiddenPaths = $useV2 ? $this->collectHiddenPaths($nodes, $state, $context, $variables) : [];
+            $isHidden = $useV2
+                ? static fn (string $concretePath): bool => isset($hiddenPaths[$concretePath])
+                : null;
             $this->evaluateRepeaterFormulas(
                 nodes: $nodes,
                 state: $state,
@@ -1217,20 +1224,45 @@ final class FormValidator
                 ancestorCannotSee: false,
                 ancestorCannotEdit: false,
                 ancestorHidden: false,
+                useV2: $useV2,
+                isHidden: $isHidden,
             );
 
             // Pass step 2: top-level computed variables in topological order.
-            foreach ($sortedVariables as $entry) {
-                $variables[$entry['name']] = $evaluator->evaluate(
-                    formula: $entry['ast'],
-                    state: $state,
-                    frames: [],
-                    variables: $variables,
-                    today: $today,
-                );
+            if ($sortedVariables !== []) {
+                $hiddenPaths = $useV2 ? $this->collectHiddenPaths($nodes, $state, $context, $variables) : [];
+                $isHidden = $useV2
+                    ? static fn (string $concretePath): bool => isset($hiddenPaths[$concretePath])
+                    : null;
+                foreach ($sortedVariables as $entry) {
+                    if ($useV2) {
+                        $evalCtx = $this->buildEvaluationContext(
+                            state: $state,
+                            variables: $variables,
+                            context: $context,
+                            today: $today,
+                            scope: null,
+                            isHidden: $isHidden,
+                            allowServerOnly: false,
+                        );
+                        $variables[$entry['name']] = $evaluator->evaluateV2($entry['ast'], $evalCtx);
+                    } else {
+                        $variables[$entry['name']] = $evaluator->evaluate(
+                            formula: $entry['ast'],
+                            state: $state,
+                            frames: [],
+                            variables: $variables,
+                            today: $today,
+                        );
+                    }
+                }
             }
 
             // Pass step 3: non-repeater field formulas.
+            $hiddenPaths = $useV2 ? $this->collectHiddenPaths($nodes, $state, $context, $variables) : [];
+            $isHidden = $useV2
+                ? static fn (string $concretePath): bool => isset($hiddenPaths[$concretePath])
+                : null;
             $this->evaluateRootFieldFormulas(
                 nodes: $nodes,
                 state: $state,
@@ -1243,6 +1275,8 @@ final class FormValidator
                 ancestorCannotSee: false,
                 ancestorCannotEdit: false,
                 ancestorHidden: false,
+                useV2: $useV2,
+                isHidden: $isHidden,
             );
 
             if ($state === $previousState && $variables === $previousVariables) {
@@ -1258,10 +1292,15 @@ final class FormValidator
 
     /**
      * @param  array<string, string>  $computedVariables
+     * @param  array<string, LookupTable>|null  $lookupTables
      * @return list<array{name: string, ast: FormulaAst}>
      */
-    private function sortComputedVariables(array $computedVariables, FormulaParser $parser): array
-    {
+    private function sortComputedVariables(
+        array $computedVariables,
+        FormulaParser $parser,
+        ?array $lookupTables = null,
+        ?bool $useV2 = null,
+    ): array {
         if ($computedVariables === []) {
             return [];
         }
@@ -1269,7 +1308,7 @@ final class FormValidator
         /** @var array<string, array{name: string, ast: FormulaAst, variables: list<string>}> $parsed */
         $parsed = [];
         foreach ($computedVariables as $name => $expression) {
-            $ast = $this->parseFormulaExpression($parser, $expression);
+            $ast = $this->parseFormulaExpression($parser, $expression, false, $lookupTables, false, $useV2);
             $parsed[$name] = [
                 'name' => $name,
                 'ast' => $ast,
@@ -1344,24 +1383,31 @@ final class FormValidator
     /**
      * @param  list<NodeContract>  $nodes
      * @param  \SplObjectStorage<AbstractField, FormulaAst>  $fieldAsts
+     * @param  array<string, LookupTable>|null  $lookupTables
      */
-    private function parseFieldFormulas(array $nodes, FormulaParser $parser, \SplObjectStorage $fieldAsts, bool $inRowScope = false): void
-    {
+    private function parseFieldFormulas(
+        array $nodes,
+        FormulaParser $parser,
+        \SplObjectStorage $fieldAsts,
+        bool $inRowScope = false,
+        ?array $lookupTables = null,
+        ?bool $useV2 = null,
+    ): void {
         foreach ($nodes as $node) {
             if ($node instanceof Repeater) {
-                $this->parseFieldFormulas([...$node->getChildren(), ...$node->getPivotSchema()], $parser, $fieldAsts, true);
+                $this->parseFieldFormulas([...$node->getChildren(), ...$node->getPivotSchema()], $parser, $fieldAsts, true, $lookupTables, $useV2);
 
                 continue;
             }
 
             if ($node instanceof ContainerContract) {
-                $this->parseFieldFormulas($node->getChildren(), $parser, $fieldAsts, $inRowScope);
+                $this->parseFieldFormulas($node->getChildren(), $parser, $fieldAsts, $inRowScope, $lookupTables, $useV2);
 
                 continue;
             }
 
             if ($node instanceof AbstractField && ! $node instanceof Calculated && $node->getFormula() !== null) {
-                $fieldAsts[$node] = $this->parseFormulaExpression($parser, $node->getFormula(), $inRowScope);
+                $fieldAsts[$node] = $this->parseFormulaExpression($parser, $node->getFormula(), $inRowScope, $lookupTables, false, $useV2);
             }
         }
     }
@@ -1372,6 +1418,7 @@ final class FormValidator
      * @param  array<string, mixed>  $variables
      * @param  array<string, mixed>  $context
      * @param  \SplObjectStorage<AbstractField, FormulaAst>  $fieldAsts
+     * @param  (Closure(string): bool)|null  $isHidden
      */
     private function evaluateRepeaterFormulas(
         array $nodes,
@@ -1385,6 +1432,8 @@ final class FormValidator
         bool $ancestorCannotSee,
         bool $ancestorCannotEdit,
         bool $ancestorHidden,
+        bool $useV2 = false,
+        ?Closure $isHidden = null,
     ): void {
         $evalContext = $variables === []
             ? $context
@@ -1401,10 +1450,10 @@ final class FormValidator
                 continue;
             }
 
-            $isHidden = $ancestorHidden || ! $node->isVisible($state, $evalContext);
+            $nodeHidden = $ancestorHidden || ! $node->isVisible($state, $evalContext);
 
             if ($node instanceof Repeater) {
-                if ($isHidden) {
+                if ($nodeHidden) {
                     continue;
                 }
 
@@ -1426,6 +1475,9 @@ final class FormValidator
 
                     /** @var array<string, mixed> $rowData */
                     $rowData = $row;
+                    $rowScope = is_int($index)
+                        ? ['rowPath' => "{$repeaterPath}.{$index}", 'index' => $index, 'parent' => null]
+                        : null;
                     $this->evaluateRepeaterRowNodes(
                         nodes: $repeaterNodes,
                         state: $state,
@@ -1441,6 +1493,9 @@ final class FormValidator
                         ancestorCannotSee: false,
                         ancestorCannotEdit: false,
                         ancestorHidden: false,
+                        rowScope: $rowScope,
+                        useV2: $useV2,
+                        isHidden: $isHidden,
                     );
                 }
 
@@ -1463,7 +1518,9 @@ final class FormValidator
                 currentPrefix: $nextPrefix,
                 ancestorCannotSee: false,
                 ancestorCannotEdit: false,
-                ancestorHidden: $isHidden,
+                ancestorHidden: $nodeHidden,
+                useV2: $useV2,
+                isHidden: $isHidden,
             );
         }
     }
@@ -1476,6 +1533,8 @@ final class FormValidator
      * @param  array<string, mixed>  $variables
      * @param  array<string, mixed>  $context
      * @param  \SplObjectStorage<AbstractField, FormulaAst>  $fieldAsts
+     * @param  array{rowPath: string, index: int, parent: array<string, mixed>|null}|null  $rowScope
+     * @param  (Closure(string): bool)|null  $isHidden
      */
     private function evaluateRepeaterRowNodes(
         array $nodes,
@@ -1492,6 +1551,9 @@ final class FormValidator
         bool $ancestorCannotSee,
         bool $ancestorCannotEdit,
         bool $ancestorHidden,
+        ?array $rowScope = null,
+        bool $useV2 = false,
+        ?Closure $isHidden = null,
     ): void {
         $evalContext = [...$context, HiddenStateCleaner::CONTEXT_FRAMES_KEY => $frames];
         if ($variables !== []) {
@@ -1506,8 +1568,8 @@ final class FormValidator
             }
 
             if ($node instanceof Repeater) {
-                $isHidden = $ancestorHidden || ! $node->isVisible($state, $evalContext);
-                if ($isHidden) {
+                $nodeHidden = $ancestorHidden || ! $node->isVisible($state, $evalContext);
+                if ($nodeHidden) {
                     continue;
                 }
 
@@ -1526,6 +1588,9 @@ final class FormValidator
 
                     /** @var array<string, mixed> $nestedRowData */
                     $nestedRowData = $nestedRow;
+                    $childScope = is_int($nestedIndex)
+                        ? ['rowPath' => "{$nestedAbsolutePath}.{$nestedIndex}", 'index' => $nestedIndex, 'parent' => $rowScope]
+                        : null;
                     $this->evaluateRepeaterRowNodes(
                         nodes: $repeaterNodes,
                         state: $state,
@@ -1541,6 +1606,9 @@ final class FormValidator
                         ancestorCannotSee: false,
                         ancestorCannotEdit: false,
                         ancestorHidden: false,
+                        rowScope: $childScope,
+                        useV2: $useV2,
+                        isHidden: $isHidden,
                     );
                     $nestedLocalItemPath = "{$nestedLocalPath}.{$nestedIndex}";
                     PathResolver::set($row, $nestedLocalItemPath, $nestedRowData);
@@ -1552,7 +1620,7 @@ final class FormValidator
             }
 
             if ($node instanceof ContainerContract) {
-                $isHidden = $ancestorHidden || ! $node->isVisible($state, $evalContext);
+                $nodeHidden = $ancestorHidden || ! $node->isVisible($state, $evalContext);
                 $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
                 $nextAbsolutePrefix = $groupPrefix !== null && $groupPrefix !== ''
                     ? $this->joinPath($rowAbsolutePrefix, $groupPrefix)
@@ -1575,7 +1643,10 @@ final class FormValidator
                     rowLocalPrefix: $nextLocalPrefix,
                     ancestorCannotSee: false,
                     ancestorCannotEdit: false,
-                    ancestorHidden: $isHidden,
+                    ancestorHidden: $nodeHidden,
+                    rowScope: $rowScope,
+                    useV2: $useV2,
+                    isHidden: $isHidden,
                 );
 
                 continue;
@@ -1597,13 +1668,26 @@ final class FormValidator
             $fieldPath = $this->joinPath($rowAbsolutePrefix, $node->getName());
             $localPath = $this->joinPath($rowLocalPrefix, $node->getName());
 
-            $computed = $evaluator->evaluate(
-                formula: $ast,
-                state: $state,
-                frames: $frames,
-                variables: $variables,
-                today: $today,
-            );
+            if ($useV2) {
+                $formulaCtx = $this->buildEvaluationContext(
+                    state: $state,
+                    variables: $variables,
+                    context: $context,
+                    today: $today,
+                    scope: $rowScope,
+                    isHidden: $isHidden,
+                    allowServerOnly: false,
+                );
+                $computed = $evaluator->evaluateV2($ast, $formulaCtx);
+            } else {
+                $computed = $evaluator->evaluate(
+                    formula: $ast,
+                    state: $state,
+                    frames: $frames,
+                    variables: $variables,
+                    today: $today,
+                );
+            }
 
             PathResolver::set($state, $fieldPath, $computed);
             PathResolver::set($row, $localPath, $computed);
@@ -1618,6 +1702,7 @@ final class FormValidator
      * @param  array<string, mixed>  $variables
      * @param  array<string, mixed>  $context
      * @param  \SplObjectStorage<AbstractField, FormulaAst>  $fieldAsts
+     * @param  (Closure(string): bool)|null  $isHidden
      */
     private function evaluateRootFieldFormulas(
         array $nodes,
@@ -1631,6 +1716,8 @@ final class FormValidator
         bool $ancestorCannotSee,
         bool $ancestorCannotEdit,
         bool $ancestorHidden,
+        bool $useV2 = false,
+        ?Closure $isHidden = null,
     ): void {
         $evalContext = $variables === []
             ? $context
@@ -1648,7 +1735,7 @@ final class FormValidator
             }
 
             if ($node instanceof ContainerContract) {
-                $isHidden = $ancestorHidden || ! $node->isVisible($state, $evalContext);
+                $nodeHidden = $ancestorHidden || ! $node->isVisible($state, $evalContext);
                 $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
                 $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
                     ? $this->joinPath($currentPrefix, $groupPrefix)
@@ -1665,7 +1752,9 @@ final class FormValidator
                     currentPrefix: $nextPrefix,
                     ancestorCannotSee: false,
                     ancestorCannotEdit: false,
-                    ancestorHidden: $isHidden,
+                    ancestorHidden: $nodeHidden,
+                    useV2: $useV2,
+                    isHidden: $isHidden,
                 );
 
                 continue;
@@ -1692,13 +1781,26 @@ final class FormValidator
                 continue;
             }
 
-            $computed = $evaluator->evaluate(
-                formula: $ast,
-                state: $state,
-                frames: [],
-                variables: $variables,
-                today: $today,
-            );
+            if ($useV2) {
+                $formulaCtx = $this->buildEvaluationContext(
+                    state: $state,
+                    variables: $variables,
+                    context: $context,
+                    today: $today,
+                    scope: null,
+                    isHidden: $isHidden,
+                    allowServerOnly: false,
+                );
+                $computed = $evaluator->evaluateV2($ast, $formulaCtx);
+            } else {
+                $computed = $evaluator->evaluate(
+                    formula: $ast,
+                    state: $state,
+                    frames: [],
+                    variables: $variables,
+                    today: $today,
+                );
+            }
 
             PathResolver::set($state, $path, $computed);
         }
@@ -1753,9 +1855,300 @@ final class FormValidator
         return is_int($raw) ? $raw : (is_numeric($raw) ? (int) $raw : Engine::VERSION);
     }
 
-    private function parseFormulaExpression(FormulaParser $parser, string $expression, bool $inRowScope = false): FormulaAst
+    /**
+     * @param  array<string, mixed>  $context
+     */
+    private function shouldUseEngineV2(array $context): bool
     {
-        if ($this->resolveEngineVersion() >= 2) {
+        if (array_key_exists('engine_version', $context)) {
+            $raw = $context['engine_version'];
+
+            return (is_int($raw) ? $raw : (is_numeric($raw) ? (int) $raw : 0)) >= 2;
+        }
+
+        return $this->resolveEngineVersion() >= 2;
+    }
+
+    /**
+     * @param  array<string, mixed>  $context
+     * @return array<string, LookupTable>
+     */
+    private function extractLookupTables(array $context): array
+    {
+        /** @var array<string, LookupTable> $lookupTables */
+        $lookupTables = [];
+        if (is_array($context['engine_lookup_tables'] ?? null)) {
+            foreach ($context['engine_lookup_tables'] as $name => $table) {
+                if (is_string($name) && $table instanceof LookupTable) {
+                    $lookupTables[$name] = $table;
+                }
+            }
+        }
+
+        return $lookupTables;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function serverOnlyNamespaces(): array
+    {
+        return array_values(array_unique([
+            ...Engine::SERVER_ONLY_NAMESPACES,
+            ...FormulaEvaluator::registeredNamespaces(),
+        ]));
+    }
+
+    /**
+     * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $variables
+     * @param  array<string, mixed>  $context
+     * @param  array{rowPath: string, index: int, parent: array<string, mixed>|null}|null  $scope
+     * @param  (Closure(string): bool)|null  $isHidden
+     */
+    private function buildEvaluationContext(
+        array $state,
+        array $variables,
+        array $context,
+        ?string $today,
+        ?array $scope = null,
+        ?Closure $isHidden = null,
+        bool $allowServerOnly = false,
+    ): EvaluationContext {
+        $container = $this->resolveContainer();
+
+        /** @var array<string, mixed> $contextVars */
+        $contextVars = is_array($context['engine_context_vars'] ?? null) ? $context['engine_context_vars'] : [];
+        /** @var array<string, mixed> $userVars */
+        $userVars = is_array($context['engine_user_vars'] ?? null)
+            ? $context['engine_user_vars']
+            : ['authenticated' => ($context['user'] ?? null) !== null];
+        if (! array_key_exists('authenticated', $userVars)) {
+            $userVars['authenticated'] = ($context['user'] ?? null) !== null;
+        }
+
+        $lookupTables = $this->extractLookupTables($context);
+        /** @var array<string, bool> $serverFlags */
+        $serverFlags = [];
+        if (is_array($context['engine_server_flags'] ?? null)) {
+            foreach ($context['engine_server_flags'] as $flagKey => $flagValue) {
+                if (is_string($flagKey)) {
+                    $serverFlags[$flagKey] = (bool) $flagValue;
+                }
+            }
+        }
+
+        $timezone = is_string($context['engine_timezone'] ?? null) && $context['engine_timezone'] !== ''
+            ? $context['engine_timezone']
+            : 'UTC';
+        $locale = is_string($context['engine_locale'] ?? null) && $context['engine_locale'] !== ''
+            ? $context['engine_locale']
+            : ($container->bound('translator') ? (string) $container->make('translator')->getLocale() : 'en');
+        if ($locale === '') {
+            $locale = 'en';
+        }
+
+        $now = $today !== null && $today !== ''
+            ? CarbonImmutable::parse($today, $timezone)->setTimezone('UTC')
+            : CarbonImmutable::now('UTC');
+        $functions = $container->bound(FunctionRegistry::class)
+            ? $container->make(FunctionRegistry::class)
+            : new FunctionRegistry;
+        $localeData = $container->bound(LocaleData::class)
+            ? $container->make(LocaleData::class)
+            : LocaleData::default();
+
+        return new EvaluationContext(
+            state: $state,
+            scope: $scope,
+            computed: $variables,
+            variables: [
+                'context' => $contextVars,
+                'user' => $userVars,
+            ],
+            lookupTables: $lookupTables,
+            serverFlags: $serverFlags,
+            isHidden: $isHidden,
+            timezone: $timezone,
+            locale: $locale,
+            now: $now,
+            localeData: $localeData,
+            functions: $functions,
+            allowServerOnly: $allowServerOnly,
+        );
+    }
+
+    /**
+     * Collect concrete paths hidden by `canSee(false)` or dynamic visibility conditions.
+     *
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $context
+     * @param  array<string, mixed>  $variables
+     * @param  list<array<string, mixed>>  $frames
+     * @param  array<string, true>  $hidden
+     * @return array<string, true>
+     */
+    private function collectHiddenPaths(
+        array $nodes,
+        array $state,
+        array $context,
+        array $variables,
+        ?string $prefix = null,
+        array $frames = [],
+        bool $ancestorHidden = false,
+        bool $ancestorCannotSee = false,
+        array &$hidden = [],
+    ): array {
+        $evalContext = $context;
+        if ($frames !== []) {
+            $evalContext[HiddenStateCleaner::CONTEXT_FRAMES_KEY] = $frames;
+        }
+        if ($variables !== []) {
+            $evalContext[HiddenStateCleaner::CONTEXT_VARIABLES_KEY] = $variables;
+        }
+
+        foreach ($nodes as $node) {
+            $canSee = ! $ancestorCannotSee && $this->nodeCanBeSeen($node, $context);
+            $nodeHidden = $ancestorHidden || ! $canSee || ! $node->isVisible($state, $evalContext);
+
+            if ($node instanceof BlockBuilder) {
+                $containerPath = $this->joinPath($prefix, $node->getName());
+                if ($nodeHidden) {
+                    if ($containerPath !== '') {
+                        $hidden[$containerPath] = true;
+                    }
+
+                    continue;
+                }
+
+                $rows = PathResolver::get($state, $containerPath);
+                if (! is_array($rows)) {
+                    continue;
+                }
+
+                $typeKey = $node->getTypeKey();
+                $dataKey = $node->getDataKey();
+                $allowedBlocks = [];
+                foreach ($node->getBlocks() as $block) {
+                    if ($block->canBeSeen($context)) {
+                        $allowedBlocks[$block->getType()] = $block;
+                    }
+                }
+
+                foreach ($rows as $index => $row) {
+                    if (! is_array($row) || ! is_int($index)) {
+                        continue;
+                    }
+
+                    $blockType = $row[$typeKey] ?? null;
+                    if (! is_string($blockType) || ! isset($allowedBlocks[$blockType])) {
+                        $hidden["{$containerPath}.{$index}"] = true;
+
+                        continue;
+                    }
+
+                    /** @var array<string, mixed> $blockRow */
+                    $blockRow = is_array($row[$dataKey] ?? null) ? $row[$dataKey] : [];
+                    $this->collectHiddenPaths(
+                        nodes: $allowedBlocks[$blockType]->getSchema(),
+                        state: $state,
+                        context: $context,
+                        variables: $variables,
+                        prefix: "{$containerPath}.{$index}.{$dataKey}",
+                        frames: [...$frames, $blockRow],
+                        ancestorHidden: false,
+                        ancestorCannotSee: false,
+                        hidden: $hidden,
+                    );
+                }
+
+                continue;
+            }
+
+            if ($node instanceof Repeater) {
+                $repeaterPath = $this->joinPath($prefix, $node->getName());
+                if ($nodeHidden) {
+                    if ($repeaterPath !== '') {
+                        $hidden[$repeaterPath] = true;
+                    }
+
+                    continue;
+                }
+
+                $rows = PathResolver::get($state, $repeaterPath);
+                if (! is_array($rows)) {
+                    continue;
+                }
+
+                $children = [...$node->getChildren(), ...$node->getPivotSchema()];
+                foreach ($rows as $index => $row) {
+                    if (! is_array($row) || ! is_int($index)) {
+                        continue;
+                    }
+
+                    /** @var array<string, mixed> $rowData */
+                    $rowData = $row;
+                    $this->collectHiddenPaths(
+                        nodes: $children,
+                        state: $state,
+                        context: $context,
+                        variables: $variables,
+                        prefix: "{$repeaterPath}.{$index}",
+                        frames: [...$frames, $rowData],
+                        ancestorHidden: false,
+                        ancestorCannotSee: false,
+                        hidden: $hidden,
+                    );
+                }
+
+                continue;
+            }
+
+            if ($node instanceof ContainerContract) {
+                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
+                    ? $this->joinPath($prefix, $groupPrefix)
+                    : $prefix;
+
+                $this->collectHiddenPaths(
+                    nodes: $node->getChildren(),
+                    state: $state,
+                    context: $context,
+                    variables: $variables,
+                    prefix: $nextPrefix,
+                    frames: $frames,
+                    ancestorHidden: $nodeHidden,
+                    ancestorCannotSee: ! $canSee,
+                    hidden: $hidden,
+                );
+
+                continue;
+            }
+
+            if ($node instanceof FieldContract && $nodeHidden) {
+                $fieldPath = $this->joinPath($prefix, $node->getName());
+                if ($fieldPath !== '') {
+                    $hidden[$fieldPath] = true;
+                }
+            }
+        }
+
+        return $hidden;
+    }
+
+    /**
+     * @param  array<string, LookupTable>|null  $lookupTables
+     */
+    private function parseFormulaExpression(
+        FormulaParser $parser,
+        string $expression,
+        bool $inRowScope = false,
+        ?array $lookupTables = null,
+        bool $allowServerOnly = false,
+        ?bool $useV2 = null,
+    ): FormulaAst {
+        if ($useV2 ?? ($this->resolveEngineVersion() >= 2)) {
             $container = $this->resolveContainer();
             $registry = $container->bound(FunctionRegistry::class)
                 ? $container->make(FunctionRegistry::class)
@@ -1764,7 +2157,10 @@ final class FormValidator
             return $parser->parseV2(
                 expression: $expression,
                 registry: $registry,
+                allowServerOnly: $allowServerOnly,
+                lookupTables: $lookupTables,
                 inRowScope: $inRowScope,
+                serverOnlyNamespaces: $this->serverOnlyNamespaces(),
             );
         }
 
@@ -1994,98 +2390,116 @@ final class FormValidator
         $evaluator = $this->resolveFormulaEvaluator($parser);
         $container = $this->resolveContainer();
 
-        /** @var array<string, mixed> $contextVars */
-        $contextVars = is_array($context['engine_context_vars'] ?? null) ? $context['engine_context_vars'] : [];
-        /** @var array<string, mixed> $userVars */
-        $userVars = is_array($context['engine_user_vars'] ?? null) ? $context['engine_user_vars'] : ['authenticated' => ($context['user'] ?? null) !== null];
-        /** @var array<string, LookupTable> $lookupTables */
-        $lookupTables = [];
-        if (is_array($context['engine_lookup_tables'] ?? null)) {
-            foreach ($context['engine_lookup_tables'] as $name => $table) {
-                if (is_string($name) && $table instanceof LookupTable) {
-                    $lookupTables[$name] = $table;
-                }
-            }
-        }
-        /** @var array<string, bool> $serverFlags */
-        $serverFlags = [];
-        if (is_array($context['engine_server_flags'] ?? null)) {
-            foreach ($context['engine_server_flags'] as $flagKey => $flagValue) {
-                if (is_string($flagKey)) {
-                    $serverFlags[$flagKey] = (bool) $flagValue;
-                }
-            }
-        }
-
-        $timezone = is_string($context['engine_timezone'] ?? null) && $context['engine_timezone'] !== ''
-            ? $context['engine_timezone']
-            : 'UTC';
-        $locale = is_string($context['engine_locale'] ?? null) && $context['engine_locale'] !== ''
-            ? $context['engine_locale']
-            : ($container->bound('translator') ? (string) $container->make('translator')->getLocale() : 'en');
-        if ($locale === '') {
-            $locale = 'en';
-        }
-
-        $now = $today !== null && $today !== ''
-            ? CarbonImmutable::parse($today, $timezone)->setTimezone('UTC')
-            : CarbonImmutable::now('UTC');
+        $lookupTables = $this->extractLookupTables($context);
+        $serverOnlyNamespaces = $this->serverOnlyNamespaces();
         $functions = $container->bound(FunctionRegistry::class)
             ? $container->make(FunctionRegistry::class)
             : new FunctionRegistry;
-        $localeData = $container->bound(LocaleData::class)
-            ? $container->make(LocaleData::class)
-            : LocaleData::default();
+        $hiddenPaths = $this->collectHiddenPaths($nodes, $state, $context, $variables);
+        $isHidden = static fn (string $concretePath): bool => isset($hiddenPaths[$concretePath]);
 
-        $this->walkEvaluateCalculated(
+        /** @var array<string, array{ast: FormulaAst, rowScope: array{rowPath: string, index: int, parent: array<string, mixed>|null}|null, rawDeps: list<string>}> $entries */
+        $entries = [];
+
+        $this->collectCalculatedEntries(
             nodes: $nodes,
             state: $state,
-            variables: $variables,
-            contextVars: $contextVars,
-            userVars: $userVars,
+            context: $context,
             lookupTables: $lookupTables,
-            serverFlags: $serverFlags,
-            timezone: $timezone,
-            locale: $locale,
-            now: $now,
-            localeData: $localeData,
+            serverOnlyNamespaces: $serverOnlyNamespaces,
             functions: $functions,
             parser: $parser,
-            evaluator: $evaluator,
             prefix: null,
             rowScope: null,
+            ancestorCannotSee: false,
+            entries: $entries,
         );
+
+        if ($entries === []) {
+            return;
+        }
+
+        $allPaths = array_keys($entries);
+        /** @var array<string, list<string>> $graph */
+        $graph = [];
+        foreach ($entries as $path => $entry) {
+            $resolverCtx = new EvaluationContext(state: $state, scope: $entry['rowScope']);
+            $resolvedDeps = [];
+            foreach ($entry['rawDeps'] as $rawDep) {
+                $concrete = $resolverCtx->toConcretePath($rawDep);
+                if ($concrete === null || $concrete === '') {
+                    continue;
+                }
+
+                if (str_contains($concrete, '*')) {
+                    $pattern = '/^'.str_replace('\*', '[^.]+', preg_quote($concrete, '/')).'\z/';
+                    foreach ($allPaths as $candidate) {
+                        if (preg_match($pattern, $candidate) === 1 && ! in_array($candidate, $resolvedDeps, true)) {
+                            $resolvedDeps[] = $candidate;
+                        }
+                    }
+
+                    continue;
+                }
+
+                if (! in_array($concrete, $resolvedDeps, true)) {
+                    $resolvedDeps[] = $concrete;
+                }
+            }
+            $graph[$path] = $resolvedDeps;
+        }
+
+        $order = (new DependencyGraphCompiler)->compile($graph);
+        foreach ($order as $fieldPath) {
+            if (! isset($entries[$fieldPath])) {
+                continue;
+            }
+
+            $entry = $entries[$fieldPath];
+            $evalCtx = $this->buildEvaluationContext(
+                state: $state,
+                variables: $variables,
+                context: $context,
+                today: $today,
+                scope: $entry['rowScope'],
+                isHidden: $isHidden,
+                allowServerOnly: true,
+            );
+            $value = $evaluator->evaluateV2($entry['ast'], $evalCtx);
+            PathResolver::set($state, $fieldPath, $value);
+        }
     }
 
     /**
+     * Collect authorized (`canSee`) Calculated field ASTs for topological evaluation.
+     *
      * @param  list<NodeContract>  $nodes
      * @param  array<string, mixed>  $state
-     * @param  array<string, mixed>  $variables
-     * @param  array<string, mixed>  $contextVars
-     * @param  array<string, mixed>  $userVars
+     * @param  array<string, mixed>  $context
      * @param  array<string, LookupTable>  $lookupTables
-     * @param  array<string, bool>  $serverFlags
+     * @param  list<string>  $serverOnlyNamespaces
      * @param  array{rowPath: string, index: int, parent: array<string, mixed>|null}|null  $rowScope
+     * @param  array<string, array{ast: FormulaAst, rowScope: array{rowPath: string, index: int, parent: array<string, mixed>|null}|null, rawDeps: list<string>}>  $entries
      */
-    private function walkEvaluateCalculated(
+    private function collectCalculatedEntries(
         array $nodes,
-        array &$state,
-        array $variables,
-        array $contextVars,
-        array $userVars,
+        array $state,
+        array $context,
         array $lookupTables,
-        array $serverFlags,
-        string $timezone,
-        string $locale,
-        CarbonImmutable $now,
-        LocaleData $localeData,
+        array $serverOnlyNamespaces,
         FunctionRegistry $functions,
         FormulaParser $parser,
-        FormulaEvaluator $evaluator,
         ?string $prefix,
         ?array $rowScope,
+        bool $ancestorCannotSee,
+        array &$entries,
     ): void {
         foreach ($nodes as $node) {
+            $canSee = ! $ancestorCannotSee && $this->nodeCanBeSeen($node, $context);
+            if (! $canSee) {
+                continue;
+            }
+
             if ($node instanceof Repeater) {
                 $repeaterPath = $this->joinPath($prefix, $node->getName());
                 $rows = PathResolver::get($state, $repeaterPath);
@@ -2105,23 +2519,18 @@ final class FormValidator
                         'parent' => $rowScope,
                     ];
 
-                    $this->walkEvaluateCalculated(
+                    $this->collectCalculatedEntries(
                         nodes: $children,
                         state: $state,
-                        variables: $variables,
-                        contextVars: $contextVars,
-                        userVars: $userVars,
+                        context: $context,
                         lookupTables: $lookupTables,
-                        serverFlags: $serverFlags,
-                        timezone: $timezone,
-                        locale: $locale,
-                        now: $now,
-                        localeData: $localeData,
+                        serverOnlyNamespaces: $serverOnlyNamespaces,
                         functions: $functions,
                         parser: $parser,
-                        evaluator: $evaluator,
                         prefix: "{$repeaterPath}.{$index}",
                         rowScope: $childScope,
+                        ancestorCannotSee: false,
+                        entries: $entries,
                     );
                 }
 
@@ -2134,23 +2543,18 @@ final class FormValidator
                     ? $this->joinPath($prefix, $groupPrefix)
                     : $prefix;
 
-                $this->walkEvaluateCalculated(
+                $this->collectCalculatedEntries(
                     nodes: $node->getChildren(),
                     state: $state,
-                    variables: $variables,
-                    contextVars: $contextVars,
-                    userVars: $userVars,
+                    context: $context,
                     lookupTables: $lookupTables,
-                    serverFlags: $serverFlags,
-                    timezone: $timezone,
-                    locale: $locale,
-                    now: $now,
-                    localeData: $localeData,
+                    serverOnlyNamespaces: $serverOnlyNamespaces,
                     functions: $functions,
                     parser: $parser,
-                    evaluator: $evaluator,
                     prefix: $nextPrefix,
                     rowScope: $rowScope,
+                    ancestorCannotSee: false,
+                    entries: $entries,
                 );
 
                 continue;
@@ -2166,23 +2570,9 @@ final class FormValidator
             }
 
             $fieldPath = $this->joinPath($prefix, $node->getName());
-            $evalCtx = new EvaluationContext(
-                state: $state,
-                scope: $rowScope,
-                computed: $variables,
-                variables: [
-                    'context' => $contextVars,
-                    'user' => $userVars,
-                ],
-                lookupTables: $lookupTables,
-                serverFlags: $serverFlags,
-                timezone: $timezone,
-                locale: $locale,
-                now: $now,
-                localeData: $localeData,
-                functions: $functions,
-                allowServerOnly: true,
-            );
+            if ($fieldPath === '') {
+                continue;
+            }
 
             $ast = $parser->parseV2(
                 expression: $formula,
@@ -2190,9 +2580,14 @@ final class FormValidator
                 allowServerOnly: true,
                 lookupTables: $lookupTables,
                 inRowScope: $rowScope !== null,
+                serverOnlyNamespaces: $serverOnlyNamespaces,
             );
-            $value = $evaluator->evaluateV2($ast, $evalCtx);
-            PathResolver::set($state, $fieldPath, $value);
+
+            $entries[$fieldPath] = [
+                'ast' => $ast,
+                'rowScope' => $rowScope,
+                'rawDeps' => $ast->getDependencies()['fields'],
+            ];
         }
     }
 
@@ -2205,6 +2600,8 @@ final class FormValidator
      * @param  array<string, mixed>  $variables
      * @param  list<string>|null  $onlyKeys
      * @param  array<string, list<string>>  $errors
+     * @param  array{rowPath: string, index: int, parent: array<string, mixed>|null}|null  $rowScope
+     * @param  (Closure(string): bool)|null  $isHidden
      */
     private function validateRepeaterCounts(
         array $nodes,
@@ -2214,7 +2611,14 @@ final class FormValidator
         ?array $onlyKeys,
         array &$errors,
         ?string $prefix = null,
+        ?array $rowScope = null,
+        ?Closure $isHidden = null,
     ): void {
+        if ($isHidden === null) {
+            $hiddenPaths = $this->collectHiddenPaths($nodes, $sanitized, $context, $variables);
+            $isHidden = static fn (string $concretePath): bool => isset($hiddenPaths[$concretePath]);
+        }
+
         $evalContext = $variables === []
             ? $context
             : [...$context, HiddenStateCleaner::CONTEXT_VARIABLES_KEY => $variables];
@@ -2235,7 +2639,16 @@ final class FormValidator
 
                 if ($countFrom !== null && $this->matchesOnlyKeys($repeaterPath, $onlyKeys)) {
                     $rows = PathResolver::get($sanitized, $repeaterPath);
-                    $effectiveSource = PathResolver::get($sanitized, $countFrom['field']);
+                    $sourceEvalCtx = $this->buildEvaluationContext(
+                        state: $sanitized,
+                        variables: $variables,
+                        context: $context,
+                        today: null,
+                        scope: $rowScope,
+                        isHidden: $isHidden,
+                        allowServerOnly: false,
+                    );
+                    $effectiveSource = $sourceEvalCtx->resolveEffectiveValue($countFrom['field']);
                     $mismatch = $validator->validate($rows, $effectiveSource, $node->getMinItems(), $node->getMaxItems());
                     if ($mismatch !== null) {
                         $message = trans($mismatch['messageKey'], [
@@ -2253,7 +2666,10 @@ final class FormValidator
                     $children = [...$node->getChildren(), ...$node->getPivotSchema()];
                     foreach ($rows as $index => $row) {
                         if (is_array($row)) {
-                            $this->validateRepeaterCounts($children, $sanitized, $context, $variables, $onlyKeys, $errors, "{$repeaterPath}.{$index}");
+                            $childScope = is_int($index)
+                                ? ['rowPath' => "{$repeaterPath}.{$index}", 'index' => $index, 'parent' => $rowScope]
+                                : null;
+                            $this->validateRepeaterCounts($children, $sanitized, $context, $variables, $onlyKeys, $errors, "{$repeaterPath}.{$index}", $childScope, $isHidden);
                         }
                     }
                 }
@@ -2265,7 +2681,7 @@ final class FormValidator
             $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
                 ? $this->joinPath($prefix, $groupPrefix)
                 : $prefix;
-            $this->validateRepeaterCounts($node->getChildren(), $sanitized, $context, $variables, $onlyKeys, $errors, $nextPrefix);
+            $this->validateRepeaterCounts($node->getChildren(), $sanitized, $context, $variables, $onlyKeys, $errors, $nextPrefix, $rowScope, $isHidden);
         }
     }
 
