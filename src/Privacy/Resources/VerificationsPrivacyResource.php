@@ -15,9 +15,12 @@ use Eidos\Forms\Privacy\Dsr\SubjectIdentity;
 use Eidos\Forms\Privacy\Dsr\SubjectIndex;
 use Eidos\Forms\Privacy\Dsr\SubjectNormalizer;
 use Eidos\Forms\Privacy\ErasureStrategy;
+use Eidos\Forms\Privacy\Models\FormLegalHold;
+use Eidos\Forms\Privacy\Models\FormSubjectIndex;
 use Eidos\Forms\Privacy\PrivacyManager;
 use Eidos\Forms\Privacy\Retention\AnonymisationPlan;
 use Eidos\Forms\Privacy\Retention\Anonymiser;
+use Eidos\Forms\Privacy\Retention\LegalHoldScope;
 use Eidos\Forms\Privacy\Retention\LegalHoldSubjectRef;
 use Eidos\Forms\Privacy\Retention\RetentionAnchor;
 use Eidos\Forms\Privacy\Retention\RetentionPolicy;
@@ -39,19 +42,28 @@ final class VerificationsPrivacyResource implements RetainableResourceContract, 
 {
     public const RESOURCE_NAME = 'form_verifications';
 
-    private readonly Container $container;
-
     public function __construct(
         private readonly ?SubjectNormalizer $normalizer = null,
         private readonly ?PrivacyManager $privacy = null,
         ?Container $container = null,
     ) {
-        $this->container = $container ?? IlluminateContainer::getInstance();
+        // Ignore boot-time container capture so dependencies resolve against the active Octane sandbox.
+        unset($container);
     }
 
     public function name(): string
     {
         return self::RESOURCE_NAME;
+    }
+
+    public function supportsFormScope(): bool
+    {
+        return true;
+    }
+
+    public function supportsTenantScope(): bool
+    {
+        return true;
     }
 
     public function defaultPolicy(): RetentionPolicy
@@ -125,12 +137,22 @@ final class VerificationsPrivacyResource implements RetainableResourceContract, 
     public function legalHoldKey(Model $record): LegalHoldSubjectRef
     {
         $verification = $this->requireVerification($record);
+        $normalizedTenant = TenantContext::normalize($verification->tenant_id);
+        $channel = strtolower(trim($verification->channel));
+        $hashes = [];
+        if ($channel !== '' && $verification->target_hash !== '') {
+            $hashes[] = [
+                'type' => $channel,
+                'hash' => $verification->target_hash,
+            ];
+        }
+        $hashes = $this->mergeIndexHashes($hashes, $normalizedTenant, $verification->id);
 
         return new LegalHoldSubjectRef(
-            tenantId: $verification->tenant_id,
+            tenantId: $normalizedTenant,
             formKey: $verification->form_key,
             submissionId: $verification->submission_id,
-            subjectHashes: [],
+            subjectHashes: $hashes,
             resource: self::RESOURCE_NAME,
             recordId: $verification->id,
         );
@@ -194,31 +216,34 @@ final class VerificationsPrivacyResource implements RetainableResourceContract, 
         }
 
         $ids = array_keys($matches);
+        sort($ids);
 
         return LazyCollection::make(function () use ($ids, $matches, $normalizedTenant) {
-            $query = FormVerification::query()->whereIn('id', $ids);
-            if ($normalizedTenant !== null) {
-                $query->forTenant($normalizedTenant);
-            } else {
-                $query->whereNull('tenant_id');
-            }
-
-            foreach ($query->lazyById(200) as $verification) {
-                $match = $matches[$verification->id] ?? null;
-                if ($match === null) {
-                    continue;
+            foreach (array_chunk($ids, 500) as $idChunk) {
+                $query = FormVerification::query()->whereIn('id', $idChunk);
+                if ($normalizedTenant !== null) {
+                    $query->forTenant($normalizedTenant);
+                } else {
+                    $query->whereNull('tenant_id');
                 }
 
-                yield new PrivacyRecordRef(
-                    resource: self::RESOURCE_NAME,
-                    recordId: $verification->id,
-                    role: $match['role'],
-                    matchedFieldPaths: $match['fieldPaths'] !== [] ? $match['fieldPaths'] : [$verification->field_path],
-                    tenantId: $verification->tenant_id,
-                    formKey: $verification->form_key,
-                    submissionId: $verification->submission_id,
-                    matchedBy: $match['matchedBy'],
-                );
+                foreach ($query->lazyById(200) as $verification) {
+                    $match = $matches[$verification->id] ?? null;
+                    if ($match === null) {
+                        continue;
+                    }
+
+                    yield new PrivacyRecordRef(
+                        resource: self::RESOURCE_NAME,
+                        recordId: $verification->id,
+                        role: $match['role'],
+                        matchedFieldPaths: $match['fieldPaths'] !== [] ? $match['fieldPaths'] : [$verification->field_path],
+                        tenantId: $verification->tenant_id,
+                        formKey: $verification->form_key,
+                        submissionId: $verification->submission_id,
+                        matchedBy: $match['matchedBy'],
+                    );
+                }
             }
         });
     }
@@ -338,17 +363,68 @@ final class VerificationsPrivacyResource implements RetainableResourceContract, 
         return $record;
     }
 
+    /**
+     * @param  list<array{type: string, hash: string}>  $hashes
+     * @return list<array{type: string, hash: string}>
+     */
+    private function mergeIndexHashes(array $hashes, ?string $normalizedTenant, ?string $recordId): array
+    {
+        if ($hashes === [] || $recordId === null) {
+            return $hashes;
+        }
+
+        // LegalHoldService skips form_subject_index when subjectHashes is non-empty, so union index rows if a subject hold is active.
+        $holdQuery = FormLegalHold::query()
+            ->active()
+            ->where('scope_type', LegalHoldScope::TYPE_SUBJECT);
+        if ($normalizedTenant !== null) {
+            $holdQuery->where('tenant_id', $normalizedTenant);
+        } else {
+            $holdQuery->whereNull('tenant_id');
+        }
+
+        if (! $holdQuery->exists()) {
+            return $hashes;
+        }
+
+        $seen = [];
+        foreach ($hashes as $entry) {
+            $seen[$entry['type'].'|'.$entry['hash']] = true;
+        }
+
+        $indexRows = FormSubjectIndex::query()
+            ->where('resource', self::RESOURCE_NAME)
+            ->where('record_id', $recordId)
+            ->when(
+                $normalizedTenant !== null,
+                static fn ($q) => $q->where('tenant_id', $normalizedTenant),
+                static fn ($q) => $q->whereNull('tenant_id'),
+            )
+            ->get(['identifier_type', 'identifier_hash']);
+
+        foreach ($indexRows as $row) {
+            $key = $row->identifier_type.'|'.$row->identifier_hash;
+            if (! isset($seen[$key])) {
+                $seen[$key] = true;
+                $hashes[] = ['type' => $row->identifier_type, 'hash' => $row->identifier_hash];
+            }
+        }
+
+        return $hashes;
+    }
+
     private function resolveNormalizer(): SubjectNormalizer
     {
         if ($this->normalizer !== null) {
             return $this->normalizer;
         }
 
-        if ($this->container->bound(SubjectNormalizer::class)) {
-            return $this->container->make(SubjectNormalizer::class);
+        $container = $this->resolveContainer();
+        if ($container->bound(SubjectNormalizer::class)) {
+            return $container->make(SubjectNormalizer::class);
         }
 
-        return new SubjectNormalizer($this->container);
+        return new SubjectNormalizer($container);
     }
 
     private function resolvePrivacyManager(): PrivacyManager
@@ -357,10 +433,16 @@ final class VerificationsPrivacyResource implements RetainableResourceContract, 
             return $this->privacy;
         }
 
-        if ($this->container->bound(PrivacyManager::class)) {
-            return $this->container->make(PrivacyManager::class);
+        $container = $this->resolveContainer();
+        if ($container->bound(PrivacyManager::class)) {
+            return $container->make(PrivacyManager::class);
         }
 
-        return new PrivacyManager($this->container);
+        return new PrivacyManager($container);
+    }
+
+    private function resolveContainer(): Container
+    {
+        return IlluminateContainer::getInstance();
     }
 }

@@ -60,6 +60,8 @@ final class FormInvitation extends Model
 
     public const STATUS_REVOKED = 'revoked';
 
+    public const STATUS_ANONYMISED = 'anonymised';
+
     public $incrementing = false;
 
     protected $keyType = 'string';
@@ -280,7 +282,9 @@ final class FormInvitation extends Model
 
     public function isRevoked(): bool
     {
-        return $this->status === self::STATUS_REVOKED || $this->revoked_at !== null;
+        return $this->status === self::STATUS_REVOKED
+            || $this->status === self::STATUS_ANONYMISED
+            || $this->revoked_at !== null;
     }
 
     public function isExpired(?CarbonImmutable $now = null): bool

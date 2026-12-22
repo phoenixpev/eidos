@@ -9,6 +9,9 @@ use Eidos\Forms\Contracts\AutosaveDriverContract;
 use Eidos\Forms\Contracts\RetainableResourceContract;
 use Eidos\Forms\Contracts\SubjectDataResourceContract;
 use Eidos\Forms\Drivers\Autosave\AutosaveManager;
+use Eidos\Forms\Drivers\Autosave\DatabaseAutosaveDriver;
+use Eidos\Forms\Drivers\Autosave\NullAutosaveDriver;
+use Eidos\Forms\Drivers\Autosave\PassthroughClientAutosaveDriver;
 use Eidos\Forms\Privacy\Dsr\DsrExportWriter;
 use Eidos\Forms\Privacy\Dsr\ErasureOutcome;
 use Eidos\Forms\Privacy\Dsr\ErasurePlanItem;
@@ -17,18 +20,24 @@ use Eidos\Forms\Privacy\Dsr\SubjectIdentity;
 use Eidos\Forms\Privacy\Dsr\SubjectIndex;
 use Eidos\Forms\Privacy\Dsr\SubjectNormalizer;
 use Eidos\Forms\Privacy\ErasureStrategy;
+use Eidos\Forms\Privacy\Models\FormLegalHold;
+use Eidos\Forms\Privacy\Models\FormSubjectIndex;
 use Eidos\Forms\Privacy\PrivacyManager;
 use Eidos\Forms\Privacy\Retention\AnonymisationPlan;
 use Eidos\Forms\Privacy\Retention\Anonymiser;
+use Eidos\Forms\Privacy\Retention\LegalHoldScope;
+use Eidos\Forms\Privacy\Retention\LegalHoldService;
 use Eidos\Forms\Privacy\Retention\LegalHoldSubjectRef;
 use Eidos\Forms\Privacy\Retention\RetentionAnchor;
 use Eidos\Forms\Privacy\Retention\RetentionPolicy;
 use Eidos\Forms\Privacy\Retention\StoredFileRef;
+use Eidos\Forms\Privacy\SubjectIdentifierType;
 use Eidos\Forms\Support\PathResolver;
 use Eidos\Forms\Support\TenantContext;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\LazyCollection;
@@ -42,15 +51,14 @@ final class AutosavesPrivacyResource implements RetainableResourceContract, Subj
 
     private const OWNER_REF_PREFIX = 'owner:';
 
-    private readonly Container $container;
-
     public function __construct(
         private readonly ?AutosaveDriverContract $driver = null,
         private readonly ?SubjectNormalizer $normalizer = null,
         private readonly ?PrivacyManager $privacy = null,
         ?Container $container = null,
     ) {
-        $this->container = $container ?? IlluminateContainer::getInstance();
+        // Ignore boot-time container capture so dependencies resolve against the active Octane sandbox.
+        unset($container);
     }
 
     public function name(): string
@@ -58,11 +66,22 @@ final class AutosavesPrivacyResource implements RetainableResourceContract, Subj
         return self::RESOURCE_NAME;
     }
 
+    public function supportsFormScope(): bool
+    {
+        return true;
+    }
+
+    public function supportsTenantScope(): bool
+    {
+        return true;
+    }
+
     public function defaultPolicy(): RetentionPolicy
     {
         $ttlHours = 72;
-        if ($this->container->bound('config')) {
-            $raw = $this->container->make('config')->get('form-builder.autosave.ttl_hours', 72);
+        $container = $this->resolveContainer();
+        if ($container->bound('config')) {
+            $raw = $container->make('config')->get('form-builder.autosave.ttl_hours', 72);
             if (is_int($raw) && $raw >= 0) {
                 $ttlHours = $raw;
             } elseif (is_numeric($raw) && (int) $raw >= 0) {
@@ -171,12 +190,19 @@ final class AutosavesPrivacyResource implements RetainableResourceContract, Subj
     public function legalHoldKey(Model $record): LegalHoldSubjectRef
     {
         $id = $this->stringAttribute($record, 'id');
+        $tenantId = $this->stringAttribute($record, 'tenant_id');
+        $normalizedTenant = TenantContext::normalize($tenantId);
+        $subjectHashes = $this->mergeIndexHashes(
+            $this->hashesForOwnerKey($this->stringAttribute($record, 'owner_key')),
+            $normalizedTenant,
+            $id,
+        );
 
         return new LegalHoldSubjectRef(
-            tenantId: $this->stringAttribute($record, 'tenant_id'),
+            tenantId: $normalizedTenant,
             formKey: $this->stringAttribute($record, 'form_key'),
             submissionId: $this->stringAttribute($record, 'subject_id'),
-            subjectHashes: [],
+            subjectHashes: $subjectHashes,
             resource: self::RESOURCE_NAME,
             recordId: $id,
         );
@@ -185,11 +211,26 @@ final class AutosavesPrivacyResource implements RetainableResourceContract, Subj
     public function deleteForOwner(string $ownerKey, ?string $tenantId = null): int
     {
         $driver = $this->resolveDriver();
-        if ($driver === null) {
+        if (
+            $driver === null
+            || $driver instanceof NullAutosaveDriver
+            || $driver instanceof PassthroughClientAutosaveDriver
+        ) {
             return 0;
         }
 
-        return $driver->deleteForOwner($ownerKey, TenantContext::normalize($tenantId));
+        $normalizedTenant = TenantContext::normalize($tenantId);
+        $ownerHashes = $this->hashesForOwnerKey($ownerKey);
+
+        if ($driver instanceof DatabaseAutosaveDriver) {
+            return $this->deleteDatabaseRowsForOwner($ownerKey, $normalizedTenant, $ownerHashes);
+        }
+
+        if ($this->hasBlockingHoldForNonDbOwner($ownerKey, $normalizedTenant, $ownerHashes)) {
+            return 0;
+        }
+
+        return $driver->deleteForOwner($ownerKey, $normalizedTenant);
     }
 
     /**
@@ -243,34 +284,38 @@ final class AutosavesPrivacyResource implements RetainableResourceContract, Subj
         return LazyCollection::make(function () use ($matches, $normalizedTenant, $ownerKey, $includeDriverOwnerRef) {
             if ($matches !== []) {
                 $ids = array_keys($matches);
-                $query = DB::table($this->tableName())->whereIn('id', $ids)->orderBy('id');
-                if ($normalizedTenant !== null) {
-                    $query->where('tenant_id', $normalizedTenant);
-                } else {
-                    $query->whereNull('tenant_id');
-                }
+                sort($ids);
 
-                foreach ($query->get(['id', 'tenant_id', 'form_key', 'subject_id']) as $row) {
-                    $id = property_exists($row, 'id') && is_string($row->id) ? $row->id : null;
-                    if ($id === null || ! isset($matches[$id])) {
-                        continue;
+                foreach (array_chunk($ids, 500) as $idChunk) {
+                    $query = DB::table($this->tableName())->whereIn('id', $idChunk)->orderBy('id');
+                    if ($normalizedTenant !== null) {
+                        $query->where('tenant_id', $normalizedTenant);
+                    } else {
+                        $query->whereNull('tenant_id');
                     }
 
-                    $match = $matches[$id];
-                    $rowTenant = property_exists($row, 'tenant_id') && is_string($row->tenant_id) ? $row->tenant_id : null;
-                    $formKey = property_exists($row, 'form_key') && is_string($row->form_key) ? $row->form_key : null;
-                    $subjectId = property_exists($row, 'subject_id') && is_string($row->subject_id) ? $row->subject_id : null;
+                    foreach ($query->get(['id', 'tenant_id', 'form_key', 'subject_id']) as $row) {
+                        $id = property_exists($row, 'id') && is_string($row->id) ? $row->id : null;
+                        if ($id === null || ! isset($matches[$id])) {
+                            continue;
+                        }
 
-                    yield new PrivacyRecordRef(
-                        resource: self::RESOURCE_NAME,
-                        recordId: $id,
-                        role: $match['role'],
-                        matchedFieldPaths: $match['fieldPaths'],
-                        tenantId: $rowTenant,
-                        formKey: $formKey,
-                        submissionId: $subjectId,
-                        matchedBy: $match['matchedBy'],
-                    );
+                        $match = $matches[$id];
+                        $rowTenant = property_exists($row, 'tenant_id') && is_string($row->tenant_id) ? $row->tenant_id : null;
+                        $formKey = property_exists($row, 'form_key') && is_string($row->form_key) ? $row->form_key : null;
+                        $subjectId = property_exists($row, 'subject_id') && is_string($row->subject_id) ? $row->subject_id : null;
+
+                        yield new PrivacyRecordRef(
+                            resource: self::RESOURCE_NAME,
+                            recordId: $id,
+                            role: $match['role'],
+                            matchedFieldPaths: $match['fieldPaths'],
+                            tenantId: $rowTenant,
+                            formKey: $formKey,
+                            submissionId: $subjectId,
+                            matchedBy: $match['matchedBy'],
+                        );
+                    }
                 }
             }
 
@@ -350,7 +395,12 @@ final class AutosavesPrivacyResource implements RetainableResourceContract, Subj
 
         if (str_starts_with($item->recordId, self::OWNER_REF_PREFIX)) {
             $ownerKey = substr($item->recordId, strlen(self::OWNER_REF_PREFIX));
-            $this->deleteForOwner($ownerKey, $item->tenantId);
+            $normalizedTenant = TenantContext::normalize($item->tenantId);
+            if ($this->usesNonDatabaseDriver() && $this->hasBlockingHoldForNonDbOwner($ownerKey, $normalizedTenant, $this->hashesForOwnerKey($ownerKey))) {
+                return new ErasureOutcome(self::RESOURCE_NAME, $item->recordId, 'withheld');
+            }
+
+            $this->deleteForOwner($ownerKey, $normalizedTenant);
 
             return new ErasureOutcome(self::RESOURCE_NAME, $item->recordId, 'deleted');
         }
@@ -468,14 +518,17 @@ final class AutosavesPrivacyResource implements RetainableResourceContract, Subj
     private function usesNonDatabaseDriver(): bool
     {
         if ($this->driver !== null) {
-            return true;
+            return ! ($this->driver instanceof DatabaseAutosaveDriver)
+                && ! ($this->driver instanceof NullAutosaveDriver)
+                && ! ($this->driver instanceof PassthroughClientAutosaveDriver);
         }
 
-        if (! $this->container->bound('config')) {
+        $container = $this->resolveContainer();
+        if (! $container->bound('config')) {
             return false;
         }
 
-        $driverName = $this->container->make('config')->get('form-builder.autosave.driver', 'local_storage');
+        $driverName = $container->make('config')->get('form-builder.autosave.driver', 'local_storage');
         $normalized = is_string($driverName) ? strtolower(trim($driverName)) : 'local_storage';
 
         return ! in_array($normalized, ['database', 'null', 'local_storage', 'session_storage', 'indexed_db'], true);
@@ -487,14 +540,235 @@ final class AutosavesPrivacyResource implements RetainableResourceContract, Subj
             return $this->driver;
         }
 
-        if (! $this->container->bound(AutosaveManager::class)) {
+        $container = $this->resolveContainer();
+        if (! $container->bound(AutosaveManager::class)) {
             return null;
         }
 
-        $manager = $this->container->make(AutosaveManager::class);
+        $manager = $container->make(AutosaveManager::class);
         $driver = $manager->driver();
 
         return $driver instanceof AutosaveDriverContract ? $driver : null;
+    }
+
+    /**
+     * @return list<array{type: string, hash: string}>
+     */
+    private function hashesForOwnerKey(?string $ownerKey): array
+    {
+        if ($ownerKey === null || ! str_starts_with($ownerKey, 'user:')) {
+            return [];
+        }
+
+        $userId = trim(substr($ownerKey, 5));
+        if ($userId === '') {
+            return [];
+        }
+
+        return [[
+            'type' => SubjectIdentifierType::UserId->value,
+            'hash' => $this->resolveNormalizer()->hash(SubjectIdentifierType::UserId->value, $userId),
+        ]];
+    }
+
+    /**
+     * @param  list<array{type: string, hash: string}>  $hashes
+     * @return list<array{type: string, hash: string}>
+     */
+    private function mergeIndexHashes(array $hashes, ?string $normalizedTenant, ?string $recordId): array
+    {
+        if ($hashes === [] || $recordId === null) {
+            return $hashes;
+        }
+
+        // LegalHoldService skips form_subject_index when subjectHashes is non-empty, so union index rows if a subject hold is active.
+        $holdQuery = FormLegalHold::query()
+            ->active()
+            ->where('scope_type', LegalHoldScope::TYPE_SUBJECT);
+        if ($normalizedTenant !== null) {
+            $holdQuery->where('tenant_id', $normalizedTenant);
+        } else {
+            $holdQuery->whereNull('tenant_id');
+        }
+
+        if (! $holdQuery->exists()) {
+            return $hashes;
+        }
+
+        $seen = [];
+        foreach ($hashes as $entry) {
+            $seen[$entry['type'].'|'.$entry['hash']] = true;
+        }
+
+        $indexRows = FormSubjectIndex::query()
+            ->where('resource', self::RESOURCE_NAME)
+            ->where('record_id', $recordId)
+            ->when(
+                $normalizedTenant !== null,
+                static fn ($q) => $q->where('tenant_id', $normalizedTenant),
+                static fn ($q) => $q->whereNull('tenant_id'),
+            )
+            ->get(['identifier_type', 'identifier_hash']);
+
+        foreach ($indexRows as $row) {
+            $key = $row->identifier_type.'|'.$row->identifier_hash;
+            if (! isset($seen[$key])) {
+                $seen[$key] = true;
+                $hashes[] = ['type' => $row->identifier_type, 'hash' => $row->identifier_hash];
+            }
+        }
+
+        return $hashes;
+    }
+
+    /**
+     * @param  list<array{type: string, hash: string}>  $ownerHashes
+     */
+    private function deleteDatabaseRowsForOwner(string $ownerKey, ?string $normalizedTenant, array $ownerHashes): int
+    {
+        $legalHolds = $this->resolveLegalHoldService();
+        $query = DB::table($this->tableName())->where('owner_key', $ownerKey);
+        if ($normalizedTenant !== null) {
+            $query->where('tenant_id', $normalizedTenant);
+        } else {
+            $query->whereNull('tenant_id');
+        }
+
+        /** @var list<string> $deletableIds */
+        $deletableIds = [];
+        foreach ($query->get(['id', 'tenant_id', 'form_key', 'subject_id']) as $row) {
+            $id = property_exists($row, 'id') && is_string($row->id) && $row->id !== '' ? $row->id : null;
+            if ($id === null) {
+                continue;
+            }
+
+            $rowTenant = property_exists($row, 'tenant_id') && is_string($row->tenant_id) && $row->tenant_id !== '' ? $row->tenant_id : null;
+            $formKey = property_exists($row, 'form_key') && is_string($row->form_key) && $row->form_key !== '' ? $row->form_key : null;
+            $subjectId = property_exists($row, 'subject_id') && is_string($row->subject_id) && $row->subject_id !== '' ? $row->subject_id : null;
+
+            $holdRef = new LegalHoldSubjectRef(
+                tenantId: TenantContext::normalize($rowTenant),
+                formKey: $formKey,
+                submissionId: $subjectId,
+                subjectHashes: $this->mergeIndexHashes($ownerHashes, TenantContext::normalize($rowTenant), $id),
+                resource: self::RESOURCE_NAME,
+                recordId: $id,
+            );
+
+            if ($legalHolds->matchingHolds($holdRef, $normalizedTenant)->isNotEmpty()) {
+                continue;
+            }
+
+            $deletableIds[] = $id;
+        }
+
+        if ($deletableIds === []) {
+            return 0;
+        }
+
+        $indexer = $this->resolvePrivacyManager()->indexer();
+
+        return DB::transaction(function () use ($deletableIds, $normalizedTenant, $indexer): int {
+            $deleted = 0;
+            foreach (array_chunk($deletableIds, 500) as $idChunk) {
+                foreach ($idChunk as $id) {
+                    $indexer->deleteForRecord(self::RESOURCE_NAME, $id, $normalizedTenant);
+                }
+
+                $deleteQuery = DB::table($this->tableName())->whereIn('id', $idChunk);
+                if ($normalizedTenant !== null) {
+                    $deleteQuery->where('tenant_id', $normalizedTenant);
+                } else {
+                    $deleteQuery->whereNull('tenant_id');
+                }
+                $deleted += $deleteQuery->delete();
+            }
+
+            return $deleted;
+        });
+    }
+
+    /**
+     * @param  list<array{type: string, hash: string}>  $ownerHashes
+     */
+    private function hasBlockingHoldForNonDbOwner(string $ownerKey, ?string $normalizedTenant, array $ownerHashes): bool
+    {
+        $holdQuery = FormLegalHold::query()->active();
+        if ($normalizedTenant !== null) {
+            $holdQuery->where(static function (Builder $q) use ($normalizedTenant): void {
+                $q->where('tenant_id', $normalizedTenant)
+                    ->orWhere(static function (Builder $tenantHold) use ($normalizedTenant): void {
+                        $tenantHold->where('scope_type', LegalHoldScope::TYPE_TENANT)
+                            ->where('scope_ref', $normalizedTenant);
+                    });
+            });
+        } else {
+            $holdQuery->whereNull('tenant_id');
+        }
+
+        /** @var Collection<int, FormLegalHold> $activeHolds */
+        $activeHolds = $holdQuery->get(['scope_type', 'scope_ref', 'subject_hashes']);
+        if ($activeHolds->isEmpty()) {
+            return false;
+        }
+
+        $hashLookup = [];
+        foreach ($ownerHashes as $entry) {
+            $hashLookup[$entry['type'].'|'.$entry['hash']] = true;
+        }
+
+        /** @var list<string> $dbIds */
+        $dbIds = DB::table($this->tableName())
+            ->where('owner_key', $ownerKey)
+            ->when(
+                $normalizedTenant !== null,
+                static fn ($q) => $q->where('tenant_id', $normalizedTenant),
+                static fn ($q) => $q->whereNull('tenant_id'),
+            )
+            ->pluck('id')
+            ->filter(static fn (mixed $id): bool => is_string($id) && $id !== '')
+            ->values()
+            ->all();
+
+        foreach (array_chunk($dbIds, 500) as $idChunk) {
+            $indexRows = FormSubjectIndex::query()
+                ->where('resource', self::RESOURCE_NAME)
+                ->whereIn('record_id', $idChunk)
+                ->when(
+                    $normalizedTenant !== null,
+                    static fn ($q) => $q->where('tenant_id', $normalizedTenant),
+                    static fn ($q) => $q->whereNull('tenant_id'),
+                )
+                ->get(['identifier_type', 'identifier_hash']);
+
+            foreach ($indexRows as $indexRow) {
+                $hashLookup[$indexRow->identifier_type.'|'.$indexRow->identifier_hash] = true;
+            }
+        }
+
+        foreach ($activeHolds as $hold) {
+            if ($hold->scope_type === LegalHoldScope::TYPE_TENANT) {
+                if ($normalizedTenant !== null && $hold->scope_ref === $normalizedTenant) {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if (in_array($hold->scope_type, [LegalHoldScope::TYPE_FORM, LegalHoldScope::TYPE_SUBMISSION], true)) {
+                return true;
+            }
+
+            if ($hold->scope_type === LegalHoldScope::TYPE_SUBJECT) {
+                foreach ($hold->subject_hashes ?? [] as $entry) {
+                    if (isset($hashLookup[$entry['type'].'|'.$entry['hash']])) {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
     }
 
     private function newModel(): Model
@@ -525,8 +799,9 @@ final class AutosavesPrivacyResource implements RetainableResourceContract, Subj
 
     private function tableName(): string
     {
-        if ($this->container->bound('config')) {
-            $configured = $this->container->make('config')->get('form-builder.autosave.table', self::DEFAULT_TABLE);
+        $container = $this->resolveContainer();
+        if ($container->bound('config')) {
+            $configured = $container->make('config')->get('form-builder.autosave.table', self::DEFAULT_TABLE);
             if (is_string($configured) && trim($configured) !== '') {
                 return trim($configured);
             }
@@ -541,11 +816,12 @@ final class AutosavesPrivacyResource implements RetainableResourceContract, Subj
             return $this->normalizer;
         }
 
-        if ($this->container->bound(SubjectNormalizer::class)) {
-            return $this->container->make(SubjectNormalizer::class);
+        $container = $this->resolveContainer();
+        if ($container->bound(SubjectNormalizer::class)) {
+            return $container->make(SubjectNormalizer::class);
         }
 
-        return new SubjectNormalizer($this->container);
+        return new SubjectNormalizer($container);
     }
 
     private function resolvePrivacyManager(): PrivacyManager
@@ -554,10 +830,26 @@ final class AutosavesPrivacyResource implements RetainableResourceContract, Subj
             return $this->privacy;
         }
 
-        if ($this->container->bound(PrivacyManager::class)) {
-            return $this->container->make(PrivacyManager::class);
+        $container = $this->resolveContainer();
+        if ($container->bound(PrivacyManager::class)) {
+            return $container->make(PrivacyManager::class);
         }
 
-        return new PrivacyManager($this->container);
+        return new PrivacyManager($container);
+    }
+
+    private function resolveLegalHoldService(): LegalHoldService
+    {
+        $container = $this->resolveContainer();
+        if ($container->bound(LegalHoldService::class)) {
+            return $container->make(LegalHoldService::class);
+        }
+
+        return new LegalHoldService($this->resolveNormalizer(), $container);
+    }
+
+    private function resolveContainer(): Container
+    {
+        return IlluminateContainer::getInstance();
     }
 }

@@ -17,9 +17,12 @@ use Eidos\Forms\Privacy\Dsr\SubjectIdentity;
 use Eidos\Forms\Privacy\Dsr\SubjectIndex;
 use Eidos\Forms\Privacy\Dsr\SubjectNormalizer;
 use Eidos\Forms\Privacy\ErasureStrategy;
+use Eidos\Forms\Privacy\Models\FormLegalHold;
+use Eidos\Forms\Privacy\Models\FormSubjectIndex;
 use Eidos\Forms\Privacy\PrivacyManager;
 use Eidos\Forms\Privacy\Retention\AnonymisationPlan;
 use Eidos\Forms\Privacy\Retention\Anonymiser;
+use Eidos\Forms\Privacy\Retention\LegalHoldScope;
 use Eidos\Forms\Privacy\Retention\LegalHoldSubjectRef;
 use Eidos\Forms\Privacy\Retention\RetentionAnchor;
 use Eidos\Forms\Privacy\Retention\RetentionPolicy;
@@ -38,21 +41,28 @@ final class InvitationsPrivacyResource implements RetainableResourceContract, Su
 {
     public const RESOURCE_NAME = 'form_invitations';
 
-    private const ANONYMISED_STATUS = 'anonymised';
-
-    private readonly Container $container;
-
     public function __construct(
         private readonly ?SubjectNormalizer $normalizer = null,
         private readonly ?PrivacyManager $privacy = null,
         ?Container $container = null,
     ) {
-        $this->container = $container ?? IlluminateContainer::getInstance();
+        // Ignore boot-time container capture so dependencies resolve against the active Octane sandbox.
+        unset($container);
     }
 
     public function name(): string
     {
         return self::RESOURCE_NAME;
+    }
+
+    public function supportsFormScope(): bool
+    {
+        return true;
+    }
+
+    public function supportsTenantScope(): bool
+    {
+        return true;
     }
 
     public function defaultPolicy(): ?RetentionPolicy
@@ -78,7 +88,7 @@ final class InvitationsPrivacyResource implements RetainableResourceContract, Su
         }
 
         if ($policy->getAction() === RetentionPolicy::ACTION_ANONYMISE) {
-            $query->where('status', '!=', self::ANONYMISED_STATUS);
+            $query->where('status', '!=', FormInvitation::STATUS_ANONYMISED);
         }
 
         $statuses = $policy->getStatuses();
@@ -128,7 +138,7 @@ final class InvitationsPrivacyResource implements RetainableResourceContract, Su
                 'name' => null,
                 'attributes' => null,
                 'token_hash' => hash('sha256', 'anonymised-token:'.$invitation->id),
-                'status' => self::ANONYMISED_STATUS,
+                'status' => FormInvitation::STATUS_ANONYMISED,
                 'revoked_at' => $invitation->revoked_at ?? CarbonImmutable::now('UTC'),
             ])->save();
 
@@ -151,12 +161,21 @@ final class InvitationsPrivacyResource implements RetainableResourceContract, Su
     public function legalHoldKey(Model $record): LegalHoldSubjectRef
     {
         $invitation = $this->requireInvitation($record);
+        $normalizedTenant = TenantContext::normalize($invitation->tenant_id);
+        $hashes = [];
+        if ($invitation->status !== FormInvitation::STATUS_ANONYMISED && $invitation->email_hash !== '') {
+            $hashes[] = [
+                'type' => SubjectIdentifierType::Email->value,
+                'hash' => $invitation->email_hash,
+            ];
+        }
+        $hashes = $this->mergeIndexHashes($hashes, $normalizedTenant, $invitation->id);
 
         return new LegalHoldSubjectRef(
-            tenantId: $invitation->tenant_id,
+            tenantId: $normalizedTenant,
             formKey: $invitation->form_key,
             submissionId: $invitation->last_submission_id,
-            subjectHashes: [],
+            subjectHashes: $hashes,
             resource: self::RESOURCE_NAME,
             recordId: $invitation->id,
         );
@@ -189,22 +208,24 @@ final class InvitationsPrivacyResource implements RetainableResourceContract, Su
         }
 
         if ($emailHashes !== []) {
-            $directQuery = FormInvitation::query()->whereIn('email_hash', array_values(array_unique($emailHashes)));
-            if ($normalizedTenant !== null) {
-                $directQuery->forTenant($normalizedTenant);
-            } else {
-                $directQuery->whereNull('tenant_id');
-            }
-
-            foreach ($directQuery->get(['id']) as $row) {
-                if (! isset($matches[$row->id])) {
-                    $matches[$row->id] = [
-                        'role' => 'subject',
-                        'fieldPaths' => ['email'],
-                        'matchedBy' => 'email_hash',
-                    ];
+            foreach (array_chunk(array_values(array_unique($emailHashes)), 500) as $hashChunk) {
+                $directQuery = FormInvitation::query()->whereIn('email_hash', $hashChunk);
+                if ($normalizedTenant !== null) {
+                    $directQuery->forTenant($normalizedTenant);
                 } else {
-                    $matches[$row->id]['role'] = 'subject';
+                    $directQuery->whereNull('tenant_id');
+                }
+
+                foreach ($directQuery->get(['id']) as $row) {
+                    if (! isset($matches[$row->id])) {
+                        $matches[$row->id] = [
+                            'role' => 'subject',
+                            'fieldPaths' => ['email'],
+                            'matchedBy' => 'email_hash',
+                        ];
+                    } else {
+                        $matches[$row->id]['role'] = 'subject';
+                    }
                 }
             }
         }
@@ -217,31 +238,34 @@ final class InvitationsPrivacyResource implements RetainableResourceContract, Su
         }
 
         $ids = array_keys($matches);
+        sort($ids);
 
         return LazyCollection::make(function () use ($ids, $matches, $normalizedTenant) {
-            $query = FormInvitation::query()->whereIn('id', $ids);
-            if ($normalizedTenant !== null) {
-                $query->forTenant($normalizedTenant);
-            } else {
-                $query->whereNull('tenant_id');
-            }
-
-            foreach ($query->lazyById(200) as $invitation) {
-                $match = $matches[$invitation->id] ?? null;
-                if ($match === null) {
-                    continue;
+            foreach (array_chunk($ids, 500) as $idChunk) {
+                $query = FormInvitation::query()->whereIn('id', $idChunk);
+                if ($normalizedTenant !== null) {
+                    $query->forTenant($normalizedTenant);
+                } else {
+                    $query->whereNull('tenant_id');
                 }
 
-                yield new PrivacyRecordRef(
-                    resource: self::RESOURCE_NAME,
-                    recordId: $invitation->id,
-                    role: $match['role'],
-                    matchedFieldPaths: $match['fieldPaths'],
-                    tenantId: $invitation->tenant_id,
-                    formKey: $invitation->form_key,
-                    submissionId: $invitation->last_submission_id,
-                    matchedBy: $match['matchedBy'],
-                );
+                foreach ($query->lazyById(200) as $invitation) {
+                    $match = $matches[$invitation->id] ?? null;
+                    if ($match === null) {
+                        continue;
+                    }
+
+                    yield new PrivacyRecordRef(
+                        resource: self::RESOURCE_NAME,
+                        recordId: $invitation->id,
+                        role: $match['role'],
+                        matchedFieldPaths: $match['fieldPaths'],
+                        tenantId: $invitation->tenant_id,
+                        formKey: $invitation->form_key,
+                        submissionId: $invitation->last_submission_id,
+                        matchedBy: $match['matchedBy'],
+                    );
+                }
             }
         });
     }
@@ -331,17 +355,68 @@ final class InvitationsPrivacyResource implements RetainableResourceContract, Su
         return $record;
     }
 
+    /**
+     * @param  list<array{type: string, hash: string}>  $hashes
+     * @return list<array{type: string, hash: string}>
+     */
+    private function mergeIndexHashes(array $hashes, ?string $normalizedTenant, ?string $recordId): array
+    {
+        if ($hashes === [] || $recordId === null) {
+            return $hashes;
+        }
+
+        // LegalHoldService skips form_subject_index when subjectHashes is non-empty, so union index rows if a subject hold is active.
+        $holdQuery = FormLegalHold::query()
+            ->active()
+            ->where('scope_type', LegalHoldScope::TYPE_SUBJECT);
+        if ($normalizedTenant !== null) {
+            $holdQuery->where('tenant_id', $normalizedTenant);
+        } else {
+            $holdQuery->whereNull('tenant_id');
+        }
+
+        if (! $holdQuery->exists()) {
+            return $hashes;
+        }
+
+        $seen = [];
+        foreach ($hashes as $entry) {
+            $seen[$entry['type'].'|'.$entry['hash']] = true;
+        }
+
+        $indexRows = FormSubjectIndex::query()
+            ->where('resource', self::RESOURCE_NAME)
+            ->where('record_id', $recordId)
+            ->when(
+                $normalizedTenant !== null,
+                static fn ($q) => $q->where('tenant_id', $normalizedTenant),
+                static fn ($q) => $q->whereNull('tenant_id'),
+            )
+            ->get(['identifier_type', 'identifier_hash']);
+
+        foreach ($indexRows as $row) {
+            $key = $row->identifier_type.'|'.$row->identifier_hash;
+            if (! isset($seen[$key])) {
+                $seen[$key] = true;
+                $hashes[] = ['type' => $row->identifier_type, 'hash' => $row->identifier_hash];
+            }
+        }
+
+        return $hashes;
+    }
+
     private function resolveNormalizer(): SubjectNormalizer
     {
         if ($this->normalizer !== null) {
             return $this->normalizer;
         }
 
-        if ($this->container->bound(SubjectNormalizer::class)) {
-            return $this->container->make(SubjectNormalizer::class);
+        $container = $this->resolveContainer();
+        if ($container->bound(SubjectNormalizer::class)) {
+            return $container->make(SubjectNormalizer::class);
         }
 
-        return new SubjectNormalizer($this->container);
+        return new SubjectNormalizer($container);
     }
 
     private function resolvePrivacyManager(): PrivacyManager
@@ -350,10 +425,16 @@ final class InvitationsPrivacyResource implements RetainableResourceContract, Su
             return $this->privacy;
         }
 
-        if ($this->container->bound(PrivacyManager::class)) {
-            return $this->container->make(PrivacyManager::class);
+        $container = $this->resolveContainer();
+        if ($container->bound(PrivacyManager::class)) {
+            return $container->make(PrivacyManager::class);
         }
 
-        return new PrivacyManager($this->container);
+        return new PrivacyManager($container);
+    }
+
+    private function resolveContainer(): Container
+    {
+        return IlluminateContainer::getInstance();
     }
 }
