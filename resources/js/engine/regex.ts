@@ -31,7 +31,30 @@ export class PortableRegexError extends Error {
 
 interface GroupFrame {
     hasQuantifier: boolean;
+    hasOverlappingAlternation: boolean;
     startOffset: number;
+    branches: UnboundedBranchState[];
+}
+
+interface UnboundedBranchState {
+    total: number;
+    overlap: number;
+    lastSet: CharClassSet | null;
+    hasPrefixBreak: boolean;
+    leadingTotal: number;
+    leadingOverlap: number;
+    leadingFirstSet: CharClassSet | null;
+}
+
+interface ClosedGroupAnalysis {
+    hasOverlappingAlternation: boolean;
+    total: number;
+    overlap: number;
+    lastSet: CharClassSet | null;
+    hasPrefixBreak: boolean;
+    leadingTotal: number;
+    leadingOverlap: number;
+    leadingFirstSet: CharClassSet | null;
 }
 
 interface QuantifierParseResult {
@@ -49,11 +72,15 @@ interface CharClassSet {
 
 const MAX_ADJACENT_UNBOUNDED_TOTAL = 3;
 const MAX_ADJACENT_UNBOUNDED_OVERLAPPING = 2;
+const MAX_CODE_POINT = 0x10ffff;
 
 const COMPILED_CACHE = new Map<string, RegExp>();
 const MAX_COMPILED_CACHE = 256;
 
-function foldAsciiCase(cp: number): Array<[number, number]> {
+function foldAsciiCase(cp: number, caseInsensitive: boolean): Array<[number, number]> {
+    if (!caseInsensitive) {
+        return [[cp, cp]];
+    }
     if (cp >= 65 && cp <= 90) {
         return [
             [cp, cp],
@@ -69,11 +96,18 @@ function foldAsciiCase(cp: number): Array<[number, number]> {
     return [[cp, cp]];
 }
 
-function addCodePointRange(target: CharClassSet, start: number, end: number): void {
+function addCodePointRange(
+    target: CharClassSet,
+    start: number,
+    end: number,
+    caseInsensitive: boolean,
+): void {
     const lo = Math.min(start, end);
     const hi = Math.max(start, end);
     target.ranges.push([lo, hi]);
-    // Fold ASCII letter ranges conservatively so overlapping checks cover `i` flag too.
+    if (!caseInsensitive) {
+        return;
+    }
     if (lo <= 90 && hi >= 65) {
         const a = Math.max(lo, 65) + 32;
         const b = Math.min(hi, 90) + 32;
@@ -84,6 +118,63 @@ function addCodePointRange(target: CharClassSet, start: number, end: number): vo
         const b = Math.min(hi, 122) - 32;
         target.ranges.push([a, b]);
     }
+}
+
+function normalizeRanges(ranges: ReadonlyArray<[number, number]>): Array<[number, number]> {
+    if (ranges.length === 0) {
+        return [];
+    }
+    const sorted = [...ranges].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const first = sorted[0];
+    if (!first) {
+        return [];
+    }
+    const merged: Array<[number, number]> = [[first[0], first[1]]];
+    for (let i = 1; i < sorted.length; i += 1) {
+        const curr = sorted[i];
+        const last = merged[merged.length - 1];
+        if (!curr || !last) {
+            continue;
+        }
+        if (curr[0] <= last[1] + 1) {
+            if (curr[1] > last[1]) {
+                last[1] = curr[1];
+            }
+        } else {
+            merged.push([curr[0], curr[1]]);
+        }
+    }
+    return merged;
+}
+
+function complementRanges(ranges: ReadonlyArray<[number, number]>): Array<[number, number]> {
+    const complement: Array<[number, number]> = [];
+    let cursor = 0;
+    for (const [lo, hi] of ranges) {
+        if (lo > cursor) {
+            complement.push([cursor, lo - 1]);
+        }
+        cursor = Math.max(cursor, hi + 1);
+        if (cursor > MAX_CODE_POINT) {
+            break;
+        }
+    }
+    if (cursor <= MAX_CODE_POINT) {
+        complement.push([cursor, MAX_CODE_POINT]);
+    }
+    return complement;
+}
+
+function createEmptyBranchState(): UnboundedBranchState {
+    return {
+        total: 0,
+        overlap: 0,
+        lastSet: null,
+        hasPrefixBreak: false,
+        leadingTotal: 0,
+        leadingOverlap: 0,
+        leadingFirstSet: null,
+    };
 }
 
 function createEmptyCharSet(): CharClassSet {
@@ -219,24 +310,18 @@ function decodeSimpleEscapeCodePoint(esc: string): number | null {
     }
 }
 
-function parseCompiledCharClassSet(expr: string, start: number): { set: CharClassSet; nextIndex: number } {
+function parseCompiledCharClassSet(
+    expr: string,
+    start: number,
+    caseInsensitive: boolean,
+): { set: CharClassSet; nextIndex: number } {
     const set = createEmptyCharSet();
     let pos = start + 1;
+    let negated = false;
+    let hasUnknown = false;
     if (expr.charAt(pos) === '^') {
-        // Negated classes match nearly all code points; treat conservatively as overlapping.
-        set.all = true;
-        while (pos < expr.length) {
-            const ch = expr.charAt(pos);
-            if (ch === '\\') {
-                pos += 2;
-                continue;
-            }
-            if (ch === ']') {
-                return { set, nextIndex: pos + 1 };
-            }
-            pos += 1;
-        }
-        return { set, nextIndex: expr.length };
+        negated = true;
+        pos += 1;
     }
 
     const readAtom = (): { cp: number | null; prop: string | null } => {
@@ -259,9 +344,32 @@ function parseCompiledCharClassSet(expr: string, start: number): { set: CharClas
         return { cp, prop: null };
     };
 
+    const finalize = (nextIndex: number): { set: CharClassSet; nextIndex: number } => {
+        if (negated) {
+            if (hasUnknown || set.unicodeProps.size > 0) {
+                return {
+                    set: { all: true, ranges: [], unicodeProps: new Set<string>() },
+                    nextIndex,
+                };
+            }
+            return {
+                set: {
+                    all: false,
+                    ranges: complementRanges(normalizeRanges(set.ranges)),
+                    unicodeProps: new Set<string>(),
+                },
+                nextIndex,
+            };
+        }
+        if (hasUnknown) {
+            set.all = true;
+        }
+        return { set, nextIndex };
+    };
+
     while (pos < expr.length) {
         if (expr.charAt(pos) === ']') {
-            return { set, nextIndex: pos + 1 };
+            return finalize(pos + 1);
         }
         const first = readAtom();
         if (first.prop !== null) {
@@ -272,22 +380,27 @@ function parseCompiledCharClassSet(expr: string, start: number): { set: CharClas
             pos += 1;
             const second = readAtom();
             if (first.cp !== null && second.cp !== null) {
-                addCodePointRange(set, first.cp, second.cp);
+                addCodePointRange(set, first.cp, second.cp, caseInsensitive);
             } else {
-                set.all = true;
+                hasUnknown = true;
             }
             continue;
         }
         if (first.cp !== null) {
-            for (const [lo, hi] of foldAsciiCase(first.cp)) {
+            for (const [lo, hi] of foldAsciiCase(first.cp, caseInsensitive)) {
                 set.ranges.push([lo, hi]);
             }
+        } else {
+            hasUnknown = true;
         }
     }
-    return { set, nextIndex: expr.length };
+    return finalize(expr.length);
 }
 
-function computeFirstCharSet(expr: string): { set: CharClassSet; canMatchEmpty: boolean } {
+function computeFirstCharSet(
+    expr: string,
+    caseInsensitive: boolean,
+): { set: CharClassSet; canMatchEmpty: boolean } {
     const out = createEmptyCharSet();
     let canMatchEmpty = false;
     const branches = splitTopLevelAlternations(expr);
@@ -325,7 +438,7 @@ function computeFirstCharSet(expr: string): { set: CharClassSet; canMatchEmpty: 
                 } else {
                     const cp = decodeSimpleEscapeCodePoint(branch.charAt(pos + 1));
                     if (cp !== null) {
-                        for (const [lo, hi] of foldAsciiCase(cp)) {
+                        for (const [lo, hi] of foldAsciiCase(cp, caseInsensitive)) {
                             atomSet.ranges.push([lo, hi]);
                         }
                     } else {
@@ -334,7 +447,7 @@ function computeFirstCharSet(expr: string): { set: CharClassSet; canMatchEmpty: 
                     atomEnd = pos + 2;
                 }
             } else if (ch === '[') {
-                const parsed = parseCompiledCharClassSet(branch, pos);
+                const parsed = parseCompiledCharClassSet(branch, pos, caseInsensitive);
                 mergeCharSets(atomSet, parsed.set);
                 atomEnd = parsed.nextIndex;
             } else if (ch === '(') {
@@ -360,14 +473,17 @@ function computeFirstCharSet(expr: string): { set: CharClassSet; canMatchEmpty: 
                     }
                     closeIdx += 1;
                 }
-                const inner = computeFirstCharSet(branch.slice(startInner, Math.max(startInner, closeIdx - 1)));
+                const inner = computeFirstCharSet(
+                    branch.slice(startInner, Math.max(startInner, closeIdx - 1)),
+                    caseInsensitive,
+                );
                 mergeCharSets(atomSet, inner.set);
                 atomEnd = closeIdx;
                 let optional = inner.canMatchEmpty;
                 const nextCh = branch.charAt(atomEnd);
                 if (nextCh === '?' || nextCh === '*') {
                     optional = true;
-                } else if (nextCh === '{' && branch.slice(atomEnd).startsWith('{0')) {
+                } else if (nextCh === '{' && /^\{0[,}]/.test(branch.slice(atomEnd))) {
                     optional = true;
                 }
                 mergeCharSets(out, atomSet);
@@ -382,7 +498,7 @@ function computeFirstCharSet(expr: string): { set: CharClassSet; canMatchEmpty: 
                 const cp = branch.codePointAt(pos);
                 const charLen = cp !== undefined && cp > 0xffff ? 2 : 1;
                 if (cp !== undefined) {
-                    for (const [lo, hi] of foldAsciiCase(cp)) {
+                    for (const [lo, hi] of foldAsciiCase(cp, caseInsensitive)) {
                         atomSet.ranges.push([lo, hi]);
                     }
                 }
@@ -393,7 +509,7 @@ function computeFirstCharSet(expr: string): { set: CharClassSet; canMatchEmpty: 
             const nextCh = branch.charAt(atomEnd);
             if (nextCh === '?' || nextCh === '*') {
                 optional = true;
-            } else if (nextCh === '{' && /^\{\s*0[,}]/.test(branch.slice(atomEnd))) {
+            } else if (nextCh === '{' && /^\{0[,}]/.test(branch.slice(atomEnd))) {
                 optional = true;
             }
             mergeCharSets(out, atomSet);
@@ -447,7 +563,10 @@ function unwrapSingleGroup(expr: string): string {
     return current;
 }
 
-function groupHasOverlappingAlternation(innerCompiled: string): boolean {
+function groupHasOverlappingAlternation(
+    innerCompiled: string,
+    caseInsensitive: boolean,
+): boolean {
     const branches = splitTopLevelAlternations(unwrapSingleGroup(innerCompiled));
     if (branches.length < 2) {
         return false;
@@ -457,7 +576,7 @@ function groupHasOverlappingAlternation(innerCompiled: string): boolean {
         if (branch.length === 0) {
             return true;
         }
-        const first = computeFirstCharSet(branch);
+        const first = computeFirstCharSet(branch, caseInsensitive);
         if (first.canMatchEmpty) {
             return true;
         }
@@ -469,6 +588,174 @@ function groupHasOverlappingAlternation(innerCompiled: string): boolean {
         sets.push(first.set);
     }
     return false;
+}
+
+function assertUnboundedLimits(total: number, overlap: number, pos: number): void {
+    if (total > MAX_ADJACENT_UNBOUNDED_TOTAL || overlap > MAX_ADJACENT_UNBOUNDED_OVERLAPPING) {
+        throw new PortableRegexError(
+            `Excessive adjacent unbounded quantifiers are rejected at position ${pos} (ReDoS guard).`,
+        );
+    }
+}
+
+function resetBranch(branch: UnboundedBranchState): void {
+    branch.total = 0;
+    branch.overlap = 0;
+    branch.lastSet = null;
+    branch.hasPrefixBreak = true;
+}
+
+function recordUnboundedAtom(
+    branch: UnboundedBranchState,
+    atomSet: CharClassSet,
+    pos: number,
+): void {
+    const overlapsPrev = branch.lastSet !== null && charSetsOverlap(branch.lastSet, atomSet);
+    const prevTotal = branch.total;
+    const prevOverlap = branch.overlap;
+    branch.total += 1;
+    branch.overlap = overlapsPrev ? prevOverlap + 1 : 1;
+    branch.lastSet = atomSet;
+
+    if (!branch.hasPrefixBreak) {
+        if (branch.leadingTotal === 0) {
+            branch.leadingFirstSet = atomSet;
+            branch.leadingTotal = 1;
+            branch.leadingOverlap = 1;
+        } else {
+            branch.leadingTotal += 1;
+            if (branch.leadingOverlap === prevTotal && overlapsPrev) {
+                branch.leadingOverlap += 1;
+            }
+        }
+    }
+
+    assertUnboundedLimits(branch.total, branch.overlap, pos);
+}
+
+function analyzeClosedGroup(
+    closed: GroupFrame,
+    innerCompiled: string,
+    caseInsensitive: boolean,
+): ClosedGroupAnalysis {
+    const hasOverlappingAlternation =
+        closed.hasOverlappingAlternation ||
+        groupHasOverlappingAlternation(innerCompiled, caseInsensitive);
+    let total = 0;
+    let overlap = 0;
+    let lastSet: CharClassSet | null = null;
+    let hasPrefixBreak = true;
+    let leadingTotal = 0;
+    let leadingOverlap = 0;
+    let leadingFirstSet: CharClassSet | null = null;
+
+    for (const branch of closed.branches) {
+        if (branch.total > total) {
+            total = branch.total;
+        }
+        if (branch.overlap > overlap) {
+            overlap = branch.overlap;
+        }
+        if (branch.lastSet !== null) {
+            if (lastSet === null) {
+                lastSet = createEmptyCharSet();
+            }
+            mergeCharSets(lastSet, branch.lastSet);
+        }
+        if (!branch.hasPrefixBreak) {
+            hasPrefixBreak = false;
+        }
+        if (branch.leadingTotal > leadingTotal) {
+            leadingTotal = branch.leadingTotal;
+        }
+        if (branch.leadingOverlap > leadingOverlap) {
+            leadingOverlap = branch.leadingOverlap;
+        }
+        if (branch.leadingFirstSet !== null) {
+            if (leadingFirstSet === null) {
+                leadingFirstSet = createEmptyCharSet();
+            }
+            mergeCharSets(leadingFirstSet, branch.leadingFirstSet);
+        }
+    }
+
+    return {
+        hasOverlappingAlternation,
+        total,
+        overlap,
+        lastSet,
+        hasPrefixBreak,
+        leadingTotal,
+        leadingOverlap,
+        leadingFirstSet,
+    };
+}
+
+function mergeGroupIntoBranch(
+    branch: UnboundedBranchState,
+    group: ClosedGroupAnalysis,
+    pos: number,
+): void {
+    if (branch.total > 0 && group.leadingTotal > 0) {
+        const junctionTotal = branch.total + group.leadingTotal;
+        const overlapsJunction =
+            branch.lastSet !== null &&
+            group.leadingFirstSet !== null &&
+            charSetsOverlap(branch.lastSet, group.leadingFirstSet);
+        const junctionOverlap = overlapsJunction ? branch.overlap + group.leadingOverlap : 0;
+        assertUnboundedLimits(junctionTotal, junctionOverlap, pos);
+    }
+
+    if (!group.hasPrefixBreak) {
+        if (group.total === 0) {
+            return;
+        }
+        const overlapsJunction =
+            branch.lastSet !== null &&
+            group.leadingFirstSet !== null &&
+            charSetsOverlap(branch.lastSet, group.leadingFirstSet);
+        const prevTotal = branch.total;
+        const prevOverlap = branch.overlap;
+        branch.total += group.total;
+        if (group.overlap === group.total && overlapsJunction) {
+            branch.overlap = prevOverlap + group.overlap;
+        } else {
+            branch.overlap = group.overlap;
+        }
+        branch.lastSet = group.lastSet;
+
+        if (!branch.hasPrefixBreak) {
+            if (branch.leadingTotal === 0) {
+                branch.leadingTotal = group.leadingTotal;
+                branch.leadingOverlap = group.leadingOverlap;
+                branch.leadingFirstSet = group.leadingFirstSet;
+            } else {
+                branch.leadingTotal += group.leadingTotal;
+                if (branch.leadingOverlap === prevTotal && overlapsJunction) {
+                    branch.leadingOverlap += group.leadingOverlap;
+                }
+            }
+        }
+        assertUnboundedLimits(branch.total, branch.overlap, pos);
+        return;
+    }
+
+    branch.total = group.total;
+    branch.overlap = group.overlap;
+    branch.lastSet = group.lastSet;
+    branch.hasPrefixBreak = true;
+}
+
+function getCurrentBranch(groups: readonly GroupFrame[]): UnboundedBranchState {
+    const frame = groups[groups.length - 1];
+    if (!frame) {
+        throw new PortableRegexError('Invalid regex group stack state.');
+    }
+    const branch = frame.branches[frame.branches.length - 1];
+    if (!branch) {
+        throw new PortableRegexError('Invalid regex branch stack state.');
+    }
+    return branch;
 }
 
 function parseQuantifier(pattern: string, start: number): QuantifierParseResult | null {
@@ -696,41 +983,45 @@ function markAllGroupsQuantified(groups: readonly GroupFrame[]): void {
 export function compilePortableRegex(
     pattern: string,
     maxLength: number = ENGINE_LIMITS.maxRegexPatternLength,
+    caseInsensitive: boolean = false,
 ): string {
     if (codePointLength(pattern) > maxLength) {
         throw new PortableRegexError(`Regex pattern exceeds maximum length of ${maxLength}.`);
     }
 
-    const groups: GroupFrame[] = [];
+    const groups: GroupFrame[] = [
+        {
+            hasQuantifier: false,
+            hasOverlappingAlternation: false,
+            startOffset: 0,
+            branches: [createEmptyBranchState()],
+        },
+    ];
     let output = '';
     let pos = 0;
     let lastAtom: 'none' | 'char' | 'group' | 'assertion' = 'none';
     let lastClosedGroupHadQuantifier = false;
-    let lastClosedGroupInner = '';
+    let lastClosedGroupHasOverlappingAlt = false;
+    let lastClosedGroupAnalysis: ClosedGroupAnalysis | null = null;
     let lastAtomStartOffset = 0;
-    let adjacentUnboundedCount = 0;
-    let adjacentOverlappingUnboundedCount = 0;
-    let prevUnboundedCharSet: CharClassSet | null = null;
-    let lastAtomFollowedByQuantifier = false;
 
-    const resetUnboundedRun = (): void => {
-        adjacentUnboundedCount = 0;
-        adjacentOverlappingUnboundedCount = 0;
-        prevUnboundedCharSet = null;
-    };
-
-    const flushUnquantifiedAtom = (): void => {
-        if (lastAtom !== 'none' && !lastAtomFollowedByQuantifier) {
-            resetUnboundedRun();
+    const flushUnquantifiedAtom = (atPos: number): void => {
+        if (lastAtom === 'char') {
+            resetBranch(getCurrentBranch(groups));
+        } else if (lastAtom === 'group' && lastClosedGroupAnalysis !== null) {
+            mergeGroupIntoBranch(getCurrentBranch(groups), lastClosedGroupAnalysis, atPos);
         }
-        lastAtomFollowedByQuantifier = false;
+        lastAtom = 'none';
+        lastClosedGroupHadQuantifier = false;
+        lastClosedGroupHasOverlappingAlt = false;
+        lastClosedGroupAnalysis = null;
     };
 
     while (pos < pattern.length) {
         const ch = pattern.charAt(pos);
 
         if (ch === '\\') {
-            flushUnquantifiedAtom();
+            flushUnquantifiedAtom(pos);
             if (pos + 1 >= pattern.length) {
                 throw new PortableRegexError(`Trailing backslash at position ${pos}.`);
             }
@@ -782,7 +1073,7 @@ export function compilePortableRegex(
         }
 
         if (ch === '[') {
-            flushUnquantifiedAtom();
+            flushUnquantifiedAtom(pos);
             lastAtomStartOffset = output.length;
             const cls = parseCharClass(pattern, pos);
             output += cls.output;
@@ -796,17 +1087,18 @@ export function compilePortableRegex(
         }
 
         if (ch === '(') {
-            flushUnquantifiedAtom();
+            flushUnquantifiedAtom(pos);
             if (pattern.charAt(pos + 1) === '?') {
                 if (pattern.charAt(pos + 2) === ':') {
                     output += '(?:';
                     pos += 3;
                     groups.push({
                         hasQuantifier: false,
+                        hasOverlappingAlternation: false,
                         startOffset: output.length,
+                        branches: [createEmptyBranchState()],
                     });
                     lastAtom = 'none';
-                    resetUnboundedRun();
                     continue;
                 }
                 throw new PortableRegexError(
@@ -817,43 +1109,66 @@ export function compilePortableRegex(
             pos += 1;
             groups.push({
                 hasQuantifier: false,
+                hasOverlappingAlternation: false,
                 startOffset: output.length,
+                branches: [createEmptyBranchState()],
             });
             lastAtom = 'none';
-            resetUnboundedRun();
             continue;
         }
 
         if (ch === ')') {
-            flushUnquantifiedAtom();
+            flushUnquantifiedAtom(pos);
+            if (groups.length <= 1) {
+                throw new PortableRegexError(`Unmatched ')' at position ${pos}.`);
+            }
             const closed = groups.pop();
             if (closed === undefined) {
                 throw new PortableRegexError(`Unmatched ')' at position ${pos}.`);
             }
-            lastClosedGroupInner = output.slice(closed.startOffset);
-            lastAtomStartOffset = closed.startOffset - (output.slice(Math.max(0, closed.startOffset - 3), closed.startOffset) === '(?:' ? 3 : 1);
+            const innerCompiled = output.slice(closed.startOffset);
+            const analysis = analyzeClosedGroup(closed, innerCompiled, caseInsensitive);
+            const parent = groups[groups.length - 1];
+            if (parent !== undefined) {
+                if (closed.hasQuantifier) {
+                    parent.hasQuantifier = true;
+                }
+                if (analysis.hasOverlappingAlternation) {
+                    parent.hasOverlappingAlternation = true;
+                }
+            }
+            lastAtomStartOffset =
+                closed.startOffset -
+                (output.slice(Math.max(0, closed.startOffset - 3), closed.startOffset) === '(?:'
+                    ? 3
+                    : 1);
             output += ')';
             pos += 1;
             lastAtom = 'group';
             lastClosedGroupHadQuantifier = closed.hasQuantifier;
+            lastClosedGroupHasOverlappingAlt = analysis.hasOverlappingAlternation;
+            lastClosedGroupAnalysis = analysis;
             continue;
         }
 
         if (ch === '|') {
-            flushUnquantifiedAtom();
+            flushUnquantifiedAtom(pos);
             output += '|';
             pos += 1;
+            const frame = groups[groups.length - 1];
+            if (frame !== undefined) {
+                frame.branches.push(createEmptyBranchState());
+            }
             lastAtom = 'none';
-            resetUnboundedRun();
             continue;
         }
 
         if (ch === '^' || ch === '$') {
-            flushUnquantifiedAtom();
+            flushUnquantifiedAtom(pos);
             output += ch;
             pos += 1;
             lastAtom = 'assertion';
-            resetUnboundedRun();
+            resetBranch(getCurrentBranch(groups));
             continue;
         }
 
@@ -873,7 +1188,7 @@ export function compilePortableRegex(
             if (
                 lastAtom === 'group' &&
                 q.canRepeatMultiple &&
-                groupHasOverlappingAlternation(lastClosedGroupInner)
+                lastClosedGroupHasOverlappingAlt
             ) {
                 throw new PortableRegexError(
                     `Quantified group with overlapping alternation is rejected at position ${pos} (ReDoS guard).`,
@@ -881,33 +1196,18 @@ export function compilePortableRegex(
             }
             if (q.unbounded) {
                 const atomExpr = output.slice(lastAtomStartOffset);
-                const atomFirst = computeFirstCharSet(atomExpr).set;
-                adjacentUnboundedCount += 1;
-                if (prevUnboundedCharSet && charSetsOverlap(prevUnboundedCharSet, atomFirst)) {
-                    adjacentOverlappingUnboundedCount += 1;
-                } else {
-                    adjacentOverlappingUnboundedCount = 1;
-                }
-                prevUnboundedCharSet = atomFirst;
-
-                if (
-                    adjacentUnboundedCount > MAX_ADJACENT_UNBOUNDED_TOTAL ||
-                    adjacentOverlappingUnboundedCount > MAX_ADJACENT_UNBOUNDED_OVERLAPPING
-                ) {
-                    throw new PortableRegexError(
-                        `Excessive adjacent unbounded quantifiers are rejected at position ${pos} (ReDoS guard).`,
-                    );
-                }
+                const atomFirst = computeFirstCharSet(atomExpr, caseInsensitive).set;
+                recordUnboundedAtom(getCurrentBranch(groups), atomFirst, pos);
             } else {
-                resetUnboundedRun();
+                resetBranch(getCurrentBranch(groups));
             }
             output += q.text;
             pos = q.nextIndex;
             markAllGroupsQuantified(groups);
             lastAtom = 'none';
             lastClosedGroupHadQuantifier = false;
-            lastClosedGroupInner = '';
-            lastAtomFollowedByQuantifier = true;
+            lastClosedGroupHasOverlappingAlt = false;
+            lastClosedGroupAnalysis = null;
             continue;
         }
 
@@ -915,7 +1215,7 @@ export function compilePortableRegex(
             throw new PortableRegexError(`Unmatched '}' at position ${pos}.`);
         }
 
-        flushUnquantifiedAtom();
+        flushUnquantifiedAtom(pos);
         lastAtomStartOffset = output.length;
         const cp = pattern.codePointAt(pos);
         const charLen = cp !== undefined && cp > 0xffff ? 2 : 1;
@@ -924,9 +1224,11 @@ export function compilePortableRegex(
         lastAtom = 'char';
     }
 
-    if (groups.length > 0) {
+    if (groups.length !== 1) {
         throw new PortableRegexError('Unclosed group in regex pattern.');
     }
+
+    flushUnquantifiedAtom(pos);
 
     return output;
 }
@@ -948,13 +1250,18 @@ export function testPortableRegex(
         return false;
     }
 
-    const flagStr = flags === 'i' ? 'ui' : 'u';
+    const caseInsensitive = flags === 'i';
+    const flagStr = caseInsensitive ? 'ui' : 'u';
     const cacheKey = `${flagStr}:${pattern}`;
     let regex = COMPILED_CACHE.get(cacheKey);
 
     if (regex === undefined) {
         try {
-            const compiled = compilePortableRegex(pattern);
+            const compiled = compilePortableRegex(
+                pattern,
+                ENGINE_LIMITS.maxRegexPatternLength,
+                caseInsensitive,
+            );
             regex = new RegExp(compiled, flagStr);
         } catch {
             return false;

@@ -351,6 +351,9 @@ function findCountSourceControl(): HTMLElement | null {
     const scope = rootEl.closest('form') ?? rootEl.ownerDocument ?? document;
     const matches = scope.querySelectorAll<HTMLElement>('[name]');
     for (const el of matches) {
+        if (el instanceof HTMLInputElement && el.type === 'hidden') {
+            continue;
+        }
         if (el.getAttribute('name') === sourcePath && !el.hasAttribute('disabled')) {
             return el;
         }

@@ -592,6 +592,98 @@
         "a": "abc"
       },
       "expect": false
+    },
+    {
+      "id": "rx-reject-adjacent-overlapping-3",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "a+a+a+"
+      },
+      "state": {
+        "a": "aaa"
+      },
+      "expect": false
+    },
+    {
+      "id": "rx-reject-adjacent-grouped-4",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "(a+)(b+)(c+)(d+)"
+      },
+      "state": {
+        "a": "abcd"
+      },
+      "expect": false
+    },
+    {
+      "id": "rx-alt-case-sensitive-disjoint",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "(a|A)+"
+      },
+      "state": {
+        "a": "aA"
+      },
+      "expect": true
+    },
+    {
+      "id": "rx-reject-alt-case-insensitive-overlap",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "(a|A)+",
+        "flags": "i"
+      },
+      "state": {
+        "a": "aA"
+      },
+      "expect": false
+    },
+    {
+      "id": "rx-reject-alt-optional-prefix-overlap",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "(a?b|b)+"
+      },
+      "state": {
+        "a": "bb"
+      },
+      "expect": false
+    },
+    {
+      "id": "rx-alt-negated-class-disjoint",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "([^a]|a)+"
+      },
+      "state": {
+        "a": "ba"
+      },
+      "expect": true
+    },
+    {
+      "id": "rx-reject-nested-overlapping-alt",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "((a|a)b)+"
+      },
+      "state": {
+        "a": "ab"
+      },
+      "expect": false
     }
   ]
 }
