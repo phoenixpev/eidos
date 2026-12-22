@@ -18,6 +18,9 @@ final readonly class OptionQuery
         public array $selected = [],
         public ?OptionContext $context = null,
         public ?string $locale = null,
+        public ?string $mode = null,
+        public int|string|null $parent = null,
+        public ?string $type = null,
     ) {}
 
     public function offset(): int
