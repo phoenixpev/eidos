@@ -179,12 +179,14 @@ function focusParentUploadItem(): void {
 }
 
 watch(normalizedState, (next, prev) => {
-    if (next === 'scanning' && prev === 'scan_failed') {
+    if (prev === 'scan_failed' && next !== 'scan_failed') {
+        const active = typeof document !== 'undefined' ? document.activeElement : null;
         const focusedInside =
+            active instanceof Node && Boolean(rootEl.value?.contains(active));
+        const focusLost =
             typeof document !== 'undefined' &&
-            document.activeElement instanceof Node &&
-            Boolean(rootEl.value?.contains(document.activeElement));
-        const shouldFocus = awaitingScanningFocus || focusedInside;
+            (!active || active === document.body || active === document.documentElement);
+        const shouldFocus = focusedInside || (awaitingScanningFocus && focusLost);
         awaitingScanningFocus = false;
         if (shouldFocus) {
             void nextTick(focusParentUploadItem);

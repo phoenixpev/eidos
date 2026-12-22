@@ -106,6 +106,9 @@ describe('useUploadStatus', () => {
         // Oversize quarantined files must map to polite 'rejected', not assertive malware 'infected'.
         expect(deriveUploadItemState('quarantined', { status: 'unscannable' })).toBe('rejected');
         expect(deriveUploadItemState('scan_failed', { status: 'error' })).toBe('scan_failed');
+        // Quarantine-copy double-fault (scan_failed + scan.status: infected) must still derive 'infected'.
+        expect(deriveUploadItemState('scan_failed', { status: 'infected' })).toBe('infected');
+        expect(deriveUploadItemState('uploaded', { status: 'infected' })).toBe('infected');
         expect(deriveUploadItemState('rejected', { status: 'unscannable' })).toBe('rejected');
         expect(deriveUploadItemState('expired', null)).toBe('error');
         expect(deriveUploadItemState('deleted', null)).toBe('error');
@@ -801,6 +804,43 @@ describe('useUploadStatus', () => {
         expect(failState.timedOut.value).toBe(false);
         expect(failState.polling.value).toBe(true);
         failScope.stop();
+
+        // Branch 4: timedOut -> Retry -> pollOnce returns scan_failed + infected -> stays infected without POST /rescan.
+        fetchMock.mockReset();
+        fetchMock.mockResolvedValueOnce(
+            makeJsonResponse(
+                makeStatusResponse('scan_failed', {
+                    scan: { status: 'infected', message: 'Threat detected.' },
+                }),
+            ),
+        );
+        const infectedScope = effectScope();
+        const infectedState = infectedScope.run(() =>
+            useUploadStatus({
+                statusEndpoint: '/_form-builder/demo/uploads/temp/tmp_to_infected/status',
+                rescanEndpoint: '/_form-builder/demo/uploads/temp/tmp_to_infected/rescan',
+                initialStatus: 'scanning',
+                pollInitialMs: 1000,
+                pollMaxMs: 5000,
+                timeoutSeconds: 1,
+            }),
+        );
+        if (!infectedState) {
+            throw new Error('Expected composable state');
+        }
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(infectedState.timedOut.value).toBe(true);
+
+        const infectedOk = await infectedState.rescan();
+        expect(infectedOk).toBe(true);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(fetchMock.mock.calls[0]?.[1]?.method).toBe('GET');
+        expect(infectedState.status.value).toBe('scan_failed');
+        expect(infectedState.itemState.value).toBe('infected');
+        expect(infectedState.timedOut.value).toBe(false);
+        expect(infectedState.rescanBlocked.value).toBe(false);
+        expect(infectedState.polling.value).toBe(false);
+        infectedScope.stop();
     });
 
     it('sets rescanBlocked on 409 rescan_not_allowed, dedups concurrent rescan() calls, and resets rescanning on dispose()', async () => {
