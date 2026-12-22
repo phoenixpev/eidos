@@ -1,6 +1,6 @@
 import { mount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { defineComponent, effectScope, h, nextTick, ref } from 'vue';
+import { defineComponent, effectScope, h, nextTick, ref, toRaw } from 'vue';
 import FormProvider from '@/components/core/FormProvider.vue';
 import CalculatedField, {
     type CalculatedFieldProps,
@@ -540,7 +540,7 @@ describe('useRepeaterCount', () => {
 
         expect(setRowsCalls).toEqual([{ len: 2, meta: { source: 'system' } }]);
         expect(recordImmediate).not.toHaveBeenCalled();
-        expect(rows.value[0]).toBe(firstRow);
+        expect(toRaw(rows.value[0])).toBe(firstRow);
 
         // Idle blur with no pending debounce timer does not call setRows.
         ctrl.onSourceBlur();
