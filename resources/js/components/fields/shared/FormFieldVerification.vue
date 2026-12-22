@@ -206,7 +206,11 @@ watch(
         }
         if (nextStatus === 'locked') {
             await nextTick();
-            lockedNoticeRef.value?.focus();
+            if (lockedNoticeRef.value) {
+                lockedNoticeRef.value.focus();
+            } else {
+                codeContainerRef.value?.focus();
+            }
             return;
         }
         if (nextStatus === 'verified' && ctrl.verificationToken.value) {
@@ -331,7 +335,8 @@ defineExpose({
             v-else-if="isCodeEntryVisible"
             data-slot="verification-code"
             ref="codeContainer"
-            class="space-y-3 rounded-[var(--radius-fb-card)] border border-fb-border-subtle bg-fb-surface-muted p-3"
+            tabindex="-1"
+            class="space-y-3 rounded-[var(--radius-fb-card)] border border-fb-border-subtle bg-fb-surface-muted p-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
             @keydown.enter="handleContainerEnter"
         >
             <p class="text-sm text-fb-foreground">

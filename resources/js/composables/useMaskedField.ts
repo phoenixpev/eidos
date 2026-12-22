@@ -35,12 +35,14 @@ export interface MaskedValue {
 }
 
 export interface MaskedFieldConfig {
-    display: string;
-    maskToken: string;
+    display: string | null;
+    maskToken: string | null;
     revealable: boolean;
     reasonRequired: boolean;
     remaskAfterSeconds: number;
     hasValue: boolean;
+    revealEndpointTemplate?: string | null;
+    reasonMode?: 'none' | 'optional' | 'required';
     reasonMinLength?: number;
     maxExtensions?: number;
 }

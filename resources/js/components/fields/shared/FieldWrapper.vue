@@ -1,3 +1,14 @@
+<script lang="ts">
+import { defineAsyncComponent } from 'vue';
+
+const AsyncFormFieldVerification = defineAsyncComponent(
+    () => import('./FormFieldVerification.vue'),
+);
+const AsyncFormMaskedValue = defineAsyncComponent(
+    () => import('./FormMaskedValue.vue'),
+);
+</script>
+
 <script setup lang="ts">
 import { Link } from '@inertiajs/vue3';
 import {
@@ -13,7 +24,6 @@ import {
 } from 'reka-ui';
 import {
     computed,
-    defineAsyncComponent,
     inject,
     nextTick,
     onBeforeUnmount,
@@ -59,13 +69,6 @@ import type {
     ReviewCommentStatus,
 } from '../../../types';
 import FieldReviewBadge from './FieldReviewBadge.vue';
-
-const AsyncFormFieldVerification = defineAsyncComponent(
-    () => import('./FormFieldVerification.vue'),
-);
-const AsyncFormMaskedValue = defineAsyncComponent(
-    () => import('./FormMaskedValue.vue'),
-);
 
 interface ViewMaskedEventBridge {
     onRevealed: (payload: FieldRevealedEventPayload) => void;
@@ -206,8 +209,18 @@ watch(maskedValuePayload, (next, prev) => {
     }
 });
 
-const isMaskedDisplayActive = computed<boolean>(
-    () => Boolean(maskedConfig.value || maskedValuePayload.value || preservedMaskedPayload.value),
+const isMaskedDisplayActive = computed<boolean>(() =>
+    Boolean(
+        maskedValuePayload.value ||
+            preservedMaskedPayload.value ||
+            (!rowScope.value && maskedConfig.value),
+    ),
+);
+const effectiveHasValue = computed<boolean>(
+    () =>
+        maskedValuePayload.value !== null ||
+        preservedMaskedPayload.value !== null ||
+        (!rowScope.value && (maskedConfig.value?.hasValue ?? false)),
 );
 const resolvedMaskToken = computed<string | null>(
     () =>
@@ -228,11 +241,23 @@ const resolvedRevealEndpoint = computed<string | null>(() => {
     if (typeof fromMasked === 'string' && fromMasked.length > 0) {
         return fromMasked;
     }
+    const template = maskedConfig.value?.revealEndpointTemplate;
+    if (typeof template === 'string' && template.length > 0) {
+        const encodedPath = encodeURIComponent(concretePath.value);
+        return template
+            .replace(/__FIELD_PATH__/g, encodedPath)
+            .replace(/\{path\}/g, encodedPath);
+    }
     const fromProps = props.field.props.revealEndpoint;
     return typeof fromProps === 'string' && fromProps.length > 0 ? fromProps : null;
 });
+const resolvedReasonRequired = computed<boolean>(() =>
+    maskedConfig.value?.reasonMode
+        ? maskedConfig.value.reasonMode === 'required'
+        : (maskedConfig.value?.reasonRequired ?? false),
+);
 const isEditableMasked = computed<boolean>(
-    () => !props.readonly && !props.disabled && runtime?.schema.value.mode !== 'view',
+    () => !props.readonly && !props.disabled && runtime?.schema?.value?.mode !== 'view',
 );
 
 function handleFieldRevealed(payload: FieldRevealedEventPayload): void {
@@ -259,10 +284,13 @@ function handleMaskedEditInput(value: string): void {
 
 function handleMaskedCancelChange(): void {
     isMaskedEditing.value = false;
-    if (preservedMaskedPayload.value && runtime && typeof runtime.setValue === 'function') {
-        runtime.setValue(concretePath.value, { ...preservedMaskedPayload.value }, props.field, {
-            source: 'system',
-        });
+    if (runtime && typeof runtime.setValue === 'function') {
+        runtime.setValue(
+            concretePath.value,
+            preservedMaskedPayload.value ? { ...preservedMaskedPayload.value } : null,
+            props.field,
+            { source: 'system' },
+        );
     }
 }
 
@@ -270,7 +298,7 @@ const showFieldVerification = computed<boolean>(
     () =>
         Boolean(props.field.verification) &&
         !props.readonly &&
-        runtime?.schema.value.mode !== 'view' &&
+        runtime?.schema?.value?.mode !== 'view' &&
         !isMaskedDisplayActive.value,
 );
 const verificationFieldValue = computed<string>(() => {
@@ -1401,17 +1429,17 @@ async function handleCopy(): Promise<void> {
                     :display="resolvedMaskedDisplay"
                     :mask-token="resolvedMaskToken"
                     :reveal-endpoint="resolvedRevealEndpoint"
-                    :context-token="runtime?.contextToken.value ?? null"
+                    :context-token="runtime?.contextToken?.value ?? null"
                     :revealable="maskedConfig?.revealable ?? true"
-                    :has-value="maskedConfig?.hasValue ?? true"
-                    :reason-required="maskedConfig?.reasonRequired ?? false"
+                    :has-value="effectiveHasValue"
+                    :reason-required="resolvedReasonRequired"
                     :reason-min-length="maskedConfig?.reasonMinLength"
                     :remask-after-seconds="maskedConfig?.remaskAfterSeconds"
                     :max-extensions="maskedConfig?.maxExtensions"
                     :editable="isEditableMasked"
                     :copyable="props.field.copyable"
                     :input-id="id"
-                    :labelled-by="labelId"
+                    :labelled-by="!useFieldset && showHeaderLabel ? labelId : undefined"
                     :described-by="describedBy"
                     :invalid="hasError ? 'true' : undefined"
                     :required="required ? 'true' : undefined"
@@ -1524,7 +1552,7 @@ async function handleCopy(): Promise<void> {
                 :field-label="resolvedLabel"
                 :verification="props.field.verification"
                 :value="verificationFieldValue"
-                :context-token="runtime?.contextToken.value ?? null"
+                :context-token="runtime?.contextToken?.value ?? null"
                 :hint-id="resolvedHint ? hintId : undefined"
                 :disabled="props.disabled || props.readonly"
                 :get-bot-payload="verificationGetBotPayload"

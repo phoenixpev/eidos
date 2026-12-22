@@ -184,10 +184,17 @@ function handleTogglePasswordVisibility(): void {
     showPassword.value = !showPassword.value;
 }
 
+function maybeLoadBotOnInteraction(): void {
+    if (props.bot?.enabled.value && props.bot.loadMode?.value === 'interaction') {
+        void props.bot.load();
+    }
+}
+
 function handlePasswordInput(event: Event): void {
     if (controller.pending.value || controller.isLockedOut.value) {
         return;
     }
+    maybeLoadBotOnInteraction();
     const target = event.target;
     if (target instanceof HTMLInputElement) {
         passwordValue.value = target.value;
@@ -201,6 +208,7 @@ function handleResendEmailInput(event: Event): void {
     if (controller.resendPending.value) {
         return;
     }
+    maybeLoadBotOnInteraction();
     const target = event.target;
     if (target instanceof HTMLInputElement) {
         resendEmail.value = target.value;
