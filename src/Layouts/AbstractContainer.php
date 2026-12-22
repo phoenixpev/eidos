@@ -12,10 +12,13 @@ use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Enums\ClearWhenHidden;
 use Eidos\Forms\Enums\SoftValidationMode;
+use Eidos\Forms\Fields\Traits\HasPrivacy;
 use InvalidArgumentException;
 
 abstract class AbstractContainer implements ContainerContract
 {
+    use HasPrivacy;
+
     protected string $name = '';
 
     protected ?string $path = null;

@@ -53,7 +53,7 @@ final class PartialSubmissionsPrivacyResource implements RetainableResourceContr
         return self::RESOURCE_NAME;
     }
 
-    public function defaultPolicy(): ?RetentionPolicy
+    public function defaultPolicy(): RetentionPolicy
     {
         $ttlDays = 14;
         if ($this->container->bound('config')) {

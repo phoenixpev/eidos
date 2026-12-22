@@ -4,15 +4,22 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Http\Middleware;
 
+use Carbon\CarbonImmutable;
 use Closure;
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Exceptions\InvalidTenantContextException;
+use Eidos\Forms\FormBuilderRegistry;
+use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Support\ContextSigner;
+use Eidos\Forms\Support\ContextTokenPayload;
 use Eidos\Forms\Support\FormErrorCode;
 use Eidos\Forms\Support\TenantContext;
+use Illuminate\Container\Container as IlluminateContainer;
+use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Route;
+use ReflectionClass;
 use Symfony\Component\HttpFoundation\Response;
 
 final class VerifyFormContextToken
@@ -49,17 +56,50 @@ final class VerifyFormContextToken
 
         $token = $this->extractToken($request);
         $allowSchemaLoad = $purpose === 'schema_load';
+        $allowLocked = $purpose === 'allow_locked';
 
         try {
-            $payload = ContextSigner::verify(
-                token: $token,
-                request: $request,
-                expectedFormKey: $formKey,
-                allowSchemaLoad: $allowSchemaLoad,
-                expectedTenantId: $expectedTenantId,
-                allowPreview: true,
-            );
-        } catch (InvalidContextTokenException) {
+            if ($purpose === 'refresh') {
+                $payload = ContextSigner::verifyForRefreshWithResolvers(
+                    token: $token,
+                    expectedFormId: $formKey,
+                    expectedFormClassResolver: fn (ContextTokenPayload $candidate): ?string => $this->resolveExpectedFormClass($formKey, $candidate),
+                    expectedOwnerKeyResolver: static fn (ContextTokenPayload $candidate): string => str_starts_with($candidate->ownerKey, ContextSigner::GUEST_LINK_PREFIX)
+                        ? $candidate->ownerKey
+                        : ContextSigner::resolveOwnerKey($request),
+                    expectedTenantId: $expectedTenantId,
+                    graceMinutes: $this->refreshGraceMinutes(),
+                    request: $request,
+                    reportPreviewReadOnly: true,
+                );
+            } else {
+                $payload = ContextSigner::verify(
+                    token: $token,
+                    request: $request,
+                    expectedFormKey: $formKey,
+                    allowSchemaLoad: $allowSchemaLoad,
+                    expectedTenantId: $expectedTenantId,
+                    allowPreview: true,
+                    allowLocked: $allowLocked,
+                );
+            }
+        } catch (InvalidContextTokenException $exception) {
+            if ($exception->errorCode === 'context_user_mismatch') {
+                return $this->userMismatchResponse();
+            }
+
+            if ($exception->errorCode === FormErrorCode::AccessLocked->value) {
+                return $this->accessLockedResponse();
+            }
+
+            if ($exception->errorCode === FormErrorCode::ContextTokenExpired->value) {
+                return $this->contextExpiredResponse();
+            }
+
+            if ($exception->errorCode === FormErrorCode::PreviewTokenReadOnly->value) {
+                return $this->previewReadOnlyResponse();
+            }
+
             return $this->invalidContextResponse();
         }
 
@@ -73,7 +113,13 @@ final class VerifyFormContextToken
 
         $request->attributes->set(self::CONTEXT_ATTRIBUTE, $payload);
 
-        return $next($request);
+        $response = $next($request);
+
+        if ($request->hasSession() && ! $response->headers->has('X-Form-Session-Expires')) {
+            $response->headers->set('X-Form-Session-Expires', $this->sessionExpiresAtIso());
+        }
+
+        return $response;
     }
 
     private function extractToken(Request $request): string
@@ -138,5 +184,103 @@ final class VerifyFormContextToken
             'code' => FormErrorCode::PreviewTokenReadOnly->value,
             'message' => $message,
         ], Response::HTTP_FORBIDDEN);
+    }
+
+    private function userMismatchResponse(): JsonResponse
+    {
+        $key = 'form-builder::form-builder.errors.context_user_mismatch';
+        $translated = trans($key);
+        $message = is_string($translated) && $translated !== '' && $translated !== $key
+            ? $translated
+            : 'Your account changed while this form was open. Please reload before continuing.';
+
+        return new JsonResponse([
+            'error' => 'context_user_mismatch',
+            'code' => 'context_user_mismatch',
+            'message' => $message,
+        ], Response::HTTP_CONFLICT);
+    }
+
+    private function accessLockedResponse(): JsonResponse
+    {
+        $key = 'form-builder::form-builder.errors.access_locked';
+        $translated = trans($key);
+        $message = is_string($translated) && $translated !== '' && $translated !== $key
+            ? $translated
+            : 'This form is currently locked.';
+
+        return new JsonResponse([
+            'error' => FormErrorCode::AccessLocked->value,
+            'code' => FormErrorCode::AccessLocked->value,
+            'message' => $message,
+        ], Response::HTTP_FORBIDDEN);
+    }
+
+    private function contextExpiredResponse(): JsonResponse
+    {
+        $key = 'form-builder::form-builder.errors.context_token_expired';
+        $translated = trans($key);
+        $message = is_string($translated) && $translated !== '' && $translated !== $key
+            ? $translated
+            : 'The form context token has expired and can no longer be refreshed.';
+
+        return new JsonResponse([
+            'error' => FormErrorCode::ContextTokenExpired->value,
+            'code' => FormErrorCode::ContextTokenExpired->value,
+            'message' => $message,
+        ], Response::HTTP_FORBIDDEN);
+    }
+
+    /**
+     * @return class-string<AbstractForm>|null
+     */
+    private function resolveExpectedFormClass(string $formKey, ContextTokenPayload $candidate): ?string
+    {
+        $container = IlluminateContainer::getInstance();
+        if ($container->bound(FormBuilderRegistry::class)) {
+            $forms = $container->make(FormBuilderRegistry::class)->all();
+            if (array_key_exists($formKey, $forms)) {
+                return $forms[$formKey];
+            }
+        }
+
+        if (
+            class_exists($candidate->formClass)
+            && is_subclass_of($candidate->formClass, AbstractForm::class)
+            && (new ReflectionClass($candidate->formClass))->isInstantiable()
+        ) {
+            return $candidate->formClass;
+        }
+
+        return null;
+    }
+
+    private function refreshGraceMinutes(): int
+    {
+        $container = IlluminateContainer::getInstance();
+        $config = $container->bound('config') ? $container->make('config') : null;
+        $raw = $config instanceof ConfigRepository
+            ? $config->get('form-builder.security.refresh_grace_minutes', 60)
+            : 60;
+
+        return is_int($raw)
+            ? max(0, $raw)
+            : (is_numeric($raw) ? max(0, (int) $raw) : 60);
+    }
+
+    private function sessionExpiresAtIso(): string
+    {
+        $container = IlluminateContainer::getInstance();
+        $config = $container->bound('config') ? $container->make('config') : null;
+        $rawLifetime = $config instanceof ConfigRepository
+            ? $config->get('session.lifetime', 120)
+            : 120;
+        $minutes = is_int($rawLifetime) && $rawLifetime > 0
+            ? $rawLifetime
+            : (is_numeric($rawLifetime) && (int) $rawLifetime > 0 ? (int) $rawLifetime : 120);
+
+        return CarbonImmutable::now('UTC')
+            ->addMinutes($minutes)
+            ->toIso8601ZuluString();
     }
 }

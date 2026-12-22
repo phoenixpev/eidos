@@ -657,8 +657,8 @@ it('checks every ancestor directory for symlinks in SchemaSnapshotAssertion even
     }
 });
 
-it('locks all 12 PiiCategory enum cases and HasPrivacy fluent API on AbstractField', function (): void {
-    $expected = [
+it('locks all 22 PiiCategory enum cases including the original 12 and HasPrivacy fluent API on AbstractField', function (): void {
+    $expectedOriginal = [
         'name',
         'email',
         'phone',
@@ -673,9 +673,28 @@ it('locks all 12 PiiCategory enum cases and HasPrivacy fluent API on AbstractFie
         'other',
     ];
 
+    $expectedAll = [
+        ...$expectedOriginal,
+        'online_identifier',
+        'demographic',
+        'date_of_birth',
+        'criminal_record',
+        'genetic',
+        'racial_ethnic_origin',
+        'political_opinion',
+        'religious_belief',
+        'trade_union',
+        'sex_life_orientation',
+    ];
+
     $cases = PiiCategory::cases();
-    expect($cases)->toHaveCount(12);
-    expect(array_map(static fn (PiiCategory $case): string => $case->value, $cases))->toBe($expected);
+    $values = array_map(static fn (PiiCategory $case): string => $case->value, $cases);
+    expect($cases)->toHaveCount(22);
+    expect($values)->toBe($expectedAll);
+    foreach ($expectedOriginal as $original) {
+        expect($values)->toContain($original);
+    }
+    expect(PiiCategory::Credential->value)->toBe('credential');
     expect(PiiCategory::PostalAddress->value)->toBe('postal_address');
     expect(PiiCategory::PreciseLocation->value)->toBe('precise_location');
 

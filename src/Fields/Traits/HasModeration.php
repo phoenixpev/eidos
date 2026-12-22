@@ -31,21 +31,21 @@ trait HasModeration
         $resolvedCategories = FieldModerationConfig::normalizeCategories($categories);
         $resolvedUsing = $using !== null
             ? FieldModerationConfig::normalizeDrivers($using)
-            : ($existing?->using ?? ['wordlist']);
-        $resolvedThreshold = $threshold ?? ($existing?->threshold ?? 0.7);
+            : ($existing->using ?? ['wordlist']);
+        $resolvedThreshold = $threshold ?? ($existing->threshold ?? 0.7);
 
         $this->moderationDisabled = false;
         $this->moderationConfig = new FieldModerationConfig(
             categories: $resolvedCategories,
             defaultAction: $resolvedAction,
-            categoryActions: $existing?->categoryActions ?? [],
+            categoryActions: $existing->categoryActions ?? [],
             threshold: $resolvedThreshold,
             using: $resolvedUsing,
             live: $live,
-            liveRemote: $existing?->liveRemote ?? false,
-            allowRemote: $existing?->allowRemote ?? false,
-            messages: $existing?->messages ?? [],
-            warnMode: $existing?->warnMode ?? SoftValidationMode::Informational,
+            liveRemote: $existing->liveRemote ?? false,
+            allowRemote: $existing->allowRemote ?? false,
+            messages: $existing->messages ?? [],
+            warnMode: $existing->warnMode ?? SoftValidationMode::Informational,
             disabled: false,
             explicit: true,
         );
@@ -202,12 +202,12 @@ trait HasModeration
 
     public function shouldLiveRemoteModerate(): bool
     {
-        return $this->moderationConfig?->liveRemote ?? false;
+        return $this->moderationConfig->liveRemote ?? false;
     }
 
     public function allowsRemoteModeration(): bool
     {
-        return $this->moderationConfig?->allowRemote ?? false;
+        return $this->moderationConfig->allowRemote ?? false;
     }
 
     public function getModerationWarnMode(): ?SoftValidationMode

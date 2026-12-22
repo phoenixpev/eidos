@@ -6,7 +6,14 @@ namespace Eidos\Forms;
 
 use Carbon\CarbonImmutable;
 use DateTimeInterface;
+use Eidos\Forms\Access\FormAccessContext;
+use Eidos\Forms\Access\InvitationAccessGate;
+use Eidos\Forms\Access\InvitationManager;
+use Eidos\Forms\Access\PasswordAccessGate;
 use Eidos\Forms\Availability\AvailabilityGuard;
+use Eidos\Forms\BotDetection\BotDetectionContext;
+use Eidos\Forms\BotDetection\BotDetectionGuard;
+use Eidos\Forms\BotDetection\BotDetectionStack;
 use Eidos\Forms\Broadcasting\PresenceChannelAuthorizer;
 use Eidos\Forms\Caching\CompiledSchemaBlueprint;
 use Eidos\Forms\Caching\SchemaCache;
@@ -18,6 +25,7 @@ use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\OptionProviderContract;
+use Eidos\Forms\Contracts\PiiCategoryContract;
 use Eidos\Forms\Contracts\SchemaArchiveContract;
 use Eidos\Forms\DataProviders\OptionContext;
 use Eidos\Forms\Drivers\Autosave\AutosaveKey;
@@ -26,6 +34,8 @@ use Eidos\Forms\Drivers\Draft\DraftKey;
 use Eidos\Forms\Drivers\Draft\DraftManager;
 use Eidos\Forms\Drivers\Draft\DraftRecord;
 use Eidos\Forms\Drivers\Schema\PhpSchemaDriver;
+use Eidos\Forms\Duplicates\DuplicateCheck;
+use Eidos\Forms\Duplicates\DuplicateDetectionService;
 use Eidos\Forms\Enums\ClearWhenHidden;
 use Eidos\Forms\Enums\Density;
 use Eidos\Forms\Enums\FormLayout;
@@ -53,8 +63,14 @@ use Eidos\Forms\Layouts\Block;
 use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
+use Eidos\Forms\Moderation\FieldModerationConfig;
 use Eidos\Forms\Persistence\EloquentPersister;
 use Eidos\Forms\Persistence\OptimisticLockGuard;
+use Eidos\Forms\Privacy\Masking\MaskedValue;
+use Eidos\Forms\Privacy\Masking\MaskTokenService;
+use Eidos\Forms\Privacy\Masking\RevealReason;
+use Eidos\Forms\Privacy\Masking\RevealService;
+use Eidos\Forms\Privacy\PrivacyDefaultsResolver;
 use Eidos\Forms\Security\InertiaHistoryEncryptor;
 use Eidos\Forms\Security\SpamGuard;
 use Eidos\Forms\Support\CapabilityAllowlistCollector;
@@ -67,6 +83,8 @@ use Eidos\Forms\Support\PathResolver;
 use Eidos\Forms\Support\SchemaDefinitionResolver;
 use Eidos\Forms\Support\SchemaHasher;
 use Eidos\Forms\Support\TenantContext;
+use Eidos\Forms\Verification\FieldVerificationConfig;
+use Eidos\Forms\Verification\VerificationService;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Container\Container;
@@ -165,6 +183,156 @@ final class SchemaSerializer
         $featureScope = $effective['featureScope'];
         $featurePrunedPaths = $effective['prunedPaths'];
         $routePrefix = trim($config->getRoutePrefix(), '/');
+        $now = Carbon::now()->getTimestamp();
+        $ttlMinutes = $this->contextTtlMinutes();
+        $tokenIdempotencyKey = (string) Str::uuid();
+        $authHash = $request !== null ? ContextSigner::computeAuthHash($request) : null;
+        $invitationId = null;
+        $grantedInvitation = null;
+        $grantedInvitationGate = null;
+
+        // Evaluate E05 access gates BEFORE hydrating drafts, initialValues, or schema nodes.
+        $accessGates = $config->getAccessGates();
+        if ($accessGates !== [] && $request !== null) {
+            $accessContext = new FormAccessContext(
+                formKey: $formId,
+                tenantId: $tenantId,
+                request: $request,
+                user: $request->user() instanceof Authenticatable ? $request->user() : null,
+                form: $form,
+            );
+
+            foreach ($accessGates as $gate) {
+                $gateState = $gate->resolve($accessContext);
+                if (! $gateState->isGranted()) {
+                    $tokenExpiresAt = $now + ($ttlMinutes * 60);
+                    $lockedToken = ContextSigner::issue(new ContextTokenPayload(
+                        v: 1,
+                        purpose: 'form',
+                        formClass: $form::class,
+                        formId: $formId,
+                        version: $driverVersion,
+                        subjectType: $subjectType,
+                        subjectId: $subjectId,
+                        tenantId: $tenantId,
+                        ownerKey: $tokenOwnerKey,
+                        idempotencyKey: $tokenIdempotencyKey,
+                        optimisticLockHash: null,
+                        allowedProviders: [],
+                        allowedUploads: [],
+                        issuedAt: $now,
+                        expiresAt: $tokenExpiresAt,
+                        meta: [],
+                        authHash: $authHash,
+                        locked: true,
+                    ));
+
+                    $descriptor = $gate->lockedDescriptor($accessContext);
+                    $defaultTitle = $gate instanceof InvitationAccessGate ? 'Invitation required' : 'Access restricted';
+                    $defaultMessage = $gate instanceof InvitationAccessGate
+                        ? 'A valid invitation link is required to access this form.'
+                        : 'Enter the access password to continue.';
+
+                    $accessPayload = [
+                        'state' => $gateState->status->value,
+                        'gate' => $gate->key(),
+                        'reason' => $gateState->reason,
+                        'title' => is_string($descriptor['title'] ?? null) && $descriptor['title'] !== '' ? $descriptor['title'] : $defaultTitle,
+                        'message' => is_string($descriptor['message'] ?? null) && $descriptor['message'] !== '' ? $descriptor['message'] : $defaultMessage,
+                    ];
+
+                    if (isset($descriptor['lockedUntil']) && is_string($descriptor['lockedUntil'])) {
+                        $accessPayload['lockedUntil'] = $descriptor['lockedUntil'];
+                    }
+
+                    if ($gate instanceof PasswordAccessGate) {
+                        $accessPayload['unlockEndpoint'] = $this->routeUrl($routePrefix, "{$formId}/access/unlock");
+                    }
+
+                    if ($gate instanceof InvitationAccessGate && $gate->allowsSelfServiceResend()) {
+                        $accessPayload['invitationResendEndpoint'] = $this->routeUrl($routePrefix, "{$formId}/invitations/resend");
+                    }
+
+                    $lockedPayload = [
+                        'id' => $formId,
+                        'version' => $driverVersion,
+                        'schemaFormat' => 1,
+                        'contextRefreshEndpoint' => $this->resolveContextRefreshEndpoint($routePrefix, $formId),
+                        'contextToken' => $lockedToken,
+                        'errorBag' => $form->errorBag(),
+                        'mode' => $config->getMode()->value,
+                        'endpoint' => [
+                            'url' => $config->getEndpointUrl(),
+                            'method' => $config->getEndpointMethod(),
+                        ],
+                        'ui' => [
+                            'theme' => $config->getTheme()->value,
+                            'density' => $config->getDensity()->value,
+                            'columns' => $config->getColumns(),
+                            'gap' => $config->getGap(),
+                            'labelPosition' => $config->getLabelPosition()->value,
+                            'showProgress' => false,
+                            'dirtyGuard' => false,
+                            'clearWhenHidden' => $config->getClearWhenHidden()->value,
+                            'timezone' => $config->getTimezone(),
+                            'wizardNavigation' => $config->getWizardNavigation()->value,
+                            'errorDisplay' => $config->getErrorDisplay(),
+                            'modal' => $config->getModal(),
+                            'shortcuts' => $config->getShortcuts(),
+                            'layout' => $config->getLayout()->value,
+                            'splitPreview' => $config->getSplitPreview(),
+                            'outlineSidebar' => $config->getOutlineSidebar(),
+                            'filter' => $config->getFilter(),
+                            'bulkEdit' => $config->getBulkEdit(),
+                            'conversational' => $config->getConversational(),
+                            'history' => $config->getHistoryConfig(),
+                        ],
+                        'initialValues' => new stdClass,
+                        'readOnlyValues' => new stdClass,
+                        'deprecatedFields' => new stdClass,
+                        'computedVariables' => [],
+                        'schema' => [],
+                        'actions' => ['position' => 'right', 'align' => 'end', 'items' => []],
+                        'access' => $accessPayload,
+                        'session' => $this->serializeSessionSchema($config, $routePrefix, $formId, $request, $authHash, []),
+                    ];
+
+                    $botEndpoint = $gate instanceof PasswordAccessGate ? 'access_unlock' : 'invitation_resend';
+                    if (
+                        ($gate instanceof PasswordAccessGate && $gate->requiresBotToken($accessContext))
+                        || ($gate instanceof InvitationAccessGate && $gate->allowsSelfServiceResend())
+                    ) {
+                        $lockedBot = $this->serializeBotDetection(
+                            form: $form,
+                            config: $config,
+                            request: $request,
+                            routePrefix: $routePrefix,
+                            formId: $formId,
+                            tenantId: $tenantId,
+                            idempotencyKey: $tokenIdempotencyKey,
+                            ttlSeconds: $ttlMinutes * 60,
+                            endpoint: $botEndpoint,
+                        );
+                        if ($lockedBot !== null) {
+                            $lockedPayload['botDetection'] = $lockedBot;
+                        }
+                    }
+
+                    return $lockedPayload;
+                }
+
+                if ($gate instanceof InvitationAccessGate) {
+                    $claimId = $gateState->grantClaims['invitation_id'] ?? null;
+                    if (is_string($claimId) && $claimId !== '') {
+                        $invitationId = $claimId;
+                        $grantedInvitationGate = $gate;
+                        if ($this->container->bound(InvitationManager::class)) {
+                            $grantedInvitation = $this->container->make(InvitationManager::class)->findById($claimId, $formId, $tenantId);
+                        }
+                    }
+                }
+            }
+        }
 
         $blueprint = $this->resolveCompiledBlueprint($form, $config, $rawNodes, $driverVersion, $driverFingerprint);
         $computedVariables = $blueprint !== null
@@ -208,9 +376,29 @@ final class SchemaSerializer
                 : []);
         $modelData = $form->beforeFill($modelData);
 
+        if ($grantedInvitation !== null && $grantedInvitationGate->getPrefillMap() !== []) {
+            $invitationManager = $this->container->make(InvitationManager::class);
+            $modelData = $invitationManager->applyPrefill(
+                input: $modelData,
+                invitation: $grantedInvitation,
+                prefillMap: $grantedInvitationGate->getPrefillMap(),
+                lockPrefilled: $grantedInvitationGate->shouldLockPrefilled(),
+            );
+        }
+
         $initialValues = $this->mergeArraysRecursive($defaults, $modelData);
         if ($resolvedDraftOverride !== null) {
             $initialValues = $this->mergeArraysRecursive($initialValues, $resolvedDraftOverride);
+        }
+
+        if ($grantedInvitation !== null && $grantedInvitationGate->shouldLockPrefilled() && $grantedInvitationGate->getPrefillMap() !== []) {
+            $invitationManager = $this->container->make(InvitationManager::class);
+            $initialValues = $invitationManager->applyPrefill(
+                input: $initialValues,
+                invitation: $grantedInvitation,
+                prefillMap: $grantedInvitationGate->getPrefillMap(),
+                lockPrefilled: true,
+            );
         }
 
         $initialValues = $form->afterFill($initialValues);
@@ -228,8 +416,10 @@ final class SchemaSerializer
         /** @var list<string> $unauthorizedPaths */
         $unauthorizedPaths = $featurePrunedPaths;
 
-        $now = Carbon::now()->getTimestamp();
-        $ttlMinutes = $this->contextTtlMinutes();
+        /** @var list<string> $lockedPrefillPaths */
+        $lockedPrefillPaths = ($grantedInvitation !== null && $grantedInvitationGate->shouldLockPrefilled())
+            ? array_values($grantedInvitationGate->getPrefillMap())
+            : [];
 
         $serializedSchema = $this->serializeNodes(
             nodes: $nodes,
@@ -262,6 +452,9 @@ final class SchemaSerializer
             issuedAt: $now,
             ttlMinutes: $ttlMinutes,
             compiledFormulaAsts: $compiledFormulaAsts,
+            inheritedPiiCategories: [],
+            tokenIdempotencyKey: $tokenIdempotencyKey,
+            lockedPrefillPaths: $lockedPrefillPaths,
         );
 
         $serializedSchema = $this->pruneStepJumpTargets($serializedSchema);
@@ -350,7 +543,7 @@ final class SchemaSerializer
             subjectId: $subjectId,
             tenantId: $tenantId,
             ownerKey: $tokenOwnerKey,
-            idempotencyKey: (string) Str::uuid(),
+            idempotencyKey: $tokenIdempotencyKey,
             optimisticLockHash: $optimisticLockHash,
             allowedProviders: $allowlists['allowedProviders'],
             allowedUploads: $allowlists['allowedUploads'],
@@ -359,6 +552,8 @@ final class SchemaSerializer
             meta: $tokenMeta,
             allowedLookups: $allowlists['allowedLookups'],
             allowedCreateForms: $allowlists['allowedCreateForms'],
+            authHash: $authHash,
+            invitationId: $invitationId,
         ));
 
         $payload = [
@@ -439,15 +634,44 @@ final class SchemaSerializer
             'actions' => $actions,
         ];
 
+        $sensitivePaths = $this->collectSecurityPathsFromNodes(
+            $rawNodes,
+            static fn (FieldContract $field): bool => $field->isRedacted() || $field->isEncrypted() || $field->isSensitive(),
+        );
+
+        if ($request !== null) {
+            $payload['session'] = $this->serializeSessionSchema(
+                config: $config,
+                routePrefix: $routePrefix,
+                formId: $formId,
+                request: $request,
+                authHash: $authHash,
+                sensitivePaths: $sensitivePaths,
+            );
+        }
+
         if (DevToolsGate::isInspectorEnabled($this->container)) {
             $payload['dev'] = [
                 'inspectorEnabled' => true,
-                'redactedPaths' => $this->collectSecurityPathsFromNodes(
-                    $rawNodes,
-                    static fn (FieldContract $field): bool => $field->isRedacted() || $field->isEncrypted() || $field->isSensitive(),
-                ),
+                'showPii' => $this->readConfigBool('form-builder.dev.inspector_show_pii', false),
+                'redactedPaths' => $sensitivePaths,
                 'fakeDataEndpoint' => $this->routeUrl($routePrefix, "{$formId}/dev/fake-data"),
             ];
+        }
+
+        $botPayload = $this->serializeBotDetection(
+            form: $form,
+            config: $config,
+            request: $request,
+            routePrefix: $routePrefix,
+            formId: $formId,
+            tenantId: $tenantId,
+            idempotencyKey: $tokenIdempotencyKey,
+            ttlSeconds: max(1, $tokenExpiresAt - $now),
+            endpoint: 'submit',
+        );
+        if ($botPayload !== null) {
+            $payload['botDetection'] = $botPayload;
         }
 
         $spamPayload = $this->serializeSpamConfig($formId, $config);
@@ -998,6 +1222,8 @@ final class SchemaSerializer
      * @param  array<string, string>  $deprecatedFields
      * @param  list<string>  $unauthorizedPaths
      * @param  array<string, array{expression: string, ast: array<string, mixed>, dependencies: array{fields: list<string>, variables: list<string>}}>|null  $compiledFormulaAsts
+     * @param  list<PiiCategoryContract>  $inheritedPiiCategories
+     * @param  list<string>  $lockedPrefillPaths
      * @return list<array<string, mixed>>
      */
     private function serializeNodes(
@@ -1031,6 +1257,9 @@ final class SchemaSerializer
         int $issuedAt,
         int $ttlMinutes,
         ?array $compiledFormulaAsts = null,
+        array $inheritedPiiCategories = [],
+        string $tokenIdempotencyKey = '',
+        array $lockedPrefillPaths = [],
     ): array {
         $serialized = [];
 
@@ -1047,6 +1276,14 @@ final class SchemaSerializer
 
             if ($node instanceof ContainerContract) {
                 $containerCanEdit = ! $ancestorCannotEdit && $this->nodeCanBeEdited($node, $authContext);
+                $nextPiiCategories = $inheritedPiiCategories;
+                if ($node instanceof AbstractContainer) {
+                    if ($node->isNotPii()) {
+                        $nextPiiCategories = [];
+                    } elseif ($node->getPiiCategories() !== []) {
+                        $nextPiiCategories = $node->getPiiCategories();
+                    }
+                }
 
                 if ($node instanceof BlockBuilder) {
                     $containerDisplayPath = $this->joinPath($displayPrefix, $node->getName());
@@ -1116,6 +1353,9 @@ final class SchemaSerializer
                             issuedAt: $issuedAt,
                             ttlMinutes: $ttlMinutes,
                             compiledFormulaAsts: $compiledFormulaAsts,
+                            inheritedPiiCategories: $nextPiiCategories,
+                            tokenIdempotencyKey: $tokenIdempotencyKey,
+                            lockedPrefillPaths: $lockedPrefillPaths,
                         );
 
                         $serializedBlocks[] = [
@@ -1192,6 +1432,9 @@ final class SchemaSerializer
                         issuedAt: $issuedAt,
                         ttlMinutes: $ttlMinutes,
                         compiledFormulaAsts: $compiledFormulaAsts,
+                        inheritedPiiCategories: $nextPiiCategories,
+                        tokenIdempotencyKey: $tokenIdempotencyKey,
+                        lockedPrefillPaths: $lockedPrefillPaths,
                     );
 
                     $containerContext = [
@@ -1258,6 +1501,9 @@ final class SchemaSerializer
                     issuedAt: $issuedAt,
                     ttlMinutes: $ttlMinutes,
                     compiledFormulaAsts: $compiledFormulaAsts,
+                    inheritedPiiCategories: $nextPiiCategories,
+                    tokenIdempotencyKey: $tokenIdempotencyKey,
+                    lockedPrefillPaths: $lockedPrefillPaths,
                 );
 
                 $containerContext = [
@@ -1299,6 +1545,9 @@ final class SchemaSerializer
                 $fieldCanEdit = ! $ancestorCannotEdit && $this->nodeCanBeEdited($node, $authContext);
                 $displayPath = $this->joinPath($displayPrefix, $node->getName());
                 $trackingPath = $this->joinPath($trackingPrefix, $node->getName());
+                if ($lockedPrefillPaths !== [] && in_array($trackingPath, $lockedPrefillPaths, true)) {
+                    $fieldCanEdit = false;
+                }
 
                 $fieldContext = [
                     ...$authContext,
@@ -1436,6 +1685,125 @@ final class SchemaSerializer
                     $softValidationMode = $node->getSoftValidationMode();
                     if ($softValidationMode !== null) {
                         $serializedField['softValidationMode'] = $softValidationMode->value;
+                    }
+
+                    $fieldVerified = false;
+                    $verificationConfig = method_exists($node, 'getVerificationConfig')
+                        ? $node->getVerificationConfig()
+                        : null;
+                    if ($verificationConfig instanceof FieldVerificationConfig) {
+                        $codeLength = $verificationConfig->codeLength
+                            ?? $this->readConfigPositiveInt('form-builder.verification.code_length', 6);
+                        $preverified = null;
+                        $rawRequest = $authContext['request'] ?? null;
+                        $currentValue = $repeaterPath === null ? PathResolver::get($initialValues, $trackingPath) : null;
+                        if (
+                            $rawRequest instanceof Request
+                            && $rawRequest->hasSession()
+                            && is_string($currentValue)
+                            && trim($currentValue) !== ''
+                            && $tokenIdempotencyKey !== ''
+                            && $this->container->bound(VerificationService::class)
+                        ) {
+                            $preverified = $this->container->make(VerificationService::class)->findPreverified(
+                                formKey: $formId,
+                                tenantId: $tenantId,
+                                templatePath: $trackingPath,
+                                field: $node,
+                                channel: $verificationConfig->channel,
+                                value: $currentValue,
+                                sessionId: $rawRequest->session()->getId(),
+                                idempotencyKey: $tokenIdempotencyKey,
+                            );
+                            $fieldVerified = $preverified !== null;
+                        }
+
+                        $serializedField['verification'] = $verificationConfig->toSchemaArray(
+                            resolvedCodeLength: $codeLength,
+                            sendEndpoint: $this->routeUrl($routePrefix, "{$formId}/fields/{$trackingPath}/verification/send"),
+                            confirmEndpoint: $this->routeUrl($routePrefix, "{$formId}/fields/{$trackingPath}/verification/confirm"),
+                            preverified: $preverified,
+                        );
+                    }
+
+                    $moderationConfig = method_exists($node, 'getModerationConfig')
+                        ? $node->getModerationConfig()
+                        : null;
+                    if ($moderationConfig instanceof FieldModerationConfig && ! $moderationConfig->disabled && $moderationConfig->live) {
+                        $serializedField['moderation'] = ['live' => true];
+                    }
+
+                    $duplicateCheck = method_exists($node, 'getDuplicateCheck')
+                        ? $node->getDuplicateCheck()
+                        : null;
+                    if ($duplicateCheck instanceof DuplicateCheck && $this->container->bound(DuplicateDetectionService::class)) {
+                        $user = $authContext['user'] ?? null;
+                        $exposeDup = $this->container->make(DuplicateDetectionService::class)->shouldExposeLiveCheck(
+                            check: $duplicateCheck,
+                            user: $user instanceof Authenticatable ? $user : null,
+                            fieldVerified: $fieldVerified,
+                        );
+                        if ($exposeDup) {
+                            $serializedField['duplicateCheck'] = ['live' => true];
+                        }
+                    }
+
+                    if ($repeaterPath === null && $subjectId !== null && $this->container->bound(PrivacyDefaultsResolver::class) && $this->container->bound(MaskTokenService::class)) {
+                        $effectivePrivacy = $this->container->make(PrivacyDefaultsResolver::class)->resolve(
+                            field: $node,
+                            formDefaults: $config->getPrivacyDefaults(),
+                            inheritedCategories: $inheritedPiiCategories,
+                        );
+                        $maskStrategy = $effectivePrivacy['masked'];
+                        if ($maskStrategy !== null && PathResolver::exists($modelData, $trackingPath)) {
+                            $rawStored = PathResolver::get($modelData, $trackingPath);
+                            if ($rawStored !== null && $rawStored !== '' && ! MaskedValue::isMaskedPayload($rawStored)) {
+                                $subjectRecord = $authContext['record'] ?? null;
+                                $subjectType = $subjectRecord instanceof Model ? $subjectRecord::class : null;
+                                $viewerUser = $authContext['user'] ?? null;
+                                $canReveal = $effectivePrivacy['revealable']
+                                    && $this->container->bound(RevealService::class)
+                                    && $this->container->make(RevealService::class)->canReveal(
+                                        viewer: $viewerUser instanceof Authenticatable ? $viewerUser : null,
+                                        subject: $subjectRecord,
+                                        fieldPath: $trackingPath,
+                                        categories: $effectivePrivacy['categories'],
+                                        ability: $effectivePrivacy['revealAbility'],
+                                        canSee: true,
+                                    );
+                                $maskToken = $this->container->make(MaskTokenService::class)->issue(
+                                    tenantId: $tenantId,
+                                    formKey: $formId,
+                                    fieldPath: $trackingPath,
+                                    subjectType: $subjectType,
+                                    subjectId: $subjectId,
+                                    submissionId: null,
+                                    viewerKey: $ownerKey,
+                                    value: $rawStored,
+                                    expiresAt: $issuedAt + ($ttlMinutes * 60),
+                                );
+                                $display = $maskStrategy->apply($rawStored);
+                                $maskedPayload = (new MaskedValue($maskToken, $display))->toArray();
+                                PathResolver::set($initialValues, $trackingPath, $maskedPayload);
+                                if (array_key_exists($trackingPath, $readOnlyValues)) {
+                                    $readOnlyValues[$trackingPath] = $maskedPayload;
+                                }
+
+                                $serializedField['masked'] = [
+                                    'display' => $display,
+                                    'maskToken' => $maskToken,
+                                    'revealable' => $canReveal,
+                                    'reasonRequired' => $effectivePrivacy['revealReason'] === RevealReason::Required,
+                                    'remaskAfterSeconds' => $effectivePrivacy['remaskAfter'],
+                                    'hasValue' => true,
+                                    'reasonMinLength' => $this->readConfigPositiveInt('form-builder.privacy.masking.reason_min_length', 10),
+                                    'maxExtensions' => $this->readConfigPositiveInt('form-builder.privacy.masking.max_extensions', 3),
+                                    'revealEndpoint' => $canReveal
+                                        ? $this->routeUrl($routePrefix, "{$formId}/fields/{$trackingPath}/reveal")
+                                        : null,
+                                ];
+                            }
+                        }
                     }
                 }
 
@@ -3717,6 +4085,91 @@ final class SchemaSerializer
         $negated = method_exists($block, 'isFeatureFlagNegated') && $block->isFeatureFlagNegated() === true;
 
         return $gate->allows($flag, $negated, $scope);
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function serializeBotDetection(
+        AbstractForm $form,
+        FormConfig $config,
+        ?Request $request,
+        string $routePrefix,
+        string $formId,
+        int|string|null $tenantId,
+        string $idempotencyKey,
+        int $ttlSeconds,
+        string $endpoint,
+    ): ?array {
+        if ($request === null || $config->isBotDetectionDisabled() || ! $this->container->bound(BotDetectionGuard::class)) {
+            return null;
+        }
+
+        $guard = $this->container->make(BotDetectionGuard::class);
+        $applyByDefault = $this->container->bound('config')
+            && $this->container->make('config')->get('form-builder.bot_detection.apply_by_default', false) === true;
+        $stack = $config->getBotDetectionStack()
+            ?? ($applyByDefault ? BotDetectionStack::make() : null);
+
+        if (! $stack instanceof BotDetectionStack) {
+            return null;
+        }
+
+        $user = $request->user();
+        $context = new BotDetectionContext(
+            formKey: $formId,
+            formClass: $form::class,
+            endpoint: $endpoint,
+            expectedAction: null,
+            tenantId: $tenantId,
+            user: $user instanceof Authenticatable ? $user : null,
+            request: $request,
+            contextFingerprint: hash('sha256', $idempotencyKey),
+            contextTtlSeconds: max(1, $ttlSeconds),
+        );
+
+        return $guard->serializeClientConfig(
+            stack: $stack,
+            context: $context,
+            verifyEndpoint: $this->routeUrl($routePrefix, "{$formId}/bot/verify"),
+        );
+    }
+
+    /**
+     * @param  list<string>  $sensitivePaths
+     * @return array<string, mixed>
+     */
+    private function serializeSessionSchema(
+        FormConfig $config,
+        string $routePrefix,
+        string $formId,
+        Request $request,
+        ?string $authHash,
+        array $sensitivePaths,
+    ): array {
+        $lifetimeMinutes = $this->readConfigPositiveInt('session.lifetime', 120);
+        $idleTimeoutSeconds = $lifetimeMinutes * 60;
+        $idleWarningSeconds = $this->readConfigPositiveInt('form-builder.session_recovery.idle_warning_seconds', 120);
+        $reauthMode = $this->readConfigString('form-builder.session_recovery.reauth_mode', 'popup');
+        if (! in_array($reauthMode, ['popup', 'modal', 'redirect', 'none'], true)) {
+            $reauthMode = 'popup';
+        }
+
+        return [
+            'expiresAt' => $request->hasSession()
+                ? CarbonImmutable::now('UTC')->addMinutes($lifetimeMinutes)->toIso8601ZuluString()
+                : null,
+            'idleWarningSeconds' => min($idleWarningSeconds, $idleTimeoutSeconds),
+            'idleTimeoutSeconds' => $idleTimeoutSeconds,
+            'keepaliveEndpoint' => $this->routeUrl($routePrefix, "{$formId}/session/keepalive"),
+            'csrfEndpoint' => $this->routeUrl($routePrefix, "{$formId}/session/csrf"),
+            'reauthMode' => $reauthMode,
+            'reauthStartUrl' => $this->routeUrl($routePrefix, 'reauth/start'),
+            'authHash' => $authHash,
+            'guest' => $request->user() === null,
+            'draftsEnabled' => $config->draftsEnabled(),
+            'sensitivePaths' => $sensitivePaths,
+        ];
     }
 
     /**

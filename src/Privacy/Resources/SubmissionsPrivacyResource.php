@@ -1043,8 +1043,7 @@ final class SubmissionsPrivacyResource implements RetainableResourceContract, Su
                     continue;
                 }
 
-                $ok = $disk->delete($ref->path);
-                if (! $ok && $disk->exists($ref->path)) {
+                if (! $disk->delete($ref->path)) {
                     $errors++;
                 } else {
                     $deleted++;

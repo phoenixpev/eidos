@@ -52,7 +52,7 @@ final class FieldAccessLogsPrivacyResource implements RetainableResourceContract
         return self::RESOURCE_NAME;
     }
 
-    public function defaultPolicy(): ?RetentionPolicy
+    public function defaultPolicy(): RetentionPolicy
     {
         $days = 365;
         if ($this->container->bound('config')) {

@@ -55,7 +55,7 @@ final class TempUploadsPrivacyResource implements RetainableResourceContract, Su
         return self::RESOURCE_NAME;
     }
 
-    public function defaultPolicy(): ?RetentionPolicy
+    public function defaultPolicy(): RetentionPolicy
     {
         $hours = 24;
         if ($this->container->bound('config')) {
@@ -417,8 +417,7 @@ final class TempUploadsPrivacyResource implements RetainableResourceContract, Su
                     continue;
                 }
 
-                $ok = $disk->delete($ref->path);
-                if (! $ok && $disk->exists($ref->path)) {
+                if (! $disk->delete($ref->path)) {
                     $errors++;
                 } else {
                     $deleted++;

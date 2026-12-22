@@ -70,7 +70,7 @@ final class DsrRequestsPrivacyResource implements RetainableResourceContract, Su
         return self::RESOURCE_NAME;
     }
 
-    public function defaultPolicy(): ?RetentionPolicy
+    public function defaultPolicy(): RetentionPolicy
     {
         $days = 30;
         if ($this->container->bound('config')) {
@@ -274,9 +274,9 @@ final class DsrRequestsPrivacyResource implements RetainableResourceContract, Su
             $matchedByHash = false;
             if (! $matchedByUser && $hashLookup !== []) {
                 foreach ($row->subject_hashes as $entry) {
-                    $type = $entry['type'] ?? null;
-                    $hash = $entry['hash'] ?? null;
-                    if (is_string($type) && is_string($hash) && isset($hashLookup[$type.'|'.$hash])) {
+                    $type = $entry['type'];
+                    $hash = $entry['hash'];
+                    if (isset($hashLookup[$type.'|'.$hash])) {
                         $matchedByHash = true;
                         break;
                     }
@@ -425,8 +425,7 @@ final class DsrRequestsPrivacyResource implements RetainableResourceContract, Su
                     continue;
                 }
 
-                $ok = $disk->delete($ref->path);
-                if (! $ok && $disk->exists($ref->path)) {
+                if (! $disk->delete($ref->path)) {
                     $errors++;
                 } else {
                     $deleted++;

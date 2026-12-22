@@ -5,6 +5,9 @@ declare(strict_types=1);
 namespace Eidos\Forms\Http\Controllers;
 
 use Carbon\CarbonImmutable;
+use Eidos\Forms\BotDetection\BotDetectionContext;
+use Eidos\Forms\BotDetection\BotDetectionGuard;
+use Eidos\Forms\BotDetection\BotDetectionStack;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Exceptions\InvalidTenantContextException;
@@ -110,10 +113,20 @@ final class ContextRefreshController
                 );
             }
 
+            if ($exception->errorCode === 'context_user_mismatch') {
+                return $this->errorResponse(
+                    errorCode: 'context_user_mismatch',
+                    translationKey: 'form-builder::form-builder.errors.context_user_mismatch',
+                    fallback: 'Your account changed while this form was open. Please reload before continuing.',
+                    status: Response::HTTP_CONFLICT,
+                    now: $now,
+                );
+            }
+
             return $this->invalidContextResponse($now);
         }
 
-        $headers = $this->responseHeaders($now);
+        $headers = $this->responseHeaders($now, $request);
         $serializer = $this->container->make(SchemaSerializer::class);
 
         /**
@@ -187,11 +200,43 @@ final class ContextRefreshController
                 varsHash: $payload->varsHash,
             ));
 
-            return new JsonResponse([
+            $responsePayload = [
                 'contextToken' => $newToken,
                 'expiresAt' => $expiresAt,
                 'schemaHash' => $schemaHash,
-            ], Response::HTTP_OK, $headers);
+            ];
+
+            if (! $payload->locked && $this->container->bound(BotDetectionGuard::class)) {
+                $botGuard = $this->container->make(BotDetectionGuard::class);
+                $botConfig = $effective['config'];
+                if (! $botConfig->isBotDetectionDisabled()) {
+                    $applyByDefault = $this->container->bound('config')
+                        && $this->container->make('config')->get('form-builder.bot_detection.apply_by_default', false) === true;
+                    $botStack = $botConfig->getBotDetectionStack()
+                        ?? ($applyByDefault ? BotDetectionStack::make() : null);
+                    if ($botStack instanceof BotDetectionStack) {
+                        $routePrefix = trim($botConfig->getRoutePrefix(), '/');
+                        $verifyEndpoint = '/'.$routePrefix.'/'.$form->id().'/bot/verify';
+                        $botContext = new BotDetectionContext(
+                            formKey: $form->id(),
+                            formClass: $form::class,
+                            endpoint: 'submit',
+                            expectedAction: null,
+                            tenantId: $payload->tenantId,
+                            user: $req->user(),
+                            request: $req,
+                            contextFingerprint: hash('sha256', $payload->idempotencyKey),
+                            contextTtlSeconds: max(1, $expiresAt - $now),
+                        );
+                        $clientBot = $botGuard->serializeClientConfig($botStack, $botContext, $verifyEndpoint);
+                        if ($clientBot !== null) {
+                            $responsePayload['botDetection'] = $clientBot;
+                        }
+                    }
+                }
+            }
+
+            return new JsonResponse($responsePayload, Response::HTTP_OK, $headers);
         };
 
         // Run form-level middleware via RunFormMiddleware::runWithPayload() after refresh verification.
@@ -349,12 +394,28 @@ final class ContextRefreshController
     /**
      * @return array<string, string>
      */
-    private function responseHeaders(int $now): array
+    private function responseHeaders(int $now, ?Request $request = null): array
     {
-        return [
+        $headers = [
             'X-Form-Server-Time' => CarbonImmutable::createFromTimestampUTC($now)->toIso8601ZuluString(),
             'Cache-Control' => 'no-store',
         ];
+
+        if ($request !== null && $request->hasSession()) {
+            $config = $this->container->bound('config') ? $this->container->make('config') : null;
+            $rawLifetime = $config instanceof ConfigRepository
+                ? $config->get('session.lifetime', 120)
+                : 120;
+            $minutes = is_int($rawLifetime) && $rawLifetime > 0
+                ? $rawLifetime
+                : (is_numeric($rawLifetime) && (int) $rawLifetime > 0 ? (int) $rawLifetime : 120);
+
+            $headers['X-Form-Session-Expires'] = CarbonImmutable::createFromTimestampUTC($now)
+                ->addMinutes($minutes)
+                ->toIso8601ZuluString();
+        }
+
+        return $headers;
     }
 
     private function invalidContextResponse(int $now): JsonResponse

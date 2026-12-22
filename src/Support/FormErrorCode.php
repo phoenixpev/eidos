@@ -65,4 +65,17 @@ enum FormErrorCode: string
     case TaskListIncomplete = 'task_list_incomplete';
     case ServerError = 'server_error';
     case MissingBlindIndexKey = 'missing_blind_index_key';
+
+    // E06 Privacy, retention, legal holds, DSR & audited reveal
+    case RetentionRunning = 'retention_running';
+    case RetentionDisabled = 'retention_disabled';
+    case AlreadyReleased = 'already_released';
+    case InvalidState = 'invalid_state';
+    case PlanExpired = 'plan_expired';
+    case PlanChanged = 'plan_changed';
+    case SecondApproverRequired = 'second_approver_required';
+    case ExportExpired = 'export_expired';
+    case ReasonRequired = 'reason_required';
+    case ReasonTooShort = 'reason_too_short';
+    case AccessLogFailed = 'access_log_failed';
 }

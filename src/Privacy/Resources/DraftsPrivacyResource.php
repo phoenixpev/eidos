@@ -58,7 +58,7 @@ final class DraftsPrivacyResource implements RetainableResourceContract, Subject
         return self::RESOURCE_NAME;
     }
 
-    public function defaultPolicy(): ?RetentionPolicy
+    public function defaultPolicy(): RetentionPolicy
     {
         $ttlDays = 30;
         if ($this->container->bound('config')) {
@@ -271,7 +271,7 @@ final class DraftsPrivacyResource implements RetainableResourceContract, Subject
                 }
             }
 
-            if ($includeDriverOwnerRef && $ownerKey !== null) {
+            if ($includeDriverOwnerRef) {
                 yield new PrivacyRecordRef(
                     resource: self::RESOURCE_NAME,
                     recordId: self::OWNER_REF_PREFIX.$ownerKey,

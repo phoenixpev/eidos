@@ -27,6 +27,10 @@ use Eidos\Forms\Formulas\FormulaParser;
 use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
+use Eidos\Forms\Moderation\ModerationAction;
+use Eidos\Forms\Moderation\ModerationContext;
+use Eidos\Forms\Moderation\ModerationOutcome;
+use Eidos\Forms\Moderation\ModerationService;
 use Eidos\Forms\Support\PathResolver;
 use Eidos\Forms\Support\Sanitizer;
 use Illuminate\Container\Container as IlluminateContainer;
@@ -62,6 +66,7 @@ final class FormValidator
      * @param  array<string, string>  $formSoftMessages
      * @param  array<string, ActionableError|Closure>  $formActionableMessages
      * @param  (Closure(array<string, mixed>, list<string>|null, array<string, list<string>>): array{positive?: array<string, string>, info?: array<string, string>})|null  $feedbackResolver
+     * @param  array<string, ModerationOutcome>|null  $moderationOutcomes
      * @return array{
      *     data: array<string, mixed>,
      *     errors: array<string, list<string>>,
@@ -92,6 +97,9 @@ final class FormValidator
         array $formActionableMessages = [],
         SoftValidationMode $softValidationMode = SoftValidationMode::Informational,
         ?Closure $feedbackResolver = null,
+        ?ModerationService $moderationService = null,
+        ?ModerationContext $moderationContext = null,
+        ?array &$moderationOutcomes = null,
     ): array {
         $normalizedInput = $this->cleaner->cleanAuthorized(
             nodes: $nodes,
@@ -241,6 +249,78 @@ final class FormValidator
             onlyKeys: $onlyKeys,
             hardErrors: $errors,
         );
+
+        if ($moderationService !== null && $moderationContext !== null) {
+            $collectedOutcomes = [];
+            foreach ($compiled['fields'] as $path => $field) {
+                if (! $this->matchesOnlyKeys($path, $onlyKeys)) {
+                    continue;
+                }
+
+                if (isset($errors[$path]) && $errors[$path] !== []) {
+                    continue;
+                }
+
+                $fieldContext = new ModerationContext(
+                    formKey: $moderationContext->formKey,
+                    tenantId: $moderationContext->tenantId,
+                    locale: $moderationContext->locale,
+                    isPrecognition: $moderationContext->isPrecognition,
+                    allowRemote: $moderationContext->allowRemote,
+                    fieldPath: $path,
+                    defaults: $moderationContext->defaults,
+                );
+
+                $fieldConfig = $moderationService->resolveFieldConfig($field, $fieldContext);
+                if ($fieldConfig === null || $fieldConfig->disabled) {
+                    continue;
+                }
+
+                if (! $isSubmit && ! $fieldConfig->live) {
+                    continue;
+                }
+
+                $outcome = $moderationService->evaluate(
+                    field: $field,
+                    value: PathResolver::get($sanitized, $path),
+                    context: $fieldContext,
+                    config: $fieldConfig,
+                );
+
+                if (! $outcome->hasFlags() && ! $outcome->hasErrors) {
+                    continue;
+                }
+
+                $collectedOutcomes[$path] = $outcome;
+
+                if ($outcome->shouldBlock()) {
+                    $errors[$path][] = $moderationService->formatMessage($outcome, ModerationAction::Block, $fieldConfig);
+
+                    continue;
+                }
+
+                if ($outcome->shouldWarn()) {
+                    $message = $moderationService->formatMessage($outcome, ModerationAction::Warn, $fieldConfig);
+                    $softResult['warnings'][$path][] = $message;
+                    $warnMode = $fieldConfig->warnMode;
+                    $softResult['warningModes'][$path] = $warnMode->value;
+                    if ($warnMode === SoftValidationMode::RequireAcknowledgement) {
+                        $softResult['requiredWarnings'][] = SoftValidator::tokenFor($path, $message);
+                    }
+                } elseif ($outcome->shouldRedact()) {
+                    $message = $moderationService->formatMessage($outcome, ModerationAction::Redact, $fieldConfig);
+                    $softResult['warnings'][$path][] = $message;
+                    $softResult['warningModes'][$path] = SoftValidationMode::Informational->value;
+                }
+            }
+
+            if ($isSubmit && $collectedOutcomes !== []) {
+                $redacted = $moderationService->applyRedactions($sanitized, $collectedOutcomes, $compiled['fields']);
+                $sanitized = $redacted['values'];
+            }
+
+            $moderationOutcomes = $collectedOutcomes;
+        }
 
         $feedback = $this->collectFeedback(
             nodes: $nodes,

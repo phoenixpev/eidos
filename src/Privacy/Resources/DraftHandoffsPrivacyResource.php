@@ -52,7 +52,7 @@ final class DraftHandoffsPrivacyResource implements RetainableResourceContract, 
         return self::RESOURCE_NAME;
     }
 
-    public function defaultPolicy(): ?RetentionPolicy
+    public function defaultPolicy(): RetentionPolicy
     {
         return RetentionPolicy::days(7)->from(RetentionAnchor::createdAt());
     }
