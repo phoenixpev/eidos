@@ -127,10 +127,10 @@ final class DestinationHttpClientFactory
             return '****';
         }
 
-        $scheme = isset($parts['scheme']) && is_string($parts['scheme']) ? strtolower($parts['scheme']) : '';
-        $host = isset($parts['host']) && is_string($parts['host']) ? strtolower($parts['host']) : '';
+        $scheme = isset($parts['scheme']) ? strtolower($parts['scheme']) : '';
+        $host = isset($parts['host']) ? strtolower($parts['host']) : '';
         $port = $parts['port'] ?? null;
-        $path = isset($parts['path']) && is_string($parts['path']) ? $parts['path'] : '/';
+        $path = $parts['path'] ?? '/';
 
         if ($scheme === '' || $host === '') {
             return '****';
@@ -194,9 +194,6 @@ final class DestinationHttpClientFactory
         }
 
         $maskedPath = implode('/', $maskedSegments);
-        if ($maskedPath === '') {
-            $maskedPath = '/';
-        }
 
         return mb_substr("{$scheme}://{$authority}{$maskedPath}", 0, 500, 'UTF-8');
     }
