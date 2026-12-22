@@ -626,6 +626,7 @@ return [
             'from' => null,
             'attachments' => [
                 'max_total_mb' => 10,
+                'allowed_disks' => ['local'],
             ],
         ],
         'answer_recipients' => [

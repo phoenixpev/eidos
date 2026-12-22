@@ -3088,11 +3088,13 @@ abstract class AbstractForm
                 }
 
                 $excludedFields = $this->getExcludedFromDestinationPaths();
+                $sensitivePaths = $this->getSensitivePaths();
                 $files = $this->extractDestinationFileDescriptors(
                     container: $container,
                     nodes: $nodes,
                     data: $persistable,
                     excludedFields: $excludedFields,
+                    sensitivePaths: $sensitivePaths,
                 );
 
                 $snapshot = new DestinationPayloadSnapshot(
@@ -3118,7 +3120,7 @@ abstract class AbstractForm
                 $container->make(DestinationDispatcher::class)->dispatch(
                     destinations: $outboundFluent,
                     payload: $snapshot,
-                    sensitivePaths: $this->getSensitivePaths(),
+                    sensitivePaths: $sensitivePaths,
                     afterCommit: false,
                 );
             } catch (\Throwable $exception) {
@@ -3846,6 +3848,7 @@ abstract class AbstractForm
      * @param  list<NodeContract>  $nodes
      * @param  array<string, mixed>  $data
      * @param  list<string>  $excludedFields
+     * @param  list<string>  $sensitivePaths
      * @return list<array{field: string, index: int, disk: string, path: string, name: string, mime: string, size: int}>
      */
     private function extractDestinationFileDescriptors(
@@ -3855,6 +3858,7 @@ abstract class AbstractForm
         array $excludedFields,
         ?string $prefix = null,
         ?string $trackingPrefix = null,
+        array $sensitivePaths = [],
     ): array {
         /** @var list<array{field: string, index: int, disk: string, path: string, name: string, mime: string, size: int}> $descriptors */
         $descriptors = [];
@@ -3889,7 +3893,8 @@ abstract class AbstractForm
                         $data,
                         $excludedFields,
                         "{$containerPath}.{$index}.{$dataKey}",
-                        "{$containerTracking}.{$blockType}.{$dataKey}",
+                        "{$containerTracking}.*.{$dataKey}",
+                        $sensitivePaths,
                     ) as $descriptor) {
                         $descriptors[] = $descriptor;
                     }
@@ -3917,7 +3922,8 @@ abstract class AbstractForm
                         $data,
                         $excludedFields,
                         "{$repeaterPath}.{$index}",
-                        $repeaterTracking,
+                        "{$repeaterTracking}.*",
+                        $sensitivePaths,
                     ) as $descriptor) {
                         $descriptors[] = $descriptor;
                     }
@@ -3934,7 +3940,7 @@ abstract class AbstractForm
                 $nextTracking = $groupPrefix !== null && $groupPrefix !== ''
                     ? $this->joinPath($trackingPrefix, $groupPrefix)
                     : $trackingPrefix;
-                foreach ($this->extractDestinationFileDescriptors($container, $node->getChildren(), $data, $excludedFields, $nextPrefix, $nextTracking) as $descriptor) {
+                foreach ($this->extractDestinationFileDescriptors($container, $node->getChildren(), $data, $excludedFields, $nextPrefix, $nextTracking, $sensitivePaths) as $descriptor) {
                     $descriptors[] = $descriptor;
                 }
 
@@ -3951,8 +3957,10 @@ abstract class AbstractForm
                 $fieldPath === ''
                 || $node->isSensitive()
                 || $node->isExcludedFromDestinations()
-                || in_array($fieldPath, $excludedFields, true)
-                || in_array($fieldTracking, $excludedFields, true)
+                || DestinationDispatcher::pathMatchesExcluded($fieldPath, $excludedFields)
+                || DestinationDispatcher::pathMatchesExcluded($fieldTracking, $excludedFields)
+                || DestinationDispatcher::pathMatchesExcluded($fieldPath, $sensitivePaths)
+                || DestinationDispatcher::pathMatchesExcluded($fieldTracking, $sensitivePaths)
             ) {
                 continue;
             }
