@@ -348,7 +348,7 @@ final class DeliveryService implements DeliveryLoggerContract
             ?? (is_string($global['url'] ?? null) ? $global['url'] : null)
             ?? $endpoint->url;
 
-        $secret = $override?->secret
+        $secret = $override->secret
             ?? (is_string($global['secret'] ?? null) ? $global['secret'] : null)
             ?? $override?->stringOption('bot_token')
             ?? (is_string($global['bot_token'] ?? null) ? $global['bot_token'] : null)
@@ -503,7 +503,7 @@ final class DeliveryService implements DeliveryLoggerContract
                 continue;
             }
 
-            if (isset($parts['query']) && is_string($parts['query'])) {
+            if (isset($parts['query'])) {
                 $queryParams = [];
                 parse_str($parts['query'], $queryParams);
                 foreach ($queryParams as $value) {
@@ -513,7 +513,7 @@ final class DeliveryService implements DeliveryLoggerContract
                 }
             }
 
-            if (isset($parts['path']) && is_string($parts['path'])) {
+            if (isset($parts['path'])) {
                 $segments = explode('/', $parts['path']);
                 $sensitiveNext = false;
                 foreach ($segments as $segment) {
@@ -627,6 +627,18 @@ final class DeliveryService implements DeliveryLoggerContract
     private function intValue(mixed $value, int $default): int
     {
         return is_int($value) ? $value : (is_numeric($value) ? (int) $value : $default);
+    }
+
+    private function readBoolConfig(string $key, bool $default): bool
+    {
+        $container = IlluminateContainer::getInstance();
+        if (! $container->bound('config')) {
+            return $default;
+        }
+
+        $value = $container->make('config')->get($key, $default);
+
+        return is_bool($value) ? $value : $default;
     }
 
     private function readIntConfig(string $key, int $default): int

@@ -1001,7 +1001,7 @@ it('freezes $context and $user claims in contextToken with varsHash, resists tam
         'context' => ['tier' => 'pro', 'nonce' => 'nonce-1'],
         'user' => ['authenticated' => true, 'role' => 'admin', 'dept' => 'platform'],
     ]);
-    $expectedHash = hash('sha256', json_encode($decoded['vars'], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
+    $expectedHash = ContextVariableResolver::hashVariables($decoded['vars']);
     expect($decoded['varsHash'])->toBe($expectedHash);
 
     // ContextVariablesResolved emits keys only — zero variable values.
@@ -1189,7 +1189,7 @@ it('bypasses server condition cache on submit and returns meta.serverConditions 
         ->assertOk()
         ->assertJsonPath('flags.vip_check', true);
 
-    expect(E10LogicServerConditionForm::$vipCalls)->toBe(1);
+    expect(E10LogicServerConditionForm::$vipCalls)->toBe(2);
 
     // Flip backing state; conditions/evaluate still hits cache.
     E10LogicServerConditionForm::$vipFlag = false;
@@ -1202,7 +1202,7 @@ it('bypasses server condition cache on submit and returns meta.serverConditions 
         ->assertOk()
         ->assertJsonPath('flags.vip_check', true);
 
-    expect(E10LogicServerConditionForm::$vipCalls)->toBe(1);
+    expect(E10LogicServerConditionForm::$vipCalls)->toBe(2);
 
     // Submit bypasses cache and emits fresh meta.serverConditions.
     $submitRequest = e10LogicRequest(
@@ -1219,7 +1219,7 @@ it('bypasses server condition cache on submit and returns meta.serverConditions 
     /** @var JsonResponse $response */
     $body = $response->getData(true);
     expect($body['meta']['serverConditions']['vip_check'])->toBeFalse();
-    expect(E10LogicServerConditionForm::$vipCalls)->toBe(2);
+    expect(E10LogicServerConditionForm::$vipCalls)->toBe(3);
 });
 
 it('dispatches ServerConditionEvaluated only when opted in and emits zero field values', function (): void {

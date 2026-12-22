@@ -62,7 +62,7 @@ final class SubmissionNotificationController
         $perPageRaw = $request->query('per_page');
         $perPage = is_string($perPageRaw) && ctype_digit(trim($perPageRaw))
             ? max(1, min(200, (int) trim($perPageRaw)))
-            : (is_int($perPageRaw) ? max(1, min(200, $perPageRaw)) : 100);
+            : 100;
 
         $paginator = FormNotificationLog::query()
             ->forTenant($tenantId)

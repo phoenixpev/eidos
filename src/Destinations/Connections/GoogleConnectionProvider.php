@@ -145,7 +145,7 @@ final class GoogleConnectionProvider implements ConnectionProviderContract
             );
 
             $bundle['client']->asForm()->post($bundle['safe']['url'], ['token' => $token]);
-        } catch (\Throwable) {
+        } catch (Throwable) {
             // Revocation is best-effort; local connection state is still marked revoked.
         }
     }

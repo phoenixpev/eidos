@@ -160,32 +160,35 @@ final class PortableRegex
                 $analysis = self::analyzeClosedGroup($closed);
                 $closedGroupHasOverlappingAlt = $analysis['hasOverlappingAlternation'];
 
-                $parentIdx = count($groupStack) - 1;
+                $parent = array_pop($groupStack);
                 if ($closedGroupHasQuantifier) {
-                    $groupStack[$parentIdx]['hasQuantifier'] = true;
+                    $parent['hasQuantifier'] = true;
                 }
                 if ($closedGroupHasOverlappingAlt) {
-                    $groupStack[$parentIdx]['hasOverlappingAlternation'] = true;
+                    $parent['hasOverlappingAlternation'] = true;
                 }
 
-                $branchIdx = count($groupStack[$parentIdx]['branches']) - 1;
-                if (! $groupStack[$parentIdx]['branches'][$branchIdx]['firstStarted'] && $analysis['isConsuming']) {
-                    $groupStack[$parentIdx]['branches'][$branchIdx]['firstStarted'] = true;
-                    $groupStack[$parentIdx]['branches'][$branchIdx]['firstSet'] = $analysis['firstSet'];
+                $branch = array_pop($parent['branches']) ?? self::emptyBranch();
+                if (! $branch['firstStarted'] && $analysis['isConsuming']) {
+                    $branch['firstStarted'] = true;
+                    $branch['firstSet'] = $analysis['firstSet'];
                 }
 
                 if ($analysis['maxAdjacentUnbounded'] > 0) {
-                    $groupStack[$parentIdx]['branches'][$branchIdx]['adjacentUnbounded'] += $analysis['maxAdjacentUnbounded'];
-                    $groupStack[$parentIdx]['branches'][$branchIdx]['pendingReset'] = false;
-                    if ($groupStack[$parentIdx]['branches'][$branchIdx]['adjacentUnbounded'] > self::MAX_ADJACENT_UNBOUNDED_QUANTIFIERS) {
+                    $branch['adjacentUnbounded'] += $analysis['maxAdjacentUnbounded'];
+                    $branch['pendingReset'] = false;
+                    if ($branch['adjacentUnbounded'] > self::MAX_ADJACENT_UNBOUNDED_QUANTIFIERS) {
                         throw new InvalidConditionException(
                             'Excessive adjacent unbounded quantifiers are rejected in portable regex to prevent ReDoS.',
                             'invalid_regex',
                         );
                     }
                 } elseif ($analysis['isConsuming']) {
-                    $groupStack[$parentIdx]['branches'][$branchIdx]['pendingReset'] = true;
+                    $branch['pendingReset'] = true;
                 }
+
+                $parent['branches'][] = $branch;
+                $groupStack[] = $parent;
 
                 $output .= ')';
                 $atomCanQuantify = true;
@@ -219,22 +222,28 @@ final class PortableRegex
                         );
                     }
 
-                    $topIdx = count($groupStack) - 1;
-                    $branchIdx = count($groupStack[$topIdx]['branches']) - 1;
-                    $groupStack[$topIdx]['hasQuantifier'] = true;
-                    $groupStack[$topIdx]['branches'][$branchIdx]['pendingReset'] = false;
+                    $top = array_pop($groupStack);
+                    if ($top === null) {
+                        throw new InvalidConditionException('Unmatched closing parenthesis in regex pattern.', 'invalid_regex');
+                    }
+                    $branch = array_pop($top['branches']) ?? self::emptyBranch();
+                    $top['hasQuantifier'] = true;
+                    $branch['pendingReset'] = false;
 
                     if (self::isUnboundedQuantifier($quantifier)) {
-                        $groupStack[$topIdx]['branches'][$branchIdx]['adjacentUnbounded'] += 1;
-                        if ($groupStack[$topIdx]['branches'][$branchIdx]['adjacentUnbounded'] > self::MAX_ADJACENT_UNBOUNDED_QUANTIFIERS) {
+                        $branch['adjacentUnbounded'] += 1;
+                        if ($branch['adjacentUnbounded'] > self::MAX_ADJACENT_UNBOUNDED_QUANTIFIERS) {
                             throw new InvalidConditionException(
                                 'Excessive adjacent unbounded quantifiers are rejected in portable regex to prevent ReDoS.',
                                 'invalid_regex',
                             );
                         }
                     } else {
-                        $groupStack[$topIdx]['branches'][$branchIdx]['adjacentUnbounded'] = 0;
+                        $branch['adjacentUnbounded'] = 0;
                     }
+
+                    $top['branches'][] = $branch;
+                    $groupStack[] = $top;
 
                     $output .= $quantifier;
                     $atomCanQuantify = false;
@@ -250,8 +259,12 @@ final class PortableRegex
             }
 
             if ($ch === '|') {
-                $topIdx = count($groupStack) - 1;
-                $groupStack[$topIdx]['branches'][] = self::emptyBranch();
+                $top = array_pop($groupStack);
+                if ($top === null) {
+                    throw new InvalidConditionException('Unmatched closing parenthesis in regex pattern.', 'invalid_regex');
+                }
+                $top['branches'][] = self::emptyBranch();
+                $groupStack[] = $top;
                 $output .= '|';
                 $atomCanQuantify = false;
                 $justClosedGroup = false;
@@ -281,8 +294,8 @@ final class PortableRegex
             }
 
             $char = self::readUtf8Char($pattern, $i);
-            $ord = mb_ord($char, 'UTF-8');
-            $atomSet = $ord !== false
+            $ord = mb_check_encoding($char, 'UTF-8') ? mb_ord($char, 'UTF-8') : null;
+            $atomSet = $ord !== null
                 ? ['ranges' => [[$ord, $ord]], 'props' => [], 'unknown' => false]
                 : ['ranges' => [], 'props' => [], 'unknown' => true];
             self::recordConsumingAtom($groupStack, $atomSet);
@@ -314,10 +327,7 @@ final class PortableRegex
         ];
 
         if (count(self::$compiledCache) >= self::MAX_COMPILED_CACHE) {
-            $oldestKey = array_key_first(self::$compiledCache);
-            if ($oldestKey !== null) {
-                unset(self::$compiledCache[$oldestKey]);
-            }
+            unset(self::$compiledCache[array_key_first(self::$compiledCache)]);
         }
         self::$compiledCache[$cacheKey] = $entry;
 
@@ -779,16 +789,16 @@ final class PortableRegex
         }
 
         $char = self::readUtf8Char($pattern, $i);
-        $ord = mb_ord($char, 'UTF-8');
+        $ord = mb_check_encoding($char, 'UTF-8') ? mb_ord($char, 'UTF-8') : null;
 
         return [
             'output' => $char,
             'nextIndex' => $i + strlen($char),
-            'ord' => $ord !== false ? $ord : null,
+            'ord' => $ord,
             'shorthand' => false,
-            'ranges' => $ord !== false ? [[$ord, $ord]] : [],
+            'ranges' => $ord !== null ? [[$ord, $ord]] : [],
             'props' => [],
-            'unknown' => $ord === false,
+            'unknown' => $ord === null,
         ];
     }
 

@@ -139,9 +139,7 @@ final class ServerConditionEvaluator
             try {
                 if ($container->bound(ExceptionHandler::class)) {
                     $exceptionHandler = $container->make(ExceptionHandler::class);
-                    if ($exceptionHandler instanceof ExceptionHandler) {
-                        $exceptionHandler->report($e);
-                    }
+                    $exceptionHandler->report($e);
                 }
             } catch (\Throwable) {
                 // Reporting failures must not suppress the fail-closed false result.
@@ -159,9 +157,7 @@ final class ServerConditionEvaluator
                 $this->logger->warning('Server condition evaluation failed.', $logContext);
             } elseif ($container->bound('log')) {
                 $log = $container->make('log');
-                if ($log instanceof LoggerInterface) {
-                    $log->warning('Server condition evaluation failed.', $logContext);
-                }
+                $log->warning('Server condition evaluation failed.', $logContext);
             }
             $result = false;
         }
