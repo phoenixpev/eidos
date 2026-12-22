@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Eidos\Forms\Testing;
 
 use Carbon\CarbonImmutable;
+use Carbon\CarbonInterface;
 use Closure;
 use DateTimeInterface;
 use Eidos\Forms\Access\FormAccess;
@@ -26,11 +27,15 @@ use Eidos\Forms\Contracts\SchemaArchiveContract;
 use Eidos\Forms\Contracts\TempUploadRepositoryContract;
 use Eidos\Forms\DataProviders\OptionContext;
 use Eidos\Forms\DataProviders\OptionQuery;
+use Eidos\Forms\Destinations\DestinationRegistry;
+use Eidos\Forms\Destinations\Drivers\FakeOutboundDestinationDriver;
 use Eidos\Forms\Drivers\Autosave\AutosaveKey;
 use Eidos\Forms\Drivers\Autosave\AutosaveManager;
 use Eidos\Forms\Drivers\BotDetection\BotDetectionManager;
 use Eidos\Forms\Drivers\Draft\DraftKey;
 use Eidos\Forms\Drivers\Draft\DraftManager;
+use Eidos\Forms\Engine\EvaluationContext;
+use Eidos\Forms\Engine\LocaleData;
 use Eidos\Forms\Enums\FormMode;
 use Eidos\Forms\Enums\ScanStatus;
 use Eidos\Forms\Enums\TempUploadStatus;
@@ -44,15 +49,27 @@ use Eidos\Forms\Exceptions\FormValidationException;
 use Eidos\Forms\Exceptions\InvalidPrivacyStateException;
 use Eidos\Forms\Fields\AbstractField;
 use Eidos\Forms\Fields\AbstractOptionField;
+use Eidos\Forms\Fields\Calculated;
 use Eidos\Forms\Fields\FileUpload;
 use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Formulas\FormulaAst;
 use Eidos\Forms\Formulas\FormulaEvaluator;
+use Eidos\Forms\Formulas\FormulaParser;
+use Eidos\Forms\Jobs\SendFormNotificationJob;
 use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Layouts\Step;
+use Eidos\Forms\Logic\LookupTable;
+use Eidos\Forms\Logic\NativeConstraintMode;
+use Eidos\Forms\Logic\RepeaterCountValidator;
+use Eidos\Forms\Logic\ServerConditionEvaluator;
 use Eidos\Forms\Models\FormSubmission;
+use Eidos\Forms\Notifications\Attachment;
+use Eidos\Forms\Notifications\FormSubmissionNotification;
+use Eidos\Forms\Notifications\Models\FormNotificationLog;
+use Eidos\Forms\Notifications\NotificationDispatcher;
+use Eidos\Forms\Notifications\Receipt;
 use Eidos\Forms\Persistence\TempUploadLedger;
 use Eidos\Forms\Privacy\Masking\MaskedValue;
 use Eidos\Forms\Privacy\Masking\MaskStrategy;
@@ -66,16 +83,22 @@ use Eidos\Forms\Privacy\Retention\LegalHoldService;
 use Eidos\Forms\Privacy\Retention\RetentionPolicy;
 use Eidos\Forms\Privacy\Sensitivity;
 use Eidos\Forms\Privacy\SubjectIdentifierType;
+use Eidos\Forms\Resume\GuestResumeService;
+use Eidos\Forms\Resume\Mail\ResumeLinkMail;
+use Eidos\Forms\Resume\Models\FormGuestResume;
+use Eidos\Forms\Resume\ResumeToken;
 use Eidos\Forms\Schema\History\SchemaArchive;
 use Eidos\Forms\Submissions\SubmissionStore;
 use Eidos\Forms\Support\CapabilityAllowlistCollector;
 use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\ContextTokenPayload;
+use Eidos\Forms\Support\FieldEncryption;
 use Eidos\Forms\Support\FormErrorCode;
 use Eidos\Forms\Support\PathResolver;
 use Eidos\Forms\Support\TenantContext;
 use Eidos\Forms\Uploads\TempUploadData;
 use Eidos\Forms\Uploads\UploadOwner;
+use Eidos\Forms\Validation\NativeConstraintCompiler;
 use Eidos\Forms\Verification\FieldVerificationConfig;
 use Eidos\Forms\Verification\Models\FormVerification;
 use Eidos\Forms\Verification\VerificationService;
@@ -94,8 +117,15 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Session\ArraySessionHandler;
 use Illuminate\Session\Store;
 use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use Illuminate\Support\Testing\Fakes\MailFake;
+use Illuminate\Support\Testing\Fakes\NotificationFake;
+use Illuminate\Support\Testing\Fakes\QueueFake;
 use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use PHPUnit\Framework\Assert;
@@ -261,6 +291,26 @@ final class TestableForm
     private ?Throwable $lastRevealError = null;
 
     private bool $hasRevealAttempt = false;
+
+    private ?FormGuestResume $lastGuestResume = null;
+
+    private ?string $lastGuestResumeEmail = null;
+
+    private ?bool $lastGuestResumeMailQueued = null;
+
+    private ?string $lastResumePlainUrl = null;
+
+    private ?FakeOutboundDestinationDriver $fakeDestinationDriver = null;
+
+    /** @var array<string, mixed> */
+    private array $contextVariables = [];
+
+    /** @var array<string, bool> */
+    private array $serverConditionFakes = [];
+
+    private ?CarbonImmutable $travelNow = null;
+
+    private ?string $travelTimezone = null;
 
     /**
      * @param  class-string<AbstractForm>  $formClass
@@ -1519,10 +1569,21 @@ final class TestableForm
             $visibleCondition = is_array($conditions['visible'] ?? null) ? $conditions['visible'] : null;
             $readonlyCondition = is_array($conditions['readonly'] ?? null) ? $conditions['readonly'] : null;
 
-            $nodeVisible = $ancestorVisible && $evaluator->evaluate($visibleCondition, $state, [], $variables);
-            $nodeReadonly = $ancestorReadonly
-                || (bool) ($node['readonly'] ?? false)
-                || ($readonlyCondition !== null && $evaluator->evaluate($readonlyCondition, $state, [], $variables));
+            $nodeVisible = $ancestorVisible;
+            $nodeReadonly = $ancestorReadonly || (bool) ($node['readonly'] ?? false);
+
+            if ($this->usesV2EvaluationContext()) {
+                $evalContext = $this->buildEvaluationContext($state, $this->lastSchema ?? [], $variables);
+                $nodeVisible = $nodeVisible && $evaluator->evaluateV2($visibleCondition, $evalContext);
+                if (! $nodeReadonly && $readonlyCondition !== null) {
+                    $nodeReadonly = $evaluator->evaluateV2($readonlyCondition, $evalContext);
+                }
+            } else {
+                $nodeVisible = $nodeVisible && $evaluator->evaluate($visibleCondition, $state, [], $variables);
+                if (! $nodeReadonly && $readonlyCondition !== null) {
+                    $nodeReadonly = $evaluator->evaluate($readonlyCondition, $state, [], $variables);
+                }
+            }
 
             $nodeType = $node['nodeType'] ?? null;
             $nodePath = is_string($node['path'] ?? null) ? $node['path'] : (is_string($node['name'] ?? null) ? $node['name'] : '');
@@ -2914,6 +2975,878 @@ final class TestableForm
         return $this->placedLegalHolds;
     }
 
+    public function asGuest(): self
+    {
+        $this->user = null;
+        $this->invalidateSchemaCache();
+
+        return $this;
+    }
+
+    public function saveForLater(string $email, bool $reminderConsent = false): self
+    {
+        return $this->withScopedTenant(function () use ($email, $reminderConsent): self {
+            $service = $this->resolveGuestResumeService();
+            $result = $service->issue(
+                form: $this->form(),
+                email: $email,
+                values: $this->effectiveState(),
+                returnUrl: '/',
+                reminderConsent: $reminderConsent,
+                boundResumeId: $this->lastGuestResume?->id,
+                tenantId: $this->resolveTenantId(),
+            );
+
+            $this->lastGuestResume = $result['resume'];
+            $this->lastGuestResumeEmail = GuestResumeService::normalizeEmail($email);
+            $this->lastGuestResumeMailQueued = $result['mailQueued'];
+            $this->lastResumePlainUrl = $result['plainUrl'];
+
+            return $this;
+        });
+    }
+
+    public function assertResumeLinkSent(string $email): self
+    {
+        $normalized = GuestResumeService::normalizeEmail($email);
+        $mailRoot = Mail::getFacadeRoot();
+
+        if ($mailRoot instanceof MailFake) {
+            $queued = $mailRoot->queued(ResumeLinkMail::class, static fn (ResumeLinkMail $mail): bool => $mail->hasTo($normalized));
+            $sent = $mailRoot->sent(ResumeLinkMail::class, static fn (ResumeLinkMail $mail): bool => $mail->hasTo($normalized));
+            Assert::assertTrue(
+                $queued->isNotEmpty() || $sent->isNotEmpty(),
+                "Expected a ResumeLinkMail to be queued or sent to [{$normalized}].",
+            );
+
+            return $this;
+        }
+
+        Assert::assertTrue(
+            $this->lastGuestResumeMailQueued === true && $this->lastGuestResumeEmail === $normalized,
+            "Expected a resume link to be sent to [{$normalized}].",
+        );
+
+        return $this;
+    }
+
+    public function assertResumeLinkNotSent(): self
+    {
+        $mailRoot = Mail::getFacadeRoot();
+
+        if ($mailRoot instanceof MailFake) {
+            $queued = $mailRoot->queued(ResumeLinkMail::class);
+            $sent = $mailRoot->sent(ResumeLinkMail::class);
+            Assert::assertTrue(
+                $queued->isEmpty() && $sent->isEmpty(),
+                'Expected no ResumeLinkMail to be queued or sent, but one was dispatched.',
+            );
+        }
+
+        Assert::assertNotTrue(
+            $this->lastGuestResumeMailQueued,
+            'Expected no resume link to be queued, but saveForLater() queued one.',
+        );
+
+        return $this;
+    }
+
+    public function resumeFromLastLink(): self
+    {
+        return $this->withScopedTenant(function (): self {
+            $rawToken = $this->extractLastResumeToken();
+            Assert::assertNotNull($rawToken, 'Unable to locate a resume link token from Mail::fake() or the last saveForLater() call.');
+            Assert::assertNotNull(ResumeToken::parse($rawToken), "Resume token [{$rawToken}] is malformed.");
+
+            $service = $this->resolveGuestResumeService();
+            $consumed = $service->consume(
+                formKey: $this->form()->id(),
+                rawToken: $rawToken,
+                tenantId: $this->resolveTenantId(),
+                session: $this->resolveSession(),
+            );
+            Assert::assertNotNull($consumed, 'Expected resume link token to be valid and consumable.');
+
+            $this->lastGuestResume = $consumed;
+            $draft = $service->hydrateBoundDraft($this->form(), $consumed);
+            Assert::assertNotNull($draft, 'Expected bound guest resume draft to exist.');
+
+            $draftKey = new DraftKey(
+                formKey: $consumed->form_key,
+                ownerKey: $consumed->draftOwnerKey(),
+                subjectId: null,
+                tenantId: $consumed->tenant_id,
+            );
+            $decrypted = FieldEncryption::decryptPayload(
+                $draft->payload,
+                $this->form()->getEncryptedPaths(),
+                FieldEncryption::scopeContext($draftKey->scopeHash()),
+            );
+
+            $this->values = $decrypted;
+            $this->invalidateSchemaCache();
+
+            return $this;
+        });
+    }
+
+    public function assertNotificationRouted(string $ruleKey, string|Closure|null $to = null, ?string $channel = null): self
+    {
+        $logs = $this->queryNotificationLogs($ruleKey, $channel);
+        $jobs = $this->findQueuedNotificationJobs($ruleKey, $channel);
+
+        if ($to === null) {
+            Assert::assertTrue(
+                $logs !== [] || $jobs !== [],
+                "Expected notification rule [{$ruleKey}] to be routed, but no matching log or queued job was found.",
+            );
+
+            return $this;
+        }
+
+        $matched = false;
+        if ($to instanceof Closure) {
+            foreach ($logs as $log) {
+                if ($to($log) === true) {
+                    $matched = true;
+
+                    break;
+                }
+            }
+            if (! $matched) {
+                foreach ($jobs as $job) {
+                    if ($to($job) === true) {
+                        $matched = true;
+
+                        break;
+                    }
+                }
+            }
+        } else {
+            $masked = GuestResumeService::maskEmail($to);
+            foreach ($logs as $log) {
+                $expectedHash = NotificationDispatcher::hashRecipient($log->channel, $to);
+                if (
+                    hash_equals($expectedHash, $log->recipient_hash)
+                    || $log->recipient_display === $to
+                    || $log->recipient_display === $masked
+                    || $log->recipient_display === $log->channel.':'.$to
+                ) {
+                    $matched = true;
+
+                    break;
+                }
+            }
+            if (! $matched) {
+                foreach ($jobs as $job) {
+                    $expectedHash = NotificationDispatcher::hashRecipient($job->channel, $to);
+                    if (
+                        hash_equals($expectedHash, $job->recipientHash)
+                        || ($job->recipientRef['routeKey'] ?? null) === $to
+                        || ($job->recipientRef['route'] ?? null) === $to
+                    ) {
+                        $matched = true;
+
+                        break;
+                    }
+                }
+            }
+        }
+
+        Assert::assertTrue(
+            $matched,
+            "Expected notification rule [{$ruleKey}] to be routed to the specified recipient.",
+        );
+
+        return $this;
+    }
+
+    public function assertNotificationNotRouted(string $ruleKey): self
+    {
+        $logs = $this->queryNotificationLogs($ruleKey, null);
+        $jobs = $this->findQueuedNotificationJobs($ruleKey, null);
+
+        Assert::assertTrue(
+            $logs === [] && $jobs === [],
+            "Expected notification rule [{$ruleKey}] not to be routed, but a matching log or queued job was found.",
+        );
+
+        return $this;
+    }
+
+    public function assertNotificationContent(string $ruleKey, Closure $assert): self
+    {
+        $jobs = $this->findQueuedNotificationJobs($ruleKey, null);
+        if ($jobs !== []) {
+            $job = $jobs[count($jobs) - 1];
+            $result = $assert($job->rendered, $job);
+            Assert::assertNotFalse($result, "Notification content assertion failed for rule [{$ruleKey}].");
+
+            return $this;
+        }
+
+        $notificationRoot = Notification::getFacadeRoot();
+        if ($notificationRoot instanceof NotificationFake) {
+            $matched = $this->findFakeNotification($notificationRoot, $ruleKey);
+
+            if ($matched instanceof FormSubmissionNotification) {
+                $rendered = [
+                    'subject' => $matched->subject,
+                    'intro' => $matched->intro,
+                    'lines' => $matched->lines,
+                    'summary' => $matched->summary,
+                    'viewUrl' => $matched->viewUrl,
+                    'editUrl' => $matched->editUrl,
+                    'inboxUrl' => $matched->inboxUrl,
+                    'submissionReference' => $matched->submissionReference,
+                ];
+                $result = $assert($rendered, $matched);
+                Assert::assertNotFalse($result, "Notification content assertion failed for rule [{$ruleKey}].");
+
+                return $this;
+            }
+        }
+
+        Assert::fail("No queued or faked notification content found for rule [{$ruleKey}]. Enable Queue::fake() or Notification::fake() before submitting.");
+    }
+
+    public function assertReceiptSent(?string $to = null, ?bool $withPdf = null): self
+    {
+        $this->assertNotificationRouted(Receipt::RULE_KEY, $to, 'mail');
+
+        if ($withPdf !== null) {
+            $jobs = $this->findQueuedNotificationJobs(Receipt::RULE_KEY, 'mail');
+            $hasPdf = false;
+            if ($jobs !== []) {
+                foreach ($jobs as $job) {
+                    foreach ($job->attachmentDescriptors as $descriptor) {
+                        if (($descriptor['type'] ?? null) === Attachment::TYPE_SUBMISSION_PDF) {
+                            $hasPdf = true;
+
+                            break 2;
+                        }
+                    }
+                }
+            } else {
+                $notificationRoot = Notification::getFacadeRoot();
+                if ($notificationRoot instanceof NotificationFake) {
+                    $matched = $this->findFakeNotification($notificationRoot, Receipt::RULE_KEY);
+                    if ($matched instanceof FormSubmissionNotification && $matched->mailAttachments !== []) {
+                        $hasPdf = true;
+                    }
+                }
+            }
+
+            Assert::assertSame(
+                $withPdf,
+                $hasPdf,
+                $withPdf
+                    ? 'Expected receipt notification to include a PDF attachment, but none was attached.'
+                    : 'Expected receipt notification not to include a PDF attachment, but one was attached.',
+            );
+        }
+
+        return $this;
+    }
+
+    public function assertReceiptNotSent(): self
+    {
+        return $this->assertNotificationNotRouted(Receipt::RULE_KEY);
+    }
+
+    public function fakeDestinations(?FakeOutboundDestinationDriver $driver = null): self
+    {
+        if ($this->container->bound(DestinationRegistry::class)) {
+            $registry = $this->container->make(DestinationRegistry::class);
+        } else {
+            $registry = new DestinationRegistry($this->container);
+            $this->container->instance(DestinationRegistry::class, $registry);
+        }
+
+        $this->fakeDestinationDriver = $registry->fake($driver);
+
+        return $this;
+    }
+
+    public function assertDestinationDispatched(string $endpointKey, ?Closure $callback = null): self
+    {
+        $fake = $this->requireFakeDestinations();
+        Assert::assertTrue(
+            $fake->hasDispatched($endpointKey, $callback),
+            "Expected destination [{$endpointKey}] to be dispatched, but no matching delivery was recorded.",
+        );
+
+        return $this;
+    }
+
+    public function assertDestinationNotDispatched(string $endpointKey): self
+    {
+        $fake = $this->requireFakeDestinations();
+        Assert::assertFalse(
+            $fake->hasDispatched($endpointKey),
+            "Expected destination [{$endpointKey}] not to be dispatched, but a delivery was recorded.",
+        );
+
+        return $this;
+    }
+
+    public function assertDestinationExcluded(string $endpointKey, string $fieldPath): self
+    {
+        $fake = $this->requireFakeDestinations();
+        Assert::assertTrue(
+            $fake->hasExcluded($endpointKey, $fieldPath),
+            "Expected field [{$fieldPath}] to be excluded from destination [{$endpointKey}].",
+        );
+
+        return $this;
+    }
+
+    /**
+     * @param  array<string, mixed>  $variables
+     */
+    public function withContextVariables(array $variables): self
+    {
+        $this->contextVariables = [...$this->contextVariables, ...$variables];
+        $this->invalidateSchemaCache();
+
+        return $this;
+    }
+
+    public function fakeServerCondition(string $key, bool $result, ?string $scope = null): self
+    {
+        $fakeKey = $scope !== null && $scope !== '' ? "{$key}@{$scope}" : $key;
+        $this->serverConditionFakes[$fakeKey] = $result;
+
+        if ($this->container->bound(ServerConditionEvaluator::class)) {
+            $this->container->make(ServerConditionEvaluator::class)->fake($key, $result, $scope);
+        }
+
+        $this->invalidateSchemaCache();
+
+        return $this;
+    }
+
+    /**
+     * @param  array<string, mixed>  $expectedValues
+     */
+    public function assertServerConditionEvaluatedWith(string $key, array $expectedValues, ?string $scope = null): self
+    {
+        if (! $this->container->bound(ServerConditionEvaluator::class)) {
+            Assert::fail('ServerConditionEvaluator is not bound in the container.');
+        }
+
+        $recorded = $this->container->make(ServerConditionEvaluator::class)->recordedEvaluations();
+        $expectedCanonical = $this->canonicalizeForComparison($expectedValues);
+        $matched = false;
+
+        foreach ($recorded as $entry) {
+            if ($entry['key'] !== $key) {
+                continue;
+            }
+            if ($scope !== null && $entry['scope'] !== $scope) {
+                continue;
+            }
+            if ($this->canonicalizeForComparison($entry['values']) === $expectedCanonical) {
+                $matched = true;
+
+                break;
+            }
+        }
+
+        Assert::assertTrue(
+            $matched,
+            "Expected server condition [{$key}] to be evaluated with the specified declared values.",
+        );
+
+        return $this;
+    }
+
+    public function travelTo(CarbonInterface|DateTimeInterface|string $datetime, ?string $timezone = null): self
+    {
+        $tz = $timezone ?? 'UTC';
+        $instant = match (true) {
+            $datetime instanceof CarbonInterface => CarbonImmutable::instance($datetime),
+            $datetime instanceof DateTimeInterface => CarbonImmutable::instance($datetime),
+            default => CarbonImmutable::parse($datetime, $tz),
+        };
+
+        $this->travelNow = $instant->setTimezone('UTC');
+        $this->travelTimezone = $timezone;
+        $this->invalidateSchemaCache();
+
+        return $this;
+    }
+
+    public function assertCalculated(string $path, mixed $expected, float $delta = 0.0001): self
+    {
+        $actual = $this->evaluateCalculatedFieldValue($path)['value'];
+
+        if ((is_int($expected) || is_float($expected)) && (is_int($actual) || is_float($actual))) {
+            Assert::assertEqualsWithDelta(
+                (float) $expected,
+                (float) $actual,
+                $delta,
+                "Expected calculated field [{$path}] to equal [{$expected}], got [{$actual}].",
+            );
+
+            return $this;
+        }
+
+        Assert::assertSame(
+            $expected,
+            $actual,
+            "Expected calculated field [{$path}] to match expected value.",
+        );
+
+        return $this;
+    }
+
+    public function assertCalculatedDisplay(string $path, string $expected): self
+    {
+        $evaluated = $this->evaluateCalculatedFieldValue($path);
+        $field = $evaluated['field'];
+        $context = $evaluated['context'];
+
+        $formatted = $field->getDisplayFormat()->format(
+            value: $evaluated['value'],
+            timezone: $context->timezone,
+            defaultLocale: $context->locale,
+            nowMs: $context->nowMs,
+            localeData: $context->resolvedLocaleData(),
+        );
+        $display = $formatted ?? $field->getEmptyDisplay();
+
+        Assert::assertSame(
+            $expected,
+            $display,
+            "Expected calculated field [{$path}] display [{$expected}], got [{$display}].",
+        );
+
+        return $this;
+    }
+
+    /**
+     * @param  array<string, string|int|float|bool|null>  $expected
+     */
+    public function assertNativeAttributes(string $path, array $expected): self
+    {
+        $actual = $this->resolveNativeAttributes($path);
+
+        foreach ($expected as $attr => $expectedValue) {
+            if ($expectedValue === null) {
+                Assert::assertArrayNotHasKey(
+                    $attr,
+                    $actual,
+                    "Expected native attribute [{$attr}] to be absent on field [{$path}].",
+                );
+
+                continue;
+            }
+
+            Assert::assertArrayHasKey(
+                $attr,
+                $actual,
+                "Expected native attribute [{$attr}] to be present on field [{$path}].",
+            );
+            Assert::assertSame(
+                $expectedValue,
+                $actual[$attr],
+                "Expected native attribute [{$attr}] on field [{$path}] to match expected value.",
+            );
+        }
+
+        return $this;
+    }
+
+    public function assertRepeaterCount(string $repeaterPath, int $expected): self
+    {
+        $normalized = $this->normalizeFieldPath($repeaterPath);
+        $node = $this->findRawRepeater($this->form()->resolvedSchema(), $normalized, null);
+        if (! $node instanceof Repeater) {
+            Assert::fail("Repeater [{$repeaterPath}] was not found on form [{$this->form()->id()}].");
+        }
+
+        $state = $this->effectiveState();
+        $countFrom = null;
+
+        $reflection = new ReflectionObject($node);
+        if ($reflection->hasMethod('getCountFrom')) {
+            $rawCountFrom = $reflection->getMethod('getCountFrom')->invoke($node);
+            if (is_array($rawCountFrom)) {
+                $countFrom = $rawCountFrom;
+            }
+        }
+
+        if ($countFrom === null) {
+            $found = $this->locateFieldInSchema($normalized);
+            if ($found !== null && is_array($found['node']['countFrom'] ?? null)) {
+                $countFrom = $found['node']['countFrom'];
+            }
+        }
+
+        if (is_array($countFrom) && isset($countFrom['source']) && is_string($countFrom['source'])) {
+            $source = $countFrom['source'];
+            $sourceFound = $this->locateFieldInSchema($source);
+            $effectiveSource = ($sourceFound !== null && ! $sourceFound['visible'])
+                ? null
+                : PathResolver::get($state, $source);
+            $minItems = isset($countFrom['min']) && is_int($countFrom['min'])
+                ? $countFrom['min']
+                : $node->getMinItems();
+            $maxItems = isset($countFrom['max']) && is_int($countFrom['max'])
+                ? $countFrom['max']
+                : $node->getMaxItems();
+
+            $actual = (new RepeaterCountValidator)->targetCount($effectiveSource, $minItems, $maxItems);
+        } else {
+            $rows = PathResolver::get($state, $normalized);
+            $actual = is_array($rows) && array_is_list($rows) ? count($rows) : 0;
+        }
+
+        Assert::assertSame(
+            $expected,
+            $actual,
+            "Expected repeater [{$repeaterPath}] count [{$expected}], got [{$actual}].",
+        );
+
+        return $this;
+    }
+
+    private function usesV2EvaluationContext(): bool
+    {
+        return $this->contextVariables !== []
+            || $this->serverConditionFakes !== []
+            || $this->travelNow !== null;
+    }
+
+    /**
+     * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $schema
+     * @param  array<string, mixed>  $computed
+     */
+    private function buildEvaluationContext(array $state, array $schema = [], array $computed = []): EvaluationContext
+    {
+        $config = $this->form()->getConfig();
+        $timezone = $this->travelTimezone ?? $config->getTimezone();
+        $locale = 'en';
+        if ($this->container->bound('translator')) {
+            $resolved = $this->container->make('translator')->getLocale();
+            if ($resolved !== '') {
+                $locale = $resolved;
+            }
+        }
+
+        /** @var array<string, mixed> $schemaContextVars */
+        $schemaContextVars = is_array($schema['variables']['context'] ?? null) ? $schema['variables']['context'] : [];
+        /** @var array<string, mixed> $schemaUserVars */
+        $schemaUserVars = is_array($schema['variables']['user'] ?? null) ? $schema['variables']['user'] : [];
+        $mergedContextVars = [...$schemaContextVars, ...$this->contextVariables];
+        if (! array_key_exists('authenticated', $schemaUserVars)) {
+            $schemaUserVars['authenticated'] = $this->user !== null;
+        }
+
+        /** @var array<string, LookupTable> $lookupTables */
+        $lookupTables = [];
+        if (isset($schema['lookupTables']) && is_array($schema['lookupTables'])) {
+            foreach ($schema['lookupTables'] as $name => $spec) {
+                if (is_string($name) && is_array($spec)) {
+                    /** @var array<string, mixed> $spec */
+                    $lookupTables[$name] = LookupTable::fromArray($name, $spec);
+                }
+            }
+        }
+
+        $now = $this->travelNow ?? CarbonImmutable::now('UTC');
+
+        return new EvaluationContext(
+            state: $state,
+            computed: $computed,
+            variables: ['context' => $mergedContextVars, 'user' => $schemaUserVars],
+            lookupTables: $lookupTables,
+            serverFlags: $this->serverConditionFakes,
+            timezone: $timezone !== '' ? $timezone : 'UTC',
+            locale: $locale,
+            now: $now,
+            localeData: LocaleData::default(),
+            allowServerOnly: true,
+        );
+    }
+
+    /**
+     * @return array{field: Calculated, value: mixed, context: EvaluationContext}
+     */
+    private function evaluateCalculatedFieldValue(string $path): array
+    {
+        $normalized = $this->normalizeFieldPath($path);
+        $field = $this->requireRawAbstractField($normalized);
+        if (! $field instanceof Calculated) {
+            Assert::fail("Field [{$path}] is not a Calculated field.");
+        }
+
+        $schema = $this->lastSchema ?? $this->schema();
+        $state = $this->effectiveState();
+        $context = $this->buildEvaluationContext($state, $schema);
+        $formula = $field->getFormula();
+
+        if ($formula === null || trim($formula) === '') {
+            return ['field' => $field, 'value' => null, 'context' => $context];
+        }
+
+        $ast = (new FormulaParser)->parseV2(
+            expression: $formula,
+            allowServerOnly: $field->isServerOnly(),
+            lookupTables: $context->lookupTables,
+        );
+        $value = (new FormulaEvaluator)->evaluateV2($ast, $context);
+
+        return ['field' => $field, 'value' => $value, 'context' => $context];
+    }
+
+    /**
+     * @return array<string, string|int|float|bool>
+     */
+    private function resolveNativeAttributes(string $path): array
+    {
+        $found = $this->locateFieldInSchema($path);
+        if ($found !== null && is_array($found['node']['native'] ?? null)) {
+            $native = [];
+            foreach ($found['node']['native'] as $key => $value) {
+                if (is_string($key) && (is_string($value) || is_int($value) || is_float($value) || is_bool($value))) {
+                    $native[$key] = $value;
+                }
+            }
+
+            return $native;
+        }
+
+        $field = $this->requireRawAbstractField($path);
+        $state = $this->effectiveState();
+        $config = $this->form()->getConfig();
+        $mode = NativeConstraintMode::Hints;
+        $reflection = new ReflectionObject($config);
+        if ($reflection->hasMethod('getNativeConstraintsMode')) {
+            $rawMode = $reflection->getMethod('getNativeConstraintsMode')->invoke($config);
+            if ($rawMode instanceof NativeConstraintMode) {
+                $mode = $rawMode;
+            } elseif (is_string($rawMode)) {
+                $mode = NativeConstraintMode::tryFrom($rawMode) ?? NativeConstraintMode::Hints;
+            }
+        }
+
+        $explicit = [];
+        $except = [];
+        $fieldReflection = new ReflectionObject($field);
+        if ($fieldReflection->hasMethod('getNativeConstraints')) {
+            $rawExplicit = $fieldReflection->getMethod('getNativeConstraints')->invoke($field);
+            if (is_array($rawExplicit)) {
+                foreach ($rawExplicit as $key => $value) {
+                    if (is_string($key) && (is_string($value) || is_int($value) || is_float($value) || is_bool($value))) {
+                        $explicit[$key] = $value;
+                    }
+                }
+            }
+        }
+        if ($fieldReflection->hasMethod('getNativeConstraintsExcept')) {
+            $rawExcept = $fieldReflection->getMethod('getNativeConstraintsExcept')->invoke($field);
+            if (is_array($rawExcept)) {
+                foreach ($rawExcept as $item) {
+                    if (is_string($item)) {
+                        $except[] = $item;
+                    }
+                }
+            }
+        }
+
+        $now = $this->travelNow ?? CarbonImmutable::now('UTC');
+        $nowMs = ((int) $now->getTimestamp()) * 1000 + intdiv((int) $now->microsecond, 1000);
+        $timezone = $this->travelTimezone ?? $config->getTimezone();
+
+        return (new NativeConstraintCompiler)->compile(
+            field: $field,
+            state: $state,
+            mode: $mode,
+            timezone: $timezone !== '' ? $timezone : 'UTC',
+            nowMs: $nowMs,
+            explicit: $explicit,
+            except: $except,
+        );
+    }
+
+    private function resolveGuestResumeService(): GuestResumeService
+    {
+        return $this->container->make(GuestResumeService::class);
+    }
+
+    private function extractLastResumeToken(): ?string
+    {
+        $url = null;
+        $mailRoot = Mail::getFacadeRoot();
+        if ($mailRoot instanceof MailFake) {
+            $queued = $mailRoot->queued(ResumeLinkMail::class);
+            if ($queued->isNotEmpty()) {
+                $last = $queued->last();
+                if ($last instanceof ResumeLinkMail) {
+                    $url = $last->resumeUrl;
+                }
+            }
+            if ($url === null) {
+                $sent = $mailRoot->sent(ResumeLinkMail::class);
+                if ($sent->isNotEmpty()) {
+                    $last = $sent->last();
+                    if ($last instanceof ResumeLinkMail) {
+                        $url = $last->resumeUrl;
+                    }
+                }
+            }
+        }
+
+        $url ??= $this->lastResumePlainUrl;
+        if ($url === null || $url === '') {
+            return null;
+        }
+
+        $path = parse_url($url, PHP_URL_PATH);
+        if (! is_string($path) || $path === '') {
+            return null;
+        }
+
+        $token = rawurldecode(basename($path));
+
+        return $token !== '' ? $token : null;
+    }
+
+    private function findFakeNotification(NotificationFake $fake, string $ruleKey): ?FormSubmissionNotification
+    {
+        $matched = null;
+        foreach ($fake->sentNotifications() as $byNotifiableKey) {
+            if (! is_array($byNotifiableKey)) {
+                continue;
+            }
+            foreach ($byNotifiableKey as $byNotificationClass) {
+                if (! is_array($byNotificationClass)) {
+                    continue;
+                }
+                foreach ($byNotificationClass as $records) {
+                    if (! is_array($records)) {
+                        continue;
+                    }
+                    foreach ($records as $record) {
+                        $notif = is_array($record) ? ($record['notification'] ?? null) : null;
+                        if ($notif instanceof FormSubmissionNotification && $notif->ruleKey === $ruleKey) {
+                            $matched = $notif;
+                        }
+                    }
+                }
+            }
+        }
+
+        return $matched;
+    }
+
+    /**
+     * @return list<FormNotificationLog>
+     */
+    private function queryNotificationLogs(string $ruleKey, ?string $channel): array
+    {
+        if ($this->hasSubmitted && $this->capturedSubmission === null) {
+            return [];
+        }
+
+        if (! Schema::hasTable(FormNotificationLog::configuredTable())) {
+            return [];
+        }
+
+        $tenantId = $this->resolveTenantId();
+        $query = FormNotificationLog::query()
+            ->withoutTenantScope()
+            ->forTenant($tenantId)
+            ->where('form_key', $this->form()->id())
+            ->where('rule_key', $ruleKey)
+            ->where('status', '!=', FormNotificationLog::STATUS_SKIPPED);
+
+        if ($channel !== null) {
+            $query->where('channel', $channel);
+        }
+
+        if ($this->capturedSubmission !== null) {
+            $query->where('submission_id', $this->capturedSubmission->id);
+        }
+
+        /** @var list<FormNotificationLog> $rows */
+        $rows = $query->get()->all();
+
+        return $rows;
+    }
+
+    /**
+     * @return list<SendFormNotificationJob>
+     */
+    private function findQueuedNotificationJobs(string $ruleKey, ?string $channel): array
+    {
+        if ($this->hasSubmitted && $this->capturedSubmission === null) {
+            return [];
+        }
+
+        $queueRoot = Queue::getFacadeRoot();
+        if (! $queueRoot instanceof QueueFake) {
+            return [];
+        }
+
+        $formKey = $this->form()->id();
+        $submissionId = $this->capturedSubmission?->id;
+
+        $pushed = $queueRoot->pushed(SendFormNotificationJob::class, static function (SendFormNotificationJob $job) use ($formKey, $ruleKey, $channel, $submissionId): bool {
+            if ($job->formKey !== $formKey || $job->ruleKey !== $ruleKey) {
+                return false;
+            }
+            if ($channel !== null && $job->channel !== $channel) {
+                return false;
+            }
+            if ($submissionId !== null && $job->submissionId !== $submissionId) {
+                return false;
+            }
+
+            return true;
+        });
+
+        /** @var list<SendFormNotificationJob> $jobs */
+        $jobs = [];
+        foreach ($pushed as $job) {
+            if ($job instanceof SendFormNotificationJob) {
+                $jobs[] = $job;
+            }
+        }
+
+        return $jobs;
+    }
+
+    private function requireFakeDestinations(): FakeOutboundDestinationDriver
+    {
+        if ($this->fakeDestinationDriver === null) {
+            Assert::fail('Call ->fakeDestinations() before asserting outbound destination dispatches.');
+        }
+
+        return $this->fakeDestinationDriver;
+    }
+
+    private function canonicalizeForComparison(mixed $value): mixed
+    {
+        if (! is_array($value)) {
+            return $value;
+        }
+
+        if (array_is_list($value)) {
+            return array_map($this->canonicalizeForComparison(...), $value);
+        }
+
+        ksort($value);
+        foreach ($value as $k => $v) {
+            $value[$k] = $this->canonicalizeForComparison($v);
+        }
+
+        return $value;
+    }
+
     private function resetCapturedEvents(): void
     {
         $this->lastBotVerdict = null;
@@ -3274,6 +4207,42 @@ final class TestableForm
         }
 
         return $field;
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
+     */
+    private function findRawRepeater(array $nodes, string $targetPath, ?string $prefix): ?Repeater
+    {
+        foreach ($nodes as $node) {
+            if ($node instanceof Repeater) {
+                $nextPrefix = $this->joinPath($prefix, $node->getName());
+                if ($nextPrefix === $targetPath) {
+                    return $node;
+                }
+
+                $found = $this->findRawRepeater([...$node->getChildren(), ...$node->getPivotSchema()], $targetPath, $nextPrefix);
+                if ($found !== null) {
+                    return $found;
+                }
+
+                continue;
+            }
+
+            if ($node instanceof ContainerContract) {
+                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
+                    ? $this->joinPath($prefix, $groupPrefix)
+                    : $prefix;
+
+                $found = $this->findRawRepeater($node->getChildren(), $targetPath, $nextPrefix);
+                if ($found !== null) {
+                    return $found;
+                }
+            }
+        }
+
+        return null;
     }
 
     /**
