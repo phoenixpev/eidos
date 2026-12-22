@@ -770,7 +770,7 @@ final class PrivacyDsrController
                 /** @var UrlGenerator $url */
                 $url = $this->container->make('url');
 
-                return $url->route('form-builder.admin.privacy.requests.download', ['id' => $id]);
+                return $url->signedRoute('form-builder.admin.privacy.requests.download', ['id' => $id]);
             }
         }
 

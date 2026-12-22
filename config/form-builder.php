@@ -393,6 +393,7 @@ return [
             'max_submissions' => 1,
             'max_sends' => 5,
             'resend_cooldown_seconds' => 60,
+            'import_max_rows' => 10_000,
             'notification' => null,
             'queue' => env('FORM_BUILDER_INVITATIONS_QUEUE'),
         ],

@@ -796,28 +796,36 @@ it('serves DSR export downloads with requester, tenant, expiry, headers, and fai
         $password = $exportResponse->json('password');
         $rawRow = DB::table('form_dsr_requests')->where('id', $record->id)->first();
 
+        $downloadUrl = (string) $exportResponse->json('downloadUrl');
         $exportResponse->assertOk()
             ->assertJsonStructure(['data', 'password', 'downloadUrl']);
         expect($password)->toBeString()->not->toBe('')
+            ->and($downloadUrl)->toContain('signature=')
             ->and(json_encode($rawRow, JSON_THROW_ON_ERROR))->not->toContain((string) $password);
+
+        // Unsigned download URL is rejected by the signed middleware.
+        $this->actingAs($requester)
+            ->withHeader('X-Tenant-ID', 'tenant-a')
+            ->getJson("/form-builder/admin/privacy/requests/{$record->id}/download")
+            ->assertForbidden();
 
         // Wrong authenticated user (even with export ability) is denied.
         $this->actingAs($otherUser)
             ->withHeader('X-Tenant-ID', 'tenant-a')
-            ->getJson("/form-builder/admin/privacy/requests/{$record->id}/download")
+            ->getJson($downloadUrl)
             ->assertForbidden()
             ->assertJsonPath('code', 'forbidden');
 
         // Wrong tenant returns 404.
         $this->actingAs($requester)
             ->withHeader('X-Tenant-ID', 'tenant-b')
-            ->getJson("/form-builder/admin/privacy/requests/{$record->id}/download")
+            ->getJson($downloadUrl)
             ->assertNotFound();
 
         // Authorized requester receives headers + synchronous dsr_export audit log.
         $download = $this->actingAs($requester)
             ->withHeader('X-Tenant-ID', 'tenant-a')
-            ->get("/form-builder/admin/privacy/requests/{$record->id}/download");
+            ->get($downloadUrl);
 
         $download->assertOk()
             ->assertHeader('Content-Type', 'application/zip')
@@ -837,7 +845,7 @@ it('serves DSR export downloads with requester, tenant, expiry, headers, and fai
         try {
             $failResponse = $this->actingAs($requester)
                 ->withHeader('X-Tenant-ID', 'tenant-a')
-                ->getJson("/form-builder/admin/privacy/requests/{$record->id}/download");
+                ->getJson($downloadUrl);
 
             $failResponse->assertStatus(500)
                 ->assertJsonPath('code', 'access_log_failed');
@@ -854,7 +862,7 @@ it('serves DSR export downloads with requester, tenant, expiry, headers, and fai
 
         $this->actingAs($requester)
             ->withHeader('X-Tenant-ID', 'tenant-a')
-            ->getJson("/form-builder/admin/privacy/requests/{$record->id}/download")
+            ->getJson($downloadUrl)
             ->assertStatus(410)
             ->assertJsonPath('code', 'export_expired');
     } finally {
