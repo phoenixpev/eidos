@@ -1,9 +1,29 @@
-import { toValue, type MaybeRefOrGetter } from 'vue';
-import { evaluateCondition } from '../engine/evaluateCondition';
+import {
+    getCurrentScope,
+    onScopeDispose,
+    readonly,
+    shallowRef,
+    toValue,
+    type MaybeRefOrGetter,
+    type Ref,
+} from 'vue';
+import {
+    conditionHasRelativeDate,
+    evaluateConditionV2,
+} from '../engine/conditions';
+import { civilFromDays, epochMsToLocalParts, localToUtcMs } from '../engine/dates';
+import {
+    evaluateCondition,
+    normalizeToConditionAstV2,
+    toEvaluationScope,
+} from '../engine/evaluateCondition';
+import { ENGINE_VERSION } from '../engine/version';
 import type {
     ConditionAst,
+    ConditionAstV2,
     ContainerSchema,
     DisplaySchema,
+    EvaluationContext,
     FieldEffectiveState,
     FieldSchema,
     RepeaterRowScope,
@@ -15,11 +35,50 @@ export interface EvaluatedContainerConditions {
     readonly: boolean;
 }
 
+export interface UseConditionsOptions {
+    engineVersion?: MaybeRefOrGetter<number>;
+    evaluationContext?: (rowScope?: RepeaterRowScope | null) => EvaluationContext;
+    onClockRollover?: () => void;
+    clockVersion?: Ref<number>;
+}
+
+const MAX_MIDNIGHT_TIMEOUT_MS = 86_400_000 * 2;
+const FALLBACK_ROLLOVER_MS = 60_000;
+const MIDNIGHT_CUSHION_MS = 100;
+
+function msUntilNextMidnight(nowMs: number, timezone: string): number {
+    const parts = epochMsToLocalParts(nowMs, timezone);
+    const nextDay = civilFromDays(parts.epochDays + 1);
+    const nextMidnightMs = localToUtcMs(
+        nextDay.year,
+        nextDay.month,
+        nextDay.day,
+        0,
+        0,
+        0,
+        0,
+        timezone,
+    );
+    const delta = nextMidnightMs - nowMs;
+    if (!Number.isFinite(delta) || delta <= 0) {
+        return FALLBACK_ROLLOVER_MS;
+    }
+    return Math.min(delta + MIDNIGHT_CUSHION_MS, MAX_MIDNIGHT_TIMEOUT_MS);
+}
+
 export function useConditions(
     stateSource: MaybeRefOrGetter<Record<string, unknown>>,
     rowScopeSource?: MaybeRefOrGetter<RepeaterRowScope | null>,
     variablesSource?: MaybeRefOrGetter<Record<string, unknown>>,
+    options: UseConditionsOptions = {},
 ) {
+    const localClockTick = shallowRef(0);
+    const clockVersion = options.clockVersion ?? localClockTick;
+
+    let midnightTimer: ReturnType<typeof setTimeout> | null = null;
+    let hasRelativeDateCondition = false;
+    let disposed = false;
+
     function getState(): Record<string, unknown> {
         return toValue(stateSource);
     }
@@ -35,35 +94,119 @@ export function useConditions(
         return rowScopeSource ? toValue(rowScopeSource) : null;
     }
 
+    function isV2Active(): boolean {
+        if (options.engineVersion !== undefined) {
+            return toValue(options.engineVersion) === ENGINE_VERSION;
+        }
+        return options.evaluationContext !== undefined;
+    }
+
+    function resolveContext(scope: RepeaterRowScope | null): EvaluationContext {
+        if (options.evaluationContext) {
+            return options.evaluationContext(scope);
+        }
+        return {
+            state: getState(),
+            scope: toEvaluationScope(scope),
+            computed: getVariables(),
+            variables: {
+                context: {},
+                user: { authenticated: false },
+            },
+            lookupTables: {},
+            serverFlags: {},
+            isHidden: () => false,
+            engine: {
+                timezone: 'UTC',
+                locale: 'en',
+                now: () => Date.now(),
+            },
+        };
+    }
+
+    function clearMidnightTimer(): void {
+        if (midnightTimer !== null) {
+            clearTimeout(midnightTimer);
+            midnightTimer = null;
+        }
+    }
+
+    function scheduleMidnightRollover(nowMs: number, timezone: string): void {
+        if (disposed || midnightTimer !== null || !hasRelativeDateCondition) {
+            return;
+        }
+        const delay = msUntilNextMidnight(nowMs, timezone);
+        midnightTimer = setTimeout(() => {
+            midnightTimer = null;
+            if (disposed) {
+                return;
+            }
+            clockVersion.value += 1;
+            options.onClockRollover?.();
+            if (hasRelativeDateCondition) {
+                const ctx = resolveContext(null);
+                scheduleMidnightRollover(ctx.engine.now(), ctx.engine.timezone);
+            }
+        }, delay);
+    }
+
+    function evalConditionInternal(
+        condition: ConditionAst | ConditionAstV2 | null | undefined,
+        defaultWhenNull: boolean,
+        scope: RepeaterRowScope | null,
+        state: Record<string, unknown>,
+        variables: Record<string, unknown>,
+        ctx: EvaluationContext | null,
+    ): boolean {
+        if (!condition) {
+            return defaultWhenNull;
+        }
+        if (ctx !== null) {
+            // Establish reactive dependency so Vue computeds re-evaluate at midnight rollover.
+            void clockVersion.value;
+            const normalized = normalizeToConditionAstV2(condition);
+            if (!hasRelativeDateCondition && conditionHasRelativeDate(normalized)) {
+                hasRelativeDateCondition = true;
+                scheduleMidnightRollover(ctx.engine.now(), ctx.engine.timezone);
+            }
+            return evaluateConditionV2(normalized, ctx);
+        }
+        return evaluateCondition(condition, state, scope, defaultWhenNull, variables);
+    }
+
     function evaluate(
-        condition: ConditionAst | null | undefined,
+        condition: ConditionAst | ConditionAstV2 | null | undefined,
         defaultWhenNull = true,
         rowScope?: RepeaterRowScope | null,
     ): boolean {
-        return evaluateCondition(
+        const scope = getRowScope(rowScope);
+        const ctx = isV2Active() ? resolveContext(scope) : null;
+        return evalConditionInternal(
             condition,
-            getState(),
-            getRowScope(rowScope),
             defaultWhenNull,
-            getVariables(),
+            scope,
+            ctx ? ctx.state : getState(),
+            ctx ? ctx.computed : getVariables(),
+            ctx,
         );
     }
 
     function evaluateField(
         field: FieldSchema,
-        options: {
+        evalOptions: {
             rowScope?: RepeaterRowScope | null;
             parentVisible?: boolean;
             parentDisabled?: boolean;
             parentReadonly?: boolean;
         } = {},
     ): FieldEffectiveState {
-        const state = getState();
-        const scope = getRowScope(options.rowScope);
-        const variables = getVariables();
-        const parentVisible = options.parentVisible ?? true;
-        const parentDisabled = options.parentDisabled ?? false;
-        const parentReadonly = options.parentReadonly ?? false;
+        const scope = getRowScope(evalOptions.rowScope);
+        const ctx = isV2Active() ? resolveContext(scope) : null;
+        const state = ctx ? ctx.state : getState();
+        const variables = ctx ? ctx.computed : getVariables();
+        const parentVisible = evalOptions.parentVisible ?? true;
+        const parentDisabled = evalOptions.parentDisabled ?? false;
+        const parentReadonly = evalOptions.parentReadonly ?? false;
 
         let label = field.label;
         let placeholder = field.placeholder;
@@ -80,7 +223,7 @@ export function useConditions(
         let readonly = field.readonly;
 
         for (const override of field.overrides) {
-            if (!evaluateCondition(override.when, state, scope, false, variables)) {
+            if (!evalConditionInternal(override.when, false, scope, state, variables, ctx)) {
                 continue;
             }
             const attrs = override.attributes;
@@ -101,35 +244,39 @@ export function useConditions(
 
         const visible =
             parentVisible &&
-            evaluateCondition(field.conditions.visible, state, scope, true, variables);
+            evalConditionInternal(field.conditions.visible, true, scope, state, variables, ctx);
 
-        const condDisabled = evaluateCondition(
+        const condDisabled = evalConditionInternal(
             field.conditions.disabled,
-            state,
-            scope,
             false,
+            scope,
+            state,
             variables,
+            ctx,
         );
-        const condReadonly = evaluateCondition(
+        const condReadonly = evalConditionInternal(
             field.conditions.readonly,
-            state,
-            scope,
             false,
+            scope,
+            state,
             variables,
+            ctx,
         );
-        const condRequired = evaluateCondition(
+        const condRequired = evalConditionInternal(
             field.conditions.required,
-            state,
-            scope,
             false,
-            variables,
-        );
-        const fetchAllowed = evaluateCondition(
-            field.conditions.fetch,
-            state,
             scope,
-            true,
+            state,
             variables,
+            ctx,
+        );
+        const fetchAllowed = evalConditionInternal(
+            field.conditions.fetch,
+            true,
+            scope,
+            state,
+            variables,
+            ctx,
         );
 
         return {
@@ -153,49 +300,72 @@ export function useConditions(
 
     function evaluateContainer(
         container: ContainerSchema,
-        options: {
+        evalOptions: {
             rowScope?: RepeaterRowScope | null;
             parentVisible?: boolean;
             parentDisabled?: boolean;
             parentReadonly?: boolean;
         } = {},
     ): EvaluatedContainerConditions {
-        const state = getState();
-        const scope = getRowScope(options.rowScope);
-        const variables = getVariables();
-        const parentVisible = options.parentVisible ?? true;
-        const parentDisabled = options.parentDisabled ?? false;
-        const parentReadonly = options.parentReadonly ?? false;
+        const scope = getRowScope(evalOptions.rowScope);
+        const ctx = isV2Active() ? resolveContext(scope) : null;
+        const state = ctx ? ctx.state : getState();
+        const variables = ctx ? ctx.computed : getVariables();
+        const parentVisible = evalOptions.parentVisible ?? true;
+        const parentDisabled = evalOptions.parentDisabled ?? false;
+        const parentReadonly = evalOptions.parentReadonly ?? false;
 
         return {
             visible:
                 parentVisible &&
-                evaluateCondition(container.conditions.visible, state, scope, true, variables),
+                evalConditionInternal(
+                    container.conditions.visible,
+                    true,
+                    scope,
+                    state,
+                    variables,
+                    ctx,
+                ),
             disabled:
                 parentDisabled ||
                 container.disabled ||
-                evaluateCondition(container.conditions.disabled, state, scope, false, variables),
+                evalConditionInternal(
+                    container.conditions.disabled,
+                    false,
+                    scope,
+                    state,
+                    variables,
+                    ctx,
+                ),
             readonly:
                 parentReadonly ||
                 container.readonly ||
-                evaluateCondition(container.conditions.readonly, state, scope, false, variables),
+                evalConditionInternal(
+                    container.conditions.readonly,
+                    false,
+                    scope,
+                    state,
+                    variables,
+                    ctx,
+                ),
         };
     }
 
     function evaluateDisplay(
         node: DisplaySchema,
-        options: { rowScope?: RepeaterRowScope | null; parentVisible?: boolean } = {},
+        evalOptions: { rowScope?: RepeaterRowScope | null; parentVisible?: boolean } = {},
     ): { visible: boolean; props: Record<string, unknown> } {
-        const state = getState();
-        const scope = getRowScope(options.rowScope);
-        const variables = getVariables();
-        const parentVisible = options.parentVisible ?? true;
+        const scope = getRowScope(evalOptions.rowScope);
+        const ctx = isV2Active() ? resolveContext(scope) : null;
+        const state = ctx ? ctx.state : getState();
+        const variables = ctx ? ctx.computed : getVariables();
+        const parentVisible = evalOptions.parentVisible ?? true;
 
         let mergedProps: Record<string, unknown> = node.props;
         if (node.overrides.length > 0) {
             mergedProps = { ...node.props };
             for (const override of node.overrides) {
-                if (evaluateCondition(override.when, state, scope, false, variables)) {
+                if (evalConditionInternal(override.when, false, scope, state, variables, ctx)) {
                     Object.assign(mergedProps, override.attributes);
                 }
             }
@@ -204,9 +374,18 @@ export function useConditions(
         return {
             visible:
                 parentVisible &&
-                evaluateCondition(node.conditions.visible, state, scope, true, variables),
+                evalConditionInternal(node.conditions.visible, true, scope, state, variables, ctx),
             props: mergedProps,
         };
+    }
+
+    function dispose(): void {
+        disposed = true;
+        clearMidnightTimer();
+    }
+
+    if (getCurrentScope()) {
+        onScopeDispose(dispose);
     }
 
     return {
@@ -214,5 +393,7 @@ export function useConditions(
         evaluateField,
         evaluateContainer,
         evaluateDisplay,
+        clockVersion: readonly(clockVersion),
+        dispose,
     };
 }

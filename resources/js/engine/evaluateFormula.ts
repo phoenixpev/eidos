@@ -1,5 +1,17 @@
-import type { RepeaterRowScope } from '../types';
-import { isEmptyValue, valuesEqual } from './evaluateCondition';
+import type {
+    EngineValue,
+    EvaluateFormulaV2Options,
+    EvaluationContext,
+    FormulaAstV2,
+    RepeaterRowScope,
+} from '../types';
+import {
+    isEmptyValue,
+    isEvaluationContext,
+    toEvaluationScope,
+    valuesEqual,
+} from './evaluateCondition';
+import { evaluateFormulaAst, evaluateFormulaV2 } from './formula';
 import { getByPath, getWildcardByPath, isSafeKey } from './path';
 
 export const MAX_EXPRESSION_LENGTH = 2048;
@@ -56,6 +68,11 @@ export interface EvaluateFormulaOptions {
     rowScope?: RepeaterRowScope | null;
     variables?: Record<string, unknown>;
     today?: string | null;
+    version?: 1 | 2;
+    context?: EvaluationContext;
+    customFunctions?: EvaluateFormulaV2Options['customFunctions'];
+    maxWildcardItems?: number;
+    onError?: EvaluateFormulaV2Options['onError'];
 }
 
 export class FormulaError extends Error {
@@ -1679,20 +1696,138 @@ function evaluateCall(
     }
 }
 
+function toFormulaAstV2(node: FormulaAst | FormulaAstV2): FormulaAstV2 {
+    switch (node.type) {
+        case 'literal':
+        case 'ref':
+            return node;
+        case 'var':
+            return { type: 'ref', path: `$${node.name}` };
+        case 'unary':
+            if (node.op === '+') {
+                return {
+                    type: 'binary',
+                    op: '+',
+                    left: { type: 'literal', value: 0 },
+                    right: toFormulaAstV2(node.arg),
+                };
+            }
+            return {
+                type: 'unary',
+                op: node.op,
+                arg: toFormulaAstV2(node.arg),
+            };
+        case 'binary':
+            return {
+                type: 'binary',
+                op: node.op,
+                left: toFormulaAstV2(node.left),
+                right: toFormulaAstV2(node.right),
+            };
+        case 'call':
+            if ('name' in node) {
+                return {
+                    type: 'call',
+                    name: node.name,
+                    args: node.args.map((arg) => toFormulaAstV2(arg)),
+                };
+            }
+            return {
+                type: 'call',
+                name: node.fn,
+                args: node.args.map((arg) => toFormulaAstV2(arg)),
+            };
+    }
+}
+
+function buildDefaultFormulaContext(
+    state: Record<string, unknown>,
+    options: EvaluateFormulaOptions,
+): EvaluationContext {
+    const todayMs =
+        typeof options.today === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(options.today)
+            ? Date.parse(`${options.today}T12:00:00.000Z`)
+            : Number.NaN;
+    const nowFn = Number.isFinite(todayMs) ? () => todayMs : () => Date.now();
+    return {
+        state,
+        scope: toEvaluationScope(options.rowScope),
+        computed: options.variables ?? {},
+        variables: {
+            context: {},
+            user: { authenticated: false },
+        },
+        lookupTables: {},
+        serverFlags: {},
+        isHidden: () => false,
+        engine: {
+            timezone: 'UTC',
+            locale: 'en',
+            now: nowFn,
+        },
+    };
+}
+
 /**
  * Evaluates a pre-parsed `FormulaAst` or expression string against form `state`,
  * optional repeater `rowScope`, computed `variables`, and optional `today` ISO date override.
+ * Keeps legacy v1 semantics on raw state calls and delegates Engine v2 calls
+ * (`EvaluationContext`, `options.context`, or `options.version === 2`) to `engine/formula`.
  * Parity-locked with PHP `Eidos\Forms\Formulas\FormulaEvaluator`.
  */
 export function evaluateFormula(
+    formula: string,
+    context: EvaluationContext,
+    options?: EvaluateFormulaV2Options,
+): EngineValue;
+export function evaluateFormula(
+    formula: FormulaAstV2,
+    context: EvaluationContext,
+    options?: EvaluateFormulaV2Options,
+): EngineValue;
+export function evaluateFormula(
     formula: FormulaAst | string,
     state: Record<string, unknown>,
-    options: EvaluateFormulaOptions = {},
+    options?: EvaluateFormulaOptions,
+): unknown;
+export function evaluateFormula(
+    formula: FormulaAst | FormulaAstV2 | string,
+    stateOrContext: Record<string, unknown> | EvaluationContext,
+    options: EvaluateFormulaOptions | EvaluateFormulaV2Options = {},
 ): unknown {
-    const ast = typeof formula === 'string' ? parseFormula(formula) : formula;
-    const rowScope = options.rowScope ?? null;
-    const variables = options.variables ?? {};
-    const today = options.today ?? null;
+    if (isEvaluationContext(stateOrContext)) {
+        const v2Options = options as EvaluateFormulaV2Options;
+        if (typeof formula === 'string') {
+            return evaluateFormulaV2(formula, stateOrContext, v2Options);
+        }
+        return evaluateFormulaAst(toFormulaAstV2(formula), stateOrContext, v2Options);
+    }
 
-    return evaluateNode(ast, state, rowScope, variables, today, 1);
+    const legacyOptions = options as EvaluateFormulaOptions;
+    if (legacyOptions.context || legacyOptions.version === 2) {
+        const ctx = legacyOptions.context ?? buildDefaultFormulaContext(stateOrContext, legacyOptions);
+        const v2Options: EvaluateFormulaV2Options = {
+            ...(legacyOptions.customFunctions !== undefined
+                ? { customFunctions: legacyOptions.customFunctions }
+                : {}),
+            ...(legacyOptions.maxWildcardItems !== undefined
+                ? { maxWildcardItems: legacyOptions.maxWildcardItems }
+                : {}),
+            ...(legacyOptions.onError !== undefined ? { onError: legacyOptions.onError } : {}),
+        };
+        if (typeof formula === 'string') {
+            return evaluateFormulaV2(formula, ctx, v2Options);
+        }
+        return evaluateFormulaAst(toFormulaAstV2(formula), ctx, v2Options);
+    }
+
+    const ast =
+        typeof formula === 'string'
+            ? parseFormula(formula)
+            : (formula as FormulaAst);
+    const rowScope = legacyOptions.rowScope ?? null;
+    const variables = legacyOptions.variables ?? {};
+    const today = legacyOptions.today ?? null;
+
+    return evaluateNode(ast, stateOrContext, rowScope, variables, today, 1);
 }

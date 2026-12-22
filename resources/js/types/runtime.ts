@@ -1,6 +1,9 @@
 import type { ComputedRef, DeepReadonly, Ref } from 'vue';
 import type { UseBotDetection } from '../composables/useBotDetection';
+import type { UseGuestResumeReturn } from '../composables/useGuestResume';
+import type { ServerConditionDebugEntry } from '../composables/useServerConditions';
 import type { UseSessionRecoveryReturn } from '../composables/useSessionRecovery';
+import type { EvaluationContext, SchemaVariables } from './engine';
 import type { FormBuilderEvents } from './events';
 import type {
     ActionableErrorPayload,
@@ -12,6 +15,7 @@ import type {
     FormAccessSchema,
     FormAvailabilityState,
     FormReceiptPayload,
+    FormResponseMeta,
     FormReviewsConfig,
     FormSchema,
     OptionItem,
@@ -155,6 +159,20 @@ export interface FormHistoryController {
     record: () => void;
     recordImmediate: () => void;
     clear: (baseline?: Record<string, unknown>) => void;
+    runBatched?: (mutation: () => void) => void;
+}
+
+export interface ServerConditionsRuntime {
+    flags: Readonly<Record<string, boolean>>;
+    pendingKeys: ComputedRef<string[]>;
+    cacheSize: ComputedRef<number>;
+    debugEntries: ComputedRef<ServerConditionDebugEntry[]>;
+    getValue: (key: string, scope?: string | null) => boolean;
+    isPending: (key: string, scope?: string | null) => boolean;
+    flush: () => Promise<void>;
+    applyServerFlags: (nextFlags: Record<string, boolean>) => void;
+    clearCache: () => void;
+    dispose: () => void;
 }
 
 export interface AutosaveDriver {
@@ -414,4 +432,14 @@ export interface FormBuilderRuntime {
     setVerificationToken?: (fieldPath: string, token: string | null) => void;
     access?: ComputedRef<FormAccessSchema | null>;
     isFieldMasked?: (fieldPath: string) => boolean;
+    engineVersion?: number;
+    engineMismatch?: Readonly<Ref<boolean>>;
+    serverClockSkewMs?: Readonly<Ref<number>>;
+    variables?: ComputedRef<SchemaVariables>;
+    serverConditions?: ServerConditionsRuntime;
+    calculatedValues?: Readonly<Ref<Record<string, unknown>>>;
+    guestResume?: UseGuestResumeReturn;
+    applyMeta?: (meta: FormResponseMeta | null | undefined) => void;
+    applyServerTime?: (rawHeader: string | null | undefined, rttMs?: number) => void;
+    evaluationContext?: (rowScope?: RepeaterRowScope | null) => EvaluationContext;
 }

@@ -23,17 +23,25 @@ import {
     applyClearHiddenToSnapshot,
     collectHiddenFieldsToClear,
 } from '../engine/clearHidden';
-import { evaluateCondition, isEmptyValue } from '../engine/evaluateCondition';
+import {
+    evaluateCondition,
+    isEmptyValue,
+    normalizeToConditionAstV2,
+    toEvaluationScope,
+} from '../engine/evaluateCondition';
+import { evaluateConditionV2 } from '../engine/conditions';
 import {
     FormulaError,
     MAX_WILDCARD_ITEMS,
     evaluateFormula,
 } from '../engine/evaluateFormula';
+import { evaluateFormulaV2 } from '../engine/formula';
 import {
     BOT_CLEARANCE_HEADER,
     CONTEXT_TOKEN_HEADER,
     FORM_BUILDER_HEADER,
     PRECOGNITION_FEEDBACK_HEADER,
+    SERVER_TIME_HEADER,
     decodePrecognitionFeedbackHeader,
     formFetch,
     FormHttpError,
@@ -42,6 +50,7 @@ import {
     normalizePrecognitionFeedback,
     readResponseHeader,
 } from '../engine/http';
+import { ENGINE_VERSION } from '../engine/version';
 import {
     DEFAULT_VALIDATION_DEBOUNCE_MS,
     createValidationCoalescer,
@@ -78,10 +87,12 @@ import type {
     BotPayload,
     ContainerEffectiveState,
     ContainerSchema,
+    ContextValue,
     CrossTabMessage,
     DeferredSubmissionStatus,
     DraftRecord,
     DraftSummary,
+    EvaluationContext,
     FieldDefaultFromConfig,
     FieldEffectiveState,
     FieldSchema,
@@ -93,8 +104,10 @@ import type {
     FormBuilderRuntime,
     FormDebugLogEntry,
     FormFlashPayload,
+    FormHistoryController,
     FormPayloadTransformer,
     FormReceiptPayload,
+    FormResponseMeta,
     FormReviewsConfig,
     FormSchema,
     FormSpamState,
@@ -112,6 +125,7 @@ import type {
     ReviewCommentItem,
     ReviewCommentStatus,
     SchemaNode,
+    SchemaVariables,
     SetValueOptions,
     StepEarlyEndState,
     StepRuntimeState,
@@ -135,8 +149,10 @@ import { useDirtyGuard } from './useDirtyGuard';
 import { useFormHistory } from './useFormHistory';
 import { useFormPresence } from './useFormPresence';
 import { useFormTelemetry } from './useFormTelemetry';
+import { RESUME_SESSION_SUPERSEDED_CODE, useGuestResume } from './useGuestResume';
 import { usePartialCapture } from './usePartialCapture';
-import { useSessionRecovery } from './useSessionRecovery';
+import { useServerConditions } from './useServerConditions';
+import { parseServerTimeHeader, useSessionRecovery } from './useSessionRecovery';
 
 export interface UseFormBuilderOptions {
     onEvent?: <K extends keyof FormBuilderEvents>(
@@ -577,6 +593,20 @@ function normalizeReceiptPayload(raw: unknown): FormReceiptPayload | null {
             ? { allowNewSubmission: raw.allowNewSubmission }
             : {}),
         ...(typeof raw.printable === 'boolean' ? { printable: raw.printable } : {}),
+        ...(isPlainObject(raw.receiptEmail) && typeof raw.receiptEmail.reference === 'string'
+            ? {
+                  receiptEmail: {
+                      reference: raw.receiptEmail.reference,
+                      emailedTo:
+                          typeof raw.receiptEmail.emailedTo === 'string'
+                              ? raw.receiptEmail.emailedTo
+                              : null,
+                      pdfAvailable: raw.receiptEmail.pdfAvailable === true,
+                  },
+              }
+            : raw.receiptEmail === null
+              ? { receiptEmail: null }
+              : {}),
     };
 }
 
@@ -670,17 +700,57 @@ function evaluateFormulaSafely(
     }
 }
 
+function getCalculatedFormula(field: FieldSchema): string | null {
+    const raw: unknown = field.formula;
+    return typeof raw === 'string' && raw.trim().length > 0 ? raw : null;
+}
+
+function buildDefaultSchemaVariables(
+    raw: SchemaVariables | null | undefined,
+): SchemaVariables {
+    return {
+        context: raw && isPlainObject(raw.context) ? { ...raw.context } : {},
+        user: {
+            ...(raw && isPlainObject(raw.user) ? raw.user : {}),
+            authenticated: raw?.user?.authenticated === true,
+        },
+    };
+}
+
+function deriveServerConditionsEndpoint(schema: FormSchema): string | null {
+    if (
+        typeof schema.serverConditionsEndpoint === 'string' &&
+        schema.serverConditionsEndpoint.trim().length > 0
+    ) {
+        return schema.serverConditionsEndpoint.trim();
+    }
+    const validationEndpoint = schema.validation?.endpoint;
+    if (typeof validationEndpoint === 'string' && /\/validate\/?$/.test(validationEndpoint)) {
+        return validationEndpoint.replace(/\/validate\/?$/, '/conditions/evaluate');
+    }
+    return null;
+}
+
 function inspectReactiveFeatures(nodes: SchemaNode[]): {
     hasFormulas: boolean;
     hasDefaults: boolean;
+    hasCalculated: boolean;
 } {
     let hasFormulas = false;
     let hasDefaults = false;
+    let hasCalculated = false;
 
     const walk = (list: SchemaNode[]): void => {
         for (const node of list) {
             if (node.nodeType === 'field') {
-                if (node.formula?.ast) {
+                if (
+                    node.component === 'calculated' &&
+                    !node.serverOnly &&
+                    getCalculatedFormula(node) !== null
+                ) {
+                    hasCalculated = true;
+                }
+                if (node.formula && typeof node.formula === 'object' && node.formula.ast) {
                     hasFormulas = true;
                 }
                 if (node.defaultFrom) {
@@ -695,14 +765,14 @@ function inspectReactiveFeatures(nodes: SchemaNode[]): {
                     walk(node.children);
                 }
             }
-            if (hasFormulas && hasDefaults) {
+            if (hasFormulas && hasDefaults && hasCalculated) {
                 return;
             }
         }
     };
 
     walk(nodes);
-    return { hasFormulas, hasDefaults };
+    return { hasFormulas, hasDefaults, hasCalculated };
 }
 
 function readDefaultFromSourceValue(
@@ -903,6 +973,7 @@ function readFlashPayload(pageInput: unknown, formId: string): FormFlashPayload 
                 : undefined,
             ...(receipt !== null ? { receipt } : {}),
             ...(createdOption !== null ? { createdOption } : {}),
+            ...(isPlainObject(raw.meta) ? { meta: raw.meta as FormResponseMeta } : {}),
             ...(feedback !== null
                 ? {
                       ...(raw.warnings !== undefined ? { warnings: feedback.warnings } : {}),
@@ -1301,6 +1372,57 @@ export function useFormBuilder(
     const touchedByUserSet = shallowRef<Set<string>>(new Set());
     const computedVariablesRef = shallowRef<Record<string, unknown>>({});
     const computedVariables = computed<Record<string, unknown>>(() => computedVariablesRef.value);
+    const variablesOverride = shallowRef<SchemaVariables | null>(null);
+    const variables = computed<SchemaVariables>(
+        () => variablesOverride.value ?? buildDefaultSchemaVariables(schema.value.variables),
+    );
+    const calculatedValuesRef = shallowRef<Record<string, unknown>>({});
+    const isV2EngineActive = computed<boolean>(() => schema.value.engine?.version === ENGINE_VERSION);
+    const engineMismatch = computed<boolean>(
+        () =>
+            schema.value.engine !== null &&
+            schema.value.engine !== undefined &&
+            schema.value.engine.version !== ENGINE_VERSION,
+    );
+    const engineClockSkewMs = shallowRef(0);
+    let lastClockHeaderSynced = false;
+
+    function syncInitialServerNow(): void {
+        const raw = schema.value.engine?.serverNow;
+        if (!raw) {
+            engineClockSkewMs.value = 0;
+            lastClockHeaderSynced = false;
+            return;
+        }
+        const parsed = parseServerTimeHeader(raw);
+        engineClockSkewMs.value = parsed !== null ? Math.round(parsed - Date.now()) : 0;
+        lastClockHeaderSynced = false;
+    }
+    syncInitialServerNow();
+
+    function applyServerTime(rawHeader: string | null | undefined, rttMs?: number): void {
+        if (rttMs !== undefined && (!Number.isFinite(rttMs) || rttMs < 0 || rttMs > 2000)) {
+            return;
+        }
+        const parsed = parseServerTimeHeader(rawHeader);
+        if (parsed === null) {
+            return;
+        }
+        const midpoint = rttMs !== undefined ? rttMs / 2 : 0;
+        engineClockSkewMs.value = Math.round(parsed + midpoint - Date.now());
+        lastClockHeaderSynced = true;
+    }
+
+    const serverClockSkewMs = computed<number>(() =>
+        lastClockHeaderSynced || schema.value.engine?.serverNow
+            ? engineClockSkewMs.value
+            : sessionRecovery.serverClockSkewMs.value,
+    );
+
+    function getEngineNowMs(): number {
+        return Date.now() + serverClockSkewMs.value;
+    }
+
     const lastDefaultDeps = new Map<string, unknown[]>();
     const visitedSteps = ref<Set<string>>(new Set());
     const blurValidatedFields = new Set<string>();
@@ -1319,6 +1441,7 @@ export function useFormBuilder(
         () =>
             reactiveFeatures.value.hasFormulas ||
             reactiveFeatures.value.hasDefaults ||
+            reactiveFeatures.value.hasCalculated ||
             hasComputedVariables.value,
     );
     const maskedFieldPaths = computed<string[]>(() => {
@@ -1592,10 +1715,290 @@ export function useFormBuilder(
         options.onEvent?.(event, ...args);
     };
 
+    let serverConditionsRef: ReturnType<typeof useServerConditions> | null = null;
+
+    function buildEvaluationContext(
+        rowScope: RepeaterRowScope | null = null,
+        visiting: Set<string> = new Set(),
+    ): EvaluationContext {
+        return {
+            state: values,
+            scope: toEvaluationScope(rowScope),
+            computed: computedVariablesRef.value,
+            variables: variables.value,
+            lookupTables: schema.value.lookupTables ?? {},
+            serverFlags: serverConditionsRef ? serverConditionsRef.flags : {},
+            isHidden: (concretePath: string) => isConcretePathHidden(concretePath, visiting),
+            engine: {
+                timezone: schema.value.engine?.timezone ?? schema.value.ui.timezone ?? 'UTC',
+                locale: schema.value.engine?.locale ?? 'en',
+                now: getEngineNowMs,
+            },
+        };
+    }
+
+    function evaluateNodeVisibilityForPath(
+        nodes: readonly SchemaNode[],
+        targetPath: string,
+        parentVisible: boolean,
+        rowScope: RepeaterRowScope | null,
+        visiting: Set<string>,
+    ): boolean | null {
+        for (const node of nodes) {
+            if (node.nodeType === 'display') {
+                continue;
+            }
+            if (node.nodeType === 'container') {
+                const containerPath = rowScope
+                    ? resolveFieldModelPath(node.path, rowScope)
+                    : node.path;
+                const isContainerMatch = containerPath === targetPath;
+                const isPrefixMatch = targetPath.startsWith(`${containerPath}.`);
+                const isRepeater = REPEATER_COMPONENTS.has(node.component);
+                const isBlock = isBlockBuilderNode(node);
+
+                if (isRepeater || isBlock) {
+                    if (!isContainerMatch && !isPrefixMatch) {
+                        continue;
+                    }
+                    const ownVisible = node.conditions.visible
+                        ? evaluateConditionV2(
+                              normalizeToConditionAstV2(node.conditions.visible),
+                              buildEvaluationContext(rowScope, visiting),
+                          )
+                        : true;
+                    const containerVisible = parentVisible && ownVisible;
+                    if (isContainerMatch || !containerVisible) {
+                        return containerVisible;
+                    }
+                    const rest = targetPath.slice(containerPath.length + 1);
+                    const idxMatch = /^(\d+)(?:\.|$)/.exec(rest);
+                    if (!idxMatch || idxMatch[1] === undefined) {
+                        return containerVisible;
+                    }
+                    const idx = Number(idxMatch[1]);
+                    const rawRows = getByPath(values, containerPath, null);
+                    const rawRow = Array.isArray(rawRows) ? rawRows[idx] : null;
+                    if (!isPlainObject(rawRow)) {
+                        return containerVisible;
+                    }
+                    if (isRepeater) {
+                        const nextScope: RepeaterRowScope = {
+                            path: `${containerPath}.${idx}`,
+                            index: idx,
+                            row: rawRow,
+                            parent: rowScope,
+                        };
+                        if (targetPath === nextScope.path) {
+                            return containerVisible;
+                        }
+                        return evaluateNodeVisibilityForPath(
+                            node.children,
+                            targetPath,
+                            containerVisible,
+                            nextScope,
+                            visiting,
+                        );
+                    }
+                    const { typeKey, dataKey } = getBlockBuilderKeys(node);
+                    const blockType = rawRow[typeKey];
+                    const blockData = rawRow[dataKey];
+                    if (typeof blockType !== 'string' || !isPlainObject(blockData)) {
+                        return containerVisible;
+                    }
+                    const blockDef = getBlockDefinitions(node).find((d) => d.type === blockType);
+                    if (!blockDef) {
+                        return containerVisible;
+                    }
+                    const blockOwnVisible = blockDef.conditions.visible
+                        ? evaluateConditionV2(
+                              normalizeToConditionAstV2(blockDef.conditions.visible),
+                              buildEvaluationContext(rowScope, visiting),
+                          )
+                        : true;
+                    const blockVisible = containerVisible && blockOwnVisible;
+                    if (!blockVisible) {
+                        return false;
+                    }
+                    const nextScope: RepeaterRowScope = {
+                        path: `${containerPath}.${idx}.${dataKey}`,
+                        index: idx,
+                        row: blockData,
+                        parent: rowScope,
+                    };
+                    return evaluateNodeVisibilityForPath(
+                        blockDef.children,
+                        targetPath,
+                        blockVisible,
+                        nextScope,
+                        visiting,
+                    );
+                }
+
+                const ownVisible = node.conditions.visible
+                    ? evaluateConditionV2(
+                          normalizeToConditionAstV2(node.conditions.visible),
+                          buildEvaluationContext(rowScope, visiting),
+                      )
+                    : true;
+                const containerVisible = parentVisible && ownVisible;
+                if (isContainerMatch) {
+                    return containerVisible;
+                }
+                const found = evaluateNodeVisibilityForPath(
+                    node.children,
+                    targetPath,
+                    containerVisible,
+                    rowScope,
+                    visiting,
+                );
+                if (found !== null) {
+                    return found;
+                }
+                continue;
+            }
+
+            const concretePath = resolveFieldModelPath(node.path, rowScope);
+            if (concretePath !== targetPath) {
+                continue;
+            }
+            if (!parentVisible) {
+                return false;
+            }
+            return node.conditions.visible
+                ? evaluateConditionV2(
+                      normalizeToConditionAstV2(node.conditions.visible),
+                      buildEvaluationContext(rowScope, visiting),
+                  )
+                : true;
+        }
+        return null;
+    }
+
+    function isConcretePathHidden(
+        concretePath: string,
+        visiting: Set<string> = new Set(),
+    ): boolean {
+        if (!isV2EngineActive.value || concretePath === '' || visiting.has(concretePath)) {
+            return false;
+        }
+        visiting.add(concretePath);
+        try {
+            const visible = evaluateNodeVisibilityForPath(
+                schema.value.schema,
+                concretePath,
+                true,
+                null,
+                visiting,
+            );
+            return visible === false;
+        } finally {
+            visiting.delete(concretePath);
+        }
+    }
+
+    function applyMeta(meta: FormResponseMeta | null | undefined): void {
+        if (!meta || !isPlainObject(meta)) {
+            return;
+        }
+        if (meta.variables && isPlainObject(meta.variables)) {
+            const rawVars = meta.variables as Record<string, unknown>;
+            const current = variables.value;
+            const nextContext: Record<string, ContextValue> = { ...current.context };
+            const nextUser: Record<string, ContextValue> & { authenticated: boolean } = {
+                ...current.user,
+                authenticated: current.user.authenticated,
+            };
+            const hasStructured = isPlainObject(rawVars.context) || isPlainObject(rawVars.user);
+            if (isPlainObject(rawVars.context)) {
+                for (const [key, val] of Object.entries(rawVars.context)) {
+                    if (isSafeKey(key)) {
+                        nextContext[key] = cloneValue(val) as ContextValue;
+                    }
+                }
+            }
+            if (isPlainObject(rawVars.user)) {
+                for (const [key, val] of Object.entries(rawVars.user)) {
+                    if (!isSafeKey(key)) {
+                        continue;
+                    }
+                    if (key === 'authenticated') {
+                        nextUser.authenticated = Boolean(val);
+                    } else {
+                        nextUser[key] = cloneValue(val) as ContextValue;
+                    }
+                }
+            }
+            if (!hasStructured) {
+                for (const [key, val] of Object.entries(rawVars)) {
+                    if (isSafeKey(key)) {
+                        nextContext[key] = cloneValue(val) as ContextValue;
+                    }
+                }
+            }
+            variablesOverride.value = { context: nextContext, user: nextUser };
+        }
+        if (meta.serverConditions && isPlainObject(meta.serverConditions)) {
+            const cleanFlags: Record<string, boolean> = {};
+            for (const [key, val] of Object.entries(meta.serverConditions)) {
+                if (isSafeKey(key) && typeof val === 'boolean') {
+                    cleanFlags[key] = val;
+                }
+            }
+            if (Object.keys(cleanFlags).length > 0 && serverConditionsRef) {
+                serverConditionsRef.applyServerFlags(cleanFlags);
+            }
+        }
+        if (meta.calculated && isPlainObject(meta.calculated)) {
+            const nextCalculated = { ...calculatedValuesRef.value };
+            for (const [calcPath, val] of Object.entries(meta.calculated)) {
+                const segs = getPathSegments(calcPath);
+                if (segs.length === 0 || !segs.every(isSafeKey)) {
+                    continue;
+                }
+                nextCalculated[calcPath] = cloneValue(val);
+                setByPathMutable(values, calcPath, cloneValue(val));
+            }
+            calculatedValuesRef.value = nextCalculated;
+        }
+    }
+
+    const serverConditions = useServerConditions({
+        specs: () => schema.value.serverConditions ?? {},
+        state: () => values,
+        endpoint: () => deriveServerConditionsEndpoint(schema.value),
+        contextToken: () => contextToken.value,
+        isHidden: (concretePath) => isConcretePathHidden(concretePath),
+        enabled: () =>
+            Boolean(deriveServerConditionsEndpoint(schema.value)) &&
+            Object.keys(schema.value.serverConditions ?? {}).length > 0 &&
+            !isReadOnlyOrClosedMode.value,
+        onServerTime: (iso, rttMs) => {
+            applyServerTime(iso, rttMs);
+        },
+        onVariables: (vars) => {
+            applyMeta({ variables: vars as Partial<SchemaVariables> });
+        },
+    });
+    serverConditionsRef = serverConditions;
+
+    if (schema.value.meta) {
+        applyMeta(schema.value.meta);
+    }
+
     const conditions = useConditions(
         () => values,
         undefined,
         () => computedVariablesRef.value,
+        {
+            engineVersion: () => (isV2EngineActive.value ? ENGINE_VERSION : 1),
+            evaluationContext: (rowScope) => buildEvaluationContext(rowScope ?? null),
+            onClockRollover: () => {
+                if (!disposed) {
+                    runStabilization();
+                }
+            },
+        },
     );
 
     // Initialize Inertia form (+ native Precognition when enabled)
@@ -1783,6 +2186,29 @@ export function useFormBuilder(
                 field.component === 'password' ||
                 Boolean(field.masked),
         );
+    });
+
+    const guestResume = useGuestResume({
+        config: () => schema.value.guestResume ?? null,
+        formKey: () => schema.value.id,
+        contextToken: () => contextToken.value,
+        getValues: () => values,
+        getActiveStep: () => activeStep.value,
+        excludePaths: excludeFromDraftPaths,
+        schemaNodes: () => schema.value.schema,
+        onSessionExpires: sessionRecovery.recordSessionExpires,
+        onSent: (response) => {
+            emitEvent('resume-link-sent', {
+                formId: schema.value.id,
+                maskedEmail: response.maskedEmail,
+                expiresAt: response.expiresAt,
+            });
+        },
+        onSuperseded: () => {
+            emitEvent('resume-superseded', {
+                formId: schema.value.id,
+            });
+        },
     });
 
     const crossTabSync = useCrossTabSync({
@@ -2441,6 +2867,7 @@ export function useFormBuilder(
         return interpolateEngine(template, values, {
             rowScope,
             variables: computedVariablesRef.value,
+            schemaVariables: variables.value,
             redactedPaths: redactedPaths.value,
         });
     }
@@ -2712,8 +3139,9 @@ export function useFormBuilder(
         inRepeaterTarget: boolean,
         rowScope: RepeaterRowScope | null,
         parentVisible: boolean,
-        variables: Record<string, unknown>,
+        variablesMap: Record<string, unknown>,
         today: string,
+        nextCalculated: Record<string, unknown>,
     ): boolean {
         let changed = false;
 
@@ -2725,7 +3153,7 @@ export function useFormBuilder(
             if (node.nodeType === 'container') {
                 const effectiveVisible =
                     parentVisible &&
-                    evaluateCondition(node.conditions.visible, values, rowScope, true, variables);
+                    conditions.evaluate(node.conditions.visible, true, rowScope);
                 if (!effectiveVisible) {
                     continue;
                 }
@@ -2756,8 +3184,9 @@ export function useFormBuilder(
                                     true,
                                     nextScope,
                                     effectiveVisible,
-                                    variables,
+                                    variablesMap,
                                     today,
+                                    nextCalculated,
                                 )
                             ) {
                                 changed = true;
@@ -2794,12 +3223,10 @@ export function useFormBuilder(
                             if (!blockDef) {
                                 continue;
                             }
-                            const blockVisible = evaluateCondition(
+                            const blockVisible = conditions.evaluate(
                                 blockDef.conditions.visible,
-                                values,
-                                rowScope,
                                 true,
-                                variables,
+                                rowScope,
                             );
                             if (!blockVisible) {
                                 continue;
@@ -2816,8 +3243,9 @@ export function useFormBuilder(
                                     true,
                                     nextScope,
                                     effectiveVisible,
-                                    variables,
+                                    variablesMap,
                                     today,
+                                    nextCalculated,
                                 )
                             ) {
                                 changed = true;
@@ -2833,8 +3261,9 @@ export function useFormBuilder(
                         inRepeaterTarget,
                         rowScope,
                         effectiveVisible,
-                        variables,
+                        variablesMap,
                         today,
+                        nextCalculated,
                     )
                 ) {
                     changed = true;
@@ -2843,23 +3272,45 @@ export function useFormBuilder(
             }
 
             const isInRepeater = rowScope !== null;
-            if (isInRepeater !== inRepeaterTarget || !node.formula?.ast) {
+            if (isInRepeater !== inRepeaterTarget) {
+                continue;
+            }
+
+            const isCalculatedField = node.component === 'calculated';
+            const calcExpr = isCalculatedField ? getCalculatedFormula(node) : null;
+            const hasLegacyAst = Boolean(
+                node.formula && typeof node.formula === 'object' && node.formula.ast,
+            );
+            if (isCalculatedField && node.serverOnly) {
+                continue;
+            }
+            if (!calcExpr && !hasLegacyAst) {
                 continue;
             }
 
             const fieldVisible =
                 parentVisible &&
-                evaluateCondition(node.conditions.visible, values, rowScope, true, variables);
+                conditions.evaluate(node.conditions.visible, true, rowScope);
             if (!fieldVisible) {
                 continue;
             }
 
             const concretePath = resolveFieldModelPath(node.path, rowScope);
-            const nextVal = evaluateFormulaSafely(node.formula.ast, values, {
-                rowScope,
-                variables,
-                today,
-            });
+            const nextVal =
+                calcExpr !== null
+                    ? evaluateFormulaV2(calcExpr, buildEvaluationContext(rowScope))
+                    : evaluateFormulaSafely(
+                          (node.formula as NonNullable<FieldSchema['formula']>).ast,
+                          values,
+                          {
+                              rowScope,
+                              variables: variablesMap,
+                              today,
+                          },
+                      );
+            if (isCalculatedField) {
+                nextCalculated[concretePath] = cloneValue(nextVal);
+            }
             const currentVal = getByPath(values, concretePath, null);
             if (!deepEqual(currentVal, nextVal)) {
                 setByPathMutable(values, concretePath, cloneValue(nextVal));
@@ -2871,7 +3322,11 @@ export function useFormBuilder(
     }
 
     function runFormulaCascade(today: string): boolean {
-        if (!reactiveFeatures.value.hasFormulas && !hasComputedVariables.value) {
+        if (
+            !reactiveFeatures.value.hasFormulas &&
+            !reactiveFeatures.value.hasCalculated &&
+            !hasComputedVariables.value
+        ) {
             if (Object.keys(computedVariablesRef.value).length > 0) {
                 computedVariablesRef.value = {};
             }
@@ -2880,7 +3335,10 @@ export function useFormBuilder(
 
         let anyChanged = false;
         const nextVars: Record<string, unknown> = { ...computedVariablesRef.value };
+        const nextCalculated: Record<string, unknown> = { ...calculatedValuesRef.value };
         const varsList = schema.value.computedVariables ?? [];
+        const hasNodeDerivations =
+            reactiveFeatures.value.hasFormulas || reactiveFeatures.value.hasCalculated;
 
         // Deterministic pass order locked with PHP FormValidator / AbstractForm (Addendum §3.1.7):
         // 1. Repeater row field formulas -> 2. Top-level computedVariables (topological order)
@@ -2889,8 +3347,16 @@ export function useFormBuilder(
             let passChanged = false;
 
             if (
-                reactiveFeatures.value.hasFormulas &&
-                evaluateFormulaNodes(schema.value.schema, true, null, true, nextVars, today)
+                hasNodeDerivations &&
+                evaluateFormulaNodes(
+                    schema.value.schema,
+                    true,
+                    null,
+                    true,
+                    nextVars,
+                    today,
+                    nextCalculated,
+                )
             ) {
                 passChanged = true;
             }
@@ -2915,8 +3381,16 @@ export function useFormBuilder(
             }
 
             if (
-                reactiveFeatures.value.hasFormulas &&
-                evaluateFormulaNodes(schema.value.schema, false, null, true, nextVars, today)
+                hasNodeDerivations &&
+                evaluateFormulaNodes(
+                    schema.value.schema,
+                    false,
+                    null,
+                    true,
+                    nextVars,
+                    today,
+                    nextCalculated,
+                )
             ) {
                 passChanged = true;
             }
@@ -2929,6 +3403,9 @@ export function useFormBuilder(
 
         if (!deepEqual(computedVariablesRef.value, nextVars)) {
             computedVariablesRef.value = nextVars;
+        }
+        if (!deepEqual(calculatedValuesRef.value, nextCalculated)) {
+            calculatedValuesRef.value = nextCalculated;
         }
 
         return anyChanged;
@@ -3214,14 +3691,17 @@ export function useFormBuilder(
 
     // Run initial mount-time formula/variable/empty-default stabilization and keep
     // freshly hydrated forms pristine (isDirty === false).
+    const hadInitialCalculated = Boolean(schema.value.meta?.calculated);
     if (hasReactiveDerivations.value) {
         const mountChanged = runStabilization({ isMount: true, skipClearHidden: true });
-        if (mountChanged) {
+        if (mountChanged || hadInitialCalculated) {
             initialSnapshot.value = cloneValue(values);
         }
+    } else if (hadInitialCalculated) {
+        initialSnapshot.value = cloneValue(values);
     }
 
-    const history = useFormHistory({
+    const rawHistory = useFormHistory({
         getSnapshot: () =>
             maskedFieldPaths.value.length > 0
                 ? stripExcludedPaths(values, maskedFieldPaths.value)
@@ -3244,6 +3724,40 @@ export function useFormBuilder(
         maxEntries: () => schema.value.ui.history?.maxEntries ?? 50,
         debounceMs: () => schema.value.ui.history?.debounceMs ?? 300,
     });
+
+    let historyBatchDepth = 0;
+    const history: FormHistoryController = {
+        canUndo: rawHistory.canUndo,
+        canRedo: rawHistory.canRedo,
+        undoCount: rawHistory.undoCount,
+        redoCount: rawHistory.redoCount,
+        undo: rawHistory.undo,
+        redo: rawHistory.redo,
+        record: () => {
+            if (historyBatchDepth > 0) {
+                return;
+            }
+            rawHistory.record();
+        },
+        recordImmediate: () => {
+            if (historyBatchDepth > 0) {
+                return;
+            }
+            rawHistory.recordImmediate();
+        },
+        clear: rawHistory.clear,
+        runBatched: (mutation: () => void) => {
+            historyBatchDepth += 1;
+            try {
+                mutation();
+            } finally {
+                historyBatchDepth -= 1;
+                if (historyBatchDepth === 0) {
+                    rawHistory.recordImmediate();
+                }
+            }
+        },
+    };
 
     function clearReceipt(): void {
         receiptState.value = null;
@@ -3346,7 +3860,11 @@ export function useFormBuilder(
         setOptions?: SetValueOptions,
     ): void {
         const source: FieldValueSource = setOptions?.source ?? 'user';
-        if (source === 'user' && isFieldLocked(path)) {
+        const resolvedTargetField = field ?? fieldIndexMap.value.get(path);
+        if (
+            source === 'user' &&
+            (isFieldLocked(path) || resolvedTargetField?.component === 'calculated')
+        ) {
             return;
         }
         const previousValue = cloneValue(getByPath(values, path));
@@ -3407,7 +3925,7 @@ export function useFormBuilder(
         const targetField = field ?? matched.field;
         const effectiveScope = rowScope ?? matched.rowScope;
 
-        if (targetField?.formula?.ast) {
+        if (targetField?.component === 'calculated' || targetField?.formula?.ast) {
             runStabilization();
             return;
         }
@@ -3793,6 +4311,9 @@ export function useFormBuilder(
         if (flash?.contextToken) {
             contextToken.value = flash.contextToken;
         }
+        if (flash?.meta) {
+            applyMeta(flash.meta);
+        }
 
         void autosave.clear();
         dismissRemoteTabUpdate();
@@ -3891,6 +4412,7 @@ export function useFormBuilder(
         pendingSubmitAborts.add(controller);
         submitting.value = true;
         const startedAt = isDebugInspectorEnabled() ? getNowMs() : 0;
+        const reqStartedAt = getNowMs();
 
         try {
             const upperMethod = method.toUpperCase() as
@@ -3920,6 +4442,14 @@ export function useFormBuilder(
                     contextToken: activeToken,
                     signal: controller.signal,
                     body,
+                    onResponse: (res: Response) => {
+                        if (!disposed && !controller.signal.aborted) {
+                            applyServerTime(
+                                readResponseHeader(res.headers, SERVER_TIME_HEADER),
+                                Math.max(0, getNowMs() - reqStartedAt),
+                            );
+                        }
+                    },
                     onSessionExpires: sessionRecovery.recordSessionExpires,
                 };
                 return submitBotMode === 'clearance'
@@ -3951,6 +4481,9 @@ export function useFormBuilder(
             }
             if (typeof payload.contextToken === 'string' && payload.contextToken.length > 0) {
                 contextToken.value = payload.contextToken;
+            }
+            if (isPlainObject(payload.meta)) {
+                applyMeta(payload.meta as FormResponseMeta);
             }
 
             void autosave.clear();
@@ -4034,6 +4567,24 @@ export function useFormBuilder(
                 return;
             }
             if (err instanceof FormHttpError) {
+                if (err.status === 409 && err.code === RESUME_SESSION_SUPERSEDED_CODE) {
+                    guestResume.markSuperseded(err.message);
+                    recordDebugLog({
+                        kind: 'submit',
+                        url: targetUrl,
+                        status: 409,
+                        durationMs: getNowMs() - startedAt,
+                        paths: [],
+                        ok: false,
+                        errorCount: 1,
+                    });
+                    emitEvent('submit-error', {
+                        formId: schema.value.id,
+                        errors: errors.value,
+                        status: 409,
+                    });
+                    return;
+                }
                 if (isBotFormErrorCode(err.code)) {
                     const details =
                         isPlainObject(err.payload) && isPlainObject(err.payload.details)
@@ -4234,6 +4785,30 @@ export function useFormBuilder(
                           : null;
 
                 if (!isBotFormErrorCode(rawCode)) {
+                    if (status === 409 && rawCode === RESUME_SESSION_SUPERSEDED_CODE) {
+                        event.preventDefault();
+                        handlingInvalid = true;
+                        guestResume.markSuperseded(
+                            typeof record?.message === 'string' ? record.message : undefined,
+                        );
+                        recordDebugLog({
+                            kind: 'submit',
+                            url: targetUrl,
+                            status: 409,
+                            durationMs: getNowMs() - startedAt,
+                            paths: [],
+                            ok: false,
+                            errorCount: 1,
+                        });
+                        emitEvent('submit-error', {
+                            formId: schema.value.id,
+                            errors: errors.value,
+                            status: 409,
+                        });
+                        finishSubmit();
+                        return;
+                    }
+
                     if (status === 409 && rawCode === 'context_user_mismatch') {
                         event.preventDefault();
                         handlingInvalid = true;
@@ -4993,6 +5568,7 @@ export function useFormBuilder(
 
         savingDraft.value = true;
         const startedAt = isDebugInspectorEnabled() ? getNowMs() : 0;
+        const reqStartedAt = getNowMs();
         try {
             const response = await withDraftAbort((signal) =>
                 sessionRecovery.withRecovery((activeToken) => {
@@ -5000,6 +5576,14 @@ export function useFormBuilder(
                         method: 'POST' as const,
                         contextToken: activeToken,
                         signal,
+                        onResponse: (res: Response) => {
+                            if (!disposed && !signal.aborted) {
+                                applyServerTime(
+                                    readResponseHeader(res.headers, SERVER_TIME_HEADER),
+                                    Math.max(0, getNowMs() - reqStartedAt),
+                                );
+                            }
+                        },
                         onSessionExpires: sessionRecovery.recordSessionExpires,
                         body: {
                             contextToken: activeToken,
@@ -5011,12 +5595,14 @@ export function useFormBuilder(
                     };
                     return botDetection.enabled.value &&
                         botDetection.endpointMode('drafts') === 'clearance'
-                        ? botDetection.fetchWithClearance<{ draft: DraftRecord }>(
+                        ? botDetection.fetchWithClearance<{
+                              draft: DraftRecord;
+                              meta?: FormResponseMeta;
+                          }>(endpoint, 'drafts', fetchOpts)
+                        : formFetch<{ draft: DraftRecord; meta?: FormResponseMeta }>(
                               endpoint,
-                              'drafts',
                               fetchOpts,
-                          )
-                        : formFetch<{ draft: DraftRecord }>(endpoint, fetchOpts);
+                          );
                 }),
             );
             recordDebugLog({
@@ -5029,6 +5615,9 @@ export function useFormBuilder(
                 errorCount: 0,
             });
 
+            if (isPlainObject(response?.meta)) {
+                applyMeta(response.meta);
+            }
             const draft = response?.draft ?? null;
             if (draft) {
                 activeDraftId.value = draft.id;
@@ -5067,6 +5656,9 @@ export function useFormBuilder(
                 });
             }
             if (err instanceof FormHttpError) {
+                if (err.status === 409 && err.code === RESUME_SESSION_SUPERSEDED_CODE) {
+                    guestResume.markSuperseded(err.message);
+                }
                 emitEvent('submit-error', {
                     formId: schema.value.id,
                     errors: errors.value,
@@ -5089,6 +5681,7 @@ export function useFormBuilder(
         const seq = ++loadDraftSeq;
         const draftUrl = `${endpoint}/${encodeURIComponent(draftId)}`;
         const startedAt = isDebugInspectorEnabled() ? getNowMs() : 0;
+        const reqStartedAt = getNowMs();
         savingDraft.value = true;
         try {
             const response = await withDraftAbort((signal) =>
@@ -5097,16 +5690,26 @@ export function useFormBuilder(
                         method: 'GET' as const,
                         contextToken: activeToken,
                         signal,
+                        onResponse: (res: Response) => {
+                            if (!disposed && !signal.aborted) {
+                                applyServerTime(
+                                    readResponseHeader(res.headers, SERVER_TIME_HEADER),
+                                    Math.max(0, getNowMs() - reqStartedAt),
+                                );
+                            }
+                        },
                         onSessionExpires: sessionRecovery.recordSessionExpires,
                     };
                     return botDetection.enabled.value &&
                         botDetection.endpointMode('drafts') === 'clearance'
-                        ? botDetection.fetchWithClearance<{ draft: DraftRecord }>(
+                        ? botDetection.fetchWithClearance<{
+                              draft: DraftRecord;
+                              meta?: FormResponseMeta;
+                          }>(draftUrl, 'drafts', fetchOpts)
+                        : formFetch<{ draft: DraftRecord; meta?: FormResponseMeta }>(
                               draftUrl,
-                              'drafts',
                               fetchOpts,
-                          )
-                        : formFetch<{ draft: DraftRecord }>(draftUrl, fetchOpts);
+                          );
                 }),
             );
             if (disposed || seq !== loadDraftSeq) {
@@ -5121,6 +5724,9 @@ export function useFormBuilder(
                 ok: true,
                 errorCount: 0,
             });
+            if (isPlainObject(response?.meta)) {
+                applyMeta(response.meta);
+            }
             const draft = response?.draft ?? null;
             if (draft) {
                 activeDraftId.value = draft.id;
@@ -5143,6 +5749,13 @@ export function useFormBuilder(
             return draft;
         } catch (err) {
             if (!disposed && seq === loadDraftSeq && !isAbortError(err)) {
+                if (
+                    err instanceof FormHttpError &&
+                    err.status === 409 &&
+                    err.code === RESUME_SESSION_SUPERSEDED_CODE
+                ) {
+                    guestResume.markSuperseded(err.message);
+                }
                 recordDebugLog({
                     kind: 'draft',
                     url: draftUrl,
@@ -5292,6 +5905,9 @@ export function useFormBuilder(
             case 'discard_draft':
                 await discardDraft();
                 break;
+            case 'resume_later':
+                guestResume.openDialog();
+                break;
             case 'reset':
                 reset(action.preserveFields);
                 break;
@@ -5387,6 +6003,10 @@ export function useFormBuilder(
             reviewCommentsState.value = cloneReviewComments(schema.value.reviewComments);
             serverLockedFieldsOverride.value = null;
             serverFlaggedFieldsOverride.value = null;
+            variablesOverride.value = null;
+            calculatedValuesRef.value = {};
+            syncInitialServerNow();
+            guestResume.reset();
             hasSubmittedForm = false;
             stepDropTracked = false;
             resetPartialCapture();
@@ -5417,6 +6037,53 @@ export function useFormBuilder(
             }
         },
         { deep: true },
+    );
+
+    watch(
+        () => schema.value.variables,
+        () => {
+            variablesOverride.value = null;
+        },
+    );
+
+    watch(
+        () => schema.value.engine?.serverNow,
+        () => {
+            syncInitialServerNow();
+        },
+    );
+
+    watch(
+        () => serverConditions.flags,
+        () => {
+            if (!disposed) {
+                runStabilization();
+            }
+        },
+        { deep: true },
+    );
+
+    let lastReportedMismatchKey: string | null = null;
+    watch(
+        () =>
+            schema.value.engine
+                ? `${schema.value.id}:${schema.value.engine.version}`
+                : null,
+        (key) => {
+            if (disposed || !key || !engineMismatch.value || !schema.value.engine) {
+                return;
+            }
+            if (lastReportedMismatchKey === key) {
+                return;
+            }
+            lastReportedMismatchKey = key;
+            emitEvent('engine-mismatch', {
+                formId: schema.value.id,
+                expectedVersion: ENGINE_VERSION,
+                schemaVersion: schema.value.engine.version,
+            });
+        },
+        { immediate: true },
     );
 
     watch(
@@ -5634,5 +6301,17 @@ export function useFormBuilder(
         setVerificationToken,
         access: computed<FormAccessSchema | null>(() => schema.value.access ?? null),
         isFieldMasked: (fieldPath: string) => Boolean(fieldIndexMap.value.get(fieldPath)?.masked),
+        engineVersion: ENGINE_VERSION,
+        engineMismatch,
+        serverClockSkewMs,
+        variables,
+        serverConditions,
+        calculatedValues: readonly(calculatedValuesRef) as Readonly<
+            Ref<Record<string, unknown>>
+        >,
+        guestResume,
+        applyMeta,
+        applyServerTime,
+        evaluationContext: (rowScope = null) => buildEvaluationContext(rowScope),
     };
 }

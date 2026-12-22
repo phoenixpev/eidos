@@ -81,6 +81,9 @@ export interface FormBuilderEvents {
     'bot-challenge': [payload: { formId: string; detector: string }];
     'bot-blocked': [payload: { formId: string; code: BotFormErrorCode }];
     'session-expired': [payload: { formId: string; reason: 'idle' | 'unauthorized' | 'mismatch' }];
+    'engine-mismatch': [payload: { formId: string; expectedVersion: number; schemaVersion: number }];
+    'resume-link-sent': [payload: { formId: string; maskedEmail: string; expiresAt: string }];
+    'resume-superseded': [payload: { formId: string }];
 }
 
 export type FormBuilderEventName = keyof FormBuilderEvents;
