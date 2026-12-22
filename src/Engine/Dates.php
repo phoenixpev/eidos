@@ -8,6 +8,7 @@ use DateTimeImmutable;
 use DateTimeZone;
 use Eidos\Forms\Conditions\RelativeDate;
 use Eidos\Forms\Exceptions\FormulaException;
+use stdClass;
 
 /**
  * Normative Engine v2 date/datetime/time parsing, DST-gap forward shifting,
@@ -30,6 +31,10 @@ final class Dates
     {
         if ($value instanceof RelativeDate) {
             return self::resolveRelative($value->toArray(), $timezone, $nowMs);
+        }
+
+        if ($value instanceof stdClass) {
+            $value = get_object_vars($value);
         }
 
         if (is_array($value) && isset($value['relative']) && is_string($value['relative'])) {
