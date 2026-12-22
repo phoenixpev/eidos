@@ -588,6 +588,7 @@ async function save(): Promise<void> {
         const inertiaMethod =
             props.method === 'PATCH' ? 'patch' : props.method === 'PUT' ? 'put' : 'post';
         const inertiaHeaders: Record<string, string> = {
+            'X-Form-Builder': '1',
             ...headers,
             ...(currentContextToken.value
                 ? { 'X-Form-Context-Token': currentContextToken.value }

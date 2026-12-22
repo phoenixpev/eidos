@@ -40,6 +40,18 @@ export interface FormMaskedValueProps {
     srDescription?: string | null;
     /** Placeholder shown when `hasValue` is false (default `—`). */
     emptyText?: string;
+    /** Optional DOM id forwarded to the fallback edit `<input>`. */
+    inputId?: string;
+    /** Optional `aria-labelledby` ID referencing the non-`<label>` field label while not editing. */
+    labelledBy?: string;
+    /** Optional `aria-describedby` forwarded to the fallback edit `<input>`. */
+    describedBy?: string;
+    /** Optional `aria-invalid` forwarded to the fallback edit `<input>`. */
+    invalid?: 'true' | undefined;
+    /** Optional `aria-required` forwarded to the fallback edit `<input>`. */
+    required?: 'true' | undefined;
+    /** Increment to exit edit mode when parent resets the field back to a `MaskedValue`. */
+    resetChangeSeq?: number;
     /** Injectable clock for deterministic testing. */
     now?: () => number;
 }
@@ -138,6 +150,12 @@ const props = withDefaults(defineProps<FormMaskedValueProps>(), {
     copyable: false,
     srDescription: null,
     emptyText: '—',
+    inputId: undefined,
+    labelledBy: undefined,
+    describedBy: undefined,
+    invalid: undefined,
+    required: undefined,
+    resetChangeSeq: 0,
     now: undefined,
 });
 
@@ -248,14 +266,14 @@ const reasonDescribedBy = computed<string>(() =>
 
 const extendAriaLabel = computed<string>(() => {
     if (!masked.canExtend.value) {
-        return `Keep ${props.label} visible (extension limit reached)`;
+        return `Keep visible: ${props.label} (extension limit reached)`;
     }
     const remaining = masked.maxExtensions.value - masked.extensionsUsed.value;
-    return `Keep ${props.label} visible (${remaining} ${remaining === 1 ? 'extension' : 'extensions'} remaining)`;
+    return `Keep visible: ${props.label} (${remaining} ${remaining === 1 ? 'extension' : 'extensions'} remaining)`;
 });
 
 const copyAriaLabel = computed<string>(() =>
-    copied.value ? `${props.label} copied` : `Copy ${props.label}`,
+    copied.value ? `Copied: ${props.label}` : `Copy ${props.label}`,
 );
 
 const editInputAriaLabel = computed<string>(() => `New value for ${props.label}`);
@@ -283,6 +301,16 @@ watch(masked.state, (next, prev) => {
         }
     }
 });
+
+watch(
+    () => props.resetChangeSeq,
+    () => {
+        if (masked.changing.value) {
+            draftValue.value = '';
+            masked.cancelChange();
+        }
+    },
+);
 
 watch(
     () => [props.path, props.maskToken],
@@ -395,19 +423,25 @@ async function handleCopy(): Promise<void> {
     if (text === null || text.length === 0) {
         return;
     }
+    let succeeded = false;
     try {
-        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        if (typeof navigator !== 'undefined' && typeof navigator.clipboard?.writeText === 'function') {
             await navigator.clipboard.writeText(text);
+            succeeded = true;
         }
-        clearCopyTimer();
-        copied.value = true;
-        copyTimerId = setTimeout(() => {
-            copied.value = false;
-            copyTimerId = null;
-        }, 2000);
     } catch {
-        copied.value = false;
+        succeeded = false;
     }
+    if (!succeeded) {
+        copied.value = false;
+        return;
+    }
+    clearCopyTimer();
+    copied.value = true;
+    copyTimerId = setTimeout(() => {
+        copied.value = false;
+        copyTimerId = null;
+    }, 2000);
 }
 
 function handleStartChange(): void {
@@ -454,6 +488,8 @@ onBeforeUnmount(() => {
         data-slot="masked-value"
         :data-state="masked.state.value"
         :data-form-field="props.path"
+        :role="props.labelledBy && !masked.changing.value ? 'group' : undefined"
+        :aria-labelledby="props.labelledBy && !masked.changing.value ? props.labelledBy : undefined"
         class="flex min-w-0 max-w-full flex-col gap-1.5 text-start"
     >
         <!-- Persistent polite live region: announces ONLY reveal, 10s warning, and re-mask. -->
@@ -475,11 +511,15 @@ onBeforeUnmount(() => {
             <div class="min-w-0 flex-1 basis-40">
                 <slot name="editor" :cancel="handleCancelChange">
                     <input
+                        :id="props.inputId"
                         ref="editInputRef"
                         data-slot="masked-edit-input"
                         type="text"
                         :value="draftValue"
-                        :aria-label="editInputAriaLabel"
+                        :aria-label="props.inputId ? undefined : editInputAriaLabel"
+                        :aria-describedby="props.describedBy"
+                        :aria-invalid="props.invalid"
+                        :aria-required="props.required"
                         autocomplete="off"
                         class="w-full min-w-0 rounded-[var(--radius-fb-input)] border border-fb-border bg-fb-surface px-3 py-2 text-sm text-fb-foreground placeholder:text-fb-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
                         @input="handleDraftInput"
@@ -517,7 +557,7 @@ onBeforeUnmount(() => {
                     rel="noopener noreferrer"
                     class="fb-touch-target inline-flex items-center justify-center rounded-[var(--radius-fb-input)] border border-fb-border bg-fb-surface px-2.5 py-1 text-xs font-medium text-fb-primary underline-offset-4 hover:bg-fb-surface-muted hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
                 >
-                    Open file
+                    Open file<span class="sr-only"> for {{ props.label }} (opens in a new tab)</span>
                 </a>
 
                 <span
@@ -553,7 +593,7 @@ onBeforeUnmount(() => {
                         ref="hideBtnRef"
                         type="button"
                         data-slot="masked-hide"
-                        :aria-label="`Hide ${props.label}`"
+                        :aria-label="`Hide now: ${props.label}`"
                         class="fb-touch-target inline-flex cursor-pointer items-center justify-center rounded-[var(--radius-fb-input)] border border-fb-border bg-fb-surface px-2.5 py-1 text-xs font-medium text-fb-foreground motion-safe:transition-colors hover:bg-fb-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
                         @click="handleHide"
                     >

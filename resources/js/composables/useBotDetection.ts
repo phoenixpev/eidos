@@ -16,6 +16,7 @@ import {
     FORM_BUILDER_HEADER,
     FormHttpError,
     formFetch,
+    getCsrfHeaders,
     isAbortError,
     type FormFetchOptions,
 } from '../engine/http';
@@ -79,7 +80,21 @@ export type FormSchemaWithBotDetection = FormSchema & {
     botDetection?: BotDetectionSchema | null;
 };
 
+const BOT_FORM_ERROR_CODES = new Set<string>([
+    'bot_check_failed',
+    'bot_challenge_required',
+    'bot_clearance_required',
+    'bot_unavailable',
+    'bot_unavailable_client',
+]);
+
+export function isBotFormErrorCode(code: string | null | undefined): code is BotFormErrorCode {
+    return typeof code === 'string' && BOT_FORM_ERROR_CODES.has(code);
+}
+
 export interface UseBotDetectionOptions {
+    contextToken?: MaybeRefOrGetter<string | null | undefined>;
+    botDetection?: MaybeRefOrGetter<BotDetectionSchema | null | undefined>;
     cspNonce?: string | null;
     locale?: string;
     consent?: BotConsentAdapter | null;
@@ -125,7 +140,7 @@ export interface UseBotDetection {
         options?: FormFetchOptions,
     ) => Promise<T>;
     grantConsent: () => Promise<boolean>;
-    mountWidget: (name: string, el: HTMLElement) => Promise<void>;
+    mountWidget: (name: string, el: HTMLElement | null) => Promise<void>;
     setHoneypotValue: (name: string, value: string) => void;
     reset: () => void;
     dispose: () => void;
@@ -386,11 +401,21 @@ export function useBotDetection(
     const schemaRef = computed<FormSchemaWithBotDetection | null>(
         () => toValue(schemaSource) ?? null,
     );
-    const botConfig = computed<BotDetectionSchema | null>(
-        () => schemaRef.value?.botDetection ?? null,
-    );
+    const botConfig = computed<BotDetectionSchema | null>(() => {
+        if (options.botDetection !== undefined) {
+            const override = toValue(options.botDetection);
+            if (override !== undefined) {
+                return override;
+            }
+        }
+        return schemaRef.value?.botDetection ?? null;
+    });
     const formId = computed<string>(() => schemaRef.value?.id ?? 'form');
-    const contextToken = computed<string>(() => schemaRef.value?.contextToken ?? '');
+    const contextToken = computed<string>(() => {
+        const explicit =
+            options.contextToken !== undefined ? toValue(options.contextToken) : undefined;
+        return explicit ?? schemaRef.value?.contextToken ?? '';
+    });
     const enabled = computed<boolean>(() => botConfig.value !== null && botConfig.value.detectors.length > 0);
     const detectors = computed<readonly BotDetectorDescriptor[]>(
         () => botConfig.value?.detectors ?? [],
@@ -418,11 +443,13 @@ export function useBotDetection(
     const driverInstances = new Map<string, BotClientDriver>();
     const driverFingerprints = new Map<string, string>();
     const pendingWidgetEls = new Map<string, HTMLElement>();
+    const mountedWidgets = new Map<string, { driver: BotClientDriver; el: HTMLElement }>();
     let stepUpDriver: BotClientDriver | null = null;
     let stepUpLoadPromise: Promise<void> | null = null;
     let stepUpToken: string | null = null;
     let loadPromise: Promise<void> | null = null;
     let inFlightClearance: Promise<string> | null = null;
+    let inFlightClearanceKey: string | null = null;
     let consentGrantedState: boolean | null = null;
     let consentUnsubscribe: (() => void) | null = null;
     let autoRetriedExpired = false;
@@ -544,6 +571,7 @@ export function useBotDetection(
         if (existing) {
             existing.destroy?.();
             driverInstances.delete(descriptor.name);
+            mountedWidgets.delete(descriptor.name);
         }
 
         const driver = await resolveDriverFn(descriptor.driver);
@@ -564,7 +592,21 @@ export function useBotDetection(
 
         const pendingEl = pendingWidgetEls.get(descriptor.name);
         if (pendingEl && typeof driver.render === 'function' && !disposed) {
-            await driver.render(pendingEl);
+            const mounted = mountedWidgets.get(descriptor.name);
+            if (!mounted || mounted.driver !== driver || mounted.el !== pendingEl) {
+                mountedWidgets.set(descriptor.name, { driver, el: pendingEl });
+                try {
+                    await driver.render(pendingEl);
+                } catch (err) {
+                    if (
+                        mountedWidgets.get(descriptor.name)?.driver === driver &&
+                        mountedWidgets.get(descriptor.name)?.el === pendingEl
+                    ) {
+                        mountedWidgets.delete(descriptor.name);
+                    }
+                    throw err;
+                }
+            }
         }
     }
 
@@ -578,6 +620,17 @@ export function useBotDetection(
         }
 
         const task = (async (): Promise<void> => {
+            if (!isLocalDriver(stepUp.driver) && consent.value?.required) {
+                const allowed =
+                    consentGrantedState === true || (await checkConsentGranted());
+                if (!allowed || disposed) {
+                    if (!disposed) {
+                        status.value = 'consent-required';
+                    }
+                    return;
+                }
+            }
+
             const driver = await resolveDriverFn(stepUp.driver);
             if (disposed) {
                 driver.destroy?.();
@@ -588,7 +641,21 @@ export function useBotDetection(
 
             const pendingEl = pendingWidgetEls.get(stepUp.name);
             if (pendingEl && typeof driver.render === 'function' && !disposed) {
-                await driver.render(pendingEl);
+                const mounted = mountedWidgets.get(stepUp.name);
+                if (!mounted || mounted.driver !== driver || mounted.el !== pendingEl) {
+                    mountedWidgets.set(stepUp.name, { driver, el: pendingEl });
+                    try {
+                        await driver.render(pendingEl);
+                    } catch (err) {
+                        if (
+                            mountedWidgets.get(stepUp.name)?.driver === driver &&
+                            mountedWidgets.get(stepUp.name)?.el === pendingEl
+                        ) {
+                            mountedWidgets.delete(stepUp.name);
+                        }
+                        throw err;
+                    }
+                }
             }
         })().finally(() => {
             stepUpLoadPromise = null;
@@ -673,6 +740,9 @@ export function useBotDetection(
                 errorMessage.value = null;
                 loadPromise = null;
                 await loadInternal(true);
+                if (challengeRequired.value && stepUpDescriptor.value && !stepUpDriver && !disposed) {
+                    await loadStepUpDriver();
+                }
             } else {
                 status.value = 'consent-required';
             }
@@ -684,21 +754,58 @@ export function useBotDetection(
         }
     }
 
-    async function mountWidget(name: string, el: HTMLElement): Promise<void> {
+    async function mountWidget(name: string, el: HTMLElement | null): Promise<void> {
+        if (el === null) {
+            pendingWidgetEls.delete(name);
+            mountedWidgets.delete(name);
+            return;
+        }
+
         pendingWidgetEls.set(name, el);
         if (stepUpDescriptor.value?.name === name) {
             if (!stepUpDriver) {
                 await loadStepUpDriver();
+                return;
             }
-            if (stepUpDriver && typeof stepUpDriver.render === 'function' && !disposed) {
-                await stepUpDriver.render(el);
+            const mounted = mountedWidgets.get(name);
+            if (mounted && mounted.driver === stepUpDriver && mounted.el === el) {
+                return;
+            }
+            if (typeof stepUpDriver.render === 'function' && !disposed) {
+                mountedWidgets.set(name, { driver: stepUpDriver, el });
+                try {
+                    await stepUpDriver.render(el);
+                } catch (err) {
+                    if (
+                        mountedWidgets.get(name)?.driver === stepUpDriver &&
+                        mountedWidgets.get(name)?.el === el
+                    ) {
+                        mountedWidgets.delete(name);
+                    }
+                    throw err;
+                }
             }
             return;
         }
 
         const existing = driverInstances.get(name);
         if (existing && typeof existing.render === 'function') {
-            await existing.render(el);
+            const mounted = mountedWidgets.get(name);
+            if (mounted && mounted.driver === existing && mounted.el === el) {
+                return;
+            }
+            mountedWidgets.set(name, { driver: existing, el });
+            try {
+                await existing.render(el);
+            } catch (err) {
+                if (
+                    mountedWidgets.get(name)?.driver === existing &&
+                    mountedWidgets.get(name)?.el === el
+                ) {
+                    mountedWidgets.delete(name);
+                }
+                throw err;
+            }
         }
     }
 
@@ -859,12 +966,15 @@ export function useBotDetection(
         errorMessage.value = details.message ?? defaultErrorMessage(code, details.reason);
         status.value = 'error';
         options.onBlocked?.({ formId: formId.value, code });
-        announce(errorMessage.value);
         return 'fail';
     }
 
+    function clearanceCacheKey(tokenOverride?: string): string {
+        return `${formId.value}:${tokenOverride ?? contextToken.value}`;
+    }
+
     function clearClearance(): void {
-        clearanceCacheByFormId.delete(formId.value);
+        clearanceCacheByFormId.delete(clearanceCacheKey());
     }
 
     function getClearance(): Promise<string> {
@@ -873,12 +983,13 @@ export function useBotDetection(
             return Promise.resolve('');
         }
 
-        const cached = clearanceCacheByFormId.get(formId.value);
+        const cacheKey = clearanceCacheKey();
+        const cached = clearanceCacheByFormId.get(cacheKey);
         if (cached && cached.expiresAtMs - CLEARANCE_EXPIRY_BUFFER_MS > getNow()) {
             return Promise.resolve(cached.clearance);
         }
 
-        if (inFlightClearance) {
+        if (inFlightClearance && inFlightClearanceKey === cacheKey) {
             return inFlightClearance;
         }
 
@@ -909,6 +1020,7 @@ export function useBotDetection(
                               Accept: 'application/json',
                               'Content-Type': 'application/json',
                               'X-Requested-With': 'XMLHttpRequest',
+                              ...getCsrfHeaders(),
                               ...requestHeaders,
                           },
                           credentials: 'same-origin',
@@ -950,13 +1062,19 @@ export function useBotDetection(
                 : [];
             const expiresAtMs = parseClearanceExpiry(rawResponse.expiresAt, getNow());
 
-            clearanceCacheByFormId.set(formId.value, { clearance, expiresAtMs, scopes });
+            if (clearanceCacheKey() === cacheKey) {
+                clearanceCacheByFormId.set(cacheKey, { clearance, expiresAtMs, scopes });
+            }
             return clearance;
         })().finally(() => {
-            inFlightClearance = null;
+            if (inFlightClearanceKey === cacheKey) {
+                inFlightClearance = null;
+                inFlightClearanceKey = null;
+            }
         });
 
         inFlightClearance = task;
+        inFlightClearanceKey = cacheKey;
         return task;
     }
 
@@ -1033,6 +1151,7 @@ export function useBotDetection(
         consentUnsubscribe?.();
         consentUnsubscribe = null;
         pendingWidgetEls.clear();
+        mountedWidgets.clear();
         for (const driver of driverInstances.values()) {
             driver.destroy?.();
         }
@@ -1042,6 +1161,7 @@ export function useBotDetection(
         stepUpDriver = null;
         stepUpLoadPromise = null;
         inFlightClearance = null;
+        inFlightClearanceKey = null;
         loadPromise = null;
     }
 
@@ -1049,7 +1169,8 @@ export function useBotDetection(
         contextToken,
         (next, prev) => {
             if (prev !== undefined && next !== prev) {
-                clearClearance();
+                clearanceCacheByFormId.delete(clearanceCacheKey(prev));
+                clearanceCacheByFormId.delete(clearanceCacheKey(next));
             }
         },
     );
@@ -1066,6 +1187,7 @@ export function useBotDetection(
                             driver.destroy?.();
                             driverInstances.delete(name);
                             driverFingerprints.delete(name);
+                            mountedWidgets.delete(name);
                         }
                     }
                     void load();
@@ -1075,6 +1197,7 @@ export function useBotDetection(
                     }
                     driverInstances.clear();
                     driverFingerprints.clear();
+                    mountedWidgets.clear();
                     stepUpDriver?.destroy?.();
                     stepUpDriver = null;
                     status.value = 'idle';

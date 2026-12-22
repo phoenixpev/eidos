@@ -13,6 +13,7 @@ import {
 } from 'reka-ui';
 import {
     computed,
+    defineAsyncComponent,
     inject,
     nextTick,
     onBeforeUnmount,
@@ -58,8 +59,13 @@ import type {
     ReviewCommentStatus,
 } from '../../../types';
 import FieldReviewBadge from './FieldReviewBadge.vue';
-import FormFieldVerification from './FormFieldVerification.vue';
-import FormMaskedValue from './FormMaskedValue.vue';
+
+const AsyncFormFieldVerification = defineAsyncComponent(
+    () => import('./FormFieldVerification.vue'),
+);
+const AsyncFormMaskedValue = defineAsyncComponent(
+    () => import('./FormMaskedValue.vue'),
+);
 
 interface ViewMaskedEventBridge {
     onRevealed: (payload: FieldRevealedEventPayload) => void;
@@ -177,23 +183,31 @@ const maskedValuePayload = computed<MaskedValue | null>(() =>
     isMaskedValue(currentRawFieldValue.value) ? currentRawFieldValue.value : null,
 );
 const preservedMaskedPayload = shallowRef<MaskedValue | null>(null);
+const isMaskedEditing = shallowRef(false);
+const maskedResetSeq = shallowRef(0);
+const labelId = computed(() => `${props.id}-label`);
 
 watch(
     concretePath,
     () => {
         preservedMaskedPayload.value = maskedValuePayload.value;
+        isMaskedEditing.value = false;
     },
     { immediate: true },
 );
 
-watch(maskedValuePayload, (next) => {
+watch(maskedValuePayload, (next, prev) => {
     if (next) {
         preservedMaskedPayload.value = next;
+        if (!prev && isMaskedEditing.value) {
+            isMaskedEditing.value = false;
+            maskedResetSeq.value += 1;
+        }
     }
 });
 
 const isMaskedDisplayActive = computed<boolean>(
-    () => Boolean(maskedConfig.value || maskedValuePayload.value),
+    () => Boolean(maskedConfig.value || maskedValuePayload.value || preservedMaskedPayload.value),
 );
 const resolvedMaskToken = computed<string | null>(
     () =>
@@ -244,6 +258,7 @@ function handleMaskedEditInput(value: string): void {
 }
 
 function handleMaskedCancelChange(): void {
+    isMaskedEditing.value = false;
     if (preservedMaskedPayload.value && runtime && typeof runtime.setValue === 'function') {
         runtime.setValue(concretePath.value, { ...preservedMaskedPayload.value }, props.field, {
             source: 'system',
@@ -1038,7 +1053,21 @@ async function handleCopy(): Promise<void> {
                     :label="resolvedLabel"
                     :required="required"
                 >
+                    <span
+                        v-if="isMaskedDisplayActive && !isMaskedEditing"
+                        :id="labelId"
+                        :data-slot="DATA_SLOT.fieldLabel"
+                        :class="labelClasses"
+                    >
+                        <span>{{ resolvedLabel }}</span>
+                        <span
+                            v-if="required"
+                            aria-hidden="true"
+                            class="text-fb-danger font-semibold"
+                        >*</span>
+                    </span>
                     <label
+                        v-else
                         :for="id"
                         :data-slot="DATA_SLOT.fieldLabel"
                         :class="labelClasses"
@@ -1365,7 +1394,7 @@ async function handleCopy(): Promise<void> {
         <div :class="cn('flex min-w-0 flex-col gap-1', resolvedLabelPosition === 'left' && !inlineLabel && positionStyles.control)">
             <div :class="cn('min-w-0', showInlineReviewRow && 'flex flex-wrap items-start justify-between gap-2 sm:flex-nowrap')">
                 <div :class="cn('min-w-0', showInlineReviewRow && 'flex-auto sm:flex-1')" @focusout="handleControlFocusOut">
-                <FormMaskedValue
+                <AsyncFormMaskedValue
                     v-if="isMaskedDisplayActive"
                     :path="concretePath"
                     :label="resolvedLabel"
@@ -1380,8 +1409,16 @@ async function handleCopy(): Promise<void> {
                     :remask-after-seconds="maskedConfig?.remaskAfterSeconds"
                     :max-extensions="maskedConfig?.maxExtensions"
                     :editable="isEditableMasked"
+                    :copyable="props.field.copyable"
+                    :input-id="id"
+                    :labelled-by="labelId"
+                    :described-by="describedBy"
+                    :invalid="hasError ? 'true' : undefined"
+                    :required="required ? 'true' : undefined"
+                    :reset-change-seq="maskedResetSeq"
                     @revealed="handleFieldRevealed"
                     @remasked="handleFieldRemasked"
+                    @change="isMaskedEditing = true"
                     @cancel-change="handleMaskedCancelChange"
                     @edit-input="handleMaskedEditInput"
                 />
@@ -1481,7 +1518,7 @@ async function handleCopy(): Promise<void> {
                 />
             </div>
 
-            <FormFieldVerification
+            <AsyncFormFieldVerification
                 v-if="showFieldVerification && props.field.verification"
                 :field-path="concretePath"
                 :field-label="resolvedLabel"

@@ -8,12 +8,7 @@ import {
     type MaybeRefOrGetter,
     type Ref,
 } from 'vue';
-import {
-    CONTEXT_TOKEN_HEADER,
-    FORM_BUILDER_HEADER,
-    getCsrfHeaders,
-    isAbortError,
-} from '../engine/http';
+import { FormHttpError, formFetch, isAbortError } from '../engine/http';
 import { sanitizeSameOriginUrl } from '../engine/urlSafety';
 import type {
     FieldVerificationChannel,
@@ -42,8 +37,10 @@ export interface UseFieldVerificationOptions {
     config: MaybeRefOrGetter<FieldVerificationSchema | null | undefined>;
     value: MaybeRefOrGetter<string | null | undefined>;
     contextToken?: MaybeRefOrGetter<string | null | undefined>;
+    locale?: MaybeRefOrGetter<string | null | undefined>;
     getBotPayload?: (endpoint: 'otp_send') => Promise<BotPayload | null>;
     onTokenChange?: (fieldPath: string, token: string | null) => void;
+    onSessionExpires?: (expiresAtMs: number) => void;
     fetchImpl?: typeof fetch;
     now?: () => number;
 }
@@ -101,7 +98,6 @@ export function useFieldVerification(
     options: UseFieldVerificationOptions,
 ): UseFieldVerificationReturn {
     const getNow = options.now ?? Date.now;
-    const doFetch: typeof fetch = options.fetchImpl ?? fetch;
     const fieldLabel = options.fieldLabel?.trim() || 'Field';
 
     const status = shallowRef<VerificationStatus>('unverified');
@@ -120,6 +116,7 @@ export function useFieldVerification(
     const liveAnnouncement = shallowRef('');
 
     let verifiedNormalizedValue: string | null = null;
+    let pendingNormalizedValue: string | null = null;
     let cooldownIntervalId: ReturnType<typeof setInterval> | null = null;
     let activeFetchAbort: AbortController | null = null;
     let webOtpAbort: AbortController | null = null;
@@ -226,17 +223,6 @@ export function useFieldVerification(
             });
     }
 
-    function buildHeaders(contextToken: string | null): Record<string, string> {
-        return {
-            Accept: 'application/json',
-            'Content-Type': 'application/json',
-            'X-Requested-With': 'XMLHttpRequest',
-            [FORM_BUILDER_HEADER]: '1',
-            ...getCsrfHeaders(),
-            ...(contextToken ? { [CONTEXT_TOKEN_HEADER]: contextToken } : {}),
-        };
-    }
-
     async function send(): Promise<void> {
         const cfg = toValue(options.config);
         if (disposed || !cfg) {
@@ -248,7 +234,6 @@ export function useFieldVerification(
             status.value = 'error';
             errorCode.value = 'invalid_endpoint';
             error.value = 'Verification endpoint is missing or unsafe.';
-            liveAnnouncement.value = error.value;
             return;
         }
 
@@ -258,7 +243,6 @@ export function useFieldVerification(
             status.value = 'error';
             errorCode.value = 'validation_failed';
             error.value = `Please enter a valid ${fieldLabel.toLowerCase()} first.`;
-            liveAnnouncement.value = error.value;
             return;
         }
 
@@ -286,34 +270,38 @@ export function useFieldVerification(
                 ...(botPayload ? { _fb_bot: botPayload } : {}),
             };
 
-            const response = await doFetch(endpoint, {
+            let statusCode = 0;
+            const parsed = await formFetch<unknown>(endpoint, {
                 method: 'POST',
-                headers: buildHeaders(contextToken),
-                credentials: 'same-origin',
-                body: JSON.stringify(body),
+                contextToken,
+                locale: toValue(options.locale) ?? null,
+                body,
                 signal: controller.signal,
+                fetchImpl: options.fetchImpl,
+                onSessionExpires: options.onSessionExpires,
+                onResponse: (res) => {
+                    statusCode = res.status;
+                },
             });
-
-            const parsed: unknown = await response.json().catch(() => null);
             const record = readRecord(parsed);
-            const details = readRecord(record?.details);
 
             if (disposed || controller.signal.aborted) {
                 return;
             }
 
-            if (response.status === 200 && record?.status === 'verified') {
+            if (statusCode === 200 && record?.status === 'verified') {
                 const token =
                     typeof record.verificationToken === 'string' ? record.verificationToken : null;
                 verificationToken.value = token;
                 verifiedNormalizedValue = normalizedTarget;
+                pendingNormalizedValue = null;
                 status.value = 'verified';
                 liveAnnouncement.value = `${fieldLabel} verified.`;
                 options.onTokenChange?.(options.fieldPath, token);
                 return;
             }
 
-            if (response.status === 202 || (response.ok && record?.status === 'sent')) {
+            if (statusCode === 202 || record?.status === 'sent') {
                 verificationId.value =
                     typeof record?.verificationId === 'string' ? record.verificationId : null;
                 targetHint.value =
@@ -326,6 +314,7 @@ export function useFieldVerification(
                         ? record.sendsRemaining
                         : null;
                 attemptsRemaining.value = null;
+                pendingNormalizedValue = normalizedTarget;
                 const resendAt =
                     typeof record?.resendAvailableAt === 'string'
                         ? record.resendAvailableAt
@@ -345,32 +334,48 @@ export function useFieldVerification(
             const rawMessage =
                 typeof record?.message === 'string' && record.message.trim().length > 0
                     ? record.message
-                    : `Unable to send verification code (status ${response.status}).`;
-
-            if (response.status === 429) {
-                const retryAfter =
-                    typeof details?.retryAfter === 'number' && Number.isFinite(details.retryAfter)
-                        ? details.retryAfter
-                        : null;
-                const resendAt =
-                    typeof details?.resendAvailableAt === 'string'
-                        ? details.resendAvailableAt
-                        : null;
-                startCooldown(resendAt, retryAfter);
-            }
+                    : `Unable to send verification code (status ${statusCode}).`;
 
             status.value = 'error';
             errorCode.value = rawCode;
             error.value = rawMessage;
-            liveAnnouncement.value = rawMessage;
         } catch (err) {
-            if (isAbortError(err) || disposed) {
+            if (isAbortError(err) || disposed || controller.signal.aborted) {
+                return;
+            }
+            if (err instanceof FormHttpError) {
+                const record = readRecord(err.payload);
+                const details = readRecord(record?.details);
+                const rawCode = err.code ?? (typeof record?.code === 'string' ? record.code : null);
+                const rawMessage =
+                    typeof record?.message === 'string' && record.message.trim().length > 0
+                        ? record.message
+                        : err.message.trim().length > 0
+                          ? err.message
+                          : `Unable to send verification code (status ${err.status}).`;
+
+                if (err.status === 429) {
+                    const retryAfter =
+                        typeof details?.retryAfter === 'number' && Number.isFinite(details.retryAfter)
+                            ? details.retryAfter
+                            : err.retryAfterMs !== undefined
+                              ? Math.ceil(err.retryAfterMs / 1000)
+                              : null;
+                    const resendAt =
+                        typeof details?.resendAvailableAt === 'string'
+                            ? details.resendAvailableAt
+                            : null;
+                    startCooldown(resendAt, retryAfter);
+                }
+
+                status.value = 'error';
+                errorCode.value = rawCode;
+                error.value = rawMessage;
                 return;
             }
             status.value = 'error';
             errorCode.value = 'network_error';
             error.value = 'Unable to send verification code. Please try again.';
-            liveAnnouncement.value = error.value;
         } finally {
             if (activeFetchAbort === controller) {
                 activeFetchAbort = null;
@@ -389,7 +394,6 @@ export function useFieldVerification(
             status.value = 'error';
             errorCode.value = 'invalid_endpoint';
             error.value = 'Verification confirmation endpoint is missing or unsafe.';
-            liveAnnouncement.value = error.value;
             return;
         }
 
@@ -398,7 +402,6 @@ export function useFieldVerification(
         if (!trimmedCode || !verificationId.value) {
             error.value = 'Please enter the verification code.';
             errorCode.value = 'verification_invalid';
-            liveAnnouncement.value = error.value;
             return;
         }
 
@@ -411,29 +414,31 @@ export function useFieldVerification(
 
         try {
             const contextToken = toValue(options.contextToken) ?? null;
+            const rawTarget = toValue(options.value);
+            const trimmedTarget = typeof rawTarget === 'string' ? rawTarget.trim() : '';
             const body: Record<string, unknown> = {
                 verificationId: verificationId.value,
                 code: trimmedCode,
+                ...(trimmedTarget.length > 0 ? { value: trimmedTarget } : {}),
                 ...(contextToken ? { contextToken } : {}),
             };
 
-            const response = await doFetch(endpoint, {
+            const parsed = await formFetch<unknown>(endpoint, {
                 method: 'POST',
-                headers: buildHeaders(contextToken),
-                credentials: 'same-origin',
-                body: JSON.stringify(body),
+                contextToken,
+                locale: toValue(options.locale) ?? null,
+                body,
                 signal: controller.signal,
+                fetchImpl: options.fetchImpl,
+                onSessionExpires: options.onSessionExpires,
             });
-
-            const parsed: unknown = await response.json().catch(() => null);
             const record = readRecord(parsed);
-            const details = readRecord(record?.details);
 
             if (disposed || controller.signal.aborted) {
                 return;
             }
 
-            if (response.ok && record?.status === 'verified') {
+            if (record?.status === 'verified') {
                 const token =
                     typeof record.verificationToken === 'string' ? record.verificationToken : null;
                 verificationToken.value = token;
@@ -441,6 +446,7 @@ export function useFieldVerification(
                     toValue(options.value),
                     cfg.channel,
                 );
+                pendingNormalizedValue = null;
                 alreadySubmitted.value = record.alreadySubmitted === true;
                 stopWebOtp();
                 stopCooldownTimer();
@@ -457,36 +463,48 @@ export function useFieldVerification(
                 typeof record?.message === 'string' && record.message.trim().length > 0
                     ? record.message
                     : 'The verification code is incorrect.';
-
-            const remaining =
-                typeof details?.attemptsRemaining === 'number' &&
-                Number.isFinite(details.attemptsRemaining)
-                    ? details.attemptsRemaining
-                    : null;
-            if (remaining !== null) {
-                attemptsRemaining.value = remaining;
-            }
-
             errorCode.value = rawCode;
             error.value = rawMessage;
-
-            if (response.status === 423 || details?.reason === 'attempts_exhausted') {
-                stopWebOtp();
-                status.value = 'locked';
-                liveAnnouncement.value = rawMessage;
+            status.value = 'code_sent';
+        } catch (err) {
+            if (isAbortError(err) || disposed || controller.signal.aborted) {
                 return;
             }
+            if (err instanceof FormHttpError) {
+                const record = readRecord(err.payload);
+                const details = readRecord(record?.details);
+                const rawCode = err.code ?? (typeof record?.code === 'string' ? record.code : null);
+                const rawMessage =
+                    typeof record?.message === 'string' && record.message.trim().length > 0
+                        ? record.message
+                        : err.message.trim().length > 0
+                          ? err.message
+                          : 'The verification code is incorrect.';
 
-            status.value = 'code_sent';
-            liveAnnouncement.value = rawMessage;
-        } catch (err) {
-            if (isAbortError(err) || disposed) {
+                const remaining =
+                    typeof details?.attemptsRemaining === 'number' &&
+                    Number.isFinite(details.attemptsRemaining)
+                        ? details.attemptsRemaining
+                        : null;
+                if (remaining !== null) {
+                    attemptsRemaining.value = remaining;
+                }
+
+                errorCode.value = rawCode;
+                error.value = rawMessage;
+
+                if (err.status === 423 || details?.reason === 'attempts_exhausted') {
+                    stopWebOtp();
+                    status.value = 'locked';
+                    return;
+                }
+
+                status.value = 'code_sent';
                 return;
             }
             status.value = 'code_sent';
             errorCode.value = 'network_error';
             error.value = 'Unable to confirm code. Please try again.';
-            liveAnnouncement.value = error.value;
         } finally {
             if (activeFetchAbort === controller) {
                 activeFetchAbort = null;
@@ -510,6 +528,7 @@ export function useFieldVerification(
         alreadySubmitted.value = false;
         verificationToken.value = null;
         verifiedNormalizedValue = null;
+        pendingNormalizedValue = null;
         otpCode.value = '';
         error.value = null;
         errorCode.value = null;
@@ -553,16 +572,26 @@ export function useFieldVerification(
         { immediate: true },
     );
 
-    // Invalidate verified state when the user edits the field away from the verified value.
+    // Invalidate verified/pending state when the user edits the field away from the target value.
     watch(
         () => toValue(options.value),
         (nextValue) => {
             const cfg = toValue(options.config);
-            if (!cfg || status.value !== 'verified' || verifiedNormalizedValue === null) {
+            if (!cfg) {
                 return;
             }
             const nextNorm = normalizeForComparison(nextValue, cfg.channel);
-            if (nextNorm !== verifiedNormalizedValue) {
+            if (status.value === 'verified' && verifiedNormalizedValue !== null) {
+                if (nextNorm !== verifiedNormalizedValue) {
+                    reset({ announce: `${fieldLabel} changed — please verify again.` });
+                }
+                return;
+            }
+            if (
+                (status.value === 'code_sent' || status.value === 'locked') &&
+                pendingNormalizedValue !== null &&
+                nextNorm !== pendingNormalizedValue
+            ) {
                 reset({ announce: `${fieldLabel} changed — please verify again.` });
             }
         },
