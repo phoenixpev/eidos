@@ -228,37 +228,45 @@ final class HcaptchaDetector implements ChallengeableBotDetectorContract
         }
 
         // hCaptcha Enterprise returns a risk score (higher = riskier); invert to 1 - score.
-        $rawScore = $data['score'] ?? null;
-        if (is_int($rawScore) || is_float($rawScore)) {
-            $floatRisk = (float) $rawScore;
-            if (is_finite($floatRisk)) {
-                $riskScore = max(0.0, min(1.0, $floatRisk));
-                $normalised = 1.0 - $riskScore;
-                $riskThreshold = $this->optionalFloat($effective['risk_threshold'] ?? null) ?? self::DEFAULT_RISK_THRESHOLD;
-
-                if ($riskScore >= $riskThreshold) {
-                    return BotVerdict::fail(
-                        $this->name,
-                        'hcaptcha',
-                        'hcaptcha.high_risk',
-                        hard: false,
-                        score: $normalised,
-                        meta: $meta,
-                        action: $actualAction,
-                    );
-                }
-
-                return BotVerdict::pass(
-                    $this->name,
-                    'hcaptcha',
-                    score: $normalised,
-                    meta: $meta,
-                    action: $actualAction,
-                );
-            }
+        if (! array_key_exists('score', $data) || $data['score'] === null) {
+            return BotVerdict::pass($this->name, 'hcaptcha', score: null, meta: $meta, action: $actualAction);
         }
 
-        return BotVerdict::pass($this->name, 'hcaptcha', score: null, meta: $meta, action: $actualAction);
+        $rawScore = $data['score'];
+        if ((! is_int($rawScore) && ! is_float($rawScore)) || ! is_finite((float) $rawScore)) {
+            return BotVerdict::error($this->name, 'hcaptcha', BotErrorKind::Misconfigured, 'hcaptcha.misconfigured', meta: $meta);
+        }
+
+        $riskScore = max(0.0, min(1.0, (float) $rawScore));
+        $normalised = 1.0 - $riskScore;
+
+        $minScore = $this->optionalFloat($effective['min_score'] ?? null);
+        if ($minScore !== null) {
+            $isHighRisk = $normalised < max(0.0, min(1.0, $minScore));
+        } else {
+            $riskThreshold = $this->optionalFloat($effective['risk_threshold'] ?? null) ?? self::DEFAULT_RISK_THRESHOLD;
+            $isHighRisk = $riskScore >= max(0.0, min(1.0, $riskThreshold));
+        }
+
+        if ($isHighRisk) {
+            return BotVerdict::fail(
+                $this->name,
+                'hcaptcha',
+                'hcaptcha.high_risk',
+                hard: false,
+                score: $normalised,
+                meta: $meta,
+                action: $actualAction,
+            );
+        }
+
+        return BotVerdict::pass(
+            $this->name,
+            'hcaptcha',
+            score: $normalised,
+            meta: $meta,
+            action: $actualAction,
+        );
     }
 
     /**
@@ -362,13 +370,43 @@ final class HcaptchaDetector implements ChallengeableBotDetectorContract
             : [];
         $globalHttp = is_array($global) ? $global : [];
 
-        $timeoutMs = $this->positiveInt($effective['timeout_ms'] ?? $globalHttp['timeout_ms'] ?? null, self::DEFAULT_TIMEOUT_MS);
-        $connectTimeoutMs = $this->positiveInt($effective['connect_timeout_ms'] ?? $globalHttp['connect_timeout_ms'] ?? null, self::DEFAULT_CONNECT_TIMEOUT_MS);
+        $timeoutMs = $this->resolveTimeoutMs($effective, $globalHttp, 'timeout_seconds', 'timeout_ms', self::DEFAULT_TIMEOUT_MS);
+        $connectTimeoutMs = $this->resolveTimeoutMs($effective, $globalHttp, 'connect_timeout_seconds', 'connect_timeout_ms', self::DEFAULT_CONNECT_TIMEOUT_MS);
 
         return [
             'timeoutMs' => $timeoutMs,
             'connectTimeoutMs' => min($timeoutMs, $connectTimeoutMs),
         ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $effective
+     * @param  array<array-key, mixed>  $globalHttp
+     */
+    private function resolveTimeoutMs(
+        array $effective,
+        array $globalHttp,
+        string $secondsKey,
+        string $msKey,
+        int $default,
+    ): int {
+        foreach ([$effective, $globalHttp] as $source) {
+            if (array_key_exists($secondsKey, $source) && is_numeric($source[$secondsKey])) {
+                $seconds = (float) $source[$secondsKey];
+                if (is_finite($seconds) && $seconds > 0.0) {
+                    return max(1, (int) round($seconds * 1000));
+                }
+            }
+
+            if (array_key_exists($msKey, $source) && is_numeric($source[$msKey])) {
+                $ms = (int) $source[$msKey];
+                if ($ms > 0) {
+                    return $ms;
+                }
+            }
+        }
+
+        return $default;
     }
 
     private function pendingRequest(int $timeoutMs, int $connectTimeoutMs): PendingRequest

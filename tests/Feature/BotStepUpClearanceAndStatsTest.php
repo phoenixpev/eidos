@@ -40,7 +40,6 @@ use Eidos\Forms\Security\SpamGuard;
 use Eidos\Forms\Support\FormErrorCode;
 use Eidos\Forms\Support\KeyDerivation;
 use Eidos\Forms\Tests\Fixtures\Models\TestUser;
-use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Session\ArraySessionHandler;
@@ -796,8 +795,7 @@ it('preserves deprecated SpamManager, SpamDriverContract, SpamGuard, and spamPro
     $okReq->setUserResolver(static fn (): TestUser => $user);
 
     $okResp = BotLegacySpamCompatForm::make()->submit($okReq);
-    expect($okResp)->toBeInstanceOf(JsonResponse::class);
-    expect($okResp->getStatusCode())->toBe(200);
+    expect($okResp)->toBe(['name' => 'Ada']);
     expect(BotLegacySpamCompatForm::$handleCalls)->toBe(1);
 });
 

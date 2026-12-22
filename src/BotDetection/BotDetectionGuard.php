@@ -407,17 +407,18 @@ final class BotDetectionGuard
     public static function extractRawPayload(Request $request): array
     {
         if ($request->isJson()) {
-            $json = $request->json();
-            if ($json->has(self::RESERVED_INPUT_KEY)) {
-                return ['present' => true, 'value' => $json->get(self::RESERVED_INPUT_KEY)];
+            $jsonData = $request->json()->all();
+            if (array_key_exists(self::RESERVED_INPUT_KEY, $jsonData)) {
+                return ['present' => true, 'value' => $jsonData[self::RESERVED_INPUT_KEY]];
             }
         }
 
-        if (! $request->request->has(self::RESERVED_INPUT_KEY)) {
+        $requestData = $request->request->all();
+        if (! array_key_exists(self::RESERVED_INPUT_KEY, $requestData)) {
             return ['present' => false, 'value' => null];
         }
 
-        $raw = $request->request->get(self::RESERVED_INPUT_KEY);
+        $raw = $requestData[self::RESERVED_INPUT_KEY];
         if (is_string($raw)) {
             $trimmed = trim($raw);
             if ($trimmed === '') {
