@@ -1,0 +1,671 @@
+{
+  "format": "fb-parity/1",
+  "suite": "formulas/format",
+  "engineVersion": 2,
+  "defaults": {
+    "timezone": "UTC",
+    "locale": "en",
+    "now": "2026-06-15T12:00:00.000Z"
+  },
+  "cases": [
+    {
+      "id": "fmt-num-en",
+      "kind": "formula",
+      "expression": "format_number(1234567.89, 2, 'en')",
+      "state": {},
+      "expect": "1,234,567.89"
+    },
+    {
+      "id": "fmt-num-en-GB",
+      "kind": "formula",
+      "expression": "format_number(1234567.89, 2, 'en-GB')",
+      "state": {},
+      "expect": "1,234,567.89"
+    },
+    {
+      "id": "fmt-num-en-US",
+      "kind": "formula",
+      "expression": "format_number(1234567.89, 2, 'en-US')",
+      "state": {},
+      "expect": "1,234,567.89"
+    },
+    {
+      "id": "fmt-num-de-DE",
+      "kind": "formula",
+      "expression": "format_number(1234567.89, 2, 'de-DE')",
+      "state": {},
+      "expect": "1.234.567,89"
+    },
+    {
+      "id": "fmt-num-fr-FR",
+      "kind": "formula",
+      "expression": "format_number(1234567.89, 2, 'fr-FR')",
+      "state": {},
+      "expect": "1 234 567,89"
+    },
+    {
+      "id": "fmt-num-es-ES",
+      "kind": "formula",
+      "expression": "format_number(1234567.89, 2, 'es-ES')",
+      "state": {},
+      "expect": "1.234.567,89"
+    },
+    {
+      "id": "fmt-num-it-IT",
+      "kind": "formula",
+      "expression": "format_number(1234567.89, 2, 'it-IT')",
+      "state": {},
+      "expect": "1.234.567,89"
+    },
+    {
+      "id": "fmt-num-pt-BR",
+      "kind": "formula",
+      "expression": "format_number(1234567.89, 2, 'pt-BR')",
+      "state": {},
+      "expect": "1.234.567,89"
+    },
+    {
+      "id": "fmt-num-nl-NL",
+      "kind": "formula",
+      "expression": "format_number(1234567.89, 2, 'nl-NL')",
+      "state": {},
+      "expect": "1.234.567,89"
+    },
+    {
+      "id": "fmt-num-hi-IN",
+      "kind": "formula",
+      "expression": "format_number(1234567.89, 2, 'hi-IN')",
+      "state": {},
+      "expect": "12,34,567.89"
+    },
+    {
+      "id": "fmt-num-ja-JP",
+      "kind": "formula",
+      "expression": "format_number(1234567.89, 2, 'ja-JP')",
+      "state": {},
+      "expect": "1,234,567.89"
+    },
+    {
+      "id": "fmt-num-hi-crore",
+      "kind": "formula",
+      "expression": "format_number(123456789.5, 2, 'hi-IN')",
+      "state": {},
+      "expect": "12,34,56,789.50"
+    },
+    {
+      "id": "fmt-num-hi-small",
+      "kind": "formula",
+      "expression": "format_number(999, 0, 'hi-IN')",
+      "state": {},
+      "expect": "999"
+    },
+    {
+      "id": "fmt-num-hi-4digit",
+      "kind": "formula",
+      "expression": "format_number(1000, 0, 'hi-IN')",
+      "state": {},
+      "expect": "1,000"
+    },
+    {
+      "id": "fmt-num-hi-6digit",
+      "kind": "formula",
+      "expression": "format_number(100000, 0, 'hi-IN')",
+      "state": {},
+      "expect": "1,00,000"
+    },
+    {
+      "id": "fmt-num-fr-nnbsp-neg",
+      "kind": "formula",
+      "expression": "format_number(-9876.54, 2, 'fr-FR')",
+      "state": {},
+      "expect": "-9 876,54"
+    },
+    {
+      "id": "fmt-num-de-neg",
+      "kind": "formula",
+      "expression": "format_number(-1234.5, 1, 'de-DE')",
+      "state": {},
+      "expect": "-1.234,5"
+    },
+    {
+      "id": "fmt-num-neg-zero-rounded",
+      "kind": "formula",
+      "expression": "format_number(-0.004, 2, 'en-US')",
+      "state": {},
+      "expect": "0.00"
+    },
+    {
+      "id": "fmt-num-half-away-1p005",
+      "kind": "formula",
+      "expression": "format_number(1.005, 2, 'en-US')",
+      "state": {},
+      "expect": "1.01"
+    },
+    {
+      "id": "fmt-num-half-away-neg",
+      "kind": "formula",
+      "expression": "format_number(-1.005, 2, 'en-US')",
+      "state": {},
+      "expect": "-1.01"
+    },
+    {
+      "id": "fmt-num-zero-dec-round",
+      "kind": "formula",
+      "expression": "format_number(1234.5, 0, 'en-US')",
+      "state": {},
+      "expect": "1,235"
+    },
+    {
+      "id": "fmt-num-neg-dec",
+      "kind": "formula",
+      "expression": "format_number(1250, -2, 'en-US')",
+      "state": {},
+      "expect": "1,300"
+    },
+    {
+      "id": "fmt-num-neg-dec-de",
+      "kind": "formula",
+      "expression": "format_number(1234, -2, 'de-DE')",
+      "state": {},
+      "expect": "1.200"
+    },
+    {
+      "id": "fmt-num-pad-4",
+      "kind": "formula",
+      "expression": "format_number(42.1, 4, 'en')",
+      "state": {},
+      "expect": "42.1000"
+    },
+    {
+      "id": "fmt-num-zero",
+      "kind": "formula",
+      "expression": "format_number(0, 2, 'fr-FR')",
+      "state": {},
+      "expect": "0,00"
+    },
+    {
+      "id": "fmt-num-ctx-locale-de",
+      "kind": "formula",
+      "expression": "format_number(5432.1, 2)",
+      "state": {},
+      "expect": "5.432,10",
+      "env": {
+        "locale": "de-DE"
+      }
+    },
+    {
+      "id": "fmt-num-ctx-locale-fr",
+      "kind": "formula",
+      "expression": "format_number(5432.1, 2)",
+      "state": {},
+      "expect": "5 432,10",
+      "env": {
+        "locale": "fr-FR"
+      }
+    },
+    {
+      "id": "fmt-num-norm-fr-ca",
+      "kind": "formula",
+      "expression": "format_number(1234.5, 1, 'fr_ca')",
+      "state": {},
+      "expect": "1 234,5"
+    },
+    {
+      "id": "fmt-num-norm-en-au",
+      "kind": "formula",
+      "expression": "format_number(1234.5, 1, 'en-AU')",
+      "state": {},
+      "expect": "1,234.5"
+    },
+    {
+      "id": "fmt-num-unknown-fallback",
+      "kind": "formula",
+      "expression": "format_number(1234.5, 1, 'xx-YY')",
+      "state": {},
+      "expect": "1,234.5"
+    },
+    {
+      "id": "fmt-num-str-input",
+      "kind": "formula",
+      "expression": "format_number('1000000.5', 2, 'hi-IN')",
+      "state": {},
+      "expect": "10,00,000.50"
+    },
+    {
+      "id": "fmt-num-big-int",
+      "kind": "formula",
+      "expression": "format_number(123456789012, 0, 'en-US')",
+      "state": {},
+      "expect": "123,456,789,012"
+    },
+    {
+      "id": "fmt-num-neg-prec-clamp",
+      "kind": "formula",
+      "expression": "format_number(999, -20, 'en')",
+      "state": {},
+      "expect": "0"
+    },
+    {
+      "id": "fmt-num-tiny-round-zero",
+      "kind": "formula",
+      "expression": "format_number(0.0001, 2, 'de-DE')",
+      "state": {},
+      "expect": "0,00"
+    },
+    {
+      "id": "fmt-num-carry-999",
+      "kind": "formula",
+      "expression": "format_number(999.999, 2, 'en')",
+      "state": {},
+      "expect": "1,000.00"
+    },
+    {
+      "id": "fmt-date-long-en",
+      "kind": "formula",
+      "expression": "format_date('2026-08-23T15:07:09.000Z', 'EEEE, d MMMM yyyy hh:mm:ss a', 'en')",
+      "state": {},
+      "expect": "Sunday, 23 August 2026 03:07:09 PM"
+    },
+    {
+      "id": "fmt-date-short-en",
+      "kind": "formula",
+      "expression": "format_date('2026-08-23T15:07:09.000Z', 'EEE dd MMM yy HH:mm', 'en')",
+      "state": {},
+      "expect": "Sun 23 Aug 26 15:07"
+    },
+    {
+      "id": "fmt-date-long-en-GB",
+      "kind": "formula",
+      "expression": "format_date('2026-08-23T15:07:09.000Z', 'EEEE, d MMMM yyyy hh:mm:ss a', 'en-GB')",
+      "state": {},
+      "expect": "Sunday, 23 August 2026 03:07:09 pm"
+    },
+    {
+      "id": "fmt-date-short-en-GB",
+      "kind": "formula",
+      "expression": "format_date('2026-08-23T15:07:09.000Z', 'EEE dd MMM yy HH:mm', 'en-GB')",
+      "state": {},
+      "expect": "Sun 23 Aug 26 15:07"
+    },
+    {
+      "id": "fmt-date-long-en-US",
+      "kind": "formula",
+      "expression": "format_date('2026-08-23T15:07:09.000Z', 'EEEE, d MMMM yyyy hh:mm:ss a', 'en-US')",
+      "state": {},
+      "expect": "Sunday, 23 August 2026 03:07:09 PM"
+    },
+    {
+      "id": "fmt-date-short-en-US",
+      "kind": "formula",
+      "expression": "format_date('2026-08-23T15:07:09.000Z', 'EEE dd MMM yy HH:mm', 'en-US')",
+      "state": {},
+      "expect": "Sun 23 Aug 26 15:07"
+    },
+    {
+      "id": "fmt-date-long-de-DE",
+      "kind": "formula",
+      "expression": "format_date('2026-08-23T15:07:09.000Z', 'EEEE, d MMMM yyyy hh:mm:ss a', 'de-DE')",
+      "state": {},
+      "expect": "Sonntag, 23 August 2026 03:07:09 PM"
+    },
+    {
+      "id": "fmt-date-short-de-DE",
+      "kind": "formula",
+      "expression": "format_date('2026-08-23T15:07:09.000Z', 'EEE dd MMM yy HH:mm', 'de-DE')",
+      "state": {},
+      "expect": "So 23 Aug 26 15:07"
+    },
+    {
+      "id": "fmt-date-long-fr-FR",
+      "kind": "formula",
+      "expression": "format_date('2026-08-23T15:07:09.000Z', 'EEEE, d MMMM yyyy hh:mm:ss a', 'fr-FR')",
+      "state": {},
+      "expect": "dimanche, 23 août 2026 03:07:09 PM"
+    },
+    {
+      "id": "fmt-date-short-fr-FR",
+      "kind": "formula",
+      "expression": "format_date('2026-08-23T15:07:09.000Z', 'EEE dd MMM yy HH:mm', 'fr-FR')",
+      "state": {},
+      "expect": "dim. 23 août 26 15:07"
+    },
+    {
+      "id": "fmt-date-long-es-ES",
+      "kind": "formula",
+      "expression": "format_date('2026-08-23T15:07:09.000Z', 'EEEE, d MMMM yyyy hh:mm:ss a', 'es-ES')",
+      "state": {},
+      "expect": "domingo, 23 agosto 2026 03:07:09 p. m."
+    },
+    {
+      "id": "fmt-date-short-es-ES",
+      "kind": "formula",
+      "expression": "format_date('2026-08-23T15:07:09.000Z', 'EEE dd MMM yy HH:mm', 'es-ES')",
+      "state": {},
+      "expect": "dom 23 ago 26 15:07"
+    },
+    {
+      "id": "fmt-date-long-it-IT",
+      "kind": "formula",
+      "expression": "format_date('2026-08-23T15:07:09.000Z', 'EEEE, d MMMM yyyy hh:mm:ss a', 'it-IT')",
+      "state": {},
+      "expect": "domenica, 23 agosto 2026 03:07:09 PM"
+    },
+    {
+      "id": "fmt-date-short-it-IT",
+      "kind": "formula",
+      "expression": "format_date('2026-08-23T15:07:09.000Z', 'EEE dd MMM yy HH:mm', 'it-IT')",
+      "state": {},
+      "expect": "dom 23 ago 26 15:07"
+    },
+    {
+      "id": "fmt-date-long-pt-BR",
+      "kind": "formula",
+      "expression": "format_date('2026-08-23T15:07:09.000Z', 'EEEE, d MMMM yyyy hh:mm:ss a', 'pt-BR')",
+      "state": {},
+      "expect": "domingo, 23 agosto 2026 03:07:09 PM"
+    },
+    {
+      "id": "fmt-date-short-pt-BR",
+      "kind": "formula",
+      "expression": "format_date('2026-08-23T15:07:09.000Z', 'EEE dd MMM yy HH:mm', 'pt-BR')",
+      "state": {},
+      "expect": "dom 23 ago 26 15:07"
+    },
+    {
+      "id": "fmt-date-long-nl-NL",
+      "kind": "formula",
+      "expression": "format_date('2026-08-23T15:07:09.000Z', 'EEEE, d MMMM yyyy hh:mm:ss a', 'nl-NL')",
+      "state": {},
+      "expect": "zondag, 23 augustus 2026 03:07:09 p.m."
+    },
+    {
+      "id": "fmt-date-short-nl-NL",
+      "kind": "formula",
+      "expression": "format_date('2026-08-23T15:07:09.000Z', 'EEE dd MMM yy HH:mm', 'nl-NL')",
+      "state": {},
+      "expect": "zo 23 aug 26 15:07"
+    },
+    {
+      "id": "fmt-date-long-hi-IN",
+      "kind": "formula",
+      "expression": "format_date('2026-08-23T15:07:09.000Z', 'EEEE, d MMMM yyyy hh:mm:ss a', 'hi-IN')",
+      "state": {},
+      "expect": "रविवार, 23 अगस्त 2026 03:07:09 pm"
+    },
+    {
+      "id": "fmt-date-short-hi-IN",
+      "kind": "formula",
+      "expression": "format_date('2026-08-23T15:07:09.000Z', 'EEE dd MMM yy HH:mm', 'hi-IN')",
+      "state": {},
+      "expect": "रवि 23 अग॰ 26 15:07"
+    },
+    {
+      "id": "fmt-date-long-ja-JP",
+      "kind": "formula",
+      "expression": "format_date('2026-08-23T15:07:09.000Z', 'EEEE, d MMMM yyyy hh:mm:ss a', 'ja-JP')",
+      "state": {},
+      "expect": "日曜日, 23 8月 2026 03:07:09 午後"
+    },
+    {
+      "id": "fmt-date-short-ja-JP",
+      "kind": "formula",
+      "expression": "format_date('2026-08-23T15:07:09.000Z', 'EEE dd MMM yy HH:mm', 'ja-JP')",
+      "state": {},
+      "expect": "日 23 8月 26 15:07"
+    },
+    {
+      "id": "fmt-date-midnight-12am",
+      "kind": "formula",
+      "expression": "format_date('2026-01-05T00:05:03.000Z', 'hh:mm a H:mm:ss', 'en-US')",
+      "state": {},
+      "expect": "12:05 AM 0:05:03"
+    },
+    {
+      "id": "fmt-date-midnight-gb-am",
+      "kind": "formula",
+      "expression": "format_date('2026-01-05T00:05:03.000Z', 'h:mm a', 'en-GB')",
+      "state": {},
+      "expect": "12:05 am"
+    },
+    {
+      "id": "fmt-date-noon-12pm",
+      "kind": "formula",
+      "expression": "format_date('2026-01-05T12:00:00.000Z', 'hh:mm a', 'en-US')",
+      "state": {},
+      "expect": "12:00 PM"
+    },
+    {
+      "id": "fmt-date-noon-es",
+      "kind": "formula",
+      "expression": "format_date('2026-01-05T12:00:00.000Z', 'h:mm a', 'es-ES')",
+      "state": {},
+      "expect": "12:00 p. m."
+    },
+    {
+      "id": "fmt-date-noon-ja",
+      "kind": "formula",
+      "expression": "format_date('2026-01-05T12:00:00.000Z', 'a h:mm', 'ja-JP')",
+      "state": {},
+      "expect": "午後 12:00"
+    },
+    {
+      "id": "fmt-date-morning-ja",
+      "kind": "formula",
+      "expression": "format_date('2026-01-05T00:05:03.000Z', 'a h:mm', 'ja-JP')",
+      "state": {},
+      "expect": "午前 12:05"
+    },
+    {
+      "id": "fmt-date-escaped-text",
+      "kind": "formula",
+      "expression": "format_date('2026-08-23', \"'Date:' yyyy-MM-dd 'o''clock'\", 'en')",
+      "state": {},
+      "expect": "Date: 2026-08-23 o'clock"
+    },
+    {
+      "id": "fmt-date-escaped-double-quote",
+      "kind": "formula",
+      "expression": "format_date('2026-08-23', \"yyyy''MM''dd\", 'en')",
+      "state": {},
+      "expect": "2026'08'23"
+    },
+    {
+      "id": "fmt-date-single-M-d",
+      "kind": "formula",
+      "expression": "format_date('2026-01-05', 'M/d/yy', 'en')",
+      "state": {},
+      "expect": "1/5/26"
+    },
+    {
+      "id": "fmt-date-date-only-zero-time",
+      "kind": "formula",
+      "expression": "format_date('2026-01-05', 'HH:mm:ss a', 'en')",
+      "state": {},
+      "expect": "00:00:00 AM"
+    },
+    {
+      "id": "fmt-date-ctx-locale",
+      "kind": "formula",
+      "expression": "format_date('2026-03-10', 'MMMM')",
+      "state": {},
+      "expect": "März",
+      "env": {
+        "locale": "de-DE"
+      }
+    },
+    {
+      "id": "fmt-date-ctx-tz-ny",
+      "kind": "formula",
+      "expression": "format_date('2026-06-15T02:30:00Z', 'yyyy-MM-dd HH:mm', 'en')",
+      "state": {},
+      "expect": "2026-06-14 22:30",
+      "tags": [
+        "tzdata"
+      ],
+      "env": {
+        "timezone": "America/New_York"
+      }
+    },
+    {
+      "id": "fmt-date-ctx-tz-london",
+      "kind": "formula",
+      "expression": "format_date('2026-06-15T23:30:00Z', 'yyyy-MM-dd HH:mm', 'en-GB')",
+      "state": {},
+      "expect": "2026-06-16 00:30",
+      "tags": [
+        "tzdata"
+      ],
+      "env": {
+        "timezone": "Europe/London"
+      }
+    },
+    {
+      "id": "fmt-date-ctx-tz-lh",
+      "kind": "formula",
+      "expression": "format_date('2026-06-15T14:00:00Z', 'yyyy-MM-dd HH:mm', 'en')",
+      "state": {},
+      "expect": "2026-06-16 00:30",
+      "tags": [
+        "tzdata"
+      ],
+      "env": {
+        "timezone": "Australia/Lord_Howe"
+      }
+    },
+    {
+      "id": "fmt-date-tz-lh-dst",
+      "kind": "formula",
+      "expression": "format_date('2026-10-03T15:30:00Z', 'yyyy-MM-dd HH:mm', 'en')",
+      "state": {},
+      "expect": "2026-10-04 02:30",
+      "tags": [
+        "tzdata"
+      ],
+      "env": {
+        "timezone": "Australia/Lord_Howe"
+      }
+    },
+    {
+      "id": "fmt-date-tz-ldn-dst-gap",
+      "kind": "formula",
+      "expression": "format_date('2026-03-29T01:30:00', 'yyyy-MM-dd HH:mm', 'en')",
+      "state": {},
+      "expect": "2026-03-29 02:30",
+      "tags": [
+        "tzdata"
+      ],
+      "env": {
+        "timezone": "Europe/London"
+      }
+    },
+    {
+      "id": "fmt-date-tz-ny-dst-gap",
+      "kind": "formula",
+      "expression": "format_date('2026-03-08T02:30:00', 'yyyy-MM-dd HH:mm', 'en')",
+      "state": {},
+      "expect": "2026-03-08 03:30",
+      "tags": [
+        "tzdata"
+      ],
+      "env": {
+        "timezone": "America/New_York"
+      }
+    },
+    {
+      "id": "fmt-date-tz-lh-dst-gap",
+      "kind": "formula",
+      "expression": "format_date('2026-10-04T02:15:00', 'yyyy-MM-dd HH:mm', 'en')",
+      "state": {},
+      "expect": "2026-10-04 02:45",
+      "tags": [
+        "tzdata"
+      ],
+      "env": {
+        "timezone": "Australia/Lord_Howe"
+      }
+    },
+    {
+      "id": "fmt-date-tz-ldn-fall-back",
+      "kind": "formula",
+      "expression": "format_date('2026-10-25T01:30:00', 'yyyy-MM-dd HH:mm', 'en')",
+      "state": {},
+      "expect": "2026-10-25 01:30",
+      "tags": [
+        "tzdata"
+      ],
+      "env": {
+        "timezone": "Europe/London"
+      }
+    },
+    {
+      "id": "fmt-date-leap-day",
+      "kind": "formula",
+      "expression": "format_date('2024-02-29', 'EEEE d MMMM yyyy', 'en')",
+      "state": {},
+      "expect": "Thursday 29 February 2024"
+    },
+    {
+      "id": "fmt-date-invalid-date",
+      "kind": "formula",
+      "expression": "format_date('2026-02-29', 'yyyy-MM-dd', 'en')",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "fmt-date-time-null",
+      "kind": "formula",
+      "expression": "format_date('12:30:00', 'HH:mm', 'en')",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "fmt-date-unknown-locale-en",
+      "kind": "formula",
+      "expression": "format_date('2026-01-15', 'MMMM', 'zz-ZZ')",
+      "state": {},
+      "expect": "January"
+    },
+    {
+      "id": "fmt-date-fr-ca-norm",
+      "kind": "formula",
+      "expression": "format_date('2026-02-15', 'MMMM', 'fr_ca')",
+      "state": {},
+      "expect": "février"
+    },
+    {
+      "id": "fmt-date-fr-dec",
+      "kind": "formula",
+      "expression": "format_date('2026-12-25', 'MMM d', 'fr-FR')",
+      "state": {},
+      "expect": "déc. 25"
+    },
+    {
+      "id": "fmt-date-es-wed",
+      "kind": "formula",
+      "expression": "format_date('2026-06-17', 'EEEE', 'es-ES')",
+      "state": {},
+      "expect": "miércoles"
+    },
+    {
+      "id": "fmt-date-nl-pm",
+      "kind": "formula",
+      "expression": "format_date('2026-06-17T18:00:00Z', 'h a', 'nl-NL')",
+      "state": {},
+      "expect": "6 p.m."
+    },
+    {
+      "id": "fmt-date-pt-br-sat",
+      "kind": "formula",
+      "expression": "format_date('2026-06-20', 'EEEE', 'pt-BR')",
+      "state": {},
+      "expect": "sábado"
+    },
+    {
+      "id": "fmt-date-it-tue",
+      "kind": "formula",
+      "expression": "format_date('2026-06-16', 'EEEE', 'it-IT')",
+      "state": {},
+      "expect": "martedì"
+    }
+  ]
+}

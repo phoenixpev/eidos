@@ -1,0 +1,1232 @@
+{
+  "format": "fb-parity/1",
+  "suite": "conditions/paths",
+  "engineVersion": 2,
+  "cases": [
+    {
+      "id": "path-nested-obj",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "user.profile.name",
+        "value": "Ada"
+      },
+      "state": {
+        "user": {
+          "profile": {
+            "name": " Ada ",
+            "emails": [
+              "ada@example.com",
+              "ops@example.test"
+            ]
+          }
+        },
+        "scalar": "hello",
+        "num": 42,
+        "arr": [
+          {
+            "v": 10
+          },
+          {
+            "v": 20
+          }
+        ],
+        "orders": [
+          {
+            "currency": "GBP",
+            "lines": [
+              {
+                "qty": 2,
+                "unit": 5
+              },
+              {
+                "qty": 4,
+                "unit": 10
+              }
+            ]
+          }
+        ],
+        "discount": 3
+      },
+      "expect": true
+    },
+    {
+      "id": "path-nested-arr-0",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "user.profile.emails.0",
+        "value": "ada@example.com"
+      },
+      "state": {
+        "user": {
+          "profile": {
+            "name": " Ada ",
+            "emails": [
+              "ada@example.com",
+              "ops@example.test"
+            ]
+          }
+        },
+        "scalar": "hello",
+        "num": 42,
+        "arr": [
+          {
+            "v": 10
+          },
+          {
+            "v": 20
+          }
+        ],
+        "orders": [
+          {
+            "currency": "GBP",
+            "lines": [
+              {
+                "qty": 2,
+                "unit": 5
+              },
+              {
+                "qty": 4,
+                "unit": 10
+              }
+            ]
+          }
+        ],
+        "discount": 3
+      },
+      "expect": true
+    },
+    {
+      "id": "path-nested-arr-1",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "user.profile.emails.1",
+        "value": "ops@example.test"
+      },
+      "state": {
+        "user": {
+          "profile": {
+            "name": " Ada ",
+            "emails": [
+              "ada@example.com",
+              "ops@example.test"
+            ]
+          }
+        },
+        "scalar": "hello",
+        "num": 42,
+        "arr": [
+          {
+            "v": 10
+          },
+          {
+            "v": 20
+          }
+        ],
+        "orders": [
+          {
+            "currency": "GBP",
+            "lines": [
+              {
+                "qty": 2,
+                "unit": 5
+              },
+              {
+                "qty": 4,
+                "unit": 10
+              }
+            ]
+          }
+        ],
+        "discount": 3
+      },
+      "expect": true
+    },
+    {
+      "id": "path-arr-oob-null",
+      "kind": "condition",
+      "ast": {
+        "op": "empty",
+        "field": "user.profile.emails.9"
+      },
+      "state": {
+        "user": {
+          "profile": {
+            "name": " Ada ",
+            "emails": [
+              "ada@example.com",
+              "ops@example.test"
+            ]
+          }
+        },
+        "scalar": "hello",
+        "num": 42,
+        "arr": [
+          {
+            "v": 10
+          },
+          {
+            "v": 20
+          }
+        ],
+        "orders": [
+          {
+            "currency": "GBP",
+            "lines": [
+              {
+                "qty": 2,
+                "unit": 5
+              },
+              {
+                "qty": 4,
+                "unit": 10
+              }
+            ]
+          }
+        ],
+        "discount": 3
+      },
+      "expect": true
+    },
+    {
+      "id": "path-through-scalar-str",
+      "kind": "condition",
+      "ast": {
+        "op": "empty",
+        "field": "scalar.foo"
+      },
+      "state": {
+        "user": {
+          "profile": {
+            "name": " Ada ",
+            "emails": [
+              "ada@example.com",
+              "ops@example.test"
+            ]
+          }
+        },
+        "scalar": "hello",
+        "num": 42,
+        "arr": [
+          {
+            "v": 10
+          },
+          {
+            "v": 20
+          }
+        ],
+        "orders": [
+          {
+            "currency": "GBP",
+            "lines": [
+              {
+                "qty": 2,
+                "unit": 5
+              },
+              {
+                "qty": 4,
+                "unit": 10
+              }
+            ]
+          }
+        ],
+        "discount": 3
+      },
+      "expect": true
+    },
+    {
+      "id": "path-through-scalar-num",
+      "kind": "condition",
+      "ast": {
+        "op": "empty",
+        "field": "num.bar.baz"
+      },
+      "state": {
+        "user": {
+          "profile": {
+            "name": " Ada ",
+            "emails": [
+              "ada@example.com",
+              "ops@example.test"
+            ]
+          }
+        },
+        "scalar": "hello",
+        "num": 42,
+        "arr": [
+          {
+            "v": 10
+          },
+          {
+            "v": 20
+          }
+        ],
+        "orders": [
+          {
+            "currency": "GBP",
+            "lines": [
+              {
+                "qty": 2,
+                "unit": 5
+              },
+              {
+                "qty": 4,
+                "unit": 10
+              }
+            ]
+          }
+        ],
+        "discount": 3
+      },
+      "expect": true
+    },
+    {
+      "id": "path-missing-mid",
+      "kind": "condition",
+      "ast": {
+        "op": "empty",
+        "field": "a.b.c.d"
+      },
+      "state": {
+        "user": {
+          "profile": {
+            "name": " Ada ",
+            "emails": [
+              "ada@example.com",
+              "ops@example.test"
+            ]
+          }
+        },
+        "scalar": "hello",
+        "num": 42,
+        "arr": [
+          {
+            "v": 10
+          },
+          {
+            "v": 20
+          }
+        ],
+        "orders": [
+          {
+            "currency": "GBP",
+            "lines": [
+              {
+                "qty": 2,
+                "unit": 5
+              },
+              {
+                "qty": 4,
+                "unit": 10
+              }
+            ]
+          }
+        ],
+        "discount": 3
+      },
+      "expect": true
+    },
+    {
+      "id": "path-arr-obj-idx",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "arr.1.v",
+        "value": 20
+      },
+      "state": {
+        "user": {
+          "profile": {
+            "name": " Ada ",
+            "emails": [
+              "ada@example.com",
+              "ops@example.test"
+            ]
+          }
+        },
+        "scalar": "hello",
+        "num": 42,
+        "arr": [
+          {
+            "v": 10
+          },
+          {
+            "v": 20
+          }
+        ],
+        "orders": [
+          {
+            "currency": "GBP",
+            "lines": [
+              {
+                "qty": 2,
+                "unit": 5
+              },
+              {
+                "qty": 4,
+                "unit": 10
+              }
+            ]
+          }
+        ],
+        "discount": 3
+      },
+      "expect": true
+    },
+    {
+      "id": "path-arr-non-int-idx",
+      "kind": "condition",
+      "ast": {
+        "op": "empty",
+        "field": "arr.foo.v"
+      },
+      "state": {
+        "user": {
+          "profile": {
+            "name": " Ada ",
+            "emails": [
+              "ada@example.com",
+              "ops@example.test"
+            ]
+          }
+        },
+        "scalar": "hello",
+        "num": 42,
+        "arr": [
+          {
+            "v": 10
+          },
+          {
+            "v": 20
+          }
+        ],
+        "orders": [
+          {
+            "currency": "GBP",
+            "lines": [
+              {
+                "qty": 2,
+                "unit": 5
+              },
+              {
+                "qty": 4,
+                "unit": 10
+              }
+            ]
+          }
+        ],
+        "discount": 3
+      },
+      "expect": true
+    },
+    {
+      "id": "path-scope-rel-field",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "$.qty",
+        "value": 4
+      },
+      "state": {
+        "user": {
+          "profile": {
+            "name": " Ada ",
+            "emails": [
+              "ada@example.com",
+              "ops@example.test"
+            ]
+          }
+        },
+        "scalar": "hello",
+        "num": 42,
+        "arr": [
+          {
+            "v": 10
+          },
+          {
+            "v": 20
+          }
+        ],
+        "orders": [
+          {
+            "currency": "GBP",
+            "lines": [
+              {
+                "qty": 2,
+                "unit": 5
+              },
+              {
+                "qty": 4,
+                "unit": 10
+              }
+            ]
+          }
+        ],
+        "discount": 3
+      },
+      "expect": true,
+      "env": {
+        "scope": {
+          "row": "orders.0.lines.1"
+        }
+      }
+    },
+    {
+      "id": "path-scope-parent-field",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "../currency",
+        "value": "GBP"
+      },
+      "state": {
+        "user": {
+          "profile": {
+            "name": " Ada ",
+            "emails": [
+              "ada@example.com",
+              "ops@example.test"
+            ]
+          }
+        },
+        "scalar": "hello",
+        "num": 42,
+        "arr": [
+          {
+            "v": 10
+          },
+          {
+            "v": 20
+          }
+        ],
+        "orders": [
+          {
+            "currency": "GBP",
+            "lines": [
+              {
+                "qty": 2,
+                "unit": 5
+              },
+              {
+                "qty": 4,
+                "unit": 10
+              }
+            ]
+          }
+        ],
+        "discount": 3
+      },
+      "expect": true,
+      "env": {
+        "scope": {
+          "row": "orders.0.lines.1"
+        }
+      }
+    },
+    {
+      "id": "path-scope-root-grandparent",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "../../discount",
+        "value": 3
+      },
+      "state": {
+        "user": {
+          "profile": {
+            "name": " Ada ",
+            "emails": [
+              "ada@example.com",
+              "ops@example.test"
+            ]
+          }
+        },
+        "scalar": "hello",
+        "num": 42,
+        "arr": [
+          {
+            "v": 10
+          },
+          {
+            "v": 20
+          }
+        ],
+        "orders": [
+          {
+            "currency": "GBP",
+            "lines": [
+              {
+                "qty": 2,
+                "unit": 5
+              },
+              {
+                "qty": 4,
+                "unit": 10
+              }
+            ]
+          }
+        ],
+        "discount": 3
+      },
+      "expect": true,
+      "env": {
+        "scope": {
+          "row": "orders.0.lines.1"
+        }
+      }
+    },
+    {
+      "id": "path-scope-index",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "$index",
+        "value": 1
+      },
+      "state": {
+        "user": {
+          "profile": {
+            "name": " Ada ",
+            "emails": [
+              "ada@example.com",
+              "ops@example.test"
+            ]
+          }
+        },
+        "scalar": "hello",
+        "num": 42,
+        "arr": [
+          {
+            "v": 10
+          },
+          {
+            "v": 20
+          }
+        ],
+        "orders": [
+          {
+            "currency": "GBP",
+            "lines": [
+              {
+                "qty": 2,
+                "unit": 5
+              },
+              {
+                "qty": 4,
+                "unit": 10
+              }
+            ]
+          }
+        ],
+        "discount": 3
+      },
+      "expect": true,
+      "env": {
+        "scope": {
+          "row": "orders.0.lines.1"
+        }
+      }
+    },
+    {
+      "id": "path-scope-index-0",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "$index",
+        "value": 0
+      },
+      "state": {
+        "user": {
+          "profile": {
+            "name": " Ada ",
+            "emails": [
+              "ada@example.com",
+              "ops@example.test"
+            ]
+          }
+        },
+        "scalar": "hello",
+        "num": 42,
+        "arr": [
+          {
+            "v": 10
+          },
+          {
+            "v": 20
+          }
+        ],
+        "orders": [
+          {
+            "currency": "GBP",
+            "lines": [
+              {
+                "qty": 2,
+                "unit": 5
+              },
+              {
+                "qty": 4,
+                "unit": 10
+              }
+            ]
+          }
+        ],
+        "discount": 3
+      },
+      "expect": true,
+      "env": {
+        "scope": {
+          "row": "orders.0.lines.0"
+        }
+      }
+    },
+    {
+      "id": "path-scope-row-valueField",
+      "kind": "condition",
+      "ast": {
+        "op": "gt",
+        "field": "$.unit",
+        "valueField": "$.qty"
+      },
+      "state": {
+        "user": {
+          "profile": {
+            "name": " Ada ",
+            "emails": [
+              "ada@example.com",
+              "ops@example.test"
+            ]
+          }
+        },
+        "scalar": "hello",
+        "num": 42,
+        "arr": [
+          {
+            "v": 10
+          },
+          {
+            "v": 20
+          }
+        ],
+        "orders": [
+          {
+            "currency": "GBP",
+            "lines": [
+              {
+                "qty": 2,
+                "unit": 5
+              },
+              {
+                "qty": 4,
+                "unit": 10
+              }
+            ]
+          }
+        ],
+        "discount": 3
+      },
+      "expect": true,
+      "env": {
+        "scope": {
+          "row": "orders.0.lines.1"
+        }
+      }
+    },
+    {
+      "id": "path-scope-top-parent-root",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "../discount",
+        "value": 3
+      },
+      "state": {
+        "user": {
+          "profile": {
+            "name": " Ada ",
+            "emails": [
+              "ada@example.com",
+              "ops@example.test"
+            ]
+          }
+        },
+        "scalar": "hello",
+        "num": 42,
+        "arr": [
+          {
+            "v": 10
+          },
+          {
+            "v": 20
+          }
+        ],
+        "orders": [
+          {
+            "currency": "GBP",
+            "lines": [
+              {
+                "qty": 2,
+                "unit": 5
+              },
+              {
+                "qty": 4,
+                "unit": 10
+              }
+            ]
+          }
+        ],
+        "discount": 3
+      },
+      "expect": true,
+      "env": {
+        "scope": {
+          "row": "orders.0"
+        }
+      }
+    },
+    {
+      "id": "path-context-str",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "$context.tier",
+        "value": "pro"
+      },
+      "state": {},
+      "expect": true,
+      "env": {
+        "variables": {
+          "context": {
+            "tier": "pro"
+          }
+        }
+      }
+    },
+    {
+      "id": "path-context-ws-null",
+      "kind": "condition",
+      "ast": {
+        "op": "empty",
+        "field": "$context.empty"
+      },
+      "state": {},
+      "expect": true,
+      "env": {
+        "variables": {
+          "context": {
+            "empty": "  "
+          }
+        }
+      }
+    },
+    {
+      "id": "path-context-missing",
+      "kind": "condition",
+      "ast": {
+        "op": "empty",
+        "field": "$context.nope"
+      },
+      "state": {},
+      "expect": true,
+      "env": {
+        "variables": {
+          "context": {}
+        }
+      }
+    },
+    {
+      "id": "path-context-list",
+      "kind": "condition",
+      "ast": {
+        "op": "contains",
+        "field": "$context.roles",
+        "value": "admin"
+      },
+      "state": {},
+      "expect": true,
+      "env": {
+        "variables": {
+          "context": {
+            "roles": [
+              "editor",
+              "admin"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "path-context-valueField",
+      "kind": "condition",
+      "ast": {
+        "op": "gte",
+        "field": "amount",
+        "valueField": "$context.minAmount"
+      },
+      "state": {
+        "amount": 50
+      },
+      "expect": true,
+      "env": {
+        "variables": {
+          "context": {
+            "minAmount": 50
+          }
+        }
+      }
+    },
+    {
+      "id": "path-user-auth-true",
+      "kind": "condition",
+      "ast": {
+        "op": "is_true",
+        "field": "$user.authenticated"
+      },
+      "state": {},
+      "expect": true,
+      "env": {
+        "variables": {
+          "user": {
+            "authenticated": true
+          }
+        }
+      }
+    },
+    {
+      "id": "path-user-auth-default-false",
+      "kind": "condition",
+      "ast": {
+        "op": "is_false",
+        "field": "$user.authenticated"
+      },
+      "state": {},
+      "expect": true
+    },
+    {
+      "id": "path-user-role",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "$user.role",
+        "value": "staff"
+      },
+      "state": {},
+      "expect": true,
+      "env": {
+        "variables": {
+          "user": {
+            "authenticated": true,
+            "role": "staff"
+          }
+        }
+      }
+    },
+    {
+      "id": "path-user-email-example",
+      "kind": "condition",
+      "ast": {
+        "op": "ends_with",
+        "field": "$user.email",
+        "value": "@example.com"
+      },
+      "state": {},
+      "expect": true,
+      "env": {
+        "variables": {
+          "user": {
+            "authenticated": true,
+            "email": "admin@example.com"
+          }
+        }
+      }
+    },
+    {
+      "id": "path-user-missing",
+      "kind": "condition",
+      "ast": {
+        "op": "empty",
+        "field": "$user.department"
+      },
+      "state": {},
+      "expect": true,
+      "env": {
+        "variables": {
+          "user": {
+            "authenticated": false
+          }
+        }
+      }
+    },
+    {
+      "id": "path-computed-var",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "$subtotal",
+        "value": 120
+      },
+      "state": {},
+      "expect": true,
+      "env": {
+        "computed": {
+          "subtotal": 120
+        }
+      }
+    },
+    {
+      "id": "path-computed-var-missing",
+      "kind": "condition",
+      "ast": {
+        "op": "empty",
+        "field": "$missing"
+      },
+      "state": {},
+      "expect": true,
+      "env": {
+        "computed": {}
+      }
+    },
+    {
+      "id": "path-computed-var-trimmed",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "$label",
+        "value": "ok"
+      },
+      "state": {},
+      "expect": true,
+      "env": {
+        "computed": {
+          "label": " ok "
+        }
+      }
+    },
+    {
+      "id": "path-computed-var-valueField",
+      "kind": "condition",
+      "ast": {
+        "op": "gt",
+        "field": "paid",
+        "valueField": "$subtotal"
+      },
+      "state": {
+        "paid": 150
+      },
+      "expect": true,
+      "env": {
+        "computed": {
+          "subtotal": 120
+        }
+      }
+    },
+    {
+      "id": "path-hyphenated-key",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "billing-city",
+        "value": "Bristol"
+      },
+      "state": {
+        "billing-city": "Bristol"
+      },
+      "expect": true
+    },
+    {
+      "id": "path-nested-hyphenated",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "addr.post-code",
+        "value": "BS1"
+      },
+      "state": {
+        "addr": {
+          "post-code": "BS1"
+        }
+      },
+      "expect": true
+    },
+    {
+      "id": "path-valueField-missing",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "valueField": "missing"
+      },
+      "state": {
+        "a": null
+      },
+      "expect": true
+    },
+    {
+      "id": "path-valueField-self",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "valueField": "a"
+      },
+      "state": {
+        "a": "x"
+      },
+      "expect": true
+    },
+    {
+      "id": "path-valueField-both-missing",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "x",
+        "valueField": "y"
+      },
+      "state": {},
+      "expect": true
+    },
+    {
+      "id": "path-valueField-numeric-coercion",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "valueField": "b"
+      },
+      "state": {
+        "a": "100",
+        "b": 100
+      },
+      "expect": true
+    },
+    {
+      "id": "path-scope-outside-dollar-dot-null",
+      "kind": "condition",
+      "ast": {
+        "op": "empty",
+        "field": "$.qty"
+      },
+      "state": {
+        "user": {
+          "profile": {
+            "name": " Ada ",
+            "emails": [
+              "ada@example.com",
+              "ops@example.test"
+            ]
+          }
+        },
+        "scalar": "hello",
+        "num": 42,
+        "arr": [
+          {
+            "v": 10
+          },
+          {
+            "v": 20
+          }
+        ],
+        "orders": [
+          {
+            "currency": "GBP",
+            "lines": [
+              {
+                "qty": 2,
+                "unit": 5
+              },
+              {
+                "qty": 4,
+                "unit": 10
+              }
+            ]
+          }
+        ],
+        "discount": 3
+      },
+      "expect": true
+    },
+    {
+      "id": "path-scope-outside-index-null",
+      "kind": "condition",
+      "ast": {
+        "op": "empty",
+        "field": "$index"
+      },
+      "state": {
+        "user": {
+          "profile": {
+            "name": " Ada ",
+            "emails": [
+              "ada@example.com",
+              "ops@example.test"
+            ]
+          }
+        },
+        "scalar": "hello",
+        "num": 42,
+        "arr": [
+          {
+            "v": 10
+          },
+          {
+            "v": 20
+          }
+        ],
+        "orders": [
+          {
+            "currency": "GBP",
+            "lines": [
+              {
+                "qty": 2,
+                "unit": 5
+              },
+              {
+                "qty": 4,
+                "unit": 10
+              }
+            ]
+          }
+        ],
+        "discount": 3
+      },
+      "expect": true
+    },
+    {
+      "id": "path-context-bool",
+      "kind": "condition",
+      "ast": {
+        "op": "is_true",
+        "field": "$context.beta"
+      },
+      "state": {},
+      "expect": true,
+      "env": {
+        "variables": {
+          "context": {
+            "beta": true
+          }
+        }
+      }
+    },
+    {
+      "id": "path-user-num",
+      "kind": "condition",
+      "ast": {
+        "op": "gt",
+        "field": "$user.quota",
+        "value": 10
+      },
+      "state": {},
+      "expect": true,
+      "env": {
+        "variables": {
+          "user": {
+            "authenticated": true,
+            "quota": 25
+          }
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,433 @@
+{
+  "format": "fb-parity/1",
+  "suite": "formulas/lookup",
+  "engineVersion": 2,
+  "defaults": {
+    "lookupTables": {
+      "vat": {
+        "type": "map",
+        "entries": {
+          "GB": 20,
+          "DE": 19,
+          "FR": 20,
+          "US": 0
+        },
+        "default": -1
+      },
+      "flags": {
+        "type": "map",
+        "entries": {
+          "100": "century",
+          "true": "enabled",
+          "false": "disabled"
+        },
+        "default": "other"
+      },
+      "empty_map": {
+        "type": "map",
+        "entries": {},
+        "default": "none"
+      },
+      "null_def": {
+        "type": "map",
+        "entries": {
+          "a": "alpha",
+          "b": null
+        },
+        "default": null
+      },
+      "brackets": {
+        "type": "ranges",
+        "entries": [
+          [
+            -100,
+            "subzero"
+          ],
+          [
+            0,
+            "zero"
+          ],
+          [
+            10,
+            "small"
+          ],
+          [
+            100,
+            "medium"
+          ],
+          [
+            1000,
+            "large"
+          ]
+        ],
+        "default": "extreme"
+      },
+      "float_ranges": {
+        "type": "ranges",
+        "entries": [
+          [
+            0,
+            "free"
+          ],
+          [
+            0.01,
+            "paid"
+          ],
+          [
+            9.99,
+            "plus"
+          ],
+          [
+            49.99,
+            "pro"
+          ]
+        ],
+        "default": "invalid"
+      },
+      "empty_ranges": {
+        "type": "ranges",
+        "entries": [],
+        "default": "empty"
+      },
+      "secret_vat": {
+        "type": "map",
+        "entries": {
+          "INTERNAL": 99
+        },
+        "default": 0,
+        "serverOnly": true
+      }
+    }
+  },
+  "cases": [
+    {
+      "id": "lk-map-gb",
+      "kind": "formula",
+      "expression": "lookup('vat', 'GB')",
+      "state": {},
+      "expect": 20
+    },
+    {
+      "id": "lk-map-de",
+      "kind": "formula",
+      "expression": "lookup('vat', 'DE')",
+      "state": {},
+      "expect": 19
+    },
+    {
+      "id": "lk-map-us-zero",
+      "kind": "formula",
+      "expression": "lookup('vat', 'US')",
+      "state": {},
+      "expect": 0
+    },
+    {
+      "id": "lk-map-case-miss",
+      "kind": "formula",
+      "expression": "lookup('vat', 'gb')",
+      "state": {},
+      "expect": -1
+    },
+    {
+      "id": "lk-map-missing-default",
+      "kind": "formula",
+      "expression": "lookup('vat', 'JP')",
+      "state": {},
+      "expect": -1
+    },
+    {
+      "id": "lk-map-override-default",
+      "kind": "formula",
+      "expression": "lookup('vat', 'JP', 10)",
+      "state": {},
+      "expect": 10
+    },
+    {
+      "id": "lk-map-override-null",
+      "kind": "formula",
+      "expression": "lookup('vat', 'JP', null)",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "lk-map-field-key",
+      "kind": "formula",
+      "expression": "lookup('vat', country)",
+      "state": {
+        "country": " FR "
+      },
+      "expect": 20
+    },
+    {
+      "id": "lk-map-null-key-default",
+      "kind": "formula",
+      "expression": "lookup('vat', null)",
+      "state": {},
+      "expect": -1
+    },
+    {
+      "id": "lk-map-null-key-override",
+      "kind": "formula",
+      "expression": "lookup('vat', null, 5)",
+      "state": {},
+      "expect": 5
+    },
+    {
+      "id": "lk-map-bool-true",
+      "kind": "formula",
+      "expression": "lookup('flags', true)",
+      "state": {},
+      "expect": "enabled"
+    },
+    {
+      "id": "lk-map-bool-false",
+      "kind": "formula",
+      "expression": "lookup('flags', false)",
+      "state": {},
+      "expect": "disabled"
+    },
+    {
+      "id": "lk-map-num-key",
+      "kind": "formula",
+      "expression": "lookup('flags', 100)",
+      "state": {},
+      "expect": "century"
+    },
+    {
+      "id": "lk-map-num-sci-key",
+      "kind": "formula",
+      "expression": "lookup('flags', 1e2)",
+      "state": {},
+      "expect": "century"
+    },
+    {
+      "id": "lk-map-neg-zero-key",
+      "kind": "formula",
+      "expression": "lookup('flags', -0)",
+      "state": {},
+      "expect": "other"
+    },
+    {
+      "id": "lk-map-array-key-default",
+      "kind": "formula",
+      "expression": "lookup('flags', tags)",
+      "state": {
+        "tags": [
+          "true"
+        ]
+      },
+      "expect": "other"
+    },
+    {
+      "id": "lk-map-empty-table",
+      "kind": "formula",
+      "expression": "lookup('empty_map', 'a')",
+      "state": {},
+      "expect": "none"
+    },
+    {
+      "id": "lk-map-empty-override",
+      "kind": "formula",
+      "expression": "lookup('empty_map', 'a', 'x')",
+      "state": {},
+      "expect": "x"
+    },
+    {
+      "id": "lk-map-stored-null-hit",
+      "kind": "formula",
+      "expression": "lookup('null_def', 'b', 'fallback')",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "lk-map-stored-null-miss",
+      "kind": "formula",
+      "expression": "lookup('null_def', 'c', 'fallback')",
+      "state": {},
+      "expect": "fallback"
+    },
+    {
+      "id": "lk-map-trimmed-key",
+      "kind": "formula",
+      "expression": "lookup('vat', code)",
+      "state": {
+        "code": " DE\t"
+      },
+      "expect": 19
+    },
+    {
+      "id": "lk-map-calc-expr",
+      "kind": "formula",
+      "expression": "round(amount * (1 + lookup('vat', country) / 100), 2)",
+      "state": {
+        "amount": 100,
+        "country": "DE"
+      },
+      "expect": 119
+    },
+    {
+      "id": "lk-map-server-only-allowed",
+      "kind": "formula",
+      "expression": "lookup('secret_vat', 'INTERNAL')",
+      "state": {},
+      "expect": 99,
+      "env": {
+        "allowServerOnly": true
+      }
+    },
+    {
+      "id": "lkr-below-min",
+      "kind": "formula",
+      "expression": "lookup_range('brackets', -101)",
+      "state": {},
+      "expect": "extreme"
+    },
+    {
+      "id": "lkr-below-min-override",
+      "kind": "formula",
+      "expression": "lookup_range('brackets', -101, 'cold')",
+      "state": {},
+      "expect": "cold"
+    },
+    {
+      "id": "lkr-exact-neg",
+      "kind": "formula",
+      "expression": "lookup_range('brackets', -100)",
+      "state": {},
+      "expect": "subzero"
+    },
+    {
+      "id": "lkr-between-neg-zero",
+      "kind": "formula",
+      "expression": "lookup_range('brackets', -1)",
+      "state": {},
+      "expect": "subzero"
+    },
+    {
+      "id": "lkr-exact-zero",
+      "kind": "formula",
+      "expression": "lookup_range('brackets', 0)",
+      "state": {},
+      "expect": "zero"
+    },
+    {
+      "id": "lkr-exact-10",
+      "kind": "formula",
+      "expression": "lookup_range('brackets', 10)",
+      "state": {},
+      "expect": "small"
+    },
+    {
+      "id": "lkr-between-10-100",
+      "kind": "formula",
+      "expression": "lookup_range('brackets', 99.99)",
+      "state": {},
+      "expect": "small"
+    },
+    {
+      "id": "lkr-exact-100",
+      "kind": "formula",
+      "expression": "lookup_range('brackets', 100)",
+      "state": {},
+      "expect": "medium"
+    },
+    {
+      "id": "lkr-exact-1000",
+      "kind": "formula",
+      "expression": "lookup_range('brackets', 1000)",
+      "state": {},
+      "expect": "large"
+    },
+    {
+      "id": "lkr-above-max",
+      "kind": "formula",
+      "expression": "lookup_range('brackets', 999999)",
+      "state": {},
+      "expect": "large"
+    },
+    {
+      "id": "lkr-float-0",
+      "kind": "formula",
+      "expression": "lookup_range('float_ranges', 0)",
+      "state": {},
+      "expect": "free"
+    },
+    {
+      "id": "lkr-float-0005",
+      "kind": "formula",
+      "expression": "lookup_range('float_ranges', 0.005)",
+      "state": {},
+      "expect": "free"
+    },
+    {
+      "id": "lkr-float-001",
+      "kind": "formula",
+      "expression": "lookup_range('float_ranges', 0.01)",
+      "state": {},
+      "expect": "paid"
+    },
+    {
+      "id": "lkr-float-998",
+      "kind": "formula",
+      "expression": "lookup_range('float_ranges', 9.98)",
+      "state": {},
+      "expect": "paid"
+    },
+    {
+      "id": "lkr-float-999",
+      "kind": "formula",
+      "expression": "lookup_range('float_ranges', 9.99)",
+      "state": {},
+      "expect": "plus"
+    },
+    {
+      "id": "lkr-float-4999",
+      "kind": "formula",
+      "expression": "lookup_range('float_ranges', 49.99)",
+      "state": {},
+      "expect": "pro"
+    },
+    {
+      "id": "lkr-str-num-input",
+      "kind": "formula",
+      "expression": "lookup_range('brackets', '150')",
+      "state": {},
+      "expect": "medium"
+    },
+    {
+      "id": "lkr-null-input",
+      "kind": "formula",
+      "expression": "lookup_range('brackets', null)",
+      "state": {},
+      "expect": "extreme"
+    },
+    {
+      "id": "lkr-null-override",
+      "kind": "formula",
+      "expression": "lookup_range('brackets', null, 'missing')",
+      "state": {},
+      "expect": "missing"
+    },
+    {
+      "id": "lkr-nonnum-str",
+      "kind": "formula",
+      "expression": "lookup_range('brackets', 'abc')",
+      "state": {},
+      "expect": "extreme"
+    },
+    {
+      "id": "lkr-empty-table",
+      "kind": "formula",
+      "expression": "lookup_range('empty_ranges', 10)",
+      "state": {},
+      "expect": "empty"
+    },
+    {
+      "id": "lkr-empty-override",
+      "kind": "formula",
+      "expression": "lookup_range('empty_ranges', 10, 'dflt')",
+      "state": {},
+      "expect": "dflt"
+    }
+  ]
+}
