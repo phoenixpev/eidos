@@ -256,6 +256,132 @@ describe('FormUploadScanStatus', () => {
         }
     });
 
+    it.each<FormUploadScanDisplayState>(['ready', 'infected', 'rejected'])(
+        'moves focus to parent [data-slot="upload-item"] when Retry transitions scan_failed -> %s',
+        async (nextState) => {
+            const state = ref<FormUploadScanDisplayState>('scan_failed');
+            const retrying = ref(false);
+
+            const wrapper = mount(
+                defineComponent({
+                    setup() {
+                        return () =>
+                            h(
+                                'div',
+                                {
+                                    'data-slot': 'upload-item',
+                                    'data-state': state.value,
+                                },
+                                [
+                                    h(FormUploadScanStatus, {
+                                        state: state.value,
+                                        fileName: 'retry.pdf',
+                                        retrying: retrying.value,
+                                    }),
+                                ],
+                            );
+                    },
+                }),
+                { attachTo: document.body },
+            );
+
+            try {
+                const retryBtn = wrapper.get('[data-action="retry-scan"]');
+                (retryBtn.element as HTMLElement).focus();
+                await retryBtn.trigger('click');
+
+                retrying.value = true;
+                await nextTick();
+                expect(document.activeElement).toBe(retryBtn.element);
+
+                state.value = nextState;
+                retrying.value = false;
+                await nextTick();
+                await nextTick();
+
+                const uploadItem = wrapper.get('[data-slot="upload-item"]').element;
+                expect(uploadItem.getAttribute('tabindex')).toBe('-1');
+                expect(document.activeElement).toBe(uploadItem);
+            } finally {
+                wrapper.unmount();
+            }
+        },
+    );
+
+    it('does not steal focus from another input when Retry resolves, but recovers if focus fell to body', async () => {
+        const state = ref<FormUploadScanDisplayState>('scan_failed');
+        const retrying = ref(false);
+
+        const wrapper = mount(
+            defineComponent({
+                setup() {
+                    return () =>
+                        h('div', [
+                            h(
+                                'div',
+                                {
+                                    'data-slot': 'upload-item',
+                                    'data-state': state.value,
+                                },
+                                [
+                                    h(FormUploadScanStatus, {
+                                        state: state.value,
+                                        fileName: 'retry.pdf',
+                                        retrying: retrying.value,
+                                    }),
+                                ],
+                            ),
+                            h('input', { type: 'text', 'data-testid': 'other-input' }),
+                        ]);
+                },
+            }),
+            { attachTo: document.body },
+        );
+
+        try {
+            const retryBtn = wrapper.get('[data-action="retry-scan"]');
+            const otherInput = wrapper.get('[data-testid="other-input"]').element as HTMLElement;
+
+            // User moves focus to another input while retry is in flight -> do not steal focus.
+            (retryBtn.element as HTMLElement).focus();
+            await retryBtn.trigger('click');
+            retrying.value = true;
+            await nextTick();
+
+            otherInput.focus();
+            expect(document.activeElement).toBe(otherInput);
+
+            state.value = 'ready';
+            retrying.value = false;
+            await nextTick();
+            await nextTick();
+
+            expect(document.activeElement).toBe(otherInput);
+
+            // Reset to scan_failed; focus falls to document.body while retrying -> recover focus.
+            state.value = 'scan_failed';
+            await nextTick();
+
+            const nextRetryBtn = wrapper.get('[data-action="retry-scan"]');
+            (nextRetryBtn.element as HTMLElement).focus();
+            await nextRetryBtn.trigger('click');
+            retrying.value = true;
+            await nextTick();
+
+            (nextRetryBtn.element as HTMLElement).blur();
+            expect(document.activeElement).toBe(document.body);
+
+            state.value = 'scanning';
+            retrying.value = false;
+            await nextTick();
+            await nextTick();
+
+            expect(document.activeElement).toBe(wrapper.get('[data-slot="upload-item"]').element);
+        } finally {
+            wrapper.unmount();
+        }
+    });
+
     it('emits remove on rejected and infected states and honors showRemove=false and disabled=true', async () => {
         const rejected = mount(FormUploadScanStatus, {
             props: {
