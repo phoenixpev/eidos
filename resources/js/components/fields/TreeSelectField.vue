@@ -14,11 +14,13 @@ import {
     shallowRef,
     useTemplateRef,
     watch,
-    type DeepReadonly,
     type InjectionKey,
 } from 'vue';
 import { useOptionalFormRuntime, useRepeaterRow } from '../../composables/context';
-import { useTreeOptions } from '../../composables/useTreeOptions';
+import {
+    useTreeOptions,
+    type ReadonlyTreeOptionItem,
+} from '../../composables/useTreeOptions';
 import { cn } from '../../engine/cn';
 import { DENSITY_CLASSES, THEME_PRESET_CLASSES } from '../../engine/theme';
 import type {
@@ -181,7 +183,7 @@ const isSearchingMode = computed(
 );
 
 function cloneMutableNodes(
-    items: readonly DeepReadonly<TreeOptionItem>[],
+    items: readonly ReadonlyTreeOptionItem[],
 ): TreeOptionItem[] {
     return items.map((item) => ({
         ...item,
@@ -212,7 +214,7 @@ function nodeHasExpandToggle(node: TreeOptionItem): boolean {
     return Array.isArray(node.children) && node.children.length > 0;
 }
 
-function nodeCheckedState(node: DeepReadonly<TreeOptionItem>): boolean | 'mixed' {
+function nodeCheckedState(node: ReadonlyTreeOptionItem): boolean | 'mixed' {
     return tree.checkedState(node.value);
 }
 
@@ -227,7 +229,7 @@ function nodeAriaChecked(node: TreeOptionItem): 'true' | 'false' | 'mixed' | und
     return state ? 'true' : 'false';
 }
 
-function nodeDataState(node: DeepReadonly<TreeOptionItem>): string {
+function nodeDataState(node: ReadonlyTreeOptionItem): string {
     if (tree.isNodeLoading(node.value)) {
         return 'loading';
     }
@@ -241,7 +243,7 @@ function nodeDataState(node: DeepReadonly<TreeOptionItem>): string {
     return state ? 'checked' : 'unchecked';
 }
 
-function handleNodeSelect(node: DeepReadonly<TreeOptionItem>): void {
+function handleNodeSelect(node: ReadonlyTreeOptionItem): void {
     if (isControlDisabled.value) {
         return;
     }
