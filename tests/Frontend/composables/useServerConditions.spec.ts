@@ -339,11 +339,11 @@ describe('useServerConditions', () => {
     });
 
     it('applies keep_last, assume_true, and assume_false fallback modes while pending and on failure/offline', async () => {
-        let rejectPending: ((reason?: unknown) => void) | null = null;
+        const rejectors: Array<(reason?: unknown) => void> = [];
         const fetchMock = vi.fn<typeof fetch>(
             () =>
                 new Promise<Response>((_resolve, reject) => {
-                    rejectPending = reject;
+                    rejectors.push(reject);
                 }),
         );
 
@@ -368,7 +368,7 @@ describe('useServerConditions', () => {
         expect(sc.getValue('false_cond')).toBe(false);
 
         // Network failure keeps fallback modes without throwing.
-        rejectPending?.(new TypeError('Failed to fetch'));
+        rejectors[rejectors.length - 1]?.(new TypeError('Failed to fetch'));
         await flushPromises();
         expect(sc.getValue('keep_cond')).toBe(true);
         expect(sc.getValue('true_cond')).toBe(true);
