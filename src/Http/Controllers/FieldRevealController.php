@@ -14,6 +14,7 @@ use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Exceptions\InvalidPrivacyStateException;
 use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\Fields\FileUpload;
+use Eidos\Forms\Fields\MatrixField;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
 use Eidos\Forms\Http\Middleware\RunFormMiddleware;
@@ -140,8 +141,15 @@ final class FieldRevealController
             resolveTenant: false,
         );
 
-        $normalizedTarget = preg_replace('/\.\d+(?=\.)/', '', $field) ?? $field;
-        $found = $this->findFieldWithVisibility($effective['nodes'], $field, $normalizedTarget, null, $authContext, true, []);
+        $subject = $form->getRecord();
+        if ($subject === null && $context->submissionId !== null && $context->submissionId !== '') {
+            $subject = FormSubmission::query()
+                ->forTenant($context->tenantId)
+                ->whereKey($context->submissionId)
+                ->first();
+        }
+
+        $found = $this->findFieldWithVisibility($effective['nodes'], $field, null, null, $authContext, true, [], $subject);
 
         if ($found === null) {
             return $this->unknownFieldResponse($request);
@@ -171,14 +179,6 @@ final class FieldRevealController
         $rawReason = $request->input('reason');
         $maskToken = is_string($rawMaskToken) ? $rawMaskToken : '';
         $reason = is_string($rawReason) ? $rawReason : null;
-
-        $subject = $form->getRecord();
-        if ($subject === null && $context->submissionId !== null && $context->submissionId !== '') {
-            $subject = FormSubmission::query()
-                ->forTenant($context->tenantId)
-                ->whereKey($context->submissionId)
-                ->first();
-        }
 
         $valueLoader = function (array $claims) use ($form, $context, $targetField, $field, $subject): mixed {
             if ($claims['submissionId'] !== null && $claims['submissionId'] !== '') {
@@ -576,11 +576,12 @@ final class FieldRevealController
     private function findFieldWithVisibility(
         array $nodes,
         string $exactPath,
-        string $normalizedTarget,
         ?string $prefix,
+        ?string $concretePrefix,
         array $authContext,
         bool $ancestorCanSee,
         array $inheritedCategories,
+        ?Model $subject,
     ): ?array {
         foreach ($nodes as $node) {
             $canSee = $ancestorCanSee && CapabilityAllowlistCollector::nodeCanBeSeen($node, $authContext);
@@ -596,20 +597,81 @@ final class FieldRevealController
 
             if ($node instanceof BlockBuilder) {
                 $containerPrefix = CapabilityAllowlistCollector::joinPath($prefix, $node->getName());
+                $concreteContainer = CapabilityAllowlistCollector::joinPath($concretePrefix, $node->getName());
                 $dataKey = $node->getDataKey();
-                foreach ($node->getBlocks() as $block) {
-                    $found = $this->findFieldWithVisibility(
-                        $block->getSchema(),
-                        $exactPath,
-                        $normalizedTarget,
-                        "{$containerPrefix}.{$block->getType()}.{$dataKey}",
-                        $authContext,
-                        $canSee && $block->canBeSeen($authContext),
-                        $nodeCategories,
-                    );
-                    if ($found !== null) {
-                        return $found;
+                $concreteLead = $concreteContainer.'.';
+
+                if (str_starts_with($exactPath, $concreteLead)) {
+                    $remainder = substr($exactPath, strlen($concreteLead));
+                    $dotPos = strpos($remainder, '.');
+                    if ($dotPos === false) {
+                        return null;
                     }
+
+                    $segment = substr($remainder, 0, $dotPos);
+                    $afterSegment = substr($remainder, $dotPos + 1);
+
+                    if (ctype_digit($segment)) {
+                        if (! str_starts_with($afterSegment, $dataKey.'.')) {
+                            return null;
+                        }
+
+                        $rows = $this->readContainerValue($subject, $concreteContainer);
+                        if (! is_array($rows)) {
+                            return null;
+                        }
+
+                        $row = array_key_exists($segment, $rows)
+                            ? $rows[$segment]
+                            : (array_key_exists((int) $segment, $rows) ? $rows[(int) $segment] : null);
+                        if (! is_array($row)) {
+                            return null;
+                        }
+
+                        $rawType = $row[$node->getTypeKey()] ?? null;
+                        if (! is_string($rawType) || $rawType === '') {
+                            return null;
+                        }
+
+                        foreach ($node->getBlocks() as $block) {
+                            if ($block->getType() !== $rawType) {
+                                continue;
+                            }
+
+                            return $this->findFieldWithVisibility(
+                                $block->getSchema(),
+                                $exactPath,
+                                "{$containerPrefix}.{$rawType}.{$dataKey}",
+                                "{$concreteContainer}.{$segment}.{$dataKey}",
+                                $authContext,
+                                $canSee && $block->canBeSeen($authContext),
+                                $nodeCategories,
+                                $subject,
+                            );
+                        }
+
+                        return null;
+                    }
+
+                    foreach ($node->getBlocks() as $block) {
+                        $blockType = $block->getType();
+                        if ($blockType !== $segment || ! str_starts_with($afterSegment, $dataKey.'.')) {
+                            continue;
+                        }
+
+                        return $this->findFieldWithVisibility(
+                            $block->getSchema(),
+                            $exactPath,
+                            "{$containerPrefix}.{$blockType}.{$dataKey}",
+                            "{$concreteContainer}.{$blockType}.{$dataKey}",
+                            $authContext,
+                            $canSee && $block->canBeSeen($authContext),
+                            $nodeCategories,
+                            $subject,
+                        );
+                    }
+
+                    return null;
                 }
 
                 continue;
@@ -617,14 +679,19 @@ final class FieldRevealController
 
             if ($node instanceof Repeater) {
                 $nextPrefix = CapabilityAllowlistCollector::joinPath($prefix, $node->getName());
+                $nextConcrete = $this->resolveIndexedConcretePrefix(
+                    $exactPath,
+                    CapabilityAllowlistCollector::joinPath($concretePrefix, $node->getName()),
+                );
                 $found = $this->findFieldWithVisibility(
                     [...$node->getChildren(), ...$node->getPivotSchema()],
                     $exactPath,
-                    $normalizedTarget,
                     $nextPrefix,
+                    $nextConcrete,
                     $authContext,
                     $canSee,
                     $nodeCategories,
+                    $subject,
                 );
                 if ($found !== null) {
                     return $found;
@@ -638,15 +705,19 @@ final class FieldRevealController
                 $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
                     ? CapabilityAllowlistCollector::joinPath($prefix, $groupPrefix)
                     : $prefix;
+                $nextConcrete = $groupPrefix !== null && $groupPrefix !== ''
+                    ? CapabilityAllowlistCollector::joinPath($concretePrefix, $groupPrefix)
+                    : $concretePrefix;
 
                 $found = $this->findFieldWithVisibility(
                     $node->getChildren(),
                     $exactPath,
-                    $normalizedTarget,
                     $nextPrefix,
+                    $nextConcrete,
                     $authContext,
                     $canSee,
                     $nodeCategories,
+                    $subject,
                 );
                 if ($found !== null) {
                     return $found;
@@ -656,10 +727,76 @@ final class FieldRevealController
             }
 
             if ($node instanceof FieldContract) {
-                $path = CapabilityAllowlistCollector::joinPath($prefix, $node->getName());
-                if ($path === $exactPath || $path === $normalizedTarget) {
+                $concretePath = CapabilityAllowlistCollector::joinPath($concretePrefix, $node->getName());
+                if ($concretePath === $exactPath) {
                     return [$node, $canSee, $inheritedCategories];
                 }
+
+                if ($node instanceof MatrixField && $node->getExpandableDetailSchema() !== []) {
+                    $detailCategories = $node->isNotPii()
+                        ? []
+                        : ($node->getPiiCategories() !== [] ? $node->getPiiCategories() : $inheritedCategories);
+                    $detailConcrete = $this->resolveIndexedConcretePrefix($exactPath, $concretePath);
+                    $found = $this->findFieldWithVisibility(
+                        $node->getExpandableDetailSchema(),
+                        $exactPath,
+                        CapabilityAllowlistCollector::joinPath($prefix, $node->getName()),
+                        $detailConcrete,
+                        $authContext,
+                        $canSee,
+                        $detailCategories,
+                        $subject,
+                    );
+                    if ($found !== null) {
+                        return $found;
+                    }
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private function resolveIndexedConcretePrefix(string $exactPath, string $containerPrefix): string
+    {
+        $lead = $containerPrefix.'.';
+        if (! str_starts_with($exactPath, $lead)) {
+            return $containerPrefix;
+        }
+
+        $remainder = substr($exactPath, strlen($lead));
+        $dotPos = strpos($remainder, '.');
+        if ($dotPos === false) {
+            return $containerPrefix;
+        }
+
+        $segment = substr($remainder, 0, $dotPos);
+
+        return ctype_digit($segment) ? "{$containerPrefix}.{$segment}" : $containerPrefix;
+    }
+
+    private function readContainerValue(?Model $subject, string $path): mixed
+    {
+        if (! $subject instanceof Model) {
+            return null;
+        }
+
+        if ($subject instanceof FormSubmission) {
+            $payload = $subject->getAttribute('payload');
+
+            return is_array($payload) ? PathResolver::get($payload, $path) : null;
+        }
+
+        $direct = $subject->getAttribute($path);
+        if ($direct !== null) {
+            return $direct;
+        }
+
+        $segments = explode('.', $path);
+        if (count($segments) > 1) {
+            $top = $subject->getAttribute(array_shift($segments));
+            if (is_array($top)) {
+                return PathResolver::get($top, implode('.', $segments));
             }
         }
 

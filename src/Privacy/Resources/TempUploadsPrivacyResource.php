@@ -16,12 +16,9 @@ use Eidos\Forms\Privacy\Dsr\SubjectIdentity;
 use Eidos\Forms\Privacy\Dsr\SubjectIndex;
 use Eidos\Forms\Privacy\Dsr\SubjectNormalizer;
 use Eidos\Forms\Privacy\ErasureStrategy;
-use Eidos\Forms\Privacy\Models\FormLegalHold;
-use Eidos\Forms\Privacy\Models\FormSubjectIndex;
 use Eidos\Forms\Privacy\PrivacyManager;
 use Eidos\Forms\Privacy\Retention\AnonymisationPlan;
 use Eidos\Forms\Privacy\Retention\Anonymiser;
-use Eidos\Forms\Privacy\Retention\LegalHoldScope;
 use Eidos\Forms\Privacy\Retention\LegalHoldSubjectRef;
 use Eidos\Forms\Privacy\Retention\RetentionAnchor;
 use Eidos\Forms\Privacy\Retention\RetentionPolicy;
@@ -197,6 +194,13 @@ final class TempUploadsPrivacyResource implements RetainableResourceContract, Su
             throw new RuntimeException("Failed to delete {$fileResult['errors']} stored file(s) for temp upload [{$upload->id}].");
         }
 
+        $this->deleteWithoutFiles($upload);
+    }
+
+    public function deleteWithoutFiles(Model $record): void
+    {
+        $upload = $this->requireTempUpload($record);
+
         DB::transaction(function () use ($upload): void {
             $this->resolvePrivacyManager()->indexer()->deleteForRecord(
                 self::RESOURCE_NAME,
@@ -227,7 +231,6 @@ final class TempUploadsPrivacyResource implements RetainableResourceContract, Su
         $hashes = $upload->owner_key_hash !== ''
             ? [['type' => 'owner_key_hash', 'hash' => $upload->owner_key_hash]]
             : [];
-        $hashes = $this->mergeIndexHashes($hashes, $normalizedTenant, $upload->id);
 
         return new LegalHoldSubjectRef(
             tenantId: $normalizedTenant,
@@ -483,56 +486,6 @@ final class TempUploadsPrivacyResource implements RetainableResourceContract, Su
         $trimmed = trim($cleaned, '._-');
 
         return $trimmed !== '' ? $trimmed : 'file';
-    }
-
-    /**
-     * @param  list<array{type: string, hash: string}>  $hashes
-     * @return list<array{type: string, hash: string}>
-     */
-    private function mergeIndexHashes(array $hashes, ?string $normalizedTenant, ?string $recordId): array
-    {
-        if ($hashes === [] || $recordId === null) {
-            return $hashes;
-        }
-
-        // LegalHoldService skips form_subject_index when subjectHashes is non-empty, so union index rows if a subject hold is active.
-        $holdQuery = FormLegalHold::query()
-            ->active()
-            ->where('scope_type', LegalHoldScope::TYPE_SUBJECT);
-        if ($normalizedTenant !== null) {
-            $holdQuery->where('tenant_id', $normalizedTenant);
-        } else {
-            $holdQuery->whereNull('tenant_id');
-        }
-
-        if (! $holdQuery->exists()) {
-            return $hashes;
-        }
-
-        $seen = [];
-        foreach ($hashes as $entry) {
-            $seen[$entry['type'].'|'.$entry['hash']] = true;
-        }
-
-        $indexRows = FormSubjectIndex::query()
-            ->where('resource', self::RESOURCE_NAME)
-            ->where('record_id', $recordId)
-            ->when(
-                $normalizedTenant !== null,
-                static fn ($q) => $q->where('tenant_id', $normalizedTenant),
-                static fn ($q) => $q->whereNull('tenant_id'),
-            )
-            ->get(['identifier_type', 'identifier_hash']);
-
-        foreach ($indexRows as $row) {
-            $key = $row->identifier_type.'|'.$row->identifier_hash;
-            if (! isset($seen[$key])) {
-                $seen[$key] = true;
-                $hashes[] = ['type' => $row->identifier_type, 'hash' => $row->identifier_hash];
-            }
-        }
-
-        return $hashes;
     }
 
     private function logFileDeleteFailure(string $uploadId, int $errorCount): void

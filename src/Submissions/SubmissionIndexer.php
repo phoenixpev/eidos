@@ -12,6 +12,7 @@ use Eidos\Forms\Exceptions\InvalidInboxProjectionException;
 use Eidos\Forms\Fields\FileUpload;
 use Eidos\Forms\Fields\PasswordInput;
 use Eidos\Forms\Forms\AbstractForm;
+use Eidos\Forms\Layouts\AbstractContainer;
 use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
@@ -34,12 +35,15 @@ final class SubmissionIndexer
     /**
      * Assert that a field is safe to project into plaintext `index_data` or `search_text`.
      *
+     * @param  list<PiiCategoryContract>  $inheritedCategories
+     *
      * @throws InvalidInboxProjectionException
      */
     public static function assertProjectable(
         FieldContract $field,
         bool $requireLiteralTrueCanSee = false,
         bool $ancestorHasRestrictedCanSee = false,
+        array $inheritedCategories = [],
     ): void {
         $path = $field->getPath();
 
@@ -63,19 +67,27 @@ final class SubmissionIndexer
             throw InvalidInboxProjectionException::forField($path, 'file upload fields cannot be projected.');
         }
 
+        $notPii = method_exists($field, 'isNotPii') && $field->isNotPii() === true;
+
         /** @var list<mixed> $categories */
         $categories = [];
-        if (method_exists($field, 'getPiiCategories')) {
-            $rawCategories = $field->getPiiCategories();
-            if (is_array($rawCategories)) {
-                $categories = array_values($rawCategories);
+        if (! $notPii) {
+            if (method_exists($field, 'getPiiCategories')) {
+                $rawCategories = $field->getPiiCategories();
+                if (is_array($rawCategories)) {
+                    $categories = array_values($rawCategories);
+                }
             }
-        }
 
-        if ($categories === [] && method_exists($field, 'getPiiCategory')) {
-            $single = $field->getPiiCategory();
-            if ($single !== null) {
-                $categories[] = $single;
+            if ($categories === [] && method_exists($field, 'getPiiCategory')) {
+                $single = $field->getPiiCategory();
+                if ($single !== null) {
+                    $categories[] = $single;
+                }
+            }
+
+            if ($categories === [] && $inheritedCategories !== []) {
+                $categories = $inheritedCategories;
             }
         }
 
@@ -283,6 +295,7 @@ final class SubmissionIndexer
      * @param  array<string, FieldContract>  $searchable
      * @param  list<array{path: string, label: string|null, order: int, idx: int, field: FieldContract}>  $columns
      * @param  array<string, list<object>>  $fieldAncestors
+     * @param  list<PiiCategoryContract>  $inheritedCategories
      */
     private function walkNodes(
         array $nodes,
@@ -294,9 +307,18 @@ final class SubmissionIndexer
         array &$columns,
         array &$fieldAncestors,
         int &$sequence,
+        array $inheritedCategories = [],
     ): void {
         foreach ($nodes as $node) {
             $restrictedCanSee = $ancestorHasRestrictedCanSee || self::hasRestrictedCanSee($node);
+            $nodeCategories = $inheritedCategories;
+            if ($node instanceof AbstractContainer) {
+                if ($node->isNotPii()) {
+                    $nodeCategories = [];
+                } elseif ($node->getPiiCategories() !== []) {
+                    $nodeCategories = $node->getPiiCategories();
+                }
+            }
 
             if ($node instanceof BlockBuilder) {
                 $containerPath = CapabilityAllowlistCollector::joinPath($prefix, $node->getName());
@@ -316,6 +338,7 @@ final class SubmissionIndexer
                         columns: $columns,
                         fieldAncestors: $fieldAncestors,
                         sequence: $sequence,
+                        inheritedCategories: $nodeCategories,
                     );
                 }
 
@@ -335,6 +358,7 @@ final class SubmissionIndexer
                     columns: $columns,
                     fieldAncestors: $fieldAncestors,
                     sequence: $sequence,
+                    inheritedCategories: $nodeCategories,
                 );
 
                 continue;
@@ -356,6 +380,7 @@ final class SubmissionIndexer
                     columns: $columns,
                     fieldAncestors: $fieldAncestors,
                     sequence: $sequence,
+                    inheritedCategories: $nodeCategories,
                 );
 
                 continue;
@@ -382,6 +407,7 @@ final class SubmissionIndexer
                 field: $node,
                 requireLiteralTrueCanSee: $isSearchable,
                 ancestorHasRestrictedCanSee: $ancestorHasRestrictedCanSee,
+                inheritedCategories: $inheritedCategories,
             );
 
             $fieldAncestors[$path] = $ancestors;

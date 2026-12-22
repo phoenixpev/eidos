@@ -126,6 +126,15 @@ final class PrivacyDefaultsResolver
         }
 
         // Layer 1: explicit field settings always beat derived defaults regardless of call order.
+        $masked = $base['masked'];
+        if ($isAbstractField && $field->hasExplicitPrivacyAttribute('masked')) {
+            if ($field->isMaskingExplicitlyDisabled()) {
+                $masked = null;
+            } else {
+                $masked = $field->getMaskStrategy() ?? $masked ?? ($field instanceof FileUpload ? MaskStrategy::full() : MaskStrategy::last(4));
+            }
+        }
+
         if ($isAbstractField && $field->hasExplicitPrivacyAttribute('encrypted')) {
             $encrypted = $field->isEncrypted();
         } else {
@@ -135,7 +144,7 @@ final class PrivacyDefaultsResolver
         if ($isAbstractField && $field->hasExplicitPrivacyAttribute('redacted')) {
             $redacted = $field->isRedacted();
         } else {
-            $redacted = $field->isRedacted() || $base['redacted'];
+            $redacted = $field->isRedacted() || $base['redacted'] || $masked !== null;
         }
 
         if ($isAbstractField && $field->hasExplicitPrivacyAttribute('sensitive')) {
@@ -147,27 +156,18 @@ final class PrivacyDefaultsResolver
         if ($isAbstractField && $field->hasExplicitPrivacyAttribute('excludeFromAutosave')) {
             $excludeFromAutosave = $field->isExcludedFromAutosave();
         } else {
-            $excludeFromAutosave = $field->isExcludedFromAutosave() || ! $base['client_autosave'];
+            $excludeFromAutosave = $field->isExcludedFromAutosave() || ! $base['client_autosave'] || $masked !== null;
         }
 
         if ($isAbstractField && $field->hasExplicitPrivacyAttribute('excludeFromDrafts')) {
             $excludeFromDrafts = $field->isExcludedFromDrafts();
         } else {
-            $excludeFromDrafts = $field->isExcludedFromDrafts();
+            $excludeFromDrafts = $field->isExcludedFromDrafts() || $masked !== null;
         }
 
         $destinations = $base['destinations'];
         if ($isAbstractField && $field->hasExplicitPrivacyAttribute('destinations')) {
             $destinations = ! $field->isExcludedFromDestinations();
-        }
-
-        $masked = $base['masked'];
-        if ($isAbstractField && $field->hasExplicitPrivacyAttribute('masked')) {
-            if ($field->isMaskingExplicitlyDisabled()) {
-                $masked = null;
-            } else {
-                $masked = $field->getMaskStrategy() ?? $masked ?? ($field instanceof FileUpload ? MaskStrategy::full() : MaskStrategy::last(4));
-            }
         }
 
         $revealable = $masked !== null ? $base['revealable'] : false;
