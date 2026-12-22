@@ -12,7 +12,7 @@ return new class extends Migration
     {
         Schema::create($this->tableName(), static function (Blueprint $table): void {
             $table->ulid('id')->primary();
-            $table->string('tenant_id', 64)->nullable()->index();
+            $table->string('tenant_id', 64)->nullable();
             $table->string('type', 16);
             $table->string('status', 24);
             // Encrypted JSON at rest by the application layer.
@@ -29,7 +29,7 @@ return new class extends Migration
             $table->string('requested_by_type', 255)->nullable();
             $table->string('requested_by_id', 64)->nullable();
             $table->timestamp('received_at');
-            $table->timestamp('due_at')->index();
+            $table->timestamp('due_at');
             // Encrypted JSON at rest by the application layer.
             $table->longText('dry_run_report')->nullable();
             $table->char('dry_run_hash', 64)->nullable();
@@ -49,7 +49,10 @@ return new class extends Migration
             $table->timestamps();
 
             $table->index(['tenant_id', 'status'], 'fb_dsr_tenant_status_idx');
+            $table->index(['tenant_id', 'received_at'], 'fb_dsr_tenant_received_idx');
             $table->index(['due_at', 'status'], 'fb_dsr_due_status_idx');
+            $table->index(['status', 'completed_at'], 'fb_dsr_status_completed_idx');
+            $table->index(['subject_user_type', 'subject_user_id'], 'fb_dsr_subject_user_idx');
         });
     }
 
