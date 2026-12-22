@@ -1418,9 +1418,9 @@ describe('Wave4CIntegration', () => {
         document.head.appendChild(csrfMeta);
 
         type InertiaOpts = NonNullable<Parameters<typeof router.post>[2]>;
-        type InertiaVisitArg = Parameters<NonNullable<InertiaOpts['onStart']>>[0];
+        type InertiaActiveVisit = Parameters<NonNullable<InertiaOpts['onFinish']>>[0];
         const noop = (): void => {};
-        const fakeVisit = {
+        const fakeVisit: InertiaActiveVisit = {
             method: 'post',
             data: {},
             replace: false,
@@ -1454,10 +1454,9 @@ describe('Wave4CIntegration', () => {
             onSuccess: noop,
             onError: noop,
             onFlash: noop,
-            onHttpException: noop,
-            onNetworkError: noop,
-            onInvalid: noop,
-        } as unknown as InertiaVisitArg;
+            onPrefetched: noop,
+            onPrefetching: noop,
+        };
 
         const dispatchInvalid = (status: number, data: unknown): CustomEvent => {
             const ev = new CustomEvent('inertia:invalid', {
@@ -1688,7 +1687,7 @@ describe('Wave4CIntegration', () => {
         expect(wrapper.vm.runtime.values.empty_secret).toBeNull();
 
         // Repeater row 0 has maskedValuePayload -> displays •••• 1111 + Reveal and posts expanded endpoint.
-        const maskedDisplays = wrapper.findAll('[data-form-field="$.ssn"] [data-slot="masked-value"]');
+        const maskedDisplays = wrapper.findAll('[data-form-field="items.0.ssn"] [data-slot="masked-value"]');
         expect(maskedDisplays).toHaveLength(1);
         expect(maskedDisplays[0]?.text()).toContain('•••• 1111');
         const revealBtn = maskedDisplays[0]?.find('[data-slot="masked-reveal"]');
@@ -1700,7 +1699,7 @@ describe('Wave4CIntegration', () => {
         expect(revealRequests[0]?.body.maskToken).toBe('mtok-row-0');
 
         // Repeater row 1 is empty -> renders normal editable input slot, not masked display.
-        const regularInputs = wrapper.findAll('[data-form-field="$.ssn"] input[data-slot="field-input"]');
+        const regularInputs = wrapper.findAll('[data-form-field="items.1.ssn"] input[data-slot="field-input"]');
         expect(regularInputs).toHaveLength(1);
 
         wrapper.unmount();
