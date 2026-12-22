@@ -94,6 +94,10 @@ final class WebhookDeliveryAttemptsPrivacyResource implements RetainableResource
         /** @var Builder<FormWebhookDeliveryAttempt> $query */
         $query = FormWebhookDeliveryAttempt::query();
 
+        if (Schema::hasTable(FormWebhookDelivery::configuredTable())) {
+            $query->with('delivery:id,form_key,submission_id');
+        }
+
         if ($tenantId !== null) {
             $query->forTenant($tenantId);
         }

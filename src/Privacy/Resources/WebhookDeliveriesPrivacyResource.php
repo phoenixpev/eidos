@@ -143,6 +143,12 @@ final class WebhookDeliveriesPrivacyResource implements RetainableResourceContra
                         );
                     }
                 }
+
+                // Explicitly remove child attempts for databases/connections without FK cascades (e.g. SQLite).
+                FormWebhookDeliveryAttempt::query()
+                    ->forTenant($delivery->tenant_id)
+                    ->where('delivery_id', $delivery->id)
+                    ->delete();
             }
 
             $indexer->deleteForRecord(

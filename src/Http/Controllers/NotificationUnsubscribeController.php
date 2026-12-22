@@ -14,6 +14,7 @@ use Illuminate\Contracts\Validation\Factory as ValidatorFactory;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response as HttpResponse;
+use Illuminate\Support\Facades\URL;
 use Inertia\Inertia;
 use InvalidArgumentException;
 use Symfony\Component\HttpFoundation\Response;
@@ -43,8 +44,14 @@ final class NotificationUnsubscribeController
             return $verified;
         }
 
-        // Preserve the signed relative path + query string without trusting the Host header.
-        $actionUrl = $request->getRequestUri();
+        // Build the signed action path canonically from the named store route.
+        $queryParams = [];
+        foreach ($request->query() as $key => $value) {
+            if (is_string($key) && (is_string($value) || is_int($value))) {
+                $queryParams[$key] = $value;
+            }
+        }
+        $actionUrl = URL::route('form-builder.notifications.unsubscribe.store', $queryParams, absolute: false);
         $props = [
             'scope' => $verified['scope'],
             'actionUrl' => $actionUrl,
@@ -248,6 +255,7 @@ final class NotificationUnsubscribeController
     private function renderConfirmHtml(string $scope, string $actionUrl, string $csrfToken): string
     {
         $escape = static fn (string $value): string => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+        $lang = $escape(str_replace('_', '-', app()->getLocale()));
         $description = $scope === FormNotificationSuppression::SCOPE_ALL
             ? 'Stop receiving reminder emails from all forms.'
             : 'Stop receiving reminder emails for '.$escape(substr($scope, 5)).'.';
@@ -256,7 +264,7 @@ final class NotificationUnsubscribeController
 
         return <<<HTML
 <!DOCTYPE html>
-<html lang="en">
+<html lang="{$lang}">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -264,11 +272,12 @@ final class NotificationUnsubscribeController
     <meta name="robots" content="noindex, nofollow">
     <title>Unsubscribe from reminders</title>
     <style>
+        *, *::before, *::after { box-sizing: border-box; }
         body { font-family: system-ui, -apple-system, sans-serif; margin: 0; padding: 2rem; background: #f8fafc; color: #0f172a; }
-        main { max-width: 28rem; margin: 3rem auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 0.75rem; padding: 2rem; }
-        h1 { font-size: 1.25rem; margin: 0 0 0.75rem; }
-        p { font-size: 0.9375rem; line-height: 1.5; color: #334155; margin: 0 0 1.25rem; }
-        button { background: #0f172a; color: #ffffff; border: 0; border-radius: 0.5rem; padding: 0.625rem 1.25rem; font-size: 0.9375rem; font-weight: 600; cursor: pointer; }
+        main { max-width: 28rem; margin: 3rem auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 0.75rem; padding: 2rem; box-sizing: border-box; overflow-wrap: anywhere; }
+        h1 { font-size: 1.25rem; margin: 0 0 0.75rem; overflow-wrap: anywhere; }
+        p { font-size: 0.9375rem; line-height: 1.5; color: #334155; margin: 0 0 1.25rem; overflow-wrap: anywhere; }
+        button { background: #0f172a; color: #ffffff; border: 1px solid transparent; border-radius: 0.5rem; min-height: 2.75rem; padding: 0.625rem 1.25rem; font-size: 0.9375rem; font-weight: 600; cursor: pointer; }
         button:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
     </style>
 </head>
@@ -289,13 +298,14 @@ HTML;
     private function renderConfirmationHtml(string $scope): string
     {
         $escape = static fn (string $value): string => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+        $lang = $escape(str_replace('_', '-', app()->getLocale()));
         $detail = $scope === FormNotificationSuppression::SCOPE_ALL
             ? 'You have been unsubscribed from reminder emails across all forms.'
             : 'You have been unsubscribed from reminder emails for '.$escape(substr($scope, 5)).'.';
 
         return <<<HTML
 <!DOCTYPE html>
-<html lang="en">
+<html lang="{$lang}">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -303,10 +313,11 @@ HTML;
     <meta name="robots" content="noindex, nofollow">
     <title>Unsubscribed</title>
     <style>
+        *, *::before, *::after { box-sizing: border-box; }
         body { font-family: system-ui, -apple-system, sans-serif; margin: 0; padding: 2rem; background: #f8fafc; color: #0f172a; }
-        main { max-width: 28rem; margin: 3rem auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 0.75rem; padding: 2rem; }
-        h1 { font-size: 1.25rem; margin: 0 0 0.75rem; }
-        p { font-size: 0.9375rem; line-height: 1.5; color: #334155; margin: 0; }
+        main { max-width: 28rem; margin: 3rem auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 0.75rem; padding: 2rem; box-sizing: border-box; overflow-wrap: anywhere; }
+        h1 { font-size: 1.25rem; margin: 0 0 0.75rem; overflow-wrap: anywhere; }
+        p { font-size: 0.9375rem; line-height: 1.5; color: #334155; margin: 0; overflow-wrap: anywhere; }
     </style>
 </head>
 <body>

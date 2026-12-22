@@ -376,14 +376,16 @@ final class GuestResumeController
         string $csrfToken,
     ): string {
         $escape = static fn (string $value): string => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+        $lang = $escape(str_replace('_', '-', app()->getLocale()));
         $email = $escape($maskedEmail);
         $expires = $escape($expiresAt);
+        $readableExpires = $escape(CarbonImmutable::parse($expiresAt)->setTimezone('UTC')->format('M j, Y H:i \U\T\C'));
         $action = $escape($consumeUrl);
         $csrf = $escape($csrfToken);
 
         return <<<HTML
 <!DOCTYPE html>
-<html lang="en">
+<html lang="{$lang}">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -391,11 +393,12 @@ final class GuestResumeController
     <meta name="robots" content="noindex, nofollow">
     <title>Continue your saved form</title>
     <style>
+        *, *::before, *::after { box-sizing: border-box; }
         body { font-family: system-ui, -apple-system, sans-serif; margin: 0; padding: 2rem; background: #f8fafc; color: #0f172a; }
-        main { max-width: 28rem; margin: 3rem auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 0.75rem; padding: 2rem; }
-        h1 { font-size: 1.25rem; margin: 0 0 0.75rem; }
-        p { font-size: 0.9375rem; line-height: 1.5; color: #334155; margin: 0 0 1.25rem; }
-        button { background: #0f172a; color: #ffffff; border: 0; border-radius: 0.5rem; padding: 0.625rem 1.25rem; font-size: 0.9375rem; font-weight: 600; cursor: pointer; }
+        main { max-width: 28rem; margin: 3rem auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 0.75rem; padding: 2rem; box-sizing: border-box; overflow-wrap: anywhere; }
+        h1 { font-size: 1.25rem; margin: 0 0 0.75rem; overflow-wrap: anywhere; }
+        p { font-size: 0.9375rem; line-height: 1.5; color: #334155; margin: 0 0 1.25rem; overflow-wrap: anywhere; }
+        button { background: #0f172a; color: #ffffff; border: 1px solid transparent; border-radius: 0.5rem; min-height: 2.75rem; padding: 0.625rem 1.25rem; font-size: 0.9375rem; font-weight: 600; cursor: pointer; }
         button:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
         .meta { font-size: 0.8125rem; color: #64748b; }
     </style>
@@ -408,7 +411,7 @@ final class GuestResumeController
             <input type="hidden" name="_token" value="{$csrf}">
             <button type="submit">Continue to form</button>
         </form>
-        <p class="meta" style="margin-top: 1.25rem; margin-bottom: 0;">This link expires at {$expires} and can only be used once.</p>
+        <p class="meta" style="margin-top: 1.25rem; margin-bottom: 0;">This link expires on <time datetime="{$expires}">{$readableExpires}</time> and can only be used once.</p>
     </main>
 </body>
 </html>
@@ -417,11 +420,13 @@ HTML;
 
     private function renderInvalidHtml(string $message): string
     {
-        $escaped = htmlspecialchars($message, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+        $escape = static fn (string $value): string => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+        $lang = $escape(str_replace('_', '-', app()->getLocale()));
+        $escaped = $escape($message);
 
         return <<<HTML
 <!DOCTYPE html>
-<html lang="en">
+<html lang="{$lang}">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -429,10 +434,11 @@ HTML;
     <meta name="robots" content="noindex, nofollow">
     <title>Resume link unavailable</title>
     <style>
+        *, *::before, *::after { box-sizing: border-box; }
         body { font-family: system-ui, -apple-system, sans-serif; margin: 0; padding: 2rem; background: #f8fafc; color: #0f172a; }
-        main { max-width: 28rem; margin: 3rem auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 0.75rem; padding: 2rem; }
-        h1 { font-size: 1.25rem; margin: 0 0 0.75rem; }
-        p { font-size: 0.9375rem; line-height: 1.5; color: #334155; margin: 0; }
+        main { max-width: 28rem; margin: 3rem auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 0.75rem; padding: 2rem; box-sizing: border-box; overflow-wrap: anywhere; }
+        h1 { font-size: 1.25rem; margin: 0 0 0.75rem; overflow-wrap: anywhere; }
+        p { font-size: 0.9375rem; line-height: 1.5; color: #334155; margin: 0; overflow-wrap: anywhere; }
     </style>
 </head>
 <body>

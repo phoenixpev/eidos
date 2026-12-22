@@ -64,6 +64,9 @@ final class FormSubmissionNotification extends Notification
         public readonly array $bcc = [],
         public readonly ?string $slackChannel = null,
         public readonly array $attachmentNotes = [],
+        public readonly ?string $tenantId = null,
+        public readonly ?string $notificationLogId = null,
+        public readonly bool $preEscaped = true,
     ) {
         if ($this->localeCode !== null && $this->localeCode !== '') {
             $this->locale($this->localeCode);
@@ -247,6 +250,9 @@ final class FormSubmissionNotification extends Notification
      *     inboxUrl: string|null,
      *     viewUrl: string|null,
      *     routeKey: string|null,
+     *     tenantId: string|null,
+     *     notificationLogId: string|null,
+     *     preEscaped: bool,
      * }
      */
     public function toSlackWebhook(object $notifiable): array
@@ -266,6 +272,9 @@ final class FormSubmissionNotification extends Notification
             'inboxUrl' => $this->inboxUrl,
             'viewUrl' => $this->viewUrl,
             'routeKey' => $this->routeKey,
+            'tenantId' => $this->tenantId,
+            'notificationLogId' => $this->notificationLogId,
+            'preEscaped' => $this->preEscaped,
         ];
     }
 
@@ -287,6 +296,9 @@ final class FormSubmissionNotification extends Notification
      *     inboxUrl: string|null,
      *     viewUrl: string|null,
      *     routeKey: string|null,
+     *     tenantId: string|null,
+     *     notificationLogId: string|null,
+     *     preEscaped: bool,
      * }
      */
     public function toTeams(object $notifiable): array
@@ -306,6 +318,9 @@ final class FormSubmissionNotification extends Notification
             'inboxUrl' => $this->inboxUrl,
             'viewUrl' => $this->viewUrl,
             'routeKey' => $this->routeKey,
+            'tenantId' => $this->tenantId,
+            'notificationLogId' => $this->notificationLogId,
+            'preEscaped' => $this->preEscaped,
         ];
     }
 
