@@ -238,7 +238,7 @@ final class CapacityService
                 }
 
                 $snap = $store->snapshot($pool, [$val])[$val] ?? null;
-                $waitlistOpen = $maxWaitlist === null || (($snap?->waitlisted ?? 0) + $qty) <= $maxWaitlist;
+                $waitlistOpen = $maxWaitlist === null || (($snap->waitlisted ?? 0) + $qty) <= $maxWaitlist;
 
                 if (! $waitlistOpen) {
                     throw new CapacityExhaustedException(

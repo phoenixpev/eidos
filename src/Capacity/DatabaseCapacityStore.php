@@ -147,8 +147,7 @@ final class DatabaseCapacityStore implements CapacityStoreContract
             $conn = $this->connection();
             $poolsTable = FormCapacityPool::configuredTable();
             $claimsTable = FormCapacityClaim::configuredTable();
-            $poolRow = $this->ensurePool($pool, $valueStr);
-            $poolId = (int) $poolRow->id;
+            $poolId = $this->ensurePool($pool, $valueStr);
 
             $this->releaseExpiredHoldsForPoolIds([$poolId]);
             $this->releaseActiveHoldForClaimant($poolId, $claimant->ref, 'changed');
@@ -263,9 +262,9 @@ final class DatabaseCapacityStore implements CapacityStoreContract
             $resolved = [];
             foreach ($items as $item) {
                 $valueStr = (string) $item['value'];
-                $poolRow = $this->ensurePool($item['pool'], $valueStr);
+                $poolId = $this->ensurePool($item['pool'], $valueStr);
                 $resolved[] = [
-                    'poolId' => (int) $poolRow->id,
+                    'poolId' => $poolId,
                     'pool' => $item['pool'],
                     'valueStr' => $valueStr,
                     'quantity' => max(1, $item['quantity']),
@@ -314,8 +313,7 @@ final class DatabaseCapacityStore implements CapacityStoreContract
             $conn = $this->connection();
             $poolsTable = FormCapacityPool::configuredTable();
             $claimsTable = FormCapacityClaim::configuredTable();
-            $poolRow = $this->ensurePool($pool, $valueStr);
-            $poolId = (int) $poolRow->id;
+            $poolId = $this->ensurePool($pool, $valueStr);
             $now = CarbonImmutable::now('UTC')->toDateTimeString();
 
             $maxPosition = $conn->table($claimsTable)
@@ -548,7 +546,7 @@ final class DatabaseCapacityStore implements CapacityStoreContract
                 $query->where('tenant_id', $pool->tenantId);
             }
 
-            $poolIds = array_map(static fn (mixed $id): int => (int) $id, $query->pluck('id')->all());
+            $poolIds = array_values(array_map(static fn (mixed $id): int => (int) $id, $query->pluck('id')->all()));
             if ($poolIds === []) {
                 return 0;
             }
@@ -905,15 +903,15 @@ final class DatabaseCapacityStore implements CapacityStoreContract
         }
     }
 
-    private function ensurePool(PoolKey $pool, string $optionValue): object
+    private function ensurePool(PoolKey $pool, string $optionValue): int
     {
         $conn = $this->connection();
         $poolsTable = FormCapacityPool::configuredTable();
         $scopeHash = $pool->scopeHash($optionValue);
 
         $row = $conn->table($poolsTable)->where('scope_hash', $scopeHash)->first();
-        if ($row !== null) {
-            return $row;
+        if ($row !== null && isset($row->id) && is_numeric($row->id)) {
+            return (int) $row->id;
         }
 
         $now = CarbonImmutable::now('UTC')->toDateTimeString();
@@ -931,11 +929,11 @@ final class DatabaseCapacityStore implements CapacityStoreContract
         ]);
 
         $row = $conn->table($poolsTable)->where('scope_hash', $scopeHash)->first();
-        if ($row === null) {
+        if ($row === null || ! isset($row->id) || ! is_numeric($row->id)) {
             throw new \RuntimeException("Failed to create or locate capacity pool [{$pool->key}:{$optionValue}].");
         }
 
-        return $row;
+        return (int) $row->id;
     }
 
     private function dispatchPoolChanged(PoolKey $pool, int $poolId, string $optionValue): void

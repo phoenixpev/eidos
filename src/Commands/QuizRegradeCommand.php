@@ -17,9 +17,11 @@ use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Models\FormSubmission;
 use Eidos\Forms\Quiz\Models\FormQuizAttempt;
+use Eidos\Forms\Quiz\QuestionContext;
 use Eidos\Forms\Quiz\QuestionKey;
 use Eidos\Forms\Quiz\QuizConfig;
 use Eidos\Forms\Quiz\QuizGrader;
+use Eidos\Forms\Quiz\QuizOutcome;
 use Eidos\Forms\Quiz\QuizService;
 use Illuminate\Console\Command;
 use Illuminate\Contracts\Container\Container;
@@ -117,7 +119,7 @@ final class QuizRegradeCommand extends Command
                     $grade = $grader->gradeQuestion(
                         answer: $effectiveValues[$path] ?? null,
                         key: $key,
-                        context: new \Eidos\Forms\Quiz\QuestionContext($path, $formKey, $attempt->id, $effectiveValues, $key, $attempt->tenant_id),
+                        context: new QuestionContext($path, $formKey, $attempt->id, $effectiveValues, $key, $attempt->tenant_id),
                         allowNegative: $quizConfig->allowNegative,
                         kind: $meta['kind'],
                     );
@@ -125,7 +127,7 @@ final class QuizRegradeCommand extends Command
                         'path' => $path,
                         'section' => $meta['section'],
                         'grade' => $grade,
-                        'answered' => $grade->outcome !== \Eidos\Forms\Quiz\QuizOutcome::Unanswered,
+                        'answered' => $grade->outcome !== QuizOutcome::Unanswered,
                     ];
                 }
                 $scored = $grader->score($gradedItems, $quizConfig, $formKey, $attempt->id);

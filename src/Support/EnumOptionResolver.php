@@ -113,13 +113,14 @@ final class EnumOptionResolver
             color: self::resolveColor($case, $filamentInterop, $validateColor),
         );
 
-        if ($translator !== null && self::$cache !== null) {
-            $bucket = self::$cache->offsetExists($translator) ? self::$cache[$translator] : [];
+        if ($translator !== null) {
+            $cache = self::$cache;
+            $bucket = $cache->offsetExists($translator) ? $cache[$translator] : [];
             if (count($bucket) >= self::MAX_CACHE_ENTRIES_PER_CONTAINER) {
                 $bucket = [];
             }
             $bucket[$cacheKey] = $item;
-            self::$cache[$translator] = $bucket;
+            $cache[$translator] = $bucket;
         }
 
         return $item;
@@ -182,7 +183,8 @@ final class EnumOptionResolver
             }
 
             if ($icon instanceof Htmlable) {
-                self::logDevWarning("Htmlable icon returned by [{$case::class}::{$case->name}] was ignored; only string icon names are supported.");
+                $caseClass = $case::class;
+                self::logDevWarning("Htmlable icon returned by [{$caseClass}::{$case->name}] was ignored; only string icon names are supported.");
             }
         }
 
@@ -207,10 +209,12 @@ final class EnumOptionResolver
         }
 
         if ($validateColor && ! self::isValidColor($color)) {
+            $caseClass = $case::class;
+
             throw new InvalidEnumMetadataException(
-                "Invalid color [{$color}] returned by enum case [{$case::class}::{$case->name}].",
+                "Invalid color [{$color}] returned by enum case [{$caseClass}::{$case->name}].",
                 [
-                    'enum' => $case::class,
+                    'enum' => $caseClass,
                     'case' => $case->name,
                     'color' => $color,
                 ],
@@ -235,11 +239,9 @@ final class EnumOptionResolver
             $container = Container::getInstance();
             if ($container->bound('translator')) {
                 $translator = $container->make('translator');
-                if (is_object($translator) && method_exists($translator, 'getLocale')) {
-                    $resolved = $translator->getLocale();
-                    if (is_string($resolved) && trim($resolved) !== '') {
-                        return trim($resolved);
-                    }
+                $resolved = $translator->getLocale();
+                if (trim($resolved) !== '') {
+                    return trim($resolved);
                 }
             }
         } catch (\Throwable) {
@@ -287,9 +289,7 @@ final class EnumOptionResolver
                 return null;
             }
 
-            $translator = $container->make('translator');
-
-            return is_object($translator) ? $translator : null;
+            return $container->make('translator');
         } catch (\Throwable) {
             return null;
         }
@@ -342,9 +342,7 @@ final class EnumOptionResolver
             }
 
             $logger = $container->make('log');
-            if (is_object($logger) && method_exists($logger, 'warning')) {
-                $logger->warning($message);
-            }
+            $logger->warning($message);
         } catch (\Throwable) {
             // Never break option resolution on logging failures.
         }

@@ -47,15 +47,7 @@ class MorphToSelect extends AbstractField
      */
     public function types(array $types): static
     {
-        $validated = [];
-        foreach ($types as $type) {
-            if (! $type instanceof Type) {
-                throw new InvalidFieldConfigurationException("MorphToSelect [{$this->name}] types() expects instances of MorphToSelect\\Type.");
-            }
-            $validated[] = $type;
-        }
-
-        $this->types = $validated;
+        $this->types = $types;
 
         return $this;
     }

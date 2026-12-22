@@ -152,7 +152,7 @@ final class QuizService
                     'respondent_key' => $respondentKey,
                     'attempt_number' => $nextNumber,
                     'seed' => $seed ?? random_int(1, 4_294_967_295),
-                    'drawn_questions' => array_values($drawnQuestions),
+                    'drawn_questions' => $drawnQuestions,
                     'locked_answers' => [],
                     'status' => 'in_progress',
                     'started_at' => $now,
@@ -287,9 +287,7 @@ final class QuizService
         }
 
         foreach ($locked as $questionPath => $entry) {
-            if (is_array($entry) && array_key_exists('answer', $entry)) {
-                $values[$questionPath] = $entry['answer'];
-            }
+            $values[$questionPath] = $entry['answer'];
         }
 
         return $values;
@@ -389,7 +387,7 @@ final class QuizService
             formKey: $formKey,
             attemptId: $attempt?->id,
             respondentKey: $attempt?->respondent_key,
-            attemptNumber: $attempt?->attempt_number ?? 1,
+            attemptNumber: $attempt->attempt_number ?? 1,
             tenantId: $tenantId,
             context: $context,
         ));

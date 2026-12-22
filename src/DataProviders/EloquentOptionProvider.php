@@ -319,7 +319,7 @@ final readonly class EloquentOptionProvider implements OptionProviderContract
 
         $dependencies = $query->dependencies !== []
             ? $query->dependencies
-            : ($context?->dependencies ?? []);
+            : ($context->dependencies ?? []);
 
         $model = new $this->modelClass;
         $valueColumn = $this->resolveValueColumn($model);
@@ -614,7 +614,7 @@ final readonly class EloquentOptionProvider implements OptionProviderContract
                 }
 
                 $leafColumn = array_pop($segments);
-                if ($leafColumn === null || $segments === []) {
+                if ($segments === []) {
                     continue;
                 }
                 $relationChain = implode('.', $segments);
@@ -875,8 +875,10 @@ final readonly class EloquentOptionProvider implements OptionProviderContract
 
         foreach ($relations as $relationName) {
             if (! method_exists($current, $relationName)) {
+                $currentClass = $current::class;
+
                 throw new InvalidOptionProviderException(
-                    "Model [{$current::class}] does not define relation [{$relationName}]."
+                    "Model [{$currentClass}] does not define relation [{$relationName}]."
                 );
             }
 
@@ -887,15 +889,19 @@ final readonly class EloquentOptionProvider implements OptionProviderContract
                 || $reflection->getNumberOfRequiredParameters() > 0
                 || $reflection->getDeclaringClass()->getName() === Model::class
             ) {
+                $currentClass = $current::class;
+
                 throw new InvalidOptionProviderException(
-                    "Method [{$current::class}::{$relationName}] is not a valid Eloquent relation."
+                    "Method [{$currentClass}::{$relationName}] is not a valid Eloquent relation."
                 );
             }
 
             $relation = $current->{$relationName}();
             if (! $relation instanceof Relation) {
+                $currentClass = $current::class;
+
                 throw new InvalidOptionProviderException(
-                    "Method [{$current::class}::{$relationName}] must return an Eloquent Relation."
+                    "Method [{$currentClass}::{$relationName}] must return an Eloquent Relation."
                 );
             }
 

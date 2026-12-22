@@ -23,7 +23,7 @@ final readonly class CompleteUploadRequest
         public ?int $maxFileSizeBytes = null,
         public ?string $checksumAlgorithm = null,
     ) {
-        $this->parts = array_values($parts);
-        $this->acceptedTypes = array_values($acceptedTypes);
+        $this->parts = $parts;
+        $this->acceptedTypes = $acceptedTypes;
     }
 }

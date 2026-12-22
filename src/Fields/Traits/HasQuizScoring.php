@@ -128,7 +128,7 @@ trait HasQuizScoring
      */
     public function gradeUsing(Closure|string|QuestionGraderContract $grader): static
     {
-        if (is_string($grader) && (! class_exists($grader) || ! is_a($grader, QuestionGraderContract::class, true))) {
+        if (is_string($grader) && (! class_exists($grader) || ! (new \ReflectionClass($grader))->implementsInterface(QuestionGraderContract::class))) {
             throw new \InvalidArgumentException("Question grader [{$grader}] must implement QuestionGraderContract.");
         }
 

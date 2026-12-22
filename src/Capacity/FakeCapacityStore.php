@@ -314,8 +314,10 @@ final class FakeCapacityStore implements CapacityStoreContract
             return null;
         }
 
-        $this->claims[$head['id']]['status'] = 'confirmed';
-        $this->claims[$head['id']]['waitlistPosition'] = null;
+        $existing = $this->claims[$head['id']];
+        $existing['status'] = 'confirmed';
+        $existing['waitlistPosition'] = null;
+        $this->claims[$head['id']] = $existing;
 
         return new CapacityClaim(
             id: $head['id'],

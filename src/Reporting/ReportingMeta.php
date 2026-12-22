@@ -53,7 +53,7 @@ final readonly class ReportingMeta implements JsonSerializable
             max: $scale->max(),
             reverseScored: $reverseScored,
             construct: $construct,
-            exclude: array_values($exclude),
+            exclude: $exclude,
             points: $scale->defaultLabels(),
         );
     }
@@ -100,7 +100,7 @@ final readonly class ReportingMeta implements JsonSerializable
             max: $max,
             reverseScored: $reverseScored,
             construct: $construct,
-            exclude: array_values($exclude),
+            exclude: $exclude,
             points: $points,
         );
     }

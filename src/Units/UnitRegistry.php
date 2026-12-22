@@ -348,22 +348,24 @@ final class UnitRegistry
             ['st', 'mass', 6.35029318, 0.0, 'st', 'stones'],
 
             // Volume (base: l)
-            ['ml', 'volume', 0.001, 0.0, 'ml', 'millilitres'],
-            ['cl', 'volume', 0.01, 0.0, 'cl', 'centilitres'],
-            ['l', 'volume', 1.0, 0.0, 'l', 'litres'],
+            ['ml', 'volume', 0.001, 0.0, 'mL', 'millilitres'],
+            ['cl', 'volume', 0.01, 0.0, 'cL', 'centilitres'],
+            ['l', 'volume', 1.0, 0.0, 'L', 'litres'],
             ['m3', 'volume', 1000.0, 0.0, 'm³', 'cubic metres'],
-            ['tsp', 'volume', 0.00492892159375, 0.0, 'tsp', 'teaspoons'],
-            ['tbsp', 'volume', 0.01478676478125, 0.0, 'tbsp', 'tablespoons'],
-            ['fl_oz', 'volume', 0.0295735295625, 0.0, 'fl oz', 'fluid ounces'],
-            ['cup', 'volume', 0.2365882365, 0.0, 'cup', 'cups'],
-            ['pt', 'volume', 0.473176473, 0.0, 'pt', 'pints'],
-            ['qt', 'volume', 0.946352946, 0.0, 'qt', 'quarts'],
-            ['gal', 'volume', 3.785411784, 0.0, 'gal', 'gallons'],
+            ['tsp', 'volume', 0.00492892159375, 0.0, 'tsp', 'US teaspoons'],
+            ['tbsp', 'volume', 0.01478676478125, 0.0, 'tbsp', 'US tablespoons'],
+            ['fl_oz', 'volume', 0.0295735295625, 0.0, 'fl oz', 'US fluid ounces'],
+            ['cup', 'volume', 0.2365882365, 0.0, 'cup', 'US cups'],
+            ['pt', 'volume', 0.473176473, 0.0, 'pt', 'US pints'],
+            ['qt', 'volume', 0.946352946, 0.0, 'qt', 'US quarts'],
+            ['gal', 'volume', 3.785411784, 0.0, 'gal', 'US gallons'],
+            ['imp_pt', 'volume', 0.56826125, 0.0, 'imp pt', 'imperial pints'],
+            ['imp_gal', 'volume', 4.54609, 0.0, 'imp gal', 'imperial gallons'],
 
             // Temperature (base: K)
             ['K', 'temperature', 1.0, 0.0, 'K', 'kelvin'],
             ['C', 'temperature', 1.0, 273.15, '°C', 'degrees Celsius'],
-            ['F', 'temperature', 5.0 / 9.0, (459.67 * 5.0) / 9.0, '°F', 'degrees Fahrenheit'],
+            ['F', 'temperature', 0.5555555555555556, 255.37222222222223, '°F', 'degrees Fahrenheit'],
 
             // Area (base: m2)
             ['mm2', 'area', 0.000001, 0.0, 'mm²', 'square millimetres'],
@@ -374,17 +376,18 @@ final class UnitRegistry
             ['in2', 'area', 0.00064516, 0.0, 'in²', 'square inches'],
             ['ft2', 'area', 0.09290304, 0.0, 'ft²', 'square feet'],
             ['yd2', 'area', 0.83612736, 0.0, 'yd²', 'square yards'],
-            ['acre', 'area', 4046.8564224, 0.0, 'ac', 'acres'],
+            ['ac', 'area', 4046.8564224, 0.0, 'ac', 'acres'],
             ['mi2', 'area', 2589988.110336, 0.0, 'mi²', 'square miles'],
 
             // Speed (base: m/s)
             ['m/s', 'speed', 1.0, 0.0, 'm/s', 'metres per second'],
-            ['km/h', 'speed', 1.0 / 3.6, 0.0, 'km/h', 'kilometres per hour'],
+            ['km/h', 'speed', 0.2777777777777778, 0.0, 'km/h', 'kilometres per hour'],
             ['mph', 'speed', 0.44704, 0.0, 'mph', 'miles per hour'],
-            ['kn', 'speed', 1852.0 / 3600.0, 0.0, 'kn', 'knots'],
             ['ft/s', 'speed', 0.3048, 0.0, 'ft/s', 'feet per second'],
+            ['kn', 'speed', 0.5144444444444445, 0.0, 'kn', 'knots'],
 
             // Data (base: B)
+            ['b', 'data', 0.125, 0.0, 'b', 'bits'],
             ['B', 'data', 1.0, 0.0, 'B', 'bytes'],
             ['KB', 'data', 1000.0, 0.0, 'KB', 'kilobytes'],
             ['MB', 'data', 1000000.0, 0.0, 'MB', 'megabytes'],
@@ -406,13 +409,14 @@ final class UnitRegistry
 
         $map = [];
         foreach ($defs as [$key, $dimension, $factor, $offset, $symbol, $label]) {
+            $labelSlug = str_replace('/', '_', $key);
             $map[$dimension][$key] = new UnitDefinition(
                 key: $key,
                 dimension: $dimension,
                 factor: $factor,
                 offset: $offset,
                 symbol: $symbol,
-                labelKey: "form-builder::form-builder.units.{$dimension}.{$key}",
+                labelKey: "form-builder::units.{$labelSlug}",
                 label: $label,
             );
         }

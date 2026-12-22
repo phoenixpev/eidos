@@ -421,7 +421,7 @@ class UnitNumberInput extends AbstractField implements ContextualNormalizesWireV
     /**
      * @param  array{value: int|float, unit: ?string}|null  $spec
      */
-    private function resolveBoundCanonical(?array $spec, string $storageUnit, UnitRegistry $registry): int|float|null
+    private function resolveBoundCanonical(?array $spec, string $storageUnit, UnitRegistry $registry): ?float
     {
         if ($spec === null) {
             return null;

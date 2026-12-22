@@ -106,7 +106,7 @@ final class EnforceFormTimers
         }
 
         $registry = $container->make(FormBuilderRegistry::class);
-        if (! $registry instanceof FormBuilderRegistry || ! $registry->hasForm($formKey)) {
+        if (! $registry->hasForm($formKey)) {
             return true;
         }
 

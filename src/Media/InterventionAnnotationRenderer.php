@@ -22,9 +22,7 @@ final class InterventionAnnotationRenderer implements AnnotationRendererContract
 
     public static function isAvailable(): bool
     {
-        $managerClass = 'Intervention\\Image\\ImageManager';
-
-        return class_exists($managerClass);
+        return self::resolveOptionalClass('Intervention\\Image\\ImageManager') !== null;
     }
 
     public function render(
@@ -106,13 +104,14 @@ final class InterventionAnnotationRenderer implements AnnotationRendererContract
         }
 
         try {
-            $managerClass = 'Intervention\\Image\\ImageManager';
-            $driverClass = strtolower(trim($this->driver)) === 'imagick'
+            $managerClass = self::resolveOptionalClass('Intervention\\Image\\ImageManager');
+            $driverName = strtolower(trim($this->driver)) === 'imagick'
                 ? 'Intervention\\Image\\Drivers\\Imagick\\Driver'
                 : 'Intervention\\Image\\Drivers\\Gd\\Driver';
+            $driverClass = self::resolveOptionalClass($driverName);
 
-            if (! class_exists($managerClass) || ! class_exists($driverClass)) {
-                throw AnnotationRenderFailedException::missingDependency("Intervention driver [{$driverClass}] is not available.");
+            if ($managerClass === null || $driverClass === null) {
+                throw AnnotationRenderFailedException::missingDependency("Intervention driver [{$driverName}] is not available.");
             }
 
             $driverInstance = (new ReflectionClass($driverClass))->newInstance();
@@ -154,5 +153,13 @@ final class InterventionAnnotationRenderer implements AnnotationRendererContract
         } catch (Throwable $exception) {
             throw AnnotationRenderFailedException::renderError('intervention_failed', 'Failed to render annotations with Intervention Image.', $exception);
         }
+    }
+
+    /**
+     * @return class-string|null
+     */
+    private static function resolveOptionalClass(string $class): ?string
+    {
+        return class_exists($class) ? $class : null;
     }
 }

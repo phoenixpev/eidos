@@ -30,7 +30,7 @@ final class StackFileScanner implements FileScannerContract
             throw new InvalidArgumentException("Unsupported StackFileScanner strategy [{$this->strategy}]. Expected 'any_infected'.");
         }
 
-        $this->scanners = array_values($scanners);
+        $this->scanners = $scanners;
     }
 
     public function name(): string
