@@ -3484,8 +3484,8 @@ final class TestableForm
             }
         }
 
-        if (is_array($countFrom) && isset($countFrom['source']) && is_string($countFrom['source'])) {
-            $source = $countFrom['source'];
+        if (is_array($countFrom) && isset($countFrom['field']) && is_string($countFrom['field'])) {
+            $source = $countFrom['field'];
             $sourceFound = $this->locateFieldInSchema($source);
             $effectiveSource = ($sourceFound !== null && ! $sourceFound['visible'])
                 ? null
