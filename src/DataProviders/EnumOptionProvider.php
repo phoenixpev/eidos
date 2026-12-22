@@ -5,11 +5,10 @@ declare(strict_types=1);
 namespace Eidos\Forms\DataProviders;
 
 use BackedEnum;
-use Eidos\Forms\Contracts\HasColor;
-use Eidos\Forms\Contracts\HasDescription;
-use Eidos\Forms\Contracts\HasIcon;
-use Eidos\Forms\Contracts\HasLabel;
+use Closure;
 use Eidos\Forms\Contracts\OptionProviderContract;
+use Eidos\Forms\Enums\EnumSort;
+use Eidos\Forms\Support\EnumOptionResolver;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 
@@ -17,13 +16,105 @@ final readonly class EnumOptionProvider implements OptionProviderContract
 {
     /**
      * @param  class-string<BackedEnum>  $enumClass
+     * @param  list<BackedEnum>|null  $only
+     * @param  list<BackedEnum>  $except
+     * @param  (Closure(BackedEnum, OptionContext): bool)|null  $when
      */
     public function __construct(
         private string $enumClass,
+        private ?array $only = null,
+        private array $except = [],
+        private ?Closure $when = null,
+        private EnumSort $sort = EnumSort::Definition,
+        private bool $strictMetadata = false,
     ) {
         if (! enum_exists($this->enumClass) || ! is_subclass_of($this->enumClass, BackedEnum::class)) {
             throw new InvalidArgumentException("Enum class [{$this->enumClass}] must be a BackedEnum.");
         }
+
+        if ($this->only !== null) {
+            $this->assertValidCases($this->only, 'only');
+        }
+
+        if ($this->except !== []) {
+            $this->assertValidCases($this->except, 'except');
+        }
+    }
+
+    /**
+     * @param  class-string<BackedEnum>  $enumClass
+     */
+    public static function for(string $enumClass): self
+    {
+        return new self(
+            enumClass: $enumClass,
+            strictMetadata: true,
+        );
+    }
+
+    /**
+     * @param  list<BackedEnum>  $cases
+     */
+    public function only(array $cases): self
+    {
+        return new self(
+            enumClass: $this->enumClass,
+            only: array_values($cases),
+            except: $this->except,
+            when: $this->when,
+            sort: $this->sort,
+            strictMetadata: $this->strictMetadata,
+        );
+    }
+
+    /**
+     * @param  list<BackedEnum>  $cases
+     */
+    public function except(array $cases): self
+    {
+        return new self(
+            enumClass: $this->enumClass,
+            only: $this->only,
+            except: array_values($cases),
+            when: $this->when,
+            sort: $this->sort,
+            strictMetadata: $this->strictMetadata,
+        );
+    }
+
+    /**
+     * @param  Closure(BackedEnum, OptionContext): bool  $predicate
+     */
+    public function when(Closure $predicate): self
+    {
+        return new self(
+            enumClass: $this->enumClass,
+            only: $this->only,
+            except: $this->except,
+            when: $predicate,
+            sort: $this->sort,
+            strictMetadata: $this->strictMetadata,
+        );
+    }
+
+    public function sortBy(EnumSort $sort): self
+    {
+        return new self(
+            enumClass: $this->enumClass,
+            only: $this->only,
+            except: $this->except,
+            when: $this->when,
+            sort: $sort,
+            strictMetadata: $this->strictMetadata,
+        );
+    }
+
+    /**
+     * @return class-string<BackedEnum>
+     */
+    public function getEnumClass(): string
+    {
+        return $this->enumClass;
     }
 
     public function search(OptionQuery $query): OptionCollection
@@ -31,15 +122,31 @@ final readonly class EnumOptionProvider implements OptionProviderContract
         $page = max(1, $query->page);
         $perPage = max(1, $query->perPage);
         $needle = Str::lower(trim($query->search));
+        $context = $query->context ?? new OptionContext(
+            dependencies: $query->dependencies,
+            locale: $query->locale,
+        );
+        $locale = $query->locale ?? $context->locale;
 
         $items = [];
         foreach ($this->enumClass::cases() as $case) {
-            $item = $this->toOptionItem($case);
+            if (! $this->isCaseAllowed($case, $context)) {
+                continue;
+            }
+
+            $item = $this->toOptionItem($case, $locale);
             if ($needle !== '' && ! $this->matchesSearch($item, $needle)) {
                 continue;
             }
 
             $items[] = $item;
+        }
+
+        if ($this->sort === EnumSort::Label) {
+            usort(
+                $items,
+                static fn (OptionItem $a, OptionItem $b): int => strcasecmp($a->label, $b->label) ?: strcmp($a->label, $b->label),
+            );
         }
 
         $total = count($items);
@@ -72,12 +179,12 @@ final readonly class EnumOptionProvider implements OptionProviderContract
 
         foreach ($values as $value) {
             $case = $this->matchCase($value);
-            if ($case === null || array_key_exists($case->value, $seen)) {
+            if ($case === null || ! $this->isCaseAllowed($case, $context) || array_key_exists($case->value, $seen)) {
                 continue;
             }
 
             $seen[$case->value] = true;
-            $resolved[] = $this->toOptionItem($case);
+            $resolved[] = $this->toOptionItem($case, $context->locale);
         }
 
         return $resolved;
@@ -89,7 +196,8 @@ final readonly class EnumOptionProvider implements OptionProviderContract
     public function validateValues(array $values, OptionContext $context): bool
     {
         foreach ($values as $value) {
-            if ($this->matchCase($value) === null) {
+            $case = $this->matchCase($value);
+            if ($case === null || ! $this->isCaseAllowed($case, $context)) {
                 return false;
             }
         }
@@ -97,15 +205,38 @@ final readonly class EnumOptionProvider implements OptionProviderContract
         return true;
     }
 
-    private function toOptionItem(BackedEnum $case): OptionItem
+    private function toOptionItem(BackedEnum $case, ?string $locale): OptionItem
     {
-        return new OptionItem(
-            value: $case->value,
-            label: $case instanceof HasLabel ? $case->getLabel() : Str::headline($case->name),
-            description: $case instanceof HasDescription ? $case->getDescription() : null,
-            icon: $case instanceof HasIcon ? $case->getIcon() : null,
-            color: $case instanceof HasColor ? $case->getColor() : null,
-        );
+        return EnumOptionResolver::resolve($case, $locale, validateColor: $this->strictMetadata);
+    }
+
+    private function isCaseAllowed(BackedEnum $case, OptionContext $context): bool
+    {
+        if ($this->only !== null && ! in_array($case, $this->only, true)) {
+            return false;
+        }
+
+        if ($this->except !== [] && in_array($case, $this->except, true)) {
+            return false;
+        }
+
+        if ($this->when !== null && ! ($this->when)($case, $context)) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * @param  list<BackedEnum>  $cases
+     */
+    private function assertValidCases(array $cases, string $method): void
+    {
+        foreach ($cases as $case) {
+            if (! ($case instanceof $this->enumClass)) {
+                throw new InvalidArgumentException("EnumOptionProvider::{$method}() expects cases of [{$this->enumClass}].");
+            }
+        }
     }
 
     private function matchesSearch(OptionItem $item, string $needle): bool

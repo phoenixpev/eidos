@@ -94,4 +94,32 @@ enum FormErrorCode: string
     case TeamsConnectorRetired = 'teams_connector_retired';
     case TeamsPayloadTooLarge = 'teams_payload_too_large';
     case InvalidDestinationConfig = 'invalid_destination_config';
+
+    // Wave 4E — E07 Additional Fields
+    case AddressNotFound = 'address_not_found';
+    case AddressProviderUnavailable = 'address_provider_unavailable';
+    case GeocoderUnavailable = 'geocoder_unavailable';
+    case PaymentAlreadyConsumed = 'payment_already_consumed';
+    case PaymentInProgress = 'payment_in_progress';
+    case PaymentGatewayError = 'payment_gateway_error';
+    case MorphTypeInvalid = 'morph_type_invalid';
+
+    // Wave 4E — E08 Resumable Uploads, Capture & Annotation
+    case UploadIncomplete = 'upload_incomplete';
+    case SessionNotActive = 'session_not_active';
+    case PartsMissing = 'parts_missing';
+    case PartSizeInvalid = 'part_size_invalid';
+    case AnnotationRenderFailed = 'annotation_render_failed';
+
+    // Wave 4E — E09 Surveys, Quizzes, Capacity & Timers
+    case AlreadyExpired = 'already_expired';
+    case NoAttemptsLeft = 'no_attempts_left';
+    case RetryLater = 'retry_later';
+    case AlreadyChecked = 'already_checked';
+    case AttemptClosed = 'attempt_closed';
+    case PauseLimit = 'pause_limit';
+    case NotRunning = 'not_running';
+    case NotPaused = 'not_paused';
+    case PauseBudgetExhausted = 'pause_budget_exhausted';
+    case ExtensionsExhausted = 'extensions_exhausted';
 }
