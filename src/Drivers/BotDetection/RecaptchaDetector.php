@@ -416,7 +416,11 @@ final class RecaptchaDetector implements ChallengeableBotDetectorContract
         }
 
         $maxAge = $this->positiveInt($effective['max_token_age_seconds'] ?? null, self::DEFAULT_MAX_TOKEN_AGE_SECONDS);
-        if ($createTime !== null && $createTime !== '' && $this->isTimestampStale($createTime, $maxAge)) {
+        if ($createTime === null || $createTime === '') {
+            return BotVerdict::fail($this->name, 'recaptcha', 'recaptcha.challenge_ts_missing', hard: true, meta: $meta, action: $actualAction, extraReasons: $prefixedGoogleReasons);
+        }
+
+        if ($this->isTimestampStale($createTime, $maxAge)) {
             return BotVerdict::fail($this->name, 'recaptcha', 'recaptcha.token_stale', hard: false, meta: $meta, action: $actualAction, extraReasons: $prefixedGoogleReasons);
         }
 

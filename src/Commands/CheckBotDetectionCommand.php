@@ -117,7 +117,8 @@ final class CheckBotDetectionCommand extends Command
                 continue;
             }
 
-            $this->warn("[{$name}] Unexpected probe outcome [{$verdict->outcome->value}] ({$reason}).");
+            $this->error("[{$name}] Unexpected probe outcome [{$verdict->outcome->value}] ({$reason}).");
+            $hasFailure = true;
         }
 
         if ($checkedCount === 0 && ! $hasFailure && $selected === null) {

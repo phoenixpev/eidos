@@ -7,6 +7,7 @@ namespace Eidos\Forms\Drivers\Moderation;
 use BackedEnum;
 use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\ModeratorContract;
+use Eidos\Forms\Contracts\PiiCategoryContract;
 use Eidos\Forms\Events\ModerationProviderFailed;
 use Eidos\Forms\Moderation\FieldModerationConfig;
 use Eidos\Forms\Moderation\ModerationAction;
@@ -16,6 +17,7 @@ use Eidos\Forms\Moderation\ModerationFlag;
 use Eidos\Forms\Moderation\ModerationInput;
 use Eidos\Forms\Moderation\ModerationOutcome;
 use Eidos\Forms\Moderation\ModerationResult;
+use Eidos\Forms\Privacy\Sensitivity;
 use Eidos\Forms\Support\TenantContext;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Events\Dispatcher as EventDispatcher;
@@ -139,10 +141,13 @@ final class ModerationManager extends Manager
             }
         }
 
+        $maxChars = $this->config->get('form-builder.moderation.max_chars', WordlistModerator::DEFAULT_MAX_CHARS);
+
         return new WordlistModerator(
             path: $path,
             allow: $allow,
             fallbackLocale: $fallbackLocale,
+            maxChars: is_numeric($maxChars) && (int) $maxChars > 0 ? (int) $maxChars : WordlistModerator::DEFAULT_MAX_CHARS,
         );
     }
 
@@ -191,10 +196,13 @@ final class ModerationManager extends Manager
     /**
      * Determine whether a field must be excluded from remote moderation providers.
      *
-     * Relies strictly on FieldContract security accessors and HasPrivacy::getPiiCategory()
+     * Relies on FieldContract security accessors, all categories from getPiiCategories()
+     * (plus container-inherited categories when provided), and Sensitivity::Special
      * so sensitive/encrypted/redacted/special-category values never leave the server.
+     *
+     * @param  list<PiiCategoryContract>  $inheritedCategories
      */
-    public function isExcludedFromRemote(FieldContract $field): bool
+    public function isExcludedFromRemote(FieldContract $field, array $inheritedCategories = []): bool
     {
         if (method_exists($field, 'allowsRemoteModeration') && $field->allowsRemoteModeration() === true) {
             return false;
@@ -221,45 +229,82 @@ final class ModerationManager extends Manager
             return true;
         }
 
-        if (! method_exists($field, 'getPiiCategory')) {
-            return false;
+        $notPii = method_exists($field, 'isNotPii') && $field->isNotPii() === true;
+        /** @var list<mixed> $categories */
+        $categories = [];
+
+        if (method_exists($field, 'getPiiCategories')) {
+            $rawCategories = $field->getPiiCategories();
+            if (is_array($rawCategories)) {
+                $categories = array_values($rawCategories);
+            }
         }
 
-        $category = $field->getPiiCategory();
-        if ($category === null) {
-            return false;
+        if ($categories === [] && method_exists($field, 'getPiiCategory')) {
+            $single = $field->getPiiCategory();
+            if ($single !== null) {
+                $categories[] = $single;
+            }
         }
 
-        $categoryValue = strtolower($category instanceof BackedEnum
-            ? (string) $category->value
-            : (is_string($category) ? $category : ''));
-
-        if ($categoryValue === '') {
-            return false;
+        if (! $notPii && $inheritedCategories !== []) {
+            foreach ($inheritedCategories as $inherited) {
+                $categories[] = $inherited;
+            }
         }
 
-        if (in_array('pii:'.$categoryValue, $excludes, true)) {
-            return true;
-        }
+        foreach ($categories as $category) {
+            if ($category === null) {
+                continue;
+            }
 
-        // Handle singular/plural alias between existing PiiCategory::Credential ('credential') and spec ('pii:credentials').
-        if ($categoryValue === 'credential' && in_array('pii:credentials', $excludes, true)) {
-            return true;
-        }
+            $rawKey = match (true) {
+                $category instanceof PiiCategoryContract => $category->key(),
+                $category instanceof BackedEnum => (string) $category->value,
+                is_string($category) => $category,
+                default => '',
+            };
 
-        if ($categoryValue === 'credentials' && in_array('pii:credential', $excludes, true)) {
-            return true;
-        }
+            $categoryValue = strtolower(trim($rawKey));
+            if ($categoryValue === '') {
+                continue;
+            }
 
-        if (in_array('sensitivity:special', $excludes, true)) {
-            if (in_array($categoryValue, self::SPECIAL_PII_VALUES, true)) {
+            if (in_array('pii:'.$categoryValue, $excludes, true)) {
                 return true;
             }
 
-            if (is_object($category) && method_exists($category, 'sensitivity')) {
-                $sensitivity = $category->sensitivity();
-                if ($sensitivity instanceof BackedEnum && strtolower((string) $sensitivity->value) === 'special') {
+            // Handle singular/plural alias between existing PiiCategory::Credential ('credential') and spec ('pii:credentials').
+            if ($categoryValue === 'credential' && in_array('pii:credentials', $excludes, true)) {
+                return true;
+            }
+
+            if ($categoryValue === 'credentials' && in_array('pii:credential', $excludes, true)) {
+                return true;
+            }
+
+            if (in_array('sensitivity:special', $excludes, true)) {
+                if (in_array($categoryValue, self::SPECIAL_PII_VALUES, true)) {
                     return true;
+                }
+
+                if ($category instanceof PiiCategoryContract) {
+                    if ($category->sensitivity() === Sensitivity::Special) {
+                        return true;
+                    }
+
+                    continue;
+                }
+
+                if (is_object($category) && method_exists($category, 'sensitivity')) {
+                    $sensitivity = $category->sensitivity();
+                    if ($sensitivity === Sensitivity::Special) {
+                        return true;
+                    }
+
+                    if ($sensitivity instanceof BackedEnum && strtolower((string) $sensitivity->value) === 'special') {
+                        return true;
+                    }
                 }
             }
         }
@@ -297,7 +342,7 @@ final class ModerationManager extends Manager
 
         $remoteAllowed = $context->allowRemote
             && (! $context->isPrecognition || $effectiveConfig->liveRemote)
-            && ! $this->isExcludedFromRemote($field);
+            && ! $this->isExcludedFromRemote($field, $context->inheritedPiiCategories);
 
         $input = new ModerationInput(
             text: $text,
@@ -389,7 +434,7 @@ final class ModerationManager extends Manager
     private function runWithCache(ModeratorContract $moderator, ModerationInput $input): ModerationResult
     {
         $ttl = $this->cacheTtlSeconds();
-        if ($this->faking || $ttl <= 0 || ! $this->container->bound(CacheRepository::class)) {
+        if ($this->faking || ! $moderator->isRemote() || $ttl <= 0 || ! $this->container->bound(CacheRepository::class)) {
             return $moderator->moderate($input);
         }
 
@@ -421,21 +466,21 @@ final class ModerationManager extends Manager
 
     private function cacheTtlSeconds(): int
     {
-        $value = $this->config->get('form-builder.moderation.cache_ttl', 86400);
+        $value = $this->config->get('form-builder.moderation.cache_ttl', 300);
 
-        return is_numeric($value) ? max(0, (int) $value) : 86400;
+        return is_numeric($value) ? max(0, (int) $value) : 300;
     }
 
     private function onErrorPolicy(): string
     {
-        $policy = $this->config->get('form-builder.moderation.on_error', 'flag');
+        $policy = $this->config->get('form-builder.moderation.on_error', 'allow');
         if (! is_string($policy)) {
-            return 'flag';
+            return 'allow';
         }
 
         $normalized = strtolower(trim($policy));
 
-        return in_array($normalized, ['allow', 'flag', 'block'], true) ? $normalized : 'flag';
+        return in_array($normalized, ['allow', 'flag', 'block'], true) ? $normalized : 'allow';
     }
 
     /**

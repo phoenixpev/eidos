@@ -19,6 +19,7 @@ use Eidos\Forms\Support\CapabilityAllowlistCollector;
 use Eidos\Forms\Support\TenantContext;
 use Illuminate\Bus\Queueable;
 use Illuminate\Container\Container as IlluminateContainer;
+use Illuminate\Contracts\Queue\ShouldBeEncrypted;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Support\Facades\Log;
 use Throwable;
@@ -28,9 +29,14 @@ use Throwable;
  *
  * Intentionally avoids SerializesModels and stores scalar/plain-array arguments only.
  */
-final class RunSilentDuplicateCheckJob implements ShouldQueue
+final class RunSilentDuplicateCheckJob implements ShouldBeEncrypted, ShouldQueue
 {
     use Queueable;
+
+    /**
+     * @var list<int>
+     */
+    public array $backoff = [10, 30, 60];
 
     /**
      * @param  array<string, mixed>  $values  Normalized plain values keyed by field path.

@@ -31,6 +31,7 @@ use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Manager;
 use LogicException;
@@ -276,6 +277,7 @@ final class BotDetectionManager extends Manager
                     'connect_timeout_ms' => 'connect_timeout_seconds',
                 ],
                 'hcaptcha' => [
+                    'threshold' => 'min_score',
                     'risk_threshold' => 'min_score',
                     'timeout_ms' => 'timeout_seconds',
                     'connect_timeout_ms' => 'connect_timeout_seconds',
@@ -624,44 +626,61 @@ final class BotDetectionManager extends Manager
 
         $steppedUp = false;
         if (
-            $rawStepUp !== null
+            $decision === BotDecision::Challenge
+            && $rawStepUp !== null
             && $stack->stepUpDetector !== null
             && ($rawStepUp['name'] ?? null) === $stack->stepUpDetector
         ) {
-            $stepUpResult = $this->evaluateStepUp($stack, $rawStepUp, $context);
-            $verdicts[] = $stepUpResult;
-
-            if ($stepUpResult->outcome === BotOutcome::Error && $stepUpResult->error === BotErrorKind::Misconfigured) {
-                $this->reportException(BotDetectionMisconfiguredException::forDetector(
-                    $stepUpResult->detector,
-                    $stepUpResult->primaryReason() ?? 'misconfigured',
-                ));
-
-                return $this->finalizeResult(
-                    decision: BotDecision::Block,
-                    verdicts: $verdicts,
-                    stack: $stack,
-                    context: $context,
-                    aggregateScore: $aggregateScore,
-                    flagged: false,
-                    degraded: $degraded,
-                    steppedUp: false,
+            $currentAttempts = $this->currentStepUpAttempts($context);
+            if ($currentAttempts > $stack->stepUpMaxAttempts) {
+                $verdicts[] = BotVerdict::fail(
+                    $stack->stepUpDetector,
+                    'stepup',
+                    'stepup.max_attempts',
+                    hard: true,
                 );
-            }
-
-            if ($stepUpResult->outcome === BotOutcome::Error) {
-                if ($stack->failMode === BotFailMode::Open) {
-                    $degraded = true;
-                } else {
-                    $decision = BotDecision::Block;
-                }
-            } elseif ($stepUpResult->outcome === BotOutcome::Pass) {
-                $decision = BotDecision::Allow;
-                $flagged = false;
-                $steppedUp = true;
-            } else {
                 $decision = BotDecision::Block;
                 $flagged = false;
+            } else {
+                $stepUpResult = $this->evaluateStepUp($stack, $rawStepUp, $context);
+                $verdicts[] = $stepUpResult;
+
+                if ($stepUpResult->outcome === BotOutcome::Error && $stepUpResult->error === BotErrorKind::Misconfigured) {
+                    $this->reportException(BotDetectionMisconfiguredException::forDetector(
+                        $stepUpResult->detector,
+                        $stepUpResult->primaryReason() ?? 'misconfigured',
+                    ));
+
+                    return $this->finalizeResult(
+                        decision: BotDecision::Block,
+                        verdicts: $verdicts,
+                        stack: $stack,
+                        context: $context,
+                        aggregateScore: $aggregateScore,
+                        flagged: false,
+                        degraded: $degraded,
+                        steppedUp: false,
+                    );
+                }
+
+                if ($stepUpResult->outcome === BotOutcome::Error) {
+                    if ($stack->failMode === BotFailMode::Open) {
+                        $degraded = true;
+                        $decision = BotDecision::Allow;
+                        $flagged = false;
+                    } else {
+                        $decision = BotDecision::Block;
+                        $flagged = false;
+                    }
+                } elseif ($stepUpResult->outcome === BotOutcome::Pass) {
+                    $decision = BotDecision::Allow;
+                    $flagged = false;
+                    $steppedUp = true;
+                } else {
+                    $this->incrementStepUpAttempts($context);
+                    $decision = BotDecision::Block;
+                    $flagged = false;
+                }
             }
         }
 
@@ -896,8 +915,9 @@ final class BotDetectionManager extends Manager
             $latencyMs = (int) round((hrtime(true) - $started) / 1_000_000);
 
             return BotVerdict::error($entry['name'], $detector->driver(), BotErrorKind::Misconfigured, $detector->driver().'.misconfigured', $latencyMs);
-        } catch (Throwable) {
+        } catch (Throwable $exception) {
             $latencyMs = (int) round((hrtime(true) - $started) / 1_000_000);
+            $this->logDetectorException($entry['name'], $detector->driver(), $exception);
 
             return BotVerdict::error($entry['name'], $detector->driver(), BotErrorKind::Unavailable, $detector->driver().'.unavailable', $latencyMs);
         }
@@ -1182,6 +1202,27 @@ final class BotDetectionManager extends Manager
         return null;
     }
 
+    private function currentStepUpAttempts(BotDetectionContext $context): int
+    {
+        $fingerprint = $context->contextFingerprint;
+        if ($fingerprint === null || $fingerprint === '') {
+            return 0;
+        }
+
+        $cache = $this->cacheRepository();
+        if ($cache === null) {
+            return 0;
+        }
+
+        try {
+            $raw = $cache->get("fb:bot:stepup:{$fingerprint}", 0);
+
+            return is_int($raw) ? max(0, $raw) : (is_numeric($raw) ? max(0, (int) $raw) : 0);
+        } catch (Throwable) {
+            return 0;
+        }
+    }
+
     private function incrementStepUpAttempts(BotDetectionContext $context): int
     {
         $fingerprint = $context->contextFingerprint;
@@ -1201,6 +1242,11 @@ final class BotDetectionManager extends Manager
             $cache->add($key, 0, $ttl);
             $incremented = $cache->increment($key);
             if (is_int($incremented)) {
+                if ($incremented === 1) {
+                    // Guard against TTL loss if the key evicted between add() and increment() on Redis.
+                    $cache->put($key, 1, $ttl);
+                }
+
                 return $incremented;
             }
 
@@ -1360,6 +1406,30 @@ final class BotDetectionManager extends Manager
             return $this->container->make('cache')->store();
         } catch (Throwable) {
             return null;
+        }
+    }
+
+    private function logDetectorException(string $detector, string $driver, Throwable $exception): void
+    {
+        try {
+            if (! $this->container->bound('log')) {
+                return;
+            }
+
+            $channel = $this->config->get('form-builder.bot_detection.telemetry.log_channel');
+            $logContext = [
+                'detector' => $detector,
+                'driver' => $driver,
+                'exception' => $exception::class,
+            ];
+
+            if (is_string($channel) && trim($channel) !== '') {
+                Log::channel(trim($channel))->warning('Bot detector threw an unexpected exception.', $logContext);
+            } else {
+                Log::warning('Bot detector threw an unexpected exception.', $logContext);
+            }
+        } catch (Throwable) {
+            // Logging failures must never mask fail-closed bot decisions.
         }
     }
 
