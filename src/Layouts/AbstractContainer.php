@@ -76,6 +76,11 @@ abstract class AbstractContainer implements ContainerContract
 
     protected ?SoftValidationMode $softValidationMode = null;
 
+    protected bool $shuffleChildren = false;
+
+    /** @var list<string> */
+    protected array $pinnedChildren = [];
+
     abstract public function getComponent(): string;
 
     public function getName(): string
@@ -109,6 +114,30 @@ abstract class AbstractContainer implements ContainerContract
     public function getChildren(): array
     {
         return $this->children;
+    }
+
+    /**
+     * @param  list<string>  $pin
+     */
+    public function shuffleChildren(bool $shuffle = true, array $pin = []): static
+    {
+        $this->shuffleChildren = $shuffle;
+        $this->pinnedChildren = array_values($pin);
+
+        return $this;
+    }
+
+    public function shouldShuffleChildren(): bool
+    {
+        return $this->shuffleChildren;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getPinnedChildren(): array
+    {
+        return $this->pinnedChildren;
     }
 
     public function getPrefix(): ?string

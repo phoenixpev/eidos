@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Eidos\Forms\Layouts;
 
 use Eidos\Forms\Conditions\Condition;
+use Eidos\Forms\Timers\StepTimerConfig;
+use Eidos\Forms\Timers\TimerExpiry;
 use InvalidArgumentException;
 
 final class Step extends AbstractContainer
@@ -17,6 +19,8 @@ final class Step extends AbstractContainer
     protected ?array $columns = null;
 
     protected int $gap = 4;
+
+    protected ?StepTimerConfig $timeLimit = null;
 
     /**
      * @var list<array{
@@ -158,17 +162,53 @@ final class Step extends AbstractContainer
     }
 
     /**
+     * @param  list<int>  $warnAt
+     */
+    public function timeLimit(
+        int $minutes,
+        TimerExpiry $onExpire = TimerExpiry::LockAndAdvance,
+        array $warnAt = [60],
+        ?int $grace = null,
+    ): static {
+        $this->timeLimit = new StepTimerConfig(
+            minutes: $minutes,
+            onExpire: $onExpire,
+            warnAt: $warnAt,
+            grace: $grace,
+        );
+
+        return $this;
+    }
+
+    public function getTimeLimit(): ?StepTimerConfig
+    {
+        return $this->timeLimit;
+    }
+
+    /**
      * @return array<string, mixed>
      */
     protected function containerProps(): array
     {
-        return [
+        $props = [
             'skippable' => $this->skippable,
             'optional' => $this->optional,
             'columns' => $this->columns,
             'gap' => $this->gap,
             'jumpRules' => $this->serializeJumpRules(),
         ];
+
+        if ($this->timeLimit !== null) {
+            $props['timeLimit'] = [
+                'minutes' => $this->timeLimit->minutes,
+                'durationSeconds' => $this->timeLimit->durationSeconds,
+                'onExpire' => $this->timeLimit->onExpire->value,
+                'warnAt' => $this->timeLimit->warnAt,
+                'grace' => $this->timeLimit->grace,
+            ];
+        }
+
+        return $props;
     }
 
     /**
