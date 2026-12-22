@@ -136,8 +136,9 @@ const tree = useTreeOptions({
     currentValue: () => props.modelValue,
     hydratedSelected: () => hydratedSelected.value,
     onUpdateValue: (next) => {
-        if (config.value.multiple && Array.isArray(next) && config.value.maxItems !== null) {
-            if (next.length > config.value.maxItems) {
+        const maxItems = config.value.maxItems;
+        if (config.value.multiple && Array.isArray(next) && typeof maxItems === 'number') {
+            if (next.length > maxItems) {
                 return;
             }
         }
@@ -211,7 +212,7 @@ function nodeHasExpandToggle(node: TreeOptionItem): boolean {
     return Array.isArray(node.children) && node.children.length > 0;
 }
 
-function nodeCheckedState(node: TreeOptionItem): boolean | 'mixed' {
+function nodeCheckedState(node: DeepReadonly<TreeOptionItem>): boolean | 'mixed' {
     return tree.checkedState(node.value);
 }
 
@@ -226,7 +227,7 @@ function nodeAriaChecked(node: TreeOptionItem): 'true' | 'false' | 'mixed' | und
     return state ? 'true' : 'false';
 }
 
-function nodeDataState(node: TreeOptionItem): string {
+function nodeDataState(node: DeepReadonly<TreeOptionItem>): string {
     if (tree.isNodeLoading(node.value)) {
         return 'loading';
     }
@@ -240,7 +241,7 @@ function nodeDataState(node: TreeOptionItem): string {
     return state ? 'checked' : 'unchecked';
 }
 
-function handleNodeSelect(node: TreeOptionItem): void {
+function handleNodeSelect(node: DeepReadonly<TreeOptionItem>): void {
     if (isControlDisabled.value) {
         return;
     }
