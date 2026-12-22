@@ -1,5 +1,9 @@
 import type {
+    ConditionAst,
+    ConditionAstV2,
     ContainerSchema,
+    EvaluationContext,
+    RepeaterRowScope,
     StepEarlyEndState,
     StepJumpRule,
     StepStatus,
@@ -62,6 +66,17 @@ function parseStepJumpRules(raw: unknown): StepJumpRule[] {
     return rules;
 }
 
+export interface StepTransitionOptions {
+    evaluationContext?: (rowScope?: RepeaterRowScope | null) => EvaluationContext;
+    evaluateCondition?: (
+        condition: ConditionAst | ConditionAstV2 | null | undefined,
+        state: Record<string, unknown>,
+        rowScope: RepeaterRowScope | null,
+        defaultWhenNull: boolean,
+        variables: Record<string, unknown>,
+    ) => boolean;
+}
+
 /**
  * Evaluates a single-hop forward step transition from `currentStep`.
  * Parity-locked with PHP `Eidos\Forms\Conditions\StepBranchEvaluator`.
@@ -72,13 +87,18 @@ export function resolveNextStepTransition(
     stepHistory: readonly string[],
     state: Record<string, unknown>,
     variables: Record<string, unknown> = {},
+    options?: StepTransitionOptions,
 ): StepTransitionResult {
     const visibleSet = new Set(visibleSteps.map((step) => step.name));
     const historySet = new Set(stepHistory);
-    const rules = parseStepJumpRules(currentStep.props.jumpRules);
+    const rules = parseStepJumpRules(currentStep.props?.jumpRules);
 
     for (const rule of rules) {
-        const matched = evaluateCondition(rule.when, state, null, false, variables);
+        const matched = options?.evaluateCondition
+            ? options.evaluateCondition(rule.when, state, null, false, variables)
+            : options?.evaluationContext
+              ? evaluateCondition(rule.when, options.evaluationContext(null))
+              : evaluateCondition(rule.when, state, null, false, variables);
         if (!matched) {
             continue;
         }

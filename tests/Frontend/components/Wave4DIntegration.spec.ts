@@ -347,6 +347,7 @@ describe('Wave4DIntegration', () => {
         const banner = wrapper.find('[data-slot="engine-mismatch-banner"]');
         expect(banner.exists()).toBe(true);
         expect(banner.attributes('role')).toBe('alert');
+        expect(banner.find('[data-slot="engine-mismatch-reload"]').exists()).toBe(true);
         expect(wrapper.emitted('engine-mismatch')).toEqual([
             [{ formId: 'wave4d-form', expectedVersion: 2, schemaVersion: 99 }],
         ]);
@@ -434,8 +435,8 @@ describe('Wave4DIntegration', () => {
         expect(wrapper.emitted('resume-superseded')).toEqual([[{ formId: 'wave4d-form' }]]);
     });
 
-    it('hides ActionButton resume_later when guestResume.enabled is false', async () => {
-        const wrapper = track(
+    it('hides ActionButton resume_later when guestResume is disabled or absent', async () => {
+        const disabledWrapper = track(
             mount(FormProvider, {
                 props: {
                     schema: makeSchema({
@@ -454,7 +455,22 @@ describe('Wave4DIntegration', () => {
             }),
         );
         await flush();
-        expect(wrapper.find('[data-form-action="resume_later"]').exists()).toBe(false);
+        expect(disabledWrapper.find('[data-form-action="resume_later"]').exists()).toBe(false);
+
+        const absentWrapper = track(
+            mount(FormProvider, {
+                props: {
+                    schema: makeSchema({
+                        guestResume: undefined,
+                    }),
+                },
+                slots: {
+                    default: () => h(ActionButton, { action: makeAction() }),
+                },
+            }),
+        );
+        await flush();
+        expect(absentWrapper.find('[data-form-action="resume_later"]').exists()).toBe(false);
     });
 
     it('renders FormReferenceDisplay and optional emailed-copy line inside FormReceiptView', async () => {
@@ -711,7 +727,7 @@ describe('Wave4DIntegration', () => {
                                             component: 'calculated',
                                             readonly: true,
                                         }),
-                                        formula: 'qty * price' as unknown as FieldSchema['formula'],
+                                        formula: 'qty * price',
                                         dependsOn: ['qty', 'price'],
                                         format: { kind: 'number', decimals: 2 },
                                         emptyDisplay: '—',
@@ -725,7 +741,7 @@ describe('Wave4DIntegration', () => {
                                             readonly: true,
                                             serverOnly: true,
                                         }),
-                                        formula: null as unknown as FieldSchema['formula'],
+                                        formula: null,
                                     },
                                 ],
                                 meta: {
@@ -771,5 +787,61 @@ describe('Wave4DIntegration', () => {
         });
         expect(runtime.variables?.value.context.tier).toBe('gold');
         expect(runtime.getValue('server_score')).toBe(99);
+    });
+
+    it('renders Calculated fields missing props without crashing and binds nativeAttrs / suppresses required when validationMode is off', async () => {
+        const calcNoProps = makeField({
+            name: 'total',
+            path: 'total',
+            component: 'calculated',
+            label: 'Total',
+            readonly: true,
+            formula: 'qty * 2',
+            dependsOn: ['qty'],
+            format: { kind: 'number', decimals: 2 },
+        });
+        delete (calcNoProps as { props?: Record<string, unknown> }).props;
+
+        const wrapper = track(
+            mount(FormRenderer, {
+                attachTo: document.body,
+                props: {
+                    schema: makeSchema({
+                        id: 'native-off-and-calc',
+                        initialValues: { qty: 3 },
+                        validation: {
+                            mode: 'on_submit',
+                            usePrecognition: false,
+                            endpoint: '',
+                            debounceMs: 300,
+                            validationMode: 'off',
+                        },
+                        schema: [
+                            makeField({
+                                name: 'qty',
+                                path: 'qty',
+                                component: 'text',
+                                label: 'Qty',
+                                required: true,
+                                native: {
+                                    required: true,
+                                    autocomplete: 'off',
+                                    enterkeyhint: 'send',
+                                },
+                            }),
+                            calcNoProps,
+                        ],
+                    }),
+                },
+            }),
+        );
+        await flush();
+
+        const qtyInput = wrapper.find('input[name="qty"]');
+        expect(qtyInput.exists()).toBe(true);
+        expect(qtyInput.attributes('autocomplete')).toBe('off');
+        expect(qtyInput.attributes('enterkeyhint')).toBe('send');
+        expect(qtyInput.attributes('required')).toBeUndefined();
+        expect(wrapper.find('[data-slot="calculated-value"]').text()).toBe('6.00');
     });
 });

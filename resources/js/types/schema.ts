@@ -472,7 +472,7 @@ export interface FieldSchema {
     props: Record<string, unknown>;
     options: OptionItem[];
     remote: RemoteOptionsConfig | null;
-    formula?: FieldFormulaConfig | null;
+    formula?: FieldFormulaConfig | string | null;
     defaultFrom?: FieldDefaultFromConfig | null;
     lookup?: FieldLookupConfig | null;
     createOptionForm?: CreateOptionFormConfig | null;
@@ -956,6 +956,22 @@ export interface FormFlashPayload {
     meta?: FormResponseMeta;
 }
 
+export interface FieldNativeAttrs {
+    required?: boolean;
+    maxlength?: number;
+    minlength?: number;
+    min?: number | string;
+    max?: number | string;
+    step?: number | 'any';
+    pattern?: string;
+    type?: NativeConstraints['type'];
+    inputmode?: NativeConstraints['inputmode'];
+    autocomplete?: string;
+    enterkeyhint?: NonNullable<NativeConstraints['enterkeyhint']>;
+    spellcheck?: boolean;
+    accept?: string;
+}
+
 export interface FieldComponentProps<TValue = unknown> {
     field: FieldSchema;
     modelValue: TValue;
@@ -969,6 +985,7 @@ export interface FieldComponentProps<TValue = unknown> {
     readonly: boolean;
     required: boolean;
     loading: boolean;
+    nativeAttrs?: FieldNativeAttrs;
 }
 
 export interface ApiErrorPayload {

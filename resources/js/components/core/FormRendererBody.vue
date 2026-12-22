@@ -734,11 +734,19 @@ defineExpose({
                 v-if="engineMismatch"
                 role="alert"
                 data-slot="engine-mismatch-banner"
-                class="rounded-[var(--radius-fb-card)] border border-fb-warning/40 bg-fb-warning/10 px-4 py-3 text-start text-sm text-fb-foreground print:hidden"
+                class="flex flex-col gap-3 rounded-[var(--radius-fb-card)] border border-fb-warning/40 bg-fb-warning/10 px-4 py-3 text-start text-sm text-fb-foreground sm:flex-row sm:items-center sm:justify-between print:hidden"
             >
                 <p class="font-medium">
-                    This form requires logic engine v{{ props.schema.engine?.version }}, which differs from this client (v{{ runtime.engineVersion }}). Please refresh the page.
+                    This form has been updated and needs to reload before you continue.
                 </p>
+                <button
+                    type="button"
+                    data-slot="engine-mismatch-reload"
+                    :class="cn(crossTabButtonBase, ACTION_VARIANT_CLASSES.outline, 'shrink-0')"
+                    @click="handleResumeReload"
+                >
+                    Reload
+                </button>
             </div>
 
             <FormResumeSupersededBanner
@@ -913,11 +921,19 @@ defineExpose({
             v-if="engineMismatch"
             role="alert"
             data-slot="engine-mismatch-banner"
-            class="rounded-[var(--radius-fb-card)] border border-fb-warning/40 bg-fb-warning/10 px-4 py-3 text-start text-sm text-fb-foreground print:hidden"
+            class="flex flex-col gap-3 rounded-[var(--radius-fb-card)] border border-fb-warning/40 bg-fb-warning/10 px-4 py-3 text-start text-sm text-fb-foreground sm:flex-row sm:items-center sm:justify-between print:hidden"
         >
             <p class="font-medium">
-                This form requires logic engine v{{ props.schema.engine?.version }}, which differs from this client (v{{ runtime.engineVersion }}). Please refresh the page.
+                This form has been updated and needs to reload before you continue.
             </p>
+            <button
+                type="button"
+                data-slot="engine-mismatch-reload"
+                :class="cn(crossTabButtonBase, ACTION_VARIANT_CLASSES.outline, 'shrink-0')"
+                @click="handleResumeReload"
+            >
+                Reload
+            </button>
         </div>
 
         <FormResumeSupersededBanner

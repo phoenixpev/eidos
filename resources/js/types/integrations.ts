@@ -18,7 +18,15 @@ export type AttemptOutcome =
     | 'network_error'
     | 'unknown';
 
-export type DeliveryTrigger = 'system' | 'replay' | 'test' | 'offline_replay';
+export type DeliveryTrigger =
+    | 'system'
+    | 'replay'
+    | 'test'
+    | 'offline_replay'
+    | 'privacy'
+    | 'online'
+    | 'offline'
+    | 'notification';
 
 export type EndpointSource = 'config' | 'database';
 

@@ -218,6 +218,7 @@ export function useServerConditions(options: UseServerConditionsOptions) {
 
     const lastValues = new Map<string, boolean>();
     const previousDeps = new Map<string, string>();
+    const consumedHydrationKeys = new Set<string>();
     const activeSpecs = new Map<string, ServerConditionSpec>();
     const activeEntries = new Map<string, EvaluatedEntry>();
     const dirty = new Map<string, DirtyEntry>();
@@ -355,7 +356,7 @@ export function useServerConditions(options: UseServerConditionsOptions) {
         const values: Record<string, unknown> = {};
 
         for (const dep of spec.dependsOn) {
-            if (!dep) {
+            if (!dep || dep.startsWith('$context.') || dep.startsWith('$user.')) {
                 continue;
             }
             const value = readEffectiveValue(state, dep, rowScope);
@@ -482,6 +483,7 @@ export function useServerConditions(options: UseServerConditionsOptions) {
         if (abortedKeys.size > 0) {
             const now = Date.now();
             const earliestDirtyDue = computeEarliestDirtyDue();
+            let requeuedAny = false;
             for (const flagKey of abortedKeys) {
                 const entry = inFlightEntries.get(flagKey);
                 inFlightEntries.delete(flagKey);
@@ -501,7 +503,11 @@ export function useServerConditions(options: UseServerConditionsOptions) {
                         ...entry,
                         dueAt: earliestDirtyDue ?? now + entry.debounceMs,
                     });
+                    requeuedAny = true;
                 }
+            }
+            if (requeuedAny) {
+                scheduleFlushTimer();
             }
         }
     }
@@ -844,12 +850,25 @@ export function useServerConditions(options: UseServerConditionsOptions) {
         }
     }
 
+    function hasInitialHydrationValue(spec: ServerConditionSpec | undefined, scope: string | null): boolean {
+        if (!spec) {
+            return false;
+        }
+        if (scope !== null) {
+            return Boolean(spec.values && Object.prototype.hasOwnProperty.call(spec.values, scope));
+        }
+        return typeof spec.value === 'boolean';
+    }
+
     function seedInitial(): void {
         const current = collectCurrentEntries();
         for (const [flagKey, entry] of current) {
             activeEntries.set(flagKey, entry);
             previousDeps.set(flagKey, entry.serializedDeps);
             const spec = activeSpecs.get(entry.key);
+            if (hasInitialHydrationValue(spec, entry.scope)) {
+                consumedHydrationKeys.add(flagKey);
+            }
             const initialValue = spec ? resolveInitialValue(spec, entry.scope) : false;
             lastValues.set(flagKey, initialValue);
             flags[flagKey] = initialValue;
@@ -896,11 +915,10 @@ export function useServerConditions(options: UseServerConditionsOptions) {
                 previousDeps.set(flagKey, entry.serializedDeps);
                 const spec = activeSpecs.get(entry.key);
                 const hasHydrated =
-                    spec !== undefined &&
-                    (entry.scope !== null
-                        ? Boolean(spec.values && Object.prototype.hasOwnProperty.call(spec.values, entry.scope))
-                        : typeof spec.value === 'boolean');
+                    !consumedHydrationKeys.has(flagKey) &&
+                    hasInitialHydrationValue(spec, entry.scope);
                 if (hasHydrated && spec) {
+                    consumedHydrationKeys.add(flagKey);
                     const initialValue = resolveInitialValue(spec, entry.scope);
                     lastValues.set(flagKey, initialValue);
                     flags[flagKey] = initialValue;

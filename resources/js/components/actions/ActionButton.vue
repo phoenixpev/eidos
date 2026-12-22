@@ -8,6 +8,7 @@ import { cn } from '../../engine/cn';
 import { evaluateCondition } from '../../engine/evaluateCondition';
 import { toAriaKeyShortcuts } from '../../engine/shortcuts';
 import { ACTION_VARIANT_CLASSES } from '../../engine/theme';
+import { ENGINE_VERSION } from '../../engine/version';
 import { DATA_SLOT } from '../../registry/constants';
 import type { ActionSchema, RepeaterRowScope } from '../../types';
 import ConfirmModal from './ConfirmModal.vue';
@@ -52,6 +53,10 @@ const isFinalWizardStep = computed<boolean>(() => {
     return runtime.currentStepIndex.value >= runtime.visibleSteps.value.length - 1;
 });
 
+const isV2Engine = computed<boolean>(
+    () => runtime?.schema.value.engine?.version === ENGINE_VERSION,
+);
+
 const isVisible = computed<boolean>(() => {
     if (!parentVisible) {
         return false;
@@ -70,10 +75,14 @@ const isVisible = computed<boolean>(() => {
             return false;
         }
     }
-    if (action.type === 'resume_later' && runtime?.schema.value.guestResume?.enabled === false) {
+    if (
+        action.type === 'resume_later' &&
+        runtime &&
+        runtime.schema.value.guestResume?.enabled !== true
+    ) {
         return false;
     }
-    const evalCtx = runtime?.evaluationContext?.(rowScope);
+    const evalCtx = isV2Engine.value ? runtime?.evaluationContext?.(rowScope) : undefined;
     if (evalCtx && action.conditions.visible) {
         return evaluateCondition(action.conditions.visible, evalCtx);
     }
@@ -138,7 +147,7 @@ const effectiveDisabled = computed<boolean>(() => {
     if (isStepBoundaryDisabled.value) {
         return true;
     }
-    const evalCtx = runtime?.evaluationContext?.(rowScope);
+    const evalCtx = isV2Engine.value ? runtime?.evaluationContext?.(rowScope) : undefined;
     if (evalCtx && action.conditions.disabled) {
         return evaluateCondition(action.conditions.disabled, evalCtx);
     }

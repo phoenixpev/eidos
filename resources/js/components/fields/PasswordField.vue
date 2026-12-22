@@ -1,10 +1,16 @@
 <script setup lang="ts">
 import { computed, shallowRef } from 'vue';
+import { useOptionalFormRuntime } from '../../composables/context';
 import { cn } from '../../engine/cn';
 import type { FieldComponentProps } from '../../types';
 import FieldWrapper from './shared/FieldWrapper.vue';
 
 const props = defineProps<FieldComponentProps<string | null>>();
+const runtime = useOptionalFormRuntime();
+const isNativeOff = computed(() => runtime?.schema.value.validation?.validationMode === 'off');
+const nativeRequired = computed<boolean | undefined>(() =>
+    isNativeOff.value ? undefined : (props.nativeAttrs?.required ?? props.required),
+);
 
 const emit = defineEmits<{
     'update:modelValue': [value: string | null];
@@ -90,9 +96,14 @@ function handleInput(event: Event): void {
                         :placeholder="field.placeholder ?? undefined"
                         :disabled="disabled"
                         :readonly="readonly"
-                        :required="required"
-                        :autocomplete="autocomplete"
-                        :maxlength="maxLength ?? undefined"
+                        :required="nativeRequired"
+                        :autocomplete="props.nativeAttrs?.autocomplete ?? autocomplete"
+                        :inputmode="props.nativeAttrs?.inputmode"
+                        :enterkeyhint="props.nativeAttrs?.enterkeyhint"
+                        :spellcheck="props.nativeAttrs?.spellcheck"
+                        :maxlength="props.nativeAttrs?.maxlength ?? maxLength ?? undefined"
+                        :minlength="props.nativeAttrs?.minlength"
+                        :pattern="props.nativeAttrs?.pattern"
                         :aria-describedby="describedBy"
                         :aria-invalid="invalid"
                         :aria-required="ariaRequired"

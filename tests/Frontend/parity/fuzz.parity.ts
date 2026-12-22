@@ -555,7 +555,7 @@ function evalTs(payload: FuzzPayload): ParityEvalResponse {
         }
         return {
             ok: false,
-            error: 'E_PARSE',
+            error: 'E_INTERNAL',
             message: error instanceof Error ? error.message : String(error),
         };
     }

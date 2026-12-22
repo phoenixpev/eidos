@@ -442,4 +442,5 @@ export interface FormBuilderRuntime {
     applyMeta?: (meta: FormResponseMeta | null | undefined) => void;
     applyServerTime?: (rawHeader: string | null | undefined, rttMs?: number) => void;
     evaluationContext?: (rowScope?: RepeaterRowScope | null) => EvaluationContext;
+    lastEditableFieldPath?: ComputedRef<string | null>;
 }
