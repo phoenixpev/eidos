@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace Eidos\Forms\Fields;
 
 use Eidos\Forms\Enums\OversizePolicy;
+use Eidos\Forms\Enums\ResumableTransport;
 use Eidos\Forms\Enums\ScanMode;
+use Eidos\Forms\Uploads\S3MultipartUploadDriver;
 use Illuminate\Container\Container as IlluminateContainer;
 use InvalidArgumentException;
 
@@ -41,6 +43,14 @@ class FileUpload extends AbstractField
     protected ?OversizePolicy $onOversize = null;
 
     protected ?bool $scanEnabled = null;
+
+    protected ?ResumableTransport $resumableTransport = null;
+
+    protected ?int $resumableAboveBytes = null;
+
+    protected ?int $chunkSizeBytes = null;
+
+    protected ?int $parallelParts = null;
 
     public function getComponent(): string
     {
@@ -242,6 +252,124 @@ class FileUpload extends AbstractField
         return $this->scanEnabled === false;
     }
 
+    public function resumable(ResumableTransport|string|bool $transport = ResumableTransport::Auto): static
+    {
+        if ($transport === false) {
+            $this->resumableTransport = null;
+
+            return $this;
+        }
+
+        if ($transport === true) {
+            $resolved = ResumableTransport::Auto;
+        } elseif ($transport instanceof ResumableTransport) {
+            $resolved = $transport;
+        } else {
+            $resolved = ResumableTransport::from(strtolower(trim($transport)));
+        }
+
+        if (
+            $resolved === ResumableTransport::S3Multipart
+            && $this->chunkSizeBytes !== null
+            && $this->chunkSizeBytes < S3MultipartUploadDriver::MIN_PART_SIZE_BYTES
+        ) {
+            throw new InvalidArgumentException(
+                'S3 multipart resumable uploads require chunkSize of at least 5 MiB (5,242,880 bytes).',
+            );
+        }
+
+        $this->resumableTransport = $resolved;
+
+        return $this;
+    }
+
+    public function getResumableTransport(): ?ResumableTransport
+    {
+        return $this->resumableTransport;
+    }
+
+    public function isResumable(): bool
+    {
+        return $this->resumableTransport !== null;
+    }
+
+    public function resumableAbove(int|string $size): static
+    {
+        $bytes = self::parseByteSize($size);
+        if ($bytes < 1) {
+            throw new InvalidArgumentException('Resumable upload threshold must be at least 1 byte.');
+        }
+
+        $this->resumableAboveBytes = $bytes;
+
+        return $this;
+    }
+
+    public function getResumableAboveBytes(): ?int
+    {
+        return $this->resumableAboveBytes;
+    }
+
+    public function chunkSize(int|string $size): static
+    {
+        $bytes = self::parseByteSize($size);
+        if ($bytes < 1) {
+            throw new InvalidArgumentException('Upload chunk size must be at least 1 byte.');
+        }
+
+        if (
+            $this->resumableTransport === ResumableTransport::S3Multipart
+            && $bytes < S3MultipartUploadDriver::MIN_PART_SIZE_BYTES
+        ) {
+            throw new InvalidArgumentException(
+                'S3 multipart resumable uploads require chunkSize of at least 5 MiB (5,242,880 bytes).',
+            );
+        }
+
+        $this->chunkSizeBytes = $bytes;
+
+        return $this;
+    }
+
+    public function getChunkSizeBytes(): ?int
+    {
+        return $this->chunkSizeBytes;
+    }
+
+    public function parallelParts(int $parts): static
+    {
+        $this->parallelParts = max(1, min(16, $parts));
+
+        return $this;
+    }
+
+    public function getParallelParts(): ?int
+    {
+        return $this->parallelParts;
+    }
+
+    /**
+     * @return array{
+     *     transport: string,
+     *     thresholdBytes: int,
+     *     chunkSize: int,
+     *     parallelParts: int,
+     * }|null
+     */
+    public function getResumableConfig(): ?array
+    {
+        if ($this->resumableTransport === null) {
+            return null;
+        }
+
+        return [
+            'transport' => $this->resumableTransport->value,
+            'thresholdBytes' => $this->resumableAboveBytes ?? $this->defaultResumableThresholdBytes(),
+            'chunkSize' => $this->chunkSizeBytes ?? $this->defaultResumableChunkSizeBytes(),
+            'parallelParts' => $this->parallelParts ?? 4,
+        ];
+    }
+
     /**
      * @return array<string, bool|string>
      */
@@ -311,7 +439,61 @@ class FileUpload extends AbstractField
             $props['uploadEndpoint'] = $context['uploadEndpoint'];
         }
 
+        $resumableConfig = $this->getResumableConfig();
+        if ($resumableConfig !== null) {
+            $props['resumable'] = $resumableConfig;
+        }
+
         return $props;
+    }
+
+    protected static function parseByteSize(int|string $size): int
+    {
+        if (is_int($size)) {
+            return $size;
+        }
+
+        $trimmed = trim($size);
+        if (preg_match('/^(\d+(?:\.\d+)?)\s*(B|KB|KIB|MB|MIB|GB|GIB|TB|TIB)?$/i', $trimmed, $matches) !== 1) {
+            throw new InvalidArgumentException("Invalid byte size [{$size}].");
+        }
+
+        $value = (float) $matches[1];
+        $unit = strtoupper($matches[2] ?? 'B');
+
+        $multiplier = match ($unit) {
+            'KB', 'KIB' => 1024,
+            'MB', 'MIB' => 1024 * 1024,
+            'GB', 'GIB' => 1024 * 1024 * 1024,
+            'TB', 'TIB' => 1024 * 1024 * 1024 * 1024,
+            default => 1,
+        };
+
+        return (int) round($value * $multiplier);
+    }
+
+    private function defaultResumableThresholdBytes(): int
+    {
+        $container = IlluminateContainer::getInstance();
+        if (! $container->bound('config')) {
+            return 20 * 1024 * 1024;
+        }
+
+        $raw = $container->make('config')->get('form-builder.resumable_uploads.threshold_bytes', 20 * 1024 * 1024);
+
+        return is_int($raw) && $raw > 0 ? $raw : 20 * 1024 * 1024;
+    }
+
+    private function defaultResumableChunkSizeBytes(): int
+    {
+        $container = IlluminateContainer::getInstance();
+        if (! $container->bound('config')) {
+            return 8 * 1024 * 1024;
+        }
+
+        $raw = $container->make('config')->get('form-builder.resumable_uploads.tus.chunk_size', 8 * 1024 * 1024);
+
+        return is_int($raw) && $raw > 0 ? $raw : 8 * 1024 * 1024;
     }
 
     private function defaultMaxFileSizeKb(): int

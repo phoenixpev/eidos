@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Fields;
 
+use Eidos\Forms\Enums\AnnotationTool;
 use Eidos\Forms\Support\ImageProcessor;
+use Eidos\Forms\Validation\Rules\ValidAnnotationLayer;
 use Illuminate\Container\Container as IlluminateContainer;
 use InvalidArgumentException;
 
@@ -34,6 +36,24 @@ class ImageUpload extends FileUpload
     protected int $webpQuality = 85;
 
     protected bool $stripExif = true;
+
+    protected bool $annotatable = false;
+
+    /** @var list<AnnotationTool> */
+    protected array $annotationTools = [];
+
+    /** @var list<string> */
+    protected array $annotationColors = [];
+
+    protected bool $annotationRequired = false;
+
+    protected bool $redactOriginal = false;
+
+    protected string $annotatedFormat = 'image/webp';
+
+    protected float $annotatedQuality = 0.9;
+
+    protected int $maxShapes = ValidAnnotationLayer::DEFAULT_MAX_SHAPES;
 
     public function __construct(string $name)
     {
@@ -186,12 +206,168 @@ class ImageUpload extends FileUpload
     }
 
     /**
+     * Enable server-authoritative vector annotation on this image field.
+     *
+     * @param  list<AnnotationTool|string>|null  $tools
+     * @param  list<string>|null  $colors
+     */
+    public function annotatable(
+        ?array $tools = null,
+        ?array $colors = null,
+        bool $required = false,
+    ): static {
+        $resolvedTools = [];
+        if ($tools === null || $tools === []) {
+            $resolvedTools = AnnotationTool::defaultTools();
+        } else {
+            foreach ($tools as $tool) {
+                $enum = $tool instanceof AnnotationTool ? $tool : AnnotationTool::tryFrom(trim($tool));
+                if ($enum === null) {
+                    throw new InvalidArgumentException("Invalid annotation tool [{$tool}].");
+                }
+
+                if (! in_array($enum, $resolvedTools, true)) {
+                    $resolvedTools[] = $enum;
+                }
+            }
+        }
+
+        $palette = $colors !== null && $colors !== [] ? $colors : ValidAnnotationLayer::DEFAULT_COLORS;
+        /** @var list<string> $resolvedColors */
+        $resolvedColors = [];
+        foreach ($palette as $color) {
+            $normalized = strtolower(trim($color));
+            if (preg_match('/^#[0-9a-f]{6}$/', $normalized) !== 1) {
+                throw new InvalidArgumentException("Invalid annotation color [{$color}]. Expected a #RRGGBB hex string.");
+            }
+
+            if (! in_array($normalized, $resolvedColors, true)) {
+                $resolvedColors[] = $normalized;
+            }
+        }
+
+        $this->annotatable = true;
+        $this->annotationTools = $resolvedTools;
+        $this->annotationColors = $resolvedColors;
+        $this->annotationRequired = $required;
+
+        return $this;
+    }
+
+    public function isAnnotatable(): bool
+    {
+        return $this->annotatable;
+    }
+
+    /**
+     * @return list<AnnotationTool>
+     */
+    public function getAnnotationTools(): array
+    {
+        return $this->annotationTools !== [] ? $this->annotationTools : AnnotationTool::defaultTools();
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getAnnotationColors(): array
+    {
+        return $this->annotationColors !== [] ? $this->annotationColors : ValidAnnotationLayer::DEFAULT_COLORS;
+    }
+
+    public function isAnnotationRequired(): bool
+    {
+        return $this->annotationRequired;
+    }
+
+    public function redactOriginal(bool $redact = true): static
+    {
+        $this->redactOriginal = $redact;
+
+        return $this;
+    }
+
+    public function shouldRedactOriginal(): bool
+    {
+        return $this->redactOriginal;
+    }
+
+    public function annotatedFormat(string $format, float $quality = 0.9): static
+    {
+        $normalized = strtolower(trim($format));
+        if (! in_array($normalized, ['image/webp', 'image/png', 'image/jpeg'], true)) {
+            throw new InvalidArgumentException("Unsupported annotated output format [{$format}]. Expected image/webp, image/png, or image/jpeg.");
+        }
+
+        if (! is_finite($quality) || $quality <= 0.0 || $quality > 1.0) {
+            throw new InvalidArgumentException('Annotated output quality must be between 0.01 and 1.0.');
+        }
+
+        $this->annotatedFormat = $normalized;
+        $this->annotatedQuality = $quality;
+
+        return $this;
+    }
+
+    public function getAnnotatedFormat(): string
+    {
+        return $this->annotatedFormat;
+    }
+
+    public function getAnnotatedQuality(): float
+    {
+        return $this->annotatedQuality;
+    }
+
+    public function maxShapes(int $max): static
+    {
+        if ($max < 1 || $max > ValidAnnotationLayer::HARD_MAX_SHAPES) {
+            throw new InvalidArgumentException(
+                'Annotation maxShapes must be between 1 and '.ValidAnnotationLayer::HARD_MAX_SHAPES.'.',
+            );
+        }
+
+        $this->maxShapes = $max;
+
+        return $this;
+    }
+
+    public function getMaxShapes(): int
+    {
+        return $this->maxShapes;
+    }
+
+    /**
+     * @return array{
+     *     tools: list<string>,
+     *     colors: list<string>,
+     *     required: bool,
+     *     redactOriginal: bool,
+     *     maxShapes: int,
+     * }|null
+     */
+    public function getAnnotationConfig(): ?array
+    {
+        if (! $this->annotatable) {
+            return null;
+        }
+
+        return [
+            'tools' => array_map(static fn (AnnotationTool $tool): string => $tool->value, $this->getAnnotationTools()),
+            'colors' => $this->getAnnotationColors(),
+            'required' => $this->annotationRequired,
+            'redactOriginal' => $this->redactOriginal,
+            'maxShapes' => $this->maxShapes,
+        ];
+    }
+
+    /**
      * @param  array<string, mixed>  $context
      * @return array<string, mixed>
      */
     protected function getComponentProps(array $context = []): array
     {
-        return [
+        $props = [
             ...parent::getComponentProps($context),
             'avatarMode' => $this->avatarMode,
             'minDimensions' => $this->minDimensions,
@@ -200,6 +376,13 @@ class ImageUpload extends FileUpload
             'aspectRatioTolerance' => $this->aspectRatioTolerance ?? $this->defaultAspectRatioTolerance(),
             'cropper' => $this->cropper,
         ];
+
+        $annotation = $this->getAnnotationConfig();
+        if ($annotation !== null) {
+            $props['annotation'] = $annotation;
+        }
+
+        return $props;
     }
 
     private function defaultAspectRatioTolerance(): float
