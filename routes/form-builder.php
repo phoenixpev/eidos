@@ -473,6 +473,7 @@ if (config('form-builder.admin.enabled') === true) {
                     Route::post('/requests/{id}/cancel', [PrivacyDsrController::class, 'cancel'])
                         ->name('requests.cancel');
                     Route::get('/requests/{id}/download', [PrivacyDsrController::class, 'download'])
+                        ->middleware(['signed'])
                         ->name('requests.download');
 
                     Route::get('/access-logs', [PrivacyAccessLogController::class, 'index'])

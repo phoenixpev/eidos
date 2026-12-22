@@ -139,17 +139,45 @@ final class CpComparisonForm extends AbstractForm
                 ->redacted(false)
                 ->sensitive(false)
                 ->masked(),
+            TextInput::make('email_derived_redacted')
+                ->label('Email Derived')
+                ->pii(PiiCategory::Email)
+                ->masked(),
+            TextInput::make('code_masked_only')
+                ->label('Code')
+                ->masked(),
+            TextInput::make('explicit_redacted_masked')
+                ->label('Explicit Redacted')
+                ->redacted()
+                ->masked(),
+            TextInput::make('gov_id_sensitive')
+                ->label('Gov ID')
+                ->pii(PiiCategory::GovernmentId),
         ];
     }
 
     public function originalValues(): array
     {
-        return ['title' => 'Old', 'email_masked' => 'alice@example.com'];
+        return [
+            'title' => 'Old',
+            'email_masked' => 'alice@example.com',
+            'email_derived_redacted' => 'old-derived@example.com',
+            'code_masked_only' => 'OLD-123456',
+            'explicit_redacted_masked' => 'SECRET-OLD',
+            'gov_id_sensitive' => 'GOV-OLD-1111',
+        ];
     }
 
     public function proposedValues(): array
     {
-        return ['title' => 'New', 'email_masked' => 'bob@example.com'];
+        return [
+            'title' => 'New',
+            'email_masked' => 'bob@example.com',
+            'email_derived_redacted' => 'new-derived@example.com',
+            'code_masked_only' => 'NEW-654321',
+            'explicit_redacted_masked' => 'SECRET-NEW',
+            'gov_id_sensitive' => 'GOV-NEW-2222',
+        ];
     }
 
     public function handle(mixed $data): mixed
@@ -398,10 +426,18 @@ it('recursively masks repeaters, blocks, comparison mode, file uploads, and post
         ->and(MaskedValue::isMaskedPayload($initial['id_doc']))->toBeTrue()
         ->and($initial['id_doc']['display'])->toContain('Hidden file');
 
-    // Comparison mode masks mask-only fields in originalValues and proposedValues.
+    // Comparison mode masks mask-only fields (even with derived redacted=true) while still stripping explicit/encrypted/sensitive fields.
     $comparisonSchema = CpComparisonForm::make()->toInertiaProps(cpRequest('/cp-comparison', 'GET', $user));
     expect(MaskedValue::isMaskedPayload($comparisonSchema['originalValues']['email_masked']))->toBeTrue()
-        ->and(MaskedValue::isMaskedPayload($comparisonSchema['proposedValues']['email_masked']))->toBeTrue();
+        ->and(MaskedValue::isMaskedPayload($comparisonSchema['proposedValues']['email_masked']))->toBeTrue()
+        ->and(MaskedValue::isMaskedPayload($comparisonSchema['originalValues']['email_derived_redacted']))->toBeTrue()
+        ->and(MaskedValue::isMaskedPayload($comparisonSchema['proposedValues']['email_derived_redacted']))->toBeTrue()
+        ->and(MaskedValue::isMaskedPayload($comparisonSchema['originalValues']['code_masked_only']))->toBeTrue()
+        ->and(MaskedValue::isMaskedPayload($comparisonSchema['proposedValues']['code_masked_only']))->toBeTrue()
+        ->and($comparisonSchema['originalValues'])->not->toHaveKey('explicit_redacted_masked')
+        ->and($comparisonSchema['originalValues'])->not->toHaveKey('gov_id_sensitive')
+        ->and($comparisonSchema['proposedValues'])->not->toHaveKey('explicit_redacted_masked')
+        ->and($comparisonSchema['proposedValues'])->not->toHaveKey('gov_id_sensitive');
 
     // Locked form includes empty validation, autosave, and drafts defaults without leaking fields.
     $locked = CpLockedForm::make()->toInertiaProps(cpRequest('/cp-locked', 'GET', $user));
@@ -592,4 +628,26 @@ it('returns authHash on session recovery and context refresh, gates scheduled Ru
         'path',
     );
     expect($untaggedPaths)->not->toContain('inherited_ok');
+});
+
+it('fails fast in InvitationManager::resend() when notification class is invalid without rotating token or incrementing send_count', function (): void {
+    $manager = $this->app->make(InvitationManager::class);
+    $invitation = $manager->create(
+        email: 'resend-invalid@example.com',
+        formKey: 'cp-resend-invalid',
+    );
+    $originalTokenHash = $invitation->token_hash;
+    $originalSendCount = $invitation->send_count;
+    $originalLastSentAt = $invitation->last_sent_at;
+
+    config()->set('form-builder.access.invitations.notification', 'App\\Notifications\\MissingInvitationNotification');
+
+    expect(static fn (): bool => $manager->resend($invitation))
+        ->toThrow(RuntimeException::class);
+
+    $fresh = $invitation->fresh();
+    expect($fresh)->not->toBeNull()
+        ->and($fresh?->token_hash)->toBe($originalTokenHash)
+        ->and($fresh?->send_count)->toBe($originalSendCount)
+        ->and($fresh?->last_sent_at)->toBe($originalLastSentAt);
 });

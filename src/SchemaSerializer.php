@@ -996,10 +996,21 @@ final class SchemaSerializer
         $resolver = $this->container->make(PrivacyDefaultsResolver::class);
         $paths = [];
         foreach (PrivacySchemaWalker::walk($nodes, $resolver, $config->getPrivacyDefaults()) as $entry) {
+            $field = $entry['field'];
             $resolved = $entry['resolved'];
+            if ($includePasswords && $field instanceof PasswordInput) {
+                $paths[] = $entry['path'];
+
+                continue;
+            }
+
+            if (! $includeMasked && $resolved['masked'] !== null && ! $field->isRedacted() && ! $resolved['encrypted'] && ! $resolved['sensitive']) {
+                // Skip fields whose redaction is only derived from masking so callers can emit masked placeholders.
+                continue;
+            }
+
             if (
-                ($includePasswords && $entry['field'] instanceof PasswordInput)
-                || $resolved['redacted']
+                $resolved['redacted']
                 || $resolved['encrypted']
                 || $resolved['sensitive']
                 || ($includeMasked && $resolved['masked'] !== null)
