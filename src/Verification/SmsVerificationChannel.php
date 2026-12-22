@@ -15,7 +15,7 @@ final class SmsVerificationChannel implements VerificationChannelContract
      * Longest-prefix-first ITU-T E.164 calling code to ISO 3166-1 alpha-2 candidates.
      * Used when optional giggsey/libphonenumber-for-php is not installed.
      *
-     * @var array<string, list<string>>
+     * @var array<int|string, list<string>>
      */
     private const array CALLING_CODE_MAP = [
         '353' => ['IE'],

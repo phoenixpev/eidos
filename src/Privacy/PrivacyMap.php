@@ -100,8 +100,8 @@ final class PrivacyMap
                 '| `%s` | %s | %s | %s | `%s` | %s | %s |',
                 $this->escapeMd($form->key),
                 $this->escapeMd($form->purpose ?? '-'),
-                $this->escapeMd($form->lawfulBasis?->value ?? '-'),
-                $this->escapeMd($form->specialCondition?->value ?? '-'),
+                $this->escapeMd($form->lawfulBasis->value ?? '-'),
+                $this->escapeMd($form->specialCondition->value ?? '-'),
                 $form->erasure->value,
                 $form->hasSpecialFields ? 'yes' : 'no',
                 $form->hasRetentionPolicy ? 'yes' : 'no',
@@ -120,7 +120,7 @@ final class PrivacyMap
                     '| `%s` | %s | %s | %s | %s | %s | %s | %s | %s |',
                     $this->escapeMd($field->path),
                     $this->escapeMd($field->categories !== [] ? implode(', ', $field->categories) : ($field->notPii ? 'not-pii' : '-')),
-                    $this->escapeMd($field->sensitivity?->value ?? '-'),
+                    $this->escapeMd($field->sensitivity->value ?? '-'),
                     $field->encrypted ? 'yes' : 'no',
                     $field->redacted ? 'yes' : 'no',
                     $this->escapeMd($field->masked ?? '-'),
@@ -170,10 +170,10 @@ final class PrivacyMap
             $privacyConfig = self::extractPrivacyConfig($config);
             $formDefaults = self::extractFormPrivacyDefaults($config);
             $retentionPolicies = self::extractRetentionPolicies($config);
-            $destinationNames = array_values(array_map(
+            $destinationNames = array_map(
                 static fn (array $dest): string => $dest['driver'],
                 $config->getDestinations(),
-            ));
+            );
 
             $fieldEntries = [];
             $hasSpecialFields = false;
@@ -196,7 +196,7 @@ final class PrivacyMap
                 purpose: $privacyConfig?->purpose,
                 lawfulBasis: $privacyConfig?->lawfulBasis,
                 specialCondition: $privacyConfig?->specialCategoryCondition,
-                erasure: $privacyConfig?->erasure ?? ErasureStrategy::Delete,
+                erasure: $privacyConfig->erasure ?? ErasureStrategy::Delete,
                 controller: $privacyConfig?->controller,
                 hasSpecialFields: $hasSpecialFields,
                 hasRetentionPolicy: $retentionPolicies !== [],

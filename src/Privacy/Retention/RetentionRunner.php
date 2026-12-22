@@ -16,9 +16,11 @@ use Eidos\Forms\Privacy\Models\FormRetentionAction;
 use Eidos\Forms\Privacy\Models\FormRetentionRun;
 use Eidos\Forms\Privacy\PrivacyManager;
 use Eidos\Forms\Support\TenantContext;
+use Illuminate\Cache\Repository as ConcreteCacheRepository;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Cache\Factory as CacheFactory;
+use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Database\Eloquent\Collection;
@@ -65,8 +67,12 @@ final class RetentionRunner
         ?Authenticatable $actor = null,
         bool $throwOnLock = false,
     ): ?FormRetentionRun {
-        $lock = $this->container->bound(CacheFactory::class)
-            ? $this->container->make(CacheFactory::class)->store()->lock(self::LOCK_KEY, self::LOCK_TTL_SECONDS)
+        $cache = $this->container->bound(CacheFactory::class)
+            ? $this->container->make(CacheFactory::class)->store()
+            : null;
+        $store = $cache instanceof ConcreteCacheRepository ? $cache->getStore() : null;
+        $lock = $store instanceof LockProvider
+            ? $store->lock(self::LOCK_KEY, self::LOCK_TTL_SECONDS)
             : null;
 
         if ($lock !== null && ! $lock->get()) {
@@ -117,111 +123,197 @@ final class RetentionRunner
                     break;
                 }
 
-                $totals[$resourceName] = [
-                    'deleted' => 0,
-                    'anonymised' => 0,
-                    'fields_purged' => 0,
-                    'skipped_hold' => 0,
-                    'file_errors' => 0,
-                ];
+                $resourceDeleted = 0;
+                $resourceAnonymised = 0;
+                $resourceSkippedHold = 0;
+                $resourceFileErrors = 0;
 
-                $policyEntries = $this->resolvePoliciesForResource($resource, $formPolicies, $onlyForm);
-                foreach ($policyEntries as $entry) {
-                    if (microtime(true) >= $deadline) {
-                        $timedOut = true;
-                        break 2;
-                    }
-
-                    $cutoff = $entry['policy']->cutoff($startedAt);
-                    if ($cutoff === null) {
-                        continue;
-                    }
-
-                    $query = $resource->candidates(
-                        policy: $entry['policy'],
-                        cutoff: $cutoff,
-                        tenantId: $singleTenantOnly ? $normalizedTenant : ($normalizedTenant ?? null),
-                    );
-
-                    if ($entry['formKey'] !== null) {
-                        $query->where($query->getModel()->qualifyColumn('form_key'), $entry['formKey']);
-                    }
-
-                    if ($singleTenantOnly && $normalizedTenant === null) {
-                        $query->whereNull($query->getModel()->qualifyColumn('tenant_id'));
-                    }
-
-                    $query->chunkById($effectiveChunk, function (Collection $records) use (
-                        $run,
-                        $resource,
-                        $resourceName,
-                        $entry,
-                        $dryRun,
-                        $defaultAnonymiser,
-                        $deadline,
-                        $normalizedTenant,
-                        &$totals,
-                        &$timedOut,
-                        &$hadFileErrors,
-                    ): bool {
+                try {
+                    $policyEntries = $this->resolvePoliciesForResource($resource, $formPolicies, $onlyForm);
+                    foreach ($policyEntries as $entry) {
                         if (microtime(true) >= $deadline) {
                             $timedOut = true;
-
-                            return false;
+                            break 2;
                         }
 
-                        /** @var list<string> $heldIds */
-                        $heldIds = [];
-                        /** @var list<Model> $eligible */
-                        $eligible = [];
+                        $cutoff = $entry['policy']->cutoff($startedAt);
+                        if ($cutoff === null) {
+                            continue;
+                        }
 
-                        foreach ($records as $record) {
-                            $holdKey = $resource->legalHoldKey($record);
-                            if ($this->legalHolds->matchingHolds($holdKey, $holdKey->tenantId ?? $normalizedTenant)->isNotEmpty()) {
-                                $heldIds[] = (string) $record->getKey();
+                        $query = $resource->candidates(
+                            policy: $entry['policy'],
+                            cutoff: $cutoff,
+                            tenantId: $singleTenantOnly ? $normalizedTenant : ($normalizedTenant ?? null),
+                        );
 
-                                continue;
+                        if ($entry['formKey'] !== null) {
+                            $query->where($query->getModel()->qualifyColumn('form_key'), $entry['formKey']);
+                        }
+
+                        if ($singleTenantOnly && $normalizedTenant === null) {
+                            $query->whereNull($query->getModel()->qualifyColumn('tenant_id'));
+                        }
+
+                        $query->chunkById($effectiveChunk, function (Collection $records) use (
+                            $run,
+                            $resource,
+                            $resourceName,
+                            $entry,
+                            $dryRun,
+                            $defaultAnonymiser,
+                            $deadline,
+                            $normalizedTenant,
+                            &$resourceDeleted,
+                            &$resourceAnonymised,
+                            &$resourceSkippedHold,
+                            &$resourceFileErrors,
+                            &$timedOut,
+                            &$hadFileErrors,
+                        ): bool {
+                            if (microtime(true) >= $deadline) {
+                                $timedOut = true;
+
+                                return false;
                             }
 
-                            $eligible[] = $record;
-                        }
+                            /** @var list<string> $heldIds */
+                            $heldIds = [];
+                            /** @var list<Model> $eligible */
+                            $eligible = [];
 
-                        if ($heldIds !== []) {
-                            $totals[$resourceName]['skipped_hold'] += count($heldIds);
-                            $this->recordAction(
-                                run: $run,
-                                tenantId: $normalizedTenant,
-                                resource: $resourceName,
-                                formKey: $entry['formKey'],
-                                action: 'skipped_hold',
-                                policySource: $entry['source'],
-                                policyKey: $entry['policy']->key(),
-                                recordIds: $dryRun ? array_slice($heldIds, 0, self::DRY_RUN_SAMPLE_LIMIT) : $heldIds,
-                                recordCount: count($heldIds),
-                                filesDeleted: 0,
-                                fileErrors: 0,
-                            );
-                        }
+                            foreach ($records as $record) {
+                                $holdKey = $resource->legalHoldKey($record);
+                                if ($this->legalHolds->matchingHolds($holdKey, $holdKey->tenantId ?? $normalizedTenant)->isNotEmpty()) {
+                                    $heldIds[] = (string) $record->getKey();
 
-                        if ($eligible === []) {
-                            return true;
-                        }
+                                    continue;
+                                }
 
-                        $action = $entry['policy']->getAction();
-                        if ($action === RetentionPolicy::ACTION_ANONYMISE && ! $resource->supportsAnonymise()) {
-                            return true;
-                        }
+                                $eligible[] = $record;
+                            }
 
-                        if ($dryRun) {
-                            $sampleIds = array_map(
-                                static fn (Model $record): string => (string) $record->getKey(),
-                                array_slice($eligible, 0, self::DRY_RUN_SAMPLE_LIMIT),
-                            );
-                            $count = count($eligible);
+                            if ($heldIds !== []) {
+                                $resourceSkippedHold += count($heldIds);
+                                $this->recordAction(
+                                    run: $run,
+                                    tenantId: $normalizedTenant,
+                                    resource: $resourceName,
+                                    formKey: $entry['formKey'],
+                                    action: 'skipped_hold',
+                                    policySource: $entry['source'],
+                                    policyKey: $entry['policy']->key(),
+                                    recordIds: $dryRun ? array_slice($heldIds, 0, self::DRY_RUN_SAMPLE_LIMIT) : $heldIds,
+                                    recordCount: count($heldIds),
+                                    filesDeleted: 0,
+                                    fileErrors: 0,
+                                );
+                            }
+
+                            if ($eligible === []) {
+                                return true;
+                            }
+
+                            $action = $entry['policy']->getAction();
+                            if ($action === RetentionPolicy::ACTION_ANONYMISE && ! $resource->supportsAnonymise()) {
+                                return true;
+                            }
+
+                            if ($dryRun) {
+                                $sampleIds = array_map(
+                                    static fn (Model $record): string => (string) $record->getKey(),
+                                    array_slice($eligible, 0, self::DRY_RUN_SAMPLE_LIMIT),
+                                );
+                                $count = count($eligible);
+                                if ($action === RetentionPolicy::ACTION_DELETE) {
+                                    $resourceDeleted += $count;
+                                } else {
+                                    $resourceAnonymised += $count;
+                                }
+
+                                $this->recordAction(
+                                    run: $run,
+                                    tenantId: $normalizedTenant,
+                                    resource: $resourceName,
+                                    formKey: $entry['formKey'],
+                                    action: $action,
+                                    policySource: $entry['source'],
+                                    policyKey: $entry['policy']->key(),
+                                    recordIds: $sampleIds,
+                                    recordCount: $count,
+                                    filesDeleted: 0,
+                                    fileErrors: 0,
+                                );
+
+                                return true;
+                            }
+
+                            $filesDeleted = 0;
+                            $fileErrors = 0;
+                            /** @var list<Model> $readyForDb */
+                            $readyForDb = [];
+
+                            // Files first: never delete/anonymise a row if deleting one of its files failed.
+                            foreach ($eligible as $record) {
+                                $recordFileFailed = false;
+                                foreach ($resource->files($record) as $fileRef) {
+                                    $outcome = $this->deleteStoredFile($fileRef);
+                                    if ($outcome === 'deleted') {
+                                        $filesDeleted++;
+                                    } elseif ($outcome === 'error') {
+                                        $fileErrors++;
+                                        $hadFileErrors = true;
+                                        $recordFileFailed = true;
+                                    }
+                                }
+
+                                if (! $recordFileFailed) {
+                                    $readyForDb[] = $record;
+                                }
+                            }
+
+                            $resourceFileErrors += $fileErrors;
+
+                            if ($readyForDb === []) {
+                                if ($fileErrors > 0) {
+                                    $this->recordAction(
+                                        run: $run,
+                                        tenantId: $normalizedTenant,
+                                        resource: $resourceName,
+                                        formKey: $entry['formKey'],
+                                        action: $action,
+                                        policySource: $entry['source'],
+                                        policyKey: $entry['policy']->key(),
+                                        recordIds: [],
+                                        recordCount: 0,
+                                        filesDeleted: $filesDeleted,
+                                        fileErrors: $fileErrors,
+                                    );
+                                }
+
+                                return true;
+                            }
+
+                            $plan = $entry['policy']->getAnonymisationPlan() ?? AnonymisationPlan::make($defaultAnonymiser);
+                            $processedIds = [];
+
+                            DB::transaction(static function () use ($readyForDb, $resource, $action, $plan, &$processedIds): void {
+                                foreach ($readyForDb as $record) {
+                                    $id = (string) $record->getKey();
+                                    if ($action === RetentionPolicy::ACTION_DELETE) {
+                                        $resource->delete($record);
+                                    } else {
+                                        $resource->anonymise($record, $plan);
+                                    }
+                                    $processedIds[] = $id;
+                                }
+                            });
+
+                            $count = count($processedIds);
                             if ($action === RetentionPolicy::ACTION_DELETE) {
-                                $totals[$resourceName]['deleted'] += $count;
+                                $resourceDeleted += $count;
                             } else {
-                                $totals[$resourceName]['anonymised'] += $count;
+                                $resourceAnonymised += $count;
                             }
 
                             $this->recordAction(
@@ -232,108 +324,32 @@ final class RetentionRunner
                                 action: $action,
                                 policySource: $entry['source'],
                                 policyKey: $entry['policy']->key(),
-                                recordIds: $sampleIds,
+                                recordIds: $processedIds,
                                 recordCount: $count,
-                                filesDeleted: 0,
-                                fileErrors: 0,
+                                filesDeleted: $filesDeleted,
+                                fileErrors: $fileErrors,
                             );
 
-                            return true;
-                        }
-
-                        $filesDeleted = 0;
-                        $fileErrors = 0;
-                        /** @var list<Model> $readyForDb */
-                        $readyForDb = [];
-
-                        // Files first: never delete/anonymise a row if deleting one of its files failed.
-                        foreach ($eligible as $record) {
-                            $recordFileFailed = false;
-                            foreach ($resource->files($record) as $fileRef) {
-                                $outcome = $this->deleteStoredFile($fileRef);
-                                if ($outcome === 'deleted') {
-                                    $filesDeleted++;
-                                } elseif ($outcome === 'error') {
-                                    $fileErrors++;
-                                    $hadFileErrors = true;
-                                    $recordFileFailed = true;
-                                }
-                            }
-
-                            if (! $recordFileFailed) {
-                                $readyForDb[] = $record;
-                            }
-                        }
-
-                        $totals[$resourceName]['file_errors'] += $fileErrors;
-
-                        if ($readyForDb === []) {
-                            if ($fileErrors > 0) {
-                                $this->recordAction(
-                                    run: $run,
-                                    tenantId: $normalizedTenant,
-                                    resource: $resourceName,
-                                    formKey: $entry['formKey'],
-                                    action: $action,
-                                    policySource: $entry['source'],
-                                    policyKey: $entry['policy']->key(),
-                                    recordIds: [],
-                                    recordCount: 0,
-                                    filesDeleted: $filesDeleted,
-                                    fileErrors: $fileErrors,
-                                );
-                            }
+                            $this->dispatch(new RecordsPurged(
+                                resource: $resourceName,
+                                formKey: $entry['formKey'],
+                                action: $action,
+                                count: $count,
+                                recordIds: $processedIds,
+                                tenantId: $normalizedTenant,
+                            ));
 
                             return true;
-                        }
-
-                        $plan = $entry['policy']->getAnonymisationPlan() ?? AnonymisationPlan::make($defaultAnonymiser);
-                        $processedIds = [];
-
-                        DB::transaction(static function () use ($readyForDb, $resource, $action, $plan, &$processedIds): void {
-                            foreach ($readyForDb as $record) {
-                                $id = (string) $record->getKey();
-                                if ($action === RetentionPolicy::ACTION_DELETE) {
-                                    $resource->delete($record);
-                                } else {
-                                    $resource->anonymise($record, $plan);
-                                }
-                                $processedIds[] = $id;
-                            }
                         });
-
-                        $count = count($processedIds);
-                        if ($action === RetentionPolicy::ACTION_DELETE) {
-                            $totals[$resourceName]['deleted'] += $count;
-                        } else {
-                            $totals[$resourceName]['anonymised'] += $count;
-                        }
-
-                        $this->recordAction(
-                            run: $run,
-                            tenantId: $normalizedTenant,
-                            resource: $resourceName,
-                            formKey: $entry['formKey'],
-                            action: $action,
-                            policySource: $entry['source'],
-                            policyKey: $entry['policy']->key(),
-                            recordIds: $processedIds,
-                            recordCount: $count,
-                            filesDeleted: $filesDeleted,
-                            fileErrors: $fileErrors,
-                        );
-
-                        $this->dispatch(new RecordsPurged(
-                            resource: $resourceName,
-                            formKey: $entry['formKey'],
-                            action: $action,
-                            count: $count,
-                            recordIds: $processedIds,
-                            tenantId: $normalizedTenant,
-                        ));
-
-                        return true;
-                    });
+                    }
+                } finally {
+                    $totals[$resourceName] = [
+                        'deleted' => $resourceDeleted,
+                        'anonymised' => $resourceAnonymised,
+                        'fields_purged' => 0,
+                        'skipped_hold' => $resourceSkippedHold,
+                        'file_errors' => $resourceFileErrors,
+                    ];
                 }
             }
 
@@ -399,7 +415,7 @@ final class RetentionRunner
                 'source' => $source,
                 'formKey' => null,
             ];
-        } elseif ($fallback !== null && $onlyForm !== null && ! isset($formPolicies[$onlyForm])) {
+        } elseif ($fallback !== null && ! isset($formPolicies[$onlyForm])) {
             $entries[] = [
                 'policy' => $fallback,
                 'source' => $source,
@@ -489,8 +505,11 @@ final class RetentionRunner
             }
 
             $deleted = $disk->delete($fileRef->path);
-            if (! $deleted && $disk->exists($fileRef->path)) {
-                return 'error';
+            if (! $deleted) {
+                $verifyDisk = Storage::disk($fileRef->disk);
+                if ($verifyDisk->exists($fileRef->path)) {
+                    return 'error';
+                }
             }
 
             return 'deleted';
@@ -524,7 +543,7 @@ final class RetentionRunner
         $row->policy_source = $policySource;
         $row->policy_key = $policyKey;
         $row->record_count = $recordCount;
-        $row->record_ids = array_values($recordIds);
+        $row->record_ids = $recordIds;
         $row->files_deleted = $filesDeleted;
         $row->file_errors = $fileErrors;
         $row->save();

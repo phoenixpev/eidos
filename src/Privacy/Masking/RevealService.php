@@ -67,7 +67,7 @@ final class RevealService
         }
 
         if ($this->authorizer !== null) {
-            return (bool) ($this->authorizer)($viewer, $subject, $fieldPath, array_values($categories));
+            return (bool) ($this->authorizer)($viewer, $subject, $fieldPath, $categories);
         }
 
         if ($viewer === null) {
@@ -264,7 +264,7 @@ final class RevealService
             $log->subject_type = $subjectType;
             $log->subject_id = $subjectId;
             $log->field_path = $fieldPath;
-            $log->pii_categories = array_values($piiCategories);
+            $log->pii_categories = $piiCategories;
             $log->action = $action;
             $log->record_count = max(1, $recordCount);
             $log->viewer_type = $viewer !== null ? $viewer::class : null;

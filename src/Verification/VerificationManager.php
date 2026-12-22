@@ -33,12 +33,8 @@ final class VerificationManager extends Manager
 
     public function createSmsDriver(): VerificationChannelContract
     {
-        $resolved = $this->container->bound(SmsManager::class)
+        $smsManager = $this->container->bound(SmsManager::class)
             ? $this->container->make(SmsManager::class)
-            : new SmsManager($this->container);
-
-        $smsManager = $resolved instanceof SmsManager
-            ? $resolved
             : new SmsManager($this->container);
 
         return new SmsVerificationChannel($smsManager, $this->config);
