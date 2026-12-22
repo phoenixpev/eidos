@@ -4303,14 +4303,7 @@ export function useFormBuilder(
                             return;
                         }
                         if (reauthMode === 'none') {
-                            const loginUrl = sanitizeSameOriginUrl(
-                                schema.value.session?.reauthStartUrl ?? null,
-                            );
-                            if (loginUrl && typeof window !== 'undefined') {
-                                window.location.assign(loginUrl);
-                            } else {
-                                void sessionRecovery.startReauth();
-                            }
+                            void sessionRecovery.startReauth();
                         }
                         recordDebugLog({
                             kind: 'submit',
@@ -4369,8 +4362,9 @@ export function useFormBuilder(
                                     !sessionRecovery.authMismatch.value
                                 );
                             }
+                            let refreshed: string | null = null;
                             if (status === 419 && schema.value.session?.csrfEndpoint) {
-                                await sessionRecovery.refreshCsrf();
+                                refreshed = await sessionRecovery.refreshCsrf();
                                 if (disposed || sessionRecovery.authMismatch.value) {
                                     return false;
                                 }
@@ -4378,10 +4372,7 @@ export function useFormBuilder(
                             if (schema.value.contextRefreshEndpoint) {
                                 return await sessionRecovery.recover();
                             }
-                            return (
-                                status === 419 &&
-                                Boolean(schema.value.session?.csrfEndpoint)
-                            );
+                            return Boolean(refreshed);
                         };
 
                         void runRecover().then((recovered) => {

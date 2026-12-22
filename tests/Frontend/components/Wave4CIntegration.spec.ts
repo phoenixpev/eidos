@@ -1832,9 +1832,11 @@ describe('Wave4CIntegration', () => {
         )!;
         const initialPromise = r5Recovery.startReauth();
         expect(r5Recovery.popupBlocked.value).toBe(true);
+        expect(r5Recovery.reauthOpen.value).toBe(true);
         const retryPromise = r5Recovery.startReauth();
         expect(retryPromise).toBe(initialPromise);
         expect(r5Recovery.popupBlocked.value).toBe(false);
+        expect(r5Recovery.reauthOpen.value).toBe(false);
         expect(openSpy).toHaveBeenCalledTimes(2);
         window.dispatchEvent(
             new MessageEvent('message', {
@@ -2036,5 +2038,344 @@ describe('Wave4CIntegration', () => {
         const statusEl = dialog?.querySelector('[role="status"]');
         expect(statusEl?.textContent?.trim()).toBe('Draft saved.');
         idleWrapper.unmount();
+    });
+
+    it('Gate 4C Cycle 3: modal reauth validates authHash via csrfEndpoint, popup stays fail-closed, retry closes modal, and Inertia 401 none avoids redirect', async () => {
+        const csrfMeta = document.createElement('meta');
+        csrfMeta.setAttribute('name', 'csrf-token');
+        csrfMeta.setAttribute('content', 'csrf-initial');
+        document.head.appendChild(csrfMeta);
+
+        const csrfEndpoint = '/_form-builder/wave4c-form/session/csrf';
+
+        // 1) Authenticated modal reauth with same-user csrfEndpoint response calls refreshCsrf once & succeeds without authMismatch.
+        const sameUserFetch = vi.fn<typeof fetch>(async () =>
+            jsonResponse({ csrfToken: 'csrf-same-user', authHash: 'hash-u1' }),
+        );
+        const sameScope = effectScope();
+        const sameRecovery = sameScope.run(() =>
+            useSessionRecovery({
+                contextRefreshEndpoint: '/_form-builder/wave4c-form/context',
+                contextToken: ref('ctx-modal-same'),
+                session: {
+                    reauthMode: 'modal',
+                    csrfEndpoint,
+                    authHash: 'hash-u1',
+                },
+                fetchImpl: sameUserFetch,
+            }),
+        )!;
+        const samePromise = sameRecovery.startReauth();
+        expect(sameRecovery.reauthOpen.value).toBe(true);
+        await sameRecovery.completeReauth();
+        expect(await samePromise).toBe(true);
+        expect(sameUserFetch).toHaveBeenCalledTimes(1);
+        expect(sameRecovery.authMismatch.value).toBe(false);
+        expect(sameRecovery.resubmitConfirm.value).toBe(true);
+        expect(sameRecovery.reauthOpen.value).toBe(true);
+        expect(csrfMeta.content).toBe('csrf-same-user');
+        sameScope.stop();
+
+        // 2) Modal reauth returning 409 context_user_mismatch triggers authMismatch and wipes sensitive fields.
+        vi.stubGlobal(
+            'fetch',
+            vi.fn<typeof fetch>(async () =>
+                jsonResponse(
+                    { code: 'context_user_mismatch', message: 'User changed' },
+                    409,
+                ),
+            ),
+        );
+        const mismatch409 = mountFormRuntime(
+            makeSchema({
+                initialValues: { email: 'keep@example.com', secret: 'wipe-me' },
+                schema: [
+                    makeField({ name: 'email', path: 'email', label: 'Email' }),
+                    makeField({
+                        name: 'secret',
+                        path: 'secret',
+                        label: 'Secret',
+                        component: 'password',
+                    }),
+                ],
+                session: {
+                    reauthMode: 'modal',
+                    csrfEndpoint,
+                    authHash: 'hash-u1',
+                },
+            }),
+        );
+        const mismatch409Promise = mismatch409.runtime.sessionRecovery!.startReauth();
+        await mismatch409.runtime.sessionRecovery!.completeReauth();
+        expect(await mismatch409Promise).toBe(false);
+        expect(mismatch409.runtime.sessionRecovery?.authMismatch.value).toBe(true);
+        expect(mismatch409.runtime.values.email).toBe('keep@example.com');
+        expect(mismatch409.runtime.values.secret).toBeNull();
+        mismatch409.unmount();
+
+        // 3) Modal reauth returning mismatched or missing authHash triggers authMismatch.
+        for (const body of [
+            { csrfToken: 'csrf-other', authHash: 'hash-u2' },
+            { csrfToken: 'csrf-missing-hash' },
+        ]) {
+            const badHashFetch = vi.fn<typeof fetch>(async () => jsonResponse(body));
+            const badScope = effectScope();
+            const badRecovery = badScope.run(() =>
+                useSessionRecovery({
+                    contextRefreshEndpoint: '/_form-builder/wave4c-form/context',
+                    contextToken: ref('ctx-modal-bad'),
+                    session: {
+                        reauthMode: 'modal',
+                        csrfEndpoint,
+                        authHash: 'hash-u1',
+                    },
+                    fetchImpl: badHashFetch,
+                }),
+            )!;
+            const badPromise = badRecovery.startReauth();
+            await badRecovery.completeReauth();
+            expect(await badPromise).toBe(false);
+            expect(badHashFetch).toHaveBeenCalledTimes(1);
+            expect(badRecovery.authMismatch.value).toBe(true);
+            badScope.stop();
+        }
+
+        // 4) Modal reauth with transient network failure (refreshCsrf returns null) settles false without authMismatch or wiping answers.
+        vi.stubGlobal(
+            'fetch',
+            vi.fn<typeof fetch>(async () => {
+                throw new Error('Network offline');
+            }),
+        );
+        const netFail = mountFormRuntime(
+            makeSchema({
+                initialValues: { email: 'keep@example.com', secret: 'still-here' },
+                schema: [
+                    makeField({ name: 'email', path: 'email', label: 'Email' }),
+                    makeField({
+                        name: 'secret',
+                        path: 'secret',
+                        label: 'Secret',
+                        component: 'password',
+                    }),
+                ],
+                session: {
+                    reauthMode: 'modal',
+                    csrfEndpoint,
+                    authHash: 'hash-u1',
+                },
+            }),
+        );
+        const netPromise = netFail.runtime.sessionRecovery!.startReauth();
+        await netFail.runtime.sessionRecovery!.completeReauth();
+        expect(await netPromise).toBe(false);
+        expect(netFail.runtime.sessionRecovery?.authMismatch.value).toBe(false);
+        expect(netFail.runtime.sessionRecovery?.resubmitConfirm.value).toBe(false);
+        expect(netFail.runtime.values.secret).toBe('still-here');
+        netFail.unmount();
+
+        // 5) Popup postMessage missing authHash stays fail-closed even when csrfEndpoint is configured (never calls csrfEndpoint).
+        const popupCsrfFetch = vi.fn<typeof fetch>(async () =>
+            jsonResponse({ csrfToken: 'csrf-should-not-run', authHash: 'hash-u1' }),
+        );
+        const secPopup = { closed: false } as Window;
+        const openSpy = vi
+            .spyOn(window, 'open')
+            .mockReturnValueOnce(secPopup)
+            .mockReturnValueOnce(null)
+            .mockReturnValueOnce({ closed: false } as Window);
+        const popupScope = effectScope();
+        const popupRecovery = popupScope.run(() =>
+            useSessionRecovery({
+                contextRefreshEndpoint: '/_form-builder/wave4c-form/context',
+                contextToken: ref('ctx-popup-fail-closed'),
+                session: {
+                    reauthMode: 'popup',
+                    reauthStartUrl: '/_form-builder/reauth/start',
+                    reauthCompleteOrigin: window.location.origin,
+                    csrfEndpoint,
+                    authHash: 'hash-u1',
+                },
+                fetchImpl: popupCsrfFetch,
+            }),
+        )!;
+        const popupPromise = popupRecovery.startReauth();
+        window.dispatchEvent(
+            new MessageEvent('message', {
+                origin: window.location.origin,
+                source: secPopup,
+                data: { type: 'form-builder:reauth-complete' },
+            }),
+        );
+        expect(await popupPromise).toBe(false);
+        expect(popupRecovery.authMismatch.value).toBe(true);
+        expect(popupCsrfFetch).not.toHaveBeenCalled();
+        popupScope.stop();
+
+        // 6) Popup retry succeeding clears both popupBlocked and reauthOpen.
+        const retryScope = effectScope();
+        const retryRecovery = retryScope.run(() =>
+            useSessionRecovery({
+                contextRefreshEndpoint: '/_form-builder/wave4c-form/context',
+                contextToken: ref('ctx-popup-retry'),
+                session: {
+                    reauthMode: 'popup',
+                    reauthStartUrl: '/_form-builder/reauth/start',
+                    reauthCompleteOrigin: window.location.origin,
+                    authHash: 'hash-u1',
+                },
+            }),
+        )!;
+        const blockedPromise = retryRecovery.startReauth();
+        expect(retryRecovery.popupBlocked.value).toBe(true);
+        expect(retryRecovery.reauthOpen.value).toBe(true);
+        expect(retryRecovery.startReauth()).toBe(blockedPromise);
+        expect(retryRecovery.popupBlocked.value).toBe(false);
+        expect(retryRecovery.reauthOpen.value).toBe(false);
+        expect(openSpy).toHaveBeenCalledTimes(3);
+        retryRecovery.cancelReauth();
+        await blockedPromise;
+        retryScope.stop();
+
+        // 7) Inertia 401 with reauthMode: 'none' does NOT call window.location.assign and sets bannerKind === 'expired'.
+        const assignSpy = vi.spyOn(window.location, 'assign').mockImplementation(() => {});
+        type InertiaOpts = NonNullable<Parameters<typeof router.post>[2]>;
+        type InertiaActiveVisit = Parameters<NonNullable<InertiaOpts['onFinish']>>[0];
+        const noop = (): void => {};
+        const fakeVisit: InertiaActiveVisit = {
+            method: 'post',
+            data: {},
+            replace: false,
+            preserveScroll: true,
+            preserveState: true,
+            only: [],
+            except: [],
+            headers: {},
+            errorBag: null,
+            forceFormData: false,
+            queryStringArrayFormat: 'brackets',
+            async: false,
+            showProgress: true,
+            prefetch: false,
+            fresh: false,
+            reset: [],
+            preserveUrl: false,
+            invalidateCacheTags: [],
+            viewTransition: false,
+            url: new URL('http://localhost/wave4c-submit'),
+            completed: true,
+            cancelled: false,
+            interrupted: false,
+            onCancelToken: noop,
+            onBefore: noop,
+            onBeforeUpdate: noop,
+            onStart: noop,
+            onProgress: noop,
+            onFinish: noop,
+            onCancel: noop,
+            onSuccess: noop,
+            onError: noop,
+            onFlash: noop,
+            onPrefetched: noop,
+            onPrefetching: noop,
+        };
+        vi.spyOn(router, 'post').mockImplementation((_url, _data, opts) => {
+            opts?.onStart?.(fakeVisit);
+        });
+        const none401 = mountFormRuntime(
+            makeSchema({
+                initialValues: { email: 'unsaved@example.com' },
+                session: {
+                    reauthMode: 'none',
+                    reauthStartUrl: '/_form-builder/reauth/start',
+                },
+            }),
+        );
+        const noneSubmit = none401.runtime.submit();
+        await flushPromises();
+        const ev401 = new CustomEvent('inertia:invalid', {
+            cancelable: true,
+            detail: { response: { status: 401, data: { message: 'Unauthenticated' } } },
+        });
+        document.dispatchEvent(ev401);
+        await noneSubmit;
+        expect(ev401.defaultPrevented).toBe(true);
+        expect(assignSpy).not.toHaveBeenCalled();
+        expect(none401.runtime.sessionRecovery?.bannerKind.value).toBe('expired');
+        expect(none401.runtime.values.email).toBe('unsaved@example.com');
+        none401.unmount();
+
+        // 8) Non-csrf_token_mismatch 419 without contextRefreshEndpoint returns false (no retry) when refreshCsrf fails.
+        const failCsrfFetch = vi.fn<typeof fetch>(async () =>
+            jsonResponse({ message: 'CSRF unavailable' }, 500),
+        );
+        vi.stubGlobal('fetch', failCsrfFetch);
+        let builderPosts = 0;
+        vi.spyOn(router, 'post').mockImplementation((_url, _data, opts) => {
+            builderPosts += 1;
+            opts?.onStart?.(fakeVisit);
+        });
+        const noRefreshBuilder = mountFormRuntime(
+            makeSchema({
+                contextRefreshEndpoint: '',
+                session: { csrfEndpoint },
+            }),
+        );
+        const builderSubmit = noRefreshBuilder.runtime.submit();
+        await flushPromises();
+        document.dispatchEvent(
+            new CustomEvent('inertia:invalid', {
+                cancelable: true,
+                detail: { response: { status: 419, data: { message: 'Expired' } } },
+            }),
+        );
+        await builderSubmit;
+        expect(failCsrfFetch).toHaveBeenCalledTimes(1);
+        expect(builderPosts).toBe(1);
+        noRefreshBuilder.unmount();
+
+        let inlineVisits = 0;
+        vi.spyOn(router, 'visit').mockImplementation((_url, opts) => {
+            inlineVisits += 1;
+            opts?.onStart?.(fakeVisit);
+        });
+        const inlineSchema = makeSchema({
+            contextRefreshEndpoint: '',
+            initialValues: { email: 'ada@example.com' },
+            session: { csrfEndpoint },
+        });
+        const inlineErrors: unknown[] = [];
+        const inlineNoRefresh = mount(FormProvider, {
+            attachTo: document.body,
+            props: { schema: inlineSchema },
+            slots: {
+                default: () =>
+                    h(FormFieldInline, {
+                        schema: inlineSchema,
+                        field: 'email',
+                        submitMode: 'inertia',
+                        placement: 'inline',
+                        onError: (payload: unknown) => {
+                            inlineErrors.push(payload);
+                        },
+                    }),
+            },
+        });
+        await flushPromises();
+        await inlineNoRefresh.get('[data-inline-trigger]').trigger('click');
+        await flushPromises();
+        await inlineNoRefresh.get('[data-inline-save]').trigger('click');
+        await flushPromises();
+        document.dispatchEvent(
+            new CustomEvent('inertia:invalid', {
+                cancelable: true,
+                detail: { response: { status: 419, data: { message: 'Expired' } } },
+            }),
+        );
+        await flushPromises();
+        expect(failCsrfFetch).toHaveBeenCalledTimes(2);
+        expect(inlineVisits).toBe(1);
+        expect(inlineErrors[0]).toMatchObject({ status: 419 });
+        inlineNoRefresh.unmount();
     });
 });

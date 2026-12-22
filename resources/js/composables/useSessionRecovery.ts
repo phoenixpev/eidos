@@ -678,7 +678,9 @@ export function useSessionRecovery(
         evaluateIdleTick();
     }
 
-    async function refreshCsrf(): Promise<string | null> {
+    async function refreshCsrfInternal(
+        requireAuthHashWhenInitialized: boolean,
+    ): Promise<string | null> {
         if (disposed) {
             return null;
         }
@@ -706,7 +708,7 @@ export function useSessionRecovery(
             if (disposed || controller.signal.aborted) {
                 return null;
             }
-            if (!checkAuthHash(extractAuthHash(payload))) {
+            if (!checkAuthHash(extractAuthHash(payload), requireAuthHashWhenInitialized)) {
                 return null;
             }
             const expiresAtMs = extractExpiresAtMs(payload);
@@ -731,6 +733,10 @@ export function useSessionRecovery(
                 csrfAbort = null;
             }
         }
+    }
+
+    function refreshCsrf(): Promise<string | null> {
+        return refreshCsrfInternal(false);
     }
 
     async function keepAlive(): Promise<boolean> {
@@ -834,9 +840,29 @@ export function useSessionRecovery(
         }
         cleanupPopup();
         popupBlocked.value = false;
-        if (!checkAuthHash(nonEmptyString(payload.authHash), true)) {
+
+        const hasProvidedAuthHash =
+            payload.authHash !== undefined && payload.authHash !== null;
+        const csrfEndpoint = sanitizeSameOriginUrl(
+            toValue(options.session)?.csrfEndpoint ?? null,
+        );
+        let csrfRefreshed = false;
+
+        if (hasProvidedAuthHash) {
+            if (!checkAuthHash(nonEmptyString(payload.authHash), true)) {
+                return;
+            }
+        } else if (csrfEndpoint) {
+            csrfRefreshed = true;
+            const refreshed = await refreshCsrfInternal(true);
+            if (disposed || authMismatch.value || refreshed === null) {
+                settleReauth(false);
+                return;
+            }
+        } else if (!checkAuthHash(null, true)) {
             return;
         }
+
         if (payload.expiresAt !== undefined && payload.expiresAt !== null) {
             const parsedExpires =
                 typeof payload.expiresAt === 'number'
@@ -846,13 +872,15 @@ export function useSessionRecovery(
                 recordSessionExpires(parsedExpires);
             }
         }
-        if (payload.csrfToken) {
-            applyCsrfMetaToken(payload.csrfToken);
-        } else if (toValue(options.session)?.csrfEndpoint) {
-            await refreshCsrf();
-            if (disposed || authMismatch.value) {
-                settleReauth(false);
-                return;
+        if (!csrfRefreshed) {
+            if (payload.csrfToken) {
+                applyCsrfMetaToken(payload.csrfToken);
+            } else if (csrfEndpoint) {
+                await refreshCsrfInternal(false);
+                if (disposed || authMismatch.value) {
+                    settleReauth(false);
+                    return;
+                }
             }
         }
         bannerKind.value =
@@ -904,6 +932,9 @@ export function useSessionRecovery(
             return;
         }
         const nextHash = extractAuthHash(data);
+        if (!checkAuthHash(nextHash, true)) {
+            return;
+        }
         const nextCsrf = extractCsrfToken(data);
         const nextExpires = extractExpiresAtMs(data);
         void completeReauth({
@@ -984,6 +1015,7 @@ export function useSessionRecovery(
 
         popupRef = opened;
         popupBlocked.value = false;
+        reauthOpen.value = false;
         if (bannerKind.value === 'popup-blocked') {
             bannerKind.value = null;
         }
