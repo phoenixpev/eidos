@@ -78,4 +78,20 @@ enum FormErrorCode: string
     case ReasonRequired = 'reason_required';
     case ReasonTooShort = 'reason_too_short';
     case AccessLogFailed = 'access_log_failed';
+
+    // Wave 4D — E02 Guest resume, notifications & suppression
+    case ResumeSessionSuperseded = 'resume_session_superseded';
+    case GuestResumeUnavailable = 'guest_resume_unavailable';
+    case Suppressed = 'suppressed';
+    case NotResendable = 'not_resendable';
+
+    // Wave 4D — E03 Integrations & delivery
+    case BodyUnavailable = 'body_unavailable';
+    case EndpointDisabled = 'endpoint_disabled';
+    case EndpointConfigManaged = 'endpoint_config_managed';
+    case NotCancellable = 'not_cancellable';
+    case TooMany = 'too_many';
+    case TeamsConnectorRetired = 'teams_connector_retired';
+    case TeamsPayloadTooLarge = 'teams_payload_too_large';
+    case InvalidDestinationConfig = 'invalid_destination_config';
 }
