@@ -53,7 +53,9 @@ final class TwilioSmsSender implements SmsSenderContract
 
         $response = Http::asForm()
             ->withBasicAuth($sid, $token)
+            ->connectTimeout(min(2, max(1, $this->timeoutSeconds)))
             ->timeout($this->timeoutSeconds)
+            ->withoutRedirecting()
             ->post($endpoint, $payload);
 
         if (! $response->successful()) {

@@ -233,32 +233,64 @@ final class InvitationManager
         array $routeParams = [],
         bool $enforceLimits = true,
     ): bool {
-        if ($invitation->unavailableReason() !== null) {
+        $resolvedLandingRoute = $landingRoute ?? $this->defaultLandingRoute;
+        $resolvedRouteParams = $routeParams !== [] ? $routeParams : $this->defaultRouteParams;
+        $maxSends = $this->readIntConfig('form-builder.access.invitations.max_sends', 5);
+        $cooldown = $this->readIntConfig('form-builder.access.invitations.resend_cooldown_seconds', 60);
+
+        /** @var array{invitation: FormInvitation, plainToken: string}|null $sent */
+        $sent = DB::transaction(static function () use (
+            $invitation,
+            $resolvedLandingRoute,
+            $resolvedRouteParams,
+            $enforceLimits,
+            $maxSends,
+            $cooldown,
+        ): ?array {
+            $locked = FormInvitation::query()
+                ->where('id', $invitation->id)
+                ->where('form_key', $invitation->form_key)
+                ->forTenant($invitation->tenant_id)
+                ->lockForUpdate()
+                ->first();
+
+            if ($locked === null || $locked->unavailableReason() !== null) {
+                return null;
+            }
+
+            if ($enforceLimits) {
+                if ($locked->send_count >= $maxSends) {
+                    return null;
+                }
+
+                if ($locked->last_sent_at !== null && $locked->last_sent_at->addSeconds($cooldown)->isFuture()) {
+                    return null;
+                }
+            }
+
+            $plainToken = Str::random(48);
+            $locked->setPlainTokenContext($plainToken, $resolvedLandingRoute, $resolvedRouteParams);
+
+            if ($locked->url() === null) {
+                return null;
+            }
+
+            $locked->token_hash = self::hashToken($plainToken);
+            $locked->save();
+            $locked->send();
+
+            return [
+                'invitation' => $locked,
+                'plainToken' => $plainToken,
+            ];
+        });
+
+        if ($sent === null) {
             return false;
         }
 
-        if ($enforceLimits) {
-            $maxSends = $this->readIntConfig('form-builder.access.invitations.max_sends', 5);
-            if ($invitation->send_count >= $maxSends) {
-                return false;
-            }
-
-            $cooldown = $this->readIntConfig('form-builder.access.invitations.resend_cooldown_seconds', 300);
-            if ($invitation->last_sent_at !== null && $invitation->last_sent_at->addSeconds($cooldown)->isFuture()) {
-                return false;
-            }
-        }
-
-        $plainToken = Str::random(48);
-        $invitation->token_hash = self::hashToken($plainToken);
-        $invitation->save();
-
-        $invitation->setPlainTokenContext(
-            $plainToken,
-            $landingRoute ?? $this->defaultLandingRoute,
-            $routeParams !== [] ? $routeParams : $this->defaultRouteParams,
-        );
-        $invitation->send();
+        $invitation->setRawAttributes($sent['invitation']->getAttributes(), true);
+        $invitation->setPlainTokenContext($sent['plainToken'], $resolvedLandingRoute, $resolvedRouteParams);
 
         return true;
     }
@@ -357,13 +389,16 @@ final class InvitationManager
 
             $invitation->save();
 
-            Event::dispatch(new FormInvitationRedeemed(
+            $event = new FormInvitationRedeemed(
                 invitationId: $invitation->id,
                 formKey: $invitation->form_key,
                 tenantId: $invitation->tenant_id,
                 submissionId: $submissionId,
                 submissionsCount: $invitation->submissions_count,
-            ));
+            );
+            DB::afterCommit(static function () use ($event): void {
+                Event::dispatch($event);
+            });
 
             return $invitation;
         });
@@ -411,9 +446,13 @@ final class InvitationManager
         ?int $maxSubmissions = null,
         ?string $formKey = null,
         int|string|null $tenantId = null,
+        ?int $maxRows = null,
     ): ImportReport {
         $resolvedFormKey = $this->requireFormKey($formKey);
         $resolvedTenantId = TenantContext::normalize($tenantId ?? $this->tenantId);
+        $resolvedMaxRows = $maxRows !== null
+            ? max(1, $maxRows)
+            : $this->readIntConfig('form-builder.access.invitations.import_max_rows', 10_000);
 
         if (! is_file($csvPath) || ! is_readable($csvPath)) {
             throw new InvalidArgumentException("CSV file [{$csvPath}] does not exist or is not readable.");
@@ -459,6 +498,7 @@ final class InvitationManager
 
             $nameCol = isset($map['name']) ? ($headerIndex[mb_strtolower(trim($map['name']))] ?? null) : null;
             $rowNumber = 1;
+            $dataRows = 0;
 
             while (($row = fgetcsv($handle, 0, ',', '"', '\\')) !== false) {
                 $rowNumber++;
@@ -466,7 +506,18 @@ final class InvitationManager
                     continue;
                 }
 
-                $rawEmail = isset($row[$emailCol]) ? trim($row[$emailCol]) : '';
+                $dataRows++;
+                if ($dataRows > $resolvedMaxRows) {
+                    throw new InvalidArgumentException("CSV import exceeds maximum allowed rows ({$resolvedMaxRows}).");
+                }
+
+                $rawEmail = isset($row[$emailCol]) ? $row[$emailCol] : '';
+                if (preg_match('/[\x00-\x1F\x7F]/', $rawEmail) === 1) {
+                    $invalid[] = ['row' => $rowNumber, 'errors' => ['Invalid email address.']];
+
+                    continue;
+                }
+
                 $normalizedEmail = self::normalizeEmail($rawEmail);
 
                 if ($normalizedEmail === '' || filter_var($normalizedEmail, FILTER_VALIDATE_EMAIL) === false) {
@@ -485,8 +536,8 @@ final class InvitationManager
 
                 $name = null;
                 if ($nameCol !== null && isset($row[$nameCol])) {
-                    $trimmedName = trim($row[$nameCol]);
-                    $name = $trimmedName !== '' ? $trimmedName : null;
+                    $sanitizedName = $this->sanitizeCsvCell($row[$nameCol]);
+                    $name = $sanitizedName !== '' ? $sanitizedName : null;
                 }
 
                 /** @var array<string, mixed> $extraAttributes */
@@ -501,7 +552,7 @@ final class InvitationManager
                         continue;
                     }
 
-                    $extraAttributes[$targetKey] = trim($row[$colIndex]);
+                    $extraAttributes[$targetKey] = $this->sanitizeCsvCell($row[$colIndex]);
                 }
 
                 $scopeHash = ScopeHash::make($resolvedTenantId, $resolvedFormKey, 'invite', $emailHash);
@@ -545,6 +596,21 @@ final class InvitationManager
             skippedDuplicates: $skippedDuplicates,
             invalid: $invalid,
         );
+    }
+
+    private function sanitizeCsvCell(string $value): string
+    {
+        $cleaned = preg_replace('/[\x00-\x1F\x7F]/', '', $value) ?? '';
+        $trimmed = trim($cleaned);
+        if ($trimmed === '') {
+            return '';
+        }
+
+        if (in_array($trimmed[0], ['=', '+', '-', '@'], true)) {
+            return "'".$trimmed;
+        }
+
+        return $trimmed;
     }
 
     private function resolvePrefillSource(FormInvitation $invitation, string $source): mixed

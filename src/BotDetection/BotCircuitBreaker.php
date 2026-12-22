@@ -6,6 +6,7 @@ namespace Eidos\Forms\BotDetection;
 
 use Carbon\CarbonImmutable;
 use Eidos\Forms\Support\TenantContext;
+use Illuminate\Cache\Repository as IlluminateCacheRepository;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
@@ -106,6 +107,10 @@ final class BotCircuitBreaker
             $incremented = $cache->increment($failsKey);
             if (is_int($incremented)) {
                 $count = $incremented;
+                if ($count === 1 && $count < $settings['failures']) {
+                    // Guard against TTL loss if the key evicted between add() and increment() on Redis.
+                    $cache->put($failsKey, 1, $settings['window_seconds']);
+                }
             } else {
                 $raw = $cache->get($failsKey, 0);
                 $count = (is_int($raw) ? $raw : (is_numeric($raw) ? (int) $raw : 0)) + 1;
@@ -137,10 +142,26 @@ final class BotCircuitBreaker
             return;
         }
 
+        $failsKey = $this->failsKey($detector, $tenantId);
+        $openKey = $this->openKey($detector, $tenantId);
+        $halfOpenKey = $this->halfOpenKey($detector, $tenantId);
+
         try {
-            $cache->forget($this->failsKey($detector, $tenantId));
-            $cache->forget($this->openKey($detector, $tenantId));
-            $cache->forget($this->halfOpenKey($detector, $tenantId));
+            if ($cache instanceof IlluminateCacheRepository) {
+                $existing = $cache->many([$failsKey, $openKey, $halfOpenKey]);
+            } else {
+                $existing = [
+                    $failsKey => $cache->get($failsKey),
+                    $openKey => $cache->get($openKey),
+                    $halfOpenKey => $cache->get($halfOpenKey),
+                ];
+            }
+
+            foreach ($existing as $key => $value) {
+                if ($value !== null) {
+                    $cache->forget($key);
+                }
+            }
         } catch (Throwable) {
             // Cache failures must never break bot verification handling.
         }

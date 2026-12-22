@@ -28,12 +28,14 @@ final class BotStatsCommand extends Command
 
     public function handle(BotStatsRecorder $recorder): int
     {
+        $asJson = (bool) $this->option('json');
         $rawSince = $this->option('since');
         $since = $this->parseSince(is_string($rawSince) ? $rawSince : '7d');
         if ($since === null) {
-            $this->error('The --since option must be a positive duration using h (hours) or d (days), e.g. 24h or 7d.');
-
-            return self::FAILURE;
+            return $this->failWithMessage(
+                'The --since option must be a positive duration using h (hours) or d (days), e.g. 24h or 7d.',
+                $asJson,
+            );
         }
 
         $table = $recorder->table();
@@ -49,13 +51,13 @@ final class BotStatsCommand extends Command
             try {
                 $tenantId = TenantContext::normalize($tenantId);
             } catch (InvalidTenantContextException $exception) {
-                $this->error($exception->getMessage());
-
-                return self::FAILURE;
+                return $this->failWithMessage($exception->getMessage(), $asJson);
             }
         }
 
-        $baseQuery = DB::table($table)
+        $connection = DB::connection();
+        $wrappedCount = $connection->getQueryGrammar()->wrap('count');
+        $baseQuery = $connection->table($table)
             ->where('period_start', '>=', $since->utc()->format('Y-m-d H:i:s'));
 
         if ($formKey !== null) {
@@ -76,7 +78,11 @@ final class BotStatsCommand extends Command
             $baseQuery->where('tenant_id', $tenantId);
         }
 
-        $rows = $baseQuery->get(['decision', 'score_bucket', 'reason', 'count']);
+        $rows = $baseQuery
+            ->select(['decision', 'score_bucket', 'reason'])
+            ->selectRaw("SUM({$wrappedCount}) as total")
+            ->groupBy(['decision', 'score_bucket', 'reason'])
+            ->get();
 
         /** @var array<int, int> $histogram */
         $histogram = array_fill(0, 10, 0);
@@ -86,7 +92,7 @@ final class BotStatsCommand extends Command
         $reasons = [];
 
         foreach ($rows as $row) {
-            $count = is_numeric($row->count ?? null) ? (int) $row->count : 0;
+            $count = is_numeric($row->total ?? null) ? (int) $row->total : 0;
             $decision = is_string($row->decision ?? null) ? $row->decision : 'unknown';
             $decisions[$decision] = ($decisions[$decision] ?? 0) + $count;
 
@@ -129,7 +135,7 @@ final class BotStatsCommand extends Command
             'essentials_tier_note' => $looksLikeEssentials,
         ];
 
-        if ((bool) $this->option('json')) {
+        if ($asJson) {
             $encoded = json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
             $this->line(is_string($encoded) ? $encoded : '{}');
 
@@ -165,6 +171,18 @@ final class BotStatsCommand extends Command
         }
 
         return self::SUCCESS;
+    }
+
+    private function failWithMessage(string $message, bool $asJson): int
+    {
+        if ($asJson) {
+            $encoded = json_encode(['error' => $message], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+            $this->line(is_string($encoded) ? $encoded : '{"error":"Invalid arguments."}');
+        } else {
+            $this->error($message);
+        }
+
+        return self::FAILURE;
     }
 
     private function parseSince(string $raw): ?CarbonImmutable

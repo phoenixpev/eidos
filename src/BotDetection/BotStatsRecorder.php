@@ -22,6 +22,11 @@ final class BotStatsRecorder
 
     private readonly Container $container;
 
+    /** @var array<string, array<string, array<string, mixed>>> */
+    private array $buffer = [];
+
+    private bool $terminationRegistered = false;
+
     public function __construct(
         ?Container $container = null,
         private readonly ?ConfigRepository $config = null,
@@ -59,16 +64,20 @@ final class BotStatsRecorder
         }
 
         $table = $this->table();
+        $this->bufferRows($table, $rows);
 
         if ($this->container instanceof Application) {
-            $this->container->terminating(function () use ($table, $rows): void {
-                $this->upsertRows($table, $rows);
-            });
+            if (! $this->terminationRegistered) {
+                $this->terminationRegistered = true;
+                $this->container->terminating(function (): void {
+                    $this->flushBuffer();
+                });
+            }
 
             return;
         }
 
-        $this->upsertRows($table, $rows);
+        $this->flushBuffer();
     }
 
     public function flushNow(
@@ -85,7 +94,7 @@ final class BotStatsRecorder
             return;
         }
 
-        $this->upsertRows($this->table(), $rows);
+        $this->upsertRows($this->table(), $this->coalesceRows($rows));
     }
 
     /**
@@ -113,9 +122,18 @@ final class BotStatsRecorder
                 BotOutcome::Error => $result->degraded ? 'degraded' : 'block',
             };
 
-            $action = $verdict->action !== null
-                ? mb_substr($verdict->action, 0, 100, 'UTF-8')
-                : ($context->expectedAction !== null ? mb_substr($context->expectedAction, 0, 100, 'UTF-8') : null);
+            $expectedAction = $context->expectedAction !== null && $context->expectedAction !== ''
+                ? mb_substr($context->expectedAction, 0, 100, 'UTF-8')
+                : null;
+            $action = $expectedAction;
+            if (
+                $expectedAction !== null
+                && $verdict->action !== null
+                && $verdict->action !== ''
+                && $verdict->action !== $context->expectedAction
+            ) {
+                $action = '_mismatch';
+            }
             $primaryReason = $verdict->primaryReason();
             $reason = $primaryReason !== null
                 ? mb_substr($primaryReason, 0, 64, 'UTF-8')
@@ -177,27 +195,101 @@ final class BotStatsRecorder
     /**
      * @param  list<array<string, mixed>>  $rows
      */
+    private function bufferRows(string $table, array $rows): void
+    {
+        $bucketed = $this->buffer[$table] ?? [];
+
+        foreach ($rows as $row) {
+            $bucketKey = $row['bucket_key'] ?? null;
+            if (! is_string($bucketKey)) {
+                continue;
+            }
+
+            if (isset($bucketed[$bucketKey])) {
+                $existingCount = is_int($bucketed[$bucketKey]['count'] ?? null) ? $bucketed[$bucketKey]['count'] : 0;
+                $incomingCount = is_int($row['count'] ?? null) ? $row['count'] : 1;
+                $bucketed[$bucketKey]['count'] = $existingCount + $incomingCount;
+            } else {
+                $bucketed[$bucketKey] = $row;
+            }
+        }
+
+        $this->buffer[$table] = $bucketed;
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $rows
+     * @return list<array<string, mixed>>
+     */
+    private function coalesceRows(array $rows): array
+    {
+        /** @var array<string, array<string, mixed>> $bucketed */
+        $bucketed = [];
+
+        foreach ($rows as $row) {
+            $bucketKey = $row['bucket_key'] ?? null;
+            if (! is_string($bucketKey)) {
+                continue;
+            }
+
+            if (isset($bucketed[$bucketKey])) {
+                $existingCount = is_int($bucketed[$bucketKey]['count'] ?? null) ? $bucketed[$bucketKey]['count'] : 0;
+                $incomingCount = is_int($row['count'] ?? null) ? $row['count'] : 1;
+                $bucketed[$bucketKey]['count'] = $existingCount + $incomingCount;
+            } else {
+                $bucketed[$bucketKey] = $row;
+            }
+        }
+
+        return array_values($bucketed);
+    }
+
+    private function flushBuffer(): void
+    {
+        $pending = $this->buffer;
+        $this->buffer = [];
+        $this->terminationRegistered = false;
+
+        foreach ($pending as $table => $bucketedRows) {
+            if ($bucketedRows !== []) {
+                $this->upsertRows($table, array_values($bucketedRows));
+            }
+        }
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $rows
+     */
     private function upsertRows(string $table, array $rows): void
     {
-        if (! $this->container->bound('db')) {
+        if ($rows === [] || ! $this->container->bound('db')) {
             return;
         }
 
         $nowTimestamp = CarbonImmutable::now('UTC')->format('Y-m-d H:i:s');
 
-        foreach ($rows as $row) {
-            try {
-                DB::table($table)->upsert(
-                    [$row],
-                    ['bucket_key'],
-                    [
-                        'count' => DB::raw("{$table}.count + 1"),
-                        'updated_at' => $nowTimestamp,
-                    ],
-                );
-            } catch (Throwable $exception) {
-                $this->reportException($exception);
-            }
+        try {
+            $connection = DB::connection();
+            $grammar = $connection->getQueryGrammar();
+            $wrappedTable = $grammar->wrapTable($table);
+            $wrappedCount = $grammar->wrap('count');
+            $driver = $connection->getDriverName();
+
+            $incrementExpr = match ($driver) {
+                'mysql', 'mariadb' => "{$wrappedTable}.{$wrappedCount} + VALUES({$wrappedCount})",
+                default => "{$wrappedTable}.{$wrappedCount} + excluded.{$wrappedCount}",
+            };
+
+            $connection->table($table)->upsert(
+                $rows,
+                ['bucket_key'],
+                [
+                    'count' => DB::raw($incrementExpr),
+                    'updated_at' => $nowTimestamp,
+                ],
+            );
+        } catch (Throwable $exception) {
+            $this->reportException($exception);
         }
     }
 
