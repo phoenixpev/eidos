@@ -4161,10 +4161,11 @@ export function useFormBuilder(
         method: InertiaMethodPair['method'],
         defaultPostSubmit: PostSubmitBehavior,
         retriedBot = false,
+        retriedSession = false,
     ): Promise<void> {
         return new Promise<void>((resolve) => {
             let settled = false;
-            let handlingBotInvalid = false;
+            let handlingInvalid = false;
             let currentVisit: unknown = null;
             let beforeCalled = false;
             let started = false;
@@ -4233,11 +4234,199 @@ export function useFormBuilder(
                           : null;
 
                 if (!isBotFormErrorCode(rawCode)) {
+                    if (status === 409 && rawCode === 'context_user_mismatch') {
+                        event.preventDefault();
+                        handlingInvalid = true;
+                        sessionRecovery.triggerAuthMismatch();
+                        recordDebugLog({
+                            kind: 'submit',
+                            url: targetUrl,
+                            status: 409,
+                            durationMs: getNowMs() - startedAt,
+                            paths: [],
+                            ok: false,
+                            errorCount: 1,
+                        });
+                        emitEvent('submit-error', {
+                            formId: schema.value.id,
+                            errors: errors.value,
+                            status: 409,
+                        });
+                        finishSubmit();
+                        return;
+                    }
+
+                    if (status === 401) {
+                        event.preventDefault();
+                        handlingInvalid = true;
+                        const reauthMode = schema.value.session?.reauthMode ?? 'none';
+                        if (reauthMode !== 'none' && !retriedSession) {
+                            void sessionRecovery.startReauth().then((reauthed) => {
+                                if (disposed) {
+                                    finishSubmit();
+                                    return;
+                                }
+                                if (
+                                    reauthed &&
+                                    !sessionRecovery.resubmitConfirm.value &&
+                                    !sessionRecovery.authMismatch.value
+                                ) {
+                                    cleanupListeners();
+                                    pendingSubmitSettles.delete(finishSubmit);
+                                    settled = true;
+                                    void submitInertia(
+                                        action,
+                                        targetUrl,
+                                        method,
+                                        defaultPostSubmit,
+                                        retriedBot,
+                                        true,
+                                    ).then(resolve);
+                                    return;
+                                }
+                                recordDebugLog({
+                                    kind: 'submit',
+                                    url: targetUrl,
+                                    status: 401,
+                                    durationMs: getNowMs() - startedAt,
+                                    paths: [],
+                                    ok: false,
+                                    errorCount: 1,
+                                });
+                                emitEvent('submit-error', {
+                                    formId: schema.value.id,
+                                    errors: errors.value,
+                                    status: 401,
+                                });
+                                finishSubmit();
+                            });
+                            return;
+                        }
+                        if (reauthMode === 'none') {
+                            const loginUrl = sanitizeSameOriginUrl(
+                                schema.value.session?.reauthStartUrl ?? null,
+                            );
+                            if (loginUrl && typeof window !== 'undefined') {
+                                window.location.assign(loginUrl);
+                            } else {
+                                void sessionRecovery.startReauth();
+                            }
+                        }
+                        recordDebugLog({
+                            kind: 'submit',
+                            url: targetUrl,
+                            status: 401,
+                            durationMs: getNowMs() - startedAt,
+                            paths: [],
+                            ok: false,
+                            errorCount: 1,
+                        });
+                        emitEvent('submit-error', {
+                            formId: schema.value.id,
+                            errors: errors.value,
+                            status: 401,
+                        });
+                        finishSubmit();
+                        return;
+                    }
+
+                    if (
+                        sessionRecovery.isRecoverableError({
+                            status,
+                            code: rawCode,
+                            payload: parsed,
+                        })
+                    ) {
+                        event.preventDefault();
+                        handlingInvalid = true;
+                        if (retriedSession) {
+                            recordDebugLog({
+                                kind: 'submit',
+                                url: targetUrl,
+                                status: status ?? null,
+                                durationMs: getNowMs() - startedAt,
+                                paths: [],
+                                ok: false,
+                                errorCount: 1,
+                            });
+                            emitEvent('submit-error', {
+                                formId: schema.value.id,
+                                errors: errors.value,
+                                ...(status !== undefined ? { status } : {}),
+                            });
+                            finishSubmit();
+                            return;
+                        }
+
+                        const isCsrfMismatch =
+                            status === 419 && rawCode === 'csrf_token_mismatch';
+                        const runRecover = async (): Promise<boolean> => {
+                            if (isCsrfMismatch && schema.value.session?.csrfEndpoint) {
+                                const refreshed = await sessionRecovery.refreshCsrf();
+                                return (
+                                    Boolean(refreshed) &&
+                                    !disposed &&
+                                    !sessionRecovery.authMismatch.value
+                                );
+                            }
+                            if (status === 419 && schema.value.session?.csrfEndpoint) {
+                                await sessionRecovery.refreshCsrf();
+                                if (disposed || sessionRecovery.authMismatch.value) {
+                                    return false;
+                                }
+                            }
+                            if (schema.value.contextRefreshEndpoint) {
+                                return await sessionRecovery.recover();
+                            }
+                            return (
+                                status === 419 &&
+                                Boolean(schema.value.session?.csrfEndpoint)
+                            );
+                        };
+
+                        void runRecover().then((recovered) => {
+                            if (disposed) {
+                                finishSubmit();
+                                return;
+                            }
+                            if (recovered && !sessionRecovery.authMismatch.value) {
+                                cleanupListeners();
+                                pendingSubmitSettles.delete(finishSubmit);
+                                settled = true;
+                                void submitInertia(
+                                    action,
+                                    targetUrl,
+                                    method,
+                                    defaultPostSubmit,
+                                    retriedBot,
+                                    true,
+                                ).then(resolve);
+                                return;
+                            }
+                            recordDebugLog({
+                                kind: 'submit',
+                                url: targetUrl,
+                                status: status ?? null,
+                                durationMs: getNowMs() - startedAt,
+                                paths: [],
+                                ok: false,
+                                errorCount: 1,
+                            });
+                            emitEvent('submit-error', {
+                                formId: schema.value.id,
+                                errors: errors.value,
+                                ...(status !== undefined ? { status } : {}),
+                            });
+                            finishSubmit();
+                        });
+                        return;
+                    }
+
                     return;
                 }
 
                 event.preventDefault();
-                handlingBotInvalid = true;
+                handlingInvalid = true;
 
                 if (
                     (rawCode === 'bot_clearance_required' || status === 428) &&
@@ -4249,9 +4438,14 @@ export function useFormBuilder(
                     cleanupListeners();
                     pendingSubmitSettles.delete(finishSubmit);
                     settled = true;
-                    void submitInertia(action, targetUrl, method, defaultPostSubmit, true).then(
-                        resolve,
-                    );
+                    void submitInertia(
+                        action,
+                        targetUrl,
+                        method,
+                        defaultPostSubmit,
+                        true,
+                        retriedSession,
+                    ).then(resolve);
                     return;
                 }
 
@@ -4289,6 +4483,7 @@ export function useFormBuilder(
                             method,
                             defaultPostSubmit,
                             true,
+                            retriedSession,
                         ).then(resolve);
                         return;
                     }
@@ -4423,12 +4618,12 @@ export function useFormBuilder(
                     });
                 },
                 onCancel: () => {
-                    if (!handlingBotInvalid) {
+                    if (!handlingInvalid) {
                         finishSubmit();
                     }
                 },
                 onFinish: () => {
-                    if (!handlingBotInvalid) {
+                    if (!handlingInvalid) {
                         finishSubmit();
                     }
                 },

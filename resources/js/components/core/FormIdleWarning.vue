@@ -115,7 +115,10 @@ watch(
         announcement.value = '';
         if (isOpen) {
             const initial = clampedSeconds.value;
-            initialOpenAnnouncement.value = `For your security, ${formatAnnouncement(initial).replace(/^Your /, 'your ')} Choose to stay signed in${props.draftsEnabled && !props.guest ? ' or save a draft' : ''}.`;
+            const stayActionPhrase = props.guest
+                ? effectiveStayLabel.value.toLowerCase()
+                : 'stay signed in';
+            initialOpenAnnouncement.value = `For your security, ${formatAnnouncement(initial).replace(/^Your /, 'your ')} Choose to ${stayActionPhrase}${props.draftsEnabled && !props.guest ? ' or save a draft' : ''}.`;
             for (const threshold of ANNOUNCEMENT_THRESHOLDS) {
                 if (initial <= threshold) {
                     announcedThresholds.add(threshold);
@@ -126,6 +129,15 @@ watch(
         }
     },
     { immediate: true },
+);
+
+watch(
+    () => props.draftSaved,
+    (saved) => {
+        if (saved && props.open) {
+            announcement.value = 'Draft saved.';
+        }
+    },
 );
 
 watch(clampedSeconds, (nextSeconds) => {
@@ -205,9 +217,6 @@ function handleSaveDraft(): void {
                 <p
                     v-if="props.draftSaved"
                     data-slot="idle-draft-saved"
-                    role="status"
-                    aria-live="polite"
-                    aria-atomic="true"
                     class="mt-3 text-sm font-medium text-fb-success"
                 >
                     Draft saved.
