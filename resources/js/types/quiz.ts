@@ -13,7 +13,7 @@ export interface QuizCheckResult {
     feedback: string | null;
     explanation: string | null;
     correctAnswer?: unknown;
-    correctAnswerLabels?: string[];
+    correctAnswerLabels?: readonly string[];
 }
 
 export interface QuizFormSpec {
@@ -36,7 +36,7 @@ export interface QuizQuestionSpec {
 
 export interface QuizQuestionResult extends QuizCheckResult {
     label: string;
-    yourAnswerLabels: string[];
+    yourAnswerLabels: readonly string[];
     max: number | null;
 }
 
@@ -59,8 +59,8 @@ export interface QuizResult {
     passed: boolean | null;
     revealed: boolean;
     view: QuizResultView;
-    sections: QuizSectionScore[];
-    questions: QuizQuestionResult[];
+    sections: readonly QuizSectionScore[];
+    questions: readonly QuizQuestionResult[];
     retryUrl?: string | null;
 }
 

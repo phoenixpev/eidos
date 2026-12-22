@@ -699,6 +699,8 @@ describe('E09 Surveys, Quizzes, Capacity & Timers', () => {
             );
             await nextTick();
             await nextTick();
+            await vi.advanceTimersByTimeAsync(0);
+            await nextTick();
             expect(wrapper.emitted('dismiss-extend')).toEqual([['form']]);
             expect(document.activeElement).toBe(input);
 

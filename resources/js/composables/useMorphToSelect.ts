@@ -11,7 +11,8 @@ import {
 } from 'vue';
 import { formFetch, isAbortError } from '../engine/http';
 import type { MorphToValue, MorphTypeOption } from '../types/fields-additional';
-import type { OptionItem, RemoteOptionsMeta, RemoteOptionsResponse } from '../types/schema';
+import type { RemoteOptionsResponse } from '../types/runtime';
+import type { OptionItem, RemoteOptionsMeta } from '../types/schema';
 
 export interface UseMorphToSelectOptions {
     path: MaybeRefOrGetter<string>;
