@@ -1146,10 +1146,10 @@ it('scopes 419 and 401 JSON renderables strictly to X-Form-Builder: 1 and serves
     expect((string) $authThrow->headers->get('Cache-Control'))->toContain('no-store');
 
     // 2. Without X-Form-Builder: 1 -> default Laravel responses untouched.
-    $plain419 = $this->postJson('/__e05-csrf-throw')->assertStatus(419);
+    $plain419 = $this->withoutHeader('X-Form-Builder')->postJson('/__e05-csrf-throw')->assertStatus(419);
     expect($plain419->json('error'))->not->toBe('csrf_token_mismatch');
 
-    $plain401 = $this->getJson('/__e05-auth-throw')->assertStatus(401);
+    $plain401 = $this->withoutHeader('X-Form-Builder')->getJson('/__e05-auth-throw')->assertStatus(401);
     expect($plain401->json('error'))->not->toBe(FormErrorCode::Unauthenticated->value);
 
     // 3. Session CSRF & keepalive endpoints include X-Form-Session-Expires and no-store.
@@ -1176,6 +1176,8 @@ it('scopes 419 and 401 JSON renderables strictly to X-Form-Builder: 1 and serves
         ->and(session()->get('_fb_keepalive_at'))->toBeInt();
 
     // 4. GET /reauth/start ignores client-supplied redirect targets and rejects external login_url.
+    // Clear the guard populated by actingAs() in step 3 so this exercises the guest redirect path.
+    $this->app['auth']->forgetGuards();
     config()->set('form-builder.session_recovery.login_url', 'https://evil.example/steal');
     $reauthStart = $this->get('/_form-builder/reauth/start?redirect=https://evil.example&next=//evil.example/x')
         ->assertStatus(302);
