@@ -5,11 +5,18 @@ declare(strict_types=1);
 namespace Eidos\Forms\Commands;
 
 use Carbon\CarbonImmutable;
+use Eidos\Forms\Contracts\ContainerContract;
+use Eidos\Forms\Contracts\NodeContract;
+use Eidos\Forms\Exceptions\InvalidTenantContextException;
+use Eidos\Forms\Fields\AbstractField;
 use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
+use Eidos\Forms\Layouts\BlockBuilder;
+use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Models\FormSubmission;
 use Eidos\Forms\Privacy\Dsr\SubjectIndexer;
 use Eidos\Forms\Privacy\SubjectIdentifierType;
+use Eidos\Forms\Support\TenantContext;
 use Illuminate\Console\Command;
 use Illuminate\Database\Eloquent\Collection;
 use Throwable;
@@ -31,9 +38,9 @@ final class PrivacyReindexCommand extends Command
         $resource = is_string($rawResource) && trim($rawResource) !== '' ? trim($rawResource) : 'form_submissions';
 
         if ($resource !== 'form_submissions') {
-            $this->warn("Built-in reindex currently supports [form_submissions]; received [{$resource}].");
+            $this->error("Unsupported --resource [{$resource}]. Built-in reindex supports [form_submissions].");
 
-            return self::SUCCESS;
+            return self::FAILURE;
         }
 
         $rawSince = $this->option('since');
@@ -49,13 +56,26 @@ final class PrivacyReindexCommand extends Command
         }
 
         $rawTenant = $this->option('tenant');
-        $tenant = is_string($rawTenant) && trim($rawTenant) !== '' ? trim($rawTenant) : null;
+        $tenant = null;
+        if (is_string($rawTenant) && trim($rawTenant) !== '') {
+            try {
+                $tenant = TenantContext::normalize($rawTenant);
+            } catch (InvalidTenantContextException $exception) {
+                $this->error("Invalid --tenant value [{$rawTenant}]: {$exception->getMessage()}");
 
-        $chunkRaw = $this->option('chunk');
-        $chunk = is_string($chunkRaw) || is_int($chunkRaw) ? max(1, (int) $chunkRaw) : 500;
+                return self::FAILURE;
+            }
+        }
 
-        $keyVersionRaw = $this->option('key-version');
-        $keyVersion = is_string($keyVersionRaw) || is_int($keyVersionRaw) ? max(1, (int) $keyVersionRaw) : 1;
+        $chunk = $this->parsePositiveIntOption('chunk', 500);
+        if ($chunk === false) {
+            return self::FAILURE;
+        }
+
+        $keyVersion = $this->parsePositiveIntOption('key-version', 1);
+        if ($keyVersion === false) {
+            return self::FAILURE;
+        }
 
         $query = FormSubmission::withoutTenantScope();
         if ($tenant !== null) {
@@ -65,13 +85,49 @@ final class PrivacyReindexCommand extends Command
             $query->where('created_at', '>=', $since);
         }
 
+        /** @var array<string, array{resolved: bool, nodes: list<NodeContract>, hasIndexableFields: bool}> $schemaCache */
+        $schemaCache = [];
+        /** @var array<string, string> $unresolvedForms */
+        $unresolvedForms = [];
         $indexedRecords = 0;
         $indexedEntries = 0;
+        $skippedRecords = 0;
 
-        $query->chunkById($chunk, static function (Collection $submissions) use ($indexer, $registry, $keyVersion, &$indexedRecords, &$indexedEntries): void {
+        $query->chunkById($chunk, static function (Collection $submissions) use ($indexer, $registry, $keyVersion, &$schemaCache, &$unresolvedForms, &$indexedRecords, &$indexedEntries, &$skippedRecords): void {
             foreach ($submissions as $submission) {
-                $form = self::resolveForm($submission, $registry);
-                $nodes = $form !== null ? $form->resolvedSchema() : [];
+                $cacheKey = $submission->form_class !== null && $submission->form_class !== ''
+                    ? 'class:'.$submission->form_class
+                    : 'key:'.$submission->form_key;
+
+                if (! isset($schemaCache[$cacheKey])) {
+                    $form = self::resolveForm($submission, $registry);
+                    if ($form === null) {
+                        $schemaCache[$cacheKey] = [
+                            'resolved' => false,
+                            'nodes' => [],
+                            'hasIndexableFields' => false,
+                        ];
+                    } else {
+                        $nodes = $form->resolvedSchema();
+                        $schemaCache[$cacheKey] = [
+                            'resolved' => true,
+                            'nodes' => $nodes,
+                            'hasIndexableFields' => self::hasIndexableFields($nodes),
+                        ];
+                    }
+                }
+
+                $cached = $schemaCache[$cacheKey];
+                if (! $cached['resolved']) {
+                    $label = $submission->form_key !== ''
+                        ? $submission->form_key
+                        : ($submission->form_class ?? 'unknown');
+                    $unresolvedForms[$cacheKey] = $label;
+                    $skippedRecords++;
+
+                    continue;
+                }
+
                 $rawPayload = $submission->payload;
                 /** @var array<string, mixed> $values */
                 $values = is_array($rawPayload) ? $rawPayload : [];
@@ -86,22 +142,101 @@ final class PrivacyReindexCommand extends Command
                     ];
                 }
 
-                $indexedEntries += $indexer->indexPayload(
-                    resource: 'form_submissions',
-                    recordId: $submission->id,
-                    tenantId: $submission->tenant_id,
-                    nodes: $nodes,
-                    values: $values,
-                    extraIdentifiers: $extra,
-                    keyVersion: $keyVersion,
-                );
+                if ($cached['hasIndexableFields'] || $extra !== []) {
+                    $indexedEntries += $indexer->indexPayload(
+                        resource: 'form_submissions',
+                        recordId: $submission->id,
+                        tenantId: $submission->tenant_id,
+                        nodes: $cached['nodes'],
+                        values: $values,
+                        extraIdentifiers: $extra,
+                        keyVersion: $keyVersion,
+                    );
+                }
+
                 $indexedRecords++;
             }
         });
 
         $this->info("Reindexed {$indexedRecords} submission(s) ({$indexedEntries} blind-index entries, key_version={$keyVersion}).");
 
+        if ($skippedRecords > 0) {
+            $labels = array_values(array_unique($unresolvedForms));
+            sort($labels);
+            $this->warn("Skipped {$skippedRecords} submission(s) due to unresolved form(s): ".implode(', ', $labels).'.');
+        }
+
         return self::SUCCESS;
+    }
+
+    private function parsePositiveIntOption(string $name, int $default): int|false
+    {
+        $raw = $this->option($name);
+        if ($raw === null || $raw === '') {
+            return $default;
+        }
+
+        $validated = is_int($raw)
+            ? ($raw >= 1 ? $raw : false)
+            : (is_string($raw) ? filter_var($raw, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) : false);
+
+        if ($validated === false) {
+            $this->error("The --{$name} option must be a positive integer.");
+
+            return false;
+        }
+
+        return $validated;
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
+     */
+    private static function hasIndexableFields(array $nodes): bool
+    {
+        foreach ($nodes as $node) {
+            if ($node instanceof BlockBuilder) {
+                foreach ($node->getBlocks() as $block) {
+                    if (self::hasIndexableFields($block->getSchema())) {
+                        return true;
+                    }
+                }
+
+                continue;
+            }
+
+            if ($node instanceof Repeater) {
+                if (self::hasIndexableFields([...$node->getChildren(), ...$node->getPivotSchema()])) {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if ($node instanceof ContainerContract) {
+                if (self::hasIndexableFields($node->getChildren())) {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if (! $node instanceof AbstractField) {
+                continue;
+            }
+
+            if ($node->isSubjectIdentifier()) {
+                return true;
+            }
+
+            foreach ($node->getPiiCategories() as $category) {
+                if (SubjectIdentifierType::inferFromCategory($category) !== null) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     private static function resolveForm(FormSubmission $submission, FormBuilderRegistry $registry): ?AbstractForm

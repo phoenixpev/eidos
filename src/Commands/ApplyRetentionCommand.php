@@ -15,7 +15,8 @@ final class ApplyRetentionCommand extends Command
         {--form= : Restrict submission retention to a single form key}
         {--tenant= : Restrict retention to a single tenant ID}
         {--chunk= : Number of records processed per chunk}
-        {--max-seconds= : Maximum runtime budget in seconds}';
+        {--max-seconds= : Maximum runtime budget in seconds}
+        {--json : Output the retention run summary as JSON}';
 
     protected $description = 'Apply Eidos form privacy retention policies with legal-hold protection and audit logging';
 
@@ -55,14 +56,68 @@ final class ApplyRetentionCommand extends Command
             throwOnLock: false,
         );
 
+        $asJson = (bool) $this->option('json');
+
         if ($run === null) {
-            $this->info('Retention run skipped: retention already running.');
+            if ($asJson) {
+                $this->line(json_encode([
+                    'status' => 'skipped',
+                    'reason' => 'retention_running',
+                ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES));
+            } else {
+                $this->info('Retention run skipped: retention already running.');
+            }
 
             return self::SUCCESS;
         }
 
+        $totals = $run->totals;
+        $totalFileErrors = 0;
+        foreach ($totals as $stats) {
+            $totalFileErrors += $stats['file_errors'];
+        }
+
+        if ($asJson) {
+            $this->line(json_encode([
+                'id' => $run->id,
+                'dry_run' => $run->dry_run,
+                'status' => $run->status,
+                'totals' => $totals,
+                'file_errors' => $totalFileErrors,
+                'error' => $run->error,
+            ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES));
+
+            return $run->status === 'failed' ? self::FAILURE : self::SUCCESS;
+        }
+
         $mode = $run->dry_run ? 'dry-run' : 'live';
-        $this->info("Retention run [{$run->id}] ({$mode}) finished with status [{$run->status}].");
+        $summary = "Retention run [{$run->id}] ({$mode}) finished with status [{$run->status}].";
+        if ($run->status === 'failed') {
+            $this->error($summary);
+        } elseif ($run->status === 'partial') {
+            $this->warn($summary);
+        } else {
+            $this->info($summary);
+        }
+
+        foreach ($totals as $resourceName => $stats) {
+            $deleted = $stats['deleted'];
+            $anonymised = $stats['anonymised'];
+            $fieldsPurged = $stats['fields_purged'];
+            $skippedHold = $stats['skipped_hold'];
+            $fileErrors = $stats['file_errors'];
+
+            $line = "  - {$resourceName}: deleted={$deleted} anonymised={$anonymised} fields_purged={$fieldsPurged} skipped_hold={$skippedHold} file_errors={$fileErrors}";
+            if ($fileErrors > 0) {
+                $this->warn($line);
+            } else {
+                $this->line($line);
+            }
+        }
+
+        if ($run->status === 'partial') {
+            $this->warn("WARNING: Retention run [{$run->id}] finished partially (time budget exceeded or file_errors={$totalFileErrors}).");
+        }
 
         return $run->status === 'failed' ? self::FAILURE : self::SUCCESS;
     }

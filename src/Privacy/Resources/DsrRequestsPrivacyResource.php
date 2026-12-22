@@ -17,13 +17,17 @@ use Eidos\Forms\Privacy\Dsr\SubjectIndex;
 use Eidos\Forms\Privacy\Dsr\SubjectNormalizer;
 use Eidos\Forms\Privacy\ErasureStrategy;
 use Eidos\Forms\Privacy\Models\FormDsrRequest;
+use Eidos\Forms\Privacy\Models\FormLegalHold;
+use Eidos\Forms\Privacy\Models\FormSubjectIndex;
 use Eidos\Forms\Privacy\PrivacyManager;
 use Eidos\Forms\Privacy\Retention\AnonymisationPlan;
 use Eidos\Forms\Privacy\Retention\Anonymiser;
+use Eidos\Forms\Privacy\Retention\LegalHoldScope;
 use Eidos\Forms\Privacy\Retention\LegalHoldSubjectRef;
 use Eidos\Forms\Privacy\Retention\RetentionAnchor;
 use Eidos\Forms\Privacy\Retention\RetentionPolicy;
 use Eidos\Forms\Privacy\Retention\StoredFileRef;
+use Eidos\Forms\Privacy\SubjectIdentifierType;
 use Eidos\Forms\Support\TenantContext;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Container\Container;
@@ -34,6 +38,7 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\LazyCollection;
 use InvalidArgumentException;
+use RuntimeException;
 use Throwable;
 
 final class DsrRequestsPrivacyResource implements RetainableResourceContract, SubjectDataResourceContract
@@ -55,14 +60,13 @@ final class DsrRequestsPrivacyResource implements RetainableResourceContract, Su
         DsrStatus::Cancelled->value,
     ];
 
-    private readonly Container $container;
-
     public function __construct(
         private readonly ?SubjectNormalizer $normalizer = null,
         private readonly ?PrivacyManager $privacy = null,
         ?Container $container = null,
     ) {
-        $this->container = $container ?? IlluminateContainer::getInstance();
+        // Ignore boot-time container capture so dependencies resolve against the active Octane sandbox.
+        unset($container);
     }
 
     public function name(): string
@@ -70,11 +74,22 @@ final class DsrRequestsPrivacyResource implements RetainableResourceContract, Su
         return self::RESOURCE_NAME;
     }
 
+    public function supportsFormScope(): bool
+    {
+        return false;
+    }
+
+    public function supportsTenantScope(): bool
+    {
+        return true;
+    }
+
     public function defaultPolicy(): RetentionPolicy
     {
         $days = 30;
-        if ($this->container->bound('config')) {
-            $raw = $this->container->make('config')->get('form-builder.privacy.dsr.clear_identifiers_after_days', 30);
+        $container = $this->resolveContainer();
+        if ($container->bound('config')) {
+            $raw = $container->make('config')->get('form-builder.privacy.dsr.clear_identifiers_after_days', 30);
             if (is_int($raw) && $raw >= 0) {
                 $days = $raw;
             } elseif (is_numeric($raw) && (int) $raw >= 0) {
@@ -154,7 +169,7 @@ final class DsrRequestsPrivacyResource implements RetainableResourceContract, Su
         if ($fileResult['errors'] > 0) {
             $this->logFileDeleteFailure($request->id, $fileResult['errors']);
 
-            return;
+            throw new RuntimeException("Failed to delete {$fileResult['errors']} export file(s) for DSR request [{$request->id}].");
         }
 
         DB::transaction(function () use ($request): void {
@@ -221,12 +236,38 @@ final class DsrRequestsPrivacyResource implements RetainableResourceContract, Su
     public function legalHoldKey(Model $record): LegalHoldSubjectRef
     {
         $request = $this->requireDsrRequest($record);
+        $normalizedTenant = TenantContext::normalize($request->tenant_id);
+        $seen = [];
+        $hashes = [];
+
+        foreach ($request->subject_hashes as $entry) {
+            $type = strtolower(trim($entry['type']));
+            $hash = $entry['hash'];
+            if ($type === '' || $hash === '') {
+                continue;
+            }
+            $key = $type.'|'.$hash;
+            if (! isset($seen[$key])) {
+                $seen[$key] = true;
+                $hashes[] = ['type' => $type, 'hash' => $hash];
+            }
+        }
+
+        if ($request->subject_user_id !== null && trim($request->subject_user_id) !== '') {
+            $userHash = $this->resolveNormalizer()->hash(SubjectIdentifierType::UserId->value, $request->subject_user_id);
+            $key = SubjectIdentifierType::UserId->value.'|'.$userHash;
+            if (! isset($seen[$key])) {
+                $hashes[] = ['type' => SubjectIdentifierType::UserId->value, 'hash' => $userHash];
+            }
+        }
+
+        $hashes = $this->mergeIndexHashes($hashes, $normalizedTenant, $request->id);
 
         return new LegalHoldSubjectRef(
-            tenantId: $request->tenant_id,
+            tenantId: $normalizedTenant,
             formKey: null,
             submissionId: null,
-            subjectHashes: $request->subject_hashes,
+            subjectHashes: $hashes,
             resource: self::RESOURCE_NAME,
             recordId: $request->id,
         );
@@ -253,42 +294,68 @@ final class DsrRequestsPrivacyResource implements RetainableResourceContract, Su
             ];
         }
 
+        if ($userType !== null && $userId !== null) {
+            $userQuery = FormDsrRequest::query()
+                ->where('subject_user_type', $userType)
+                ->where('subject_user_id', $userId);
+            if ($normalizedTenant !== null) {
+                $userQuery->forTenant($normalizedTenant);
+            } else {
+                $userQuery->whereNull('tenant_id');
+            }
+
+            foreach ($userQuery->get(['id']) as $row) {
+                $matches[$row->id] = [
+                    'role' => 'subject',
+                    'fieldPaths' => self::ENCRYPTED_CLEARABLE_FIELDS,
+                    'matchedBy' => 'subject_user',
+                ];
+            }
+        }
+
         $hashLookup = [];
         foreach ($hashes as $entry) {
             $hashLookup[$entry['type'].'|'.$entry['hash']] = true;
         }
 
-        $scanQuery = FormDsrRequest::query();
-        if ($normalizedTenant !== null) {
-            $scanQuery->forTenant($normalizedTenant);
-        } else {
-            $scanQuery->whereNull('tenant_id');
-        }
-
-        foreach ($scanQuery->lazyById(200) as $row) {
-            $matchedByUser = $userType !== null
-                && $userId !== null
-                && $row->subject_user_type === $userType
-                && $row->subject_user_id === $userId;
-
-            $matchedByHash = false;
-            if (! $matchedByUser && $hashLookup !== []) {
-                foreach ($row->subject_hashes as $entry) {
-                    $type = $entry['type'];
-                    $hash = $entry['hash'];
-                    if (isset($hashLookup[$type.'|'.$hash])) {
-                        $matchedByHash = true;
-                        break;
-                    }
-                }
+        if ($hashLookup !== []) {
+            $scanQuery = FormDsrRequest::query()
+                ->select(['id', 'subject_user_type', 'subject_user_id', 'subject_hashes']);
+            if ($normalizedTenant !== null) {
+                $scanQuery->forTenant($normalizedTenant);
+            } else {
+                $scanQuery->whereNull('tenant_id');
             }
 
-            if ($matchedByUser || $matchedByHash) {
-                $matches[$row->id] = [
-                    'role' => 'subject',
-                    'fieldPaths' => self::ENCRYPTED_CLEARABLE_FIELDS,
-                    'matchedBy' => $matchedByUser ? 'subject_user' : 'subject_hashes',
-                ];
+            foreach ($scanQuery->lazyById(200) as $row) {
+                if (isset($matches[$row->id]) && $matches[$row->id]['matchedBy'] === 'subject_user') {
+                    continue;
+                }
+
+                $matchedByUser = $userType !== null
+                    && $userId !== null
+                    && $row->subject_user_type === $userType
+                    && $row->subject_user_id === $userId;
+
+                $matchedByHash = false;
+                if (! $matchedByUser) {
+                    foreach ($row->subject_hashes as $entry) {
+                        $type = $entry['type'];
+                        $hash = $entry['hash'];
+                        if (isset($hashLookup[$type.'|'.$hash])) {
+                            $matchedByHash = true;
+                            break;
+                        }
+                    }
+                }
+
+                if ($matchedByUser || $matchedByHash) {
+                    $matches[$row->id] = [
+                        'role' => 'subject',
+                        'fieldPaths' => self::ENCRYPTED_CLEARABLE_FIELDS,
+                        'matchedBy' => $matchedByUser ? 'subject_user' : 'subject_hashes',
+                    ];
+                }
             }
         }
 
@@ -300,29 +367,34 @@ final class DsrRequestsPrivacyResource implements RetainableResourceContract, Su
         }
 
         $ids = array_keys($matches);
+        sort($ids);
 
         return LazyCollection::make(function () use ($ids, $matches, $normalizedTenant) {
-            $query = FormDsrRequest::query()->whereIn('id', $ids);
-            if ($normalizedTenant !== null) {
-                $query->forTenant($normalizedTenant);
-            } else {
-                $query->whereNull('tenant_id');
-            }
-
-            foreach ($query->lazyById(200) as $request) {
-                $match = $matches[$request->id] ?? null;
-                if ($match === null) {
-                    continue;
+            foreach (array_chunk($ids, 500) as $idChunk) {
+                $query = FormDsrRequest::query()
+                    ->select(['id', 'tenant_id'])
+                    ->whereIn('id', $idChunk);
+                if ($normalizedTenant !== null) {
+                    $query->forTenant($normalizedTenant);
+                } else {
+                    $query->whereNull('tenant_id');
                 }
 
-                yield new PrivacyRecordRef(
-                    resource: self::RESOURCE_NAME,
-                    recordId: $request->id,
-                    role: $match['role'],
-                    matchedFieldPaths: $match['fieldPaths'],
-                    tenantId: $request->tenant_id,
-                    matchedBy: $match['matchedBy'],
-                );
+                foreach ($query->lazyById(200) as $request) {
+                    $match = $matches[$request->id] ?? null;
+                    if ($match === null) {
+                        continue;
+                    }
+
+                    yield new PrivacyRecordRef(
+                        resource: self::RESOURCE_NAME,
+                        recordId: $request->id,
+                        role: $match['role'],
+                        matchedFieldPaths: $match['fieldPaths'],
+                        tenantId: $request->tenant_id,
+                        matchedBy: $match['matchedBy'],
+                    );
+                }
             }
         });
     }
@@ -457,13 +529,64 @@ final class DsrRequestsPrivacyResource implements RetainableResourceContract, Su
         return $record;
     }
 
+    /**
+     * @param  list<array{type: string, hash: string}>  $hashes
+     * @return list<array{type: string, hash: string}>
+     */
+    private function mergeIndexHashes(array $hashes, ?string $normalizedTenant, ?string $recordId): array
+    {
+        if ($hashes === [] || $recordId === null) {
+            return $hashes;
+        }
+
+        // LegalHoldService skips form_subject_index when subjectHashes is non-empty, so union index rows if a subject hold is active.
+        $holdQuery = FormLegalHold::query()
+            ->active()
+            ->where('scope_type', LegalHoldScope::TYPE_SUBJECT);
+        if ($normalizedTenant !== null) {
+            $holdQuery->where('tenant_id', $normalizedTenant);
+        } else {
+            $holdQuery->whereNull('tenant_id');
+        }
+
+        if (! $holdQuery->exists()) {
+            return $hashes;
+        }
+
+        $seen = [];
+        foreach ($hashes as $entry) {
+            $seen[$entry['type'].'|'.$entry['hash']] = true;
+        }
+
+        $indexRows = FormSubjectIndex::query()
+            ->where('resource', self::RESOURCE_NAME)
+            ->where('record_id', $recordId)
+            ->when(
+                $normalizedTenant !== null,
+                static fn ($q) => $q->where('tenant_id', $normalizedTenant),
+                static fn ($q) => $q->whereNull('tenant_id'),
+            )
+            ->get(['identifier_type', 'identifier_hash']);
+
+        foreach ($indexRows as $row) {
+            $key = $row->identifier_type.'|'.$row->identifier_hash;
+            if (! isset($seen[$key])) {
+                $seen[$key] = true;
+                $hashes[] = ['type' => $row->identifier_type, 'hash' => $row->identifier_hash];
+            }
+        }
+
+        return $hashes;
+    }
+
     private function exportDisk(): string
     {
-        if (! $this->container->bound('config')) {
+        $container = $this->resolveContainer();
+        if (! $container->bound('config')) {
             return 'local';
         }
 
-        $configured = $this->container->make('config')->get('form-builder.privacy.dsr.export_disk', 'local');
+        $configured = $container->make('config')->get('form-builder.privacy.dsr.export_disk', 'local');
 
         return is_string($configured) && trim($configured) !== '' ? trim($configured) : 'local';
     }
@@ -471,7 +594,7 @@ final class DsrRequestsPrivacyResource implements RetainableResourceContract, Su
     private function logFileDeleteFailure(string $requestId, int $errorCount): void
     {
         try {
-            if ($this->container->bound('log')) {
+            if ($this->resolveContainer()->bound('log')) {
                 Log::warning('Skipping DSR request deletion because export file deletion failed.', [
                     'resource' => self::RESOURCE_NAME,
                     'request_id' => $requestId,
@@ -489,11 +612,12 @@ final class DsrRequestsPrivacyResource implements RetainableResourceContract, Su
             return $this->normalizer;
         }
 
-        if ($this->container->bound(SubjectNormalizer::class)) {
-            return $this->container->make(SubjectNormalizer::class);
+        $container = $this->resolveContainer();
+        if ($container->bound(SubjectNormalizer::class)) {
+            return $container->make(SubjectNormalizer::class);
         }
 
-        return new SubjectNormalizer($this->container);
+        return new SubjectNormalizer($container);
     }
 
     private function resolvePrivacyManager(): PrivacyManager
@@ -502,10 +626,16 @@ final class DsrRequestsPrivacyResource implements RetainableResourceContract, Su
             return $this->privacy;
         }
 
-        if ($this->container->bound(PrivacyManager::class)) {
-            return $this->container->make(PrivacyManager::class);
+        $container = $this->resolveContainer();
+        if ($container->bound(PrivacyManager::class)) {
+            return $container->make(PrivacyManager::class);
         }
 
-        return new PrivacyManager($this->container);
+        return new PrivacyManager($container);
+    }
+
+    private function resolveContainer(): Container
+    {
+        return IlluminateContainer::getInstance();
     }
 }
