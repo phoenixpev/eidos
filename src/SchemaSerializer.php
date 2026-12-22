@@ -2159,6 +2159,7 @@ final class SchemaSerializer
                     'path' => $displayPath,
                     'formId' => $formId,
                     'routePrefix' => $routePrefix,
+                    'inRowScope' => $repeaterFramePrefixes !== [],
                 ];
 
                 if ($node instanceof AbstractOptionField && $node->getOptionProvider() !== null) {

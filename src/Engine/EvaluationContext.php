@@ -69,13 +69,15 @@ final readonly class EvaluationContext
      */
     public static function hasEngineV2Context(array $context): bool
     {
-        $version = $context['engine_version'] ?? 1;
-        if ((is_int($version) || is_float($version) || (is_string($version) && is_numeric($version))) && (int) $version >= 2) {
-            return true;
+        if (array_key_exists('engine_version', $context)) {
+            $version = $context['engine_version'];
+
+            return (is_int($version) || is_float($version) || (is_string($version) && is_numeric($version)))
+                && (int) $version >= 2;
         }
 
         foreach (array_keys($context) as $key) {
-            if ($key !== 'engine_version' && str_starts_with($key, 'engine_')) {
+            if (str_starts_with($key, 'engine_')) {
                 return true;
             }
         }
