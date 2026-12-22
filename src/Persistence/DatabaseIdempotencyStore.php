@@ -84,13 +84,40 @@ final class DatabaseIdempotencyStore implements IdempotencyStoreContract
             ->delete();
     }
 
-    public function pruneExpired(?CarbonImmutable $now = null): int
+    public function pruneExpired(?CarbonImmutable $now = null, int $maxBatches = 100, int $batchSize = 500): int
     {
         $cutoff = $now ?? CarbonImmutable::now('UTC');
+        $limitBatches = max(1, $maxBatches);
+        $limitSize = max(1, $batchSize);
+        $totalDeleted = 0;
 
-        return (int) FormIdempotencyRecord::query()
-            ->where('expires_at', '<=', $cutoff)
-            ->delete();
+        for ($batch = 0; $batch < $limitBatches; $batch++) {
+            $ids = [];
+            foreach (FormIdempotencyRecord::query()
+                ->where('expires_at', '<=', $cutoff)
+                ->orderBy('id')
+                ->limit($limitSize)
+                ->pluck('id') as $id) {
+                if (is_string($id) && $id !== '') {
+                    $ids[] = $id;
+                }
+            }
+
+            if ($ids === []) {
+                break;
+            }
+
+            $deleted = FormIdempotencyRecord::query()
+                ->whereIn('id', $ids)
+                ->delete();
+            $totalDeleted += $deleted;
+
+            if (count($ids) < $limitSize || $deleted === 0) {
+                break;
+            }
+        }
+
+        return $totalDeleted;
     }
 
     private function resolveExistingClaim(
@@ -107,6 +134,30 @@ final class DatabaseIdempotencyStore implements IdempotencyStoreContract
 
         if ($existing === null) {
             return IdempotencyClaim::inProgress();
+        }
+
+        // Reclaim expired rows atomically so stale completed or mismatched keys cannot block reuse.
+        if ($existing->expires_at->lessThanOrEqualTo($now)) {
+            $reclaimed = FormIdempotencyRecord::query()
+                ->where('id', $existing->id)
+                ->where('expires_at', '<=', $now)
+                ->update([
+                    'fingerprint' => $fingerprint,
+                    'status' => 'processing',
+                    'response_status' => null,
+                    'response_body' => null,
+                    'submission_id' => null,
+                    'source' => $key->source,
+                    'token_id' => $key->tokenId,
+                    'owner_key' => $key->ownerKey,
+                    'client_item_id' => $key->clientItemId,
+                    'client_captured_at' => $key->clientCapturedAt,
+                    'locked_until' => $lockedUntil,
+                    'expires_at' => $expiresAt,
+                    'updated_at' => $now,
+                ]);
+
+            return $reclaimed === 1 ? IdempotencyClaim::claimed() : IdempotencyClaim::inProgress();
         }
 
         if (! hash_equals($existing->fingerprint, $fingerprint)) {

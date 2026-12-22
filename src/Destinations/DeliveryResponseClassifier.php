@@ -44,8 +44,9 @@ final class DeliveryResponseClassifier
         ?string $externalId = null,
     ): DeliveryResult {
         $status = $response->status();
+        $fullBody = $response->body();
         $headers = $this->filterHeaders($response);
-        $excerpt = $this->truncateExcerpt($response->body());
+        $excerpt = $this->truncateExcerpt($fullBody);
         $retryAfter = $this->parseRetryAfter($response->header('Retry-After'));
 
         if ($status >= 200 && $status < 300) {
@@ -109,8 +110,8 @@ final class DeliveryResponseClassifier
             );
         } else {
             $rawError = "Destination returned HTTP {$status}.";
-            if ($excerpt !== null && $excerpt !== '') {
-                $rawError = self::scrubMessage(mb_substr($excerpt, 0, 500, 'UTF-8'), $scrubStrings);
+            if ($fullBody !== '') {
+                $rawError = self::scrubMessage($fullBody, $scrubStrings);
             }
 
             $result = DeliveryResult::permanent(
@@ -283,7 +284,7 @@ final class DeliveryResponseClassifier
         return $filtered;
     }
 
-    private function truncateExcerpt(string $body): ?string
+    public function truncateExcerpt(string $body): ?string
     {
         if ($body === '') {
             return null;
@@ -294,7 +295,7 @@ final class DeliveryResponseClassifier
             return null;
         }
 
-        return strlen($body) > $maxBytes ? substr($body, 0, $maxBytes) : $body;
+        return strlen($body) > $maxBytes ? mb_strcut($body, 0, $maxBytes, 'UTF-8') : $body;
     }
 
     /**

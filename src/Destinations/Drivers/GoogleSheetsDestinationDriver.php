@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace Eidos\Forms\Destinations\Drivers;
 
 use Eidos\Forms\Contracts\OutboundDestinationContract;
+use Eidos\Forms\Destinations\AttemptOutcome;
 use Eidos\Forms\Destinations\Connections\ConnectionCredentials;
 use Eidos\Forms\Destinations\Connections\ConnectionManager;
+use Eidos\Forms\Destinations\Connections\TransientConnectionException;
 use Eidos\Forms\Destinations\DeliveryContext;
 use Eidos\Forms\Destinations\DeliveryResponseClassifier;
 use Eidos\Forms\Destinations\DeliveryResult;
@@ -19,6 +21,8 @@ use Eidos\Forms\Destinations\Mapping\Map;
 use Eidos\Forms\Destinations\Mapping\MappingEvaluator;
 use Eidos\Forms\Exceptions\InvalidDestinationConfigException;
 use Eidos\Forms\Exceptions\WebhookSecurityException;
+use Illuminate\Contracts\Cache\LockTimeoutException;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Response;
 use Throwable;
 
@@ -141,6 +145,13 @@ final class GoogleSheetsDestinationDriver implements OutboundDestinationContract
                     $context->endpoint->connectionKey,
                     $context->delivery->tenant_id,
                 );
+            } catch (TransientConnectionException|LockTimeoutException|ConnectionException $exception) {
+                return new DeliveryResult(
+                    outcome: AttemptOutcome::Retryable,
+                    retryAfterSeconds: $exception instanceof TransientConnectionException ? $exception->retryAfterSeconds : null,
+                    errorCode: 'connection_refresh_failed',
+                    errorMessage: $exception::class,
+                );
             } catch (Throwable $exception) {
                 return DeliveryResult::permanent('auth_failed', $exception::class);
             }
@@ -221,16 +232,18 @@ final class GoogleSheetsDestinationDriver implements OutboundDestinationContract
             $text = is_string($value) ? $value : json_encode($value, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
         }
 
+        if ($valueInput === SheetsValueInput::UserEntered && $text !== '') {
+            if (
+                in_array($text[0], ['=', '+', '-', '@', "\t", "\r", "\n"], true)
+                || preg_match('/\A\s+[=+\-@]/u', $text) === 1
+            ) {
+                $text = "'".$text;
+            }
+        }
+
         if (mb_strlen($text, 'UTF-8') > self::MAX_CELL_CHARS) {
             $suffix = '…[truncated]';
             $text = mb_substr($text, 0, self::MAX_CELL_CHARS - mb_strlen($suffix, 'UTF-8'), 'UTF-8').$suffix;
-        }
-
-        if ($valueInput === SheetsValueInput::UserEntered && $text !== '') {
-            $first = $text[0];
-            if (in_array($first, ['=', '+', '-', '@', "\t", "\r"], true)) {
-                $text = "'".$text;
-            }
         }
 
         return $text;
@@ -383,7 +396,11 @@ final class GoogleSheetsDestinationDriver implements OutboundDestinationContract
         }
 
         try {
-            $refreshed = $this->connectionManager->refreshFor($connection);
+            $refreshed = $this->connectionManager->refreshFor(
+                $connection,
+                force: true,
+                rejectedToken: $credentials->accessToken,
+            );
             $newCredentials = new ConnectionCredentials(
                 connectionId: $refreshed->id,
                 driver: $refreshed->driver,
@@ -391,6 +408,17 @@ final class GoogleSheetsDestinationDriver implements OutboundDestinationContract
                 accessToken: $refreshed->access_token,
                 expiresAt: $refreshed->token_expires_at,
                 meta: is_array($refreshed->meta) ? $refreshed->meta : [],
+            );
+        } catch (TransientConnectionException|LockTimeoutException|ConnectionException $exception) {
+            $latencyMs = (int) round((hrtime(true) - $startNs) / 1_000_000);
+
+            return new DeliveryResult(
+                outcome: AttemptOutcome::Retryable,
+                httpStatus: 401,
+                latencyMs: $latencyMs,
+                retryAfterSeconds: $exception instanceof TransientConnectionException ? $exception->retryAfterSeconds : null,
+                errorCode: 'connection_refresh_failed',
+                errorMessage: $exception::class,
             );
         } catch (Throwable) {
             $latencyMs = (int) round((hrtime(true) - $startNs) / 1_000_000);
@@ -429,7 +457,10 @@ final class GoogleSheetsDestinationDriver implements OutboundDestinationContract
             url: $url,
             timeoutSeconds: $context->endpoint->timeoutSeconds,
             connectTimeoutSeconds: $context->endpoint->connectTimeoutSeconds,
-            options: ['allowed_hosts' => ['sheets.googleapis.com']],
+            options: [
+                'allowed_hosts' => ['sheets.googleapis.com'],
+                'max_response_bytes' => 5_242_880,
+            ],
         );
 
         $request = $bundle['client']->withHeaders([
@@ -487,7 +518,7 @@ final class GoogleSheetsDestinationDriver implements OutboundDestinationContract
 
         if ($status === 400) {
             $message = DeliveryResponseClassifier::scrubMessage(
-                mb_substr($response->body(), 0, 500, 'UTF-8'),
+                $response->body(),
                 $scrubStrings,
             );
 

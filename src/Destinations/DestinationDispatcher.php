@@ -27,6 +27,8 @@ use Illuminate\Support\Str;
 
 final class DestinationDispatcher
 {
+    private const string SENSITIVE_OPTION_PATTERN = '/(secret|token|password|credential|private_key|api_key|authorization)/i';
+
     public function __construct(
         private readonly DestinationRegistry $registry,
         private readonly DeliveryService $deliveryService,
@@ -114,13 +116,28 @@ final class DestinationDispatcher
             ->where('scope_hash', $scopeHash)
             ->first();
 
+        $globalConfig = $this->readGlobalEndpointConfig($config->key);
+        $url = $config->url ?? (is_string($globalConfig['url'] ?? null) ? $globalConfig['url'] : null);
+
         if ($existing !== null) {
+            if (
+                ($existing->source === 'config' || str_starts_with($existing->key, 'notify.'))
+                && $url !== null
+                && $url !== ''
+                && $url !== $existing->url
+            ) {
+                $existing->url = $url;
+                $existing->url_host = DestinationHttpClientFactory::extractHost($url);
+                $existing->save();
+            }
+
             return $existing;
         }
 
-        $globalConfig = $this->readGlobalEndpointConfig($config->key);
-        $url = $config->url ?? (is_string($globalConfig['url'] ?? null) ? $globalConfig['url'] : null);
-        $secret = $config->secret ?? (is_string($globalConfig['secret'] ?? null) ? $globalConfig['secret'] : null);
+        $secret = $config->secret
+            ?? (is_string($globalConfig['secret'] ?? null) ? $globalConfig['secret'] : null)
+            ?? $config->stringOption('bot_token')
+            ?? (is_string($globalConfig['bot_token'] ?? null) ? $globalConfig['bot_token'] : null);
         $previousSecret = $config->previousSecret ?? (is_string($globalConfig['previous_secret'] ?? null) ? $globalConfig['previous_secret'] : null);
         $previousExpiresAt = $config->previousSecretExpiresAt;
         if ($previousExpiresAt === null && is_string($globalConfig['previous_secret_expires_at'] ?? null) && $globalConfig['previous_secret_expires_at'] !== '') {
@@ -262,7 +279,24 @@ final class DestinationDispatcher
      */
     public function cancel(FormWebhookDelivery $delivery): FormWebhookDelivery
     {
-        if (! $delivery->status->isCancellable()) {
+        $now = CarbonImmutable::now('UTC');
+        $attributes = [
+            'status' => DeliveryStatus::Cancelled->value,
+            'next_attempt_at' => null,
+            'completed_at' => $now,
+            'updated_at' => $now,
+        ];
+
+        if (! $this->readBoolConfig('form-builder.integrations.log.store_request_body', true)) {
+            $attributes['request_body'] = null;
+        }
+
+        $updated = FormWebhookDelivery::query()
+            ->where('id', $delivery->id)
+            ->whereIn('status', [DeliveryStatus::Pending->value, DeliveryStatus::Retrying->value])
+            ->update($attributes);
+
+        if ($updated !== 1) {
             throw new InvalidDestinationConfigException(
                 "Delivery [{$delivery->id}] in status [{$delivery->status->value}] cannot be cancelled.",
                 errorCode: FormErrorCode::NotCancellable->value,
@@ -270,12 +304,7 @@ final class DestinationDispatcher
             );
         }
 
-        $delivery->status = DeliveryStatus::Cancelled;
-        $delivery->next_attempt_at = null;
-        $delivery->completed_at = CarbonImmutable::now('UTC');
-        $delivery->save();
-
-        return $delivery;
+        return $delivery->fresh() ?? $delivery;
     }
 
     /**
@@ -421,7 +450,7 @@ final class DestinationDispatcher
                 'request_method' => $snapshot->method,
                 'request_target' => $snapshot->target,
                 'request_headers' => $snapshot->redactedHeaders(),
-                'request_body' => $storeBody ? $snapshot->body : null,
+                'request_body' => ($isDisabled && ! $storeBody) ? null : $snapshot->body,
                 'request_body_sha256' => $snapshot->bodySha256(),
                 'payload_bytes' => $snapshot->bodyBytes(),
                 'triggered_by' => $triggeredBy,
@@ -510,7 +539,10 @@ final class DestinationDispatcher
 
         return $config->withOverrides(
             url: $config->url ?? (is_string($global['url'] ?? null) ? $global['url'] : null),
-            secret: $config->secret ?? (is_string($global['secret'] ?? null) ? $global['secret'] : null),
+            secret: $config->secret
+                ?? (is_string($global['secret'] ?? null) ? $global['secret'] : null)
+                ?? $config->stringOption('bot_token')
+                ?? (is_string($global['bot_token'] ?? null) ? $global['bot_token'] : null),
             previousSecret: $config->previousSecret ?? (is_string($global['previous_secret'] ?? null) ? $global['previous_secret'] : null),
             previousSecretExpiresAt: $prevExpires,
             connectionKey: $config->connectionKey ?? (is_string($global['connection'] ?? null) ? $global['connection'] : null),
@@ -539,8 +571,30 @@ final class DestinationDispatcher
     {
         $safe = [];
         foreach ($config->options as $key => $value) {
+            if (preg_match(self::SENSITIVE_OPTION_PATTERN, $key) === 1) {
+                continue;
+            }
+
             if (is_scalar($value) || $value === null) {
                 $safe[$key] = $value;
+
+                continue;
+            }
+
+            if (in_array($key, ['allowed_hosts', 'blocked_cidrs'], true) && is_array($value)) {
+                $safe[$key] = array_values(array_filter(
+                    $value,
+                    static fn (mixed $item): bool => is_string($item) && trim($item) !== '',
+                ));
+
+                continue;
+            }
+
+            if ($key === 'allowed_ports' && is_array($value)) {
+                $safe[$key] = array_values(array_filter(
+                    $value,
+                    static fn (mixed $item): bool => is_int($item) && $item >= 1 && $item <= 65535,
+                ));
             }
         }
 

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Eidos\Forms\Http\Controllers\Admin;
 
 use Carbon\CarbonImmutable;
+use Eidos\Forms\Destinations\DeliverySnapshot;
 use Eidos\Forms\Destinations\DestinationDispatcher;
 use Eidos\Forms\Destinations\Models\FormWebhookDelivery;
 use Eidos\Forms\Destinations\Models\FormWebhookDeliveryAttempt;
@@ -22,6 +23,7 @@ use Illuminate\Contracts\Validation\Factory as ValidatorFactory;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
+use stdClass;
 use Symfony\Component\HttpFoundation\Response;
 use Throwable;
 
@@ -36,24 +38,21 @@ final class IntegrationDeliveryController
     ];
 
     /** @var list<string> */
-    private const array SENSITIVE_HEADERS = [
-        'authorization',
-        'proxy-authorization',
-        'cookie',
-        'set-cookie',
-        'x-api-key',
-        'api-key',
-        'x-form-builder-signature',
-    ];
-
-    /** @var list<string> */
-    private const array MASKED_BODY_BRANCHES = [
-        'data',
-        'row',
-        'blocks',
-        'attachments',
-        'text',
-        'key_value',
+    private const array SAFE_MASKED_ENVELOPE_KEYS = [
+        'id',
+        'event',
+        'payload_version',
+        'occurred_at',
+        'tenant_id',
+        'form',
+        'submission',
+        'excluded_fields',
+        'files',
+        'spreadsheet_id',
+        'sheet',
+        'headers',
+        'key_column',
+        'value_input',
     ];
 
     public function __construct(
@@ -369,7 +368,7 @@ final class IntegrationDeliveryController
      *     errorCode: string|null,
      *     errorMessage: string|null,
      *     retryAfterSeconds: int|null,
-     *     responseHeaders: array<string, string>,
+     *     responseHeaders: array<string, string>|stdClass,
      *     responseExcerpt: string|null,
      * }
      */
@@ -382,11 +381,32 @@ final class IntegrationDeliveryController
             'outcome' => $attempt->outcome->value,
             'httpStatus' => $attempt->http_status,
             'errorCode' => $attempt->error_code,
-            'errorMessage' => $attempt->error_message,
+            'errorMessage' => $this->formatAttemptErrorMessage($attempt, $unmasked),
             'retryAfterSeconds' => $attempt->retry_after_seconds,
-            'responseHeaders' => $this->normalizeHeaders($attempt->response_headers, maskSensitive: false),
+            'responseHeaders' => $this->normalizeHeaders($attempt->response_headers, maskSensitive: ! $unmasked),
             'responseExcerpt' => $unmasked ? $attempt->response_excerpt : null,
         ];
+    }
+
+    private function formatAttemptErrorMessage(FormWebhookDeliveryAttempt $attempt, bool $unmasked): ?string
+    {
+        if ($unmasked) {
+            return $attempt->error_message;
+        }
+
+        if ($attempt->error_message === null || $attempt->error_message === '') {
+            return null;
+        }
+
+        if ($attempt->http_status !== null) {
+            return "Delivery failed with HTTP {$attempt->http_status}.";
+        }
+
+        if ($attempt->error_code !== null && $attempt->error_code !== '') {
+            return "Delivery error ({$attempt->error_code}).";
+        }
+
+        return Redactor::MASK;
     }
 
     private function formatRequestBody(?string $rawBody, bool $unmasked): mixed
@@ -404,20 +424,34 @@ final class IntegrationDeliveryController
             return $unmasked ? $decoded : Redactor::MASK;
         }
 
-        $masked = $decoded;
-        foreach (self::MASKED_BODY_BRANCHES as $branch) {
-            if (array_key_exists($branch, $masked)) {
-                $masked[$branch] = $this->maskLeafValues($masked[$branch]);
-            }
-        }
+        unset($decoded['_file_descriptors']);
 
-        if (isset($masked['files']) && is_array($masked['files'])) {
-            foreach ($masked['files'] as $index => $file) {
-                if (is_array($file) && array_key_exists('url', $file)) {
-                    $file['url'] = Redactor::MASK;
-                    $masked['files'][$index] = $file;
+        $masked = [];
+        foreach ($decoded as $key => $value) {
+            if ($key === 'files' && is_array($value)) {
+                $maskedFiles = [];
+                foreach ($value as $index => $file) {
+                    if (is_array($file)) {
+                        foreach (['url', 'name', 'path', 'disk'] as $sensitiveFileKey) {
+                            if (array_key_exists($sensitiveFileKey, $file)) {
+                                $file[$sensitiveFileKey] = Redactor::MASK;
+                            }
+                        }
+                    }
+                    $maskedFiles[$index] = $file;
                 }
+                $masked[$key] = $maskedFiles;
+
+                continue;
             }
+
+            if (is_string($key) && in_array($key, self::SAFE_MASKED_ENVELOPE_KEYS, true)) {
+                $masked[$key] = $value;
+
+                continue;
+            }
+
+            $masked[$key] = $this->maskLeafValues($value);
         }
 
         return $masked;
@@ -438,12 +472,12 @@ final class IntegrationDeliveryController
     }
 
     /**
-     * @return array<string, string>
+     * @return array<string, string>|stdClass
      */
-    private function normalizeHeaders(mixed $rawHeaders, bool $maskSensitive): array
+    private function normalizeHeaders(mixed $rawHeaders, bool $maskSensitive): array|stdClass
     {
         if (! is_array($rawHeaders)) {
-            return [];
+            return new stdClass;
         }
 
         $normalized = [];
@@ -452,12 +486,12 @@ final class IntegrationDeliveryController
                 continue;
             }
 
-            $normalized[$name] = ($maskSensitive && in_array(strtolower($name), self::SENSITIVE_HEADERS, true))
+            $normalized[$name] = ($maskSensitive && DeliverySnapshot::isSensitiveHeader($name))
                 ? '****'
                 : (string) $value;
         }
 
-        return $normalized;
+        return $normalized === [] ? new stdClass : $normalized;
     }
 
     /**

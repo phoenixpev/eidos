@@ -5,13 +5,18 @@ declare(strict_types=1);
 namespace Eidos\Forms\Commands;
 
 use Carbon\CarbonImmutable;
+use Eidos\Forms\Destinations\AttemptOutcome;
+use Eidos\Forms\Destinations\DeliveryResult;
 use Eidos\Forms\Destinations\DeliveryStatus;
 use Eidos\Forms\Destinations\Models\FormDestinationEndpoint;
 use Eidos\Forms\Destinations\Models\FormWebhookDelivery;
+use Eidos\Forms\Events\DestinationDeliveryFailed;
 use Eidos\Forms\Jobs\DeliverDestinationJob;
 use Illuminate\Console\Command;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Log;
 
 final class SweepDestinationsCommand extends Command
 {
@@ -26,6 +31,7 @@ final class SweepDestinationsCommand extends Command
         $now = CarbonImmutable::now('UTC');
         $clearedSecrets = 0;
         $resetStuck = 0;
+        $failedStuck = 0;
         $redispatched = 0;
 
         $endpointModel = new FormDestinationEndpoint;
@@ -48,6 +54,8 @@ final class SweepDestinationsCommand extends Command
 
         $timeoutRaw = $config->get('form-builder.integrations.webhooks.timeout_seconds', 10);
         $timeoutSeconds = is_numeric($timeoutRaw) && (int) $timeoutRaw >= 1 ? (int) $timeoutRaw : 10;
+        $storeBodyRaw = $config->get('form-builder.integrations.log.store_request_body', true);
+        $storeBody = is_bool($storeBodyRaw) ? $storeBodyRaw : true;
         $staleThreshold = $now->subSeconds($timeoutSeconds + 120);
 
         $stuckIds = FormWebhookDelivery::query()
@@ -62,9 +70,48 @@ final class SweepDestinationsCommand extends Command
                 continue;
             }
 
+            $failAttributes = [
+                'status' => DeliveryStatus::Failed->value,
+                'next_attempt_at' => null,
+                'completed_at' => $now,
+                'last_error_code' => 'stuck_in_flight_exhausted',
+                'last_error_message' => 'Delivery remained in_flight past stale threshold with max attempts reached.',
+                'outcome_uncertain' => true,
+                'updated_at' => $now,
+            ];
+            if (! $storeBody) {
+                $failAttributes['request_body'] = null;
+            }
+
+            $failed = FormWebhookDelivery::query()
+                ->where('id', $id)
+                ->where('status', DeliveryStatus::InFlight->value)
+                ->whereColumn('attempt_count', '>=', 'max_attempts')
+                ->update($failAttributes);
+
+            if ($failed === 1) {
+                $failedStuck++;
+                /** @var FormWebhookDelivery|null $failedDelivery */
+                $failedDelivery = FormWebhookDelivery::query()->find($id);
+                if ($failedDelivery !== null) {
+                    Event::dispatch(new DestinationDeliveryFailed(
+                        $failedDelivery,
+                        new DeliveryResult(
+                            outcome: AttemptOutcome::Unknown,
+                            errorCode: 'stuck_in_flight_exhausted',
+                            errorMessage: 'Delivery remained in_flight past stale threshold with max attempts reached.',
+                            outcomeUncertain: true,
+                        ),
+                    ));
+                }
+
+                continue;
+            }
+
             $updated = FormWebhookDelivery::query()
                 ->where('id', $id)
                 ->where('status', DeliveryStatus::InFlight->value)
+                ->whereColumn('attempt_count', '<', 'max_attempts')
                 ->update([
                     'status' => DeliveryStatus::Retrying->value,
                     'next_attempt_at' => $now,
@@ -97,11 +144,38 @@ final class SweepDestinationsCommand extends Command
                 continue;
             }
 
-            $this->dispatchJob($id, $config);
-            $redispatched++;
+            // Atomically lease the row forward before re-dispatching so concurrent sweeps do not storm or starve #201+.
+            $advanced = FormWebhookDelivery::query()
+                ->where('id', $id)
+                ->whereIn('status', [DeliveryStatus::Pending->value, DeliveryStatus::Retrying->value])
+                ->where(static function (Builder $query) use ($lostThreshold): void {
+                    $query->where('next_attempt_at', '<=', $lostThreshold)
+                        ->orWhere(static function (Builder $inner) use ($lostThreshold): void {
+                            $inner->whereNull('next_attempt_at')
+                                ->where('created_at', '<=', $lostThreshold);
+                        });
+                })
+                ->update([
+                    'next_attempt_at' => $now,
+                    'updated_at' => $now,
+                ]);
+
+            if ($advanced === 1) {
+                $this->dispatchJob($id, $config);
+                $redispatched++;
+            }
         }
 
-        $this->info("Cleared {$clearedSecrets} secret(s), reset {$resetStuck} stuck in-flight delivery(ies), re-dispatched {$redispatched} lost delivery(ies).");
+        if ($resetStuck > 0 || $failedStuck > 0 || $redispatched > 0) {
+            Log::warning('Destination sweeper recovered deliveries.', [
+                'cleared_secrets' => $clearedSecrets,
+                'reset_stuck' => $resetStuck,
+                'failed_stuck' => $failedStuck,
+                'redispatched' => $redispatched,
+            ]);
+        }
+
+        $this->info("Cleared {$clearedSecrets} secret(s), reset {$resetStuck} stuck in-flight delivery(ies), failed {$failedStuck} exhausted stuck delivery(ies), re-dispatched {$redispatched} lost delivery(ies).");
 
         return self::SUCCESS;
     }

@@ -6,16 +6,20 @@ namespace Eidos\Forms\Destinations\Connections;
 
 use Carbon\CarbonImmutable;
 use Eidos\Forms\Contracts\ConnectionProviderContract;
+use Eidos\Forms\Destinations\DeliveryResponseClassifier;
 use Eidos\Forms\Destinations\DestinationHttpClientFactory;
 use Eidos\Forms\Destinations\Models\FormDestinationConnection;
 use Eidos\Forms\Events\DestinationConnectionNeedsReauth;
 use Eidos\Forms\Events\DestinationConnectionRefreshed;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Cache\LockProvider;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
+use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Event;
 use RuntimeException;
+use Throwable;
 
 final class GoogleConnectionProvider implements ConnectionProviderContract
 {
@@ -61,20 +65,27 @@ final class GoogleConnectionProvider implements ConnectionProviderContract
         );
     }
 
-    public function refresh(FormDestinationConnection $connection): FormDestinationConnection
-    {
+    public function refresh(
+        FormDestinationConnection $connection,
+        bool $force = false,
+        ?string $rejectedToken = null,
+    ): FormDestinationConnection {
         $store = $this->cache->getStore();
         $lockKey = "fb-conn:{$connection->id}:refresh";
 
-        $runRefresh = function () use ($connection): FormDestinationConnection {
+        $runRefresh = function () use ($connection, $force, $rejectedToken): FormDestinationConnection {
             /** @var FormDestinationConnection|null $fresh */
             $fresh = FormDestinationConnection::query()->find($connection->id);
             if ($fresh === null) {
                 throw new RuntimeException("Connection [{$connection->id}] no longer exists.");
             }
 
-            // Double-checked under lock so concurrent workers reuse the refreshed token with a single HTTP call.
-            if (! $fresh->isTokenExpired(60)) {
+            // Double-checked under lock so concurrent workers reuse a refreshed token with a single HTTP call.
+            if (! $force) {
+                if (! $fresh->isTokenExpired(60)) {
+                    return $fresh;
+                }
+            } elseif ($rejectedToken !== null && $rejectedToken !== '' && $fresh->access_token !== $rejectedToken && ! $fresh->isTokenExpired(60)) {
                 return $fresh;
             }
 
@@ -86,10 +97,17 @@ final class GoogleConnectionProvider implements ConnectionProviderContract
         };
 
         if ($store instanceof LockProvider) {
-            /** @var FormDestinationConnection $refreshed */
-            $refreshed = $store->lock($lockKey, 30)->block(10, $runRefresh);
+            try {
+                /** @var FormDestinationConnection $refreshed */
+                $refreshed = $store->lock($lockKey, 30)->block(10, $runRefresh);
 
-            return $refreshed;
+                return $refreshed;
+            } catch (LockTimeoutException $exception) {
+                throw new TransientConnectionException(
+                    'Timed out waiting for Google connection token refresh lock.',
+                    previous: $exception,
+                );
+            }
         }
 
         return $runRefresh();
@@ -180,21 +198,20 @@ final class GoogleConnectionProvider implements ConnectionProviderContract
             options: ['allowed_hosts' => ['oauth2.googleapis.com']],
         );
 
-        $response = $bundle['client']->asForm()->post($bundle['safe']['url'], [
-            'grant_type' => 'urn:ietf:params:oauth:grant-type:jwt-bearer',
-            'assertion' => $assertion,
-        ]);
+        try {
+            $response = $bundle['client']->asForm()->post($bundle['safe']['url'], [
+                'grant_type' => 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+                'assertion' => $assertion,
+            ]);
+        } catch (Throwable $exception) {
+            throw new TransientConnectionException(
+                'Transient transport error during Google service account token exchange.',
+                previous: $exception,
+            );
+        }
 
         if (! $response->successful()) {
-            $body = $response->json();
-            $errorCode = is_array($body) && is_string($body['error'] ?? null) ? $body['error'] : 'auth_failed';
-            $connection->status = 'needs_reauth';
-            $connection->last_error_code = mb_substr($errorCode, 0, 64, 'UTF-8');
-            $connection->save();
-
-            Event::dispatch(new DestinationConnectionNeedsReauth($connection, $errorCode));
-
-            throw new RuntimeException("Google service account token exchange failed with [{$errorCode}].");
+            $this->handleTokenErrorResponse($connection, $response, 'service account');
         }
 
         $data = $response->json();
@@ -202,7 +219,7 @@ final class GoogleConnectionProvider implements ConnectionProviderContract
         $expiresIn = is_array($data) && is_numeric($data['expires_in'] ?? null) ? max(60, (int) $data['expires_in']) : 3600;
 
         if ($accessToken === '') {
-            throw new RuntimeException('Google token response did not include an access_token.');
+            throw new TransientConnectionException('Google token response did not include an access_token.');
         }
 
         $meta = is_array($connection->meta) ? $connection->meta : [];
@@ -250,23 +267,22 @@ final class GoogleConnectionProvider implements ConnectionProviderContract
             options: ['allowed_hosts' => ['oauth2.googleapis.com']],
         );
 
-        $response = $bundle['client']->asForm()->post($bundle['safe']['url'], [
-            'grant_type' => 'refresh_token',
-            'client_id' => $clientId,
-            'client_secret' => $clientSecret,
-            'refresh_token' => $refreshToken,
-        ]);
+        try {
+            $response = $bundle['client']->asForm()->post($bundle['safe']['url'], [
+                'grant_type' => 'refresh_token',
+                'client_id' => $clientId,
+                'client_secret' => $clientSecret,
+                'refresh_token' => $refreshToken,
+            ]);
+        } catch (Throwable $exception) {
+            throw new TransientConnectionException(
+                'Transient transport error during Google OAuth token refresh.',
+                previous: $exception,
+            );
+        }
 
         if (! $response->successful()) {
-            $body = $response->json();
-            $errorCode = is_array($body) && is_string($body['error'] ?? null) ? $body['error'] : 'invalid_grant';
-            $connection->status = 'needs_reauth';
-            $connection->last_error_code = mb_substr($errorCode, 0, 64, 'UTF-8');
-            $connection->save();
-
-            Event::dispatch(new DestinationConnectionNeedsReauth($connection, $errorCode));
-
-            throw new RuntimeException("Google OAuth refresh failed with [{$errorCode}].");
+            $this->handleTokenErrorResponse($connection, $response, 'OAuth');
         }
 
         $data = $response->json();
@@ -274,7 +290,7 @@ final class GoogleConnectionProvider implements ConnectionProviderContract
         $expiresIn = is_array($data) && is_numeric($data['expires_in'] ?? null) ? max(60, (int) $data['expires_in']) : 3600;
 
         if ($accessToken === '') {
-            throw new RuntimeException('Google OAuth refresh response did not include an access_token.');
+            throw new TransientConnectionException('Google OAuth refresh response did not include an access_token.');
         }
 
         $connection->access_token = $accessToken;
@@ -289,6 +305,38 @@ final class GoogleConnectionProvider implements ConnectionProviderContract
         Event::dispatch(new DestinationConnectionRefreshed($connection));
 
         return $connection;
+    }
+
+    private function handleTokenErrorResponse(FormDestinationConnection $connection, Response $response, string $flow): never
+    {
+        $status = $response->status();
+        $body = $response->json();
+        $rawError = is_array($body) && is_string($body['error'] ?? null) ? trim($body['error']) : '';
+        $errorCode = mb_substr($rawError !== '' ? $rawError : 'auth_failed', 0, 64, 'UTF-8');
+
+        $isPermanentAuth = in_array($status, [400, 401, 403], true)
+            && in_array(strtolower($errorCode), ['invalid_grant', 'invalid_client', 'unauthorized_client'], true);
+
+        if ($isPermanentAuth) {
+            $connection->status = 'needs_reauth';
+            $connection->last_error_code = $errorCode;
+            $connection->save();
+
+            Event::dispatch(new DestinationConnectionNeedsReauth($connection, $errorCode));
+
+            throw new RuntimeException("Google {$flow} token refresh failed with [{$errorCode}].");
+        }
+
+        if (in_array($status, [408, 425, 429], true) || $status >= 500) {
+            $retryAfter = (new DeliveryResponseClassifier)->parseRetryAfter($response->header('Retry-After'));
+
+            throw new TransientConnectionException(
+                "Google {$flow} token refresh failed with transient HTTP {$status} [{$errorCode}].",
+                retryAfterSeconds: $retryAfter,
+            );
+        }
+
+        throw new RuntimeException("Google {$flow} token refresh failed with HTTP {$status} [{$errorCode}].");
     }
 
     /**
