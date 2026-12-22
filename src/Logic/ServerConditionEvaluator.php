@@ -7,9 +7,11 @@ namespace Eidos\Forms\Logic;
 use Closure;
 use Eidos\Forms\Contracts\ServerConditionContract;
 use Eidos\Forms\Events\ServerConditionEvaluated;
+use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Container\Container;
+use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Database\Eloquent\Model;
 use Psr\Log\LoggerInterface;
@@ -133,12 +135,34 @@ final class ServerConditionEvaluator
             $handler = $this->resolveHandler($definition->handler);
             $result = (bool) $handler($context);
         } catch (\Throwable $e) {
-            $this->logger?->error('Server condition evaluation failed.', [
+            $container = $this->container ?? IlluminateContainer::getInstance();
+            try {
+                if ($container->bound(ExceptionHandler::class)) {
+                    $exceptionHandler = $container->make(ExceptionHandler::class);
+                    if ($exceptionHandler instanceof ExceptionHandler) {
+                        $exceptionHandler->report($e);
+                    }
+                }
+            } catch (\Throwable) {
+                // Reporting failures must not suppress the fail-closed false result.
+            }
+
+            $logContext = [
                 'form_key' => $formKey,
                 'condition_key' => $definition->key,
                 'scope' => $scope,
                 'exception' => $e::class,
-            ]);
+                'file' => $e->getFile(),
+                'line' => $e->getLine(),
+            ];
+            if ($this->logger !== null) {
+                $this->logger->warning('Server condition evaluation failed.', $logContext);
+            } elseif ($container->bound('log')) {
+                $log = $container->make('log');
+                if ($log instanceof LoggerInterface) {
+                    $log->warning('Server condition evaluation failed.', $logContext);
+                }
+            }
             $result = false;
         }
 

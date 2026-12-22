@@ -6,6 +6,7 @@ namespace Eidos\Forms\Logic;
 
 use Closure;
 use Eidos\Forms\Contracts\ServerConditionContract;
+use stdClass;
 
 final readonly class ServerConditionDefinition
 {
@@ -26,7 +27,7 @@ final readonly class ServerConditionDefinition
 
     /**
      * @param  array<string, bool>  $values
-     * @return array{dependsOn: list<string>, debounceMs: int, pending: string, scope: string|null, value?: bool, values?: array<string, bool>}
+     * @return array{dependsOn: list<string>, debounceMs: int, pending: string, scope: string|null, value?: bool, values?: array<string, bool>|stdClass}
      */
     public function toSchemaArray(?bool $value = null, array $values = []): array
     {
@@ -38,7 +39,7 @@ final readonly class ServerConditionDefinition
         ];
 
         if ($this->scope !== null) {
-            $spec['values'] = $values;
+            $spec['values'] = $values === [] ? new stdClass : $values;
         } else {
             $spec['value'] = $value ?? false;
         }

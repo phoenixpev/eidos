@@ -26,6 +26,7 @@ use Eidos\Forms\Enums\FormMode;
 use Eidos\Forms\Enums\OversizePolicy;
 use Eidos\Forms\Exceptions\FormulaException;
 use Eidos\Forms\Exceptions\InvalidInboxProjectionException;
+use Eidos\Forms\Exceptions\NotificationConfigurationException;
 use Eidos\Forms\Fields\AbstractDisplayElement;
 use Eidos\Forms\Fields\AbstractField;
 use Eidos\Forms\Fields\AbstractOptionField;
@@ -47,6 +48,9 @@ use Eidos\Forms\Logic\FunctionRegistry;
 use Eidos\Forms\Logic\LogicLinter;
 use Eidos\Forms\Logic\ServerConditionDefinition;
 use Eidos\Forms\Moderation\FieldModerationConfig;
+use Eidos\Forms\Notifications\Attachment;
+use Eidos\Forms\Notifications\NotificationRule;
+use Eidos\Forms\Notifications\Recipient;
 use Eidos\Forms\Privacy\PrivacyDefaultsResolver;
 use Eidos\Forms\Privacy\Sensitivity;
 use Eidos\Forms\Submissions\SubmissionIndexer;
@@ -293,6 +297,7 @@ final class FormLinter
         $this->lintAccessConfig($formKey, $config, $collectedNodes, $diagnostics);
         $this->lintFieldSafetyAndPrivacy($formKey, $config, $collectedNodes, $diagnostics);
         $this->lintOutboundDestinations($form, $config, $diagnostics);
+        $this->lintNotificationRules($form, $config, $nodes, $diagnostics);
         $this->lintEnterpriseLogic($config, $collectedNodes, $scopes, $diagnostics);
 
         $errors = 0;
@@ -2194,6 +2199,140 @@ final class FormLinter
         foreach ($linter->lint($form, $outbound) as $issue) {
             $diagnostics[] = $issue;
         }
+    }
+
+    /**
+     * Validate notification rule invariants (unique keys, compileCheck, cc/bcc fromField, upload attachment targets).
+     *
+     * @param  list<NodeContract>  $nodes
+     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>|stdClass}>  $diagnostics
+     */
+    private function lintNotificationRules(AbstractForm $form, FormConfig $config, array $nodes, array &$diagnostics): void
+    {
+        $rules = $config->getNotificationRules();
+        if ($rules === []) {
+            return;
+        }
+
+        try {
+            NotificationRule::assertUniqueRuleKeys($rules);
+        } catch (NotificationConfigurationException $e) {
+            $diagnostics[] = $this->diagnostic(
+                rule: 'notification_duplicate_rule_key',
+                severity: 'error',
+                path: null,
+                message: $e->getMessage(),
+                meta: $e->context(),
+            );
+        }
+
+        /** @var array<string, FieldContract>|null $fieldsByPath */
+        $fieldsByPath = null;
+
+        foreach ($rules as $rule) {
+            $rulePath = 'notification:'.$rule->getKey();
+
+            try {
+                $rule->compileCheck($form);
+            } catch (NotificationConfigurationException $e) {
+                $diagnostics[] = $this->diagnostic(
+                    rule: 'notification_invalid_rule',
+                    severity: 'error',
+                    path: $rulePath,
+                    message: $e->getMessage(),
+                    meta: ['ruleKey' => $rule->getKey(), ...$e->context()],
+                );
+            }
+
+            foreach (['cc' => $rule->getCc(), 'bcc' => $rule->getBcc()] as $header => $recipients) {
+                foreach ($recipients as $recipient) {
+                    if ($recipient->type === Recipient::TYPE_FROM_FIELD) {
+                        $diagnostics[] = $this->diagnostic(
+                            rule: 'notification_answer_recipient_in_header',
+                            severity: 'error',
+                            path: $rulePath,
+                            message: "Notification rule [{$rule->getKey()}] must not use Recipient::fromField('{$recipient->fieldPath}') in {$header}().",
+                            meta: [
+                                'ruleKey' => $rule->getKey(),
+                                'header' => $header,
+                                'field' => $recipient->fieldPath,
+                            ],
+                        );
+                    }
+                }
+            }
+
+            foreach ($rule->getAttachments() as $attachment) {
+                if ($attachment->type !== Attachment::TYPE_UPLOADS) {
+                    continue;
+                }
+
+                $fieldsByPath ??= $this->collectTemplateFields($nodes);
+                foreach ($attachment->paths as $uploadPath) {
+                    $field = $fieldsByPath[$uploadPath] ?? null;
+                    if (! $field instanceof FileUpload) {
+                        $diagnostics[] = $this->diagnostic(
+                            rule: 'notification_invalid_upload_attachment',
+                            severity: 'error',
+                            path: $rulePath,
+                            message: $field === null
+                                ? "Notification rule [{$rule->getKey()}] Attachment::uploads() references unknown field [{$uploadPath}]."
+                                : "Notification rule [{$rule->getKey()}] Attachment::uploads() field [{$uploadPath}] must be a FileUpload field.",
+                            meta: [
+                                'ruleKey' => $rule->getKey(),
+                                'field' => $uploadPath,
+                            ],
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Collect fields keyed by template path matching NotificationRule::compileCheck().
+     *
+     * @param  list<NodeContract>  $nodes
+     * @return array<string, FieldContract>
+     */
+    private function collectTemplateFields(array $nodes, ?string $prefix = null): array
+    {
+        $fields = [];
+
+        foreach ($nodes as $node) {
+            if ($node instanceof BlockBuilder) {
+                $containerPath = $prefix !== null && $prefix !== '' ? $prefix.'.'.$node->getName() : $node->getName();
+                foreach ($node->getBlocks() as $block) {
+                    $fields = [...$fields, ...$this->collectTemplateFields($block->getSchema(), $containerPath.'.*.'.$node->getDataKey())];
+                }
+
+                continue;
+            }
+
+            if ($node instanceof Repeater) {
+                $containerPath = $prefix !== null && $prefix !== '' ? $prefix.'.'.$node->getName() : $node->getName();
+                $fields = [...$fields, ...$this->collectTemplateFields([...$node->getChildren(), ...$node->getPivotSchema()], $containerPath.'.*')];
+
+                continue;
+            }
+
+            if ($node instanceof ContainerContract) {
+                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
+                    ? ($prefix !== null && $prefix !== '' ? $prefix.'.'.$groupPrefix : $groupPrefix)
+                    : $prefix;
+                $fields = [...$fields, ...$this->collectTemplateFields($node->getChildren(), $nextPrefix)];
+
+                continue;
+            }
+
+            if ($node instanceof FieldContract) {
+                $path = $prefix !== null && $prefix !== '' ? $prefix.'.'.$node->getName() : $node->getName();
+                $fields[$path] = $node;
+            }
+        }
+
+        return $fields;
     }
 
     /**

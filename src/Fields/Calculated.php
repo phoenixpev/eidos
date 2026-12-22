@@ -121,7 +121,7 @@ class Calculated extends AbstractField
     /**
      * @return list<string>
      */
-    public function getDependsOn(): array
+    public function getDependsOn(bool $inRowScope = false): array
     {
         if ($this->explicitDependsOn !== null) {
             return $this->explicitDependsOn;
@@ -132,7 +132,11 @@ class Calculated extends AbstractField
         }
 
         try {
-            $ast = (new FormulaParser)->parseV2($this->formula, allowServerOnly: $this->serverOnly);
+            $ast = (new FormulaParser)->parseV2(
+                $this->formula,
+                allowServerOnly: $this->serverOnly,
+                inRowScope: $inRowScope,
+            );
             $deps = $ast->getDependencies();
 
             $merged = $deps['fields'];
@@ -195,40 +199,21 @@ class Calculated extends AbstractField
      */
     public function toArray(array $context = []): array
     {
-        $path = isset($context['path']) && is_string($context['path']) && $context['path'] !== ''
-            ? $context['path']
-            : $this->getPath();
+        $schema = parent::toArray($context);
+        $path = is_string($schema['path'] ?? null) ? $schema['path'] : $this->getPath();
+        $inRowScope = ($context['inRowScope'] ?? false) === true
+            || str_contains($path, '.*.')
+            || preg_match('/\.\d+(?:\.|\z)/', $path) === 1;
 
-        $label = $this->getLabel();
-
-        $schema = [
-            'nodeType' => 'field',
-            'component' => $this->getComponent(),
-            'name' => $this->getName(),
-            'path' => $path,
-            'label' => $this->resolveLocalized($label) ?? $label,
-            'hint' => $this->resolveLocalized($this->getHint()),
-            'tooltip' => $this->resolveLocalized($this->getTooltip()),
-            'columnSpan' => $this->getColumnSpan(),
-            'columnStart' => $this->getColumnStart(),
-            'labelPosition' => $this->getLabelPosition()?->value,
-            'wrapperClass' => $this->getWrapperClass(),
-            'formula' => $this->serverOnly ? null : $this->formula,
-            'dependsOn' => $this->getDependsOn(),
-            'format' => $this->getDisplayFormat()->toArray(),
-            'emptyDisplay' => $this->emptyDisplay,
-            'announce' => $this->announceMode,
-            'readonly' => true,
-            'conditions' => $this->serializeConditions(),
-            'overrides' => $this->serializeOverrides(),
-        ];
+        $schema['formula'] = $this->serverOnly ? null : $this->formula;
+        $schema['dependsOn'] = $this->getDependsOn($inRowScope);
+        $schema['format'] = $this->getDisplayFormat()->toArray();
+        $schema['emptyDisplay'] = $this->emptyDisplay;
+        $schema['announce'] = $this->announceMode;
+        $schema['readonly'] = true;
 
         if ($this->serverOnly) {
             $schema['serverOnly'] = true;
-        }
-
-        if ($this->isRedacted() || $this->isSensitive() || $this->isEncrypted()) {
-            $schema['props'] = ['sensitive' => true];
         }
 
         return $schema;
