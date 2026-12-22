@@ -53,12 +53,15 @@ final class TeamsWebhookChannel implements OutboundChatChannelContract
 
         $context = [
             'fromNotification' => true,
+            'preEscaped' => ($payload['preEscaped'] ?? true) === true,
             'ruleKey' => $this->nullableString($payload['ruleKey'] ?? null),
             'formKey' => $this->nullableString($payload['formKey'] ?? null),
             'submissionId' => $this->nullableString($payload['submissionId'] ?? null),
             'submissionReference' => $this->nullableString($payload['submissionReference'] ?? null),
             'trigger' => $this->nullableString($payload['trigger'] ?? null),
             'routeKey' => $routeKey,
+            'tenantId' => $this->nullableString($payload['tenantId'] ?? null),
+            'notificationLogId' => $this->nullableString($payload['notificationLogId'] ?? null),
         ];
 
         $this->sendPayload($webhookUrl, $payload, $context);
@@ -98,6 +101,7 @@ final class TeamsWebhookChannel implements OutboundChatChannelContract
         }
 
         $fromNotification = ($context['fromNotification'] ?? false) === true;
+        $shouldUnescape = $fromNotification && (($context['preEscaped'] ?? true) === true);
         $customCard = is_array($payload['card'] ?? null) && $payload['card'] !== [] ? $payload['card'] : null;
         $title = $this->resolveTitle($payload);
         $linkUrl = $this->nullableString($payload['viewUrl'] ?? null)
@@ -105,7 +109,7 @@ final class TeamsWebhookChannel implements OutboundChatChannelContract
         $linkLabel = $linkUrl !== null
             ? ($this->nullableString($payload['viewUrl'] ?? null) !== null ? 'View submission' : 'View in inbox')
             : null;
-        $facts = $this->buildFacts($payload, $fromNotification);
+        $facts = $this->buildFacts($payload, $shouldUnescape);
 
         if ($customCard === null && $this->shouldRouteThroughIntegrations()) {
             $this->dispatchViaIntegrations($safe['url'], $title, $facts, $linkLabel, $linkUrl, $context);
@@ -233,7 +237,9 @@ final class TeamsWebhookChannel implements OutboundChatChannelContract
         array $context,
     ): void {
         $routeKey = $this->nullableString($context['routeKey'] ?? null);
-        $rawEndpointKey = $routeKey !== null ? 'notify.teams.'.$routeKey : 'notify.teams.default';
+        $rawEndpointKey = $routeKey !== null
+            ? 'notify.teams.'.$routeKey
+            : 'notify.teams.'.substr(hash('sha256', $validatedUrl), 0, 12);
         $endpointKey = mb_substr($rawEndpointKey, 0, 100, 'UTF-8');
 
         $mappedFacts = [];
@@ -256,7 +262,9 @@ final class TeamsWebhookChannel implements OutboundChatChannelContract
         $submissionReference = $this->nullableString($context['submissionReference'] ?? null);
         $ruleKey = $this->nullableString($context['ruleKey'] ?? null) ?? 'notification';
         $tenantId = $this->nullableString($context['tenantId'] ?? null) ?? $this->resolveTenantId();
-        $subjectRef = 'notification:'.$ruleKey.':'.($submissionId ?? 'none').':'.Str::ulid()->toBase32();
+        $notificationLogId = $this->nullableString($context['notificationLogId'] ?? null);
+        $subjectRef = 'notification:'.$ruleKey.':'.($submissionId ?? 'none').':'.($notificationLogId ?? Str::ulid()->toBase32());
+        $meta = $notificationLogId !== null ? ['notificationLogId' => $notificationLogId] : [];
 
         $snapshot = new DestinationPayloadSnapshot(
             event: DestinationEvent::SubmissionCreated,
@@ -269,6 +277,7 @@ final class TeamsWebhookChannel implements OutboundChatChannelContract
             submissionReference: $submissionReference,
             subjectRef: $subjectRef,
             subjectRevision: '1',
+            meta: $meta,
             occurredAt: CarbonImmutable::now('UTC'),
             triggeredBy: 'notification',
         );
@@ -362,6 +371,7 @@ final class TeamsWebhookChannel implements OutboundChatChannelContract
             '\\>' => '>',
             '\\~' => '~',
             '\\`' => '`',
+            '\\#' => '#',
             '\\|' => '|',
         ]);
     }

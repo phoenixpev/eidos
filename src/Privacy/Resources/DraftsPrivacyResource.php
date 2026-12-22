@@ -31,6 +31,8 @@ use Eidos\Forms\Privacy\Retention\RetentionAnchor;
 use Eidos\Forms\Privacy\Retention\RetentionPolicy;
 use Eidos\Forms\Privacy\Retention\StoredFileRef;
 use Eidos\Forms\Privacy\SubjectIdentifierType;
+use Eidos\Forms\Resume\GuestResumeService;
+use Eidos\Forms\Resume\Models\FormGuestResume;
 use Eidos\Forms\Support\PathResolver;
 use Eidos\Forms\Support\TenantContext;
 use Illuminate\Container\Container as IlluminateContainer;
@@ -39,6 +41,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\LazyCollection;
 use LogicException;
 
@@ -263,6 +266,42 @@ final class DraftsPrivacyResource implements RetainableResourceContract, Subject
                     ];
                 } else {
                     $matches[$id]['role'] = 'subject';
+                }
+            }
+        }
+
+        $guestEmailHashes = [];
+        foreach ($subject->identifiers() as $entry) {
+            if ($entry['type'] === SubjectIdentifierType::Email->value) {
+                $guestEmailHashes[] = GuestResumeService::hashEmail($entry['value']);
+            }
+        }
+        $guestEmailHashes = array_values(array_unique($guestEmailHashes));
+
+        if ($guestEmailHashes !== [] && Schema::hasTable(FormGuestResume::configuredTable())) {
+            foreach (array_chunk($guestEmailHashes, 500) as $hashChunk) {
+                $resumeQuery = DB::table(FormGuestResume::configuredTable())
+                    ->whereIn('email_hash', $hashChunk);
+                if ($normalizedTenant !== null) {
+                    $resumeQuery->where('tenant_id', $normalizedTenant);
+                } else {
+                    $resumeQuery->whereNull('tenant_id');
+                }
+
+                foreach ($resumeQuery->pluck('draft_id') as $draftId) {
+                    if (! is_string($draftId) || $draftId === '') {
+                        continue;
+                    }
+
+                    if (! isset($matches[$draftId])) {
+                        $matches[$draftId] = [
+                            'role' => 'subject',
+                            'fieldPaths' => [],
+                            'matchedBy' => 'guest_resume',
+                        ];
+                    } else {
+                        $matches[$draftId]['role'] = 'subject';
+                    }
                 }
             }
         }

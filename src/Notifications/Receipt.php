@@ -104,7 +104,7 @@ final class Receipt
         return $this;
     }
 
-    public function requireVerifiedEmail(bool $require = false): self
+    public function requireVerifiedEmail(bool $require = true): self
     {
         $this->requireVerifiedEmail = $require;
 

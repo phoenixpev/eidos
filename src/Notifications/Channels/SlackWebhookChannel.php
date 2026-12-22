@@ -66,12 +66,15 @@ final class SlackWebhookChannel implements OutboundChatChannelContract
 
         $context = [
             'fromNotification' => true,
+            'preEscaped' => ($payload['preEscaped'] ?? true) === true,
             'ruleKey' => $this->nullableString($payload['ruleKey'] ?? null),
             'formKey' => $this->nullableString($payload['formKey'] ?? null),
             'submissionId' => $this->nullableString($payload['submissionId'] ?? null),
             'submissionReference' => $this->nullableString($payload['submissionReference'] ?? null),
             'trigger' => $this->nullableString($payload['trigger'] ?? null),
             'routeKey' => $routeKey,
+            'tenantId' => $this->nullableString($payload['tenantId'] ?? null),
+            'notificationLogId' => $this->nullableString($payload['notificationLogId'] ?? null),
         ];
 
         $this->sendPayload($webhookUrl, $payload, $context);
@@ -111,6 +114,7 @@ final class SlackWebhookChannel implements OutboundChatChannelContract
         }
 
         $fromNotification = ($context['fromNotification'] ?? false) === true;
+        $shouldUnescape = $fromNotification && (($context['preEscaped'] ?? true) === true);
         $customBlocks = $this->extractCustomBlocks($payload);
         $title = $this->resolveTitle($payload);
         $linkUrl = $this->nullableString($payload['viewUrl'] ?? null)
@@ -118,7 +122,7 @@ final class SlackWebhookChannel implements OutboundChatChannelContract
         $linkLabel = $linkUrl !== null
             ? ($this->nullableString($payload['viewUrl'] ?? null) !== null ? 'View submission' : 'View in inbox')
             : null;
-        $fields = $this->buildFields($payload, $fromNotification);
+        $fields = $this->buildFields($payload, $shouldUnescape);
 
         if ($customBlocks === null && $this->shouldRouteThroughIntegrations()) {
             $this->dispatchViaIntegrations($safe['url'], $title, $fields, $linkLabel, $linkUrl, $context);
@@ -240,7 +244,9 @@ final class SlackWebhookChannel implements OutboundChatChannelContract
         array $context,
     ): void {
         $routeKey = $this->nullableString($context['routeKey'] ?? null);
-        $rawEndpointKey = $routeKey !== null ? 'notify.slack.'.$routeKey : 'notify.slack.default';
+        $rawEndpointKey = $routeKey !== null
+            ? 'notify.slack.'.$routeKey
+            : 'notify.slack.'.substr(hash('sha256', $validatedUrl), 0, 12);
         $endpointKey = mb_substr($rawEndpointKey, 0, 100, 'UTF-8');
 
         $mappedFields = [];
@@ -263,7 +269,9 @@ final class SlackWebhookChannel implements OutboundChatChannelContract
         $submissionReference = $this->nullableString($context['submissionReference'] ?? null);
         $ruleKey = $this->nullableString($context['ruleKey'] ?? null) ?? 'notification';
         $tenantId = $this->nullableString($context['tenantId'] ?? null) ?? $this->resolveTenantId();
-        $subjectRef = 'notification:'.$ruleKey.':'.($submissionId ?? 'none').':'.Str::ulid()->toBase32();
+        $notificationLogId = $this->nullableString($context['notificationLogId'] ?? null);
+        $subjectRef = 'notification:'.$ruleKey.':'.($submissionId ?? 'none').':'.($notificationLogId ?? Str::ulid()->toBase32());
+        $meta = $notificationLogId !== null ? ['notificationLogId' => $notificationLogId] : [];
 
         $snapshot = new DestinationPayloadSnapshot(
             event: DestinationEvent::SubmissionCreated,
@@ -276,6 +284,7 @@ final class SlackWebhookChannel implements OutboundChatChannelContract
             submissionReference: $submissionReference,
             subjectRef: $subjectRef,
             subjectRevision: '1',
+            meta: $meta,
             occurredAt: CarbonImmutable::now('UTC'),
             triggeredBy: 'notification',
         );

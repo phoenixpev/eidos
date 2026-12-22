@@ -12,6 +12,7 @@ use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Enums\Operator;
 use Eidos\Forms\Exceptions\NotificationConfigurationException;
+use Eidos\Forms\Fields\FileUpload;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Group;
@@ -440,12 +441,26 @@ final class NotificationRule
     {
         $storesSubmissions = $form->getConfig()->getSubmissionConfig()?->enabled === true;
 
+        $fieldMap = null;
         foreach ($this->attachments as $attachment) {
             if ($attachment->requiresStoredSubmission() && ! $storesSubmissions) {
                 throw new NotificationConfigurationException(
                     "Notification rule [{$this->key}] uses Attachment::{$attachment->type} which requires storeSubmissions() to be enabled.",
                     context: ['rule_key' => $this->key, 'form_key' => $form->id()],
                 );
+            }
+
+            if ($attachment->type === Attachment::TYPE_UPLOADS) {
+                $fieldMap ??= $this->collectFields($form->resolvedSchema());
+                foreach ($attachment->paths as $path) {
+                    $field = $fieldMap[$path] ?? null;
+                    if (! $field instanceof FileUpload) {
+                        throw new NotificationConfigurationException(
+                            "Notification rule [{$this->key}] Attachment::uploads('{$path}') must target a FileUpload field.",
+                            context: ['rule_key' => $this->key, 'form_key' => $form->id(), 'field' => $path],
+                        );
+                    }
+                }
             }
         }
 
@@ -456,12 +471,27 @@ final class NotificationRule
             );
         }
 
+        foreach (['cc' => $this->cc, 'bcc' => $this->bcc] as $header => $headerRecipients) {
+            foreach ($headerRecipients as $headerRecipient) {
+                if ($headerRecipient->type === Recipient::TYPE_FROM_FIELD) {
+                    throw new NotificationConfigurationException(
+                        "Notification rule [{$this->key}] cannot use Recipient::fromField('{$headerRecipient->fieldPath}') in {$header}().",
+                        context: [
+                            'rule_key' => $this->key,
+                            'form_key' => $form->id(),
+                            'field' => $headerRecipient->fieldPath,
+                            'header' => $header,
+                        ],
+                    );
+                }
+            }
+        }
+
         $allRecipients = [...$this->recipients, ...$this->cc, ...$this->bcc];
         if ($this->replyTo !== null) {
             $allRecipients[] = $this->replyTo;
         }
 
-        $fieldMap = null;
         foreach ($allRecipients as $recipient) {
             if ($recipient->type === Recipient::TYPE_SLACK && ! class_exists('Illuminate\\Notifications\\Slack\\SlackMessage')) {
                 throw new NotificationConfigurationException(
