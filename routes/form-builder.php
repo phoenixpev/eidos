@@ -101,6 +101,9 @@ Route::prefix($resolvedPrefix)
         // Signature verification runs unconditionally inside NotificationUnsubscribeController::verifySignedParams()
         // so invalid/expired signatures return the package's JSON 403 forbidden envelope with SECURITY_HEADERS.
         Route::get('/notifications/unsubscribe', [NotificationUnsubscribeController::class, 'show'])
+            ->middleware([
+                FormRateLimiter::class.':unsubscribe',
+            ])
             ->name('notifications.unsubscribe.show');
 
         Route::post('/notifications/unsubscribe', [NotificationUnsubscribeController::class, 'store'])
@@ -221,6 +224,9 @@ Route::prefix($resolvedPrefix)
             ->name('resume.resend');
 
         Route::get('/{formKey}/resume/{token}', [GuestResumeController::class, 'confirm'])
+            ->middleware([
+                FormRateLimiter::class.':resume-consume',
+            ])
             ->name('resume.confirm');
 
         Route::post('/{formKey}/resume/{token}', [GuestResumeController::class, 'consume'])

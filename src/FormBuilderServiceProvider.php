@@ -664,7 +664,7 @@ final class FormBuilderServiceProvider extends ServiceProvider
             static fn (FormBuilderRegistry $registry): array => $registry->getTelemetryDrivers(),
         );
 
-        $this->app->singleton(
+        $this->app->scoped(
             SchemaSerializer::class,
             static fn (Application $app): SchemaSerializer => new SchemaSerializer($app),
         );
@@ -704,7 +704,7 @@ final class FormBuilderServiceProvider extends ServiceProvider
             ),
         );
 
-        $this->app->singleton(
+        $this->app->scoped(
             FormValidator::class,
             static fn (Application $app): FormValidator => new FormValidator(
                 container: $app,
@@ -1118,7 +1118,7 @@ final class FormBuilderServiceProvider extends ServiceProvider
         );
 
         // E03 Outbound Destinations, Health Tracking, Connections & Durable Idempotency.
-        $this->app->singleton(
+        $this->app->scoped(
             DestinationHttpClientFactory::class,
             static function (Application $app): DestinationHttpClientFactory {
                 $dnsResolver = $app->bound(DnsResolverContract::class)
@@ -1597,19 +1597,15 @@ final class FormBuilderServiceProvider extends ServiceProvider
             }
 
             if (Schema::hasTable(FormWebhookDelivery::configuredTable())) {
-                $query = FormWebhookDelivery::query()
+                FormWebhookDelivery::query()
+                    ->forTenant($submission->tenant_id)
                     ->where('submission_id', $submission->id)
-                    ->whereIn('status', [DeliveryStatus::Pending->value, DeliveryStatus::Retrying->value]);
-
-                if ($submission->tenant_id !== null) {
-                    $query->where('tenant_id', $submission->tenant_id);
-                }
-
-                $query->update([
-                    'status' => DeliveryStatus::Cancelled->value,
-                    'next_attempt_at' => null,
-                    'completed_at' => now('UTC'),
-                ]);
+                    ->whereIn('status', [DeliveryStatus::Pending->value, DeliveryStatus::Retrying->value])
+                    ->update([
+                        'status' => DeliveryStatus::Cancelled->value,
+                        'next_attempt_at' => null,
+                        'completed_at' => now('UTC'),
+                    ]);
             }
         });
 
@@ -1666,57 +1662,65 @@ final class FormBuilderServiceProvider extends ServiceProvider
                 return;
             }
 
-            $query = FormWebhookDelivery::query()
-                ->select(['form_key', 'submission_id', 'tenant_id'])
-                ->whereIn('submission_id', $event->erasedSubmissionIds);
-
-            if ($event->tenantId !== null) {
-                $query->where('tenant_id', $event->tenantId);
-            }
-
-            $rows = $query->distinct()->get();
-
             $registry = $app->make(FormBuilderRegistry::class);
             $dispatcher = $app->make(DestinationDispatcher::class);
+            /** @var array<string, true> $seen */
+            $seen = [];
 
-            foreach ($rows as $row) {
-                $formKey = $row->form_key;
-                $submissionId = is_string($row->submission_id) ? $row->submission_id : '';
-                if ($formKey === '' || $submissionId === '' || ! $registry->hasForm($formKey)) {
-                    continue;
+            foreach (array_chunk(array_values(array_unique($event->erasedSubmissionIds)), 500) as $chunk) {
+                $rows = FormWebhookDelivery::query()
+                    ->select(['form_key', 'submission_id', 'tenant_id'])
+                    ->forTenant($event->tenantId)
+                    ->whereIn('submission_id', $chunk)
+                    ->distinct()
+                    ->get();
+
+                foreach ($rows as $row) {
+                    $formKey = $row->form_key;
+                    $submissionId = is_string($row->submission_id) ? $row->submission_id : '';
+                    if ($formKey === '' || $submissionId === '' || ! $registry->hasForm($formKey)) {
+                        continue;
+                    }
+
+                    $tenantId = is_string($row->tenant_id) ? $row->tenant_id : $event->tenantId;
+                    $dedupeKey = $formKey.'|'.$submissionId.'|'.($tenantId ?? '');
+                    if (isset($seen[$dedupeKey])) {
+                        continue;
+                    }
+                    $seen[$dedupeKey] = true;
+
+                    $form = $registry->resolve($formKey);
+                    $erasureDestinations = array_values(array_filter(
+                        $form->getConfig()->getOutboundDestinations(),
+                        static fn ($dest): bool => in_array(DestinationEvent::SubmissionErased, $dest->toEndpointConfig()->events, true),
+                    ));
+
+                    if ($erasureDestinations === []) {
+                        continue;
+                    }
+
+                    $snapshot = new DestinationPayloadSnapshot(
+                        event: DestinationEvent::SubmissionErased,
+                        formKey: $formKey,
+                        formVersion: $form->version(),
+                        schemaHash: null,
+                        data: [
+                            'submissionId' => $submissionId,
+                            'requestId' => $event->requestId,
+                        ],
+                        tenantId: $tenantId,
+                        submissionId: $submissionId,
+                        subjectRef: 'erasure:'.$event->requestId.':'.$submissionId,
+                        subjectRevision: '1',
+                        triggeredBy: 'privacy',
+                    );
+
+                    $dispatcher->dispatch(
+                        destinations: $erasureDestinations,
+                        payload: $snapshot,
+                        afterCommit: false,
+                    );
                 }
-
-                $form = $registry->resolve($formKey);
-                $erasureDestinations = array_values(array_filter(
-                    $form->getConfig()->getOutboundDestinations(),
-                    static fn ($dest): bool => in_array(DestinationEvent::SubmissionErased, $dest->toEndpointConfig()->events, true),
-                ));
-
-                if ($erasureDestinations === []) {
-                    continue;
-                }
-
-                $snapshot = new DestinationPayloadSnapshot(
-                    event: DestinationEvent::SubmissionErased,
-                    formKey: $formKey,
-                    formVersion: $form->version(),
-                    schemaHash: null,
-                    data: [
-                        'submissionId' => $submissionId,
-                        'requestId' => $event->requestId,
-                    ],
-                    tenantId: is_string($row->tenant_id) ? $row->tenant_id : $event->tenantId,
-                    submissionId: $submissionId,
-                    subjectRef: 'erasure:'.$event->requestId.':'.$submissionId,
-                    subjectRevision: '1',
-                    triggeredBy: 'privacy',
-                );
-
-                $dispatcher->dispatch(
-                    destinations: $erasureDestinations,
-                    payload: $snapshot,
-                    afterCommit: false,
-                );
             }
         });
 

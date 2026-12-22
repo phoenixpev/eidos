@@ -50,6 +50,9 @@ use Eidos\Forms\Drivers\Telemetry\TelemetryManager;
 use Eidos\Forms\Duplicates\DuplicateCheck;
 use Eidos\Forms\Duplicates\DuplicateDetectionService;
 use Eidos\Forms\Engine\Engine;
+use Eidos\Forms\Engine\EvaluationContext;
+use Eidos\Forms\Engine\LocaleData;
+use Eidos\Forms\Engine\Values;
 use Eidos\Forms\Enums\FormMode;
 use Eidos\Forms\Enums\PostSubmitBehavior;
 use Eidos\Forms\Enums\SoftValidationMode;
@@ -90,6 +93,7 @@ use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Logic\ContextVariable;
 use Eidos\Forms\Logic\ContextVariableResolver;
 use Eidos\Forms\Logic\FunctionRegistry;
+use Eidos\Forms\Logic\LookupTable;
 use Eidos\Forms\Logic\ServerConditionDefinition;
 use Eidos\Forms\Logic\ServerConditionEvaluator;
 use Eidos\Forms\Models\FormSubmission;
@@ -125,6 +129,7 @@ use Eidos\Forms\Schema\History\SchemaArchive;
 use Eidos\Forms\SchemaSerializer;
 use Eidos\Forms\Security\SpamGuard;
 use Eidos\Forms\Submissions\SubmissionStore;
+use Eidos\Forms\Support\CapabilityAllowlistCollector;
 use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\ContextTokenPayload;
 use Eidos\Forms\Support\FeatureFlagGate;
@@ -158,6 +163,7 @@ use Illuminate\Http\Request;
 use Illuminate\Session\Store;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
@@ -1203,7 +1209,7 @@ abstract class AbstractForm
             $result['valid'] = false;
         }
 
-        $calculatedMeta = $this->extractCalculatedMeta($nodes, $result['data']);
+        $calculatedMeta = $this->extractCalculatedMeta($nodes, $result['data'], $authContext);
         if ($calculatedMeta !== []) {
             $logicMeta['calculated'] = $calculatedMeta;
         }
@@ -1827,7 +1833,7 @@ abstract class AbstractForm
         }
         $this->lastValidatedData = $validated;
 
-        $calculatedMeta = $this->extractCalculatedMeta($nodes, $validated);
+        $calculatedMeta = $this->extractCalculatedMeta($nodes, $validated, $authContext);
         if ($calculatedMeta !== []) {
             $this->lastResponseMeta['calculated'] = $calculatedMeta;
         }
@@ -1838,7 +1844,7 @@ abstract class AbstractForm
         $sessionId = $request->hasSession() ? $request->session()->getId() : null;
 
         if (StepBranchEvaluator::hasStepJumpRules($nodes)) {
-            $branchVariables = $this->evaluateComputedVariablesForBranching($container, $config, $validated, $today);
+            $branchVariables = $this->evaluateComputedVariablesForBranching($container, $config, $validated, $today, $authContext);
             $branchResult = (new StepBranchEvaluator)->evaluate($nodes, $validated, $authContext, $branchVariables);
             $this->earlyEndOutcome = $branchResult['earlyEndOutcome'];
         }
@@ -3065,6 +3071,30 @@ abstract class AbstractForm
         $outboundFluent = $config->getOutboundDestinations();
         if ($outboundFluent !== [] && $container->bound(DestinationDispatcher::class)) {
             try {
+                $nowUtc = CarbonImmutable::now('UTC');
+                $subjectRef = $this->lastStoredSubmission?->id;
+                if (! is_string($subjectRef) || $subjectRef === '') {
+                    $subjectRef = $payload->idempotencyKey !== ''
+                        ? $payload->idempotencyKey
+                        : Str::ulid()->toBase32();
+                }
+
+                $subjectRevision = '0';
+                if ($originalSubjectId !== null) {
+                    $editCount = $this->lastStoredSubmission?->edit_count;
+                    $subjectRevision = is_int($editCount) && $editCount > 0
+                        ? $editCount.':'.$nowUtc->format('Y-m-d\TH:i:s.u\Z')
+                        : $nowUtc->format('Y-m-d\TH:i:s.u\Z');
+                }
+
+                $excludedFields = $this->getExcludedFromDestinationPaths();
+                $files = $this->extractDestinationFileDescriptors(
+                    container: $container,
+                    nodes: $nodes,
+                    data: $persistable,
+                    excludedFields: $excludedFields,
+                );
+
                 $snapshot = new DestinationPayloadSnapshot(
                     event: $originalSubjectId !== null ? DestinationEvent::SubmissionUpdated : DestinationEvent::SubmissionCreated,
                     formKey: $this->id(),
@@ -3075,10 +3105,13 @@ abstract class AbstractForm
                     submissionId: $this->lastStoredSubmission?->id,
                     submissionReference: $this->lastStoredSubmission?->reference,
                     submissionStatus: $this->lastStoredSubmission?->status,
-                    submittedAt: CarbonImmutable::now('UTC'),
-                    excludedFields: $this->getExcludedFromDestinationPaths(),
+                    submittedAt: $nowUtc,
+                    subjectRef: $subjectRef,
+                    subjectRevision: $subjectRevision,
+                    files: $files,
+                    excludedFields: $excludedFields,
                     meta: ['action' => $actionName, 'source' => $source],
-                    occurredAt: CarbonImmutable::now('UTC'),
+                    occurredAt: $nowUtc,
                     triggeredBy: $source ?? 'system',
                 );
 
@@ -3334,12 +3367,35 @@ abstract class AbstractForm
         bool $bypassServerConditionCache,
     ): array {
         $meta = [];
+        $authContext['engine_version'] = $this->resolveEngineVersion($container);
         $authContext['engine_timezone'] = $config->getTimezone();
         $authContext['engine_lookup_tables'] = $config->getLookupTables();
+        if ($container->bound('translator')) {
+            $locale = (string) $container->make('translator')->getLocale();
+            if ($locale !== '') {
+                $authContext['engine_locale'] = $locale;
+            }
+        }
 
         $payloadVars = $payload !== null && is_array($payload->vars) ? $payload->vars : [];
-        $frozenContext = is_array($payloadVars['context'] ?? null) ? $payloadVars['context'] : [];
-        $frozenUser = is_array($payloadVars['user'] ?? null) ? $payloadVars['user'] : [];
+        /** @var array<string, mixed> $frozenContext */
+        $frozenContext = [];
+        if (is_array($payloadVars['context'] ?? null)) {
+            foreach ($payloadVars['context'] as $k => $v) {
+                if (is_string($k)) {
+                    $frozenContext[$k] = $v;
+                }
+            }
+        }
+        /** @var array<string, mixed> $frozenUser */
+        $frozenUser = [];
+        if (is_array($payloadVars['user'] ?? null)) {
+            foreach ($payloadVars['user'] as $k => $v) {
+                if (is_string($k)) {
+                    $frozenUser[$k] = $v;
+                }
+            }
+        }
         $viewer = $request->user() instanceof Authenticatable ? $request->user() : null;
         if (! array_key_exists('authenticated', $frozenUser)) {
             $frozenUser['authenticated'] = $viewer !== null;
@@ -3357,6 +3413,7 @@ abstract class AbstractForm
                 request: $request,
                 user: $viewer,
             );
+            /** @var array<string, mixed> $contextVars */
             $contextVars = $resolved['context'];
 
             $perRequestMeta = [];
@@ -3369,62 +3426,268 @@ abstract class AbstractForm
                 $meta['variables'] = ['context' => $perRequestMeta];
             }
         } else {
+            /** @var array<string, mixed> $contextVars */
             $contextVars = $frozenContext;
         }
 
         $authContext['engine_context_vars'] = $contextVars;
         $authContext['engine_user_vars'] = $frozenUser;
 
-        /** @var array<string, ServerConditionDefinition> $serverDefs */
-        $serverDefs = $config->getServerConditions();
-        $collectServerDefs = static function (array $items) use (&$collectServerDefs, &$serverDefs): void {
-            foreach ($items as $node) {
-                if ($node instanceof AbstractField || $node instanceof AbstractDisplayElement) {
-                    foreach ($node->getServerConditions() as $def) {
-                        $serverDefs[$def->key] = $def;
-                    }
+        /** @var array<string, true> $visiblePaths */
+        $visiblePaths = [];
+        /** @var list<array{flagKey: string, definition: ServerConditionDefinition, scope: string|null, scopeRow: array<string, mixed>|null}> $pendingEvaluations */
+        $pendingEvaluations = [];
+        /** @var array<string, true> $seenFlagKeys */
+        $seenFlagKeys = [];
+        $enqueue = static function (ServerConditionDefinition $def, ?string $activeScope, ?array $activeRow) use (&$pendingEvaluations, &$seenFlagKeys): void {
+            $hasRowDep = false;
+            foreach ($def->dependsOn as $dep) {
+                if (str_starts_with($dep, '$.')) {
+                    $hasRowDep = true;
+                    break;
                 }
+            }
+
+            $effectiveScope = ($activeScope !== null && ($def->scope !== null || $hasRowDep))
+                ? $activeScope
+                : null;
+            $flagKey = $effectiveScope !== null ? "{$def->key}@{$effectiveScope}" : $def->key;
+            if (isset($seenFlagKeys[$flagKey])) {
+                return;
+            }
+            $seenFlagKeys[$flagKey] = true;
+            $pendingEvaluations[] = [
+                'flagKey' => $flagKey,
+                'definition' => $def,
+                'scope' => $effectiveScope,
+                'scopeRow' => $effectiveScope !== null ? $activeRow : null,
+            ];
+        };
+
+        $collectServerDefs = function (
+            array $items,
+            bool $ancestorCanSee,
+            ?string $prefix,
+            ?string $activeScope,
+            ?array $activeRow,
+            bool $collectConditions,
+        ) use (&$collectServerDefs, &$visiblePaths, $authContext, $input, $enqueue): void {
+            foreach ($items as $node) {
+                $canSee = $ancestorCanSee && CapabilityAllowlistCollector::nodeCanBeSeen($node, $authContext);
+                if (! $canSee) {
+                    continue;
+                }
+
                 if ($node instanceof BlockBuilder) {
-                    foreach ($node->getBlocks() as $block) {
-                        $collectServerDefs($block->getSchema());
+                    $containerPath = $this->joinPath($prefix, $node->getName());
+                    $visiblePaths[$containerPath] = true;
+                    if ($collectConditions) {
+                        foreach ($this->extractNodeServerConditions($node) as $def) {
+                            $enqueue($def, $activeScope, $activeRow);
+                        }
                     }
-                } elseif ($node instanceof Repeater) {
-                    $collectServerDefs([...$node->getChildren(), ...$node->getPivotSchema()]);
-                } elseif ($node instanceof ContainerContract) {
-                    $collectServerDefs($node->getChildren());
+
+                    $allowedBlocks = [];
+                    foreach ($node->getBlocks() as $block) {
+                        if (! $block->canBeSeen($authContext)) {
+                            continue;
+                        }
+                        $allowedBlocks[$block->getType()] = $block;
+                        $collectServerDefs(
+                            $block->getSchema(),
+                            true,
+                            "{$containerPath}.{$block->getType()}.{$node->getDataKey()}",
+                            $activeScope,
+                            $activeRow,
+                            false,
+                        );
+                    }
+
+                    if ($collectConditions && $allowedBlocks !== []) {
+                        $rows = PathResolver::get($input, $containerPath);
+                        if (is_array($rows)) {
+                            $typeKey = $node->getTypeKey();
+                            $dataKey = $node->getDataKey();
+                            foreach ($rows as $index => $row) {
+                                if (! is_int($index) || ! is_array($row)) {
+                                    continue;
+                                }
+                                $blockType = $row[$typeKey] ?? null;
+                                if (! is_string($blockType) || ! isset($allowedBlocks[$blockType])) {
+                                    continue;
+                                }
+                                /** @var array<string, mixed> $blockRow */
+                                $blockRow = is_array($row[$dataKey] ?? null) ? $row[$dataKey] : [];
+                                $blockScope = "{$containerPath}.{$index}.{$dataKey}";
+                                $collectServerDefs(
+                                    $allowedBlocks[$blockType]->getSchema(),
+                                    true,
+                                    $blockScope,
+                                    $blockScope,
+                                    $blockRow,
+                                    true,
+                                );
+                            }
+                        }
+                    }
+
+                    continue;
+                }
+
+                if ($node instanceof Repeater) {
+                    $containerPath = $this->joinPath($prefix, $node->getName());
+                    $visiblePaths[$containerPath] = true;
+                    if ($collectConditions) {
+                        foreach ($this->extractNodeServerConditions($node) as $def) {
+                            $enqueue($def, $activeScope, $activeRow);
+                        }
+                    }
+
+                    $children = [...$node->getChildren(), ...$node->getPivotSchema()];
+                    $collectServerDefs($children, true, $containerPath, $activeScope, $activeRow, false);
+
+                    if ($collectConditions) {
+                        $rows = PathResolver::get($input, $containerPath);
+                        if (is_array($rows)) {
+                            foreach ($rows as $index => $row) {
+                                if (! is_int($index) || ! is_array($row)) {
+                                    continue;
+                                }
+                                /** @var array<string, mixed> $rowData */
+                                $rowData = $row;
+                                $rowScope = "{$containerPath}.{$index}";
+                                $collectServerDefs($children, true, $rowScope, $rowScope, $rowData, true);
+                            }
+                        }
+                    }
+
+                    continue;
+                }
+
+                if ($node instanceof ContainerContract) {
+                    $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                    $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
+                        ? $this->joinPath($prefix, $groupPrefix)
+                        : $prefix;
+                    if ($nextPrefix !== null && $nextPrefix !== '') {
+                        $visiblePaths[$nextPrefix] = true;
+                    }
+                    if ($collectConditions) {
+                        foreach ($this->extractNodeServerConditions($node) as $def) {
+                            $enqueue($def, $activeScope, $activeRow);
+                        }
+                    }
+
+                    $collectServerDefs($node->getChildren(), true, $nextPrefix, $activeScope, $activeRow, $collectConditions);
+
+                    continue;
+                }
+
+                if ($node instanceof AbstractField || $node instanceof AbstractDisplayElement) {
+                    $path = $this->joinPath($prefix, $node->getName());
+                    if ($path !== '') {
+                        $visiblePaths[$path] = true;
+                    }
+                    if ($collectConditions) {
+                        foreach ($node->getServerConditions() as $def) {
+                            $enqueue($def, $activeScope, $activeRow);
+                        }
+                    }
                 }
             }
         };
-        $collectServerDefs($nodes);
 
-        if ($serverDefs !== []) {
+        $collectServerDefs($nodes, true, null, null, null, true);
+
+        foreach ($config->getServerConditions() as $condKey => $definition) {
+            if ($definition->targetPath !== null && ! $this->isServerConditionTargetVisible($definition->targetPath, $visiblePaths)) {
+                continue;
+            }
+
+            $effectiveKey = $condKey !== '' ? $condKey : $definition->key;
+            if ($definition->scope !== null) {
+                $scopeBase = rtrim(str_replace('.*', '', $definition->scope), '.');
+                $rows = $scopeBase !== '' ? PathResolver::get($input, $scopeBase) : null;
+                if (is_array($rows)) {
+                    foreach ($rows as $index => $row) {
+                        if (! is_int($index) || ! is_array($row)) {
+                            continue;
+                        }
+                        $rowScope = "{$scopeBase}.{$index}";
+                        $flagKey = "{$effectiveKey}@{$rowScope}";
+                        if (isset($seenFlagKeys[$flagKey])) {
+                            continue;
+                        }
+                        $seenFlagKeys[$flagKey] = true;
+                        /** @var array<string, mixed> $rowData */
+                        $rowData = $row;
+                        $pendingEvaluations[] = [
+                            'flagKey' => $flagKey,
+                            'definition' => $definition,
+                            'scope' => $rowScope,
+                            'scopeRow' => $rowData,
+                        ];
+                    }
+                }
+
+                continue;
+            }
+
+            if (isset($seenFlagKeys[$effectiveKey])) {
+                continue;
+            }
+            $seenFlagKeys[$effectiveKey] = true;
+            $pendingEvaluations[] = [
+                'flagKey' => $effectiveKey,
+                'definition' => $definition,
+                'scope' => null,
+                'scopeRow' => null,
+            ];
+        }
+
+        if ($pendingEvaluations !== []) {
             $evaluator = $container->bound(ServerConditionEvaluator::class)
                 ? $container->make(ServerConditionEvaluator::class)
                 : new ServerConditionEvaluator(container: $container);
             $flags = [];
             $guestKey = $viewer === null ? $payload?->ownerKey : null;
-            foreach ($serverDefs as $condKey => $definition) {
+            $variables = ['context' => $contextVars, 'user' => $frozenUser];
+
+            foreach ($pendingEvaluations as $item) {
+                $definition = $item['definition'];
+                $scope = $item['scope'];
+                $rowData = $item['scopeRow'];
                 $declaredValues = [];
+                $scopeRow = [];
+
                 foreach ($definition->dependsOn as $dep) {
                     if (str_starts_with($dep, '$context.')) {
                         $declaredValues[$dep] = PathResolver::get($contextVars, substr($dep, 9));
                     } elseif (str_starts_with($dep, '$user.')) {
                         $declaredValues[$dep] = PathResolver::get($frozenUser, substr($dep, 6));
+                    } elseif (str_starts_with($dep, '$.') && $scope !== null) {
+                        $relPath = substr($dep, 2);
+                        $raw = $rowData !== null
+                            ? PathResolver::get($rowData, $relPath)
+                            : PathResolver::get($input, "{$scope}.{$relPath}");
+                        $normalized = Values::normalize($raw);
+                        $declaredValues[$dep] = $normalized;
+                        $scopeRow[$relPath] = $normalized;
                     } else {
-                        $declaredValues[$dep] = PathResolver::get($input, $dep);
+                        $declaredValues[$dep] = Values::normalize(PathResolver::get($input, $dep));
                     }
                 }
 
-                $flags[$condKey] = $evaluator->evaluate(
+                $flags[$item['flagKey']] = $evaluator->evaluate(
                     formKey: $this->id(),
                     definition: $definition,
                     declaredValues: $declaredValues,
-                    scope: null,
-                    scopeRow: null,
+                    scope: $scope,
+                    scopeRow: $scopeRow !== [] ? $scopeRow : null,
                     user: $viewer,
                     tenantId: $payload?->tenantId,
                     subject: $this->record,
-                    variables: ['context' => $contextVars, 'user' => $frozenUser],
+                    variables: $variables,
                     guestKey: $guestKey,
                     bypassCache: $bypassServerConditionCache,
                 );
@@ -3437,17 +3700,102 @@ abstract class AbstractForm
     }
 
     /**
-     * Collect evaluated Calculated field values from validated data for `meta.calculated`.
+     * @param  array<string, true>  $visiblePaths
+     */
+    private function isServerConditionTargetVisible(string $targetPath, array $visiblePaths): bool
+    {
+        if (isset($visiblePaths[$targetPath])) {
+            return true;
+        }
+
+        $normalized = preg_replace('/\.\d+(?=\.)/', '', $targetPath) ?? $targetPath;
+        if (isset($visiblePaths[$normalized])) {
+            return true;
+        }
+
+        $withoutWildcards = str_replace('.*.', '.', $targetPath);
+
+        return isset($visiblePaths[$withoutWildcards]);
+    }
+
+    /**
+     * @return list<ServerConditionDefinition>
+     */
+    private function extractNodeServerConditions(object $node): array
+    {
+        if (! method_exists($node, 'getServerConditions')) {
+            return [];
+        }
+
+        $nodeDefs = $node->getServerConditions();
+        if (! is_array($nodeDefs)) {
+            return [];
+        }
+
+        $definitions = [];
+        foreach ($nodeDefs as $def) {
+            if ($def instanceof ServerConditionDefinition) {
+                $definitions[] = $def;
+            }
+        }
+
+        return $definitions;
+    }
+
+    /**
+     * Collect evaluated Calculated field values from validated data for `meta.calculated`,
+     * excluding unauthorized (`canSee(false)`) and sensitive/redacted/encrypted fields.
      *
      * @param  list<NodeContract>  $nodes
      * @param  array<string, mixed>  $data
+     * @param  array<string, mixed>  $authContext
      * @return array<string, mixed>
      */
-    private function extractCalculatedMeta(array $nodes, array $data, ?string $prefix = null): array
-    {
+    private function extractCalculatedMeta(
+        array $nodes,
+        array $data,
+        array $authContext = [],
+        ?string $prefix = null,
+        bool $ancestorCanSee = true,
+    ): array {
         $calculated = [];
 
         foreach ($nodes as $node) {
+            $canSee = $ancestorCanSee && CapabilityAllowlistCollector::nodeCanBeSeen($node, $authContext);
+            if (! $canSee) {
+                continue;
+            }
+
+            if ($node instanceof BlockBuilder) {
+                $containerPath = $this->joinPath($prefix, $node->getName());
+                $rows = PathResolver::get($data, $containerPath);
+                if (is_array($rows)) {
+                    $typeKey = $node->getTypeKey();
+                    $dataKey = $node->getDataKey();
+                    $allowedBlocks = [];
+                    foreach ($node->getBlocks() as $block) {
+                        if ($block->canBeSeen($authContext)) {
+                            $allowedBlocks[$block->getType()] = $block;
+                        }
+                    }
+
+                    foreach ($rows as $index => $row) {
+                        if (! is_array($row) || ! is_int($index)) {
+                            continue;
+                        }
+                        $blockType = $row[$typeKey] ?? null;
+                        if (! is_string($blockType) || ! isset($allowedBlocks[$blockType])) {
+                            continue;
+                        }
+                        foreach ($this->extractCalculatedMeta($allowedBlocks[$blockType]->getSchema(), $data, $authContext, "{$containerPath}.{$index}.{$dataKey}", true) as $k => $v) {
+                            $calculated[$k] = $v;
+                        }
+                    }
+                }
+
+                continue;
+            }
+
             if ($node instanceof Repeater) {
                 $repeaterPath = $this->joinPath($prefix, $node->getName());
                 $rows = PathResolver::get($data, $repeaterPath);
@@ -3455,7 +3803,7 @@ abstract class AbstractForm
                     $children = [...$node->getChildren(), ...$node->getPivotSchema()];
                     foreach ($rows as $index => $row) {
                         if (is_array($row) && is_int($index)) {
-                            foreach ($this->extractCalculatedMeta($children, $data, "{$repeaterPath}.{$index}") as $k => $v) {
+                            foreach ($this->extractCalculatedMeta($children, $data, $authContext, "{$repeaterPath}.{$index}", true) as $k => $v) {
                                 $calculated[$k] = $v;
                             }
                         }
@@ -3470,7 +3818,7 @@ abstract class AbstractForm
                 $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
                     ? $this->joinPath($prefix, $groupPrefix)
                     : $prefix;
-                foreach ($this->extractCalculatedMeta($node->getChildren(), $data, $nextPrefix) as $k => $v) {
+                foreach ($this->extractCalculatedMeta($node->getChildren(), $data, $authContext, $nextPrefix, true) as $k => $v) {
                     $calculated[$k] = $v;
                 }
 
@@ -3478,6 +3826,10 @@ abstract class AbstractForm
             }
 
             if ($node instanceof Calculated) {
+                if ($node->isRedacted() || $node->isSensitive() || $node->isEncrypted()) {
+                    continue;
+                }
+
                 $fieldPath = $this->joinPath($prefix, $node->getName());
                 if (PathResolver::exists($data, $fieldPath)) {
                     $calculated[$fieldPath] = PathResolver::get($data, $fieldPath);
@@ -3486,6 +3838,219 @@ abstract class AbstractForm
         }
 
         return $calculated;
+    }
+
+    /**
+     * Extract uploaded file descriptors from promoted submission data for E03 DestinationPayloadSnapshot.
+     *
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $data
+     * @param  list<string>  $excludedFields
+     * @return list<array{field: string, index: int, disk: string, path: string, name: string, mime: string, size: int}>
+     */
+    private function extractDestinationFileDescriptors(
+        Container $container,
+        array $nodes,
+        array $data,
+        array $excludedFields,
+        ?string $prefix = null,
+        ?string $trackingPrefix = null,
+    ): array {
+        /** @var list<array{field: string, index: int, disk: string, path: string, name: string, mime: string, size: int}> $descriptors */
+        $descriptors = [];
+        $defaultDisk = $this->readConfigString($container, 'filesystems.default', 'local');
+
+        foreach ($nodes as $node) {
+            if ($node instanceof BlockBuilder) {
+                $containerPath = $this->joinPath($prefix, $node->getName());
+                $containerTracking = $this->joinPath($trackingPrefix, $node->getName());
+                $rows = PathResolver::get($data, $containerPath);
+                if (! is_array($rows)) {
+                    continue;
+                }
+
+                $typeKey = $node->getTypeKey();
+                $dataKey = $node->getDataKey();
+                foreach ($rows as $index => $row) {
+                    if (! is_array($row) || ! is_int($index)) {
+                        continue;
+                    }
+                    $blockType = $row[$typeKey] ?? null;
+                    if (! is_string($blockType)) {
+                        continue;
+                    }
+                    $block = $node->getBlock($blockType);
+                    if ($block === null) {
+                        continue;
+                    }
+                    foreach ($this->extractDestinationFileDescriptors(
+                        $container,
+                        $block->getSchema(),
+                        $data,
+                        $excludedFields,
+                        "{$containerPath}.{$index}.{$dataKey}",
+                        "{$containerTracking}.{$blockType}.{$dataKey}",
+                    ) as $descriptor) {
+                        $descriptors[] = $descriptor;
+                    }
+                }
+
+                continue;
+            }
+
+            if ($node instanceof Repeater) {
+                $repeaterPath = $this->joinPath($prefix, $node->getName());
+                $repeaterTracking = $this->joinPath($trackingPrefix, $node->getName());
+                $rows = PathResolver::get($data, $repeaterPath);
+                if (! is_array($rows)) {
+                    continue;
+                }
+
+                $children = [...$node->getChildren(), ...$node->getPivotSchema()];
+                foreach ($rows as $index => $row) {
+                    if (! is_array($row) || ! is_int($index)) {
+                        continue;
+                    }
+                    foreach ($this->extractDestinationFileDescriptors(
+                        $container,
+                        $children,
+                        $data,
+                        $excludedFields,
+                        "{$repeaterPath}.{$index}",
+                        $repeaterTracking,
+                    ) as $descriptor) {
+                        $descriptors[] = $descriptor;
+                    }
+                }
+
+                continue;
+            }
+
+            if ($node instanceof ContainerContract) {
+                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
+                    ? $this->joinPath($prefix, $groupPrefix)
+                    : $prefix;
+                $nextTracking = $groupPrefix !== null && $groupPrefix !== ''
+                    ? $this->joinPath($trackingPrefix, $groupPrefix)
+                    : $trackingPrefix;
+                foreach ($this->extractDestinationFileDescriptors($container, $node->getChildren(), $data, $excludedFields, $nextPrefix, $nextTracking) as $descriptor) {
+                    $descriptors[] = $descriptor;
+                }
+
+                continue;
+            }
+
+            if (! $node instanceof FileUpload) {
+                continue;
+            }
+
+            $fieldPath = $this->joinPath($prefix, $node->getName());
+            $fieldTracking = $this->joinPath($trackingPrefix, $node->getName());
+            if (
+                $fieldPath === ''
+                || $node->isSensitive()
+                || $node->isExcludedFromDestinations()
+                || in_array($fieldPath, $excludedFields, true)
+                || in_array($fieldTracking, $excludedFields, true)
+            ) {
+                continue;
+            }
+
+            $value = PathResolver::get($data, $fieldPath);
+            if ($value === null || $value === '' || $value === []) {
+                continue;
+            }
+
+            $disk = $node->getDisk() ?? $defaultDisk;
+            if ($disk === '') {
+                $disk = 'local';
+            }
+
+            $entries = is_array($value) && ! array_key_exists('path', $value)
+                ? array_values($value)
+                : [$value];
+
+            $fileIndex = 0;
+            foreach ($entries as $entry) {
+                $entryDisk = $disk;
+                $entryPath = '';
+                $entryName = '';
+                $entryMime = '';
+                $entrySize = null;
+
+                if (is_string($entry)) {
+                    $entryPath = trim($entry);
+                } elseif (is_array($entry) && is_string($entry['path'] ?? null)) {
+                    $entryPath = trim($entry['path']);
+                    if (is_string($entry['disk'] ?? null) && trim($entry['disk']) !== '') {
+                        $entryDisk = trim($entry['disk']);
+                    }
+                    if (is_string($entry['name'] ?? null) && trim($entry['name']) !== '') {
+                        $entryName = trim($entry['name']);
+                    }
+                    if (is_string($entry['mime'] ?? null) && trim($entry['mime']) !== '') {
+                        $entryMime = trim($entry['mime']);
+                    }
+                    if (is_int($entry['size'] ?? null) && $entry['size'] >= 0) {
+                        $entrySize = $entry['size'];
+                    }
+                } else {
+                    continue;
+                }
+
+                if ($entryPath === '' || str_contains($entryPath, '..') || str_contains($entryPath, "\0")) {
+                    continue;
+                }
+
+                if ($entryName === '') {
+                    $entryName = basename($entryPath);
+                }
+
+                if ($entryMime === '' || $entrySize === null) {
+                    try {
+                        $storage = Storage::disk($entryDisk);
+                        if ($storage->exists($entryPath)) {
+                            if ($entryMime === '') {
+                                $detectedMime = $storage->mimeType($entryPath);
+                                if (is_string($detectedMime) && trim($detectedMime) !== '') {
+                                    $entryMime = trim($detectedMime);
+                                }
+                            }
+                            if ($entrySize === null) {
+                                $entrySize = max(0, $storage->size($entryPath));
+                            }
+                        }
+                    } catch (\Throwable) {
+                        // Metadata lookup failures must never block outbound dispatch.
+                    }
+                }
+
+                $descriptors[] = [
+                    'field' => $fieldPath,
+                    'index' => $fileIndex,
+                    'disk' => $entryDisk,
+                    'path' => $entryPath,
+                    'name' => $entryName,
+                    'mime' => $entryMime !== '' ? $entryMime : 'application/octet-stream',
+                    'size' => $entrySize ?? 0,
+                ];
+                $fileIndex++;
+            }
+        }
+
+        return $descriptors;
+    }
+
+    private function resolveEngineVersion(Container $container): int
+    {
+        if (! $container->bound('config')) {
+            return Engine::VERSION;
+        }
+
+        $raw = $container->make('config')->get('form-builder.logic.engine_version', Engine::VERSION);
+
+        return is_int($raw) ? $raw : (is_numeric($raw) ? (int) $raw : Engine::VERSION);
     }
 
     private function readConfigString(Container $container, string $key, string $default): string
@@ -5829,6 +6394,7 @@ abstract class AbstractForm
 
     /**
      * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $authContext
      * @return array<string, mixed>
      */
     private function evaluateComputedVariablesForBranching(
@@ -5836,6 +6402,7 @@ abstract class AbstractForm
         FormConfig $config,
         array $state,
         string $today,
+        array $authContext = [],
     ): array {
         $rawVariables = $config->getComputedVariables();
         if ($rawVariables === []) {
@@ -5849,21 +6416,27 @@ abstract class AbstractForm
             ? $container->make(FormulaEvaluator::class)
             : new FormulaEvaluator($parser);
 
-        $rawEngineVersion = $container->bound('config')
-            ? $container->make('config')->get('form-builder.logic.engine_version', Engine::VERSION)
-            : Engine::VERSION;
-        $engineVersion = is_int($rawEngineVersion)
-            ? $rawEngineVersion
-            : (is_numeric($rawEngineVersion) ? (int) $rawEngineVersion : Engine::VERSION);
-        $registry = $engineVersion >= 2 && $container->bound(FunctionRegistry::class)
+        $engineVersion = $this->resolveEngineVersion($container);
+        $useV2 = $engineVersion >= 2;
+        $registry = $useV2 && $container->bound(FunctionRegistry::class)
             ? $container->make(FunctionRegistry::class)
             : null;
+        $lookupTables = $config->getLookupTables();
+        $serverOnlyNamespaces = array_values(array_unique([
+            ...Engine::SERVER_ONLY_NAMESPACES,
+            ...FormulaEvaluator::registeredNamespaces(),
+        ]));
 
         /** @var array<string, array{name: string, ast: FormulaAst, variables: list<string>}> $parsed */
         $parsed = [];
         foreach ($rawVariables as $name => $expression) {
-            $ast = $engineVersion >= 2
-                ? $parser->parseV2($expression, registry: $registry)
+            $ast = $useV2
+                ? $parser->parseV2(
+                    expression: $expression,
+                    registry: $registry,
+                    lookupTables: $lookupTables,
+                    serverOnlyNamespaces: $serverOnlyNamespaces,
+                )
                 : $parser->parse($expression);
             $parsed[$name] = [
                 'name' => $name,
@@ -5883,6 +6456,78 @@ abstract class AbstractForm
 
         /** @var array<string, mixed> $variables */
         $variables = [];
+        if ($useV2) {
+            /** @var array<string, mixed> $contextVars */
+            $contextVars = is_array($authContext['engine_context_vars'] ?? null) ? $authContext['engine_context_vars'] : [];
+            /** @var array<string, mixed> $userVars */
+            $userVars = is_array($authContext['engine_user_vars'] ?? null)
+                ? $authContext['engine_user_vars']
+                : ['authenticated' => ($authContext['user'] ?? null) !== null];
+            if (! array_key_exists('authenticated', $userVars)) {
+                $userVars['authenticated'] = ($authContext['user'] ?? null) !== null;
+            }
+            /** @var array<string, bool> $serverFlags */
+            $serverFlags = [];
+            if (is_array($authContext['engine_server_flags'] ?? null)) {
+                foreach ($authContext['engine_server_flags'] as $flagKey => $flagValue) {
+                    if (is_string($flagKey)) {
+                        $serverFlags[$flagKey] = (bool) $flagValue;
+                    }
+                }
+            }
+            /** @var array<string, LookupTable> $resolvedLookups */
+            $resolvedLookups = $lookupTables;
+            if (is_array($authContext['engine_lookup_tables'] ?? null)) {
+                foreach ($authContext['engine_lookup_tables'] as $tableName => $table) {
+                    if (is_string($tableName) && $table instanceof LookupTable) {
+                        $resolvedLookups[$tableName] = $table;
+                    }
+                }
+            }
+            $timezone = is_string($authContext['engine_timezone'] ?? null) && $authContext['engine_timezone'] !== ''
+                ? $authContext['engine_timezone']
+                : $config->getTimezone();
+            if ($timezone === '') {
+                $timezone = 'UTC';
+            }
+            $locale = is_string($authContext['engine_locale'] ?? null) && $authContext['engine_locale'] !== ''
+                ? $authContext['engine_locale']
+                : ($container->bound('translator') ? (string) $container->make('translator')->getLocale() : 'en');
+            if ($locale === '') {
+                $locale = 'en';
+            }
+            $now = $today !== ''
+                ? CarbonImmutable::parse($today, $timezone)->setTimezone('UTC')
+                : CarbonImmutable::now('UTC');
+            $localeData = $container->bound(LocaleData::class)
+                ? $container->make(LocaleData::class)
+                : LocaleData::default();
+            $functions = $registry ?? new FunctionRegistry;
+
+            foreach ($sorted as $entry) {
+                $evalCtx = new EvaluationContext(
+                    state: $state,
+                    scope: null,
+                    computed: $variables,
+                    variables: [
+                        'context' => $contextVars,
+                        'user' => $userVars,
+                    ],
+                    lookupTables: $resolvedLookups,
+                    serverFlags: $serverFlags,
+                    timezone: $timezone,
+                    locale: $locale,
+                    now: $now,
+                    localeData: $localeData,
+                    functions: $functions,
+                    allowServerOnly: false,
+                );
+                $variables[$entry['name']] = $evaluator->evaluateV2($entry['ast'], $evalCtx);
+            }
+
+            return $variables;
+        }
+
         foreach ($sorted as $entry) {
             $variables[$entry['name']] = $evaluator->evaluate(
                 formula: $entry['ast'],
