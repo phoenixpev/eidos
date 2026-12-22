@@ -91,6 +91,11 @@ final class MaskStrategy
         self::$customStrategies[$normalized] = $formatter;
     }
 
+    public static function flushCustomStrategies(): void
+    {
+        self::$customStrategies = [];
+    }
+
     public static function fromString(string $spec): self
     {
         $normalized = strtolower(trim($spec));
@@ -116,8 +121,9 @@ final class MaskStrategy
         if ($normalized === self::KIND_FIRST) {
             return self::first(1);
         }
-        if (isset(self::$customStrategies[$normalized])) {
-            return self::custom(self::$customStrategies[$normalized], $normalized);
+        $custom = self::$customStrategies[$normalized] ?? null;
+        if ($custom !== null) {
+            return self::custom($custom, $normalized);
         }
 
         throw new InvalidArgumentException("Unknown mask strategy [{$spec}].");
