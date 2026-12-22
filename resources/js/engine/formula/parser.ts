@@ -22,6 +22,7 @@ export interface ParseFormulaOptions {
     serverOnlyFunctions?: readonly string[];
     serverOnlyTables?: readonly string[];
     allowWildcardTopLevel?: boolean;
+    knownReferences?: ReadonlySet<string> | readonly string[];
 }
 
 type Token =
@@ -41,6 +42,7 @@ const TWO_CHAR_OPS = new Set<string>(['==', '!=', '<=', '>=', '&&', '||']);
 const ONE_CHAR_OPS = new Set<string>(['+', '-', '*', '/', '%', '<', '>', '!']);
 const HEX_DIGIT_RE = /^[0-9a-fA-F]{4}$/;
 const FIELD_PATH_SEGMENT_RE = /^[A-Za-z0-9_*-]+$/;
+const DOLLAR_PATH_SEGMENT_RE = /^[A-Za-z0-9_-]+$/;
 const SERVER_ONLY_DEFAULT_NAMESPACES = new Set<string>(['submission', 'quiz']);
 
 function isAsciiLetter(code: number): boolean {
@@ -105,7 +107,14 @@ function readStringLiteral(input: string, start: number): { token: Token; nextPo
                             `Invalid unicode escape \\u${hex} at position ${pos - 2}.`,
                         );
                     }
-                    out += String.fromCharCode(parseInt(hex, 16));
+                    const codeUnit = parseInt(hex, 16);
+                    if (codeUnit >= 0xd800 && codeUnit <= 0xdfff) {
+                        throw new FormulaCompileError(
+                            'E_PARSE',
+                            `Surrogate code point \\u${hex} is not allowed at position ${pos - 2}.`,
+                        );
+                    }
+                    out += String.fromCharCode(codeUnit);
                     pos += 4;
                     break;
                 }
@@ -116,6 +125,22 @@ function readStringLiteral(input: string, start: number): { token: Token; nextPo
                     );
             }
             continue;
+        }
+
+        const code = ch.charCodeAt(0);
+        if (code >= 0xd800 && code <= 0xdfff) {
+            if (code <= 0xdbff && pos < input.length) {
+                const nextCode = input.charCodeAt(pos);
+                if (nextCode >= 0xdc00 && nextCode <= 0xdfff) {
+                    out += ch + input.charAt(pos);
+                    pos += 1;
+                    continue;
+                }
+            }
+            throw new FormulaCompileError(
+                'E_PARSE',
+                `Lone surrogate code unit is not allowed at position ${pos - 1}.`,
+            );
         }
 
         out += ch;
@@ -425,6 +450,23 @@ function validateFieldLiteralPath(rawPath: string): void {
         throw new FormulaCompileError('E_PARSE', 'field() path cannot be empty.');
     }
 
+    if (rawPath === '$index') {
+        return;
+    }
+
+    if (rawPath.startsWith('$') && !rawPath.startsWith('$.')) {
+        const dollarTail = rawPath.slice(1);
+        if (dollarTail === '') {
+            throw new FormulaCompileError('E_PARSE', `Invalid field() path [${rawPath}].`);
+        }
+        for (const seg of dollarTail.split('.')) {
+            if (seg === '' || !isSafeEngineKey(seg) || !DOLLAR_PATH_SEGMENT_RE.test(seg)) {
+                throw new FormulaCompileError('E_PARSE', `Invalid segment [${seg}] in field() path.`);
+            }
+        }
+        return;
+    }
+
     let remainder = rawPath;
     if (remainder.startsWith('$.')) {
         remainder = remainder.slice(2);
@@ -449,7 +491,7 @@ function validateFieldLiteralPath(rawPath: string): void {
 function validateLookupRangeTable(name: string, table: LookupTableSpec): void {
     if (table.type !== 'ranges') {
         throw new FormulaCompileError(
-            'E_UNKNOWN_TABLE',
+            'E_TABLE_ORDER',
             `Lookup table [${name}] is not a ranges table.`,
         );
     }
@@ -481,6 +523,7 @@ interface ParserCtx {
     serverOnlyFnSet: ReadonlySet<string>;
     serverOnlyNsSet: ReadonlySet<string>;
     serverOnlyTableSet: ReadonlySet<string>;
+    knownRefSet: ReadonlySet<string> | null;
 }
 
 function peek(p: ParserCtx): Token {
@@ -699,6 +742,32 @@ function validateReference(p: ParserCtx, path: string): void {
                 `Namespace [$${ns}.*] is server-only.`,
             );
         }
+        if (p.knownRefSet !== null && (ns === 'context' || ns === 'user')) {
+            if (path === '$user.authenticated') {
+                return;
+            }
+            if (!p.knownRefSet.has(path)) {
+                throw new FormulaCompileError(
+                    'E_UNKNOWN_REFERENCE',
+                    `Unknown reference [${path}].`,
+                );
+            }
+        }
+        return;
+    }
+
+    if (
+        p.knownRefSet !== null &&
+        path !== '$index' &&
+        !path.startsWith('$.') &&
+        !path.startsWith('../') &&
+        !pathHasWildcard(path) &&
+        !p.knownRefSet.has(path)
+    ) {
+        throw new FormulaCompileError(
+            'E_UNKNOWN_REFERENCE',
+            `Unknown reference [${path}].`,
+        );
     }
 }
 
@@ -779,11 +848,6 @@ function buildCallNode(p: ParserCtx, rawName: string, args: FormulaAstV2[]): For
             }
             if (meta.canonical === 'lookup_range') {
                 validateLookupRangeTable(tableName, table);
-            } else if (table.type !== 'map') {
-                throw new FormulaCompileError(
-                    'E_UNKNOWN_TABLE',
-                    `Lookup table [${tableName}] is not a map table.`,
-                );
             }
         }
     }
@@ -845,6 +909,11 @@ export function parseFormula(
     const maxDepth = options.maxParseDepth ?? ENGINE_LIMITS.maxParseDepth;
 
     const tokens = tokenize(expression, maxLength);
+    const knownRefSet: ReadonlySet<string> | null =
+        options.knownReferences === undefined
+            ? null
+            : new Set<string>(options.knownReferences);
+
     const p: ParserCtx = {
         tokens,
         cursor: 0,
@@ -857,6 +926,7 @@ export function parseFormula(
             ...(options.serverOnlyNamespaces ?? []),
         ]),
         serverOnlyTableSet: new Set(options.serverOnlyTables ?? []),
+        knownRefSet,
     };
 
     const ast = parseOr(p, 1);

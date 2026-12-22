@@ -139,7 +139,8 @@ function evalWindow(
     nowMs: number,
     timezone: string,
 ): boolean {
-    if (typeof rawDays !== 'number' || !Number.isFinite(rawDays) || !Number.isInteger(rawDays) || rawDays < 0) {
+    const days = toNumber(rawDays);
+    if (days === null || !Number.isInteger(days) || days < 0) {
         return false;
     }
     const parsed = toDate(fieldValue, timezone);
@@ -153,9 +154,9 @@ function evalWindow(
     const todayDays = todayInTimezone(nowMs, timezone).epochDays;
 
     if (direction === 'last') {
-        return fieldDays >= todayDays - rawDays && fieldDays <= todayDays;
+        return fieldDays >= todayDays - days && fieldDays <= todayDays;
     }
-    return fieldDays >= todayDays && fieldDays <= todayDays + rawDays;
+    return fieldDays >= todayDays && fieldDays <= todayDays + days;
 }
 
 function evalBetween(
@@ -493,6 +494,9 @@ function evalNode(
             if (!Array.isArray(record.value) && !isEmptyMap(record.value)) {
                 return false;
             }
+            if (Array.isArray(fieldValue) || isPlainMap(fieldValue)) {
+                return false;
+            }
             const list = Array.isArray(record.value) ? record.value : [];
             return list.some((item) => eq(fieldValue, item, ci));
         }
@@ -500,6 +504,9 @@ function evalNode(
         case 'not_in': {
             if (!Array.isArray(record.value) && !isEmptyMap(record.value)) {
                 return false;
+            }
+            if (Array.isArray(fieldValue) || isPlainMap(fieldValue)) {
+                return true;
             }
             const list = Array.isArray(record.value) ? record.value : [];
             return !list.some((item) => eq(fieldValue, item, ci));
