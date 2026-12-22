@@ -25,6 +25,7 @@ import {
     type ActionSchema,
     type ContainerSchema,
     type EvaluationContext,
+    type FieldNativeAttrs,
     type FieldSchema,
     type FormBuilderRuntime,
     type FormSchema,
@@ -591,7 +592,7 @@ describe('Wave4DIntegration', () => {
         vi.setSystemTime(new Date('2026-06-15T23:59:59.000Z'));
 
         const rolloverSpy = vi.fn();
-        let capturedNativeAttrs: Record<string, unknown> = {};
+        let capturedNativeAttrs: FieldNativeAttrs | null = null;
         let capturedEnterKeyHint: string | undefined;
 
         const fieldProbe = defineComponent({

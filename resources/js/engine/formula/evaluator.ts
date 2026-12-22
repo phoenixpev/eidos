@@ -149,13 +149,16 @@ function evalCall(
             return null;
         }
         const table = ctx.lookupTables[tableName];
-        if (table === undefined || table.type !== 'map') {
+        if (table === undefined) {
             return null;
         }
         const defaultNode = argNodes[2];
         const fallbackVal = defaultNode
             ? evalNode(defaultNode, ctx, options)
             : toEngineValue(table.default);
+        if (table.type !== 'map') {
+            return fallbackVal;
+        }
         const keyVal = evalNode(keyNode, ctx, options);
         const keyStr = readLookupKey(keyVal);
         if (keyStr === null || !Object.prototype.hasOwnProperty.call(table.entries, keyStr)) {
@@ -370,6 +373,12 @@ function evalCall(
             const str = valueToCanonicalString(raw);
             const rawStart = toNumber(args[1]);
             if (rawStart === null) return null;
+            let lenTrunc: number | null = null;
+            if (args.length >= 3) {
+                const rawLen = toNumber(args[2]);
+                if (rawLen === null) return null;
+                lenTrunc = Math.trunc(rawLen);
+            }
             const chars = Array.from(str);
             const total = chars.length;
             const startTrunc = Math.trunc(rawStart);
@@ -377,12 +386,9 @@ function evalCall(
             if (startIdx >= total) {
                 return '';
             }
-            if (args.length < 3 || args[2] === undefined || args[2] === null) {
+            if (lenTrunc === null) {
                 return chars.slice(startIdx).join('');
             }
-            const rawLen = toNumber(args[2]);
-            if (rawLen === null) return null;
-            const lenTrunc = Math.trunc(rawLen);
             if (lenTrunc === 0) {
                 return '';
             }
@@ -399,17 +405,22 @@ function evalCall(
             const decimals = args.length >= 2 ? toNumber(args[1]) : 0;
             if (decimals === null) return null;
             const locale =
-                args.length >= 3 && typeof args[2] === 'string'
+                args.length >= 3 && typeof args[2] === 'string' && args[2] !== ''
                     ? args[2]
                     : ctx.engine.locale;
             return formatNumber(x, decimals, locale);
         }
 
         case 'formatdate': {
-            const pattern =
-                args.length >= 2 && typeof args[1] === 'string' ? args[1] : 'yyyy-MM-dd';
+            let pattern = 'yyyy-MM-dd';
+            if (args.length >= 2 && args[1] !== null && args[1] !== undefined) {
+                if (typeof args[1] !== 'string') {
+                    return null;
+                }
+                pattern = args[1];
+            }
             const locale =
-                args.length >= 3 && typeof args[2] === 'string'
+                args.length >= 3 && typeof args[2] === 'string' && args[2] !== ''
                     ? args[2]
                     : ctx.engine.locale;
             return formatDateValue(args[0], pattern, ctx.engine.timezone, locale);
