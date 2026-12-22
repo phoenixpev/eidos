@@ -48,8 +48,6 @@ final class ServerConditionController
     ];
 
     public function __construct(
-        private readonly ServerConditionEvaluator $evaluator,
-        private readonly ContextVariableResolver $variableResolver,
         private readonly SchemaSerializer $serializer,
         private readonly ValidatorFactory $validatorFactory,
         private readonly Container $container,
@@ -158,6 +156,7 @@ final class ServerConditionController
         $subject = $this->resolveSubject($form, $context);
         $guestKey = $viewer === null ? $context->ownerKey : null;
 
+        $evaluator = $this->container->make(ServerConditionEvaluator::class);
         $flags = [];
         foreach ($authorized as $item) {
             $definition = $item['definition'];
@@ -165,7 +164,7 @@ final class ServerConditionController
             $declaredValues = $this->extractDeclaredValues($definition, $clientValues, $variables['values'], $scope);
             $scopeRow = $scope !== null ? $this->extractScopeRow($definition, $clientValues, $scope) : null;
 
-            $flags[$item['flagKey']] = $this->evaluator->evaluate(
+            $flags[$item['flagKey']] = $evaluator->evaluate(
                 formKey: $formKey,
                 definition: $definition,
                 declaredValues: $declaredValues,
@@ -444,7 +443,7 @@ final class ServerConditionController
             ];
         }
 
-        $perRequest = $this->variableResolver->resolvePerRequest(
+        $perRequest = $this->container->make(ContextVariableResolver::class)->resolvePerRequest(
             formKey: $formKey,
             contextDefinitions: $contextDefs,
             frozenContext: $frozenContext,

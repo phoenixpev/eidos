@@ -1120,10 +1120,16 @@ final class FormBuilderServiceProvider extends ServiceProvider
         // E03 Outbound Destinations, Health Tracking, Connections & Durable Idempotency.
         $this->app->singleton(
             DestinationHttpClientFactory::class,
-            static fn (Application $app): DestinationHttpClientFactory => new DestinationHttpClientFactory(
-                dnsResolver: $app->bound(DnsResolverContract::class) ? $app->make(DnsResolverContract::class) : null,
-                urlGuard: $app->make(WebhookUrlGuard::class),
-            ),
+            static function (Application $app): DestinationHttpClientFactory {
+                $dnsResolver = $app->bound(DnsResolverContract::class)
+                    ? $app->make(DnsResolverContract::class)
+                    : null;
+
+                return new DestinationHttpClientFactory(
+                    dnsResolver: $dnsResolver,
+                    urlGuard: $dnsResolver !== null ? null : $app->make(WebhookUrlGuard::class),
+                );
+            },
         );
 
         $this->app->scoped(
@@ -1591,14 +1597,19 @@ final class FormBuilderServiceProvider extends ServiceProvider
             }
 
             if (Schema::hasTable(FormWebhookDelivery::configuredTable())) {
-                FormWebhookDelivery::query()
+                $query = FormWebhookDelivery::query()
                     ->where('submission_id', $submission->id)
-                    ->whereIn('status', [DeliveryStatus::Pending->value, DeliveryStatus::Retrying->value])
-                    ->update([
-                        'status' => DeliveryStatus::Cancelled->value,
-                        'next_attempt_at' => null,
-                        'completed_at' => now('UTC'),
-                    ]);
+                    ->whereIn('status', [DeliveryStatus::Pending->value, DeliveryStatus::Retrying->value]);
+
+                if ($submission->tenant_id !== null) {
+                    $query->where('tenant_id', $submission->tenant_id);
+                }
+
+                $query->update([
+                    'status' => DeliveryStatus::Cancelled->value,
+                    'next_attempt_at' => null,
+                    'completed_at' => now('UTC'),
+                ]);
             }
         });
 
@@ -1655,11 +1666,15 @@ final class FormBuilderServiceProvider extends ServiceProvider
                 return;
             }
 
-            $rows = FormWebhookDelivery::query()
+            $query = FormWebhookDelivery::query()
                 ->select(['form_key', 'submission_id', 'tenant_id'])
-                ->whereIn('submission_id', $event->erasedSubmissionIds)
-                ->distinct()
-                ->get();
+                ->whereIn('submission_id', $event->erasedSubmissionIds);
+
+            if ($event->tenantId !== null) {
+                $query->where('tenant_id', $event->tenantId);
+            }
+
+            $rows = $query->distinct()->get();
 
             $registry = $app->make(FormBuilderRegistry::class);
             $dispatcher = $app->make(DestinationDispatcher::class);

@@ -59,6 +59,7 @@ use Eidos\Forms\Fields\PasswordInput;
 use Eidos\Forms\Fields\RichText;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
+use Eidos\Forms\Formulas\FormulaAst;
 use Eidos\Forms\Formulas\FormulaParser;
 use Eidos\Forms\Http\Controllers\DraftHandoffController;
 use Eidos\Forms\Layouts\AbstractContainer;
@@ -67,6 +68,7 @@ use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Logic\ContextVariableResolver;
+use Eidos\Forms\Logic\FunctionRegistry;
 use Eidos\Forms\Logic\ServerConditionDefinition;
 use Eidos\Forms\Moderation\FieldModerationConfig;
 use Eidos\Forms\Persistence\EloquentPersister;
@@ -732,9 +734,7 @@ final class SchemaSerializer
 
         $sensitivePaths = $this->collectEffectiveSensitivePaths($rawNodes, $config);
 
-        $engineVersion = $this->container->bound('config')
-            ? (int) $this->container->make('config')->get('form-builder.logic.engine_version', Engine::VERSION)
-            : Engine::VERSION;
+        $engineVersion = $this->resolveEngineVersion();
         $engineLocale = $this->container->bound('translator')
             ? (string) $this->container->make('translator')->getLocale()
             : 'en';
@@ -2230,7 +2230,7 @@ final class SchemaSerializer
                 }
 
                 if (! $node instanceof Calculated) {
-                    $serializedField['formula'] = $this->serializeFieldFormula($node, $trackingPath, $compiledFormulaAsts);
+                    $serializedField['formula'] = $this->serializeFieldFormula($node, $trackingPath, $compiledFormulaAsts, $repeaterFramePrefixes !== []);
                     if ($serializedField['formula'] !== null) {
                         $serializedField['readonly'] = true;
                     }
@@ -2256,7 +2256,7 @@ final class SchemaSerializer
                     }
                 }
 
-                $serializedField['defaultFrom'] = $this->serializeFieldDefaultFrom($node, $trackingPath, $compiledFormulaAsts);
+                $serializedField['defaultFrom'] = $this->serializeFieldDefaultFrom($node, $trackingPath, $compiledFormulaAsts, $repeaterFramePrefixes !== []);
 
                 $serializedField['lookup'] = $this->serializeFieldLookup(
                     node: $node,
@@ -3930,11 +3930,10 @@ final class SchemaSerializer
             return [];
         }
 
-        $parser = $this->resolveFormulaParser();
         /** @var array<string, array{name: string, expression: string, ast: array<string, mixed>, dependencies: array{fields: list<string>, variables: list<string>}}> $parsed */
         $parsed = [];
         foreach ($rawVariables as $name => $expression) {
-            $ast = $parser->parse($expression);
+            $ast = $this->parseFormulaExpression($expression);
             $parsed[$name] = [
                 'name' => $name,
                 'expression' => $expression,
@@ -4008,7 +4007,7 @@ final class SchemaSerializer
      * @param  array<string, array{expression: string, ast: array<string, mixed>, dependencies: array{fields: list<string>, variables: list<string>}}>|null  $compiledFormulaAsts
      * @return array{expression: string, ast: array<string, mixed>, dependencies: array{fields: list<string>, variables: list<string>}}|null
      */
-    private function serializeFieldFormula(FieldContract $node, string $trackingPath = '', ?array $compiledFormulaAsts = null): ?array
+    private function serializeFieldFormula(FieldContract $node, string $trackingPath = '', ?array $compiledFormulaAsts = null, bool $inRowScope = false): ?array
     {
         if (! $node instanceof AbstractField) {
             return null;
@@ -4023,7 +4022,11 @@ final class SchemaSerializer
             return $compiledFormulaAsts[$trackingPath];
         }
 
-        $ast = $this->resolveFormulaParser()->parse($expression);
+        $ast = $this->parseFormulaExpression(
+            $expression,
+            allowServerOnly: $node instanceof Calculated && $node->isServerOnly(),
+            inRowScope: $inRowScope,
+        );
 
         return [
             'expression' => $expression,
@@ -4036,7 +4039,7 @@ final class SchemaSerializer
      * @param  array<string, array{expression: string, ast: array<string, mixed>, dependencies: array{fields: list<string>, variables: list<string>}}>|null  $compiledFormulaAsts
      * @return array{kind: 'field', source: string, map: array<int|string, mixed>|stdClass|null, fallback: mixed, showResetAction: bool}|array{kind: 'formula', expression: string, ast: array<string, mixed>, dependencies: array{fields: list<string>, variables: list<string>}, showResetAction: bool}|null
      */
-    private function serializeFieldDefaultFrom(FieldContract $node, string $trackingPath = '', ?array $compiledFormulaAsts = null): ?array
+    private function serializeFieldDefaultFrom(FieldContract $node, string $trackingPath = '', ?array $compiledFormulaAsts = null, bool $inRowScope = false): ?array
     {
         if (! $node instanceof AbstractField) {
             return null;
@@ -4061,7 +4064,7 @@ final class SchemaSerializer
                 ];
             }
 
-            $ast = $this->resolveFormulaParser()->parse($defaultFrom['expression']);
+            $ast = $this->parseFormulaExpression($defaultFrom['expression'], inRowScope: $inRowScope);
 
             return [
                 'kind' => 'formula',
@@ -4221,6 +4224,7 @@ final class SchemaSerializer
         ?string $trackingPrefix,
         array &$formulaAsts,
         array &$conditionAsts,
+        bool $inRowScope = false,
     ): array {
         $compiled = [];
 
@@ -4244,7 +4248,7 @@ final class SchemaSerializer
                         'icon' => $block->getIcon(),
                         'maxInstances' => $block->getMaxInstances(),
                         'conditions' => ['visible' => $visible],
-                        'children' => $this->compileStaticNodes($block->getSchema(), $blockPrefix, $formulaAsts, $conditionAsts),
+                        'children' => $this->compileStaticNodes($block->getSchema(), $blockPrefix, $formulaAsts, $conditionAsts, true),
                     ];
                 }
 
@@ -4266,7 +4270,7 @@ final class SchemaSerializer
                     'component' => $node->getComponent(),
                     'name' => $node->getName(),
                     'path' => $containerPath,
-                    'children' => $this->compileStaticNodes([...$node->getChildren(), ...$node->getPivotSchema()], $containerPath, $formulaAsts, $conditionAsts),
+                    'children' => $this->compileStaticNodes([...$node->getChildren(), ...$node->getPivotSchema()], $containerPath, $formulaAsts, $conditionAsts, true),
                 ];
 
                 continue;
@@ -4286,7 +4290,7 @@ final class SchemaSerializer
                     'component' => $node instanceof AbstractContainer ? $node->getComponent() : 'container',
                     'name' => $node->getName(),
                     'path' => $containerPath,
-                    'children' => $this->compileStaticNodes($node->getChildren(), $nextPrefix, $formulaAsts, $conditionAsts),
+                    'children' => $this->compileStaticNodes($node->getChildren(), $nextPrefix, $formulaAsts, $conditionAsts, $inRowScope),
                 ];
 
                 continue;
@@ -4308,12 +4312,14 @@ final class SchemaSerializer
                 $fieldPath = $this->joinPath($trackingPrefix, $node->getName());
 
                 if ($node instanceof AbstractField) {
-                    $formula = $this->serializeFieldFormula($node, $fieldPath);
-                    if ($formula !== null) {
-                        $formulaAsts[$fieldPath] = $formula;
+                    if (! ($node instanceof Calculated && $node->isServerOnly())) {
+                        $formula = $this->serializeFieldFormula($node, $fieldPath, inRowScope: $inRowScope);
+                        if ($formula !== null) {
+                            $formulaAsts[$fieldPath] = $formula;
+                        }
                     }
 
-                    $defaultFrom = $this->serializeFieldDefaultFrom($node, $fieldPath);
+                    $defaultFrom = $this->serializeFieldDefaultFrom($node, $fieldPath, inRowScope: $inRowScope);
                     if ($defaultFrom !== null && $defaultFrom['kind'] === 'formula') {
                         $formulaAsts["{$fieldPath}.__defaultFrom"] = [
                             'expression' => $defaultFrom['expression'],
@@ -4352,6 +4358,7 @@ final class SchemaSerializer
                             $fieldPath,
                             $formulaAsts,
                             $conditionAsts,
+                            true,
                         ),
                     ];
                 }
@@ -5133,6 +5140,36 @@ final class SchemaSerializer
         $translated = $translator->get($value, [], $field->getLocale());
 
         return is_string($translated) ? $translated : $value;
+    }
+
+    private function resolveEngineVersion(): int
+    {
+        if (! $this->container->bound('config')) {
+            return Engine::VERSION;
+        }
+
+        $raw = $this->container->make('config')->get('form-builder.logic.engine_version', Engine::VERSION);
+
+        return is_int($raw) ? $raw : (is_numeric($raw) ? (int) $raw : Engine::VERSION);
+    }
+
+    private function parseFormulaExpression(string $expression, bool $allowServerOnly = false, bool $inRowScope = false): FormulaAst
+    {
+        $parser = $this->resolveFormulaParser();
+        if ($this->resolveEngineVersion() >= 2) {
+            $registry = $this->container->bound(FunctionRegistry::class)
+                ? $this->container->make(FunctionRegistry::class)
+                : null;
+
+            return $parser->parseV2(
+                expression: $expression,
+                registry: $registry,
+                allowServerOnly: $allowServerOnly,
+                inRowScope: $inRowScope,
+            );
+        }
+
+        return $parser->parse($expression);
     }
 
     private function resolveFormulaParser(): FormulaParser

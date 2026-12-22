@@ -49,6 +49,7 @@ use Eidos\Forms\Drivers\Telemetry\TelemetryEvent;
 use Eidos\Forms\Drivers\Telemetry\TelemetryManager;
 use Eidos\Forms\Duplicates\DuplicateCheck;
 use Eidos\Forms\Duplicates\DuplicateDetectionService;
+use Eidos\Forms\Engine\Engine;
 use Eidos\Forms\Enums\FormMode;
 use Eidos\Forms\Enums\PostSubmitBehavior;
 use Eidos\Forms\Enums\SoftValidationMode;
@@ -88,6 +89,7 @@ use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Logic\ContextVariable;
 use Eidos\Forms\Logic\ContextVariableResolver;
+use Eidos\Forms\Logic\FunctionRegistry;
 use Eidos\Forms\Logic\ServerConditionDefinition;
 use Eidos\Forms\Logic\ServerConditionEvaluator;
 use Eidos\Forms\Models\FormSubmission;
@@ -5847,10 +5849,22 @@ abstract class AbstractForm
             ? $container->make(FormulaEvaluator::class)
             : new FormulaEvaluator($parser);
 
+        $rawEngineVersion = $container->bound('config')
+            ? $container->make('config')->get('form-builder.logic.engine_version', Engine::VERSION)
+            : Engine::VERSION;
+        $engineVersion = is_int($rawEngineVersion)
+            ? $rawEngineVersion
+            : (is_numeric($rawEngineVersion) ? (int) $rawEngineVersion : Engine::VERSION);
+        $registry = $engineVersion >= 2 && $container->bound(FunctionRegistry::class)
+            ? $container->make(FunctionRegistry::class)
+            : null;
+
         /** @var array<string, array{name: string, ast: FormulaAst, variables: list<string>}> $parsed */
         $parsed = [];
         foreach ($rawVariables as $name => $expression) {
-            $ast = $parser->parse($expression);
+            $ast = $engineVersion >= 2
+                ? $parser->parseV2($expression, registry: $registry)
+                : $parser->parse($expression);
             $parsed[$name] = [
                 'name' => $name,
                 'ast' => $ast,

@@ -605,7 +605,7 @@ return [
         'table' => 'form_guest_resumes',
         'ttl_days' => 30,
         'min_response_ms' => 250,
-        'silent_email_limit' => 5,
+        'silent_email_limit' => '5,60',
         'show_link_on_screen' => false,
         'mailable' => null,
         'confirm_inertia_component' => null,
@@ -629,12 +629,12 @@ return [
             ],
         ],
         'answer_recipients' => [
-            'rate_limit_per_address' => 10,
+            'rate_limit_per_address' => '10,60',
         ],
     ],
 
     'receipts' => [
-        'rate_limit_per_address' => 10,
+        'rate_limit_per_address' => '10,60',
         'pdf' => [
             'driver' => null,
             'include_encrypted' => false,
