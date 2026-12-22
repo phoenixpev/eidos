@@ -27,6 +27,21 @@ import type { GuestResumeStatus } from '../../types/resume';
 const FORM_MODAL_DEPTH_KEY: InjectionKey<number> = Symbol.for('eidos:form-builder:modal-depth');
 const SIMPLE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+const EXPIRES_AT_FORMATTER = (() => {
+    try {
+        return new Intl.DateTimeFormat(undefined, {
+            year: 'numeric',
+            month: 'short',
+            day: 'numeric',
+            hour: 'numeric',
+            minute: '2-digit',
+            timeZoneName: 'short',
+        });
+    } catch {
+        return null;
+    }
+})();
+
 const props = withDefaults(
     defineProps<{
         open: boolean;
@@ -151,6 +166,25 @@ const emailDescribedBy = computed<string>(() => {
 });
 
 const safeResumeUrl = computed<string | null>(() => sanitizeSameOriginUrl(props.resumeUrl));
+
+const formattedExpiresAt = computed<string>(() => {
+    if (typeof props.expiresAt !== 'string') {
+        return '';
+    }
+    const raw = props.expiresAt.trim();
+    if (raw.length === 0) {
+        return '';
+    }
+    const parsed = new Date(raw);
+    if (Number.isNaN(parsed.getTime()) || !EXPIRES_AT_FORMATTER) {
+        return raw;
+    }
+    try {
+        return EXPIRES_AT_FORMATTER.format(parsed);
+    } catch {
+        return raw;
+    }
+});
 
 const buttonBase =
     'inline-flex items-center justify-center gap-2 rounded-[var(--radius-fb-input)] px-4 py-2 text-sm font-medium fb-touch-target motion-safe:transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50';
@@ -349,9 +383,9 @@ function handleUseDifferentEmail(): void {
                                 A resume link was sent to
                                 <span class="font-medium text-fb-foreground">{{ props.maskedEmail }}</span>.
                             </p>
-                            <p v-if="props.expiresAt" class="text-xs text-fb-muted">
+                            <p v-if="formattedExpiresAt" class="text-xs text-fb-muted">
                                 Link expires
-                                <time :datetime="props.expiresAt" class="tabular-nums">{{ props.expiresAt }}</time>.
+                                <time :datetime="props.expiresAt ?? undefined" class="tabular-nums">{{ formattedExpiresAt }}</time>.
                             </p>
                         </div>
                     </div>

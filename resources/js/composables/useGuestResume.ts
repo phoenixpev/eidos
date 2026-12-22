@@ -202,6 +202,18 @@ function extractValidationErrorMessage(error: FormHttpError, fallback: string): 
                     return first;
                 }
             }
+            for (const value of Object.values(errors)) {
+                if (Array.isArray(value)) {
+                    const first = value.find(
+                        (item): item is string => typeof item === 'string' && item.trim().length > 0,
+                    );
+                    if (first) {
+                        return first;
+                    }
+                } else if (typeof value === 'string' && value.trim().length > 0) {
+                    return value;
+                }
+            }
         }
     }
     return error.message && error.message.trim().length > 0 ? error.message : fallback;
