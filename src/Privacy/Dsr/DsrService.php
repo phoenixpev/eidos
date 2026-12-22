@@ -1,0 +1,629 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Eidos\Forms\Privacy\Dsr;
+
+use Carbon\CarbonImmutable;
+use DateTimeInterface;
+use Eidos\Forms\Contracts\SubjectDataResourceContract;
+use Eidos\Forms\Events\DataSubjectRequestCompleted;
+use Eidos\Forms\Events\DataSubjectRequestCreated;
+use Eidos\Forms\Events\DataSubjectRequestOverdue;
+use Eidos\Forms\Events\DataSubjectRequestPlanned;
+use Eidos\Forms\Events\DataSubjectRequestRejected;
+use Eidos\Forms\Events\DataSubjectRequestVerified;
+use Eidos\Forms\Events\SubjectDataErased;
+use Eidos\Forms\Events\SubjectDataExported;
+use Eidos\Forms\Exceptions\InvalidPrivacyStateException;
+use Eidos\Forms\Privacy\ErasureStrategy;
+use Eidos\Forms\Privacy\Models\FormDsrRequest;
+use Eidos\Forms\Privacy\PrivacyManager;
+use Eidos\Forms\Privacy\Retention\LegalHoldService;
+use Eidos\Forms\Support\TenantContext;
+use Illuminate\Container\Container as IlluminateContainer;
+use Illuminate\Contracts\Auth\Authenticatable;
+use Illuminate\Contracts\Container\Container;
+use Illuminate\Contracts\Events\Dispatcher;
+use Illuminate\Database\Eloquent\Collection;
+use Throwable;
+
+final class DsrService
+{
+    private readonly Container $container;
+
+    private ?string $lastExportPassword = null;
+
+    public function __construct(
+        private readonly PrivacyManager $privacy,
+        private readonly SubjectNormalizer $normalizer,
+        private readonly SubjectIndex $index,
+        private readonly LegalHoldService $legalHolds,
+        ?Container $container = null,
+    ) {
+        $this->container = $container ?? IlluminateContainer::getInstance();
+    }
+
+    public function create(
+        DsrType $type,
+        SubjectIdentity $subject,
+        ?DsrVerification $verification = null,
+        ?Authenticatable $requestedBy = null,
+        ?DateTimeInterface $receivedAt = null,
+        int|string|null $tenantId = null,
+    ): FormDsrRequest {
+        if ($subject->isEmpty()) {
+            throw InvalidPrivacyStateException::invalidState('At least one subject identifier or user reference is required.');
+        }
+
+        $normalizedTenant = TenantContext::normalize($tenantId ?? $subject->tenantId());
+        $subject->tenant($normalizedTenant);
+
+        $received = $receivedAt !== null ? CarbonImmutable::instance($receivedAt) : CarbonImmutable::now();
+        $responseDays = max(1, $this->readIntConfig('form-builder.privacy.dsr.response_days', 30));
+
+        $request = new FormDsrRequest;
+        $request->tenant_id = $normalizedTenant;
+        $request->type = $type;
+        $request->status = DsrStatus::Received;
+        $request->subject_identifiers = $subject->toEncryptedPayload();
+        $request->subject_hashes = $this->normalizer->hashesForIdentity($subject);
+        $request->subject_user_type = $subject->userType();
+        $request->subject_user_id = $subject->userId();
+        $request->requested_by_type = $requestedBy !== null ? $requestedBy::class : null;
+        $request->requested_by_id = $requestedBy !== null ? (string) $requestedBy->getAuthIdentifier() : null;
+        $request->received_at = $received;
+        $request->due_at = $received->addDays($responseDays);
+        $request->save();
+
+        $this->dispatch(new DataSubjectRequestCreated($request));
+
+        if ($verification !== null) {
+            return $this->verify($request, $verification, $requestedBy);
+        }
+
+        return $request;
+    }
+
+    public function verify(
+        FormDsrRequest $request,
+        DsrVerification $verification,
+        ?Authenticatable $by = null,
+    ): FormDsrRequest {
+        if ($request->status !== DsrStatus::Received) {
+            throw InvalidPrivacyStateException::invalidState("Cannot verify DSR request in status [{$request->status->value}].");
+        }
+
+        $request->verification_method = $verification->method;
+        $request->verification_note = $verification->note;
+        $request->verified_by_type = $by !== null ? $by::class : null;
+        $request->verified_by_id = $by !== null ? (string) $by->getAuthIdentifier() : null;
+        $request->verified_at = CarbonImmutable::now();
+        $request->status = DsrStatus::Verified;
+        $request->save();
+
+        $this->dispatch(new DataSubjectRequestVerified($request));
+
+        return $request;
+    }
+
+    /**
+     * Build and persist a deterministic dry-run plan for access or erasure requests.
+     *
+     * Legal holds strictly override erasure and mark affected records as `withheld`.
+     *
+     * @param  list<string>  $excludedRecordIds
+     */
+    public function dryRun(
+        FormDsrRequest $request,
+        ?Authenticatable $by = null,
+        bool $scan = false,
+        array $excludedRecordIds = [],
+    ): DsrReport {
+        if (! in_array($request->status, [DsrStatus::Verified, DsrStatus::Planned, DsrStatus::Failed], true)) {
+            throw InvalidPrivacyStateException::invalidState("Cannot plan DSR request in status [{$request->status->value}].");
+        }
+
+        $request->status = DsrStatus::Planning;
+        $request->save();
+
+        try {
+            $report = $this->buildReport($request, $scan, $excludedRecordIds);
+
+            $request->dry_run_report = $report->toArray();
+            $request->dry_run_hash = $report->hash;
+            $request->dry_run_by_type = $by !== null ? $by::class : null;
+            $request->dry_run_by_id = $by !== null ? (string) $by->getAuthIdentifier() : null;
+            $request->dry_run_at = $report->generatedAt;
+            $request->status = DsrStatus::Planned;
+            $request->save();
+
+            $this->dispatch(new DataSubjectRequestPlanned($request, $report->hash));
+
+            return $report;
+        } catch (Throwable $exception) {
+            $request->status = DsrStatus::Failed;
+            $request->result = ['error' => $exception::class];
+            $request->save();
+
+            throw $exception;
+        }
+    }
+
+    /**
+     * Execute erasure ONLY after validating the confirmed dry-run hash (`<= 24h`),
+     * optional four-eyes separation, fresh re-planning (`409 plan_changed`), and
+     * per-record legal hold re-checks immediately before mutation.
+     *
+     * @throws InvalidPrivacyStateException
+     */
+    public function execute(
+        FormDsrRequest $request,
+        string $confirmHash,
+        ?Authenticatable $by = null,
+    ): FormDsrRequest {
+        if ($request->type !== DsrType::Erasure) {
+            throw InvalidPrivacyStateException::invalidState('Only erasure requests can be executed with execute().');
+        }
+
+        if ($request->status !== DsrStatus::Planned) {
+            throw InvalidPrivacyStateException::invalidState("Cannot execute DSR request in status [{$request->status->value}].");
+        }
+
+        if ($request->dry_run_hash === null || $request->dry_run_at === null || ! is_array($request->dry_run_report)) {
+            throw InvalidPrivacyStateException::invalidState('A confirmed dry-run plan is required before executing erasure.');
+        }
+
+        $validMinutes = max(1, $this->readIntConfig('form-builder.privacy.dsr.dry_run_valid_minutes', 1440));
+        if ($request->dry_run_at->addMinutes($validMinutes)->lessThan(CarbonImmutable::now())) {
+            throw InvalidPrivacyStateException::planExpired();
+        }
+
+        if ($this->readBoolConfig('form-builder.privacy.dsr.require_second_approver', false)) {
+            if ($request->dry_run_by_id !== null) {
+                if ($by === null) {
+                    throw InvalidPrivacyStateException::secondApproverRequired();
+                }
+
+                $sameAuthor = $request->dry_run_by_type === $by::class
+                    && $request->dry_run_by_id === (string) $by->getAuthIdentifier();
+                if ($sameAuthor) {
+                    throw InvalidPrivacyStateException::secondApproverRequired();
+                }
+            }
+        }
+
+        if (! hash_equals($request->dry_run_hash, trim($confirmHash))) {
+            throw InvalidPrivacyStateException::planChanged('Provided confirmation hash does not match the stored dry-run plan.');
+        }
+
+        $storedReport = $request->dry_run_report;
+        $scan = ($storedReport['scan'] ?? false) === true;
+        $excludedIds = [];
+        if (isset($storedReport['excluded_record_ids']) && is_array($storedReport['excluded_record_ids'])) {
+            foreach ($storedReport['excluded_record_ids'] as $id) {
+                if (is_string($id)) {
+                    $excludedIds[] = $id;
+                }
+            }
+        }
+
+        // Re-verify the plan against live DB state and legal holds immediately before executing.
+        $freshReport = $this->buildReport($request, $scan, $excludedIds);
+        if (! hash_equals($request->dry_run_hash, $freshReport->hash)) {
+            throw InvalidPrivacyStateException::planChanged();
+        }
+
+        $request->status = DsrStatus::Processing;
+        $request->executed_by_type = $by !== null ? $by::class : null;
+        $request->executed_by_id = $by !== null ? (string) $by->getAuthIdentifier() : null;
+        $request->executed_at = CarbonImmutable::now();
+        $request->save();
+
+        /** @var array<string, array{deleted: int, anonymised: int, fields_purged: int, withheld: int, failed: int, files_deleted: int, file_errors: int}> $outcomes */
+        $outcomes = [];
+        $totalWithheld = 0;
+        $erasedSubmissionIds = [];
+
+        try {
+            $resources = $this->privacy->subjectResources();
+
+            foreach ($freshReport->items as $item) {
+                if (! isset($outcomes[$item->resource])) {
+                    $outcomes[$item->resource] = [
+                        'deleted' => 0,
+                        'anonymised' => 0,
+                        'fields_purged' => 0,
+                        'withheld' => 0,
+                        'failed' => 0,
+                        'files_deleted' => 0,
+                        'file_errors' => 0,
+                    ];
+                }
+
+                // Legal holds strictly override erasure.
+                if ($item->action === 'withheld') {
+                    $outcomes[$item->resource]['withheld']++;
+                    $totalWithheld++;
+
+                    continue;
+                }
+
+                $resource = $resources[$item->resource] ?? null;
+                if (! $resource instanceof SubjectDataResourceContract) {
+                    $outcomes[$item->resource]['failed']++;
+
+                    continue;
+                }
+
+                // Final race-condition legal hold check immediately before deleting/mutating.
+                $liveRef = new PrivacyRecordRef(
+                    resource: $item->resource,
+                    recordId: $item->recordId,
+                    role: $item->role === 'mention' ? 'mention' : 'subject',
+                    matchedFieldPaths: $item->fieldPaths,
+                    tenantId: $item->tenantId ?? $request->tenant_id,
+                    formKey: $item->formKey,
+                    submissionId: $item->resource === 'form_submissions' ? $item->recordId : null,
+                );
+                if ($this->legalHolds->matchingHolds($liveRef->toLegalHoldRef(), $request->tenant_id)->isNotEmpty()) {
+                    $outcomes[$item->resource]['withheld']++;
+                    $totalWithheld++;
+
+                    continue;
+                }
+
+                $outcome = $resource->erase($item);
+                $outcomes[$item->resource]['files_deleted'] += $outcome->filesDeleted;
+                $outcomes[$item->resource]['file_errors'] += $outcome->fileErrors;
+
+                if (isset($outcomes[$item->resource][$outcome->status])) {
+                    $outcomes[$item->resource][$outcome->status]++;
+                }
+
+                foreach ($outcome->erasedSubmissionIds as $subId) {
+                    if (! in_array($subId, $erasedSubmissionIds, true)) {
+                        $erasedSubmissionIds[] = $subId;
+                    }
+                }
+            }
+
+            $result = [
+                'outcomes' => $outcomes,
+                'withheld' => $totalWithheld,
+                'erased_submission_ids' => $erasedSubmissionIds,
+                'recipients' => $freshReport->recipients,
+            ];
+
+            $request->result = $result;
+            $request->status = DsrStatus::Completed;
+            $request->completed_at = CarbonImmutable::now();
+            $request->save();
+
+            $this->dispatch(new SubjectDataErased(
+                requestId: $request->id,
+                outcomes: $outcomes,
+                erasedSubmissionIds: $erasedSubmissionIds,
+                withheldCount: $totalWithheld,
+                tenantId: $request->tenant_id,
+            ));
+            $this->dispatch(new DataSubjectRequestCompleted($request));
+
+            return $request;
+        } catch (Throwable $exception) {
+            $request->status = DsrStatus::Failed;
+            $request->result = ['error' => $exception::class, 'outcomes' => $outcomes];
+            $request->save();
+
+            throw $exception;
+        }
+    }
+
+    /**
+     * Build a portable encrypted (AES-256) ZIP archive for an access DSR request.
+     *
+     * Retrieve the one-time encryption password immediately via `consumeLastExportPassword()`.
+     * The password is never persisted or logged.
+     */
+    public function export(
+        FormDsrRequest $request,
+        ?Authenticatable $by = null,
+        bool $includePdf = false,
+    ): FormDsrRequest {
+        if ($request->type !== DsrType::Access) {
+            throw InvalidPrivacyStateException::invalidState('Only access requests can be exported with export().');
+        }
+
+        if (! in_array($request->status, [DsrStatus::Verified, DsrStatus::Planned, DsrStatus::Failed], true)) {
+            throw InvalidPrivacyStateException::invalidState("Cannot export DSR request in status [{$request->status->value}].");
+        }
+
+        $this->lastExportPassword = null;
+        $request->status = DsrStatus::Processing;
+        $request->executed_by_type = $by !== null ? $by::class : null;
+        $request->executed_by_id = $by !== null ? (string) $by->getAuthIdentifier() : null;
+        $request->executed_at = CarbonImmutable::now();
+        $request->save();
+
+        $encryptZip = $this->readBoolConfig('form-builder.privacy.dsr.zip_encryption', true);
+        $disk = $this->readStringConfig('form-builder.privacy.dsr.export_disk', 'local');
+        $ttlDays = max(1, $this->readIntConfig('form-builder.privacy.dsr.export_ttl_days', 7));
+
+        $writer = new DsrExportWriter(encrypt: $encryptZip);
+        $subject = $this->rehydrateIdentity($request);
+
+        try {
+            /** @var list<array{name: string, count: int, path: string}> $resourceManifest */
+            $resourceManifest = [];
+            /** @var array<string, int> $resourceCounts */
+            $resourceCounts = [];
+            $mentionsExcluded = 0;
+
+            foreach ($this->privacy->subjectResources() as $resourceName => $resource) {
+                $count = 0;
+                foreach ($resource->locate($subject, $this->index) as $ref) {
+                    if ($ref->role === 'mention') {
+                        $mentionsExcluded++;
+
+                        continue;
+                    }
+
+                    $resource->export($ref, $writer);
+                    $count++;
+                }
+
+                $resourceCounts[$resourceName] = $count;
+                if ($count > 0) {
+                    $resourceManifest[] = [
+                        'name' => $resourceName,
+                        'count' => $count,
+                        'path' => "{$resourceName}/",
+                    ];
+                }
+            }
+
+            $map = $this->privacy->map();
+            $processing = array_map(
+                static fn ($entry): array => [
+                    'form_key' => $entry->key,
+                    'purpose' => $entry->purpose,
+                    'lawful_basis' => $entry->lawfulBasis?->value,
+                ],
+                $map->forms(),
+            );
+
+            $writer->addJson('manifest.json', [
+                'format_version' => '1',
+                'request_id' => $request->id,
+                'generated_at' => CarbonImmutable::now()->toIso8601String(),
+                'subject' => ['identifiers' => $subject->displayList()],
+                'resources' => $resourceManifest,
+                'mentions_excluded' => $mentionsExcluded,
+                'include_pdf' => $includePdf,
+                'processing' => $processing,
+            ]);
+
+            $writer->addJson('recipients.json', []);
+
+            $archivePath = "dsr-exports/dsr-{$request->id}.zip";
+            $finished = $writer->finish($disk, $archivePath);
+            $this->lastExportPassword = $finished['password'];
+
+            $request->export_path = $finished['path'];
+            $request->export_expires_at = CarbonImmutable::now()->addDays($ttlDays);
+            $request->result = [
+                'resources' => $resourceCounts,
+                'mentions_excluded' => $mentionsExcluded,
+                'size_bytes' => $finished['size'],
+                'files' => $finished['files'],
+                'encrypted' => $finished['encrypted'],
+            ];
+            $request->status = DsrStatus::Completed;
+            $request->completed_at = CarbonImmutable::now();
+            $request->save();
+
+            $this->dispatch(new SubjectDataExported(
+                requestId: $request->id,
+                resourceCounts: $resourceCounts,
+                tenantId: $request->tenant_id,
+            ));
+            $this->dispatch(new DataSubjectRequestCompleted($request));
+
+            return $request;
+        } catch (Throwable $exception) {
+            $writer->abort();
+            $request->status = DsrStatus::Failed;
+            $request->result = ['error' => $exception::class];
+            $request->save();
+
+            throw $exception;
+        }
+    }
+
+    public function consumeLastExportPassword(): ?string
+    {
+        $password = $this->lastExportPassword;
+        $this->lastExportPassword = null;
+
+        return $password;
+    }
+
+    public function reject(FormDsrRequest $request, string $reason, ?Authenticatable $by = null): FormDsrRequest
+    {
+        if (! in_array($request->status, [DsrStatus::Received, DsrStatus::Verified, DsrStatus::Planned, DsrStatus::Failed], true)) {
+            throw InvalidPrivacyStateException::invalidState("Cannot reject DSR request in status [{$request->status->value}].");
+        }
+
+        $request->status = DsrStatus::Rejected;
+        $request->rejection_reason = trim($reason);
+        $request->completed_at = CarbonImmutable::now();
+        $request->save();
+
+        $this->dispatch(new DataSubjectRequestRejected($request));
+
+        return $request;
+    }
+
+    public function cancel(FormDsrRequest $request, ?string $reason = null, ?Authenticatable $by = null): FormDsrRequest
+    {
+        if (! in_array($request->status, [DsrStatus::Received, DsrStatus::Verified, DsrStatus::Planned], true)) {
+            throw InvalidPrivacyStateException::invalidState("Cannot cancel DSR request in status [{$request->status->value}].");
+        }
+
+        $request->status = DsrStatus::Cancelled;
+        $request->rejection_reason = $reason !== null && trim($reason) !== '' ? trim($reason) : null;
+        $request->completed_at = CarbonImmutable::now();
+        $request->save();
+
+        return $request;
+    }
+
+    /**
+     * Find overdue non-terminal requests and dispatch `DataSubjectRequestOverdue` for each.
+     *
+     * @return Collection<int, FormDsrRequest>
+     */
+    public function flagOverdue(int|string|null $tenantId = null): Collection
+    {
+        $query = FormDsrRequest::query()
+            ->where('due_at', '<', CarbonImmutable::now())
+            ->whereNotIn('status', [
+                DsrStatus::Completed->value,
+                DsrStatus::Rejected->value,
+                DsrStatus::Cancelled->value,
+            ]);
+
+        if ($tenantId !== null) {
+            $query->forTenant($tenantId);
+        }
+
+        /** @var Collection<int, FormDsrRequest> $overdue */
+        $overdue = $query->get();
+
+        foreach ($overdue as $request) {
+            $this->dispatch(new DataSubjectRequestOverdue($request));
+        }
+
+        return $overdue;
+    }
+
+    /**
+     * Clear encrypted `subject_identifiers` on completed requests past the retention window,
+     * preserving `subject_hashes` for audit proof.
+     */
+    public function clearExpiredIdentifiers(?int $days = null): int
+    {
+        $effectiveDays = max(0, $days ?? $this->readIntConfig('form-builder.privacy.dsr.clear_identifiers_after_days', 30));
+        $cutoff = CarbonImmutable::now()->subDays($effectiveDays);
+
+        return FormDsrRequest::query()
+            ->where('status', DsrStatus::Completed->value)
+            ->whereNotNull('subject_identifiers')
+            ->where('completed_at', '<=', $cutoff)
+            ->update(['subject_identifiers' => null]);
+    }
+
+    /**
+     * @param  list<string>  $excludedRecordIds
+     */
+    private function buildReport(
+        FormDsrRequest $request,
+        bool $scan,
+        array $excludedRecordIds,
+    ): DsrReport {
+        $subject = $this->rehydrateIdentity($request);
+        $strategy = ErasureStrategy::Delete;
+        /** @var list<ErasurePlanItem> $items */
+        $items = [];
+        $excludedLookup = array_fill_keys($excludedRecordIds, true);
+
+        foreach ($this->privacy->subjectResources() as $resource) {
+            foreach ($resource->locate($subject, $this->index) as $ref) {
+                if (isset($excludedLookup[$ref->recordId])) {
+                    continue;
+                }
+
+                $item = $resource->plan($ref, $strategy);
+
+                if ($request->type === DsrType::Erasure) {
+                    $holds = $this->legalHolds->matchingHolds($ref->toLegalHoldRef(), $request->tenant_id);
+                    if ($holds->isNotEmpty()) {
+                        /** @var list<string> $holdIds */
+                        $holdIds = $holds->pluck('id')->map(static fn (mixed $id): string => (string) $id)->values()->all();
+                        $item = $item->withheldByHolds($holdIds);
+                    }
+                }
+
+                $items[] = $item;
+            }
+        }
+
+        $recipients = [];
+        $hash = DsrReport::computeHash($items, $recipients);
+
+        return new DsrReport(
+            hash: $hash,
+            generatedAt: CarbonImmutable::now(),
+            items: $items,
+            recipients: $recipients,
+            scan: $scan,
+            excludedRecordIds: array_values($excludedRecordIds),
+        );
+    }
+
+    private function rehydrateIdentity(FormDsrRequest $request): SubjectIdentity
+    {
+        $payload = $request->subject_identifiers;
+        if (is_array($payload)) {
+            $identity = SubjectIdentity::fromEncryptedPayload($payload);
+            $identity->tenant($request->tenant_id);
+
+            return $identity;
+        }
+
+        $fallback = SubjectIdentity::make($request->tenant_id);
+        if ($request->subject_user_type !== null && $request->subject_user_id !== null) {
+            $fallback->userReference($request->subject_user_type, $request->subject_user_id);
+        }
+
+        return $fallback;
+    }
+
+    private function readIntConfig(string $key, int $default): int
+    {
+        if (! $this->container->bound('config')) {
+            return $default;
+        }
+
+        $value = $this->container->make('config')->get($key, $default);
+
+        return is_int($value) ? $value : (is_numeric($value) ? (int) $value : $default);
+    }
+
+    private function readBoolConfig(string $key, bool $default): bool
+    {
+        if (! $this->container->bound('config')) {
+            return $default;
+        }
+
+        return $this->container->make('config')->get($key, $default) === true;
+    }
+
+    private function readStringConfig(string $key, string $default): string
+    {
+        if (! $this->container->bound('config')) {
+            return $default;
+        }
+
+        $value = $this->container->make('config')->get($key, $default);
+
+        return is_string($value) && trim($value) !== '' ? trim($value) : $default;
+    }
+
+    private function dispatch(object $event): void
+    {
+        if ($this->container->bound(Dispatcher::class)) {
+            $this->container->make(Dispatcher::class)->dispatch($event);
+        }
+    }
+}
