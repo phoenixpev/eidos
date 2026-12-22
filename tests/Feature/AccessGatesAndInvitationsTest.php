@@ -958,6 +958,8 @@ it('returns identical 202 responses from invitations/resend regardless of email 
     Notification::assertSentOnDemandTimes(FormInvitationNotification::class, 1);
 
     // When allowSelfServiceResend is disabled, endpoint returns 403 forbidden.
+    // Advance past the 5/min invitation-resend throttle window so the 6th request hits authorization, not 429.
+    $this->travel(61)->seconds();
     E05AccessInviteForm::$allowResend = false;
     $this->actingAs($user)
         ->withServerVariables(['REMOTE_ADDR' => '192.0.2.50'])
