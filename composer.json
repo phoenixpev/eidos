@@ -37,6 +37,7 @@
         "ext-curl": "Required for SSRF-safe DNS IP pinning (CURLOPT_RESOLVE) and disabling proxies (CURLOPT_PROXY) in WebhookDestinationDriver and GotenbergPdfDriver.",
         "ext-gd": "Required for server-side image resizing, EXIF stripping, and WebP conversion in ImageProcessor.",
         "ext-intl": "Required for IDN/punycode normalization of internationalized domain names in WebhookUrlGuard.",
+        "ext-zip": "Required for building AES-256 encrypted DSR export ZIP archives in DsrExportWriter (requires libzip with AES-256 support).",
         "laravel/pennant": "Required for Pennant-backed feature flags in PennantFeatureFlagResolver (falls back to config form-builder.features.flags when absent).",
         "spatie/browsershot": "Required for generating PDFs with headless Chromium via BrowsershotPdfDriver.",
         "spatie/laravel-medialibrary": "Required when using the spatie media adapter (SpatieMediaLibraryAdapter) for FileUpload and ImageUpload fields.",

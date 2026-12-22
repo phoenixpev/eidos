@@ -33,6 +33,9 @@ return new class extends Migration
             $table->timestamps();
 
             $table->index(['tenant_id', 'form_key', 'field_path', 'target_hash'], 'fb_verifications_lookup_idx');
+            $table->index(['tenant_id', 'channel', 'target_hash'], 'fb_verifications_target_idx');
+            $table->index(['consumed_at', 'created_at'], 'fb_verifications_prune_idx');
+            $table->index('created_at', 'fb_verifications_created_idx');
         });
     }
 

@@ -12,7 +12,7 @@ return new class extends Migration
     {
         Schema::create($this->tableName(), static function (Blueprint $table): void {
             $table->ulid('id')->primary();
-            $table->string('tenant_id', 64)->nullable()->index();
+            $table->string('tenant_id', 64)->nullable();
             $table->boolean('dry_run');
             $table->string('status', 16);
             $table->string('triggered_by', 16);
@@ -23,6 +23,8 @@ return new class extends Migration
             $table->json('totals');
             $table->string('error', 500)->nullable();
             $table->timestamps();
+
+            $table->index(['tenant_id', 'started_at'], 'fb_retention_runs_tenant_idx');
         });
     }
 

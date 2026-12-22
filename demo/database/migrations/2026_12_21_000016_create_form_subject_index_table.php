@@ -14,7 +14,7 @@ return new class extends Migration
             $table->ulid('id')->primary();
             // SHA-256 over [$tenantId ?? '', $resource, $recordId, $fieldPath ?? '', $identifierType, $identifierHash].
             $table->char('scope_hash', 64)->unique();
-            $table->string('tenant_id', 64)->nullable()->index();
+            $table->string('tenant_id', 64)->nullable();
             $table->string('identifier_type', 32);
             $table->char('identifier_hash', 64);
             $table->string('resource', 100);

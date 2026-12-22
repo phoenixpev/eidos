@@ -12,8 +12,8 @@ return new class extends Migration
     {
         Schema::create($this->tableName(), static function (Blueprint $table): void {
             $table->ulid('id')->primary();
-            $table->string('tenant_id', 64)->nullable()->index();
-            $table->string('form_key', 150)->index();
+            $table->string('tenant_id', 64)->nullable();
+            $table->string('form_key', 150);
             $table->ulid('submission_id')->nullable()->index();
             $table->string('subject_type', 150)->nullable();
             $table->string('subject_id', 64)->nullable();

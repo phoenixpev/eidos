@@ -14,7 +14,7 @@ return new class extends Migration
             $table->bigIncrements('id');
             // ScopeHash::make($tenantId, $formKey, $claimType, $claimHash).
             $table->char('scope_hash', 64)->unique();
-            $table->string('tenant_id', 64)->nullable()->index();
+            $table->string('tenant_id', 64)->nullable();
             $table->string('form_key', 191);
             $table->string('claim_type', 32);
             $table->char('claim_hash', 64)->index();
@@ -23,6 +23,7 @@ return new class extends Migration
             $table->timestamps();
 
             $table->index(['tenant_id', 'form_key', 'claim_type'], 'fb_claims_tenant_form_idx');
+            $table->index('claimed_at', 'fb_claims_claimed_at_idx');
         });
     }
 
