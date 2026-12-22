@@ -27,13 +27,16 @@ final readonly class PrivacyRecordRef
         public array $metadata = [],
     ) {}
 
-    public function toLegalHoldRef(): LegalHoldSubjectRef
+    /**
+     * @param  list<array{type: string, hash: string}>  $subjectHashes
+     */
+    public function toLegalHoldRef(array $subjectHashes = []): LegalHoldSubjectRef
     {
         return new LegalHoldSubjectRef(
             tenantId: $this->tenantId,
             formKey: $this->formKey,
             submissionId: $this->submissionId ?? ($this->resource === 'form_submissions' ? $this->recordId : null),
-            subjectHashes: [],
+            subjectHashes: $subjectHashes,
             resource: $this->resource,
             recordId: $this->recordId,
         );

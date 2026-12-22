@@ -21,6 +21,7 @@ use Eidos\Forms\Privacy\Models\FormDsrRequest;
 use Eidos\Forms\Privacy\PrivacyManager;
 use Eidos\Forms\Privacy\Resources\DsrRequestsPrivacyResource;
 use Eidos\Forms\Privacy\Retention\LegalHoldService;
+use Eidos\Forms\Privacy\Retention\LegalHoldSubjectRef;
 use Eidos\Forms\Support\TenantContext;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Auth\Authenticatable;
@@ -32,6 +33,8 @@ use Throwable;
 
 final class DsrService
 {
+    private const HOLD_CHUNK_SIZE = 500;
+
     private readonly Container $container;
 
     private ?string $lastExportPassword = null;
@@ -122,12 +125,27 @@ final class DsrService
         bool $scan = false,
         array $excludedRecordIds = [],
     ): DsrReport {
-        if (! in_array($request->status, [DsrStatus::Verified, DsrStatus::Planned, DsrStatus::Failed], true)) {
+        $allowedStatuses = [
+            DsrStatus::Verified->value,
+            DsrStatus::Planned->value,
+            DsrStatus::Failed->value,
+        ];
+
+        if (! in_array($request->status->value, $allowedStatuses, true)) {
+            throw InvalidPrivacyStateException::invalidState("Cannot plan DSR request in status [{$request->status->value}].");
+        }
+
+        $affected = FormDsrRequest::query()
+            ->whereKey($request->id)
+            ->whereIn('status', $allowedStatuses)
+            ->update(['status' => DsrStatus::Planning->value]);
+
+        if ($affected === 0) {
             throw InvalidPrivacyStateException::invalidState("Cannot plan DSR request in status [{$request->status->value}].");
         }
 
         $request->status = DsrStatus::Planning;
-        $request->save();
+        $request->syncOriginalAttribute('status');
 
         try {
             $report = $this->buildReport($request, $scan, $excludedRecordIds);
@@ -216,11 +234,30 @@ final class DsrService
             throw InvalidPrivacyStateException::planChanged();
         }
 
+        $executedAt = CarbonImmutable::now();
+        $executedByType = $by !== null ? $by::class : null;
+        $executedById = $by !== null ? (string) $by->getAuthIdentifier() : null;
+
+        $affected = FormDsrRequest::query()
+            ->whereKey($request->id)
+            ->where('status', DsrStatus::Planned->value)
+            ->where('dry_run_hash', $request->dry_run_hash)
+            ->update([
+                'status' => DsrStatus::Processing->value,
+                'executed_by_type' => $executedByType,
+                'executed_by_id' => $executedById,
+                'executed_at' => $executedAt,
+            ]);
+
+        if ($affected === 0) {
+            throw InvalidPrivacyStateException::invalidState("Cannot execute DSR request in status [{$request->status->value}].");
+        }
+
         $request->status = DsrStatus::Processing;
-        $request->executed_by_type = $by !== null ? $by::class : null;
-        $request->executed_by_id = $by !== null ? (string) $by->getAuthIdentifier() : null;
-        $request->executed_at = CarbonImmutable::now();
-        $request->save();
+        $request->executed_by_type = $executedByType;
+        $request->executed_by_id = $executedById;
+        $request->executed_at = $executedAt;
+        $request->syncOriginalAttributes(['status', 'executed_by_type', 'executed_by_id', 'executed_at']);
 
         /** @var array<string, array{deleted: int, anonymised: int, fields_purged: int, withheld: int, failed: int, files_deleted: int, file_errors: int}> $outcomes */
         $outcomes = [];
@@ -229,61 +266,82 @@ final class DsrService
 
         try {
             $resources = $this->privacy->subjectResources();
+            $subjectHashes = $request->subject_hashes;
 
-            foreach ($freshReport->items as $item) {
-                if (! isset($outcomes[$item->resource])) {
-                    $outcomes[$item->resource] = [
-                        'deleted' => 0,
-                        'anonymised' => 0,
-                        'fields_purged' => 0,
-                        'withheld' => 0,
-                        'failed' => 0,
-                        'files_deleted' => 0,
-                        'file_errors' => 0,
-                    ];
+            foreach (array_chunk($freshReport->items, self::HOLD_CHUNK_SIZE) as $chunk) {
+                /** @var array<int, LegalHoldSubjectRef> $liveHoldRefs */
+                $liveHoldRefs = [];
+
+                foreach ($chunk as $chunkIndex => $item) {
+                    if (! isset($outcomes[$item->resource])) {
+                        $outcomes[$item->resource] = [
+                            'deleted' => 0,
+                            'anonymised' => 0,
+                            'fields_purged' => 0,
+                            'withheld' => 0,
+                            'failed' => 0,
+                            'files_deleted' => 0,
+                            'file_errors' => 0,
+                        ];
+                    }
+
+                    if ($item->action === 'withheld') {
+                        continue;
+                    }
+
+                    $resource = $resources[$item->resource] ?? null;
+                    if (! $resource instanceof SubjectDataResourceContract) {
+                        continue;
+                    }
+
+                    // Final race-condition legal hold check batched per chunk immediately before mutating.
+                    $liveRef = new PrivacyRecordRef(
+                        resource: $item->resource,
+                        recordId: $item->recordId,
+                        role: $item->role === 'mention' ? 'mention' : 'subject',
+                        matchedFieldPaths: $item->fieldPaths,
+                        tenantId: $item->tenantId ?? $request->tenant_id,
+                        formKey: $item->formKey,
+                        submissionId: $item->submissionId ?? ($item->resource === 'form_submissions' ? $item->recordId : null),
+                    );
+                    $liveHoldRefs[$chunkIndex] = $liveRef->toLegalHoldRef($subjectHashes);
                 }
 
-                // Legal holds strictly override erasure.
-                if ($item->action === 'withheld') {
-                    $outcomes[$item->resource]['withheld']++;
-                    $totalWithheld++;
+                $liveHoldsByIdx = $this->legalHolds->matchingHoldsForChunk($liveHoldRefs, $request->tenant_id);
 
-                    continue;
-                }
+                foreach ($chunk as $chunkIndex => $item) {
+                    // Legal holds strictly override erasure.
+                    if ($item->action === 'withheld') {
+                        $outcomes[$item->resource]['withheld']++;
+                        $totalWithheld++;
 
-                $resource = $resources[$item->resource] ?? null;
-                if (! $resource instanceof SubjectDataResourceContract) {
-                    $outcomes[$item->resource]['failed']++;
+                        continue;
+                    }
 
-                    continue;
-                }
+                    $resource = $resources[$item->resource] ?? null;
+                    if (! $resource instanceof SubjectDataResourceContract) {
+                        $outcomes[$item->resource]['failed']++;
 
-                // Final race-condition legal hold check immediately before deleting/mutating.
-                $liveRef = new PrivacyRecordRef(
-                    resource: $item->resource,
-                    recordId: $item->recordId,
-                    role: $item->role === 'mention' ? 'mention' : 'subject',
-                    matchedFieldPaths: $item->fieldPaths,
-                    tenantId: $item->tenantId ?? $request->tenant_id,
-                    formKey: $item->formKey,
-                    submissionId: $item->resource === 'form_submissions' ? $item->recordId : null,
-                );
-                if ($this->legalHolds->matchingHolds($liveRef->toLegalHoldRef(), $request->tenant_id)->isNotEmpty()) {
-                    $outcomes[$item->resource]['withheld']++;
-                    $totalWithheld++;
+                        continue;
+                    }
 
-                    continue;
-                }
+                    if (isset($liveHoldsByIdx[$chunkIndex]) && $liveHoldsByIdx[$chunkIndex]->isNotEmpty()) {
+                        $outcomes[$item->resource]['withheld']++;
+                        $totalWithheld++;
 
-                $outcome = $resource->erase($item);
-                $outcomes[$item->resource]['files_deleted'] += $outcome->filesDeleted;
-                $outcomes[$item->resource]['file_errors'] += $outcome->fileErrors;
+                        continue;
+                    }
 
-                $outcomes[$item->resource][$outcome->status]++;
+                    $outcome = $resource->erase($item);
+                    $outcomes[$item->resource]['files_deleted'] += $outcome->filesDeleted;
+                    $outcomes[$item->resource]['file_errors'] += $outcome->fileErrors;
 
-                foreach ($outcome->erasedSubmissionIds as $subId) {
-                    if (! in_array($subId, $erasedSubmissionIds, true)) {
-                        $erasedSubmissionIds[] = $subId;
+                    $outcomes[$item->resource][$outcome->status]++;
+
+                    foreach ($outcome->erasedSubmissionIds as $subId) {
+                        if (! in_array($subId, $erasedSubmissionIds, true)) {
+                            $erasedSubmissionIds[] = $subId;
+                        }
                     }
                 }
             }
@@ -334,18 +392,42 @@ final class DsrService
             throw InvalidPrivacyStateException::invalidState('Only access requests can be exported with export().');
         }
 
-        if (! in_array($request->status, [DsrStatus::Verified, DsrStatus::Planned, DsrStatus::Failed], true)) {
+        $allowedStatuses = [
+            DsrStatus::Verified->value,
+            DsrStatus::Planned->value,
+            DsrStatus::Failed->value,
+        ];
+
+        if (! in_array($request->status->value, $allowedStatuses, true)) {
             throw InvalidPrivacyStateException::invalidState("Cannot export DSR request in status [{$request->status->value}].");
         }
 
         $encryptZip = $this->resolveZipEncryptionConfig();
 
         $this->lastExportPassword = null;
+        $executedAt = CarbonImmutable::now();
+        $executedByType = $by !== null ? $by::class : null;
+        $executedById = $by !== null ? (string) $by->getAuthIdentifier() : null;
+
+        $affected = FormDsrRequest::query()
+            ->whereKey($request->id)
+            ->whereIn('status', $allowedStatuses)
+            ->update([
+                'status' => DsrStatus::Processing->value,
+                'executed_by_type' => $executedByType,
+                'executed_by_id' => $executedById,
+                'executed_at' => $executedAt,
+            ]);
+
+        if ($affected === 0) {
+            throw InvalidPrivacyStateException::invalidState("Cannot export DSR request in status [{$request->status->value}].");
+        }
+
         $request->status = DsrStatus::Processing;
-        $request->executed_by_type = $by !== null ? $by::class : null;
-        $request->executed_by_id = $by !== null ? (string) $by->getAuthIdentifier() : null;
-        $request->executed_at = CarbonImmutable::now();
-        $request->save();
+        $request->executed_by_type = $executedByType;
+        $request->executed_by_id = $executedById;
+        $request->executed_at = $executedAt;
+        $request->syncOriginalAttributes(['status', 'executed_by_type', 'executed_by_id', 'executed_at']);
 
         $disk = $this->readStringConfig('form-builder.privacy.dsr.export_disk', 'local');
         $ttlDays = max(1, $this->readIntConfig('form-builder.privacy.dsr.export_ttl_days', 7));
@@ -536,7 +618,10 @@ final class DsrService
         $strategy = ErasureStrategy::Delete;
         /** @var list<ErasurePlanItem> $items */
         $items = [];
+        /** @var list<array{ref: PrivacyRecordRef, item: ErasurePlanItem}> $pendingChunk */
+        $pendingChunk = [];
         $excludedLookup = array_fill_keys($excludedRecordIds, true);
+        $subjectHashes = $request->subject_hashes;
 
         foreach ($this->privacy->subjectResources() as $resource) {
             foreach ($resource->locate($subject, $this->index) as $ref) {
@@ -551,19 +636,23 @@ final class DsrService
                 }
 
                 $item = $resource->plan($ref, $strategy);
-
-                if ($request->type === DsrType::Erasure) {
-                    $holds = $this->legalHolds->matchingHolds($ref->toLegalHoldRef(), $request->tenant_id);
-                    if ($holds->isNotEmpty()) {
-                        /** @var list<string> $holdIds */
-                        $holdIds = $holds->pluck('id')->map(static fn (mixed $id): string => (string) $id)->values()->all();
-                        $item = $item->withheldByHolds($holdIds);
-                    }
+                if ($item->submissionId === null && $ref->submissionId !== null) {
+                    $item = $item->withSubmissionId($ref->submissionId);
                 }
 
-                $items[] = $item;
+                $pendingChunk[] = [
+                    'ref' => $ref,
+                    'item' => $item,
+                ];
+
+                if (count($pendingChunk) >= self::HOLD_CHUNK_SIZE) {
+                    $this->flushReportChunk($pendingChunk, $request->type, $subjectHashes, $request->tenant_id, $items);
+                    $pendingChunk = [];
+                }
             }
         }
+
+        $this->flushReportChunk($pendingChunk, $request->type, $subjectHashes, $request->tenant_id, $items);
 
         $recipients = [];
         $hash = DsrReport::computeHash($items, $recipients);
@@ -576,6 +665,49 @@ final class DsrService
             scan: $scan,
             excludedRecordIds: $excludedRecordIds,
         );
+    }
+
+    /**
+     * @param  list<array{ref: PrivacyRecordRef, item: ErasurePlanItem}>  $chunk
+     * @param  list<array{type: string, hash: string}>  $subjectHashes
+     * @param  list<ErasurePlanItem>  $items
+     */
+    private function flushReportChunk(
+        array $chunk,
+        DsrType $type,
+        array $subjectHashes,
+        ?string $tenantId,
+        array &$items,
+    ): void {
+        if ($chunk === []) {
+            return;
+        }
+
+        $holdsByIdx = [];
+        if ($type === DsrType::Erasure) {
+            /** @var array<int, LegalHoldSubjectRef> $holdRefs */
+            $holdRefs = [];
+            foreach ($chunk as $idx => $entry) {
+                $holdRefs[$idx] = $entry['ref']->toLegalHoldRef($subjectHashes);
+            }
+
+            $holdsByIdx = $this->legalHolds->matchingHoldsForChunk($holdRefs, $tenantId);
+        }
+
+        foreach ($chunk as $idx => $entry) {
+            $item = $entry['item'];
+            if (isset($holdsByIdx[$idx]) && $holdsByIdx[$idx]->isNotEmpty()) {
+                /** @var list<string> $holdIds */
+                $holdIds = $holdsByIdx[$idx]
+                    ->pluck('id')
+                    ->map(static fn (mixed $id): string => (string) $id)
+                    ->values()
+                    ->all();
+                $item = $item->withheldByHolds($holdIds);
+            }
+
+            $items[] = $item;
+        }
     }
 
     private function rehydrateIdentity(FormDsrRequest $request): SubjectIdentity

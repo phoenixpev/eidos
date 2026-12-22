@@ -35,12 +35,20 @@ final class PrivacyManager
     /** @var array<string, Closure(mixed): mixed> */
     private array $anonymisers = [];
 
-    private readonly Container $container;
+    /** @var (Closure(FieldContract, Sensitivity, list<PiiCategoryContract>): array<string, mixed>)|null */
+    private ?Closure $defaultsResolverCallback = null;
 
+    /** @var array<string, Closure(string): string> */
+    private array $customNormalisers = [];
+
+    /** @var (Closure(mixed, mixed, string, list<PiiCategoryContract>): bool)|null */
+    private ?Closure $revealAuthorizer = null;
+
+    /**
+     * @param  Container|null  $container  Retained for backwards compatibility; collaborators resolve from the active container instance.
+     */
     public function __construct(?Container $container = null)
     {
-        $this->container = $container ?? IlluminateContainer::getInstance();
-
         foreach (PiiCategory::cases() as $case) {
             $this->categories[$case->key()] = $case;
         }
@@ -144,7 +152,12 @@ final class PrivacyManager
      */
     public function resolveDefaultsUsing(?Closure $callback): self
     {
-        $this->defaultsResolver()->resolveDefaultsUsing($callback);
+        $this->defaultsResolverCallback = $callback;
+
+        $container = IlluminateContainer::getInstance();
+        if ($container->resolved(PrivacyDefaultsResolver::class)) {
+            $this->applyDefaultsResolverHooks($container->make(PrivacyDefaultsResolver::class));
+        }
 
         return $this;
     }
@@ -154,7 +167,13 @@ final class PrivacyManager
      */
     public function normaliseIdentifierUsing(string $type, Closure $callback): self
     {
-        $this->normalizer()->registerNormaliser($type, $callback);
+        $normalizedType = strtolower(trim($type));
+        $this->customNormalisers[$normalizedType] = $callback;
+
+        $container = IlluminateContainer::getInstance();
+        if ($container->resolved(SubjectNormalizer::class)) {
+            $container->make(SubjectNormalizer::class)->registerNormaliser($normalizedType, $callback);
+        }
 
         return $this;
     }
@@ -164,48 +183,94 @@ final class PrivacyManager
      */
     public function authorizeRevealUsing(?Closure $callback): self
     {
-        $this->reveal()->authorizeRevealUsing($callback);
+        $this->revealAuthorizer = $callback;
+
+        $container = IlluminateContainer::getInstance();
+        if ($container->resolved(RevealService::class)) {
+            $this->applyRevealHooks($container->make(RevealService::class));
+        }
 
         return $this;
     }
 
+    /**
+     * Replay the singleton-stored defaults resolver hook onto a scoped resolver instance.
+     */
+    public function applyDefaultsResolverHooks(PrivacyDefaultsResolver $resolver): void
+    {
+        $resolver->resolveDefaultsUsing($this->defaultsResolverCallback);
+    }
+
+    /**
+     * Replay singleton-stored custom identifier normalisers onto a scoped normalizer instance.
+     */
+    public function applyNormalizerHooks(SubjectNormalizer $normalizer): void
+    {
+        foreach ($this->customNormalisers as $type => $callback) {
+            $normalizer->registerNormaliser($type, $callback);
+        }
+    }
+
+    /**
+     * Replay the singleton-stored reveal authorizer hook onto a scoped reveal service instance.
+     */
+    public function applyRevealHooks(RevealService $reveal): void
+    {
+        $reveal->authorizeRevealUsing($this->revealAuthorizer);
+    }
+
     public function map(): PrivacyMap
     {
-        return new PrivacyMap($this->container);
+        return new PrivacyMap(IlluminateContainer::getInstance());
     }
 
     public function defaultsResolver(): PrivacyDefaultsResolver
     {
-        return $this->container->make(PrivacyDefaultsResolver::class);
+        $resolver = IlluminateContainer::getInstance()->make(PrivacyDefaultsResolver::class);
+        if ($this->defaultsResolverCallback !== null) {
+            $this->applyDefaultsResolverHooks($resolver);
+        }
+
+        return $resolver;
     }
 
     public function legalHolds(): LegalHoldService
     {
-        return $this->container->make(LegalHoldService::class);
+        return IlluminateContainer::getInstance()->make(LegalHoldService::class);
     }
 
     public function retention(): RetentionRunner
     {
-        return $this->container->make(RetentionRunner::class);
+        return IlluminateContainer::getInstance()->make(RetentionRunner::class);
     }
 
     public function requests(): DsrService
     {
-        return $this->container->make(DsrService::class);
+        return IlluminateContainer::getInstance()->make(DsrService::class);
     }
 
     public function indexer(): SubjectIndexer
     {
-        return $this->container->make(SubjectIndexer::class);
+        return IlluminateContainer::getInstance()->make(SubjectIndexer::class);
     }
 
     public function normalizer(): SubjectNormalizer
     {
-        return $this->container->make(SubjectNormalizer::class);
+        $normalizer = IlluminateContainer::getInstance()->make(SubjectNormalizer::class);
+        if ($this->customNormalisers !== []) {
+            $this->applyNormalizerHooks($normalizer);
+        }
+
+        return $normalizer;
     }
 
     public function reveal(): RevealService
     {
-        return $this->container->make(RevealService::class);
+        $reveal = IlluminateContainer::getInstance()->make(RevealService::class);
+        if ($this->revealAuthorizer !== null) {
+            $this->applyRevealHooks($reveal);
+        }
+
+        return $reveal;
     }
 }

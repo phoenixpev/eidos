@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Privacy\Dsr;
 
+use Carbon\CarbonImmutable;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
@@ -18,6 +19,8 @@ use Eidos\Forms\Support\PathResolver;
 use Eidos\Forms\Support\TenantContext;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Container\Container;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 
 final class SubjectIndexer
 {
@@ -67,20 +70,10 @@ final class SubjectIndexer
             ];
         }
 
-        // Replace existing rows for this record/key version atomically.
-        FormSubjectIndex::query()
-            ->where('resource', $resource)
-            ->where('record_id', $recordId)
-            ->where('key_version', $keyVersion)
-            ->when(
-                $normalizedTenant !== null,
-                static fn ($q) => $q->where('tenant_id', $normalizedTenant),
-                static fn ($q) => $q->whereNull('tenant_id'),
-            )
-            ->delete();
-
         $seen = [];
-        $written = 0;
+        $now = CarbonImmutable::now();
+        /** @var list<array<string, mixed>> $rows */
+        $rows = [];
 
         foreach ($entries as $entry) {
             $scopeHash = FormSubjectIndex::computeScopeHash(
@@ -97,21 +90,103 @@ final class SubjectIndexer
             }
             $seen[$scopeHash] = true;
 
-            $row = new FormSubjectIndex;
-            $row->scope_hash = $scopeHash;
-            $row->tenant_id = $normalizedTenant;
-            $row->identifier_type = $entry['identifier_type'];
-            $row->identifier_hash = $entry['identifier_hash'];
-            $row->resource = $resource;
-            $row->record_id = $recordId;
-            $row->field_path = $entry['field_path'];
-            $row->role = $entry['role'];
-            $row->key_version = $keyVersion;
-            $row->save();
-            $written++;
+            $rows[] = [
+                'id' => strtolower((string) Str::ulid()),
+                'scope_hash' => $scopeHash,
+                'tenant_id' => $normalizedTenant,
+                'identifier_type' => $entry['identifier_type'],
+                'identifier_hash' => $entry['identifier_hash'],
+                'resource' => $resource,
+                'record_id' => $recordId,
+                'field_path' => $entry['field_path'],
+                'role' => $entry['role'],
+                'key_version' => $keyVersion,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ];
         }
 
-        return $written;
+        // Replace existing rows for this record/key version atomically.
+        DB::transaction(static function () use ($resource, $recordId, $keyVersion, $normalizedTenant, $rows): void {
+            FormSubjectIndex::query()
+                ->where('resource', $resource)
+                ->where('record_id', $recordId)
+                ->where('key_version', $keyVersion)
+                ->when(
+                    $normalizedTenant !== null,
+                    static fn ($q) => $q->where('tenant_id', $normalizedTenant),
+                    static fn ($q) => $q->whereNull('tenant_id'),
+                )
+                ->delete();
+
+            foreach (array_chunk($rows, 500) as $batch) {
+                FormSubjectIndex::query()->insert($batch);
+            }
+        });
+
+        return count($rows);
+    }
+
+    /**
+     * Determine whether a schema contains any fields that `indexPayload()` would index.
+     *
+     * Recurses `BlockBuilder`, `Repeater` (including `pivotSchema`), and nested containers.
+     * Mention-only PII fields count only when `index_mentions` is enabled; `RichText`
+     * mention providers are excluded until mention extraction is implemented.
+     *
+     * @param  list<NodeContract>  $nodes
+     */
+    public function hasIndexableFields(array $nodes, ?bool $indexMentions = null): bool
+    {
+        $effectiveIndexMentions = $indexMentions ?? $this->shouldIndexMentions();
+
+        foreach ($nodes as $node) {
+            if ($node instanceof BlockBuilder) {
+                foreach ($node->getBlocks() as $block) {
+                    if ($this->hasIndexableFields($block->getSchema(), $effectiveIndexMentions)) {
+                        return true;
+                    }
+                }
+
+                continue;
+            }
+
+            if ($node instanceof Repeater) {
+                if ($this->hasIndexableFields([...$node->getChildren(), ...$node->getPivotSchema()], $effectiveIndexMentions)) {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if ($node instanceof ContainerContract) {
+                if ($this->hasIndexableFields($node->getChildren(), $effectiveIndexMentions)) {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if (! $node instanceof AbstractField) {
+                continue;
+            }
+
+            if ($node->isSubjectIdentifier()) {
+                return true;
+            }
+
+            if (! $effectiveIndexMentions) {
+                continue;
+            }
+
+            foreach ($node->getPiiCategories() as $category) {
+                if (SubjectIdentifierType::inferFromCategory($category) !== null) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -336,9 +411,9 @@ final class SubjectIndexer
     private function shouldIndexMentions(): bool
     {
         if (! $this->container->bound('config')) {
-            return true;
+            return false;
         }
 
-        return $this->container->make('config')->get('form-builder.privacy.dsr.index_mentions', true) === true;
+        return $this->container->make('config')->get('form-builder.privacy.dsr.index_mentions', false) === true;
     }
 }
