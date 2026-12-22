@@ -1,0 +1,307 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Eidos\Forms\Testing\Parity;
+
+use Eidos\Forms\Conditions\ConditionEvaluator;
+use Eidos\Forms\Engine\Engine;
+use Eidos\Forms\Engine\EvaluationContext;
+use Eidos\Forms\Engine\LocaleData;
+use Eidos\Forms\Engine\Numbers;
+use Eidos\Forms\Engine\Values;
+use Eidos\Forms\Exceptions\FormulaException;
+use Eidos\Forms\Exceptions\InvalidConditionException;
+use Eidos\Forms\Formulas\FormulaEvaluator;
+use Eidos\Forms\Logic\FunctionRegistry;
+use RuntimeException;
+
+/**
+ * Executes `fb-parity/1` JSON fixtures and single JSONL payloads against PHP Engine v2 (E10 §8).
+ */
+final class ParityRunner
+{
+    public function __construct(
+        private readonly ConditionEvaluator $conditionEvaluator = new ConditionEvaluator,
+        private readonly FormulaEvaluator $formulaEvaluator = new FormulaEvaluator,
+        private readonly FixtureValidator $validator = new FixtureValidator,
+        private readonly ?LocaleData $localeData = null,
+        private readonly ?FunctionRegistry $functions = null,
+    ) {}
+
+    /**
+     * Evaluate a single parity payload (shared by ParityRunner and engine-eval CLI/script).
+     *
+     * @param  array<string, mixed>  $payload
+     * @return array{ok: true, value: mixed}|array{ok: false, error: string, message?: string}
+     */
+    public function evaluatePayload(array $payload): array
+    {
+        $kind = $payload['kind'] ?? null;
+        /** @var array<string, mixed> $state */
+        $state = isset($payload['state']) && is_array($payload['state']) ? $payload['state'] : [];
+        /** @var array<string, mixed> $env */
+        $env = isset($payload['env']) && is_array($payload['env']) ? $payload['env'] : [];
+
+        try {
+            if ($kind === 'condition') {
+                $ast = $payload['ast'] ?? null;
+                if (! is_array($ast)) {
+                    return ['ok' => false, 'error' => 'E_PARSE', 'message' => 'Missing condition AST.'];
+                }
+                /** @var array<string, mixed> $ast */
+                $context = EvaluationContext::fromParityEnv($state, $env, $this->functions, $this->localeData);
+                $result = $this->conditionEvaluator->evaluateV2($ast, $context);
+
+                return ['ok' => true, 'value' => $result];
+            }
+
+            if ($kind === 'formula') {
+                $expression = $payload['expression'] ?? null;
+                if (! is_string($expression)) {
+                    return ['ok' => false, 'error' => 'E_PARSE', 'message' => 'Missing formula expression.'];
+                }
+                $context = EvaluationContext::fromParityEnv($state, $env, $this->functions, $this->localeData);
+                $result = $this->formulaEvaluator->evaluateV2($expression, $context);
+
+                return ['ok' => true, 'value' => $result];
+            }
+
+            if ($kind === 'normalize') {
+                return ['ok' => true, 'value' => Values::normalize($payload['input'] ?? null)];
+            }
+
+            if ($kind === 'canonical_number') {
+                $input = $payload['input'] ?? null;
+                if (! is_int($input) && ! is_float($input)) {
+                    return ['ok' => false, 'error' => 'E_PARSE', 'message' => 'Numeric input required.'];
+                }
+
+                return ['ok' => true, 'value' => Numbers::toCanonicalString($input)];
+            }
+
+            return ['ok' => false, 'error' => 'E_PARSE', 'message' => 'Unsupported parity case kind.'];
+        } catch (FormulaException $e) {
+            return [
+                'ok' => false,
+                'error' => $e->parityErrorCode ?? 'E_PARSE',
+                'message' => $e->getMessage(),
+            ];
+        } catch (InvalidConditionException $e) {
+            return [
+                'ok' => false,
+                'error' => $e->parityErrorCode ?? 'E_PARSE',
+                'message' => $e->getMessage(),
+            ];
+        } catch (\Throwable $e) {
+            return [
+                'ok' => false,
+                'error' => 'E_PARSE',
+                'message' => $e->getMessage(),
+            ];
+        }
+    }
+
+    /**
+     * Load all matching `fb-parity/1` fixture files and return a flat list of normalized cases.
+     *
+     * @return list<array{file: string, suite: string, case: array<string, mixed>, env: array<string, mixed>}>
+     */
+    public function loadFixtures(string $globPattern): array
+    {
+        $files = self::globRecursive($globPattern);
+        sort($files);
+
+        $seenIds = [];
+        $loaded = [];
+
+        foreach ($files as $file) {
+            $raw = file_get_contents($file);
+            if ($raw === false) {
+                throw new RuntimeException("Unable to read parity fixture [{$file}].");
+            }
+
+            $decoded = json_decode($raw, true, 512, JSON_THROW_ON_ERROR);
+            if (! is_array($decoded)) {
+                throw new RuntimeException("Parity fixture [{$file}] must decode to a JSON object.");
+            }
+
+            $this->validator->assertValid($decoded, $seenIds, $file);
+
+            $suite = (string) ($decoded['suite'] ?? basename($file, '.json'));
+            /** @var array<string, mixed> $defaults */
+            $defaults = isset($decoded['defaults']) && is_array($decoded['defaults']) ? $decoded['defaults'] : [];
+            /** @var list<array<string, mixed>> $cases */
+            $cases = $decoded['cases'] ?? [];
+
+            foreach ($cases as $case) {
+                $since = $case['since'] ?? null;
+                $until = $case['until'] ?? null;
+                if (is_int($since) && Engine::VERSION < $since) {
+                    continue;
+                }
+                if (is_int($until) && Engine::VERSION > $until) {
+                    continue;
+                }
+
+                $caseEnv = isset($case['env']) && is_array($case['env']) ? $case['env'] : [];
+                $mergedEnv = array_merge($defaults, $caseEnv);
+
+                $loaded[] = [
+                    'file' => $file,
+                    'suite' => $suite,
+                    'case' => $case,
+                    'env' => $mergedEnv,
+                ];
+            }
+        }
+
+        return $loaded;
+    }
+
+    /**
+     * Run a single loaded case and return null on pass or a descriptive failure string on mismatch.
+     *
+     * @param  array<string, mixed>  $case
+     * @param  array<string, mixed>  $env
+     */
+    public function runCase(array $case, array $env): ?string
+    {
+        $id = (string) ($case['id'] ?? '<unknown>');
+        $kind = (string) ($case['kind'] ?? '');
+
+        if (isset($case['skip']) && is_array($case['skip']) && isset($case['skip']['php'])) {
+            return null;
+        }
+
+        $payload = [
+            'kind' => $kind,
+            'state' => $case['state'] ?? [],
+            'env' => $env,
+        ];
+        if (array_key_exists('ast', $case)) {
+            $payload['ast'] = $case['ast'];
+        }
+        if (array_key_exists('expression', $case)) {
+            $payload['expression'] = $case['expression'];
+        }
+        if (array_key_exists('input', $case)) {
+            $payload['input'] = $case['input'];
+        }
+
+        $outcome = $this->evaluatePayload($payload);
+        $isTzTagged = isset($case['tags']) && is_array($case['tags']) && in_array('tzdata', $case['tags'], true);
+        $tzSuffix = $isTzTagged ? ' (possible tzdata skew)' : '';
+
+        if ($kind === 'formula' && array_key_exists('expectError', $case)) {
+            $expectedError = (string) $case['expectError'];
+            if ($outcome['ok']) {
+                return "[{$id}] expected error [{$expectedError}], got value ".json_encode($outcome['value']).$tzSuffix;
+            }
+            if ($outcome['error'] !== $expectedError) {
+                return "[{$id}] expected error [{$expectedError}], got [{$outcome['error']}]".($outcome['message'] ?? '').$tzSuffix;
+            }
+
+            return null;
+        }
+
+        if (! $outcome['ok']) {
+            return "[{$id}] unexpected error [{$outcome['error']}]: ".($outcome['message'] ?? '').$tzSuffix;
+        }
+
+        $expected = $case['expect'] ?? null;
+        if (! Values::strictEqual($outcome['value'], $expected)) {
+            return sprintf(
+                '[%s] expected %s, got %s%s',
+                $id,
+                json_encode($expected, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
+                json_encode($outcome['value'], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
+                $tzSuffix,
+            );
+        }
+
+        if ($kind === 'formula' && isset($case['expectCanonical']) && is_string($case['expectCanonical'])) {
+            $val = $outcome['value'];
+            if (! is_int($val) && ! is_float($val)) {
+                return "[{$id}] expectCanonical requires numeric result.";
+            }
+            $canonical = Numbers::toCanonicalString($val);
+            if ($canonical !== $case['expectCanonical']) {
+                return "[{$id}] expected canonical [{$case['expectCanonical']}], got [{$canonical}].";
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Execute all fixtures matching `$globPattern` and return a summary report.
+     *
+     * @return array{total: int, passed: int, failed: int, failures: list<string>}
+     */
+    public function run(string $globPattern): array
+    {
+        $entries = $this->loadFixtures($globPattern);
+        $failures = [];
+        $passed = 0;
+
+        foreach ($entries as $entry) {
+            $failure = $this->runCase($entry['case'], $entry['env']);
+            if ($failure !== null) {
+                $failures[] = "{$entry['suite']} › {$failure}";
+            } else {
+                $passed++;
+            }
+        }
+
+        return [
+            'total' => count($entries),
+            'passed' => $passed,
+            'failed' => count($failures),
+            'failures' => $failures,
+        ];
+    }
+
+    /**
+     * Expand `**` recursive globs cleanly on Windows & POSIX.
+     *
+     * @return list<string>
+     */
+    private static function globRecursive(string $pattern): array
+    {
+        $normalized = str_replace('\\', '/', $pattern);
+        if (! str_contains($normalized, '**')) {
+            $matched = glob($normalized);
+
+            return is_array($matched) ? array_values($matched) : [];
+        }
+
+        [$prefix, $suffix] = explode('**', $normalized, 2);
+        $baseDir = rtrim($prefix, '/');
+        if ($baseDir === '' || ! is_dir($baseDir)) {
+            return [];
+        }
+
+        $suffixPattern = ltrim($suffix, '/');
+        $regex = '/^'.str_replace(['\*', '\?'], ['[^/]*', '.'], preg_quote($suffixPattern, '/')).'\z/';
+
+        $results = [];
+        $iterator = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($baseDir, \FilesystemIterator::SKIP_DOTS),
+        );
+
+        /** @var \SplFileInfo $fileInfo */
+        foreach ($iterator as $fileInfo) {
+            if (! $fileInfo->isFile()) {
+                continue;
+            }
+            $filePath = str_replace('\\', '/', $fileInfo->getPathname());
+            $relative = ltrim(substr($filePath, strlen($baseDir)), '/');
+            if ($suffixPattern === '' || preg_match($regex, $relative) === 1 || preg_match($regex, basename($filePath)) === 1) {
+                $results[] = $filePath;
+            }
+        }
+
+        return $results;
+    }
+}

@@ -92,10 +92,20 @@ final readonly class FormulaAst
         return new self(type: 'ref', path: $path);
     }
 
+    public static function v2Ref(string $path): self
+    {
+        return new self(type: 'ref', path: $path);
+    }
+
     public static function variable(string $name): self
     {
         self::validateVariableName($name);
 
+        return new self(type: 'var', name: $name);
+    }
+
+    public static function v2Variable(string $name): self
+    {
         return new self(type: 'var', name: $name);
     }
 
@@ -124,6 +134,14 @@ final readonly class FormulaAst
     {
         self::validateFunctionCall($fn, count($args));
 
+        return new self(type: 'call', fn: $fn, args: $args);
+    }
+
+    /**
+     * @param  list<self>  $args
+     */
+    public static function v2Call(string $fn, array $args): self
+    {
         return new self(type: 'call', fn: $fn, args: $args);
     }
 
@@ -204,6 +222,19 @@ final readonly class FormulaAst
             'call' => $this->args === []
                 ? 1
                 : 1 + max(array_map(static fn (self $arg): int => $arg->depth(), $this->args)),
+        };
+    }
+
+    /**
+     * Count total AST nodes in this subtree.
+     */
+    public function nodeCount(): int
+    {
+        return match ($this->type) {
+            'literal', 'ref', 'var' => 1,
+            'unary' => 1 + ($this->arg?->nodeCount() ?? 0),
+            'binary' => 1 + ($this->left?->nodeCount() ?? 0) + ($this->right?->nodeCount() ?? 0),
+            'call' => 1 + array_sum(array_map(static fn (self $arg): int => $arg->nodeCount(), $this->args)),
         };
     }
 
@@ -369,6 +400,12 @@ final readonly class FormulaAst
         array &$variables,
         array &$seenVariables,
     ): void {
+        if ($this->fn === 'field' && isset($this->args[0]) && $this->args[0]->type === 'literal' && is_string($this->args[0]->value)) {
+            $this->recordUnique($this->args[0]->value, $fields, $seenFields);
+
+            return;
+        }
+
         foreach ($this->args as $arg) {
             $arg->collectDependencies($fields, $seenFields, $variables, $seenVariables);
         }
