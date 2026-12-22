@@ -219,7 +219,7 @@ final class Destination
     {
         $this->maxAttempts = max(1, min(20, $maxAttempts));
         if ($schedule !== null && $schedule !== []) {
-            $this->retrySchedule = array_values(array_map(static fn (int $s): int => max(1, $s), $schedule));
+            $this->retrySchedule = array_map(static fn (int $s): int => max(1, $s), $schedule);
         }
 
         return $this;

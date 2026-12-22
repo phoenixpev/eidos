@@ -222,15 +222,15 @@ final class DeliveryService implements DeliveryLoggerContract
         $dbConfig = is_array($endpoint->config) ? $endpoint->config : [];
         $global = $this->readGlobalEndpointConfig($endpoint->key);
 
-        $url = $override?->url
+        $url = $override->url
             ?? (is_string($global['url'] ?? null) ? $global['url'] : null)
             ?? $endpoint->url;
 
-        $secret = $override?->secret
+        $secret = $override->secret
             ?? (is_string($global['secret'] ?? null) ? $global['secret'] : null)
             ?? $endpoint->secret;
 
-        $previousSecret = $override?->previousSecret
+        $previousSecret = $override->previousSecret
             ?? (is_string($global['previous_secret'] ?? null) ? $global['previous_secret'] : null)
             ?? $endpoint->previous_secret;
 
@@ -240,7 +240,7 @@ final class DeliveryService implements DeliveryLoggerContract
         }
         $previousExpiresAt ??= $endpoint->previous_secret_expires_at;
 
-        $connectionKey = $override?->connectionKey
+        $connectionKey = $override->connectionKey
             ?? (is_string($global['connection'] ?? null) ? $global['connection'] : null)
             ?? (is_string($dbConfig['connection'] ?? null) ? $dbConfig['connection'] : null);
 
@@ -248,20 +248,20 @@ final class DeliveryService implements DeliveryLoggerContract
             $connectionKey = $endpoint->connection?->key;
         }
 
-        $timeout = $override?->timeoutSeconds
+        $timeout = $override->timeoutSeconds
             ?? $this->intValue($dbConfig['timeout_seconds'] ?? null, $this->readIntConfig('form-builder.integrations.webhooks.timeout_seconds', 10));
-        $connectTimeout = $override?->connectTimeoutSeconds
+        $connectTimeout = $override->connectTimeoutSeconds
             ?? $this->intValue($dbConfig['connect_timeout_seconds'] ?? null, $this->readIntConfig('form-builder.integrations.webhooks.connect_timeout_seconds', 5));
-        $maxAttempts = $override?->maxAttempts
+        $maxAttempts = $override->maxAttempts
             ?? $this->intValue($dbConfig['max_attempts'] ?? null, $this->readIntConfig('form-builder.integrations.retry.max_attempts', 8));
 
-        $schedule = $override?->retrySchedule ?? $this->readScheduleConfig();
-        $headers = $override?->headers ?? [];
-        $exclude = $override?->exclude ?? $this->readStringList($dbConfig['exclude'] ?? []);
-        $includeSensitive = $override?->includeSensitive ?? (($dbConfig['include_sensitive'] ?? false) === true);
+        $schedule = $override->retrySchedule ?? $this->readScheduleConfig();
+        $headers = $override->headers ?? [];
+        $exclude = $override->exclude ?? $this->readStringList($dbConfig['exclude'] ?? []);
+        $includeSensitive = $override->includeSensitive ?? (($dbConfig['include_sensitive'] ?? false) === true);
 
-        $events = $override?->events ?? $this->parseEvents($dbConfig['events'] ?? ['submission.created']);
-        $options = [...$dbConfig, ...($override?->options ?? [])];
+        $events = $override->events ?? $this->parseEvents($dbConfig['events'] ?? ['submission.created']);
+        $options = [...$dbConfig, ...($override->options ?? [])];
 
         return new EndpointConfig(
             key: $endpoint->key,
@@ -290,8 +290,9 @@ final class DeliveryService implements DeliveryLoggerContract
     private function buildSnapshotFromDelivery(FormWebhookDelivery $delivery): DeliverySnapshot
     {
         $headers = [];
-        if (is_array($delivery->request_headers)) {
-            foreach ($delivery->request_headers as $name => $value) {
+        $rawHeaders = $delivery->getAttribute('request_headers');
+        if (is_array($rawHeaders)) {
+            foreach ($rawHeaders as $name => $value) {
                 if (is_string($name) && is_scalar($value)) {
                     $headers[$name] = (string) $value;
                 }

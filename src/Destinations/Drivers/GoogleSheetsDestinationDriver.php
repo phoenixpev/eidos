@@ -192,8 +192,6 @@ final class GoogleSheetsDestinationDriver implements OutboundDestinationContract
     /**
      * Encode cell values for Google Sheets, applying leading apostrophe formula-injection
      * neutralization whenever `USER_ENTERED` mode is explicitly opted into.
-     *
-     * @return string|int|float
      */
     public static function sanitizeCellValue(mixed $value, SheetsValueInput $valueInput): string|int|float
     {
@@ -327,7 +325,7 @@ final class GoogleSheetsDestinationDriver implements OutboundDestinationContract
         }
 
         // 3. Perform update (Upsert hit) or append.
-        if ($existingRowNumber !== null && $mode === SheetsMode::Upsert) {
+        if ($existingRowNumber !== null) {
             $range = "{$sheet}!A{$existingRowNumber}";
             $url = $this->rangeUrl($spreadsheetId, $range).'?valueInputOption='.rawurlencode($valueInput->value);
             $response = $this->sheetsRequest($context, $token, 'PUT', $url, ['values' => [$row]]);

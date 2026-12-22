@@ -64,7 +64,7 @@ final class TeamsUrlValidator
         }
 
         $host = $this->normalizeHost($rawHost);
-        $path = isset($parts['path']) && is_string($parts['path']) ? strtolower($parts['path']) : '/';
+        $path = isset($parts['path']) ? strtolower($parts['path']) : '/';
 
         if (self::isRetiredHostOrPath($host, $path)) {
             throw new InvalidDestinationConfigException(
@@ -107,7 +107,7 @@ final class TeamsUrlValidator
             }
         }
 
-        $path = isset($parts['path']) && is_string($parts['path']) ? strtolower($parts['path']) : '/';
+        $path = isset($parts['path']) ? strtolower($parts['path']) : '/';
 
         return self::isRetiredHostOrPath($host, $path);
     }
