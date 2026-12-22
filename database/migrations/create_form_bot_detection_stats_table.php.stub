@@ -12,7 +12,7 @@ return new class extends Migration
     {
         Schema::create($this->tableName(), static function (Blueprint $table): void {
             $table->bigIncrements('id');
-            $table->string('tenant_id', 64)->nullable()->index();
+            $table->string('tenant_id', 64)->nullable();
             // SHA-256 over tenant|form_key|detector|action|endpoint|decision|observed|score_bucket|reason|period_start.
             $table->char('bucket_key', 64)->unique();
             $table->string('form_key', 191);
@@ -28,6 +28,7 @@ return new class extends Migration
             $table->unsignedInteger('count')->default(0);
             $table->timestamps();
 
+            $table->index('period_start', 'fb_bot_stats_period_idx');
             $table->index(['form_key', 'period_start'], 'fb_bot_stats_form_period_idx');
             $table->index(['tenant_id', 'period_start'], 'fb_bot_stats_tenant_period_idx');
         });
