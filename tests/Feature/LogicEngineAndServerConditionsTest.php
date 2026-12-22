@@ -45,6 +45,7 @@ use Eidos\Forms\Support\NullTenantResolver;
 use Eidos\Forms\Testing\Parity\ParityRunner;
 use Eidos\Forms\Tests\Fixtures\Models\TestUser;
 use Illuminate\Console\Command;
+use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Session\ArraySessionHandler;
@@ -55,12 +56,19 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\Event;
 
-final class E10LogicHiddenAttrUser extends TestUser
+final class E10LogicHiddenAttrUser extends Authenticatable
 {
     protected $table = 'test_users';
 
+    protected $guarded = [];
+
     /** @var list<string> */
     protected $hidden = ['password'];
+
+    public function isAdmin(): bool
+    {
+        return $this->role === 'admin';
+    }
 }
 
 final class E10LogicEffectiveValueForm extends AbstractForm
@@ -1398,8 +1406,11 @@ it('isolates scoped services, tenant context, and variables across sequential Oc
     expect($resA->json('flags.tenant_check'))->toBeTrue();
     expect($resA->json('meta.variables.context.tenant_nonce'))->toBe('nonce-a');
 
-    // Simulate Octane clearing scoped instances between requests.
+    // Simulate Octane clearing scoped instances and cached route controllers between requests.
     app()->forgetScopedInstances();
+    foreach (app('router')->getRoutes()->getRoutes() as $route) {
+        $route->flushController();
+    }
 
     $evaluatorB = app()->make(ServerConditionEvaluator::class);
     $resolverB = app()->make(ContextVariableResolver::class);

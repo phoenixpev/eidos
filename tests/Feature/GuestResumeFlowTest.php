@@ -8,7 +8,6 @@ use Eidos\Forms\Actions\ResumeLaterAction;
 use Eidos\Forms\Events\GuestResumeConsumed;
 use Eidos\Forms\Events\GuestResumeLinkIssued;
 use Eidos\Forms\Events\GuestResumeRevoked;
-use Eidos\Forms\Exceptions\FormBuilderException;
 use Eidos\Forms\Exceptions\GuestResumeDriverException;
 use Eidos\Forms\Facades\FormBuilder;
 use Eidos\Forms\Facades\Privacy;
@@ -32,7 +31,7 @@ use Eidos\Forms\Resume\Models\FormGuestResume;
 use Eidos\Forms\Resume\ResumeToken;
 use Eidos\Forms\Support\FormErrorCode;
 use Eidos\Forms\Support\NullTenantResolver;
-use Eidos\Forms\Support\TenantContext;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -243,7 +242,6 @@ beforeEach(function (): void {
     config()->set('form-builder.tenancy.resolver', NullTenantResolver::class);
     config()->set('form-builder.tenancy.strict', false);
     FormBuilder::resolveTenantUsing(null);
-    app(TenantContext::class)->flush();
     FormBuilder::register(E02GrStandardForm::class);
     FormBuilder::register(E02GrDynamicReturnUrlForm::class);
     FormBuilder::register(E02GrSessionDriverForm::class);
@@ -252,7 +250,6 @@ beforeEach(function (): void {
 
 afterEach(function (): void {
     FormBuilder::resolveTenantUsing(null);
-    app(TenantContext::class)->flush();
     Carbon::setTestNow();
     CarbonImmutable::setTestNow();
 });
@@ -528,8 +525,7 @@ it('returns 410 with security headers for invalid, wrong-verifier, revoked, and 
         ->assertStatus(410);
 
     config()->set('form-builder.guest_resume.invalid_inertia_component', 'FormBuilder/ResumeInvalid');
-    $this->withHeader('X-Inertia', 'true')
-        ->get('/_form-builder/e02-gr-standard/resume/not-a-valid-token')
+    $this->get('/_form-builder/e02-gr-standard/resume/not-a-valid-token', ['X-Inertia' => 'true'])
         ->assertStatus(410)
         ->assertJsonPath('component', 'FormBuilder/ResumeInvalid')
         ->assertJsonPath('props.code', FormErrorCode::InvalidState->value);
@@ -560,6 +556,7 @@ it('atomically consumes token on POST, clears selector and verifier_hash, increm
         form: E02GrStandardForm::make(),
         email: 'consume@example.com',
         values: ['full_name' => 'Once Only'],
+        configuredReturnUrl: '/apply',
     );
     $rawToken = e02GrExtractRawToken((string) $issued['plainUrl']);
     $resume = $issued['resume'];
@@ -616,6 +613,7 @@ it('atomically consumes token on POST, clears selector and verifier_hash, increm
     $reissued = app(GuestResumeService::class)->issue(
         form: E02GrStandardForm::make(),
         email: 'redirect@example.com',
+        configuredReturnUrl: '/apply',
     );
     $redirectToken = e02GrExtractRawToken((string) $reissued['plainUrl']);
     $redirectResponse = $this->post("/_form-builder/e02-gr-standard/resume/{$redirectToken}");
@@ -724,7 +722,7 @@ it('returns 409 resume_session_superseded on stale draft, autosave, resume-link,
         ->assertStatus(409)
         ->assertJsonPath('code', FormErrorCode::ResumeSessionSuperseded->value);
 
-    // Form submit from stale Session A throws 409 resume_session_superseded.
+    // Form submit from stale Session A returns 409 resume_session_superseded.
     $submitReq = Request::create('/test/e02-gr-standard', 'POST', [
         'full_name' => 'Stale Submit',
         'email' => 'rebind@example.com',
@@ -733,13 +731,14 @@ it('returns 409 resume_session_superseded on stale draft, autosave, resume-link,
     $submitReq->headers->set('X-Form-Context-Token', $staleCtx['token']);
     $submitReq->setLaravelSession($staleSession);
 
-    try {
-        E02GrStandardForm::make()->submit($submitReq);
-        $this->fail('Expected FormBuilderException for superseded resume session.');
-    } catch (FormBuilderException $exception) {
-        expect($exception->statusCode)->toBe(409);
-        expect($exception->errorCode)->toBe(FormErrorCode::ResumeSessionSuperseded->value);
-    }
+    $submitResponse = E02GrStandardForm::make()->submit($submitReq);
+    expect($submitResponse)->toBeInstanceOf(JsonResponse::class);
+    assert($submitResponse instanceof JsonResponse);
+    expect($submitResponse->getStatusCode())->toBe(409);
+    /** @var array<string, mixed> $submitPayload */
+    $submitPayload = $submitResponse->getData(true);
+    expect($submitPayload['error'] ?? null)->toBe(FormErrorCode::ResumeSessionSuperseded->value);
+    expect($submitPayload['code'] ?? null)->toBe(FormErrorCode::ResumeSessionSuperseded->value);
 
     // Active Session B (binding_version === 2) can still save drafts and autosave.
     $freshSession = app('session')->driver();
@@ -955,7 +954,7 @@ it('supports GuestResumesPrivacyResource locate, export, anonymise, delete, and 
     $plan = $resource->plan($matches[0], ErasureStrategy::Delete);
     expect($plan->action)->toBe('delete');
     $outcome = $resource->erase($plan);
-    expect($outcome->outcome)->toBe('deleted');
+    expect($outcome->status)->toBe('deleted');
 
     expect(FormGuestResume::query()->withoutTenantScope()->find($aliceTenantA->id))->toBeNull();
     expect(FormGuestResume::query()->withoutTenantScope()->find($aliceTenantB->id))->not->toBeNull();

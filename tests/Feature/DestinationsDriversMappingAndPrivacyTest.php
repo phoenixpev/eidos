@@ -653,16 +653,22 @@ it('signs RS256 service-account JWTs and performs double-checked lock refresh wi
     e03dmBindPublicDns();
     Event::fake([DestinationConnectionNeedsReauth::class]);
 
-    $keyPair = openssl_pkey_new([
+    $opensslOptions = [
         'private_key_bits' => 2048,
         'private_key_type' => OPENSSL_KEYTYPE_RSA,
-    ]);
+    ];
+    $bundledOpensslConf = dirname(PHP_BINARY).'/extras/ssl/openssl.cnf';
+    if (is_file($bundledOpensslConf)) {
+        $opensslOptions['config'] = $bundledOpensslConf;
+    }
+
+    $keyPair = openssl_pkey_new($opensslOptions);
     if (! $keyPair instanceof OpenSSLAsymmetricKey) {
         $this->fail('Failed to generate test RSA key pair via openssl_pkey_new().');
     }
 
     $privateKey = '';
-    openssl_pkey_export($keyPair, $privateKey);
+    openssl_pkey_export($keyPair, $privateKey, null, $opensslOptions);
     $details = openssl_pkey_get_details($keyPair);
     $publicKey = is_array($details) && is_string($details['key'] ?? null) ? $details['key'] : '';
 

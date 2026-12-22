@@ -17,6 +17,7 @@ use Eidos\Forms\Fields\FileUpload;
 use Eidos\Forms\Fields\NumberInput;
 use Eidos\Forms\Fields\PasswordInput;
 use Eidos\Forms\Fields\TextInput;
+use Eidos\Forms\Fields\Toggle;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
 use Eidos\Forms\Forms\FormSubmissionResult;
@@ -231,7 +232,7 @@ final class E10CalcRepeaterCountForm extends AbstractForm
                 ->schema([
                     TextInput::make('name')->label('Name')->required(),
                 ]),
-            TextInput::make('show_notes')->label('Show Notes'),
+            Toggle::make('show_notes')->label('Show Notes'),
             NumberInput::make('note_count')->label('Note Count')->integer(),
             Repeater::make('notes')
                 ->minItems(0)
@@ -667,8 +668,8 @@ it('applies NativeConstraintCompiler precedence, except, NativeConstraintMode, a
         ->nativeConstraints(mode: NativeConstraintMode::Off, type: 'search', autocomplete: 'off', enterkeyhint: 'search', except: ['autocomplete']);
     expect($compiler->compile($offField, mode: NativeConstraintMode::Off, explicit: $offField->getNativeConstraints(), except: $offField->getNativeConstraintsExcept()))
         ->toBe([
-            'enterkeyhint' => 'search',
             'type' => 'search',
+            'enterkeyhint' => 'search',
         ]);
 
     // Serialized schema reflects validationMode and TestableForm::assertNativeAttributes.
