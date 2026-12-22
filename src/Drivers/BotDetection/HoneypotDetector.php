@@ -109,7 +109,7 @@ final class HoneypotDetector implements BotDetectorContract
             return BotVerdict::fail($this->name, 'honeypot', 'honeypot.filled', hard: true, score: 0.0);
         }
 
-        $minSeconds = $this->nonNegativeInt($effective['min_seconds'] ?? null, self::DEFAULT_MIN_SECONDS);
+        $minSeconds = $this->nonNegativeInt($effective['min_fill_seconds'] ?? $effective['min_seconds'] ?? null, self::DEFAULT_MIN_SECONDS);
         $elapsed = CarbonImmutable::now()->getTimestamp() - $decoded['t'];
         if ($elapsed < 0 || $elapsed < $minSeconds) {
             $tooFast = $effective['too_fast'] ?? 'fail';
@@ -120,7 +120,7 @@ final class HoneypotDetector implements BotDetectorContract
             return BotVerdict::fail($this->name, 'honeypot', 'honeypot.too_fast', hard: false, score: 0.0);
         }
 
-        $rawMaxSeconds = $effective['max_seconds'] ?? null;
+        $rawMaxSeconds = $effective['max_age_seconds'] ?? $effective['max_seconds'] ?? null;
         if ($rawMaxSeconds !== null) {
             $maxSeconds = $this->positiveInt($rawMaxSeconds, 0);
             if ($maxSeconds > 0 && $elapsed > $maxSeconds) {

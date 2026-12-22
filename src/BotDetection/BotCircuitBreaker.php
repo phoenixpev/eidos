@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Eidos\Forms\BotDetection;
 
 use Carbon\CarbonImmutable;
+use Eidos\Forms\Support\TenantContext;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
@@ -34,7 +35,7 @@ final class BotCircuitBreaker
         return $this->settings()['enabled'];
     }
 
-    public function isOpen(string $detector): bool
+    public function isOpen(string $detector, ?string $tenantId = null): bool
     {
         $settings = $this->settings();
         if (! $settings['enabled']) {
@@ -47,7 +48,7 @@ final class BotCircuitBreaker
         }
 
         try {
-            $openUntil = $cache->get($this->openKey($detector));
+            $openUntil = $cache->get($this->openKey($detector, $tenantId));
             if ($openUntil === null) {
                 return false;
             }
@@ -62,7 +63,7 @@ final class BotCircuitBreaker
             }
 
             // Half-open: permit exactly one concurrent trial call.
-            return ! $cache->add($this->halfOpenKey($detector), 1, $settings['cooldown_seconds']);
+            return ! $cache->add($this->halfOpenKey($detector, $tenantId), 1, $settings['cooldown_seconds']);
         } catch (Throwable) {
             return false;
         }
@@ -71,7 +72,7 @@ final class BotCircuitBreaker
     /**
      * Record a transient provider failure. Returns true when this failure trips the breaker open.
      */
-    public function recordFailure(string $detector): bool
+    public function recordFailure(string $detector, ?string $tenantId = null): bool
     {
         $settings = $this->settings();
         if (! $settings['enabled']) {
@@ -85,9 +86,9 @@ final class BotCircuitBreaker
 
         try {
             $now = CarbonImmutable::now()->getTimestamp();
-            $openKey = $this->openKey($detector);
-            $halfOpenKey = $this->halfOpenKey($detector);
-            $failsKey = $this->failsKey($detector);
+            $openKey = $this->openKey($detector, $tenantId);
+            $halfOpenKey = $this->halfOpenKey($detector, $tenantId);
+            $failsKey = $this->failsKey($detector, $tenantId);
 
             // A failed half-open trial re-opens the breaker immediately.
             if ($cache->has($openKey)) {
@@ -129,7 +130,7 @@ final class BotCircuitBreaker
         }
     }
 
-    public function recordSuccess(string $detector): void
+    public function recordSuccess(string $detector, ?string $tenantId = null): void
     {
         $cache = $this->cacheRepository();
         if ($cache === null) {
@@ -137,9 +138,9 @@ final class BotCircuitBreaker
         }
 
         try {
-            $cache->forget($this->failsKey($detector));
-            $cache->forget($this->openKey($detector));
-            $cache->forget($this->halfOpenKey($detector));
+            $cache->forget($this->failsKey($detector, $tenantId));
+            $cache->forget($this->openKey($detector, $tenantId));
+            $cache->forget($this->halfOpenKey($detector, $tenantId));
         } catch (Throwable) {
             // Cache failures must never break bot verification handling.
         }
@@ -185,19 +186,36 @@ final class BotCircuitBreaker
         return $default;
     }
 
-    private function failsKey(string $detector): string
+    private function failsKey(string $detector, ?string $tenantId = null): string
     {
-        return "fb:bot:cb:{$detector}:fails";
+        return "fb:bot:cb:{$this->tenantScope($tenantId)}:{$detector}:fails";
     }
 
-    private function openKey(string $detector): string
+    private function openKey(string $detector, ?string $tenantId = null): string
     {
-        return "fb:bot:cb:{$detector}:open";
+        return "fb:bot:cb:{$this->tenantScope($tenantId)}:{$detector}:open";
     }
 
-    private function halfOpenKey(string $detector): string
+    private function halfOpenKey(string $detector, ?string $tenantId = null): string
     {
-        return "fb:bot:cb:{$detector}:half_open";
+        return "fb:bot:cb:{$this->tenantScope($tenantId)}:{$detector}:half_open";
+    }
+
+    private function tenantScope(?string $tenantId): string
+    {
+        if ($tenantId === null) {
+            return 'global';
+        }
+
+        try {
+            $segment = TenantContext::pathSegment($tenantId);
+        } catch (Throwable) {
+            $trimmed = trim($tenantId);
+
+            return $trimmed === '' ? 'global' : 't_'.substr(hash('sha256', $trimmed), 0, 24);
+        }
+
+        return $segment ?? 'global';
     }
 
     private function cacheRepository(): ?CacheRepository

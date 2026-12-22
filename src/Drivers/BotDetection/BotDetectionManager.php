@@ -206,6 +206,8 @@ final class BotDetectionManager extends Manager
         $stepUpMaxAttempts = $scoped->getStepUpMaxAttempts()
             ?? $this->positiveInt($this->config->get('form-builder.bot_detection.step_up_max_attempts', 3), 3);
 
+        $autoResubmit = $this->config->get('form-builder.bot_detection.step_up_auto_resubmit', true) !== false;
+
         $observeOnly = $scoped->getObserveOnly()
             ?? ($this->config->get('form-builder.bot_detection.observe_only', false) === true);
 
@@ -266,6 +268,33 @@ final class BotDetectionManager extends Manager
             }
 
             $mergedConfig = [...$baseConfig, ...$entry['config']];
+            // Let explicit legacy stack overrides replace inherited canonical config keys.
+            $legacyAliases = match ($driverName) {
+                'recaptcha' => [
+                    'threshold' => 'min_score',
+                    'timeout_ms' => 'timeout_seconds',
+                    'connect_timeout_ms' => 'connect_timeout_seconds',
+                ],
+                'hcaptcha' => [
+                    'risk_threshold' => 'min_score',
+                    'timeout_ms' => 'timeout_seconds',
+                    'connect_timeout_ms' => 'connect_timeout_seconds',
+                ],
+                'turnstile' => [
+                    'timeout_ms' => 'timeout_seconds',
+                    'connect_timeout_ms' => 'connect_timeout_seconds',
+                ],
+                'honeypot' => [
+                    'min_seconds' => 'min_fill_seconds',
+                    'max_seconds' => 'max_age_seconds',
+                ],
+                default => [],
+            };
+            foreach ($legacyAliases as $legacyKey => $canonicalKey) {
+                if (array_key_exists($legacyKey, $entry['config']) && ! array_key_exists($canonicalKey, $entry['config'])) {
+                    unset($mergedConfig[$canonicalKey]);
+                }
+            }
             $globalActions = is_array($baseConfig['actions'] ?? null) ? $baseConfig['actions'] : [];
             $actions = [];
             foreach ($globalActions as $actionEndpoint => $actionValue) {
@@ -324,6 +353,7 @@ final class BotDetectionManager extends Manager
             maxTokenLength: $maxTokenLength,
             clearanceTtlSeconds: $clearanceTtlSeconds,
             hasClosureSkipRule: $scoped->hasClosureSkipRules(),
+            autoResubmit: $autoResubmit,
         );
     }
 
@@ -493,7 +523,8 @@ final class BotDetectionManager extends Manager
                     break;
                 }
 
-                if ($this->circuitBreaker->isOpen($name)) {
+                $tenantId = $context->tenantId !== null ? (string) $context->tenantId : null;
+                if ($this->circuitBreaker->isOpen($name, $tenantId)) {
                     $verdicts[] = BotVerdict::error(
                         $name,
                         $detector->driver(),
@@ -508,12 +539,12 @@ final class BotDetectionManager extends Manager
 
                 if ($verdict->outcome === BotOutcome::Error) {
                     if ($verdict->error === BotErrorKind::Unavailable || $verdict->error === BotErrorKind::OverQuota) {
-                        if ($this->circuitBreaker->recordFailure($name)) {
+                        if ($this->circuitBreaker->recordFailure($name, $tenantId)) {
                             $verdict = $verdict->withMeta([...$verdict->meta, 'circuit_opened' => true]);
                         }
                     }
                 } elseif ($verdict->outcome !== BotOutcome::Skipped) {
-                    $this->circuitBreaker->recordSuccess($name);
+                    $this->circuitBreaker->recordSuccess($name, $tenantId);
                 }
 
                 $verdicts[] = $verdict;
@@ -925,7 +956,8 @@ final class BotDetectionManager extends Manager
             return BotVerdict::fail($stepUpName, $detector->driver(), $detector->driver().'.token_invalid', hard: true);
         }
 
-        if (! $detector->isLocal() && $this->circuitBreaker->isOpen($stepUpName)) {
+        $tenantId = $context->tenantId !== null ? (string) $context->tenantId : null;
+        if (! $detector->isLocal() && $this->circuitBreaker->isOpen($stepUpName, $tenantId)) {
             return BotVerdict::error($stepUpName, $detector->driver(), BotErrorKind::CircuitOpen, $detector->driver().'.circuit_open');
         }
 
@@ -954,11 +986,11 @@ final class BotDetectionManager extends Manager
 
         if (! $detector->isLocal()) {
             if ($verdict->outcome === BotOutcome::Error && ($verdict->error === BotErrorKind::Unavailable || $verdict->error === BotErrorKind::OverQuota)) {
-                if ($this->circuitBreaker->recordFailure($stepUpName)) {
+                if ($this->circuitBreaker->recordFailure($stepUpName, $tenantId)) {
                     $verdict = $verdict->withMeta([...$verdict->meta, 'circuit_opened' => true]);
                 }
             } elseif ($verdict->outcome !== BotOutcome::Error && $verdict->outcome !== BotOutcome::Skipped) {
-                $this->circuitBreaker->recordSuccess($stepUpName);
+                $this->circuitBreaker->recordSuccess($stepUpName, $tenantId);
             }
         }
 
