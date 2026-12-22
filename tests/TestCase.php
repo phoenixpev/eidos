@@ -141,6 +141,31 @@ abstract class TestCase extends OrchestraTestCase
         $fieldAccessLogsMigration = require __DIR__.'/../database/migrations/create_form_field_access_logs_table.php.stub';
         $fieldAccessLogsMigration->up();
 
+        $guestResumesMigration = require __DIR__.'/../database/migrations/create_form_guest_resumes_table.php.stub';
+        $guestResumesMigration->up();
+
+        $notificationLogsMigration = require __DIR__.'/../database/migrations/create_form_notification_logs_table.php.stub';
+        $notificationLogsMigration->up();
+
+        $notificationSuppressionsMigration = require __DIR__.'/../database/migrations/create_form_notification_suppressions_table.php.stub';
+        $notificationSuppressionsMigration->up();
+
+        // Strict FK order: connections MUST precede endpoints, deliveries, and attempts.
+        $destinationConnectionsMigration = require __DIR__.'/../database/migrations/create_form_destination_connections_table.php.stub';
+        $destinationConnectionsMigration->up();
+
+        $destinationEndpointsMigration = require __DIR__.'/../database/migrations/create_form_destination_endpoints_table.php.stub';
+        $destinationEndpointsMigration->up();
+
+        $webhookDeliveriesMigration = require __DIR__.'/../database/migrations/create_form_webhook_deliveries_table.php.stub';
+        $webhookDeliveriesMigration->up();
+
+        $webhookDeliveryAttemptsMigration = require __DIR__.'/../database/migrations/create_form_webhook_delivery_attempts_table.php.stub';
+        $webhookDeliveryAttemptsMigration->up();
+
+        $idempotencyRecordsMigration = require __DIR__.'/../database/migrations/create_form_idempotency_records_table.php.stub';
+        $idempotencyRecordsMigration->up();
+
         $this->createFixtureTables();
     }
 

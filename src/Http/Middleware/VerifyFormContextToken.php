@@ -115,6 +115,10 @@ final class VerifyFormContextToken
 
         $response = $next($request);
 
+        if (! $response->headers->has('X-Form-Server-Time')) {
+            $response->headers->set('X-Form-Server-Time', CarbonImmutable::now('UTC')->format('Y-m-d\TH:i:s.v\Z'));
+        }
+
         if ($request->hasSession() && ! $response->headers->has('X-Form-Session-Expires')) {
             $response->headers->set('X-Form-Session-Expires', $this->sessionExpiresAtIso());
         }

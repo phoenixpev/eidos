@@ -39,6 +39,7 @@
         "ext-intl": "Required for IDN/punycode normalization of internationalized domain names in WebhookUrlGuard.",
         "ext-zip": "Required for building AES-256 encrypted DSR export ZIP archives in DsrExportWriter (requires libzip with AES-256 support).",
         "laravel/pennant": "Required for Pennant-backed feature flags in PennantFeatureFlagResolver (falls back to config form-builder.features.flags when absent).",
+        "laravel/slack-notification-channel": "Optional official Slack Web API notification channel when using bot tokens instead of the built-in slack_webhook incoming webhook channel.",
         "spatie/browsershot": "Required for generating PDFs with headless Chromium via BrowsershotPdfDriver.",
         "spatie/laravel-medialibrary": "Required when using the spatie media adapter (SpatieMediaLibraryAdapter) for FileUpload and ImageUpload fields.",
         "twilio/sdk": "Optional SDK for custom Twilio SMS senders (built-in TwilioSmsSender uses Laravel's Http facade directly).",
@@ -66,6 +67,7 @@
     },
     "scripts": {
         "test": "pest",
+        "test:parity": "vendor/bin/pest --group=parity",
         "analyse": "phpstan analyse --memory-limit=1G",
         "format": "pint",
         "format:check": "pint --test"

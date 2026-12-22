@@ -610,7 +610,7 @@ final readonly class EvaluationContext
             }
 
             if ($remainder === '') {
-                if ($atRoot || $targetScope === null) {
+                if ($atRoot) {
                     return null;
                 }
 
@@ -621,10 +621,6 @@ final readonly class EvaluationContext
 
             if ($atRoot) {
                 return $remainder;
-            }
-
-            if ($targetScope === null) {
-                return null;
             }
 
             $base = $targetScope['rowPath'];

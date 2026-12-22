@@ -9,6 +9,7 @@ use DateTimeImmutable;
 use DateTimeInterface;
 use Eidos\Forms\BotDetection\BotDetectionStack;
 use Eidos\Forms\Contracts\FormAccessGateContract;
+use Eidos\Forms\Contracts\ServerConditionContract;
 use Eidos\Forms\Duplicates\DuplicateCheck;
 use Eidos\Forms\Enums\OversizePolicy;
 use Eidos\Forms\Enums\ScanMode;
@@ -18,11 +19,19 @@ use Eidos\Forms\Forms\Config\McpConfig;
 use Eidos\Forms\Forms\Config\PartialCaptureConfig;
 use Eidos\Forms\Forms\Config\SpamConfig;
 use Eidos\Forms\Forms\Config\SubmissionConfig;
+use Eidos\Forms\Logic\ContextVariable;
+use Eidos\Forms\Logic\LookupTable;
+use Eidos\Forms\Logic\NativeConstraintMode;
+use Eidos\Forms\Logic\ServerConditionDefinition;
+use Eidos\Forms\Logic\ServerConditionPending;
+use Eidos\Forms\Notifications\NotificationRule;
+use Eidos\Forms\Notifications\Receipt;
 use Eidos\Forms\Privacy\ErasureStrategy;
 use Eidos\Forms\Privacy\LawfulBasis;
 use Eidos\Forms\Privacy\PrivacyConfig;
 use Eidos\Forms\Privacy\Retention\RetentionPolicy;
 use Eidos\Forms\Privacy\SpecialCategoryCondition;
+use Eidos\Forms\Resume\GuestResumeConfig;
 use Illuminate\Container\Container as IlluminateContainer;
 use InvalidArgumentException;
 
@@ -96,6 +105,29 @@ trait HasEnterpriseConfig
     protected ?SubmissionConfig $submissionConfig = null;
 
     protected ?FileScanningConfig $fileScanningConfig = null;
+
+    protected ?GuestResumeConfig $guestResumeConfig = null;
+
+    /** @var list<NotificationRule> */
+    protected array $notificationRules = [];
+
+    protected ?Receipt $receiptConfig = null;
+
+    /** @var array<string, ContextVariable|Closure|string|int|float|bool|array<int|string, mixed>|null> */
+    protected array $contextVariables = [];
+
+    /** @var array<int|string, string|Closure> */
+    protected array $exposeUser = [];
+
+    /** @var array<string, ServerConditionDefinition> */
+    protected array $formServerConditions = [];
+
+    /** @var array<string, LookupTable> */
+    protected array $lookupTables = [];
+
+    protected ?NativeConstraintMode $nativeConstraintsMode = null;
+
+    protected ?bool $autocompleteHeuristics = null;
 
     /**
      * @deprecated Use {@see self::botDetection()} (E04) instead.
@@ -678,6 +710,209 @@ trait HasEnterpriseConfig
     public function getFileScanningConfig(): ?FileScanningConfig
     {
         return $this->fileScanningConfig;
+    }
+
+    public function guestResume(
+        GuestResumeConfig|bool $enabled = true,
+        string|int|null $ttl = null,
+        ?string $returnUrl = null,
+        bool $askReminderConsent = true,
+        ?string $prefillEmailField = null,
+    ): static {
+        $this->guestResumeConfig = $enabled instanceof GuestResumeConfig
+            ? $enabled
+            : GuestResumeConfig::make(
+                enabled: $enabled,
+                ttl: $ttl,
+                returnUrl: $returnUrl,
+                askReminderConsent: $askReminderConsent,
+                prefillEmailField: $prefillEmailField,
+            );
+
+        return $this;
+    }
+
+    public function getGuestResumeConfig(): ?GuestResumeConfig
+    {
+        return $this->guestResumeConfig;
+    }
+
+    /**
+     * @param  list<NotificationRule>  $rules
+     */
+    public function notifications(array $rules): static
+    {
+        $this->notificationRules = $rules;
+
+        return $this;
+    }
+
+    public function notification(NotificationRule $rule): static
+    {
+        $this->notificationRules[] = $rule;
+
+        return $this;
+    }
+
+    /**
+     * @return list<NotificationRule>
+     */
+    public function getNotificationRules(): array
+    {
+        return $this->notificationRules;
+    }
+
+    public function receipt(Receipt|bool|null $receipt): static
+    {
+        if ($receipt === false || $receipt === null) {
+            $this->receiptConfig = null;
+        } elseif ($receipt === true) {
+            $this->receiptConfig = Receipt::make();
+        } else {
+            $this->receiptConfig = $receipt;
+        }
+
+        return $this;
+    }
+
+    public function getReceipt(): ?Receipt
+    {
+        return $this->receiptConfig;
+    }
+
+    /**
+     * @param  array<string, ContextVariable|Closure|string|int|float|bool|array<int|string, mixed>|null>  $variables
+     */
+    public function contextVariables(array $variables): static
+    {
+        foreach ($variables as $key => $definition) {
+            $this->contextVariables[$key] = $definition;
+        }
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, ContextVariable|Closure|string|int|float|bool|array<int|string, mixed>|null>
+     */
+    public function getContextVariables(): array
+    {
+        return $this->contextVariables;
+    }
+
+    /**
+     * @param  array<int|string, string|Closure>  $fields
+     */
+    public function exposeUser(array $fields): static
+    {
+        $this->exposeUser = $fields;
+
+        return $this;
+    }
+
+    /**
+     * @return array<int|string, string|Closure>
+     */
+    public function getExposeUser(): array
+    {
+        return $this->exposeUser;
+    }
+
+    /**
+     * @param  Closure|class-string<ServerConditionContract>|ServerConditionContract  $handler
+     * @param  list<string>  $dependsOn
+     */
+    public function serverCondition(
+        string $key,
+        Closure|string|ServerConditionContract $handler,
+        array $dependsOn = [],
+        int $debounceMs = 300,
+        ServerConditionPending|string $pending = ServerConditionPending::KeepLast,
+        ?int $cacheFor = null,
+        ?string $scope = null,
+    ): static {
+        $resolvedPending = $pending instanceof ServerConditionPending
+            ? $pending
+            : ServerConditionPending::from($pending);
+
+        $this->formServerConditions[$key] = new ServerConditionDefinition(
+            key: $key,
+            handler: $handler,
+            dependsOn: $dependsOn,
+            debounceMs: max(0, $debounceMs),
+            pending: $resolvedPending,
+            cacheFor: $cacheFor,
+            scope: $scope,
+        );
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, ServerConditionDefinition>
+     */
+    public function getServerConditions(): array
+    {
+        return $this->formServerConditions;
+    }
+
+    public function lookupTable(string $name, LookupTable $table): static
+    {
+        $this->lookupTables[$name] = $table;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, LookupTable>
+     */
+    public function getLookupTables(): array
+    {
+        return $this->lookupTables;
+    }
+
+    public function nativeConstraints(
+        NativeConstraintMode|string $mode = NativeConstraintMode::Hints,
+        ?bool $autocompleteHeuristics = null,
+    ): static {
+        $this->nativeConstraintsMode = $mode instanceof NativeConstraintMode
+            ? $mode
+            : NativeConstraintMode::from($mode);
+
+        if ($autocompleteHeuristics !== null) {
+            $this->autocompleteHeuristics = $autocompleteHeuristics;
+        }
+
+        return $this;
+    }
+
+    public function getNativeConstraintsMode(): NativeConstraintMode
+    {
+        if ($this->nativeConstraintsMode !== null) {
+            return $this->nativeConstraintsMode;
+        }
+
+        $container = IlluminateContainer::getInstance();
+        if ($container->bound('config')) {
+            $raw = $container->make('config')->get('form-builder.logic.native_constraints.mode', 'hints');
+            if (is_string($raw)) {
+                $parsed = NativeConstraintMode::tryFrom($raw);
+                if ($parsed !== null) {
+                    return $parsed;
+                }
+            }
+        }
+
+        return NativeConstraintMode::Hints;
+    }
+
+    public function usesAutocompleteHeuristics(): bool
+    {
+        if ($this->autocompleteHeuristics !== null) {
+            return $this->autocompleteHeuristics;
+        }
+
+        return $this->readEnterpriseConfigBool('form-builder.logic.native_constraints.autocomplete_heuristics', true);
     }
 
     private function readEnterpriseConfigBool(string $key, bool $default): bool

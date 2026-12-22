@@ -7,6 +7,7 @@ namespace Eidos\Forms\Forms;
 use Closure;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\SubmissionStepContract;
+use Eidos\Forms\Destinations\Destination;
 use Eidos\Forms\Enums\ActionPosition;
 use Eidos\Forms\Enums\ClearWhenHidden;
 use Eidos\Forms\Enums\Density;
@@ -102,7 +103,7 @@ final class FormConfig
 
     protected ClearWhenHidden $clearWhenHidden = ClearWhenHidden::OnSubmit;
 
-    protected ?string $timezone = null;
+    protected string|Closure|null $timezone = null;
 
     protected string $fallbackTimezone = 'UTC';
 
@@ -199,6 +200,9 @@ final class FormConfig
 
     /** @var list<array{driver: string, config: array<string, mixed>}> */
     protected array $destinations = [];
+
+    /** @var list<Destination> */
+    protected array $outboundDestinations = [];
 
     protected bool $optimisticLockEnabled = true;
 
@@ -533,8 +537,15 @@ final class FormConfig
     public function destinations(array $destinations): static
     {
         $this->destinations = [];
+        $this->outboundDestinations = [];
 
         foreach ($destinations as $key => $value) {
+            if ($value instanceof Destination) {
+                $this->outboundDestinations[] = $value;
+
+                continue;
+            }
+
             if (is_string($key) && is_array($value)) {
                 /** @var array<string, mixed> $config */
                 $config = $value;
@@ -561,6 +572,14 @@ final class FormConfig
         }
 
         return $this;
+    }
+
+    /**
+     * @return list<Destination>
+     */
+    public function getOutboundDestinations(): array
+    {
+        return $this->outboundDestinations;
     }
 
     public function revisions(bool $enabled = true, ?int $maxPerSubject = null): static
@@ -904,9 +923,9 @@ final class FormConfig
         return $this;
     }
 
-    public function timezone(?string $timezone): static
+    public function timezone(string|Closure|null $timezone): static
     {
-        $this->timezone = $timezone !== '' ? $timezone : null;
+        $this->timezone = is_string($timezone) ? ($timezone !== '' ? $timezone : null) : $timezone;
 
         return $this;
     }
@@ -1090,6 +1109,12 @@ final class FormConfig
 
     public function getTimezone(): string
     {
+        if ($this->timezone instanceof Closure) {
+            $resolved = ($this->timezone)();
+
+            return is_string($resolved) && trim($resolved) !== '' ? trim($resolved) : $this->fallbackTimezone;
+        }
+
         return $this->timezone ?? $this->fallbackTimezone;
     }
 

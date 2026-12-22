@@ -36,6 +36,8 @@ use Eidos\Forms\Drivers\Draft\DraftRecord;
 use Eidos\Forms\Drivers\Schema\PhpSchemaDriver;
 use Eidos\Forms\Duplicates\DuplicateCheck;
 use Eidos\Forms\Duplicates\DuplicateDetectionService;
+use Eidos\Forms\Engine\DependencyGraphCompiler;
+use Eidos\Forms\Engine\Engine;
 use Eidos\Forms\Enums\ClearWhenHidden;
 use Eidos\Forms\Enums\Density;
 use Eidos\Forms\Enums\FormLayout;
@@ -47,6 +49,7 @@ use Eidos\Forms\Exceptions\FormulaException;
 use Eidos\Forms\Fields\AbstractDisplayElement;
 use Eidos\Forms\Fields\AbstractField;
 use Eidos\Forms\Fields\AbstractOptionField;
+use Eidos\Forms\Fields\Calculated;
 use Eidos\Forms\Fields\DatePicker;
 use Eidos\Forms\Fields\DateRangePicker;
 use Eidos\Forms\Fields\DateTimePicker;
@@ -63,6 +66,8 @@ use Eidos\Forms\Layouts\Block;
 use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
+use Eidos\Forms\Logic\ContextVariableResolver;
+use Eidos\Forms\Logic\ServerConditionDefinition;
 use Eidos\Forms\Moderation\FieldModerationConfig;
 use Eidos\Forms\Persistence\EloquentPersister;
 use Eidos\Forms\Persistence\OptimisticLockGuard;
@@ -73,6 +78,7 @@ use Eidos\Forms\Privacy\Masking\RevealReason;
 use Eidos\Forms\Privacy\Masking\RevealService;
 use Eidos\Forms\Privacy\PrivacyDefaultsResolver;
 use Eidos\Forms\Privacy\PrivacySchemaWalker;
+use Eidos\Forms\Resume\GuestResumeService;
 use Eidos\Forms\Security\InertiaHistoryEncryptor;
 use Eidos\Forms\Security\SpamGuard;
 use Eidos\Forms\Support\CapabilityAllowlistCollector;
@@ -85,6 +91,7 @@ use Eidos\Forms\Support\PathResolver;
 use Eidos\Forms\Support\SchemaDefinitionResolver;
 use Eidos\Forms\Support\SchemaHasher;
 use Eidos\Forms\Support\TenantContext;
+use Eidos\Forms\Validation\NativeConstraintCompiler;
 use Eidos\Forms\Verification\FieldVerificationConfig;
 use Eidos\Forms\Verification\VerificationService;
 use Illuminate\Container\Container as IlluminateContainer;
@@ -578,6 +585,46 @@ final class SchemaSerializer
             $tokenMeta['activeDraftId'] = $activeDraftId;
         }
 
+        $tokenTz = null;
+        $tokenVars = null;
+        $tokenVarsHash = null;
+        $contextDefs = $config->getContextVariables();
+        $userExposure = $config->getExposeUser();
+        $resolvedVariables = null;
+
+        if ($contextDefs !== [] || $userExposure !== []) {
+            $variableResolver = $this->container->bound(ContextVariableResolver::class)
+                ? $this->container->make(ContextVariableResolver::class)
+                : new ContextVariableResolver;
+            $rawAllowlist = $this->container->bound('config')
+                ? $this->container->make('config')->get('form-builder.logic.context_variables.expose_user_allowlist', [])
+                : [];
+            $globalAllowlist = [];
+            if (is_array($rawAllowlist)) {
+                foreach ($rawAllowlist as $item) {
+                    if (is_string($item) && trim($item) !== '') {
+                        $globalAllowlist[] = trim($item);
+                    }
+                }
+            }
+
+            $viewer = $request?->user();
+            $resolvedVariables = $variableResolver->resolveAll(
+                formKey: $formId,
+                contextDefinitions: $contextDefs,
+                userExposure: $userExposure,
+                request: $request,
+                user: $viewer instanceof Authenticatable ? $viewer : null,
+                globalUserAllowlist: $globalAllowlist,
+            );
+            $tokenTz = $config->getTimezone();
+            $tokenVars = [
+                'context' => $resolvedVariables['context'],
+                'user' => $resolvedVariables['user'],
+            ];
+            $tokenVarsHash = hash('sha256', json_encode($tokenVars, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
+        }
+
         $contextToken = ContextSigner::issue(new ContextTokenPayload(
             v: 1,
             purpose: 'form',
@@ -597,8 +644,11 @@ final class SchemaSerializer
             meta: $tokenMeta,
             allowedLookups: $allowlists['allowedLookups'],
             allowedCreateForms: $allowlists['allowedCreateForms'],
+            tz: $tokenTz,
             authHash: $authHash,
             invitationId: $invitationId,
+            vars: $tokenVars,
+            varsHash: $tokenVarsHash,
         ));
 
         $payload = [
@@ -643,6 +693,7 @@ final class SchemaSerializer
                 'endpoint' => $config->getValidateEndpoint(),
                 'debounceMs' => $config->getValidationDebounceMs(),
                 'softMode' => $config->getSoftValidationMode()->value,
+                'validationMode' => $config->getNativeConstraintsMode()->value,
             ],
             'autosave' => [
                 'enabled' => $config->autosaveEnabled(),
@@ -680,6 +731,76 @@ final class SchemaSerializer
         ];
 
         $sensitivePaths = $this->collectEffectiveSensitivePaths($rawNodes, $config);
+
+        $engineVersion = $this->container->bound('config')
+            ? (int) $this->container->make('config')->get('form-builder.logic.engine_version', Engine::VERSION)
+            : Engine::VERSION;
+        $engineLocale = $this->container->bound('translator')
+            ? (string) $this->container->make('translator')->getLocale()
+            : 'en';
+        $payload['engine'] = [
+            'version' => $engineVersion,
+            'timezone' => $config->getTimezone(),
+            'locale' => $engineLocale !== '' ? $engineLocale : 'en',
+            'serverNow' => CarbonImmutable::now('UTC')->format('Y-m-d\TH:i:s.v\Z'),
+            'normalizeStrings' => true,
+        ];
+
+        if ($resolvedVariables !== null) {
+            $payload['variables'] = [
+                'context' => $resolvedVariables['context'] === [] ? new stdClass : $resolvedVariables['context'],
+                'user' => $resolvedVariables['user'],
+            ];
+        }
+
+        $clientLookupTables = [];
+        foreach ($config->getLookupTables() as $tableName => $table) {
+            if (! $table->isServerOnly()) {
+                $clientLookupTables[$tableName] = $table->toSchemaArray();
+            }
+        }
+        if ($clientLookupTables !== []) {
+            $payload['lookupTables'] = $clientLookupTables;
+        }
+
+        $serverConditionSpecs = [];
+        $collectedServerConditions = $this->collectVisibleServerConditions($config, $nodes, $authContext);
+        if ($collectedServerConditions !== []) {
+            foreach ($collectedServerConditions as $condKey => $definition) {
+                $serverConditionSpecs[$condKey] = $definition->toSchemaArray();
+            }
+            $payload['serverConditions'] = $serverConditionSpecs;
+            $payload['serverConditionsEndpoint'] = $this->routeUrl($routePrefix, "{$formId}/conditions/evaluate");
+        }
+
+        $dependencyGraph = $this->collectEvaluationDependencies($nodes);
+        if ($dependencyGraph !== []) {
+            $payload['evaluationOrder'] = (new DependencyGraphCompiler)->compile($dependencyGraph);
+        }
+
+        $guestResumeConfig = $config->getGuestResumeConfig();
+        if ($guestResumeConfig !== null) {
+            $boundResume = null;
+            if ($request !== null && $request->hasSession() && $this->container->bound(GuestResumeService::class)) {
+                $resolvedBound = $this->container->make(GuestResumeService::class)->resolveBoundResume(
+                    formKey: $formId,
+                    session: $request->session(),
+                    tenantId: $tenantId !== null ? (string) $tenantId : null,
+                );
+                if ($resolvedBound !== null && ! $resolvedBound['superseded'] && $resolvedBound['resume']->isActive()) {
+                    $boundResume = [
+                        'maskedEmail' => GuestResumeService::maskEmail($resolvedBound['resume']->email),
+                        'expiresAt' => $resolvedBound['resume']->expires_at->setTimezone('UTC')->format('Y-m-d\TH:i:s\Z'),
+                    ];
+                }
+            }
+
+            $payload['guestResume'] = $guestResumeConfig->toSchemaArray(
+                endpoint: $this->routeUrl($routePrefix, "{$formId}/resume-links"),
+                resendEndpoint: $this->routeUrl($routePrefix, "{$formId}/resume-links/resend"),
+                bound: $boundResume,
+            );
+        }
 
         if ($request !== null) {
             $payload['session'] = $this->serializeSessionSchema(
@@ -1923,6 +2044,10 @@ final class SchemaSerializer
                     if (! $containerCanEdit) {
                         $serializedContainer['readonly'] = true;
                     }
+                    $countFrom = $node->getCountFrom();
+                    if ($countFrom !== null) {
+                        $serializedContainer['countFrom'] = $countFrom;
+                    }
 
                     $serialized[] = $this->normalizeEmptyProps($serializedContainer);
 
@@ -2104,9 +2229,31 @@ final class SchemaSerializer
                     }
                 }
 
-                $serializedField['formula'] = $this->serializeFieldFormula($node, $trackingPath, $compiledFormulaAsts);
-                if ($serializedField['formula'] !== null) {
-                    $serializedField['readonly'] = true;
+                if (! $node instanceof Calculated) {
+                    $serializedField['formula'] = $this->serializeFieldFormula($node, $trackingPath, $compiledFormulaAsts);
+                    if ($serializedField['formula'] !== null) {
+                        $serializedField['readonly'] = true;
+                    }
+                }
+
+                if ($node instanceof AbstractField && ! $node instanceof Calculated) {
+                    $nativeCompiler = $this->container->bound(NativeConstraintCompiler::class)
+                        ? $this->container->make(NativeConstraintCompiler::class)
+                        : new NativeConstraintCompiler;
+                    $nativeAttrs = $nativeCompiler->compile(
+                        field: $node,
+                        state: $initialValues,
+                        mode: $node->getNativeConstraintModeOverride() ?? $config->getNativeConstraintsMode(),
+                        autocompleteHeuristics: $config->usesAutocompleteHeuristics(),
+                        timezone: $config->getTimezone(),
+                        explicit: $node->getNativeConstraints(),
+                        except: $node->getNativeConstraintsExcept(),
+                        hasDynamicRequired: $node->getRequiredCondition() !== null,
+                        isMultipleFile: $node instanceof FileUpload && $node->isMultiple(),
+                    );
+                    if ($nativeAttrs !== []) {
+                        $serializedField['native'] = $nativeAttrs;
+                    }
                 }
 
                 $serializedField['defaultFrom'] = $this->serializeFieldDefaultFrom($node, $trackingPath, $compiledFormulaAsts);
@@ -5112,6 +5259,101 @@ final class SchemaSerializer
         return is_int($value) && $value > 0
             ? $value
             : (is_numeric($value) && (int) $value > 0 ? (int) $value : $default);
+    }
+
+    /**
+     * Collect visible ServerConditionDefinition instances declared on form config or visible nodes.
+     *
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $authContext
+     * @return array<string, ServerConditionDefinition>
+     */
+    private function collectVisibleServerConditions(FormConfig $config, array $nodes, array $authContext): array
+    {
+        $definitions = $config->getServerConditions();
+
+        $walk = static function (array $items, bool $ancestorCanSee) use (&$walk, $authContext, &$definitions): void {
+            foreach ($items as $node) {
+                $canSee = $ancestorCanSee && CapabilityAllowlistCollector::nodeCanBeSeen($node, $authContext);
+                if (! $canSee) {
+                    continue;
+                }
+
+                if ($node instanceof AbstractField || $node instanceof AbstractDisplayElement) {
+                    foreach ($node->getServerConditions() as $def) {
+                        $definitions[$def->key] = $def;
+                    }
+                }
+
+                if ($node instanceof BlockBuilder) {
+                    foreach ($node->getBlocks() as $block) {
+                        $walk($block->getSchema(), $block->canBeSeen($authContext));
+                    }
+                } elseif ($node instanceof Repeater) {
+                    $walk([...$node->getChildren(), ...$node->getPivotSchema()], true);
+                } elseif ($node instanceof ContainerContract) {
+                    $walk($node->getChildren(), true);
+                }
+            }
+        };
+
+        $walk($nodes, true);
+
+        return $definitions;
+    }
+
+    /**
+     * Build a template-path dependency graph for visibility conditions and Calculated fields.
+     *
+     * @param  list<NodeContract>  $nodes
+     * @return array<string, list<string>>
+     */
+    private function collectEvaluationDependencies(array $nodes): array
+    {
+        $graph = [];
+
+        $walk = static function (array $items, ?string $prefix) use (&$walk, &$graph): void {
+            foreach ($items as $node) {
+                if ($node instanceof Repeater) {
+                    $repeaterPath = $prefix !== null && $prefix !== '' ? "{$prefix}.{$node->getName()}" : $node->getName();
+                    $walk([...$node->getChildren(), ...$node->getPivotSchema()], "{$repeaterPath}.*");
+
+                    continue;
+                }
+
+                if ($node instanceof ContainerContract) {
+                    $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                    $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
+                        ? ($prefix !== null && $prefix !== '' ? "{$prefix}.{$groupPrefix}" : $groupPrefix)
+                        : $prefix;
+                    $walk($node->getChildren(), $nextPrefix);
+
+                    continue;
+                }
+
+                if ($node instanceof AbstractField || $node instanceof AbstractDisplayElement) {
+                    $path = $prefix !== null && $prefix !== '' ? "{$prefix}.{$node->getName()}" : $node->getName();
+                    $deps = [];
+
+                    $vis = $node->getVisibleCondition();
+                    if ($vis instanceof Condition) {
+                        $deps = [...$deps, ...$vis->getDependencies()];
+                    }
+
+                    if ($node instanceof Calculated) {
+                        $deps = [...$deps, ...$node->getDependsOn()];
+                    }
+
+                    if ($deps !== []) {
+                        $graph[$path] = array_values(array_unique($deps));
+                    }
+                }
+            }
+        };
+
+        $walk($nodes, null);
+
+        return $graph;
     }
 
     private function readConfigBool(string $key, bool $default): bool

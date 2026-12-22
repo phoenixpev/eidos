@@ -8,8 +8,11 @@ use Closure;
 use Eidos\Forms\Conditions\Condition;
 use Eidos\Forms\Conditions\ConditionEvaluator;
 use Eidos\Forms\Conditions\HiddenStateCleaner;
+use Eidos\Forms\Contracts\ServerConditionContract;
 use Eidos\Forms\DataProviders\OptionItem;
 use Eidos\Forms\Enums\ClearWhenHidden;
+use Eidos\Forms\Logic\ServerConditionDefinition;
+use Eidos\Forms\Logic\ServerConditionPending;
 use stdClass;
 
 trait HasConditions
@@ -25,6 +28,9 @@ trait HasConditions
     protected Condition|Closure|bool|null $requiredCondition = null;
 
     protected ?Condition $fetchCondition = null;
+
+    /** @var array<string, ServerConditionDefinition> */
+    protected array $serverConditions = [];
 
     /** @var list<array{when: Condition, attributes: array<string, mixed>}> */
     protected array $overrides = [];
@@ -101,6 +107,103 @@ trait HasConditions
             : $condition;
 
         return $this;
+    }
+
+    /**
+     * @param  Closure|class-string<ServerConditionContract>|ServerConditionContract  $handler
+     * @param  list<string>  $dependsOn
+     */
+    public function visibleWhenServer(
+        string $key,
+        Closure|string|ServerConditionContract $handler,
+        array $dependsOn = [],
+        int $debounceMs = 300,
+        ServerConditionPending|string $pending = ServerConditionPending::KeepLast,
+        ?int $cacheFor = null,
+        ?string $scope = null,
+    ): static {
+        $resolvedPending = $pending instanceof ServerConditionPending
+            ? $pending
+            : ServerConditionPending::from($pending);
+        $targetPath = $this->getPath();
+
+        $this->serverConditions[$key] = new ServerConditionDefinition(
+            key: $key,
+            handler: $handler,
+            dependsOn: $dependsOn,
+            debounceMs: max(0, $debounceMs),
+            pending: $resolvedPending,
+            cacheFor: $cacheFor,
+            scope: $scope,
+            targetPath: $targetPath !== '' ? $targetPath : null,
+        );
+
+        $serverCond = Condition::server($key);
+        $this->visibleCondition = $this->visibleCondition instanceof Condition
+            ? Condition::and($this->visibleCondition, $serverCond)
+            : $serverCond;
+
+        return $this;
+    }
+
+    /**
+     * @param  Closure|class-string<ServerConditionContract>|ServerConditionContract  $handler
+     * @param  list<string>  $dependsOn
+     */
+    public function requiredWhenServer(
+        string $key,
+        Closure|string|ServerConditionContract $handler,
+        array $dependsOn = [],
+        int $debounceMs = 300,
+        ServerConditionPending|string $pending = ServerConditionPending::KeepLast,
+        ?int $cacheFor = null,
+        ?string $scope = null,
+    ): static {
+        $resolvedPending = $pending instanceof ServerConditionPending
+            ? $pending
+            : ServerConditionPending::from($pending);
+        $targetPath = $this->getPath();
+
+        $this->serverConditions[$key] = new ServerConditionDefinition(
+            key: $key,
+            handler: $handler,
+            dependsOn: $dependsOn,
+            debounceMs: max(0, $debounceMs),
+            pending: $resolvedPending,
+            cacheFor: $cacheFor,
+            scope: $scope,
+            targetPath: $targetPath !== '' ? $targetPath : null,
+        );
+
+        $serverCond = Condition::server($key);
+        $this->requiredCondition = $this->requiredCondition instanceof Condition
+            ? Condition::and($this->requiredCondition, $serverCond)
+            : $serverCond;
+
+        return $this;
+    }
+
+    /**
+     * @return list<ServerConditionDefinition>
+     */
+    public function getServerConditions(): array
+    {
+        return array_values($this->serverConditions);
+    }
+
+    public function getVisibleCondition(): Condition|Closure|bool|null
+    {
+        return $this->visibleCondition;
+    }
+
+    public function getHiddenCondition(): Condition|Closure|bool|null
+    {
+        return $this->hiddenCondition;
+    }
+
+    public function getRequiredCondition(): Condition|Closure|bool|null
+    {
+        return $this->requiredCondition;
     }
 
     /**

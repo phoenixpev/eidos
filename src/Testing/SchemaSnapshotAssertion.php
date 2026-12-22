@@ -23,6 +23,7 @@ final class SchemaSnapshotAssertion
         'created_at' => '<timestamp>',
         'updated_at' => '<timestamp>',
         'timestamp' => '<timestamp>',
+        'serverNow' => '<timestamp>',
     ];
 
     /**

@@ -18,6 +18,11 @@ use Eidos\Forms\Contracts\DraftDriverContract;
 use Eidos\Forms\Contracts\FormPluginContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\OptionProviderContract;
+use Eidos\Forms\Destinations\Connections\ConnectionManager;
+use Eidos\Forms\Destinations\DeliveryResponseClassifier;
+use Eidos\Forms\Destinations\DeliveryService;
+use Eidos\Forms\Destinations\DestinationDispatcher;
+use Eidos\Forms\Destinations\DestinationRegistry;
 use Eidos\Forms\Drivers\Autosave\AutosaveManager;
 use Eidos\Forms\Drivers\BotDetection\BotDetectionManager;
 use Eidos\Forms\Drivers\Destination\DestinationManager;
@@ -33,10 +38,17 @@ use Eidos\Forms\Duplicates\DuplicateDetectionService;
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\Forms\AbstractForm;
+use Eidos\Forms\Logic\ContextVariableResolver;
+use Eidos\Forms\Logic\FunctionRegistry;
+use Eidos\Forms\Logic\ServerConditionEvaluator;
 use Eidos\Forms\Moderation\ModerationService;
+use Eidos\Forms\Notifications\Models\FormNotificationSuppression;
+use Eidos\Forms\Notifications\NotificationDispatcher;
+use Eidos\Forms\Notifications\SuppressionList;
 use Eidos\Forms\Persistence\Media\MediaAdapterManager;
 use Eidos\Forms\Plugins\PluginRegistry;
 use Eidos\Forms\Privacy\PrivacyManager;
+use Eidos\Forms\Resume\GuestResumeService;
 use Eidos\Forms\Scanning\FileScannerManager;
 use Eidos\Forms\Submissions\SubmissionIndexer;
 use Eidos\Forms\Submissions\SubmissionQuery;
@@ -113,6 +125,9 @@ final class FormBuilderRegistry
     /** @var array<string, Closure> */
     private array $moderators = [];
 
+    /** @var array<string, Closure> */
+    private array $connectionProviders = [];
+
     private ?PluginRegistry $fallbackPluginRegistry = null;
 
     private ?Closure $tenantResolver = null;
@@ -120,6 +135,12 @@ final class FormBuilderRegistry
     private ?Closure $jobTenantInitializer = null;
 
     private ?Closure $presenceChannelAuthorizer = null;
+
+    private ?Closure $notificationRecipientFilter = null;
+
+    private ?Closure $mailerResolver = null;
+
+    private ?Closure $deliveryResponseClassifier = null;
 
     public function __construct(?Container $container = null)
     {
@@ -785,6 +806,172 @@ final class FormBuilderRegistry
         $driver = $this->destinationManager()->driver($name);
 
         return $driver;
+    }
+
+    public function registerConnectionProvider(string $driver, Closure $callback): self
+    {
+        if (trim($driver) === '') {
+            throw new \InvalidArgumentException('Connection provider driver name cannot be empty.');
+        }
+
+        $this->connectionProviders[$driver] = $callback;
+
+        if ($this->container->resolved(ConnectionManager::class)) {
+            $this->container->make(ConnectionManager::class)->extend($driver, $callback);
+        }
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function getConnectionProviders(): array
+    {
+        return $this->connectionProviders;
+    }
+
+    public function classifyDeliveryResponseUsing(?Closure $callback): self
+    {
+        $this->deliveryResponseClassifier = $callback;
+
+        if ($this->container->resolved(DeliveryResponseClassifier::class)) {
+            $this->container->forgetInstance(DeliveryResponseClassifier::class);
+        }
+        if ($this->container->resolved(DeliveryService::class)) {
+            $this->container->forgetInstance(DeliveryService::class);
+        }
+        if ($this->container->resolved(DestinationDispatcher::class)) {
+            $this->container->forgetInstance(DestinationDispatcher::class);
+        }
+
+        return $this;
+    }
+
+    public function getDeliveryResponseClassifier(): ?Closure
+    {
+        return $this->deliveryResponseClassifier;
+    }
+
+    public function notificationRecipientsUsing(?Closure $callback): self
+    {
+        $this->notificationRecipientFilter = $callback;
+
+        if ($this->container->resolved(NotificationDispatcher::class)) {
+            $this->container->make(NotificationDispatcher::class)->setRecipientFilter($callback);
+        }
+
+        return $this;
+    }
+
+    public function getNotificationRecipientFilter(): ?Closure
+    {
+        return $this->notificationRecipientFilter;
+    }
+
+    public function mailerUsing(?Closure $callback): self
+    {
+        $this->mailerResolver = $callback;
+
+        if ($this->container->resolved(NotificationDispatcher::class)) {
+            $this->container->make(NotificationDispatcher::class)->setMailerResolver($callback);
+        }
+
+        return $this;
+    }
+
+    public function getMailerResolver(): ?Closure
+    {
+        return $this->mailerResolver;
+    }
+
+    public function suppress(
+        string $email,
+        string $reason,
+        string $scope = FormNotificationSuppression::SCOPE_ALL,
+        int|string|null $tenantId = null,
+    ): FormNotificationSuppression {
+        $resolvedTenant = $tenantId !== null
+            ? TenantContext::normalize($tenantId)
+            : $this->resolveTenantContext()->resolveNormalized($this->resolveCurrentRequest(), enforceStrict: false);
+
+        return $this->suppressionList()->suppress(
+            email: $email,
+            reason: $reason,
+            scope: $scope,
+            tenantId: $resolvedTenant,
+        );
+    }
+
+    /**
+     * Execute a callback under a temporary tenant identifier override, always restoring the prior resolver.
+     *
+     * @template TReturn
+     *
+     * @param  Closure(): TReturn  $callback
+     * @return TReturn
+     */
+    public function withinTenant(int|string|null $tenantId, Closure $callback): mixed
+    {
+        $normalized = TenantContext::normalize($tenantId);
+        $previous = $this->tenantResolver;
+        $this->tenantResolver = static fn (?Request $request = null): ?string => $normalized;
+
+        try {
+            return $callback();
+        } finally {
+            $this->tenantResolver = $previous;
+        }
+    }
+
+    public function destinationRegistry(): DestinationRegistry
+    {
+        return $this->container->make(DestinationRegistry::class);
+    }
+
+    public function destinationDispatcher(): DestinationDispatcher
+    {
+        return $this->container->make(DestinationDispatcher::class);
+    }
+
+    public function connectionManager(): ConnectionManager
+    {
+        return $this->container->make(ConnectionManager::class);
+    }
+
+    public function deliveryService(): DeliveryService
+    {
+        return $this->container->make(DeliveryService::class);
+    }
+
+    public function guestResumeService(): GuestResumeService
+    {
+        return $this->container->make(GuestResumeService::class);
+    }
+
+    public function notificationDispatcher(): NotificationDispatcher
+    {
+        return $this->container->make(NotificationDispatcher::class);
+    }
+
+    public function suppressionList(): SuppressionList
+    {
+        return $this->container->make(SuppressionList::class);
+    }
+
+    public function contextVariableResolver(): ContextVariableResolver
+    {
+        return $this->container->make(ContextVariableResolver::class);
+    }
+
+    public function serverConditionEvaluator(): ServerConditionEvaluator
+    {
+        return $this->container->make(ServerConditionEvaluator::class);
+    }
+
+    public function functionRegistry(): FunctionRegistry
+    {
+        return $this->container->make(FunctionRegistry::class);
     }
 
     public function resolveTenantUsing(?Closure $callback): self

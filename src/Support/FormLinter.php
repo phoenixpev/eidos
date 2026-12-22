@@ -17,6 +17,7 @@ use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\OptionProviderContract;
 use Eidos\Forms\Contracts\PiiCategoryContract;
 use Eidos\Forms\Contracts\ProvidesLintChecks;
+use Eidos\Forms\Destinations\Mapping\DestinationLinter;
 use Eidos\Forms\Drivers\Sms\SmsManager;
 use Eidos\Forms\Duplicates\DuplicateCheck;
 use Eidos\Forms\Duplicates\Matcher;
@@ -27,8 +28,10 @@ use Eidos\Forms\Exceptions\InvalidInboxProjectionException;
 use Eidos\Forms\Fields\AbstractDisplayElement;
 use Eidos\Forms\Fields\AbstractField;
 use Eidos\Forms\Fields\AbstractOptionField;
+use Eidos\Forms\Fields\Calculated;
 use Eidos\Forms\Fields\DateRangePicker;
 use Eidos\Forms\Fields\FileUpload;
+use Eidos\Forms\Fields\OtpInput;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
 use Eidos\Forms\Formulas\FormulaParser;
@@ -38,6 +41,9 @@ use Eidos\Forms\Layouts\Columns;
 use Eidos\Forms\Layouts\Grid;
 use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
+use Eidos\Forms\Logic\FunctionRegistry;
+use Eidos\Forms\Logic\LogicLinter;
+use Eidos\Forms\Logic\ServerConditionDefinition;
 use Eidos\Forms\Moderation\FieldModerationConfig;
 use Eidos\Forms\Privacy\PrivacyDefaultsResolver;
 use Eidos\Forms\Privacy\Sensitivity;
@@ -46,6 +52,7 @@ use Eidos\Forms\Verification\FieldVerificationConfig;
 use Eidos\Forms\Verification\SmsVerificationChannel;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
+use Illuminate\Database\Eloquent\Model;
 use InvalidArgumentException;
 use ReflectionClass;
 use ReflectionObject;
@@ -283,6 +290,8 @@ final class FormLinter
         $this->lintBotDetectionConfig($formKey, $config, $diagnostics);
         $this->lintAccessConfig($formKey, $config, $collectedNodes, $diagnostics);
         $this->lintFieldSafetyAndPrivacy($formKey, $config, $collectedNodes, $diagnostics);
+        $this->lintOutboundDestinations($form, $config, $diagnostics);
+        $this->lintEnterpriseLogic($config, $collectedNodes, $scopes, $diagnostics);
 
         $errors = 0;
         $warnings = 0;
@@ -2163,7 +2172,189 @@ final class FormLinter
         }
     }
 
-    private function readLinterConfig(string $key, mixed $default): mixed
+    /**
+     * Delegate E03 destination checks to DestinationLinter.
+     *
+     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>|stdClass}>  $diagnostics
+     */
+    private function lintOutboundDestinations(AbstractForm $form, FormConfig $config, array &$diagnostics): void
+    {
+        $outbound = $config->getOutboundDestinations();
+        if ($outbound === []) {
+            return;
+        }
+
+        $linter = new DestinationLinter(formulaParser: $this->formulaParser);
+        foreach ($linter->lint($form, $outbound) as $issue) {
+            $diagnostics[] = $issue;
+        }
+    }
+
+    /**
+     * Delegate E10 logic checks (quantifiers, variables, server conditions, lookups, Calculated, native regex) to LogicLinter.
+     *
+     * @param  list<array{scopeId: string, path: string, graphId: string, node: NodeContract, ancestorHasRestrictedCanSee: bool, inheritedPiiCategories: list<PiiCategoryContract>, inheritedNotPii: bool}>  $collectedNodes
+     * @param  array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, array{typeKey: string, dataKey: string, blockScopeIds: list<string>}>}>  $scopes
+     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>|stdClass}>  $diagnostics
+     */
+    private function lintEnterpriseLogic(
+        FormConfig $config,
+        array $collectedNodes,
+        array $scopes,
+        array &$diagnostics,
+    ): void {
+        /** @var array<string, array{minItems: int|null}> $repeaters */
+        $repeaters = [];
+        /** @var array<string, Condition> $requiredConditions */
+        $requiredConditions = [];
+        /** @var array<string, Condition> $visibleConditions */
+        $visibleConditions = [];
+        /** @var array<string, string> $formulas */
+        $formulas = [];
+        /** @var array<string, bool> $formulaServerOnly */
+        $formulaServerOnly = [];
+        /** @var array<string, ServerConditionDefinition> $serverConditions */
+        $serverConditions = $config->getServerConditions();
+        /** @var list<string> $redactedRegexFields */
+        $redactedRegexFields = [];
+        /** @var array<string, true> $knownReferences */
+        $knownReferences = [];
+
+        foreach ($scopes as $scope) {
+            foreach (array_keys($scope['dataPaths']) as $dataPath) {
+                $knownReferences[$dataPath] = true;
+            }
+        }
+
+        $contextDefs = $config->getContextVariables();
+        $contextKeys = [];
+        foreach (array_keys($contextDefs) as $key) {
+            $contextKeys[] = $key;
+            $knownReferences['$context.'.$key] = true;
+        }
+
+        $userExposure = $config->getExposeUser();
+        $userKeys = [];
+        foreach ($userExposure as $key => $source) {
+            $resolvedKey = is_string($key) ? $key : (is_string($source) ? $source : '');
+            if ($resolvedKey !== '') {
+                $userKeys[] = $resolvedKey;
+                $knownReferences['$user.'.$resolvedKey] = true;
+            }
+        }
+
+        foreach ($collectedNodes as $entry) {
+            $node = $entry['node'];
+            $path = $entry['path'];
+
+            if ($node instanceof Repeater) {
+                $repeaters[$path] = ['minItems' => $node->getMinItems()];
+            }
+
+            if ($node instanceof AbstractField || $node instanceof AbstractDisplayElement) {
+                $visCond = $node->getVisibleCondition();
+                if ($visCond instanceof Condition) {
+                    $visibleConditions[$path] = $visCond;
+                }
+
+                foreach ($node->getServerConditions() as $def) {
+                    $serverConditions[$def->key] = $def;
+                }
+            } elseif ($node instanceof AbstractContainer) {
+                $visCond = $this->readProperty($node, 'visibleCondition');
+                if ($visCond instanceof Condition) {
+                    $visibleConditions[$path] = $visCond;
+                }
+            }
+
+            if ($node instanceof AbstractField) {
+                $reqCond = $node->getRequiredCondition();
+                if ($reqCond instanceof Condition) {
+                    $requiredConditions[$path] = $reqCond;
+                }
+
+                if ($node instanceof Calculated && $node->getFormula() !== null && $node->getFormula() !== '') {
+                    $formulas[$path] = $node->getFormula();
+                    $formulaServerOnly[$path] = $node->isServerOnly();
+                }
+
+                if ($node->isRedacted() && ! $node instanceof OtpInput) {
+                    foreach ($node->getRules([]) as $rule) {
+                        if (is_string($rule) && str_starts_with(strtolower($rule), 'regex:')) {
+                            $redactedRegexFields[] = $path;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        $rawClientFunctions = $this->readLinterConfig('form-builder.logic.formulas.client_functions', []);
+        $requiredClientFunctions = [];
+        if (is_array($rawClientFunctions)) {
+            foreach ($rawClientFunctions as $fnName) {
+                if (is_string($fnName) && trim($fnName) !== '') {
+                    $requiredClientFunctions[] = trim($fnName);
+                }
+            }
+        }
+
+        $hasEnterpriseLogic = $formulas !== []
+            || $contextKeys !== []
+            || $userKeys !== []
+            || $serverConditions !== []
+            || $config->getLookupTables() !== []
+            || $redactedRegexFields !== []
+            || $requiredClientFunctions !== []
+            || $repeaters !== [];
+
+        if (! $hasEnterpriseLogic) {
+            return;
+        }
+
+        $container = IlluminateContainer::getInstance();
+        $registry = $container->bound(FunctionRegistry::class)
+            ? $container->make(FunctionRegistry::class)
+            : new FunctionRegistry;
+
+        $isGuestReachable = $config->allowsGuestLinks() || $config->getGuestResumeConfig()?->enabled === true;
+
+        $hiddenUserAttributes = [];
+        if ($userKeys !== []) {
+            $userModel = $this->readLinterConfig('auth.providers.users.model');
+            if (is_string($userModel) && class_exists($userModel) && is_subclass_of($userModel, Model::class)) {
+                $instance = new $userModel;
+                foreach ($instance->getHidden() as $hiddenAttr) {
+                    if ($hiddenAttr !== '') {
+                        $hiddenUserAttributes[] = $hiddenAttr;
+                    }
+                }
+            }
+        }
+
+        $logicLinter = new LogicLinter(formulaParser: $this->formulaParser);
+        foreach ($logicLinter->lint(
+            repeaters: $repeaters,
+            requiredConditions: $requiredConditions,
+            visibleConditions: $visibleConditions,
+            formulas: $formulas,
+            formulaServerOnly: $formulaServerOnly,
+            knownReferences: $knownReferences,
+            contextKeys: $contextKeys,
+            userKeys: $userKeys,
+            hiddenUserAttributes: $hiddenUserAttributes,
+            serverConditions: $serverConditions,
+            isGuestReachable: $isGuestReachable,
+            lookupTables: $config->getLookupTables(),
+            redactedRegexFields: $redactedRegexFields,
+            requiredClientFunctions: $requiredClientFunctions,
+            registry: $registry,
+        ) as $issue) {
+            $diagnostics[] = $issue;
+        }
+    }
+
+    private function readLinterConfig(string $key, mixed $default = null): mixed
     {
         $container = IlluminateContainer::getInstance();
         if (! $container->bound('config')) {

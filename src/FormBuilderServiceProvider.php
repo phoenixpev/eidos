@@ -20,6 +20,8 @@ use Eidos\Forms\Commands\ArchiveSchemasCommand;
 use Eidos\Forms\Commands\BotStatsCommand;
 use Eidos\Forms\Commands\CheckBotDetectionCommand;
 use Eidos\Forms\Commands\CheckFormsCommand;
+use Eidos\Forms\Commands\EngineEvalCommand;
+use Eidos\Forms\Commands\EngineRegistryCommand;
 use Eidos\Forms\Commands\ExportSchemaCommand;
 use Eidos\Forms\Commands\GenerateTypesCommand;
 use Eidos\Forms\Commands\HashPasswordCommand;
@@ -33,7 +35,9 @@ use Eidos\Forms\Commands\PrivacyExportCommand;
 use Eidos\Forms\Commands\PrivacyMapCommand;
 use Eidos\Forms\Commands\PrivacyReindexCommand;
 use Eidos\Forms\Commands\PruneBotStatsCommand;
+use Eidos\Forms\Commands\PruneDestinationsCommand;
 use Eidos\Forms\Commands\PruneDraftsCommand;
+use Eidos\Forms\Commands\PruneNotificationLogsCommand;
 use Eidos\Forms\Commands\PruneSchemaVersionsCommand;
 use Eidos\Forms\Commands\PruneSubmissionsCommand;
 use Eidos\Forms\Commands\PruneTelemetryCommand;
@@ -41,15 +45,33 @@ use Eidos\Forms\Commands\PruneUploadsCommand;
 use Eidos\Forms\Commands\PruneVerificationsCommand;
 use Eidos\Forms\Commands\PublishComponentCommand;
 use Eidos\Forms\Commands\QuarantineCommand;
+use Eidos\Forms\Commands\RotateDestinationSecretCommand;
 use Eidos\Forms\Commands\ScannerHealthCommand;
+use Eidos\Forms\Commands\SweepDestinationsCommand;
 use Eidos\Forms\Compliance\ConsentSnapshotRecorder;
+use Eidos\Forms\Conditions\ConditionEvaluator;
 use Eidos\Forms\Conditions\HiddenStateCleaner;
+use Eidos\Forms\Contracts\DeliveryLoggerContract;
+use Eidos\Forms\Contracts\DnsResolverContract;
+use Eidos\Forms\Contracts\EndpointHealthContract;
 use Eidos\Forms\Contracts\FeatureFlagResolverContract;
 use Eidos\Forms\Contracts\FormPluginContract;
+use Eidos\Forms\Contracts\IdempotencyStoreContract;
 use Eidos\Forms\Contracts\ReferenceGeneratorContract;
 use Eidos\Forms\Contracts\SchemaArchiveContract;
 use Eidos\Forms\Contracts\TempUploadRepositoryContract;
 use Eidos\Forms\Contracts\TenantResolverContract;
+use Eidos\Forms\Destinations\Connections\ConnectionManager;
+use Eidos\Forms\Destinations\DeliveryResponseClassifier;
+use Eidos\Forms\Destinations\DeliveryService;
+use Eidos\Forms\Destinations\DeliveryStatus;
+use Eidos\Forms\Destinations\DestinationDispatcher;
+use Eidos\Forms\Destinations\DestinationEvent;
+use Eidos\Forms\Destinations\DestinationHttpClientFactory;
+use Eidos\Forms\Destinations\DestinationPayloadSnapshot;
+use Eidos\Forms\Destinations\DestinationRegistry;
+use Eidos\Forms\Destinations\EndpointHealthTracker;
+use Eidos\Forms\Destinations\Models\FormWebhookDelivery;
 use Eidos\Forms\Drivers\Autosave\AutosaveManager;
 use Eidos\Forms\Drivers\BotDetection\BotDetectionManager;
 use Eidos\Forms\Drivers\Destination\DestinationManager;
@@ -62,7 +84,10 @@ use Eidos\Forms\Drivers\Sms\SmsManager;
 use Eidos\Forms\Drivers\Spam\SpamManager;
 use Eidos\Forms\Drivers\Telemetry\TelemetryManager;
 use Eidos\Forms\Duplicates\DuplicateDetectionService;
+use Eidos\Forms\Engine\LocaleData;
+use Eidos\Forms\Events\SubjectDataErased;
 use Eidos\Forms\Events\SubmissionDeleted;
+use Eidos\Forms\Events\SubmissionProcessed;
 use Eidos\Forms\Events\SubmissionReceived;
 use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\Export\FormHtmlRenderer;
@@ -72,10 +97,23 @@ use Eidos\Forms\Formulas\FormulaEvaluator;
 use Eidos\Forms\Formulas\FormulaParser;
 use Eidos\Forms\Http\Middleware\HandleFormInvitation;
 use Eidos\Forms\Http\Middleware\VerifyBotDetection;
+use Eidos\Forms\Http\Middleware\VerifyWebhookSignature;
+use Eidos\Forms\Logic\ContextVariableResolver;
+use Eidos\Forms\Logic\FunctionRegistry;
+use Eidos\Forms\Logic\RepeaterCountValidator;
+use Eidos\Forms\Logic\ServerConditionEvaluator;
 use Eidos\Forms\Mcp\McpDraftTool;
 use Eidos\Forms\Mcp\McpFormServer;
 use Eidos\Forms\Mcp\McpToolRegistry;
 use Eidos\Forms\Moderation\ModerationService;
+use Eidos\Forms\Notifications\Channels\SlackWebhookChannel;
+use Eidos\Forms\Notifications\Channels\TeamsWebhookChannel;
+use Eidos\Forms\Notifications\NotificationDispatcher;
+use Eidos\Forms\Notifications\NotificationTrigger;
+use Eidos\Forms\Notifications\ReceiptPdfRenderer;
+use Eidos\Forms\Notifications\SuppressionList;
+use Eidos\Forms\Persistence\CacheIdempotencyStore;
+use Eidos\Forms\Persistence\DatabaseIdempotencyStore;
 use Eidos\Forms\Persistence\DeferredSubmissionStore;
 use Eidos\Forms\Persistence\DtoHydrator;
 use Eidos\Forms\Persistence\EloquentPersister;
@@ -106,7 +144,11 @@ use Eidos\Forms\Privacy\Resources\DraftHandoffsPrivacyResource;
 use Eidos\Forms\Privacy\Resources\DraftsPrivacyResource;
 use Eidos\Forms\Privacy\Resources\DsrRequestsPrivacyResource;
 use Eidos\Forms\Privacy\Resources\FieldAccessLogsPrivacyResource;
+use Eidos\Forms\Privacy\Resources\GuestResumesPrivacyResource;
+use Eidos\Forms\Privacy\Resources\IdempotencyRecordsPrivacyResource;
 use Eidos\Forms\Privacy\Resources\InvitationsPrivacyResource;
+use Eidos\Forms\Privacy\Resources\NotificationLogsPrivacyResource;
+use Eidos\Forms\Privacy\Resources\NotificationSuppressionsPrivacyResource;
 use Eidos\Forms\Privacy\Resources\PartialSubmissionsPrivacyResource;
 use Eidos\Forms\Privacy\Resources\ReviewCommentsPrivacyResource;
 use Eidos\Forms\Privacy\Resources\RevisionsPrivacyResource;
@@ -114,9 +156,12 @@ use Eidos\Forms\Privacy\Resources\SubmissionClaimsPrivacyResource;
 use Eidos\Forms\Privacy\Resources\SubmissionsPrivacyResource;
 use Eidos\Forms\Privacy\Resources\TempUploadsPrivacyResource;
 use Eidos\Forms\Privacy\Resources\VerificationsPrivacyResource;
+use Eidos\Forms\Privacy\Resources\WebhookDeliveriesPrivacyResource;
+use Eidos\Forms\Privacy\Resources\WebhookDeliveryAttemptsPrivacyResource;
 use Eidos\Forms\Privacy\Retention\LegalHoldService;
 use Eidos\Forms\Privacy\Retention\RetentionRunner;
 use Eidos\Forms\Privacy\SubjectIdentifierType;
+use Eidos\Forms\Resume\GuestResumeService;
 use Eidos\Forms\Scanning\FileScannerManager;
 use Eidos\Forms\Scanning\ScanCoordinator;
 use Eidos\Forms\Schema\History\SchemaArchive;
@@ -139,7 +184,10 @@ use Eidos\Forms\Support\SchemaDefinitionResolver;
 use Eidos\Forms\Support\TenantContext;
 use Eidos\Forms\Support\WebhookUrlGuard;
 use Eidos\Forms\Testing\FakeDataGenerator;
+use Eidos\Forms\Testing\Parity\EngineRegistryExporter;
+use Eidos\Forms\Testing\Parity\ParityRunner;
 use Eidos\Forms\Validation\FormValidator;
+use Eidos\Forms\Validation\NativeConstraintCompiler;
 use Eidos\Forms\Validation\SoftValidator;
 use Eidos\Forms\Verification\VerificationManager;
 use Eidos\Forms\Verification\VerificationService;
@@ -148,15 +196,20 @@ use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Debug\ExceptionHandler;
+use Illuminate\Contracts\Events\Dispatcher as EventDispatcher;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Database\ConnectionResolverInterface;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Notifications\ChannelManager;
 use Illuminate\Session\TokenMismatchException;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Manager;
 use Illuminate\Support\ServiceProvider;
+use Psr\Log\LoggerInterface;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
@@ -188,6 +241,11 @@ final class FormBuilderServiceProvider extends ServiceProvider
         'session-keepalive' => '6,1',
         'reveal' => '20,1',
         'privacy-admin' => '30,1',
+        'resume' => '5,1',
+        'resume-consume' => '20,1',
+        'unsubscribe' => '30,1',
+        'integrations-admin' => '60,1',
+        'conditions' => '60,1',
     ];
 
     public function register(): void
@@ -532,7 +590,7 @@ final class FormBuilderServiceProvider extends ServiceProvider
             },
         );
 
-        // Register all 14 built-in privacy resources inside the singleton PrivacyManager factory
+        // Register all 20 built-in privacy resources inside the singleton PrivacyManager factory
         // so resource registrations and custom categories survive Octane scoped resets while
         // individual resources resolve request-scoped drivers and normalizers dynamically.
         $this->app->singleton(
@@ -556,6 +614,12 @@ final class FormBuilderServiceProvider extends ServiceProvider
                     new VerificationsPrivacyResource(container: $app),
                     new FieldAccessLogsPrivacyResource(container: $app),
                     new DsrRequestsPrivacyResource(container: $app),
+                    new GuestResumesPrivacyResource(container: $app),
+                    new NotificationLogsPrivacyResource(container: $app),
+                    new NotificationSuppressionsPrivacyResource(container: $app),
+                    new WebhookDeliveriesPrivacyResource(container: $app),
+                    new WebhookDeliveryAttemptsPrivacyResource(container: $app),
+                    new IdempotencyRecordsPrivacyResource(container: $app),
                 ];
 
                 foreach ($resources as $resource) {
@@ -1052,6 +1116,297 @@ final class FormBuilderServiceProvider extends ServiceProvider
                 );
             },
         );
+
+        // E03 Outbound Destinations, Health Tracking, Connections & Durable Idempotency.
+        $this->app->singleton(
+            DestinationHttpClientFactory::class,
+            static fn (Application $app): DestinationHttpClientFactory => new DestinationHttpClientFactory(
+                dnsResolver: $app->bound(DnsResolverContract::class) ? $app->make(DnsResolverContract::class) : null,
+                urlGuard: $app->make(WebhookUrlGuard::class),
+            ),
+        );
+
+        $this->app->scoped(
+            DeliveryResponseClassifier::class,
+            static function (Application $app): DeliveryResponseClassifier {
+                $custom = $app->bound(FormBuilderRegistry::class)
+                    ? $app->make(FormBuilderRegistry::class)->getDeliveryResponseClassifier()
+                    : null;
+
+                return new DeliveryResponseClassifier($custom);
+            },
+        );
+
+        $this->app->scoped(
+            EndpointHealthTracker::class,
+            static function (Application $app): EndpointHealthTracker {
+                $cache = $app->bound('cache.store') ? $app->make('cache.store') : null;
+
+                return new EndpointHealthTracker($cache instanceof CacheRepository ? $cache : null);
+            },
+        );
+
+        $this->app->scoped(
+            EndpointHealthContract::class,
+            static fn (Application $app): EndpointHealthContract => $app->make(EndpointHealthTracker::class),
+        );
+
+        $this->app->scoped(
+            ConnectionManager::class,
+            static function (Application $app): ConnectionManager {
+                $manager = new ConnectionManager($app);
+
+                if ($app->bound(FormBuilderRegistry::class)) {
+                    foreach ($app->make(FormBuilderRegistry::class)->getConnectionProviders() as $driver => $callback) {
+                        $manager->extend($driver, $callback);
+                    }
+                }
+
+                return $manager;
+            },
+        );
+
+        $this->app->scoped(
+            DestinationRegistry::class,
+            static fn (Application $app): DestinationRegistry => new DestinationRegistry($app),
+        );
+
+        $this->app->scoped(
+            DeliveryService::class,
+            static fn (Application $app): DeliveryService => new DeliveryService(
+                registry: $app->make(DestinationRegistry::class),
+                health: $app->make(EndpointHealthContract::class),
+                classifier: $app->make(DeliveryResponseClassifier::class),
+                httpFactory: $app->make(DestinationHttpClientFactory::class),
+                connectionManager: $app->make(ConnectionManager::class),
+            ),
+        );
+
+        $this->app->scoped(
+            DeliveryLoggerContract::class,
+            static fn (Application $app): DeliveryLoggerContract => $app->make(DeliveryService::class),
+        );
+
+        $this->app->scoped(
+            DestinationDispatcher::class,
+            static fn (Application $app): DestinationDispatcher => new DestinationDispatcher(
+                registry: $app->make(DestinationRegistry::class),
+                deliveryService: $app->make(DeliveryService::class),
+            ),
+        );
+
+        $this->app->scoped(
+            IdempotencyStoreContract::class,
+            static function (Application $app): IdempotencyStoreContract {
+                $config = $app->bound('config') ? $app->make('config') : null;
+                $driver = $config instanceof ConfigRepository
+                    ? $config->get('form-builder.security.idempotency_store', 'cache')
+                    : 'cache';
+
+                if ($driver === 'database') {
+                    $retentionRaw = $config->get('form-builder.integrations.offline.idempotency_retention_hours', 192);
+                    $retentionHours = is_int($retentionRaw) && $retentionRaw >= 1
+                        ? $retentionRaw
+                        : (is_numeric($retentionRaw) && (int) $retentionRaw >= 1 ? (int) $retentionRaw : 192);
+                    $lockRaw = $config->get('form-builder.security.idempotency_lock_seconds', 60);
+                    $lockSeconds = is_int($lockRaw) && $lockRaw >= 1
+                        ? $lockRaw
+                        : (is_numeric($lockRaw) && (int) $lockRaw >= 1 ? (int) $lockRaw : 60);
+
+                    return new DatabaseIdempotencyStore($retentionHours, $lockSeconds);
+                }
+
+                $ttlRaw = $config instanceof ConfigRepository
+                    ? $config->get('form-builder.security.idempotency_ttl_seconds', 86400)
+                    : 86400;
+                $ttlSeconds = is_int($ttlRaw) && $ttlRaw >= 1
+                    ? $ttlRaw
+                    : (is_numeric($ttlRaw) && (int) $ttlRaw >= 1 ? (int) $ttlRaw : 86400);
+                $lockRaw = $config instanceof ConfigRepository
+                    ? $config->get('form-builder.security.idempotency_lock_seconds', 30)
+                    : 30;
+                $lockSeconds = is_int($lockRaw) && $lockRaw >= 1
+                    ? $lockRaw
+                    : (is_numeric($lockRaw) && (int) $lockRaw >= 1 ? (int) $lockRaw : 30);
+                $cache = $app->bound('cache.store') ? $app->make('cache.store') : null;
+
+                return new CacheIdempotencyStore(
+                    cache: $cache instanceof CacheRepository ? $cache : null,
+                    ttlSeconds: $ttlSeconds,
+                    lockSeconds: $lockSeconds,
+                );
+            },
+        );
+
+        // E02 Guest Resume, Conditional Notifications, Receipts & Suppression.
+        $this->app->scoped(
+            SuppressionList::class,
+            static fn (): SuppressionList => new SuppressionList,
+        );
+
+        $this->app->scoped(
+            GuestResumeService::class,
+            static function (Application $app): GuestResumeService {
+                $config = $app->bound('config') ? $app->make('config') : null;
+
+                return new GuestResumeService(
+                    drafts: $app->make(DraftManager::class),
+                    suppressions: $app->make(SuppressionList::class),
+                    config: $config instanceof ConfigRepository ? $config : null,
+                    container: $app,
+                );
+            },
+        );
+
+        $this->app->scoped(
+            ReceiptPdfRenderer::class,
+            static function (Application $app): ReceiptPdfRenderer {
+                $config = $app->bound('config') ? $app->make('config') : null;
+
+                return new ReceiptPdfRenderer(
+                    pdfs: $app->make(PdfManager::class),
+                    htmlRenderer: $app->make(FormHtmlRenderer::class),
+                    config: $config instanceof ConfigRepository ? $config : null,
+                    container: $app,
+                );
+            },
+        );
+
+        $this->app->scoped(
+            NotificationDispatcher::class,
+            static function (Application $app): NotificationDispatcher {
+                $config = $app->bound('config') ? $app->make('config') : null;
+                $dispatcher = new NotificationDispatcher(
+                    suppressions: $app->make(SuppressionList::class),
+                    conditions: new ConditionEvaluator,
+                    config: $config instanceof ConfigRepository ? $config : null,
+                    container: $app,
+                );
+
+                if ($app->bound(FormBuilderRegistry::class)) {
+                    $registry = $app->make(FormBuilderRegistry::class);
+                    $dispatcher->setRecipientFilter($registry->getNotificationRecipientFilter());
+                    $dispatcher->setMailerResolver($registry->getMailerResolver());
+                }
+
+                return $dispatcher;
+            },
+        );
+
+        $this->app->scoped(
+            SlackWebhookChannel::class,
+            static function (Application $app): SlackWebhookChannel {
+                $config = $app->bound('config') ? $app->make('config') : null;
+
+                return new SlackWebhookChannel(
+                    httpFactory: $app->make(DestinationHttpClientFactory::class),
+                    dispatcher: $app->make(DestinationDispatcher::class),
+                    config: $config instanceof ConfigRepository ? $config : null,
+                );
+            },
+        );
+
+        $this->app->scoped(
+            TeamsWebhookChannel::class,
+            static function (Application $app): TeamsWebhookChannel {
+                $config = $app->bound('config') ? $app->make('config') : null;
+
+                return new TeamsWebhookChannel(
+                    httpFactory: $app->make(DestinationHttpClientFactory::class),
+                    dispatcher: $app->make(DestinationDispatcher::class),
+                    config: $config instanceof ConfigRepository ? $config : null,
+                );
+            },
+        );
+
+        // E10 Engine v2, Context Variables, Server Conditions, Native Constraints & Parity Tooling.
+        $this->app->singleton(
+            LocaleData::class,
+            static fn (): LocaleData => LocaleData::default(),
+        );
+
+        $this->app->scoped(
+            FunctionRegistry::class,
+            static fn (): FunctionRegistry => new FunctionRegistry,
+        );
+
+        $this->app->scoped(
+            ContextVariableResolver::class,
+            static function (Application $app): ContextVariableResolver {
+                $config = $app->bound('config') ? $app->make('config') : null;
+                $maxBytesRaw = $config instanceof ConfigRepository
+                    ? $config->get('form-builder.logic.context_variables.max_bytes', ContextVariableResolver::DEFAULT_MAX_BYTES)
+                    : ContextVariableResolver::DEFAULT_MAX_BYTES;
+                $maxBytes = is_int($maxBytesRaw) && $maxBytesRaw >= 1
+                    ? $maxBytesRaw
+                    : (is_numeric($maxBytesRaw) && (int) $maxBytesRaw >= 1 ? (int) $maxBytesRaw : ContextVariableResolver::DEFAULT_MAX_BYTES);
+
+                $maxListRaw = $config instanceof ConfigRepository
+                    ? $config->get('form-builder.logic.context_variables.max_list_items', ContextVariableResolver::DEFAULT_MAX_LIST_ITEMS)
+                    : ContextVariableResolver::DEFAULT_MAX_LIST_ITEMS;
+                $maxListItems = is_int($maxListRaw) && $maxListRaw >= 1
+                    ? $maxListRaw
+                    : (is_numeric($maxListRaw) && (int) $maxListRaw >= 1 ? (int) $maxListRaw : ContextVariableResolver::DEFAULT_MAX_LIST_ITEMS);
+
+                $events = $app->bound('events') ? $app->make('events') : null;
+
+                return new ContextVariableResolver(
+                    events: $events instanceof EventDispatcher ? $events : null,
+                    maxBytes: $maxBytes,
+                    maxListItems: $maxListItems,
+                );
+            },
+        );
+
+        $this->app->scoped(
+            ServerConditionEvaluator::class,
+            static function (Application $app): ServerConditionEvaluator {
+                $config = $app->bound('config') ? $app->make('config') : null;
+                $cache = $app->bound('cache.store') ? $app->make('cache.store') : null;
+                $events = $app->bound('events') ? $app->make('events') : null;
+                $logger = $app->bound(LoggerInterface::class) ? $app->make(LoggerInterface::class) : null;
+
+                $ttlRaw = $config instanceof ConfigRepository
+                    ? $config->get('form-builder.logic.server_conditions.default_cache_ttl', 60)
+                    : 60;
+                $defaultCacheTtl = is_int($ttlRaw) && $ttlRaw >= 0
+                    ? $ttlRaw
+                    : (is_numeric($ttlRaw) && (int) $ttlRaw >= 0 ? (int) $ttlRaw : 60);
+
+                $timeoutRaw = $config instanceof ConfigRepository
+                    ? $config->get('form-builder.logic.server_conditions.timeout_ms', 3000)
+                    : 3000;
+                $timeoutMs = is_int($timeoutRaw) && $timeoutRaw >= 1
+                    ? $timeoutRaw
+                    : (is_numeric($timeoutRaw) && (int) $timeoutRaw >= 1 ? (int) $timeoutRaw : 3000);
+
+                $dispatchEvents = $config instanceof ConfigRepository
+                    && $config->get('form-builder.logic.server_conditions.dispatch_events', false) === true;
+
+                return new ServerConditionEvaluator(
+                    cache: $cache instanceof CacheRepository ? $cache : null,
+                    container: $app,
+                    events: $events instanceof EventDispatcher ? $events : null,
+                    logger: $logger instanceof LoggerInterface ? $logger : null,
+                    defaultCacheTtl: $defaultCacheTtl,
+                    timeoutMs: $timeoutMs,
+                    dispatchEvents: $dispatchEvents,
+                );
+            },
+        );
+
+        $this->app->singleton(NativeConstraintCompiler::class);
+        $this->app->singleton(RepeaterCountValidator::class);
+        $this->app->singleton(EngineRegistryExporter::class);
+
+        $this->app->scoped(
+            ParityRunner::class,
+            static fn (Application $app): ParityRunner => new ParityRunner(
+                formulaEvaluator: $app->make(FormulaEvaluator::class),
+                localeData: $app->make(LocaleData::class),
+                functions: $app->make(FunctionRegistry::class),
+            ),
+        );
     }
 
     public function boot(): void
@@ -1063,6 +1418,7 @@ final class FormBuilderServiceProvider extends ServiceProvider
         });
 
         $this->registerMiddlewareAliases();
+        $this->registerNotificationChannels();
         $this->loadRoutesFrom(__DIR__.'/../routes/form-builder.php');
         $this->loadTranslationsFrom(__DIR__.'/../lang', 'form-builder');
 
@@ -1104,6 +1460,14 @@ final class FormBuilderServiceProvider extends ServiceProvider
                 __DIR__.'/../database/migrations/create_form_retention_actions_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 23).'_create_form_retention_actions_table.php'),
                 __DIR__.'/../database/migrations/create_form_dsr_requests_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 24).'_create_form_dsr_requests_table.php'),
                 __DIR__.'/../database/migrations/create_form_field_access_logs_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 25).'_create_form_field_access_logs_table.php'),
+                __DIR__.'/../database/migrations/create_form_guest_resumes_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 26).'_create_form_guest_resumes_table.php'),
+                __DIR__.'/../database/migrations/create_form_notification_logs_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 27).'_create_form_notification_logs_table.php'),
+                __DIR__.'/../database/migrations/create_form_notification_suppressions_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 28).'_create_form_notification_suppressions_table.php'),
+                __DIR__.'/../database/migrations/create_form_destination_connections_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 29).'_create_form_destination_connections_table.php'),
+                __DIR__.'/../database/migrations/create_form_destination_endpoints_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 30).'_create_form_destination_endpoints_table.php'),
+                __DIR__.'/../database/migrations/create_form_webhook_deliveries_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 31).'_create_form_webhook_deliveries_table.php'),
+                __DIR__.'/../database/migrations/create_form_webhook_delivery_attempts_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 32).'_create_form_webhook_delivery_attempts_table.php'),
+                __DIR__.'/../database/migrations/create_form_idempotency_records_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 33).'_create_form_idempotency_records_table.php'),
             ], 'form-builder-migrations');
 
             $this->publishes([
@@ -1118,7 +1482,7 @@ final class FormBuilderServiceProvider extends ServiceProvider
                 __DIR__.'/../stubs' => $this->app->basePath('stubs/form-builder'),
             ], 'form-builder-stubs');
 
-            $this->commands([
+            $commands = [
                 ApplyRetentionCommand::class,
                 ArchiveSchemasCommand::class,
                 BotStatsCommand::class,
@@ -1137,7 +1501,9 @@ final class FormBuilderServiceProvider extends ServiceProvider
                 PrivacyMapCommand::class,
                 PrivacyReindexCommand::class,
                 PruneBotStatsCommand::class,
+                PruneDestinationsCommand::class,
                 PruneDraftsCommand::class,
+                PruneNotificationLogsCommand::class,
                 PruneSchemaVersionsCommand::class,
                 PruneSubmissionsCommand::class,
                 PruneTelemetryCommand::class,
@@ -1145,8 +1511,17 @@ final class FormBuilderServiceProvider extends ServiceProvider
                 PruneVerificationsCommand::class,
                 PublishComponentCommand::class,
                 QuarantineCommand::class,
+                RotateDestinationSecretCommand::class,
                 ScannerHealthCommand::class,
-            ]);
+                SweepDestinationsCommand::class,
+            ];
+
+            if ($this->app->environment(['local', 'testing'])) {
+                $commands[] = EngineEvalCommand::class;
+                $commands[] = EngineRegistryCommand::class;
+            }
+
+            $this->commands($commands);
         }
     }
 
@@ -1186,6 +1561,17 @@ final class FormBuilderServiceProvider extends ServiceProvider
         $router = $this->app->make('router');
         $router->aliasMiddleware('form-builder.bot', VerifyBotDetection::class);
         $router->aliasMiddleware('form-builder.invitation', HandleFormInvitation::class);
+        $router->aliasMiddleware('form-builder.verify-webhook', VerifyWebhookSignature::class);
+    }
+
+    private function registerNotificationChannels(): void
+    {
+        $app = $this->app;
+
+        Notification::resolved(static function (ChannelManager $channels) use ($app): void {
+            $channels->extend('slack_webhook', static fn (): SlackWebhookChannel => $app->make(SlackWebhookChannel::class));
+            $channels->extend('teams', static fn (): TeamsWebhookChannel => $app->make(TeamsWebhookChannel::class));
+        });
     }
 
     private function registerEventListeners(): void
@@ -1201,6 +1587,120 @@ final class FormBuilderServiceProvider extends ServiceProvider
                     SubmissionsPrivacyResource::RESOURCE_NAME,
                     $submission->id,
                     $submission->tenant_id,
+                );
+            }
+
+            if (Schema::hasTable(FormWebhookDelivery::configuredTable())) {
+                FormWebhookDelivery::query()
+                    ->where('submission_id', $submission->id)
+                    ->whereIn('status', [DeliveryStatus::Pending->value, DeliveryStatus::Retrying->value])
+                    ->update([
+                        'status' => DeliveryStatus::Cancelled->value,
+                        'next_attempt_at' => null,
+                        'completed_at' => now('UTC'),
+                    ]);
+            }
+        });
+
+        Event::listen(SubmissionProcessed::class, static function (SubmissionProcessed $event) use ($app): void {
+            if (! $app->bound(NotificationDispatcher::class) || ! $app->bound(FormBuilderRegistry::class)) {
+                return;
+            }
+
+            $submission = $event->submission;
+            $form = null;
+            $registry = $app->make(FormBuilderRegistry::class);
+
+            if ($submission->form_class !== null && class_exists($submission->form_class) && is_subclass_of($submission->form_class, AbstractForm::class)) {
+                $resolved = $app->make($submission->form_class);
+                if ($resolved instanceof AbstractForm) {
+                    $form = $resolved;
+                }
+            } elseif ($submission->form_key !== '' && $registry->hasForm($submission->form_key)) {
+                $form = $registry->resolve($submission->form_key);
+            }
+
+            if (! $form instanceof AbstractForm) {
+                return;
+            }
+
+            $config = $form->getConfig();
+            $rules = $config->getNotificationRules();
+            $receipt = $config->getReceipt();
+            if ($receipt !== null) {
+                $rules[] = $receipt->toNotificationRule($form);
+            }
+
+            if ($rules === []) {
+                return;
+            }
+
+            $app->make(NotificationDispatcher::class)->dispatch(
+                form: $form,
+                submission: $submission,
+                trigger: NotificationTrigger::processed(),
+                rules: $rules,
+            );
+        });
+
+        Event::listen(SubjectDataErased::class, static function (SubjectDataErased $event) use ($app): void {
+            if (
+                $event->erasedSubmissionIds === []
+                || ! $app->bound('config')
+                || $app->make('config')->get('form-builder.integrations.enabled', false) !== true
+                || ! $app->bound(DestinationDispatcher::class)
+                || ! $app->bound(FormBuilderRegistry::class)
+                || ! Schema::hasTable(FormWebhookDelivery::configuredTable())
+            ) {
+                return;
+            }
+
+            $rows = FormWebhookDelivery::query()
+                ->select(['form_key', 'submission_id', 'tenant_id'])
+                ->whereIn('submission_id', $event->erasedSubmissionIds)
+                ->distinct()
+                ->get();
+
+            $registry = $app->make(FormBuilderRegistry::class);
+            $dispatcher = $app->make(DestinationDispatcher::class);
+
+            foreach ($rows as $row) {
+                $formKey = $row->form_key;
+                $submissionId = is_string($row->submission_id) ? $row->submission_id : '';
+                if ($formKey === '' || $submissionId === '' || ! $registry->hasForm($formKey)) {
+                    continue;
+                }
+
+                $form = $registry->resolve($formKey);
+                $erasureDestinations = array_values(array_filter(
+                    $form->getConfig()->getOutboundDestinations(),
+                    static fn ($dest): bool => in_array(DestinationEvent::SubmissionErased, $dest->toEndpointConfig()->events, true),
+                ));
+
+                if ($erasureDestinations === []) {
+                    continue;
+                }
+
+                $snapshot = new DestinationPayloadSnapshot(
+                    event: DestinationEvent::SubmissionErased,
+                    formKey: $formKey,
+                    formVersion: $form->version(),
+                    schemaHash: null,
+                    data: [
+                        'submissionId' => $submissionId,
+                        'requestId' => $event->requestId,
+                    ],
+                    tenantId: is_string($row->tenant_id) ? $row->tenant_id : $event->tenantId,
+                    submissionId: $submissionId,
+                    subjectRef: 'erasure:'.$event->requestId.':'.$submissionId,
+                    subjectRevision: '1',
+                    triggeredBy: 'privacy',
+                );
+
+                $dispatcher->dispatch(
+                    destinations: $erasureDestinations,
+                    payload: $snapshot,
+                    afterCommit: false,
                 );
             }
         });

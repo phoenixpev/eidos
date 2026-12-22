@@ -16,6 +16,10 @@ use Eidos\Forms\Contracts\DraftDriverContract;
 use Eidos\Forms\Contracts\FormPluginContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\OptionProviderContract;
+use Eidos\Forms\Destinations\Connections\ConnectionManager;
+use Eidos\Forms\Destinations\DeliveryService;
+use Eidos\Forms\Destinations\DestinationDispatcher;
+use Eidos\Forms\Destinations\DestinationRegistry;
 use Eidos\Forms\Drivers\Autosave\AutosaveManager;
 use Eidos\Forms\Drivers\BotDetection\BotDetectionManager;
 use Eidos\Forms\Drivers\Destination\DestinationManager;
@@ -30,10 +34,17 @@ use Eidos\Forms\Drivers\Telemetry\TelemetryManager;
 use Eidos\Forms\Duplicates\DuplicateDetectionService;
 use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
+use Eidos\Forms\Logic\ContextVariableResolver;
+use Eidos\Forms\Logic\FunctionRegistry;
+use Eidos\Forms\Logic\ServerConditionEvaluator;
 use Eidos\Forms\Moderation\ModerationService;
+use Eidos\Forms\Notifications\Models\FormNotificationSuppression;
+use Eidos\Forms\Notifications\NotificationDispatcher;
+use Eidos\Forms\Notifications\SuppressionList;
 use Eidos\Forms\Persistence\Media\MediaAdapterManager;
 use Eidos\Forms\Plugins\PluginRegistry;
 use Eidos\Forms\Privacy\PrivacyManager;
+use Eidos\Forms\Resume\GuestResumeService;
 use Eidos\Forms\Scanning\FileScannerManager;
 use Eidos\Forms\Submissions\SubmissionQuery;
 use Eidos\Forms\Testing\TestableForm;
@@ -102,6 +113,26 @@ use Illuminate\Support\Facades\Facade;
  * @method static DraftDriverContract draftDriver(?string $name = null)
  * @method static AutosaveDriverContract autosaveDriver(?string $name = null)
  * @method static DestinationDriverContract destinationDriver(?string $name = null)
+ * @method static FormBuilderRegistry registerConnectionProvider(string $driver, Closure $callback)
+ * @method static array<string, Closure> getConnectionProviders()
+ * @method static FormBuilderRegistry classifyDeliveryResponseUsing(?Closure $callback)
+ * @method static Closure|null getDeliveryResponseClassifier()
+ * @method static FormBuilderRegistry notificationRecipientsUsing(?Closure $callback)
+ * @method static Closure|null getNotificationRecipientFilter()
+ * @method static FormBuilderRegistry mailerUsing(?Closure $callback)
+ * @method static Closure|null getMailerResolver()
+ * @method static FormNotificationSuppression suppress(string $email, string $reason, string $scope = FormNotificationSuppression::SCOPE_ALL, int|string|null $tenantId = null)
+ * @method static mixed withinTenant(int|string|null $tenantId, Closure $callback)
+ * @method static DestinationRegistry destinationRegistry()
+ * @method static DestinationDispatcher destinationDispatcher()
+ * @method static ConnectionManager connectionManager()
+ * @method static DeliveryService deliveryService()
+ * @method static GuestResumeService guestResumeService()
+ * @method static NotificationDispatcher notificationDispatcher()
+ * @method static SuppressionList suppressionList()
+ * @method static ContextVariableResolver contextVariableResolver()
+ * @method static ServerConditionEvaluator serverConditionEvaluator()
+ * @method static FunctionRegistry functionRegistry()
  * @method static FormBuilderRegistry resolveTenantUsing(?Closure $callback)
  * @method static Closure|null getTenantResolverCallback()
  * @method static FormBuilderRegistry initializeTenantForJobUsing(?Closure $callback)

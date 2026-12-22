@@ -135,6 +135,8 @@ return [
         'allow_legacy_query_token_on_submit' => false,
         'blind_index_key' => env('FORM_BUILDER_BLIND_INDEX_KEY'),
         'idempotency' => true,
+        'idempotency_store' => env('FORM_BUILDER_IDEMPOTENCY_STORE', 'cache'),
+        'idempotency_table' => 'form_idempotency_records',
         'idempotency_ttl_seconds' => 86400,
         'idempotency_lock_seconds' => 30,
         'idempotency_wait_seconds' => 5,
@@ -166,6 +168,11 @@ return [
             'session-keepalive' => '6,1',
             'reveal' => '20,1',
             'privacy-admin' => '30,1',
+            'resume' => '5,1',
+            'resume-consume' => '20,1',
+            'unsubscribe' => '30,1',
+            'integrations-admin' => '60,1',
+            'conditions' => '60,1',
         ],
     ],
 
@@ -632,6 +639,154 @@ return [
         'max_body_bytes' => 262_144,
         'server_name' => 'eidos-laravel-forms',
         'server_version' => '0.3.0',
+    ],
+
+    'guest_resume' => [
+        'enabled' => true,
+        'table' => 'form_guest_resumes',
+        'ttl_days' => 30,
+        'min_response_ms' => 250,
+        'silent_email_limit' => 5,
+        'show_link_on_screen' => false,
+        'mailable' => null,
+        'confirm_inertia_component' => null,
+        'invalid_inertia_component' => null,
+    ],
+
+    'notifications' => [
+        'enabled' => true,
+        'log_table' => 'form_notification_logs',
+        'suppressions_table' => 'form_notification_suppressions',
+        'log_retention_days' => 180,
+        'queue' => env('FORM_BUILDER_NOTIFICATIONS_QUEUE'),
+        'default_channels' => ['mail'],
+        'unsubscribe_inertia_component' => null,
+        'slack_webhooks' => [],
+        'teams_webhooks' => [],
+        'mail' => [
+            'from' => null,
+            'attachments' => [
+                'max_total_mb' => 10,
+            ],
+        ],
+        'answer_recipients' => [
+            'rate_limit_per_address' => 10,
+        ],
+    ],
+
+    'receipts' => [
+        'rate_limit_per_address' => 10,
+        'pdf' => [
+            'driver' => null,
+            'include_encrypted' => false,
+            'max_mb' => 10,
+        ],
+    ],
+
+    'integrations' => [
+        'enabled' => (bool) env('FORM_BUILDER_INTEGRATIONS_ENABLED', false),
+        'tables' => [
+            'connections' => 'form_destination_connections',
+            'endpoints' => 'form_destination_endpoints',
+            'deliveries' => 'form_webhook_deliveries',
+            'attempts' => 'form_webhook_delivery_attempts',
+        ],
+        'queue' => [
+            'connection' => env('FORM_BUILDER_INTEGRATIONS_QUEUE_CONNECTION'),
+            'name' => env('FORM_BUILDER_INTEGRATIONS_QUEUE'),
+        ],
+        'webhooks' => [
+            'signature_header' => 'X-Form-Builder-Signature',
+            'timestamp_tolerance_seconds' => 300,
+            'timeout_seconds' => 10,
+            'connect_timeout_seconds' => 5,
+            'max_payload_bytes' => 1_048_576,
+            'file_url_ttl_minutes' => 60,
+            'allowed_file_disks' => ['local'],
+            'secret_overlap_hours' => 24,
+        ],
+        'ssrf' => [
+            'allow_http' => false,
+            'allow_private_networks' => false,
+            'allowed_ports' => [443],
+            'allowed_hosts' => [],
+            'blocked_cidrs' => [],
+        ],
+        'retry' => [
+            'max_attempts' => 8,
+            'schedule' => [10, 60, 300, 1800, 7200, 21600, 43200],
+            'jitter' => true,
+            'max_delay_seconds' => 43200,
+            'max_retry_after_seconds' => 3600,
+            'max_window_hours' => 24,
+        ],
+        'health' => [
+            'circuit' => [
+                'open_after' => 10,
+                'cooldown_seconds' => 300,
+            ],
+            'auto_disable' => [
+                'enabled' => true,
+                'after_consecutive_failures' => 25,
+                'min_failing_hours' => 24,
+                'suppressed' => true,
+            ],
+        ],
+        'replay' => [
+            'max_bulk' => 100,
+        ],
+        'log' => [
+            'store_request_body' => true,
+            'retention_days' => 30,
+            'response_excerpt_bytes' => 2048,
+            'response_headers_allowlist' => [
+                'content-type',
+                'retry-after',
+                'x-request-id',
+                'sforce-limit-info',
+                'x-hubspot-ratelimit-remaining',
+            ],
+        ],
+        'offline' => [
+            'idempotency_retention_hours' => 192,
+        ],
+        'drivers' => [
+            'teams' => [
+                'allowed_hosts' => [
+                    '*.logic.azure.com',
+                    '*.api.powerplatform.com',
+                ],
+                'card_version' => '1.4',
+                'max_body_bytes' => 27_648,
+            ],
+            'salesforce' => [
+                'pause_at_usage_ratio' => 0.9,
+            ],
+        ],
+        'connections' => [],
+        'endpoints' => [],
+    ],
+
+    'logic' => [
+        'engine_version' => 2,
+        'context_variables' => [
+            'max_bytes' => 4096,
+            'max_list_items' => 100,
+            'expose_user_allowlist' => [],
+        ],
+        'server_conditions' => [
+            'max_keys_per_request' => 50,
+            'default_cache_ttl' => 60,
+            'timeout_ms' => 3000,
+            'dispatch_events' => false,
+        ],
+        'formulas' => [
+            'client_functions' => [],
+        ],
+        'native_constraints' => [
+            'mode' => 'hints',
+            'autocomplete_heuristics' => true,
+        ],
     ],
 
     'admin' => [
