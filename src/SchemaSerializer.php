@@ -38,6 +38,7 @@ use Eidos\Forms\Duplicates\DuplicateCheck;
 use Eidos\Forms\Duplicates\DuplicateDetectionService;
 use Eidos\Forms\Engine\DependencyGraphCompiler;
 use Eidos\Forms\Engine\Engine;
+use Eidos\Forms\Engine\Values;
 use Eidos\Forms\Enums\ClearWhenHidden;
 use Eidos\Forms\Enums\Density;
 use Eidos\Forms\Enums\FormLayout;
@@ -70,6 +71,7 @@ use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Logic\ContextVariableResolver;
 use Eidos\Forms\Logic\FunctionRegistry;
 use Eidos\Forms\Logic\ServerConditionDefinition;
+use Eidos\Forms\Logic\ServerConditionEvaluator;
 use Eidos\Forms\Moderation\FieldModerationConfig;
 use Eidos\Forms\Persistence\EloquentPersister;
 use Eidos\Forms\Persistence\OptimisticLockGuard;
@@ -624,7 +626,7 @@ final class SchemaSerializer
                 'context' => $resolvedVariables['context'],
                 'user' => $resolvedVariables['user'],
             ];
-            $tokenVarsHash = hash('sha256', json_encode($tokenVars, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
+            $tokenVarsHash = ContextVariableResolver::hashVariables($tokenVars);
         }
 
         $contextToken = ContextSigner::issue(new ContextTokenPayload(
@@ -763,13 +765,18 @@ final class SchemaSerializer
             $payload['lookupTables'] = $clientLookupTables;
         }
 
-        $serverConditionSpecs = [];
         $collectedServerConditions = $this->collectVisibleServerConditions($config, $nodes, $authContext);
         if ($collectedServerConditions !== []) {
-            foreach ($collectedServerConditions as $condKey => $definition) {
-                $serverConditionSpecs[$condKey] = $definition->toSchemaArray();
-            }
-            $payload['serverConditions'] = $serverConditionSpecs;
+            $payload['serverConditions'] = $this->evaluateInitialServerConditions(
+                formId: $formId,
+                definitions: $collectedServerConditions,
+                initialValues: $initialValues,
+                resolvedVariables: $resolvedVariables,
+                request: $request,
+                subject: $subject,
+                tenantId: $tenantId,
+                ownerKey: $tokenOwnerKey,
+            );
             $payload['serverConditionsEndpoint'] = $this->routeUrl($routePrefix, "{$formId}/conditions/evaluate");
         }
 
@@ -5307,36 +5314,283 @@ final class SchemaSerializer
      */
     private function collectVisibleServerConditions(FormConfig $config, array $nodes, array $authContext): array
     {
-        $definitions = $config->getServerConditions();
+        /** @var array<string, ServerConditionDefinition> $definitions */
+        $definitions = [];
+        /** @var array<string, true> $visiblePaths */
+        $visiblePaths = [];
 
-        $walk = static function (array $items, bool $ancestorCanSee) use (&$walk, $authContext, &$definitions): void {
+        $walk = function (array $items, bool $ancestorCanSee, ?string $prefix) use (&$walk, $authContext, &$definitions, &$visiblePaths): void {
             foreach ($items as $node) {
                 $canSee = $ancestorCanSee && CapabilityAllowlistCollector::nodeCanBeSeen($node, $authContext);
                 if (! $canSee) {
                     continue;
                 }
 
+                if ($node instanceof BlockBuilder) {
+                    $containerPath = $this->joinPath($prefix, $node->getName());
+                    $visiblePaths[$containerPath] = true;
+                    $this->extractNodeServerConditions($node, $definitions);
+                    foreach ($node->getBlocks() as $block) {
+                        $walk(
+                            $block->getSchema(),
+                            $block->canBeSeen($authContext),
+                            "{$containerPath}.{$block->getType()}.{$node->getDataKey()}",
+                        );
+                    }
+
+                    continue;
+                }
+
+                if ($node instanceof Repeater) {
+                    $containerPath = $this->joinPath($prefix, $node->getName());
+                    $visiblePaths[$containerPath] = true;
+                    $this->extractNodeServerConditions($node, $definitions);
+                    $walk([...$node->getChildren(), ...$node->getPivotSchema()], true, $containerPath);
+
+                    continue;
+                }
+
+                if ($node instanceof ContainerContract) {
+                    $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                    $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
+                        ? $this->joinPath($prefix, $groupPrefix)
+                        : $prefix;
+                    if ($nextPrefix !== null && $nextPrefix !== '') {
+                        $visiblePaths[$nextPrefix] = true;
+                    }
+                    $this->extractNodeServerConditions($node, $definitions);
+                    $walk($node->getChildren(), true, $nextPrefix);
+
+                    continue;
+                }
+
                 if ($node instanceof AbstractField || $node instanceof AbstractDisplayElement) {
+                    $path = $this->joinPath($prefix, $node->getName());
+                    if ($path !== '') {
+                        $visiblePaths[$path] = true;
+                    }
                     foreach ($node->getServerConditions() as $def) {
                         $definitions[$def->key] = $def;
                     }
                 }
-
-                if ($node instanceof BlockBuilder) {
-                    foreach ($node->getBlocks() as $block) {
-                        $walk($block->getSchema(), $block->canBeSeen($authContext));
-                    }
-                } elseif ($node instanceof Repeater) {
-                    $walk([...$node->getChildren(), ...$node->getPivotSchema()], true);
-                } elseif ($node instanceof ContainerContract) {
-                    $walk($node->getChildren(), true);
-                }
             }
         };
 
-        $walk($nodes, true);
+        $walk($nodes, true, null);
+
+        foreach ($config->getServerConditions() as $key => $def) {
+            if ($def->targetPath !== null && ! $this->isServerConditionTargetVisible($def->targetPath, $visiblePaths)) {
+                continue;
+            }
+            $resolvedKey = $key !== '' ? $key : $def->key;
+            if (! array_key_exists($resolvedKey, $definitions)) {
+                $definitions[$resolvedKey] = $def;
+            }
+        }
 
         return $definitions;
+    }
+
+    /**
+     * Evaluate initial server conditions (both unscoped and repeater-scoped) for schema hydration.
+     *
+     * @param  array<string, ServerConditionDefinition>  $definitions
+     * @param  array<string, mixed>  $initialValues
+     * @param  array{context: array<string, mixed>, user: array<string, mixed>, perRequest?: array<string, list<string>>}|null  $resolvedVariables
+     * @return array<string, array{dependsOn: list<string>, debounceMs: int, pending: string, scope: string|null, value?: bool, values?: array<string, bool>}>
+     */
+    private function evaluateInitialServerConditions(
+        string $formId,
+        array $definitions,
+        array $initialValues,
+        ?array $resolvedVariables,
+        ?Request $request,
+        ?Model $subject,
+        int|string|null $tenantId,
+        string $ownerKey,
+    ): array {
+        $evaluator = $this->container->bound(ServerConditionEvaluator::class)
+            ? $this->container->make(ServerConditionEvaluator::class)
+            : new ServerConditionEvaluator(container: $this->container);
+        $rawUser = $request?->user();
+        $viewer = $rawUser instanceof Authenticatable ? $rawUser : null;
+        $guestKey = $viewer === null ? $ownerKey : null;
+
+        /** @var array<string, mixed> $contextVars */
+        $contextVars = $resolvedVariables['context'] ?? [];
+        /** @var array<string, mixed> $userVars */
+        $userVars = $resolvedVariables['user'] ?? ['authenticated' => $viewer !== null];
+        if (! array_key_exists('authenticated', $userVars)) {
+            $userVars['authenticated'] = $viewer !== null;
+        }
+        $variables = ['context' => $contextVars, 'user' => $userVars];
+
+        /** @var array<string, array{dependsOn: list<string>, debounceMs: int, pending: string, scope: string|null, value?: bool, values?: array<string, bool>}> $specs */
+        $specs = [];
+
+        foreach ($definitions as $condKey => $definition) {
+            if ($definition->scope !== null) {
+                $scopeBase = rtrim(str_replace('.*', '', $definition->scope), '.');
+                $rows = $scopeBase !== '' ? PathResolver::get($initialValues, $scopeBase) : null;
+                /** @var array<string, bool> $scopedValues */
+                $scopedValues = [];
+
+                if (is_array($rows)) {
+                    foreach ($rows as $index => $row) {
+                        if (! is_int($index) || ! is_array($row)) {
+                            continue;
+                        }
+
+                        $rowScope = "{$scopeBase}.{$index}";
+                        /** @var array<string, mixed> $rowData */
+                        $rowData = $row;
+                        $extracted = $this->extractServerConditionInputs(
+                            definition: $definition,
+                            values: $initialValues,
+                            variables: $variables,
+                            scope: $rowScope,
+                            row: $rowData,
+                        );
+
+                        $scopedValues[$rowScope] = $evaluator->evaluate(
+                            formKey: $formId,
+                            definition: $definition,
+                            declaredValues: $extracted['declaredValues'],
+                            scope: $rowScope,
+                            scopeRow: $extracted['scopeRow'],
+                            user: $viewer,
+                            tenantId: $tenantId,
+                            subject: $subject,
+                            variables: $variables,
+                            guestKey: $guestKey,
+                            bypassCache: false,
+                        );
+                    }
+                }
+
+                $specs[$condKey] = $definition->toSchemaArray(values: $scopedValues);
+
+                continue;
+            }
+
+            $extracted = $this->extractServerConditionInputs(
+                definition: $definition,
+                values: $initialValues,
+                variables: $variables,
+                scope: null,
+                row: null,
+            );
+
+            $value = $evaluator->evaluate(
+                formKey: $formId,
+                definition: $definition,
+                declaredValues: $extracted['declaredValues'],
+                scope: null,
+                scopeRow: null,
+                user: $viewer,
+                tenantId: $tenantId,
+                subject: $subject,
+                variables: $variables,
+                guestKey: $guestKey,
+                bypassCache: false,
+            );
+
+            $specs[$condKey] = $definition->toSchemaArray(value: $value);
+        }
+
+        return $specs;
+    }
+
+    /**
+     * @param  array<string, mixed>  $values
+     * @param  array{context: array<string, mixed>, user: array<string, mixed>}  $variables
+     * @param  array<string, mixed>|null  $row
+     * @return array{declaredValues: array<string, mixed>, scopeRow: array<string, mixed>|null}
+     */
+    private function extractServerConditionInputs(
+        ServerConditionDefinition $definition,
+        array $values,
+        array $variables,
+        ?string $scope,
+        ?array $row,
+    ): array {
+        /** @var array<string, mixed> $declared */
+        $declared = [];
+        /** @var array<string, mixed> $scopeRow */
+        $scopeRow = [];
+
+        foreach ($definition->dependsOn as $dep) {
+            if (str_starts_with($dep, '$context.')) {
+                $declared[$dep] = PathResolver::get($variables['context'], substr($dep, 9));
+
+                continue;
+            }
+
+            if (str_starts_with($dep, '$user.')) {
+                $declared[$dep] = PathResolver::get($variables['user'], substr($dep, 6));
+
+                continue;
+            }
+
+            if (str_starts_with($dep, '$.') && $scope !== null) {
+                $relPath = substr($dep, 2);
+                $raw = $row !== null
+                    ? PathResolver::get($row, $relPath)
+                    : PathResolver::get($values, "{$scope}.{$relPath}");
+                $normalized = Values::normalize($raw);
+                $declared[$dep] = $normalized;
+                $scopeRow[$relPath] = $normalized;
+
+                continue;
+            }
+
+            $declared[$dep] = Values::normalize(PathResolver::get($values, $dep));
+        }
+
+        return [
+            'declaredValues' => $declared,
+            'scopeRow' => $scopeRow !== [] ? $scopeRow : null,
+        ];
+    }
+
+    /**
+     * @param  array<string, true>  $visiblePaths
+     */
+    private function isServerConditionTargetVisible(string $targetPath, array $visiblePaths): bool
+    {
+        if (isset($visiblePaths[$targetPath])) {
+            return true;
+        }
+
+        $normalized = preg_replace('/\.\d+(?=\.)/', '', $targetPath) ?? $targetPath;
+        if (isset($visiblePaths[$normalized])) {
+            return true;
+        }
+
+        $withoutWildcards = str_replace('.*.', '.', $targetPath);
+
+        return isset($visiblePaths[$withoutWildcards]);
+    }
+
+    /**
+     * @param  array<string, ServerConditionDefinition>  $definitions
+     */
+    private function extractNodeServerConditions(object $node, array &$definitions): void
+    {
+        if (! method_exists($node, 'getServerConditions')) {
+            return;
+        }
+
+        $nodeDefs = $node->getServerConditions();
+        if (! is_array($nodeDefs)) {
+            return;
+        }
+
+        foreach ($nodeDefs as $def) {
+            if ($def instanceof ServerConditionDefinition) {
+                $definitions[$def->key] = $def;
+            }
+        }
     }
 
     /**
@@ -5349,11 +5603,11 @@ final class SchemaSerializer
     {
         $graph = [];
 
-        $walk = static function (array $items, ?string $prefix) use (&$walk, &$graph): void {
+        $walk = static function (array $items, ?string $prefix, bool $inRowScope) use (&$walk, &$graph): void {
             foreach ($items as $node) {
                 if ($node instanceof Repeater) {
                     $repeaterPath = $prefix !== null && $prefix !== '' ? "{$prefix}.{$node->getName()}" : $node->getName();
-                    $walk([...$node->getChildren(), ...$node->getPivotSchema()], "{$repeaterPath}.*");
+                    $walk([...$node->getChildren(), ...$node->getPivotSchema()], "{$repeaterPath}.*", true);
 
                     continue;
                 }
@@ -5363,7 +5617,7 @@ final class SchemaSerializer
                     $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
                         ? ($prefix !== null && $prefix !== '' ? "{$prefix}.{$groupPrefix}" : $groupPrefix)
                         : $prefix;
-                    $walk($node->getChildren(), $nextPrefix);
+                    $walk($node->getChildren(), $nextPrefix, $inRowScope);
 
                     continue;
                 }
@@ -5378,7 +5632,7 @@ final class SchemaSerializer
                     }
 
                     if ($node instanceof Calculated) {
-                        $deps = [...$deps, ...$node->getDependsOn()];
+                        $deps = [...$deps, ...$node->getDependsOn($inRowScope)];
                     }
 
                     if ($deps !== []) {
@@ -5388,7 +5642,7 @@ final class SchemaSerializer
             }
         };
 
-        $walk($nodes, null);
+        $walk($nodes, null, false);
 
         return $graph;
     }
