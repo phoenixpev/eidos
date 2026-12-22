@@ -623,6 +623,10 @@ final class FormulaParser
                     throw FormulaException::invalidPath('', 'Invalid path token.');
                 }
 
+                if (! $inRowScope && (str_starts_with($path, '$.') || str_starts_with($path, '../'))) {
+                    throw FormulaException::invalidScope($path);
+                }
+
                 if (str_contains($path, '*') && ! $allowWildcard) {
                     throw FormulaException::wildcardContext($path);
                 }
@@ -928,6 +932,10 @@ final class FormulaParser
             if (preg_match('/^[A-Za-z0-9_-]+\z/', $segment) !== 1) {
                 throw FormulaException::invalidPath($path, "Invalid segment [{$segment}].");
             }
+        }
+
+        if (! $inRowScope && (str_starts_with($path, '$.') || str_starts_with($path, '../'))) {
+            throw FormulaException::invalidScope($path);
         }
 
         if (

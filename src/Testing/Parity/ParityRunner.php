@@ -15,6 +15,7 @@ use Eidos\Forms\Exceptions\InvalidConditionException;
 use Eidos\Forms\Formulas\FormulaEvaluator;
 use Eidos\Forms\Logic\FunctionRegistry;
 use RuntimeException;
+use stdClass;
 
 /**
  * Executes `fb-parity/1` JSON fixtures and single JSONL payloads against PHP Engine v2 (E10 §8).
@@ -125,6 +126,10 @@ final class ParityRunner
             if (! is_array($decoded)) {
                 throw new RuntimeException("Parity fixture [{$file}] must decode to a JSON object.");
             }
+            $decodedRaw = json_decode($raw, false, 512, JSON_THROW_ON_ERROR);
+            $rawCases = ($decodedRaw instanceof stdClass && isset($decodedRaw->cases) && is_array($decodedRaw->cases))
+                ? $decodedRaw->cases
+                : [];
 
             $this->validator->assertValid($decoded, $seenIds, $file);
 
@@ -134,7 +139,7 @@ final class ParityRunner
             /** @var list<array<string, mixed>> $cases */
             $cases = $decoded['cases'] ?? [];
 
-            foreach ($cases as $case) {
+            foreach ($cases as $index => $case) {
                 $since = $case['since'] ?? null;
                 $until = $case['until'] ?? null;
                 if (is_int($since) && $since > Engine::VERSION) {
@@ -142,6 +147,27 @@ final class ParityRunner
                 }
                 if (is_int($until) && $until < Engine::VERSION) {
                     continue;
+                }
+
+                $rawCase = $rawCases[$index] ?? null;
+                if ($rawCase instanceof stdClass) {
+                    if (property_exists($rawCase, 'state') && $rawCase->state instanceof stdClass) {
+                        $case['state'] = get_object_vars($rawCase->state);
+                    }
+                    if (property_exists($rawCase, 'input')) {
+                        $case['input'] = $rawCase->input;
+                    }
+                    if (property_exists($rawCase, 'expect')) {
+                        $case['expect'] = $rawCase->expect;
+                    }
+                    if (
+                        isset($case['ast']) && is_array($case['ast'])
+                        && property_exists($rawCase, 'ast') && $rawCase->ast instanceof stdClass
+                    ) {
+                        /** @var array<string, mixed> $astArray */
+                        $astArray = $case['ast'];
+                        $case['ast'] = self::preserveAstOperandValues($astArray, $rawCase->ast);
+                    }
                 }
 
                 $caseEnv = isset($case['env']) && is_array($case['env']) ? $case['env'] : [];
@@ -283,7 +309,7 @@ final class ParityRunner
         }
 
         $suffixPattern = ltrim($suffix, '/');
-        $regex = '/^'.str_replace(['\*', '\?'], ['[^/]*', '.'], preg_quote($suffixPattern, '/')).'\z/';
+        $regex = '#^'.str_replace(['\*', '\?'], ['[^/]*', '.'], preg_quote($suffixPattern, '#')).'\z#';
 
         $results = [];
         $iterator = new \RecursiveIteratorIterator(
@@ -303,5 +329,47 @@ final class ParityRunner
         }
 
         return $results;
+    }
+
+    /**
+     * Preserve JSON object-vs-list distinction (`stdClass` vs list array) for condition
+     * AST operand `value` fields while keeping AST structure keys as PHP arrays.
+     *
+     * @param  array<string, mixed>  $ast
+     * @return array<string, mixed>
+     */
+    private static function preserveAstOperandValues(array $ast, stdClass $rawAst): array
+    {
+        if (array_key_exists('value', $ast) && property_exists($rawAst, 'value')) {
+            $ast['value'] = $rawAst->value;
+        }
+
+        if (isset($ast['rules']) && is_array($ast['rules']) && isset($rawAst->rules) && is_array($rawAst->rules)) {
+            $mergedRules = [];
+            foreach ($ast['rules'] as $idx => $rule) {
+                $rawRule = $rawAst->rules[$idx] ?? null;
+                if (is_array($rule) && $rawRule instanceof stdClass) {
+                    /** @var array<string, mixed> $rule */
+                    $mergedRules[$idx] = self::preserveAstOperandValues($rule, $rawRule);
+                } else {
+                    $mergedRules[$idx] = $rule;
+                }
+            }
+            $ast['rules'] = $mergedRules;
+        }
+
+        if (isset($ast['rule']) && is_array($ast['rule']) && isset($rawAst->rule) && $rawAst->rule instanceof stdClass) {
+            /** @var array<string, mixed> $rule */
+            $rule = $ast['rule'];
+            $ast['rule'] = self::preserveAstOperandValues($rule, $rawAst->rule);
+        }
+
+        if (isset($ast['where']) && is_array($ast['where']) && isset($rawAst->where) && $rawAst->where instanceof stdClass) {
+            /** @var array<string, mixed> $where */
+            $where = $ast['where'];
+            $ast['where'] = self::preserveAstOperandValues($where, $rawAst->where);
+        }
+
+        return $ast;
     }
 }
