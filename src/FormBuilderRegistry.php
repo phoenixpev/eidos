@@ -101,6 +101,18 @@ final class FormBuilderRegistry
     /** @var array<string, Closure> */
     private array $fileScanners = [];
 
+    /** @var array<string, Closure> */
+    private array $botDetectors = [];
+
+    /** @var array<string, Closure> */
+    private array $smsDrivers = [];
+
+    /** @var array<string, Closure> */
+    private array $verificationChannels = [];
+
+    /** @var array<string, Closure> */
+    private array $moderators = [];
+
     private ?PluginRegistry $fallbackPluginRegistry = null;
 
     private ?Closure $tenantResolver = null;
@@ -477,6 +489,70 @@ final class FormBuilderRegistry
         return $this;
     }
 
+    public function registerBotDetector(string $name, Closure $callback): self
+    {
+        if ($name === '') {
+            throw new \InvalidArgumentException('Bot detector name cannot be empty.');
+        }
+
+        $this->botDetectors[$name] = $callback;
+
+        if ($this->container->resolved(BotDetectionManager::class)) {
+            $manager = $this->container->make(BotDetectionManager::class);
+            $manager->extend($name, $callback);
+        }
+
+        return $this;
+    }
+
+    public function registerSmsDriver(string $name, Closure $callback): self
+    {
+        if ($name === '') {
+            throw new \InvalidArgumentException('SMS driver name cannot be empty.');
+        }
+
+        $this->smsDrivers[$name] = $callback;
+
+        if ($this->container->resolved(SmsManager::class)) {
+            $manager = $this->container->make(SmsManager::class);
+            $manager->extend($name, $callback);
+        }
+
+        return $this;
+    }
+
+    public function registerVerificationChannel(string $name, Closure $callback): self
+    {
+        if ($name === '') {
+            throw new \InvalidArgumentException('Verification channel name cannot be empty.');
+        }
+
+        $this->verificationChannels[$name] = $callback;
+
+        if ($this->container->resolved(VerificationManager::class)) {
+            $manager = $this->container->make(VerificationManager::class);
+            $manager->extend($name, $callback);
+        }
+
+        return $this;
+    }
+
+    public function registerModerator(string $name, Closure $callback): self
+    {
+        if ($name === '') {
+            throw new \InvalidArgumentException('Moderator name cannot be empty.');
+        }
+
+        $this->moderators[$name] = $callback;
+
+        if ($this->container->resolved(ModerationManager::class)) {
+            $manager = $this->container->make(ModerationManager::class);
+            $manager->extend($name, $callback);
+        }
+
+        return $this;
+    }
+
     /**
      * @return array<string, Closure>
      */
@@ -523,6 +599,38 @@ final class FormBuilderRegistry
     public function getFileScanners(): array
     {
         return $this->fileScanners;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function getBotDetectors(): array
+    {
+        return $this->botDetectors;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function getSmsDrivers(): array
+    {
+        return $this->smsDrivers;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function getVerificationChannels(): array
+    {
+        return $this->verificationChannels;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function getModerators(): array
+    {
+        return $this->moderators;
     }
 
     public function mediaAdapterManager(): MediaAdapterManager

@@ -38,6 +38,15 @@ final class RunRetentionJob implements ShouldQueue
     public function handle(): void
     {
         $container = IlluminateContainer::getInstance();
+
+        if ($this->triggeredBy === 'schedule') {
+            $enabled = $container->bound('config')
+                && $container->make('config')->get('form-builder.privacy.retention.enabled', false) === true;
+            if (! $enabled) {
+                return;
+            }
+        }
+
         $registry = $container->bound(FormBuilderRegistry::class)
             ? $container->make(FormBuilderRegistry::class)
             : null;

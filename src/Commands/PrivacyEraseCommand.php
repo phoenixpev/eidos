@@ -63,7 +63,7 @@ final class PrivacyEraseCommand extends Command
             return self::FAILURE;
         }
 
-        if ($confirmHash !== null && $requestId !== null) {
+        if ($confirmHash !== null) {
             /** @var FormDsrRequest|null $existing */
             $existing = FormDsrRequest::query()
                 ->whereKey($requestId)

@@ -641,7 +641,7 @@ final class DuplicateDetectionService
                 $meta = is_array($rawMeta) ? $rawMeta : [];
 
                 $existingDuplicates = is_array($meta['duplicates'] ?? null) ? $meta['duplicates'] : [];
-                /** @var array<string, array{suspected: bool, matched_count: int, matcher: string}> $checks */
+                /** @var array<string, mixed> $checks */
                 $checks = is_array($existingDuplicates['checks'] ?? null) ? $existingDuplicates['checks'] : [];
 
                 $previousForCheck = $checks[$checkKey] ?? null;

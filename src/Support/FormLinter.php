@@ -7,6 +7,7 @@ namespace Eidos\Forms\Support;
 use Eidos\Forms\Access\OnePerEmailConstraint;
 use Eidos\Forms\Access\PasswordAccessGate;
 use Eidos\Forms\Actions\AbstractAction;
+use Eidos\Forms\BotDetection\BotDetectionStack;
 use Eidos\Forms\BotDetection\BotFailMode;
 use Eidos\Forms\Conditions\Condition;
 use Eidos\Forms\Contracts\ContainerContract;
@@ -14,7 +15,9 @@ use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\LookupProviderContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\OptionProviderContract;
+use Eidos\Forms\Contracts\PiiCategoryContract;
 use Eidos\Forms\Contracts\ProvidesLintChecks;
+use Eidos\Forms\Drivers\Sms\SmsManager;
 use Eidos\Forms\Duplicates\DuplicateCheck;
 use Eidos\Forms\Duplicates\Matcher;
 use Eidos\Forms\Enums\FormMode;
@@ -36,10 +39,13 @@ use Eidos\Forms\Layouts\Grid;
 use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Moderation\FieldModerationConfig;
+use Eidos\Forms\Privacy\PrivacyDefaultsResolver;
 use Eidos\Forms\Privacy\Sensitivity;
 use Eidos\Forms\Submissions\SubmissionIndexer;
 use Eidos\Forms\Verification\FieldVerificationConfig;
+use Eidos\Forms\Verification\SmsVerificationChannel;
 use Illuminate\Container\Container as IlluminateContainer;
+use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use InvalidArgumentException;
 use ReflectionClass;
 use ReflectionObject;
@@ -91,7 +97,7 @@ final class FormLinter
             ],
         ];
 
-        /** @var list<array{scopeId: string, path: string, graphId: string, node: NodeContract, ancestorHasRestrictedCanSee: bool}> $collectedNodes */
+        /** @var list<array{scopeId: string, path: string, graphId: string, node: NodeContract, ancestorHasRestrictedCanSee: bool, inheritedPiiCategories: list<PiiCategoryContract>, inheritedNotPii: bool}> $collectedNodes */
         $collectedNodes = [];
 
         $rootGridColumns = ['default' => max(1, min(12, $config->getColumns()))];
@@ -275,7 +281,7 @@ final class FormLinter
 
         $this->lintFileScanningConfig($formKey, $config, $diagnostics);
         $this->lintBotDetectionConfig($formKey, $config, $diagnostics);
-        $this->lintAccessConfig($formKey, $config, $diagnostics);
+        $this->lintAccessConfig($formKey, $config, $collectedNodes, $diagnostics);
         $this->lintFieldSafetyAndPrivacy($formKey, $config, $collectedNodes, $diagnostics);
 
         $errors = 0;
@@ -302,8 +308,9 @@ final class FormLinter
      * @param  list<NodeContract>  $nodes
      * @param  array<string, int>  $gridColumns
      * @param  array<string, array{parent: ?string, pathPrefix: string, dataPaths: array<string, true>, prefixPaths: array<string, true>, repeaterScopes: array<string, string>, blockBuilderScopes: array<string, array{typeKey: string, dataKey: string, blockScopeIds: list<string>}>}>  $scopes
-     * @param  list<array{scopeId: string, path: string, graphId: string, node: NodeContract, ancestorHasRestrictedCanSee: bool}>  $collectedNodes
+     * @param  list<array{scopeId: string, path: string, graphId: string, node: NodeContract, ancestorHasRestrictedCanSee: bool, inheritedPiiCategories: list<PiiCategoryContract>, inheritedNotPii: bool}>  $collectedNodes
      * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>|stdClass}>  $diagnostics
+     * @param  list<PiiCategoryContract>  $inheritedPiiCategories
      */
     private function collectNodes(
         array $nodes,
@@ -314,12 +321,25 @@ final class FormLinter
         array &$collectedNodes,
         array &$diagnostics,
         bool $ancestorHasRestrictedCanSee = false,
+        array $inheritedPiiCategories = [],
+        bool $inheritedNotPii = false,
     ): void {
         foreach ($nodes as $node) {
             if ($node instanceof ContainerContract) {
                 $nodeName = $node->getName();
                 $displayPath = $this->joinPath($groupPrefix, $nodeName);
                 $containerRestrictedCanSee = $ancestorHasRestrictedCanSee || SubmissionIndexer::hasRestrictedCanSee($node);
+                $nextInheritedPii = $inheritedPiiCategories;
+                $nextInheritedNotPii = $inheritedNotPii;
+                if ($node instanceof AbstractContainer) {
+                    if ($node->isNotPii()) {
+                        $nextInheritedPii = [];
+                        $nextInheritedNotPii = true;
+                    } elseif ($node->getPiiCategories() !== []) {
+                        $nextInheritedPii = $node->getPiiCategories();
+                        $nextInheritedNotPii = false;
+                    }
+                }
 
                 if ($nodeName !== '' && str_starts_with($nodeName, '_')) {
                     $diagnostics[] = $this->diagnostic(
@@ -349,6 +369,8 @@ final class FormLinter
                             'graphId' => $this->qualifyGraphId($scopeId, $displayPath, $scopes),
                             'node' => $node,
                             'ancestorHasRestrictedCanSee' => $ancestorHasRestrictedCanSee,
+                            'inheritedPiiCategories' => $inheritedPiiCategories,
+                            'inheritedNotPii' => $inheritedNotPii,
                         ];
                     }
                 }
@@ -367,6 +389,8 @@ final class FormLinter
                                 'graphId' => $this->qualifyGraphId($scopeId, "{$builderPath}:{$block->getType()}", $scopes),
                                 'node' => $this->conditionProxyForBlock($node, $blockCondition),
                                 'ancestorHasRestrictedCanSee' => $containerRestrictedCanSee,
+                                'inheritedPiiCategories' => $nextInheritedPii,
+                                'inheritedNotPii' => $nextInheritedNotPii,
                             ];
                         }
 
@@ -398,6 +422,8 @@ final class FormLinter
                             collectedNodes: $collectedNodes,
                             diagnostics: $diagnostics,
                             ancestorHasRestrictedCanSee: $blockRestrictedCanSee,
+                            inheritedPiiCategories: $nextInheritedPii,
+                            inheritedNotPii: $nextInheritedNotPii,
                         );
                     }
 
@@ -442,6 +468,8 @@ final class FormLinter
                         collectedNodes: $collectedNodes,
                         diagnostics: $diagnostics,
                         ancestorHasRestrictedCanSee: $containerRestrictedCanSee,
+                        inheritedPiiCategories: $nextInheritedPii,
+                        inheritedNotPii: $nextInheritedNotPii,
                     );
 
                     continue;
@@ -466,6 +494,8 @@ final class FormLinter
                     collectedNodes: $collectedNodes,
                     diagnostics: $diagnostics,
                     ancestorHasRestrictedCanSee: $containerRestrictedCanSee,
+                    inheritedPiiCategories: $nextInheritedPii,
+                    inheritedNotPii: $nextInheritedNotPii,
                 );
 
                 continue;
@@ -482,6 +512,8 @@ final class FormLinter
                     'graphId' => $this->qualifyGraphId($scopeId, $path, $scopes),
                     'node' => $node,
                     'ancestorHasRestrictedCanSee' => $ancestorHasRestrictedCanSee,
+                    'inheritedPiiCategories' => $inheritedPiiCategories,
+                    'inheritedNotPii' => $inheritedNotPii,
                 ];
 
                 continue;
@@ -544,6 +576,8 @@ final class FormLinter
                     'graphId' => $this->qualifyGraphId($scopeId, $path, $scopes),
                     'node' => $node,
                     'ancestorHasRestrictedCanSee' => $ancestorHasRestrictedCanSee,
+                    'inheritedPiiCategories' => $inheritedPiiCategories,
+                    'inheritedNotPii' => $inheritedNotPii,
                 ];
             }
         }
@@ -1831,13 +1865,31 @@ final class FormLinter
 
         $stack = $config->getBotDetectionStack();
         if ($stack === null) {
-            return;
+            $globalEnabled = $this->readLinterConfig('form-builder.bot_detection.enabled', true) === true;
+            $applyByDefault = $this->readLinterConfig('form-builder.bot_detection.apply_by_default', false) === true;
+            if (! $globalEnabled || ! $applyByDefault) {
+                return;
+            }
+
+            $stack = BotDetectionStack::make();
         }
 
         $configuredDetectors = $this->readLinterConfig('form-builder.bot_detection.detectors', []);
         $detectorMap = is_array($configuredDetectors) ? $configuredDetectors : [];
 
-        foreach (array_keys($stack->getDetectors()) as $detectorName) {
+        $detectorNames = array_keys($stack->getDetectors());
+        if ($detectorNames === []) {
+            $defaultDetector = $this->readLinterConfig('form-builder.bot_detection.default', null);
+            if (is_string($defaultDetector) && trim($defaultDetector) !== '') {
+                $detectorNames[] = trim($defaultDetector);
+            }
+        }
+
+        $globalStepUp = $this->readLinterConfig('form-builder.bot_detection.step_up', null);
+        $stepUpDetector = $stack->getStepUpDetector()
+            ?? (is_string($globalStepUp) && trim($globalStepUp) !== '' ? trim($globalStepUp) : null);
+
+        foreach ($detectorNames as $detectorName) {
             if (! array_key_exists($detectorName, $detectorMap)) {
                 $diagnostics[] = $this->diagnostic(
                     rule: 'bot_unknown_detector',
@@ -1849,12 +1901,25 @@ final class FormLinter
             }
         }
 
+        if ($stepUpDetector !== null && ! array_key_exists($stepUpDetector, $detectorMap)) {
+            $diagnostics[] = $this->diagnostic(
+                rule: 'bot_unknown_detector',
+                severity: 'error',
+                path: null,
+                message: "Form [{$formKey}] references unconfigured step-up bot detector [{$stepUpDetector}].",
+                meta: ['detector' => $stepUpDetector, 'role' => 'step_up'],
+            );
+        }
+
         $env = $this->readLinterEnvironment();
         $isProduction = in_array(strtolower($env), ['production', 'prod'], true);
 
         if ($isProduction) {
             $globalFailMode = $this->readLinterConfig('form-builder.bot_detection.fail_mode', BotFailMode::Closed->value);
-            $effectiveFailMode = $stack->getFailMode()->value ?? (is_string($globalFailMode) ? strtolower(trim($globalFailMode)) : 'closed');
+            $stackFailMode = $stack->getFailMode();
+            $effectiveFailMode = $stackFailMode !== null
+                ? $stackFailMode->value
+                : (is_string($globalFailMode) ? strtolower(trim($globalFailMode)) : BotFailMode::Closed->value);
             if ($effectiveFailMode === BotFailMode::Open->value) {
                 $diagnostics[] = $this->diagnostic(
                     rule: 'bot_fail_open_in_production',
@@ -1865,7 +1930,11 @@ final class FormLinter
                 );
             }
 
-            foreach (array_keys($stack->getDetectors()) as $detectorName) {
+            $allDetectors = $stepUpDetector !== null
+                ? array_values(array_unique([...$detectorNames, $stepUpDetector]))
+                : $detectorNames;
+
+            foreach ($allDetectors as $detectorName) {
                 $entry = $detectorMap[$detectorName] ?? null;
                 if (is_array($entry) && ($entry['driver'] ?? null) === 'null') {
                     $diagnostics[] = $this->diagnostic(
@@ -1881,10 +1950,19 @@ final class FormLinter
     }
 
     /**
+     * @param  list<array{scopeId: string, path: string, graphId: string, node: NodeContract, ancestorHasRestrictedCanSee: bool, inheritedPiiCategories: list<PiiCategoryContract>, inheritedNotPii: bool}>  $collectedNodes
      * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>|stdClass}>  $diagnostics
      */
-    private function lintAccessConfig(string $formKey, FormConfig $config, array &$diagnostics): void
+    private function lintAccessConfig(string $formKey, FormConfig $config, array $collectedNodes, array &$diagnostics): void
     {
+        /** @var array<string, AbstractField> $rootFieldsByPath */
+        $rootFieldsByPath = [];
+        foreach ($collectedNodes as $entry) {
+            if ($entry['scopeId'] === '' && $entry['node'] instanceof AbstractField) {
+                $rootFieldsByPath[$entry['path']] = $entry['node'];
+            }
+        }
+
         foreach ($config->getAccessGates() as $gate) {
             if ($gate instanceof PasswordAccessGate && ! $gate->hasValidHashFormat()) {
                 $diagnostics[] = $this->diagnostic(
@@ -1895,13 +1973,30 @@ final class FormLinter
                 );
             }
 
-            if ($gate instanceof OnePerEmailConstraint && $gate->requiresVerification() && $gate->getField() === '') {
-                $diagnostics[] = $this->diagnostic(
-                    rule: 'one_per_email_empty_field',
-                    severity: 'error',
-                    path: null,
-                    message: "Form [{$formKey}] configures OnePerEmailConstraint with an empty field path.",
-                );
+            if ($gate instanceof OnePerEmailConstraint) {
+                $targetPath = $gate->getField();
+                $targetField = $rootFieldsByPath[$targetPath] ?? null;
+                if ($targetField === null) {
+                    $diagnostics[] = $this->diagnostic(
+                        rule: 'one_per_email_missing_field',
+                        severity: 'error',
+                        path: $targetPath,
+                        message: "Form [{$formKey}] configures OnePerEmailConstraint on unknown field [{$targetPath}].",
+                        meta: ['field' => $targetPath],
+                    );
+                } elseif ($gate->requiresVerification()) {
+                    $hasVerification = method_exists($targetField, 'getVerificationConfig')
+                        && $targetField->getVerificationConfig() instanceof FieldVerificationConfig;
+                    if (! $hasVerification) {
+                        $diagnostics[] = $this->diagnostic(
+                            rule: 'one_per_email_unverified_field',
+                            severity: 'error',
+                            path: $targetPath,
+                            message: "Form [{$formKey}] configures OnePerEmailConstraint requiring verification on field [{$targetPath}] without verification enabled.",
+                            meta: ['field' => $targetPath],
+                        );
+                    }
+                }
             }
         }
 
@@ -1911,7 +2006,7 @@ final class FormLinter
     }
 
     /**
-     * @param  list<array{scopeId: string, path: string, graphId: string, node: NodeContract, ancestorHasRestrictedCanSee: bool}>  $collectedNodes
+     * @param  list<array{scopeId: string, path: string, graphId: string, node: NodeContract, ancestorHasRestrictedCanSee: bool, inheritedPiiCategories: list<PiiCategoryContract>, inheritedNotPii: bool}>  $collectedNodes
      * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>|stdClass}>  $diagnostics
      */
     private function lintFieldSafetyAndPrivacy(
@@ -1920,10 +2015,20 @@ final class FormLinter
         array $collectedNodes,
         array &$diagnostics,
     ): void {
+        $container = IlluminateContainer::getInstance();
         $env = $this->readLinterEnvironment();
         $isProduction = in_array(strtolower($env), ['production', 'prod'], true);
         $globalSmsDriver = $this->readLinterConfig('form-builder.verification.sms.driver', 'log');
-        $globalSmsCountries = $this->readLinterConfig('form-builder.verification.sms.allowed_countries', []);
+        $configRepo = $container->bound('config') ? $container->make('config') : null;
+        $smsChannel = new SmsVerificationChannel(
+            new SmsManager($container),
+            $configRepo instanceof ConfigRepository ? $configRepo : null,
+        );
+        $privacyResolver = $container->bound(PrivacyDefaultsResolver::class)
+            ? $container->make(PrivacyDefaultsResolver::class)
+            : new PrivacyDefaultsResolver($container);
+        $formPrivacyDefaults = $config->getPrivacyDefaults();
+        $formModerationDefaults = $config->getModerationDefaults();
         $accessLogEnabled = $this->readLinterConfig('form-builder.privacy.access_log.enabled', true) === true;
 
         $hasSpecialCategoryPii = false;
@@ -1937,6 +2042,14 @@ final class FormLinter
                 continue;
             }
 
+            $inheritedCategories = $entry['inheritedPiiCategories'];
+            $inheritedNotPii = $entry['inheritedNotPii'];
+            $resolvedPrivacy = $privacyResolver->resolve(
+                field: $node,
+                formDefaults: $formPrivacyDefaults,
+                inheritedCategories: $inheritedCategories,
+            );
+
             $verification = method_exists($node, 'getVerificationConfig') ? $node->getVerificationConfig() : null;
             if ($verification instanceof FieldVerificationConfig && $verification->channel === 'sms') {
                 if ($isProduction && $globalSmsDriver === 'log') {
@@ -1948,10 +2061,7 @@ final class FormLinter
                     );
                 }
 
-                $fieldCountries = $verification->allowedCountries;
-                $effectiveCountries = $fieldCountries !== null && $fieldCountries !== []
-                    ? $fieldCountries
-                    : (is_array($globalSmsCountries) ? $globalSmsCountries : []);
+                $effectiveCountries = $smsChannel->effectiveAllowedCountries($verification->allowedCountries);
                 if ($effectiveCountries === []) {
                     $diagnostics[] = $this->diagnostic(
                         rule: 'sms_empty_allowed_countries',
@@ -1962,11 +2072,16 @@ final class FormLinter
                 }
             }
 
-            $moderation = method_exists($node, 'getModerationConfig') ? $node->getModerationConfig() : null;
+            $nodeModeration = method_exists($node, 'getModerationConfig') ? $node->getModerationConfig() : null;
+            $effectiveModeration = FieldModerationConfig::fromDefaults(
+                $formModerationDefaults,
+                $nodeModeration instanceof FieldModerationConfig ? $nodeModeration : null,
+            );
             if (
-                $moderation instanceof FieldModerationConfig
-                && $moderation->allowRemote
-                && ($node->isEncrypted() || $node->isSensitive() || $node->getSensitivity() === Sensitivity::Special)
+                $effectiveModeration instanceof FieldModerationConfig
+                && ! $effectiveModeration->disabled
+                && $effectiveModeration->allowRemote
+                && ($resolvedPrivacy['encrypted'] || $resolvedPrivacy['sensitive'] || $resolvedPrivacy['sensitivity'] === Sensitivity::Special)
             ) {
                 $diagnostics[] = $this->diagnostic(
                     rule: 'moderation_remote_on_sensitive_field',
@@ -1981,15 +2096,16 @@ final class FormLinter
                 $this->lintDuplicateCheck($duplicateCheck, $path, $diagnostics);
             }
 
-            if ($node->getSensitivity() === Sensitivity::Special) {
+            if ($resolvedPrivacy['sensitivity'] === Sensitivity::Special) {
                 $hasSpecialCategoryPii = true;
             }
 
-            if ($node->isRevealable() === true) {
+            if ($resolvedPrivacy['revealable']) {
                 $hasRevealableField = true;
             }
 
-            if ($hasPrivacyConfig && ! $node->hasPii() && ! $node->isNotPii()) {
+            $isTagged = $node->hasPii() || $node->isNotPii() || $inheritedCategories !== [] || $inheritedNotPii;
+            if ($hasPrivacyConfig && ! $isTagged) {
                 $diagnostics[] = $this->diagnostic(
                     rule: 'privacy_untagged_field',
                     severity: 'warning',

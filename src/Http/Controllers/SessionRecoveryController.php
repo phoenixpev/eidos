@@ -7,6 +7,7 @@ namespace Eidos\Forms\Http\Controllers;
 use Carbon\CarbonImmutable;
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Http\Middleware\VerifyFormContextToken;
+use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\ContextTokenPayload;
 use Eidos\Forms\Support\FormErrorCode;
 use Illuminate\Contracts\Auth\Authenticatable;
@@ -44,6 +45,7 @@ final class SessionRecoveryController
         return new JsonResponse([
             'csrfToken' => $csrfToken,
             'expiresAt' => $expiresAt,
+            'authHash' => ContextSigner::computeAuthHash($request),
         ], Response::HTTP_OK, $this->securityHeaders($request, $expiresAt));
     }
 
@@ -72,6 +74,7 @@ final class SessionRecoveryController
             'ok' => true,
             'csrfToken' => $csrfToken,
             'expiresAt' => $expiresAt,
+            'authHash' => ContextSigner::computeAuthHash($request),
         ], Response::HTTP_OK, $this->securityHeaders($request, $expiresAt));
     }
 
@@ -153,6 +156,7 @@ final class SessionRecoveryController
             'type' => 'form-builder:reauth-complete',
             'csrfToken' => $csrfToken,
             'expiresAt' => $expiresAt,
+            'authHash' => ContextSigner::computeAuthHash($request),
         ];
 
         $headers = $this->securityHeaders($request, $expiresAt, [

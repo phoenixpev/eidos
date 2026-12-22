@@ -310,6 +310,16 @@ final class DsrService
                 $liveHoldsByIdx = $this->legalHolds->matchingHoldsForChunk($liveHoldRefs, $request->tenant_id);
 
                 foreach ($chunk as $chunkIndex => $item) {
+                    $outcomes[$item->resource] ??= [
+                        'deleted' => 0,
+                        'anonymised' => 0,
+                        'fields_purged' => 0,
+                        'withheld' => 0,
+                        'failed' => 0,
+                        'files_deleted' => 0,
+                        'file_errors' => 0,
+                    ];
+
                     // Legal holds strictly override erasure.
                     if ($item->action === 'withheld') {
                         $outcomes[$item->resource]['withheld']++;

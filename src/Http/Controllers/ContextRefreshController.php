@@ -204,34 +204,30 @@ final class ContextRefreshController
                 'contextToken' => $newToken,
                 'expiresAt' => $expiresAt,
                 'schemaHash' => $schemaHash,
+                'authHash' => ContextSigner::computeAuthHash($req),
             ];
 
             if (! $payload->locked && $this->container->bound(BotDetectionGuard::class)) {
                 $botGuard = $this->container->make(BotDetectionGuard::class);
                 $botConfig = $effective['config'];
-                if (! $botConfig->isBotDetectionDisabled()) {
-                    $applyByDefault = $this->container->bound('config')
-                        && $this->container->make('config')->get('form-builder.bot_detection.apply_by_default', false) === true;
-                    $botStack = $botConfig->getBotDetectionStack()
-                        ?? ($applyByDefault ? BotDetectionStack::make() : null);
-                    if ($botStack instanceof BotDetectionStack) {
-                        $routePrefix = trim($botConfig->getRoutePrefix(), '/');
-                        $verifyEndpoint = '/'.$routePrefix.'/'.$form->id().'/bot/verify';
-                        $botContext = new BotDetectionContext(
-                            formKey: $form->id(),
-                            formClass: $form::class,
-                            endpoint: 'submit',
-                            expectedAction: null,
-                            tenantId: $payload->tenantId,
-                            user: $req->user(),
-                            request: $req,
-                            contextFingerprint: hash('sha256', $payload->idempotencyKey),
-                            contextTtlSeconds: max(1, $expiresAt - $now),
-                        );
-                        $clientBot = $botGuard->serializeClientConfig($botStack, $botContext, $verifyEndpoint);
-                        if ($clientBot !== null) {
-                            $responsePayload['botDetection'] = $clientBot;
-                        }
+                $botStack = $botGuard->resolveStackForConfig($botConfig);
+                if ($botStack instanceof BotDetectionStack) {
+                    $routePrefix = trim($botConfig->getRoutePrefix(), '/');
+                    $verifyEndpoint = '/'.$routePrefix.'/'.$form->id().'/bot/verify';
+                    $botContext = new BotDetectionContext(
+                        formKey: $form->id(),
+                        formClass: $form::class,
+                        endpoint: 'submit',
+                        expectedAction: null,
+                        tenantId: $payload->tenantId,
+                        user: $req->user(),
+                        request: $req,
+                        contextFingerprint: hash('sha256', $payload->idempotencyKey),
+                        contextTtlSeconds: max(1, $expiresAt - $now),
+                    );
+                    $clientBot = $botGuard->serializeClientConfig($botStack, $botContext, $verifyEndpoint);
+                    if ($clientBot !== null) {
+                        $responsePayload['botDetection'] = $clientBot;
                     }
                 }
             }

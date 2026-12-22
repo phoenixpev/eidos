@@ -11,6 +11,7 @@ use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\NormalizesWireValue;
 use Eidos\Forms\Contracts\OptionProviderContract;
+use Eidos\Forms\Contracts\PiiCategoryContract;
 use Eidos\Forms\DataProviders\OptionContext;
 use Eidos\Forms\DataProviders\OptionItem;
 use Eidos\Forms\Enums\SoftValidationMode;
@@ -24,6 +25,7 @@ use Eidos\Forms\Fields\MultiSelect;
 use Eidos\Forms\Formulas\FormulaAst;
 use Eidos\Forms\Formulas\FormulaEvaluator;
 use Eidos\Forms\Formulas\FormulaParser;
+use Eidos\Forms\Layouts\AbstractContainer;
 use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
@@ -253,6 +255,10 @@ final class FormValidator
         );
 
         if ($moderationService !== null && $moderationContext !== null) {
+            /** @var array<string, list<PiiCategoryContract>> $inheritedPiiByPath */
+            $inheritedPiiByPath = [];
+            $this->collectInheritedPiiCategories($nodes, null, $moderationContext->inheritedPiiCategories, $inheritedPiiByPath);
+
             $collectedOutcomes = [];
             foreach ($compiled['fields'] as $path => $field) {
                 if (! $this->matchesOnlyKeys($path, $onlyKeys)) {
@@ -263,6 +269,11 @@ final class FormValidator
                     continue;
                 }
 
+                $wildcardPath = preg_replace('/\.\d+(?=\.|\z)/', '.*', $path) ?? $path;
+                $inheritedCategories = $inheritedPiiByPath[$path]
+                    ?? $inheritedPiiByPath[$wildcardPath]
+                    ?? $moderationContext->inheritedPiiCategories;
+
                 $fieldContext = new ModerationContext(
                     formKey: $moderationContext->formKey,
                     tenantId: $moderationContext->tenantId,
@@ -271,6 +282,7 @@ final class FormValidator
                     allowRemote: $moderationContext->allowRemote,
                     fieldPath: $path,
                     defaults: $moderationContext->defaults,
+                    inheritedPiiCategories: $inheritedCategories,
                 );
 
                 $fieldConfig = $moderationService->resolveFieldConfig($field, $fieldContext);
@@ -1754,6 +1766,72 @@ final class FormValidator
         }
 
         return $this->resolveContainer()->make('validator');
+    }
+
+    /**
+     * Collect container-inherited PII categories keyed by field dot-path (wildcarded for repeaters/blocks).
+     *
+     * @param  list<NodeContract>  $nodes
+     * @param  list<PiiCategoryContract>  $inherited
+     * @param  array<string, list<PiiCategoryContract>>  $map
+     */
+    private function collectInheritedPiiCategories(
+        array $nodes,
+        ?string $prefix,
+        array $inherited,
+        array &$map,
+    ): void {
+        foreach ($nodes as $node) {
+            $nextInherited = $inherited;
+            if ($node instanceof AbstractContainer) {
+                if ($node->isNotPii()) {
+                    $nextInherited = [];
+                } elseif ($node->getPiiCategories() !== []) {
+                    $nextInherited = $node->getPiiCategories();
+                }
+            }
+
+            if ($node instanceof BlockBuilder) {
+                $containerPath = $this->joinPath($prefix, $node->getName());
+                foreach ($node->getBlocks() as $block) {
+                    $this->collectInheritedPiiCategories(
+                        $block->getSchema(),
+                        "{$containerPath}.*.{$node->getDataKey()}",
+                        $nextInherited,
+                        $map,
+                    );
+                }
+
+                continue;
+            }
+
+            if ($node instanceof Repeater) {
+                $containerPath = $this->joinPath($prefix, $node->getName());
+                $this->collectInheritedPiiCategories(
+                    [...$node->getChildren(), ...$node->getPivotSchema()],
+                    "{$containerPath}.*",
+                    $nextInherited,
+                    $map,
+                );
+
+                continue;
+            }
+
+            if ($node instanceof ContainerContract) {
+                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
+                    ? $this->joinPath($prefix, $groupPrefix)
+                    : $prefix;
+
+                $this->collectInheritedPiiCategories($node->getChildren(), $nextPrefix, $nextInherited, $map);
+
+                continue;
+            }
+
+            if ($node instanceof FieldContract && $inherited !== []) {
+                $map[$this->joinPath($prefix, $node->getName())] = $inherited;
+            }
+        }
     }
 
     private function resolveContainer(): Container

@@ -375,7 +375,7 @@ final class RetentionRunner
                                 foreach ($readyForDb as $record) {
                                     $id = (string) $record->getKey();
                                     if ($action === RetentionPolicy::ACTION_DELETE) {
-                                        if ($filesHandledPreTx && method_exists($resource, 'deleteWithoutFiles')) {
+                                        if (method_exists($resource, 'deleteWithoutFiles')) {
                                             $resource->deleteWithoutFiles($record);
                                         } else {
                                             $resource->delete($record);
@@ -851,6 +851,12 @@ final class RetentionRunner
                         }
 
                         $outcome = $this->deleteStoredFile($fileRef, $resourceName);
+                        $policyStats[$owningPolicyKey] ??= [
+                            'ids' => [],
+                            'paths' => [],
+                            'filesDeleted' => 0,
+                            'fileErrors' => 0,
+                        ];
                         if ($outcome === 'deleted') {
                             $policyStats[$owningPolicyKey]['filesDeleted']++;
                         } elseif ($outcome === 'error') {
@@ -951,6 +957,12 @@ final class RetentionRunner
 
                         $recordId = (string) $record->getKey();
                         foreach ($matchingGroups as $groupMatch) {
+                            $policyStats[$groupMatch['policyKey']] ??= [
+                                'ids' => [],
+                                'paths' => [],
+                                'filesDeleted' => 0,
+                                'fileErrors' => 0,
+                            ];
                             $policyStats[$groupMatch['policyKey']]['ids'][] = $recordId;
                         }
                     }

@@ -140,6 +140,7 @@ Route::prefix($resolvedPrefix)
                 VerifyFormContextToken::class,
                 RunFormMiddleware::class,
                 FormRateLimiter::class.':drafts',
+                VerifyBotDetection::class.':drafts',
             ])
             ->name('drafts.store');
 

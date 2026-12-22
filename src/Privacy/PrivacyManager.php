@@ -49,6 +49,9 @@ final class PrivacyManager
      */
     public function __construct(?Container $container = null)
     {
+        // Ignore boot-time container capture so collaborators resolve from the active Octane sandbox.
+        unset($container);
+
         foreach (PiiCategory::cases() as $case) {
             $this->categories[$case->key()] = $case;
         }
