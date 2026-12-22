@@ -23,6 +23,8 @@ final class CappedBufferStream implements StreamInterface
 
     private bool $closed = false;
 
+    private bool $overflowed = false;
+
     private readonly int $maxBytes;
 
     public function __construct(int $maxBytes)
@@ -111,6 +113,11 @@ final class CappedBufferStream implements StreamInterface
         return ! $this->closed;
     }
 
+    public function hasOverflowed(): bool
+    {
+        return $this->overflowed;
+    }
+
     public function write(string $string): int
     {
         if ($this->closed) {
@@ -125,6 +132,8 @@ final class CappedBufferStream implements StreamInterface
         $newLength = max($this->length, $this->position + $chunkLength);
         if ($newLength > $this->maxBytes) {
             // Returning 0 triggers CURLE_WRITE_ERROR so libcurl aborts immediately without buffering more bytes.
+            $this->overflowed = true;
+
             return 0;
         }
 
