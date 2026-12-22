@@ -8,6 +8,7 @@ use Carbon\CarbonImmutable;
 use Carbon\CarbonInterval;
 use Closure;
 use Eidos\Forms\Conditions\ConditionEvaluator;
+use Eidos\Forms\Engine\EvaluationContext;
 use Eidos\Forms\Events\NotificationQueued;
 use Eidos\Forms\Events\NotificationSkipped;
 use Eidos\Forms\Exceptions\FormBuilderException;
@@ -15,6 +16,7 @@ use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Jobs\SendFormNotificationJob;
 use Eidos\Forms\Models\FormSubmission;
 use Eidos\Forms\Notifications\Models\FormNotificationLog;
+use Eidos\Forms\Notifications\Models\FormNotificationSuppression;
 use Eidos\Forms\Resume\GuestResumeService;
 use Eidos\Forms\Support\KeyDerivation;
 use Eidos\Forms\Support\PathResolver;
@@ -28,6 +30,7 @@ use Illuminate\Contracts\Translation\HasLocalePreference;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\URL;
 use Illuminate\Support\Str;
 
 /**
@@ -106,7 +109,6 @@ final class NotificationDispatcher
         /** @var array<string, mixed> $displaySnapshot */
         $displaySnapshot = is_array($rawDisplay) ? $rawDisplay : [];
 
-        $conditionVars = $this->buildConditionVariables($triggerContext);
         $logs = [];
 
         foreach ($rules as $rule) {
@@ -114,7 +116,7 @@ final class NotificationDispatcher
                 continue;
             }
 
-            if (! $this->matchesRule($rule, $submission, $payload, $conditionVars)) {
+            if (! $this->matchesRule($rule, $submission, $payload, $triggerContext)) {
                 continue;
             }
 
@@ -330,9 +332,11 @@ final class NotificationDispatcher
         $logs = [];
         $answerRecipientsUsed = 0;
         $maxAnswerRecipients = $rule->getMaxAnswerRecipientsPerSubmission();
-        $ccEmails = $this->resolveStaticEmails($rule->getCc(), $submission, $context);
-        $bccEmails = $this->resolveStaticEmails($rule->getBcc(), $submission, $context);
-        $replyTo = $rule->getReplyTo() !== null ? $this->resolveSingleEmail($rule->getReplyTo(), $submission, $context) : null;
+        $ccEmails = $this->resolveStaticEmails($rule->getCc(), $submission, $rule, allowAnswerRecipient: false);
+        $bccEmails = $this->resolveStaticEmails($rule->getBcc(), $submission, $rule, allowAnswerRecipient: false);
+        $replyTo = $rule->getReplyTo() !== null
+            ? $this->resolveSingleEmail($rule->getReplyTo(), $submission, $rule, allowAnswerRecipient: true)
+            : null;
         $mailerName = $this->mailerResolver !== null ? ($this->mailerResolver)($submission->tenant_id) : null;
         $attachmentDescriptors = $this->buildAttachmentDescriptors($rule, $payload);
 
@@ -467,6 +471,7 @@ final class NotificationDispatcher
                     bcc: $channel === 'mail' ? $bccEmails : [],
                     replyTo: $channel === 'mail' ? $replyTo : null,
                     slackChannel: $channel === 'slack' && $target instanceof AnonymousRoute ? $target->route : null,
+                    recipientHash: $targetInfo['hash'],
                 );
 
                 $job = new SendFormNotificationJob(
@@ -523,17 +528,32 @@ final class NotificationDispatcher
 
     /**
      * @param  array<string, mixed>  $payload
-     * @param  array<string, mixed>  $conditionVars
      */
     private function matchesRule(
         NotificationRule $rule,
         FormSubmission $submission,
         array $payload,
-        array $conditionVars,
+        NotificationTriggerContext $context,
     ): bool {
         $condition = $rule->getCombinedCondition();
-        if ($condition !== null && ! $this->conditions->evaluate($condition, $payload, [], $conditionVars)) {
-            return false;
+        if ($condition !== null) {
+            $userVariables = $context->userVariables;
+            if (! array_key_exists('authenticated', $userVariables)) {
+                $userVariables['authenticated'] = false;
+            }
+
+            $evaluationContext = new EvaluationContext(
+                state: $payload,
+                variables: [
+                    'context' => $context->contextVariables,
+                    'user' => $userVariables,
+                ],
+                now: CarbonImmutable::now('UTC'),
+            );
+
+            if (! $this->conditions->evaluateV2($condition, $evaluationContext)) {
+                return false;
+            }
         }
 
         foreach ($rule->getSubmissionPredicates() as $predicate) {
@@ -611,6 +631,9 @@ final class NotificationDispatcher
                     break;
 
                 case Recipient::TYPE_FROM_FIELD:
+                    if (! $rule->allowsAnswerRecipients()) {
+                        break;
+                    }
                     if ($recipient->fieldPath !== null) {
                         $candidate = PathResolver::resolve($payload, $recipient->fieldPath);
                         if (is_string($candidate)) {
@@ -791,12 +814,13 @@ final class NotificationDispatcher
         array $bcc,
         ?array $replyTo,
         ?string $slackChannel,
+        string $recipientHash,
     ): array {
         $sink = match ($channel) {
-            'slack_webhook', 'slack' => AnswerPipingRenderer::SINK_SLACK,
-            'teams' => AnswerPipingRenderer::SINK_TEAMS,
+            'slack' => AnswerPipingRenderer::SINK_SLACK,
             default => AnswerPipingRenderer::SINK_PLAIN,
         };
+        $preEscaped = ! in_array($channel, ['slack_webhook', 'teams'], true);
 
         $metadata = AnswerPipingRenderer::collectFieldMetadata($form, $recipientUser);
         $redactedPaths = $metadata['redacted'];
@@ -871,6 +895,10 @@ final class NotificationDispatcher
             : (is_string($mailFrom) ? $mailFrom : null);
         $fromName = is_array($mailFrom) && is_string($mailFrom['name'] ?? null) ? $mailFrom['name'] : null;
 
+        $unsubscribeUrl = ($channel === 'mail' && $rule->getCategory() === FormNotificationLog::CATEGORY_REMINDER)
+            ? $this->buildUnsubscribeUrl($recipientHash, $submission->form_key, $submission->tenant_id)
+            : null;
+
         return [
             'submissionReference' => $submission->reference,
             'subject' => $subject,
@@ -882,7 +910,7 @@ final class NotificationDispatcher
             'viewUrl' => $rule->includesViewLink() ? $context->viewUrl : null,
             'editUrl' => $rule->includesEditLink() ? $context->editUrl : null,
             'inboxUrl' => $isStaff ? $context->inboxUrl : null,
-            'unsubscribeUrl' => null,
+            'unsubscribeUrl' => $unsubscribeUrl,
             'locale' => $locale,
             'mailer' => $mailerName,
             'fromAddress' => $fromAddress,
@@ -895,6 +923,7 @@ final class NotificationDispatcher
             'teamsCard' => $teamsCard,
             'slackChannel' => $slackChannel,
             'isReceipt' => $rule->getKey() === Receipt::RULE_KEY,
+            'preEscaped' => $preEscaped,
         ];
     }
 
@@ -1034,8 +1063,12 @@ final class NotificationDispatcher
      * @param  list<Recipient>  $recipients
      * @return list<string>
      */
-    private function resolveStaticEmails(array $recipients, FormSubmission $submission, NotificationTriggerContext $context): array
-    {
+    private function resolveStaticEmails(
+        array $recipients,
+        FormSubmission $submission,
+        NotificationRule $rule,
+        bool $allowAnswerRecipient = false,
+    ): array {
         $emails = [];
         $rawPayload = $submission->getAttribute('payload');
         /** @var array<string, mixed> $payload */
@@ -1044,9 +1077,12 @@ final class NotificationDispatcher
         foreach ($recipients as $recipient) {
             $email = match ($recipient->type) {
                 Recipient::TYPE_EMAIL => $recipient->address,
-                Recipient::TYPE_FROM_FIELD => $recipient->fieldPath !== null && is_string($val = PathResolver::resolve($payload, $recipient->fieldPath))
-                    ? trim($val)
-                    : null,
+                Recipient::TYPE_FROM_FIELD => $allowAnswerRecipient
+                    && $rule->allowsAnswerRecipients()
+                    && $recipient->fieldPath !== null
+                    && is_string($val = PathResolver::resolve($payload, $recipient->fieldPath))
+                        ? trim($val)
+                        : null,
                 default => null,
             };
 
@@ -1061,9 +1097,13 @@ final class NotificationDispatcher
     /**
      * @return array{address: string, name: string|null}|null
      */
-    private function resolveSingleEmail(Recipient $recipient, FormSubmission $submission, NotificationTriggerContext $context): ?array
-    {
-        $emails = $this->resolveStaticEmails([$recipient], $submission, $context);
+    private function resolveSingleEmail(
+        Recipient $recipient,
+        FormSubmission $submission,
+        NotificationRule $rule,
+        bool $allowAnswerRecipient = false,
+    ): ?array {
+        $emails = $this->resolveStaticEmails([$recipient], $submission, $rule, $allowAnswerRecipient);
         if ($emails === []) {
             return null;
         }
@@ -1121,20 +1161,36 @@ final class NotificationDispatcher
         return $log instanceof FormNotificationLog ? $log : null;
     }
 
-    /**
-     * @return array<string, mixed>
-     */
-    private function buildConditionVariables(NotificationTriggerContext $context): array
+    private function buildUnsubscribeUrl(string $recipientHash, string $formKey, ?string $tenantId): ?string
     {
-        $vars = [];
-        foreach ($context->contextVariables as $k => $v) {
-            $vars['context.'.$k] = $v;
-        }
-        foreach ($context->userVariables as $k => $v) {
-            $vars['user.'.$k] = $v;
+        if (preg_match('/\A[a-f0-9]{64}\z/', $recipientHash) !== 1) {
+            return null;
         }
 
-        return $vars;
+        if (! $this->container->bound('router') || ! $this->container->bound('url')) {
+            return null;
+        }
+
+        $router = $this->container->make('router');
+        if (! $router->has('form-builder.notifications.unsubscribe.one-click')) {
+            return null;
+        }
+
+        $trimmedFormKey = trim($formKey);
+        $scope = $trimmedFormKey !== '' && strlen('form:'.$trimmedFormKey) <= SuppressionList::MAX_SCOPE_LENGTH
+            ? 'form:'.$trimmedFormKey
+            : FormNotificationSuppression::SCOPE_ALL;
+
+        $params = [
+            'email_hash' => $recipientHash,
+            'scope' => $scope,
+        ];
+
+        if ($tenantId !== null && $tenantId !== '') {
+            $params['tenant_id'] = $tenantId;
+        }
+
+        return URL::signedRoute('form-builder.notifications.unsubscribe.one-click', $params);
     }
 
     private function resolveLocale(

@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace Eidos\Forms\Privacy\Resources;
 
 use Carbon\CarbonImmutable;
+use Eidos\Forms\Contracts\DraftDriverContract;
 use Eidos\Forms\Contracts\RetainableResourceContract;
 use Eidos\Forms\Contracts\SubjectDataResourceContract;
+use Eidos\Forms\Drivers\Draft\DraftManager;
 use Eidos\Forms\Privacy\Dsr\DsrExportWriter;
 use Eidos\Forms\Privacy\Dsr\ErasureOutcome;
 use Eidos\Forms\Privacy\Dsr\ErasurePlanItem;
@@ -133,6 +135,8 @@ final class GuestResumesPrivacyResource implements RetainableResourceContract, S
     public function delete(Model $record): void
     {
         $resume = $this->requireGuestResume($record);
+        $ownerKey = $resume->draftOwnerKey();
+        $tenantId = $resume->tenant_id;
 
         DB::transaction(function () use ($resume): void {
             $this->resolvePrivacyManager()->indexer()->deleteForRecord(
@@ -142,11 +146,15 @@ final class GuestResumesPrivacyResource implements RetainableResourceContract, S
             );
             $resume->delete();
         });
+
+        $this->purgeLinkedDraft($ownerKey, $tenantId);
     }
 
     public function anonymise(Model $record, AnonymisationPlan $plan): void
     {
         $resume = $this->requireGuestResume($record);
+        $ownerKey = $resume->draftOwnerKey();
+        $tenantId = $resume->tenant_id;
 
         DB::transaction(function () use ($resume): void {
             $resume->email = '';
@@ -164,6 +172,8 @@ final class GuestResumesPrivacyResource implements RetainableResourceContract, S
                 $resume->tenant_id,
             );
         });
+
+        $this->purgeLinkedDraft($ownerKey, $tenantId);
     }
 
     /**
@@ -530,6 +540,25 @@ final class GuestResumesPrivacyResource implements RetainableResourceContract, S
         return $container->bound(PrivacyManager::class)
             ? $container->make(PrivacyManager::class)
             : new PrivacyManager($container);
+    }
+
+    private function purgeLinkedDraft(string $ownerKey, ?string $tenantId): void
+    {
+        try {
+            $container = $this->resolveContainer();
+            if (! $container->bound(DraftManager::class)) {
+                return;
+            }
+
+            /** @var DraftManager $manager */
+            $manager = $container->make(DraftManager::class);
+            $driver = $manager->driver();
+            if ($driver instanceof DraftDriverContract) {
+                $driver->deleteForOwner($ownerKey, TenantContext::normalize($tenantId));
+            }
+        } catch (Throwable) {
+            // Best-effort purge: linked draft may already have been deleted by DraftsPrivacyResource.
+        }
     }
 
     private function resolveContainer(): Container

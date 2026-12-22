@@ -7,6 +7,8 @@ namespace Eidos\Forms\Notifications;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
+use Eidos\Forms\Destinations\Drivers\SlackMrkdwnEscaper;
+use Eidos\Forms\Destinations\Drivers\TeamsAdaptiveCardBuilder;
 use Eidos\Forms\Fields\AbstractField;
 use Eidos\Forms\Fields\PasswordInput;
 use Eidos\Forms\Forms\AbstractForm;
@@ -389,11 +391,7 @@ final class AnswerPipingRenderer
         $cleaned = preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', '', $value);
         $text = is_string($cleaned) ? $cleaned : $value;
 
-        return strtr($text, [
-            '&' => '&amp;',
-            '<' => '&lt;',
-            '>' => '&gt;',
-        ]);
+        return SlackMrkdwnEscaper::escape($text);
     }
 
     private static function escapeTeamsText(string $value): string
@@ -401,20 +399,7 @@ final class AnswerPipingRenderer
         $cleaned = preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', '', $value);
         $text = is_string($cleaned) ? $cleaned : $value;
 
-        return strtr($text, [
-            '\\' => '\\\\',
-            '*' => '\\*',
-            '_' => '\\_',
-            '[' => '\\[',
-            ']' => '\\]',
-            '(' => '\\(',
-            ')' => '\\)',
-            '<' => '\\<',
-            '>' => '\\>',
-            '~' => '\\~',
-            '`' => '\\`',
-            '|' => '\\|',
-        ]);
+        return TeamsAdaptiveCardBuilder::escapeMarkdown($text);
     }
 
     private static function formatIsoDateForLocale(string $value, string $locale): string
