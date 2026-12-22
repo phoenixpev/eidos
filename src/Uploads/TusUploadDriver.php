@@ -300,7 +300,7 @@ final class TusUploadDriver implements ResumableUploadDriverContract
                 fclose($chunkWriteHandle);
             }
 
-            if ($parsedChecksum !== null && $hashContext !== null) {
+            if ($hashContext !== null) {
                 $actualRawDigest = hash_final($hashContext, true);
                 if (! hash_equals($parsedChecksum['digest'], $actualRawDigest)) {
                     throw ResumableUploadException::checksumMismatch(
@@ -336,7 +336,7 @@ final class TusUploadDriver implements ResumableUploadDriverContract
                     }
 
                     try {
-                        if (! ftruncate($stagingHandle, $fresh->upload_offset)) {
+                        if (! ftruncate($stagingHandle, max(0, $fresh->upload_offset))) {
                             throw new \RuntimeException('Unable to align tus staging file offset.');
                         }
 

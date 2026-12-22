@@ -77,6 +77,6 @@ final readonly class BeginUploadRequest
         $this->ownerKeyHash = hash('sha256', $ownerKey);
         $this->contextIdempotencyHash = hash('sha256', $contextIdempotencyKey);
         $this->clientSha256 = $normalizedSha !== '' ? $normalizedSha : null;
-        $this->acceptedTypes = array_values($acceptedTypes);
+        $this->acceptedTypes = $acceptedTypes;
     }
 }

@@ -147,8 +147,8 @@ final class QuarantineCommand extends Command
 
             if ($revealNames) {
                 try {
-                    $name = $row->original_name;
-                    $entry[] = $name !== '' ? $name : '-';
+                    $name = $row->getAttribute('original_name');
+                    $entry[] = is_string($name) && $name !== '' ? $name : '-';
                 } catch (Throwable) {
                     $entry[] = '[unreadable]';
                 }

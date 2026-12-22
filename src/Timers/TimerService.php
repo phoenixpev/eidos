@@ -344,7 +344,7 @@ final class TimerService
             timerId: $session->id,
             formKey: $session->form_key,
             scope: $session->scope,
-            committedPaths: array_values(array_keys($values)),
+            committedPaths: array_keys($values),
             tenantId: $session->tenant_id,
         ));
 

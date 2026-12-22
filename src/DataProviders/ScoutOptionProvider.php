@@ -259,8 +259,7 @@ final readonly class ScoutOptionProvider implements OptionProviderContract
             locale: $query->locale,
         );
 
-        $callable = [$this->modelClass, 'search'];
-        if (! is_callable($callable)) {
+        if (! method_exists($this->modelClass, 'search')) {
             throw MissingFieldDependencyException::forPackage(
                 $this->modelClass,
                 'laravel/scout',
@@ -268,7 +267,16 @@ final readonly class ScoutOptionProvider implements OptionProviderContract
             );
         }
 
-        $scoutBuilder = $callable($search);
+        $searchMethod = new \ReflectionMethod($this->modelClass, 'search');
+        if (! $searchMethod->isPublic() || ! $searchMethod->isStatic()) {
+            throw MissingFieldDependencyException::forPackage(
+                $this->modelClass,
+                'laravel/scout',
+                'ScoutOptionProvider requires a callable static search() method.',
+            );
+        }
+
+        $scoutBuilder = $searchMethod->invoke(null, $search);
         if (! is_object($scoutBuilder)) {
             throw new InvalidOptionProviderException("Model [{$this->modelClass}::search()] must return a Scout builder object.");
         }
@@ -288,7 +296,7 @@ final readonly class ScoutOptionProvider implements OptionProviderContract
         $models = $this->extractModels($paginator);
 
         if ($this->relations !== [] && $models !== []) {
-            $collection = $this->modelClass::query()->newCollection($models);
+            $collection = (new $this->modelClass)->newCollection($models);
             $collection->loadMissing($this->relations);
         }
 

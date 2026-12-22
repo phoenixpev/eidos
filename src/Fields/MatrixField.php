@@ -20,6 +20,7 @@ use stdClass;
 class MatrixField extends AbstractField implements ProvidesFakeData, ProvidesJsonSchema, ProvidesLintChecks
 {
     use HasQuizScoring;
+
     /** @var list<string> */
     private const array ALLOWED_COLUMN_TYPES = ['radio', 'checkbox', 'select', 'number', 'text'];
 
@@ -105,7 +106,7 @@ class MatrixField extends AbstractField implements ProvidesFakeData, ProvidesJso
     public function shuffleRows(bool $shuffle = true, array $pin = []): static
     {
         $this->shuffleRows = $shuffle;
-        $this->pinnedRowKeys = array_values($pin);
+        $this->pinnedRowKeys = $pin;
 
         return $this;
     }

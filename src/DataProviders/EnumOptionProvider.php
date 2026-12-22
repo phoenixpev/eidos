@@ -59,7 +59,7 @@ final readonly class EnumOptionProvider implements OptionProviderContract
     {
         return new self(
             enumClass: $this->enumClass,
-            only: array_values($cases),
+            only: $cases,
             except: $this->except,
             when: $this->when,
             sort: $this->sort,
@@ -75,7 +75,7 @@ final readonly class EnumOptionProvider implements OptionProviderContract
         return new self(
             enumClass: $this->enumClass,
             only: $this->only,
-            except: array_values($cases),
+            except: $cases,
             when: $this->when,
             sort: $this->sort,
             strictMetadata: $this->strictMetadata,

@@ -287,8 +287,8 @@ final class QuizGrader
             return Grade::of($awarded, $max, QuizOutcome::Incorrect);
         }
 
-        $expected = array_values($key->correct);
-        $actual = array_values($answer);
+        $expected = $key->correct;
+        $actual = $answer;
         $n = count($expected);
 
         if ($key->rankingScoring === RankingScoring::ExactOrder) {

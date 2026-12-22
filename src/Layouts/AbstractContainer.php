@@ -122,7 +122,7 @@ abstract class AbstractContainer implements ContainerContract
     public function shuffleChildren(bool $shuffle = true, array $pin = []): static
     {
         $this->shuffleChildren = $shuffle;
-        $this->pinnedChildren = array_values($pin);
+        $this->pinnedChildren = $pin;
 
         return $this;
     }

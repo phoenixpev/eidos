@@ -26,7 +26,7 @@ final readonly class UploadProgress
         array $uploadedParts = [],
         public ?CarbonImmutable $expiresAt = null,
     ) {
-        $this->uploadedParts = array_values($uploadedParts);
+        $this->uploadedParts = $uploadedParts;
     }
 
     /**

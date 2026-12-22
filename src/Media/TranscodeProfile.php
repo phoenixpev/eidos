@@ -35,7 +35,7 @@ final readonly class TranscodeProfile
             }
         }
 
-        $this->args = array_values($args);
+        $this->args = $args;
     }
 
     public static function poster(float $atSeconds = 1.0, string $targetMime = 'image/jpeg'): self

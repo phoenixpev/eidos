@@ -77,7 +77,7 @@ final class Type
      */
     public function provider(OptionProviderContract|string $provider): self
     {
-        if (is_string($provider) && ! is_a($provider, OptionProviderContract::class, true)) {
+        if (is_string($provider) && (! class_exists($provider) || ! (new ReflectionClass($provider))->implementsInterface(OptionProviderContract::class))) {
             throw new InvalidFieldConfigurationException("MorphToSelect Type provider [{$provider}] must implement OptionProviderContract.");
         }
 

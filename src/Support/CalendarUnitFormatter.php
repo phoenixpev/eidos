@@ -271,9 +271,7 @@ final class CalendarUnitFormatter
             return $yearMonth;
         }
 
-        if ($locale !== null && $locale !== '') {
-            $date = $date->locale($locale);
-        }
+        $date = self::applyLocale($date, $locale);
 
         return $date->translatedFormat('F Y');
     }
@@ -308,10 +306,8 @@ final class CalendarUnitFormatter
         $start = CarbonImmutable::parse(self::REFERENCE_DATE.' 00:00:00', 'UTC')->setISODate($year, $week)->startOfDay();
         $end = $start->addDays(6);
 
-        if ($locale !== null && $locale !== '') {
-            $start = $start->locale($locale);
-            $end = $end->locale($locale);
-        }
+        $start = self::applyLocale($start, $locale);
+        $end = self::applyLocale($end, $locale);
 
         if ($start->month === $end->month && $start->year === $end->year) {
             return sprintf('Week %d, %d–%d %s', $week, $start->day, $end->day, $end->translatedFormat('F Y'));
@@ -322,5 +318,16 @@ final class CalendarUnitFormatter
         }
 
         return sprintf('Week %d, %s – %s', $week, $start->translatedFormat('j F Y'), $end->translatedFormat('j F Y'));
+    }
+
+    private static function applyLocale(CarbonImmutable $date, ?string $locale): CarbonImmutable
+    {
+        if ($locale === null || $locale === '') {
+            return $date;
+        }
+
+        $localized = $date->locale($locale);
+
+        return $localized instanceof CarbonImmutable ? $localized : $date;
     }
 }

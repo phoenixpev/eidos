@@ -38,15 +38,6 @@ final class FinalizeResumableUpload
 
     private const int STREAM_CHUNK_BYTES = 65_536;
 
-    /** @var list<string> */
-    private const array BLOCKED_EXTENSIONS = [
-        'php', 'php1', 'php2', 'php3', 'php4', 'php5', 'php7', 'php8',
-        'pht', 'phtml', 'phps', 'phar', 'inc', 'exe', 'dll', 'msi',
-        'bat', 'cmd', 'ps1', 'vbs', 'sh', 'js', 'mjs', 'cjs',
-        'html', 'htm', 'xhtml', 'shtml', 'xml', 'svg', 'svgz',
-        'htaccess', 'htpasswd', 'asp', 'aspx', 'jsp', 'cgi', 'pl', 'py',
-    ];
-
     /** @var array<string, string> */
     private const array MIME_EXTENSION_MAP = [
         'image/jpeg' => 'jpg',
@@ -412,7 +403,7 @@ final class FinalizeResumableUpload
     }
 
     /**
-     * @return resource|false|null
+     * @return resource|null
      */
     private function openReadStream(FormUploadSession $session, CompletedObject $completed): mixed
     {
@@ -607,12 +598,7 @@ final class FinalizeResumableUpload
 
     private function resolveSafeExtension(string $detectedMime): string
     {
-        $ext = self::MIME_EXTENSION_MAP[strtolower(trim($detectedMime))] ?? '';
-        if ($ext === '' || in_array($ext, self::BLOCKED_EXTENSIONS, true)) {
-            return '';
-        }
-
-        return $ext;
+        return self::MIME_EXTENSION_MAP[strtolower(trim($detectedMime))] ?? '';
     }
 
     /**

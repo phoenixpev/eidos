@@ -527,7 +527,14 @@ class TreeSelect extends AbstractOptionField implements ContextualNormalizesWire
             ];
 
             if ($children !== []) {
-                $index[$key]['childKeys'] = $this->walkNodes($children, $key, $index);
+                $childKeys = $this->walkNodes($children, $key, $index);
+                $index[$key] = [
+                    'value' => $node->value,
+                    'parentKey' => $parentKey,
+                    'childKeys' => $childKeys,
+                    'hasChildren' => true,
+                    'selectable' => $node->selectable,
+                ];
             }
         }
 

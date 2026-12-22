@@ -572,7 +572,7 @@ abstract class AbstractOptionField extends AbstractField
      */
     public function capacityUsing(CapacityProviderContract|string $provider): static
     {
-        if (is_string($provider) && (! class_exists($provider) || ! is_a($provider, CapacityProviderContract::class, true))) {
+        if (is_string($provider) && (! class_exists($provider) || ! (new \ReflectionClass($provider))->implementsInterface(CapacityProviderContract::class))) {
             throw new \InvalidArgumentException("Capacity provider [{$provider}] must implement CapacityProviderContract.");
         }
 
@@ -628,7 +628,7 @@ abstract class AbstractOptionField extends AbstractField
     public function shuffleOptions(bool $shuffle = true, array $pin = []): static
     {
         $this->shuffleOptions = $shuffle;
-        $this->explicitPinnedOptions = array_values($pin);
+        $this->explicitPinnedOptions = $pin;
 
         return $this;
     }
@@ -1067,8 +1067,9 @@ abstract class AbstractOptionField extends AbstractField
                 $filtered[] = $rule;
             }
 
-            if ($hasInteger || ($min !== null && $max !== null)) {
-                $filtered[] = static function (string $attribute, mixed $value, Closure $fail) use ($naValue, $min, $max): void {
+            $bounds = $min !== null ? [$min, $max] : null;
+            if ($hasInteger || $bounds !== null) {
+                $filtered[] = static function (string $attribute, mixed $value, Closure $fail) use ($naValue, $bounds): void {
                     if ($value === null || $value === '' || $value === $naValue) {
                         return;
                     }
@@ -1080,8 +1081,8 @@ abstract class AbstractOptionField extends AbstractField
                         return;
                     }
 
-                    if ($min !== null && $max !== null && ($num < $min || $num > $max)) {
-                        $fail("The {$attribute} field must be between {$min} and {$max}.");
+                    if ($bounds !== null && ($num < $bounds[0] || $num > $bounds[1])) {
+                        $fail("The {$attribute} field must be between {$bounds[0]} and {$bounds[1]}.");
                     }
                 };
             }
