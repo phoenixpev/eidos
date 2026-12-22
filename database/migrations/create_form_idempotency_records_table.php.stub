@@ -31,6 +31,8 @@ return new class extends Migration
             $table->timestamp('locked_until')->nullable();
             $table->timestamp('expires_at')->index();
             $table->timestamps();
+
+            $table->index(['tenant_id', 'owner_key'], 'fb_idemp_tenant_owner_idx');
         });
     }
 

@@ -31,6 +31,7 @@ return new class extends Migration
 
             $table->index(['submission_id', 'created_at'], 'fb_notif_logs_sub_created_idx');
             $table->index(['tenant_id', 'status', 'created_at'], 'fb_notif_logs_tenant_status_idx');
+            $table->index('created_at', 'fb_notif_logs_created_at_idx');
         });
     }
 

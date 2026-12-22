@@ -50,6 +50,7 @@ return new class extends Migration
                 ->nullOnDelete();
 
             $table->index(['tenant_id', 'driver'], 'fb_dest_ep_tenant_driver_idx');
+            $table->index('connection_id', 'fb_dest_ep_conn_idx');
         });
     }
 
