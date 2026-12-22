@@ -173,7 +173,7 @@ export type DisplayFormat =
       }
     | { kind: 'text' };
 
-export interface CalculatedFieldSchema extends FieldSchema {
+export interface CalculatedFieldSchema extends Omit<FieldSchema, 'formula'> {
     component: 'calculated';
     formula: string | null;
     dependsOn: string[];

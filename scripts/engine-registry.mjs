@@ -10,6 +10,10 @@ const VERSION_FILE = resolve(repoRoot, 'resources/js/engine/version.ts');
 const REGISTRY_FILE = resolve(repoRoot, 'resources/js/engine/engineRegistry.ts');
 const DEFAULT_OUTPUT = resolve(repoRoot, 'tests/parity/registry.json');
 
+const QUANTIFIERS = ['all', 'any', 'count', 'none'];
+const COMBINATORS = ['and', 'const', 'not', 'or', 'server'];
+const ARRAY_KEYS = ['operators', 'quantifiers', 'combinators', 'functions', 'errorCodes'];
+
 /**
  * Extracts `export const ENGINE_VERSION = <int>;` from version.ts without needing a TS loader.
  */
@@ -45,10 +49,24 @@ function buildRegistry() {
     const versionSource = readFileSync(VERSION_FILE, 'utf8');
     const registrySource = readFileSync(REGISTRY_FILE, 'utf8');
 
+    const operators = readStringArray(registrySource, 'CONDITION_LEAF_OPERATORS');
+    const quantifiers = [...QUANTIFIERS].sort();
+    const combinators = [...COMBINATORS].sort();
+    const astOperators = readStringArray(registrySource, 'CONDITION_AST_OPERATORS');
+    const expectedAstOperators = [...new Set([...operators, ...quantifiers, ...combinators])].sort();
+
+    const astDiffs = diffArrays('CONDITION_AST_OPERATORS', expectedAstOperators, astOperators);
+    if (astDiffs.length > 0) {
+        throw new Error(
+            `CONDITION_AST_OPERATORS is out of sync with operators/quantifiers/combinators:\n${astDiffs.join('\n')}`,
+        );
+    }
+
     return {
-        version: readEngineVersion(versionSource),
-        operators: readStringArray(registrySource, 'CONDITION_AST_OPERATORS'),
-        leafOperators: readStringArray(registrySource, 'CONDITION_LEAF_OPERATORS'),
+        engineVersion: readEngineVersion(versionSource),
+        operators,
+        quantifiers,
+        combinators,
         functions: readStringArray(registrySource, 'FORMULA_FUNCTIONS'),
         errorCodes: readStringArray(registrySource, 'FORMULA_ERROR_CODES'),
     };
@@ -66,6 +84,9 @@ function diffArrays(label, expected, actual) {
     if (extra.length > 0) {
         lines.push(`  ${label}: extra in registry.json: ${extra.join(', ')}`);
     }
+    if (lines.length === 0 && JSON.stringify(expected) !== JSON.stringify(actual)) {
+        lines.push(`  ${label}: order or duplicates differ from canonical sorted list`);
+    }
     return lines;
 }
 
@@ -81,12 +102,22 @@ function parseArgs(argv) {
             mode = 'check';
         } else if (arg === '--stdout') {
             mode = 'stdout';
-        } else if (arg === '--file' && argv[i + 1]) {
-            targetPath = resolve(process.cwd(), argv[i + 1]);
+        } else if (arg === '--file') {
+            const candidate = argv[i + 1];
+            if (!candidate) {
+                throw new Error('Missing value for --file');
+            }
+            targetPath = resolve(process.cwd(), candidate);
             i += 1;
+        } else if (arg.startsWith('--path=')) {
+            const candidate = arg.slice('--path='.length).trim();
+            if (!candidate) {
+                throw new Error('Missing value for --path=');
+            }
+            targetPath = resolve(process.cwd(), candidate);
         } else if (arg === '--help' || arg === '-h') {
             console.log(
-                'Usage: node scripts/engine-registry.mjs [--check | --write | --stdout] [--file <path>]',
+                'Usage: node scripts/engine-registry.mjs [--check | --write | --stdout] [--file <path> | --path=<path>]',
             );
             process.exit(0);
         } else {
@@ -100,7 +131,7 @@ function parseArgs(argv) {
 function main() {
     const { mode, targetPath } = parseArgs(process.argv.slice(2));
     const registry = buildRegistry();
-    const formatted = `${JSON.stringify(registry, null, 2)}\n`;
+    const formatted = `${JSON.stringify(registry, null, 4)}\n`;
 
     if (mode === 'stdout') {
         process.stdout.write(formatted);
@@ -121,36 +152,61 @@ function main() {
         process.exit(1);
     }
 
-    const committed = JSON.parse(readFileSync(targetPath, 'utf8'));
-    const diffs = [];
-
-    if (committed.version !== registry.version) {
-        diffs.push(
-            `  version: TS engine is ${registry.version}, registry.json has ${committed.version}`,
-        );
+    const actualNormalized = readFileSync(targetPath, 'utf8').replace(/\r\n/g, '\n');
+    if (actualNormalized === formatted) {
+        console.log(`TS engine registry OK (engineVersion ${registry.engineVersion}): ${targetPath}`);
+        return;
     }
-    diffs.push(
-        ...diffArrays('operators', registry.operators, Array.isArray(committed.operators) ? committed.operators : []),
-    );
-    if (Array.isArray(committed.leafOperators)) {
-        diffs.push(...diffArrays('leafOperators', registry.leafOperators, committed.leafOperators));
-    }
-    diffs.push(
-        ...diffArrays('functions', registry.functions, Array.isArray(committed.functions) ? committed.functions : []),
-    );
-    diffs.push(
-        ...diffArrays('errorCodes', registry.errorCodes, Array.isArray(committed.errorCodes) ? committed.errorCodes : []),
-    );
 
-    if (diffs.length > 0) {
-        console.error('TS engine registry drift detected:');
-        for (const line of diffs) {
-            console.error(line);
-        }
+    let committed;
+    try {
+        committed = JSON.parse(actualNormalized);
+    } catch {
+        console.error(`Registry file at ${targetPath} is not valid JSON.`);
         process.exit(1);
     }
 
-    console.log(`TS engine registry OK (version ${registry.version}): ${targetPath}`);
+    if (committed === null || typeof committed !== 'object' || Array.isArray(committed)) {
+        console.error(`Registry file at ${targetPath} must be a JSON object.`);
+        process.exit(1);
+    }
+
+    const diffs = [];
+    const expectedKeys = ['engineVersion', ...ARRAY_KEYS];
+
+    if (!Object.hasOwn(committed, 'engineVersion')) {
+        diffs.push('  engineVersion: missing key from registry.json');
+    } else if (committed.engineVersion !== registry.engineVersion) {
+        diffs.push(
+            `  engineVersion: TS engine is ${registry.engineVersion}, registry.json has ${String(committed.engineVersion)}`,
+        );
+    }
+
+    for (const key of ARRAY_KEYS) {
+        if (!Object.hasOwn(committed, key)) {
+            diffs.push(`  ${key}: missing key from registry.json`);
+        } else if (!Array.isArray(committed[key])) {
+            diffs.push(`  ${key}: expected array, got ${typeof committed[key]}`);
+        } else {
+            diffs.push(...diffArrays(key, registry[key], committed[key]));
+        }
+    }
+
+    for (const key of Object.keys(committed)) {
+        if (!expectedKeys.includes(key)) {
+            diffs.push(`  ${key}: unexpected key in registry.json`);
+        }
+    }
+
+    if (diffs.length === 0) {
+        diffs.push('  formatting: JSON formatting or key order differs from canonical output');
+    }
+
+    console.error('TS engine registry drift detected:');
+    for (const line of diffs) {
+        console.error(line);
+    }
+    process.exit(1);
 }
 
 try {
