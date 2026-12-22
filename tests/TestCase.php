@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Eidos\Forms\Tests;
 
 use Eidos\Forms\FormBuilderServiceProvider;
+use Eidos\Forms\Privacy\Masking\MaskStrategy;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 use Orchestra\Testbench\TestCase as OrchestraTestCase;
@@ -16,6 +17,13 @@ abstract class TestCase extends OrchestraTestCase
         return [
             FormBuilderServiceProvider::class,
         ];
+    }
+
+    protected function tearDown(): void
+    {
+        MaskStrategy::flushCustomStrategies();
+
+        parent::tearDown();
     }
 
     protected function defineEnvironment($app): void

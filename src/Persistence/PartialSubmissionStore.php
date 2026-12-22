@@ -8,16 +8,21 @@ use Carbon\CarbonImmutable;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
+use Eidos\Forms\Contracts\PiiCategoryContract;
 use Eidos\Forms\Fields\MatrixField;
 use Eidos\Forms\Fields\PasswordInput;
 use Eidos\Forms\Forms\Config\PartialCaptureConfig;
+use Eidos\Forms\Layouts\AbstractContainer;
 use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
+use Eidos\Forms\Privacy\PrivacyDefaultsResolver;
+use Eidos\Forms\Privacy\PrivacyManager;
 use Eidos\Forms\Support\FieldEncryption;
 use Eidos\Forms\Support\PathResolver;
 use Eidos\Forms\Support\ScopeHash;
 use Eidos\Forms\Support\TenantContext;
+use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Database\Connection;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\ConnectionResolverInterface;
@@ -407,21 +412,35 @@ final class PartialSubmissionStore
      * @param  list<NodeContract>  $nodes
      * @param  list<string>  $excludedPaths
      * @param  list<string>  $encryptedPaths
+     * @param  list<PiiCategoryContract>  $inheritedCategories
      */
     private static function walkNodeSecurity(
         array $nodes,
         ?string $prefix,
         array &$excludedPaths,
         array &$encryptedPaths,
+        ?PrivacyDefaultsResolver $resolver = null,
+        array $inheritedCategories = [],
     ): void {
+        $defaultsResolver = $resolver ?? self::resolvePrivacyDefaultsResolver();
+
         foreach ($nodes as $node) {
+            $nextInherited = $inheritedCategories;
+            if ($node instanceof AbstractContainer) {
+                if ($node->isNotPii()) {
+                    $nextInherited = [];
+                } elseif ($node->getPiiCategories() !== []) {
+                    $nextInherited = $node->getPiiCategories();
+                }
+            }
+
             if ($node instanceof BlockBuilder) {
                 $nodePath = self::joinPath($prefix, $node->getName());
                 if ($nodePath === '') {
                     continue;
                 }
 
-                if (self::isExcludedNode($node)) {
+                if (self::isExcludedNode($node, $defaultsResolver, $inheritedCategories)) {
                     $excludedPaths[] = $nodePath;
 
                     continue;
@@ -429,7 +448,14 @@ final class PartialSubmissionStore
 
                 $nextPrefix = $nodePath.'.*.'.$node->getDataKey();
                 foreach ($node->getBlocks() as $block) {
-                    self::walkNodeSecurity($block->getSchema(), $nextPrefix, $excludedPaths, $encryptedPaths);
+                    self::walkNodeSecurity(
+                        $block->getSchema(),
+                        $nextPrefix,
+                        $excludedPaths,
+                        $encryptedPaths,
+                        $defaultsResolver,
+                        $nextInherited,
+                    );
                 }
 
                 continue;
@@ -441,14 +467,21 @@ final class PartialSubmissionStore
                     continue;
                 }
 
-                if (self::isExcludedNode($node)) {
+                if (self::isExcludedNode($node, $defaultsResolver, $inheritedCategories)) {
                     $excludedPaths[] = $nodePath;
 
                     continue;
                 }
 
                 $nextPrefix = $nodePath.'.*';
-                self::walkNodeSecurity([...$node->getChildren(), ...$node->getPivotSchema()], $nextPrefix, $excludedPaths, $encryptedPaths);
+                self::walkNodeSecurity(
+                    [...$node->getChildren(), ...$node->getPivotSchema()],
+                    $nextPrefix,
+                    $excludedPaths,
+                    $encryptedPaths,
+                    $defaultsResolver,
+                    $nextInherited,
+                );
 
                 continue;
             }
@@ -456,16 +489,26 @@ final class PartialSubmissionStore
             if ($node instanceof MatrixField) {
                 $nodePath = self::joinPath($prefix, $node->getName());
                 if ($nodePath !== '') {
-                    if (self::isExcludedNode($node)) {
+                    if (self::isExcludedNode($node, $defaultsResolver, $inheritedCategories)) {
                         $excludedPaths[] = $nodePath;
                     }
 
-                    if (self::isEncryptedNode($node)) {
+                    if (self::isEncryptedNode($node, $defaultsResolver, $inheritedCategories)) {
                         $encryptedPaths[] = $nodePath;
                     }
 
                     if ($node->getExpandableDetailSchema() !== []) {
-                        self::walkNodeSecurity($node->getExpandableDetailSchema(), $nodePath.'.*', $excludedPaths, $encryptedPaths);
+                        $detailInherited = $node->isNotPii()
+                            ? []
+                            : ($node->getPiiCategories() !== [] ? $node->getPiiCategories() : $inheritedCategories);
+                        self::walkNodeSecurity(
+                            $node->getExpandableDetailSchema(),
+                            $nodePath.'.*',
+                            $excludedPaths,
+                            $encryptedPaths,
+                            $defaultsResolver,
+                            $detailInherited,
+                        );
                     }
                 }
 
@@ -478,13 +521,20 @@ final class PartialSubmissionStore
                     ? self::joinPath($prefix, $groupPrefix)
                     : $prefix;
 
-                if ($groupPrefix !== null && $groupPrefix !== '' && self::isExcludedNode($node)) {
+                if ($groupPrefix !== null && $groupPrefix !== '' && self::isExcludedNode($node, $defaultsResolver, $inheritedCategories)) {
                     $excludedPaths[] = $nextPrefix;
 
                     continue;
                 }
 
-                self::walkNodeSecurity($node->getChildren(), $nextPrefix, $excludedPaths, $encryptedPaths);
+                self::walkNodeSecurity(
+                    $node->getChildren(),
+                    $nextPrefix,
+                    $excludedPaths,
+                    $encryptedPaths,
+                    $defaultsResolver,
+                    $nextInherited,
+                );
 
                 continue;
             }
@@ -494,28 +544,36 @@ final class PartialSubmissionStore
                 continue;
             }
 
-            if (self::isExcludedNode($node)) {
+            if (self::isExcludedNode($node, $defaultsResolver, $inheritedCategories)) {
                 $excludedPaths[] = $nodePath;
             }
 
-            if (self::isEncryptedNode($node)) {
+            if (self::isEncryptedNode($node, $defaultsResolver, $inheritedCategories)) {
                 $encryptedPaths[] = $nodePath;
             }
         }
     }
 
-    private static function isExcludedNode(NodeContract $node): bool
-    {
+    /**
+     * @param  list<PiiCategoryContract>  $inheritedCategories
+     */
+    private static function isExcludedNode(
+        NodeContract $node,
+        PrivacyDefaultsResolver $defaultsResolver,
+        array $inheritedCategories = [],
+    ): bool {
         if ($node instanceof PasswordInput) {
             return true;
         }
 
         if ($node instanceof FieldContract) {
-            if ($node->isExcludedFromAutosave()) {
-                return true;
-            }
-
-            if ($node->isSensitive() || $node->isRedacted()) {
+            $resolved = $defaultsResolver->resolve($node, [], $inheritedCategories);
+            if (
+                $resolved['excludeFromAutosave']
+                || $resolved['excludeFromPartialCapture']
+                || $resolved['sensitive']
+                || $resolved['redacted']
+            ) {
                 return true;
             }
 
@@ -545,13 +603,33 @@ final class PartialSubmissionStore
         return false;
     }
 
-    private static function isEncryptedNode(NodeContract $node): bool
-    {
+    /**
+     * @param  list<PiiCategoryContract>  $inheritedCategories
+     */
+    private static function isEncryptedNode(
+        NodeContract $node,
+        PrivacyDefaultsResolver $defaultsResolver,
+        array $inheritedCategories = [],
+    ): bool {
         if ($node instanceof FieldContract) {
-            return $node->isEncrypted();
+            return $defaultsResolver->resolve($node, [], $inheritedCategories)['encrypted'];
         }
 
         return method_exists($node, 'isEncrypted') && (bool) $node->isEncrypted();
+    }
+
+    private static function resolvePrivacyDefaultsResolver(): PrivacyDefaultsResolver
+    {
+        $container = IlluminateContainer::getInstance();
+        if ($container->bound(PrivacyManager::class)) {
+            return $container->make(PrivacyManager::class)->defaultsResolver();
+        }
+
+        if ($container->bound(PrivacyDefaultsResolver::class)) {
+            return $container->make(PrivacyDefaultsResolver::class);
+        }
+
+        return new PrivacyDefaultsResolver($container);
     }
 
     private static function hasInvalidOrForbiddenSegment(string $path): bool

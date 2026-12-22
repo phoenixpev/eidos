@@ -188,11 +188,7 @@ final class DraftsPrivacyResource implements RetainableResourceContract, Subject
         $id = $this->stringAttribute($record, 'id');
         $tenantId = $this->stringAttribute($record, 'tenant_id');
         $normalizedTenant = TenantContext::normalize($tenantId);
-        $subjectHashes = $this->mergeIndexHashes(
-            $this->hashesForOwnerKey($this->stringAttribute($record, 'owner_key')),
-            $normalizedTenant,
-            $id,
-        );
+        $subjectHashes = $this->hashesForOwnerKey($this->stringAttribute($record, 'owner_key'));
 
         return new LegalHoldSubjectRef(
             tenantId: $normalizedTenant,
@@ -564,56 +560,6 @@ final class DraftsPrivacyResource implements RetainableResourceContract, Subject
     }
 
     /**
-     * @param  list<array{type: string, hash: string}>  $hashes
-     * @return list<array{type: string, hash: string}>
-     */
-    private function mergeIndexHashes(array $hashes, ?string $normalizedTenant, ?string $recordId): array
-    {
-        if ($hashes === [] || $recordId === null) {
-            return $hashes;
-        }
-
-        // LegalHoldService skips form_subject_index when subjectHashes is non-empty, so union index rows if a subject hold is active.
-        $holdQuery = FormLegalHold::query()
-            ->active()
-            ->where('scope_type', LegalHoldScope::TYPE_SUBJECT);
-        if ($normalizedTenant !== null) {
-            $holdQuery->where('tenant_id', $normalizedTenant);
-        } else {
-            $holdQuery->whereNull('tenant_id');
-        }
-
-        if (! $holdQuery->exists()) {
-            return $hashes;
-        }
-
-        $seen = [];
-        foreach ($hashes as $entry) {
-            $seen[$entry['type'].'|'.$entry['hash']] = true;
-        }
-
-        $indexRows = FormSubjectIndex::query()
-            ->where('resource', self::RESOURCE_NAME)
-            ->where('record_id', $recordId)
-            ->when(
-                $normalizedTenant !== null,
-                static fn ($q) => $q->where('tenant_id', $normalizedTenant),
-                static fn ($q) => $q->whereNull('tenant_id'),
-            )
-            ->get(['identifier_type', 'identifier_hash']);
-
-        foreach ($indexRows as $row) {
-            $key = $row->identifier_type.'|'.$row->identifier_hash;
-            if (! isset($seen[$key])) {
-                $seen[$key] = true;
-                $hashes[] = ['type' => $row->identifier_type, 'hash' => $row->identifier_hash];
-            }
-        }
-
-        return $hashes;
-    }
-
-    /**
      * @param  list<array{type: string, hash: string}>  $ownerHashes
      */
     private function deleteDatabaseRowsForOwner(string $ownerKey, ?string $normalizedTenant, array $ownerHashes): int
@@ -626,9 +572,11 @@ final class DraftsPrivacyResource implements RetainableResourceContract, Subject
             $query->whereNull('tenant_id');
         }
 
-        /** @var list<string> $deletableIds */
-        $deletableIds = [];
-        foreach ($query->get(['id', 'tenant_id', 'form_key', 'subject_id']) as $row) {
+        /** @var array<int, string> $rowIds */
+        $rowIds = [];
+        /** @var array<int, LegalHoldSubjectRef> $holdRefs */
+        $holdRefs = [];
+        foreach ($query->get(['id', 'tenant_id', 'form_key', 'subject_id']) as $idx => $row) {
             $id = property_exists($row, 'id') && is_string($row->id) && $row->id !== '' ? $row->id : null;
             if ($id === null) {
                 continue;
@@ -638,20 +586,28 @@ final class DraftsPrivacyResource implements RetainableResourceContract, Subject
             $formKey = property_exists($row, 'form_key') && is_string($row->form_key) && $row->form_key !== '' ? $row->form_key : null;
             $subjectId = property_exists($row, 'subject_id') && is_string($row->subject_id) && $row->subject_id !== '' ? $row->subject_id : null;
 
-            $holdRef = new LegalHoldSubjectRef(
+            $rowIds[$idx] = $id;
+            $holdRefs[$idx] = new LegalHoldSubjectRef(
                 tenantId: TenantContext::normalize($rowTenant),
                 formKey: $formKey,
                 submissionId: $subjectId,
-                subjectHashes: $this->mergeIndexHashes($ownerHashes, TenantContext::normalize($rowTenant), $id),
+                subjectHashes: $ownerHashes,
                 resource: self::RESOURCE_NAME,
                 recordId: $id,
             );
+        }
 
-            if ($legalHolds->matchingHolds($holdRef, $normalizedTenant)->isNotEmpty()) {
-                continue;
+        /** @var list<string> $deletableIds */
+        $deletableIds = [];
+        if ($holdRefs !== []) {
+            $holdsByIdx = $legalHolds->matchingHoldsForChunk($holdRefs, $normalizedTenant);
+            foreach ($rowIds as $idx => $id) {
+                if (isset($holdsByIdx[$idx]) && $holdsByIdx[$idx]->isNotEmpty()) {
+                    continue;
+                }
+
+                $deletableIds[] = $id;
             }
-
-            $deletableIds[] = $id;
         }
 
         if ($deletableIds === []) {

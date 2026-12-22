@@ -6,11 +6,13 @@ namespace Eidos\Forms\Http\Controllers\Admin;
 
 use Eidos\Forms\Exceptions\InvalidPrivacyStateException;
 use Eidos\Forms\Exceptions\InvalidTenantContextException;
+use Eidos\Forms\Jobs\RunRetentionJob;
 use Eidos\Forms\Privacy\Models\FormRetentionRun;
 use Eidos\Forms\Privacy\Retention\RetentionRunner;
 use Eidos\Forms\Support\FormErrorCode;
 use Eidos\Forms\Support\TenantContext;
 use Illuminate\Contracts\Auth\Authenticatable;
+use Illuminate\Contracts\Bus\Dispatcher as BusDispatcher;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Validation\Factory as ValidatorFactory;
 use Illuminate\Http\JsonResponse;
@@ -180,18 +182,57 @@ final class PrivacyRetentionController
             'form_key' => ['nullable', 'string', 'max:191'],
             'chunk' => ['nullable', 'integer', 'min:1', 'max:5000'],
             'max_seconds' => ['nullable', 'integer', 'min:1', 'max:3600'],
+            'async' => ['nullable', 'boolean'],
         ]);
 
         if ($validator->fails()) {
             return $this->validationFailedResponse($validator->errors()->toArray());
         }
 
+        $isAsync = $request->boolean('async', false);
         $resource = $this->nullableTrimmedString($request->input('resource'));
         $formKey = $this->nullableTrimmedString($request->input('form_key'));
         $rawChunk = $request->input('chunk');
         $rawMaxSeconds = $request->input('max_seconds');
         $chunkSize = is_numeric($rawChunk) ? max(1, min(5000, (int) $rawChunk)) : null;
-        $maxSeconds = is_numeric($rawMaxSeconds) ? max(1, min(3600, (int) $rawMaxSeconds)) : null;
+        $parsedMaxSeconds = is_numeric($rawMaxSeconds) ? max(1, min(3600, (int) $rawMaxSeconds)) : null;
+
+        if (! $isAsync && $parsedMaxSeconds !== null && $parsedMaxSeconds > 30) {
+            return $this->validationFailedResponse([
+                'max_seconds' => ['The max seconds field must not be greater than 30 for synchronous execution.'],
+            ]);
+        }
+
+        if ($isAsync) {
+            $job = new RunRetentionJob(
+                dryRun: false,
+                onlyResource: $resource,
+                onlyForm: $formKey,
+                tenantId: $tenantId,
+                singleTenantOnly: true,
+                chunkSize: $chunkSize,
+                maxSeconds: $parsedMaxSeconds,
+                triggeredBy: 'admin',
+                actorType: $user::class,
+                actorId: (string) $user->getAuthIdentifier(),
+                timeout: $parsedMaxSeconds !== null ? max(60, $parsedMaxSeconds + 60) : 1860,
+            );
+            $this->container->make(BusDispatcher::class)->dispatch($job);
+
+            return new JsonResponse([
+                'data' => [
+                    'status' => 'queued',
+                    'dry_run' => false,
+                    'resource' => $resource,
+                    'form_key' => $formKey,
+                    'tenant_id' => $tenantId,
+                    'chunk' => $chunkSize,
+                    'max_seconds' => $parsedMaxSeconds,
+                ],
+            ], Response::HTTP_ACCEPTED, self::SECURITY_HEADERS);
+        }
+
+        $maxSeconds = $parsedMaxSeconds ?? 30;
 
         try {
             $run = $this->runner->run(
