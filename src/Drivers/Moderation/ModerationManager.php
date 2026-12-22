@@ -130,11 +130,12 @@ final class ModerationManager extends Manager
             : 'en';
 
         $allow = [];
-        if (isset($raw['allow']) && is_array($raw['allow'])) {
-            foreach ($raw['allow'] as $entry) {
-                if (is_string($entry)) {
-                    $allow[] = $entry;
-                }
+        $rawAllow = isset($raw['allowlist']) && is_array($raw['allowlist']) && $raw['allowlist'] !== []
+            ? $raw['allowlist']
+            : (is_array($raw['allow'] ?? null) ? $raw['allow'] : []);
+        foreach ($rawAllow as $entry) {
+            if (is_string($entry)) {
+                $allow[] = $entry;
             }
         }
 
