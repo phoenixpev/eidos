@@ -7,6 +7,8 @@ namespace Eidos\Forms\Privacy\Dsr;
 use Carbon\CarbonImmutable;
 use DateTimeInterface;
 use Eidos\Forms\Contracts\SubjectDataResourceContract;
+use Eidos\Forms\Destinations\DeliveryStatus;
+use Eidos\Forms\Destinations\Models\FormWebhookDelivery;
 use Eidos\Forms\Events\DataSubjectRequestCompleted;
 use Eidos\Forms\Events\DataSubjectRequestCreated;
 use Eidos\Forms\Events\DataSubjectRequestOverdue;
@@ -20,6 +22,7 @@ use Eidos\Forms\Privacy\ErasureStrategy;
 use Eidos\Forms\Privacy\Models\FormDsrRequest;
 use Eidos\Forms\Privacy\PrivacyManager;
 use Eidos\Forms\Privacy\Resources\DsrRequestsPrivacyResource;
+use Eidos\Forms\Privacy\Resources\SubmissionsPrivacyResource;
 use Eidos\Forms\Privacy\Retention\LegalHoldService;
 use Eidos\Forms\Privacy\Retention\LegalHoldSubjectRef;
 use Eidos\Forms\Support\TenantContext;
@@ -28,6 +31,8 @@ use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use InvalidArgumentException;
 use Throwable;
 
@@ -450,6 +455,8 @@ final class DsrService
             $resourceManifest = [];
             /** @var array<string, int> $resourceCounts */
             $resourceCounts = [];
+            /** @var array<string, true> $matchedSubmissionIds */
+            $matchedSubmissionIds = [];
             $mentionsExcluded = 0;
 
             foreach ($this->privacy->subjectResources() as $resourceName => $resource) {
@@ -459,6 +466,12 @@ final class DsrService
                         $mentionsExcluded++;
 
                         continue;
+                    }
+
+                    if ($ref->resource === SubmissionsPrivacyResource::RESOURCE_NAME && $ref->recordId !== '') {
+                        $matchedSubmissionIds[$ref->recordId] = true;
+                    } elseif ($ref->submissionId !== null && $ref->submissionId !== '') {
+                        $matchedSubmissionIds[$ref->submissionId] = true;
                     }
 
                     $resource->export($ref, $writer);
@@ -496,7 +509,11 @@ final class DsrService
                 'processing' => $processing,
             ]);
 
-            $writer->addJson('recipients.json', []);
+            $recipients = $this->aggregateRecipients(array_keys($matchedSubmissionIds), $request->tenant_id);
+            $writer->addString(
+                'recipients.json',
+                json_encode($recipients, JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)."\n",
+            );
 
             $archivePath = "dsr-exports/dsr-{$request->id}.zip";
             $finished = $writer->finish($disk, $archivePath);
@@ -664,7 +681,21 @@ final class DsrService
 
         $this->flushReportChunk($pendingChunk, $request->type, $subjectHashes, $request->tenant_id, $items);
 
-        $recipients = [];
+        /** @var array<string, true> $matchedSubmissionIds */
+        $matchedSubmissionIds = [];
+        foreach ($items as $item) {
+            if ($item->role === 'mention') {
+                continue;
+            }
+
+            if ($item->resource === SubmissionsPrivacyResource::RESOURCE_NAME && $item->recordId !== '') {
+                $matchedSubmissionIds[$item->recordId] = true;
+            } elseif ($item->submissionId !== null && $item->submissionId !== '') {
+                $matchedSubmissionIds[$item->submissionId] = true;
+            }
+        }
+
+        $recipients = $this->aggregateRecipients(array_keys($matchedSubmissionIds), $request->tenant_id);
         $hash = DsrReport::computeHash($items, $recipients);
 
         return new DsrReport(
@@ -675,6 +706,121 @@ final class DsrService
             scan: $scan,
             excludedRecordIds: $excludedRecordIds,
         );
+    }
+
+    /**
+     * Aggregate succeeded outbound destination deliveries for the subject's submissions,
+     * grouped by `(endpoint_key, driver)`. Returns `[]` when no succeeded deliveries exist.
+     *
+     * @param  list<string>  $submissionIds
+     * @return list<array{endpointKey: string, driver: string, deliveries: int, lastDeliveredAt: string}>
+     */
+    private function aggregateRecipients(array $submissionIds, ?string $tenantId): array
+    {
+        $cleanIds = array_values(array_unique(array_filter(
+            $submissionIds,
+            static fn (string $id): bool => $id !== '',
+        )));
+        if ($cleanIds === []) {
+            return [];
+        }
+
+        $table = FormWebhookDelivery::configuredTable();
+        if (! Schema::hasTable($table)) {
+            return [];
+        }
+
+        sort($cleanIds);
+        $normalizedTenant = TenantContext::normalize($tenantId);
+
+        /** @var array<string, array{endpointKey: string, driver: string, deliveries: int, lastTimestamp: int, lastDeliveredAt: string}> $grouped */
+        $grouped = [];
+
+        foreach (array_chunk($cleanIds, self::HOLD_CHUNK_SIZE) as $chunk) {
+            $query = DB::table($table)
+                ->whereIn('submission_id', $chunk)
+                ->where('status', DeliveryStatus::Succeeded->value);
+
+            if ($normalizedTenant !== null) {
+                $query->where('tenant_id', $normalizedTenant);
+            } else {
+                $query->whereNull('tenant_id');
+            }
+
+            foreach ($query->get(['endpoint_key', 'driver', 'completed_at', 'last_attempt_at', 'created_at']) as $row) {
+                $endpointKey = property_exists($row, 'endpoint_key') && is_string($row->endpoint_key) ? $row->endpoint_key : '';
+                $driver = property_exists($row, 'driver') && is_string($row->driver) ? $row->driver : '';
+                if ($endpointKey === '' || $driver === '') {
+                    continue;
+                }
+
+                $rawTimestamp = null;
+                foreach (['completed_at', 'last_attempt_at', 'created_at'] as $column) {
+                    if (property_exists($row, $column) && is_string($row->{$column}) && trim($row->{$column}) !== '') {
+                        $rawTimestamp = $row->{$column};
+
+                        break;
+                    }
+                }
+
+                $epoch = 0;
+                $iso = '';
+                if ($rawTimestamp !== null) {
+                    try {
+                        $parsed = CarbonImmutable::parse($rawTimestamp, 'UTC')->setTimezone('UTC');
+                        $epoch = $parsed->getTimestamp();
+                        $iso = $parsed->toIso8601String();
+                    } catch (Throwable) {
+                        $epoch = 0;
+                        $iso = '';
+                    }
+                }
+
+                $groupKey = $endpointKey."\0".$driver;
+                if (! isset($grouped[$groupKey])) {
+                    $grouped[$groupKey] = [
+                        'endpointKey' => $endpointKey,
+                        'driver' => $driver,
+                        'deliveries' => 1,
+                        'lastTimestamp' => $epoch,
+                        'lastDeliveredAt' => $iso,
+                    ];
+
+                    continue;
+                }
+
+                $grouped[$groupKey]['deliveries']++;
+                if ($iso !== '' && ($grouped[$groupKey]['lastDeliveredAt'] === '' || $epoch >= $grouped[$groupKey]['lastTimestamp'])) {
+                    $grouped[$groupKey]['lastTimestamp'] = $epoch;
+                    $grouped[$groupKey]['lastDeliveredAt'] = $iso;
+                }
+            }
+        }
+
+        if ($grouped === []) {
+            return [];
+        }
+
+        $recipients = array_map(
+            static fn (array $entry): array => [
+                'endpointKey' => $entry['endpointKey'],
+                'driver' => $entry['driver'],
+                'deliveries' => $entry['deliveries'],
+                'lastDeliveredAt' => $entry['lastDeliveredAt'],
+            ],
+            array_values($grouped),
+        );
+
+        usort($recipients, static function (array $a, array $b): int {
+            $cmp = strcmp($a['endpointKey'], $b['endpointKey']);
+            if ($cmp !== 0) {
+                return $cmp;
+            }
+
+            return strcmp($a['driver'], $b['driver']);
+        });
+
+        return $recipients;
     }
 
     /**
