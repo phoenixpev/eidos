@@ -168,8 +168,9 @@ const bodyRef = useTemplateRef<{
 }>('bodyRef');
 
 defineExpose({
-    get runtime(): FormBuilderRuntime | undefined {
-        return bodyRef.value?.runtime;
+    // Preserve pre-4C FormBuilderRuntime typing for unlocked callers without throwing while locked.
+    get runtime(): FormBuilderRuntime {
+        return bodyRef.value?.runtime as FormBuilderRuntime;
     },
     submit: (action?: ActionSchema | null) =>
         bodyRef.value?.submit(action) ?? Promise.resolve(),
