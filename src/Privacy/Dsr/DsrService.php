@@ -277,9 +277,7 @@ final class DsrService
                 $outcomes[$item->resource]['files_deleted'] += $outcome->filesDeleted;
                 $outcomes[$item->resource]['file_errors'] += $outcome->fileErrors;
 
-                if (isset($outcomes[$item->resource][$outcome->status])) {
-                    $outcomes[$item->resource][$outcome->status]++;
-                }
+                $outcomes[$item->resource][$outcome->status]++;
 
                 foreach ($outcome->erasedSubmissionIds as $subId) {
                     if (! in_array($subId, $erasedSubmissionIds, true)) {
@@ -567,7 +565,7 @@ final class DsrService
             items: $items,
             recipients: $recipients,
             scan: $scan,
-            excludedRecordIds: array_values($excludedRecordIds),
+            excludedRecordIds: $excludedRecordIds,
         );
     }
 

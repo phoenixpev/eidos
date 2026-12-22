@@ -48,8 +48,6 @@ final class PrivacyManager
 
     /**
      * Register a custom backed enum implementing `PiiCategoryContract`.
-     *
-     * @param  class-string<BackedEnum&PiiCategoryContract>  $enumClass
      */
     public function registerCategories(string $enumClass): self
     {

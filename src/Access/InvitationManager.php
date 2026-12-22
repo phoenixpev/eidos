@@ -433,7 +433,7 @@ final class InvitationManager
 
         try {
             $rawHeaders = fgetcsv($handle, 0, ',', '"', '\\');
-            if (! is_array($rawHeaders) || $rawHeaders === []) {
+            if (! is_array($rawHeaders)) {
                 return new ImportReport(0, 0, []);
             }
 
@@ -462,11 +462,11 @@ final class InvitationManager
 
             while (($row = fgetcsv($handle, 0, ',', '"', '\\')) !== false) {
                 $rowNumber++;
-                if ($row === [null] || $row === []) {
+                if ($row === [null]) {
                     continue;
                 }
 
-                $rawEmail = isset($row[$emailCol]) && is_string($row[$emailCol]) ? trim($row[$emailCol]) : '';
+                $rawEmail = isset($row[$emailCol]) ? trim($row[$emailCol]) : '';
                 $normalizedEmail = self::normalizeEmail($rawEmail);
 
                 if ($normalizedEmail === '' || filter_var($normalizedEmail, FILTER_VALIDATE_EMAIL) === false) {
@@ -484,7 +484,7 @@ final class InvitationManager
                 $seenHashes[$emailHash] = true;
 
                 $name = null;
-                if ($nameCol !== null && isset($row[$nameCol]) && is_string($row[$nameCol])) {
+                if ($nameCol !== null && isset($row[$nameCol])) {
                     $trimmedName = trim($row[$nameCol]);
                     $name = $trimmedName !== '' ? $trimmedName : null;
                 }
@@ -497,7 +497,7 @@ final class InvitationManager
                     }
 
                     $colIndex = $headerIndex[mb_strtolower(trim($headerName))] ?? null;
-                    if ($colIndex === null || ! isset($row[$colIndex]) || ! is_string($row[$colIndex])) {
+                    if ($colIndex === null || ! isset($row[$colIndex])) {
                         continue;
                     }
 

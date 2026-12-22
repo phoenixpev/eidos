@@ -165,7 +165,7 @@ final readonly class DsrReport
                 'resource' => $entry['resource'],
                 'count' => $entry['count'],
                 'reason' => 'legal_hold',
-                'holdIds' => array_values($holdIds),
+                'holdIds' => $holdIds,
             ];
         }
 

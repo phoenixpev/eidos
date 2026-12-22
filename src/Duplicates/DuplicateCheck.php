@@ -74,9 +74,6 @@ final class DuplicateCheck
         return $instance;
     }
 
-    /**
-     * @param  DuplicateLookupContract|class-string<DuplicateLookupContract>  $lookup
-     */
     public static function using(DuplicateLookupContract|string $lookup): self
     {
         if (is_string($lookup)) {
