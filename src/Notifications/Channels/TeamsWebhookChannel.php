@@ -325,9 +325,6 @@ final class TeamsWebhookChannel implements OutboundChatChannelContract
         $summary = $payload['summary'] ?? null;
         if (is_array($summary)) {
             foreach ($summary as $label => $value) {
-                if (! is_string($label) && ! is_int($label)) {
-                    continue;
-                }
                 if ($value === null) {
                     continue;
                 }
