@@ -200,9 +200,7 @@ final class LegalHoldService
         }
 
         foreach ($holdHashes as $entry) {
-            $type = $entry['type'] ?? null;
-            $hash = $entry['hash'] ?? null;
-            if (is_string($type) && is_string($hash) && isset($recordHashLookup[$type.'|'.$hash])) {
+            if (isset($recordHashLookup[$entry['type'].'|'.$entry['hash']])) {
                 return true;
             }
         }

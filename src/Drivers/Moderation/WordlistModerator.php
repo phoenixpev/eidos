@@ -14,7 +14,7 @@ use Normalizer;
 
 final class WordlistModerator implements ModeratorContract
 {
-    /** @var array<string, string> */
+    /** @var array<int|string, string> */
     private const LEET_MAP = [
         '0' => 'o',
         '1' => 'i',
@@ -61,7 +61,7 @@ final class WordlistModerator implements ModeratorContract
         $this->basePath = $path !== null && trim($path) !== ''
             ? rtrim(trim($path), '/\\')
             : dirname(__DIR__, 3).DIRECTORY_SEPARATOR.'resources'.DIRECTORY_SEPARATOR.'moderation'.DIRECTORY_SEPARATOR.'wordlists';
-        $this->allowList = array_values($allow);
+        $this->allowList = $allow;
         $this->fallbackLocale = $this->sanitizeLocale($fallbackLocale) ?? 'en';
         $this->normalizedAllow = $this->compileAllowList($this->allowList);
     }
