@@ -4,8 +4,14 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Destinations;
 
+use Eidos\Forms\Support\Redactor;
+use Eidos\Forms\Webhooks\WebhookSignature;
+use Illuminate\Container\Container as IlluminateContainer;
+
 final readonly class DeliverySnapshot
 {
+    public const string SENSITIVE_HEADER_PATTERN = '/(auth|token|secret|key|cookie|signature|password)/i';
+
     /**
      * @param  array<string, string>  $headers
      * @param  array<string, mixed>  $meta
@@ -55,16 +61,8 @@ final readonly class DeliverySnapshot
         $redacted = [];
 
         foreach ($this->headers as $name => $value) {
-            $lower = strtolower($name);
-            if (in_array($lower, [
-                'authorization',
-                'proxy-authorization',
-                'x-form-builder-signature',
-                'x-api-key',
-                'cookie',
-                'set-cookie',
-            ], true)) {
-                $redacted[$name] = '[REDACTED]';
+            if (self::isSensitiveHeader($name)) {
+                $redacted[$name] = Redactor::MASK;
 
                 continue;
             }
@@ -73,6 +71,32 @@ final readonly class DeliverySnapshot
         }
 
         return $redacted;
+    }
+
+    public static function isSensitiveHeader(string $headerName): bool
+    {
+        if (preg_match(self::SENSITIVE_HEADER_PATTERN, $headerName) === 1) {
+            return true;
+        }
+
+        $configuredSignatureHeader = self::configuredSignatureHeader();
+
+        return strtolower($headerName) === $configuredSignatureHeader;
+    }
+
+    private static function configuredSignatureHeader(): string
+    {
+        $default = strtolower(WebhookSignature::HEADER);
+        $container = IlluminateContainer::getInstance();
+        if (! $container->bound('config')) {
+            return $default;
+        }
+
+        $configured = $container->make('config')->get('form-builder.integrations.webhooks.signature_header', WebhookSignature::HEADER);
+
+        return is_string($configured) && trim($configured) !== ''
+            ? strtolower(trim($configured))
+            : $default;
     }
 
     /**

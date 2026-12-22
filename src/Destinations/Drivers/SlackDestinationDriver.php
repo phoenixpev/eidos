@@ -56,7 +56,7 @@ final class SlackDestinationDriver implements OutboundDestinationContract
 
     public function validateConfig(EndpointConfig $config): void
     {
-        $botToken = $config->stringOption('bot_token');
+        $botToken = $this->resolveBotToken($config);
         if ($botToken !== null) {
             $channel = $config->stringOption('channel');
             if ($channel === null) {
@@ -90,7 +90,7 @@ final class SlackDestinationDriver implements OutboundDestinationContract
 
     public function buildSnapshot(DestinationPayloadSnapshot $payload, EndpointConfig $config): DeliverySnapshot
     {
-        $rawTitle = $config->stringOption('title') ?? 'New submission: {{ form.key }}';
+        $rawTitle = $config->stringOption('title') ?? 'New submission: {{ $form }}';
         $title = AnswerPiper::interpolate($rawTitle, $payload->data, [], [
             'form' => $payload->formKey,
             'reference' => $payload->submissionReference ?? '',
@@ -116,7 +116,7 @@ final class SlackDestinationDriver implements OutboundDestinationContract
 
         $message = $this->blockKitBuilder->build($title, $fields, $linkLabel, $linkUrl);
 
-        $botToken = $config->stringOption('bot_token');
+        $botToken = $this->resolveBotToken($config);
         if ($botToken !== null) {
             $channel = $config->stringOption('channel');
             if ($channel !== null) {
@@ -141,7 +141,7 @@ final class SlackDestinationDriver implements OutboundDestinationContract
 
     public function attempt(DeliveryContext $context): DeliveryResult
     {
-        $botToken = $context->endpoint->stringOption('bot_token');
+        $botToken = $this->resolveBotToken($context->endpoint);
         $url = $botToken !== null ? self::BOT_POST_MESSAGE_URL : $context->endpoint->url;
 
         if ($url === null || trim($url) === '') {
@@ -198,7 +198,7 @@ final class SlackDestinationDriver implements OutboundDestinationContract
                             disableEndpoint: true,
                             disableReason: 'provider_revoked',
                             responseHeaders: $this->classifier->filterHeaders($response),
-                            responseExcerpt: mb_substr($response->body(), 0, 500, 'UTF-8'),
+                            responseExcerpt: $this->classifier->truncateExcerpt($response->body()),
                         );
                     }
                 }
@@ -211,7 +211,7 @@ final class SlackDestinationDriver implements OutboundDestinationContract
                             httpStatus: $response->status(),
                             latencyMs: $latencyMs,
                             responseHeaders: $this->classifier->filterHeaders($response),
-                            responseExcerpt: mb_substr($response->body(), 0, 500, 'UTF-8'),
+                            responseExcerpt: $this->classifier->truncateExcerpt($response->body()),
                         );
                     }
                 }
@@ -253,6 +253,15 @@ final class SlackDestinationDriver implements OutboundDestinationContract
     public function idempotency(): IdempotencyStrategy
     {
         return IdempotencyStrategy::None;
+    }
+
+    private function resolveBotToken(EndpointConfig $config): ?string
+    {
+        if ($config->secret !== null && $config->secret !== '') {
+            return $config->secret;
+        }
+
+        return $config->stringOption('bot_token');
     }
 
     private function resolveClosureUrl(Closure $closure, DestinationPayloadSnapshot $payload): ?string

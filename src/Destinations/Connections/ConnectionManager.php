@@ -124,9 +124,17 @@ final class ConnectionManager
         return $this->provider($model->driver)->credentials($model);
     }
 
-    public function refreshFor(FormDestinationConnection $connection): FormDestinationConnection
-    {
-        return $this->provider($connection->driver)->refresh($connection);
+    public function refreshFor(
+        FormDestinationConnection $connection,
+        bool $force = false,
+        ?string $rejectedToken = null,
+    ): FormDestinationConnection {
+        $provider = $this->provider($connection->driver);
+        if ($provider instanceof GoogleConnectionProvider) {
+            return $provider->refresh($connection, $force, $rejectedToken);
+        }
+
+        return $provider->refresh($connection);
     }
 
     public function markNeedsReauth(FormDestinationConnection $connection, string $errorCode = 'auth_failed'): void

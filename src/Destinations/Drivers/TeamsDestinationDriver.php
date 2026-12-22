@@ -65,7 +65,7 @@ final class TeamsDestinationDriver implements OutboundDestinationContract
 
     public function buildSnapshot(DestinationPayloadSnapshot $payload, EndpointConfig $config): DeliverySnapshot
     {
-        $rawTitle = $config->stringOption('title') ?? 'New submission: {{ form.key }}';
+        $rawTitle = $config->stringOption('title') ?? 'New submission: {{ $form }}';
         $title = AnswerPiper::interpolate($rawTitle, $payload->data, [], [
             'form' => $payload->formKey,
             'reference' => $payload->submissionReference ?? '',
