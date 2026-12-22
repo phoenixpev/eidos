@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Eidos\Forms\Http\Controllers\Admin;
 
 use Carbon\CarbonImmutable;
+use Eidos\Forms\Events\SensitiveDataExported;
 use Eidos\Forms\Exceptions\InvalidPrivacyStateException;
 use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\Exceptions\PrivacyAccessLogException;
@@ -19,6 +20,8 @@ use Eidos\Forms\Support\FormErrorCode;
 use Eidos\Forms\Support\TenantContext;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Container\Container;
+use Illuminate\Contracts\Debug\ExceptionHandler;
+use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Contracts\Validation\Factory as ValidatorFactory;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -28,6 +31,7 @@ use Illuminate\Support\Facades\Storage;
 use InvalidArgumentException;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpFoundation\StreamedResponse;
+use Throwable;
 
 final class PrivacyDsrController
 {
@@ -366,6 +370,10 @@ final class PrivacyDsrController
                 includePdf: $request->boolean('include_pdf'),
             );
         } catch (InvalidPrivacyStateException $exception) {
+            if ($exception->statusCode >= 500) {
+                $this->reportException($exception);
+            }
+
             return new JsonResponse($exception->toArray(), $exception->statusCode, self::SECURITY_HEADERS);
         }
 
@@ -503,6 +511,8 @@ final class PrivacyDsrController
             return new JsonResponse($expired->toArray(), $expired->statusCode, self::SECURITY_HEADERS);
         }
 
+        $recordCount = $this->extractExportRecordCount($record);
+
         // Synchronously write the append-only dsr_export audit log BEFORE streaming any bytes.
         try {
             $this->revealService->recordAccessLog(
@@ -514,7 +524,7 @@ final class PrivacyDsrController
                 fieldPath: null,
                 piiCategories: [],
                 action: 'dsr_export',
-                recordCount: $this->extractExportRecordCount($record),
+                recordCount: $recordCount,
                 viewer: $user,
                 reason: "DSR export download ({$record->id})",
                 ipAddress: $request->ip(),
@@ -522,11 +532,23 @@ final class PrivacyDsrController
                 requestId: $this->resolveRequestId($request),
             );
         } catch (PrivacyAccessLogException $exception) {
+            $this->reportException($exception);
+
             return new JsonResponse($exception->toArray(), $exception->statusCode, self::SECURITY_HEADERS);
         }
 
         $record->export_downloaded_at = CarbonImmutable::now('UTC');
         $record->save();
+
+        $this->dispatch(new SensitiveDataExported(
+            formKey: '_dsr',
+            fieldPaths: $this->extractExportResourceNames($record),
+            recordCount: $recordCount,
+            action: 'dsr_export',
+            viewerType: $currentUserType,
+            viewerId: $currentUserId,
+            tenantId: $tenantId,
+        ));
 
         $safeFilename = "dsr-{$record->id}.zip";
         $headers = [
@@ -700,6 +722,44 @@ final class PrivacyDsrController
         }
 
         return max(1, $total);
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function extractExportResourceNames(FormDsrRequest $record): array
+    {
+        $resources = is_array($record->result) ? ($record->result['resources'] ?? null) : null;
+        if (! is_array($resources)) {
+            return [];
+        }
+
+        $names = [];
+        foreach ($resources as $name => $count) {
+            if (is_string($name) && $name !== '' && is_int($count) && $count > 0) {
+                $names[] = $name;
+            }
+        }
+
+        return $names;
+    }
+
+    private function reportException(Throwable $exception): void
+    {
+        try {
+            if ($this->container->bound(ExceptionHandler::class)) {
+                $this->container->make(ExceptionHandler::class)->report($exception);
+            }
+        } catch (Throwable) {
+            // Reporting failures must not suppress the fail-closed error response.
+        }
+    }
+
+    private function dispatch(object $event): void
+    {
+        if ($this->container->bound(Dispatcher::class)) {
+            $this->container->make(Dispatcher::class)->dispatch($event);
+        }
     }
 
     private function buildDownloadUrl(string $id): string

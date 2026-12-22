@@ -7,6 +7,7 @@ namespace Eidos\Forms\Privacy\Resources;
 use Carbon\CarbonImmutable;
 use Eidos\Forms\Contracts\RetainableResourceContract;
 use Eidos\Forms\Contracts\SubjectDataResourceContract;
+use Eidos\Forms\Models\FormSubmission;
 use Eidos\Forms\Privacy\Dsr\DsrExportWriter;
 use Eidos\Forms\Privacy\Dsr\ErasureOutcome;
 use Eidos\Forms\Privacy\Dsr\ErasurePlanItem;
@@ -16,14 +17,18 @@ use Eidos\Forms\Privacy\Dsr\SubjectIndex;
 use Eidos\Forms\Privacy\Dsr\SubjectNormalizer;
 use Eidos\Forms\Privacy\ErasureStrategy;
 use Eidos\Forms\Privacy\Models\FormFieldAccessLog;
+use Eidos\Forms\Privacy\Models\FormLegalHold;
+use Eidos\Forms\Privacy\Models\FormSubjectIndex;
 use Eidos\Forms\Privacy\PrivacyMaintenance;
 use Eidos\Forms\Privacy\PrivacyManager;
 use Eidos\Forms\Privacy\Retention\AnonymisationPlan;
 use Eidos\Forms\Privacy\Retention\Anonymiser;
+use Eidos\Forms\Privacy\Retention\LegalHoldScope;
 use Eidos\Forms\Privacy\Retention\LegalHoldSubjectRef;
 use Eidos\Forms\Privacy\Retention\RetentionAnchor;
 use Eidos\Forms\Privacy\Retention\RetentionPolicy;
 use Eidos\Forms\Privacy\Retention\StoredFileRef;
+use Eidos\Forms\Privacy\SubjectIdentifierType;
 use Eidos\Forms\Support\TenantContext;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Container\Container;
@@ -37,14 +42,13 @@ final class FieldAccessLogsPrivacyResource implements RetainableResourceContract
 {
     public const RESOURCE_NAME = 'form_field_access_logs';
 
-    private readonly Container $container;
-
     public function __construct(
         private readonly ?SubjectNormalizer $normalizer = null,
         private readonly ?PrivacyManager $privacy = null,
         ?Container $container = null,
     ) {
-        $this->container = $container ?? IlluminateContainer::getInstance();
+        // Ignore boot-time container capture so dependencies resolve against the active Octane sandbox.
+        unset($container);
     }
 
     public function name(): string
@@ -52,11 +56,22 @@ final class FieldAccessLogsPrivacyResource implements RetainableResourceContract
         return self::RESOURCE_NAME;
     }
 
+    public function supportsFormScope(): bool
+    {
+        return true;
+    }
+
+    public function supportsTenantScope(): bool
+    {
+        return true;
+    }
+
     public function defaultPolicy(): RetentionPolicy
     {
         $days = 365;
-        if ($this->container->bound('config')) {
-            $raw = $this->container->make('config')->get('form-builder.privacy.access_log.retention_days', 365);
+        $container = $this->resolveContainer();
+        if ($container->bound('config')) {
+            $raw = $container->make('config')->get('form-builder.privacy.access_log.retention_days', 365);
             if (is_int($raw) && $raw >= 0) {
                 $days = $raw;
             } elseif (is_numeric($raw) && (int) $raw >= 0) {
@@ -150,12 +165,26 @@ final class FieldAccessLogsPrivacyResource implements RetainableResourceContract
     public function legalHoldKey(Model $record): LegalHoldSubjectRef
     {
         $log = $this->requireAccessLog($record);
+        $normalizedTenant = TenantContext::normalize($log->tenant_id);
+        $hashes = [];
+        if (
+            $log->subject_type !== null
+            && $log->subject_type !== FormSubmission::class
+            && $log->subject_id !== null
+            && trim($log->subject_id) !== ''
+        ) {
+            $hashes[] = [
+                'type' => SubjectIdentifierType::UserId->value,
+                'hash' => $this->resolveNormalizer()->hash(SubjectIdentifierType::UserId->value, $log->subject_id),
+            ];
+        }
+        $hashes = $this->mergeIndexHashes($hashes, $normalizedTenant, $log->id);
 
         return new LegalHoldSubjectRef(
-            tenantId: $log->tenant_id,
+            tenantId: $normalizedTenant,
             formKey: $log->form_key,
             submissionId: $log->submission_id,
-            subjectHashes: [],
+            subjectHashes: $hashes,
             resource: self::RESOURCE_NAME,
             recordId: $log->id,
         );
@@ -215,31 +244,34 @@ final class FieldAccessLogsPrivacyResource implements RetainableResourceContract
         }
 
         $ids = array_keys($matches);
+        sort($ids);
 
         return LazyCollection::make(function () use ($ids, $matches, $normalizedTenant) {
-            $query = FormFieldAccessLog::query()->whereIn('id', $ids);
-            if ($normalizedTenant !== null) {
-                $query->forTenant($normalizedTenant);
-            } else {
-                $query->whereNull('tenant_id');
-            }
-
-            foreach ($query->lazyById(200) as $log) {
-                $match = $matches[$log->id] ?? null;
-                if ($match === null) {
-                    continue;
+            foreach (array_chunk($ids, 500) as $idChunk) {
+                $query = FormFieldAccessLog::query()->whereIn('id', $idChunk);
+                if ($normalizedTenant !== null) {
+                    $query->forTenant($normalizedTenant);
+                } else {
+                    $query->whereNull('tenant_id');
                 }
 
-                yield new PrivacyRecordRef(
-                    resource: self::RESOURCE_NAME,
-                    recordId: $log->id,
-                    role: $match['role'],
-                    matchedFieldPaths: $match['fieldPaths'] !== [] ? $match['fieldPaths'] : ['reason'],
-                    tenantId: $log->tenant_id,
-                    formKey: $log->form_key,
-                    submissionId: $log->submission_id,
-                    matchedBy: $match['matchedBy'],
-                );
+                foreach ($query->lazyById(200) as $log) {
+                    $match = $matches[$log->id] ?? null;
+                    if ($match === null) {
+                        continue;
+                    }
+
+                    yield new PrivacyRecordRef(
+                        resource: self::RESOURCE_NAME,
+                        recordId: $log->id,
+                        role: $match['role'],
+                        matchedFieldPaths: $match['fieldPaths'] !== [] ? $match['fieldPaths'] : ['reason'],
+                        tenantId: $log->tenant_id,
+                        formKey: $log->form_key,
+                        submissionId: $log->submission_id,
+                        matchedBy: $match['matchedBy'],
+                    );
+                }
             }
         });
     }
@@ -314,17 +346,68 @@ final class FieldAccessLogsPrivacyResource implements RetainableResourceContract
         return $record;
     }
 
+    /**
+     * @param  list<array{type: string, hash: string}>  $hashes
+     * @return list<array{type: string, hash: string}>
+     */
+    private function mergeIndexHashes(array $hashes, ?string $normalizedTenant, ?string $recordId): array
+    {
+        if ($hashes === [] || $recordId === null) {
+            return $hashes;
+        }
+
+        // LegalHoldService skips form_subject_index when subjectHashes is non-empty, so union index rows if a subject hold is active.
+        $holdQuery = FormLegalHold::query()
+            ->active()
+            ->where('scope_type', LegalHoldScope::TYPE_SUBJECT);
+        if ($normalizedTenant !== null) {
+            $holdQuery->where('tenant_id', $normalizedTenant);
+        } else {
+            $holdQuery->whereNull('tenant_id');
+        }
+
+        if (! $holdQuery->exists()) {
+            return $hashes;
+        }
+
+        $seen = [];
+        foreach ($hashes as $entry) {
+            $seen[$entry['type'].'|'.$entry['hash']] = true;
+        }
+
+        $indexRows = FormSubjectIndex::query()
+            ->where('resource', self::RESOURCE_NAME)
+            ->where('record_id', $recordId)
+            ->when(
+                $normalizedTenant !== null,
+                static fn ($q) => $q->where('tenant_id', $normalizedTenant),
+                static fn ($q) => $q->whereNull('tenant_id'),
+            )
+            ->get(['identifier_type', 'identifier_hash']);
+
+        foreach ($indexRows as $row) {
+            $key = $row->identifier_type.'|'.$row->identifier_hash;
+            if (! isset($seen[$key])) {
+                $seen[$key] = true;
+                $hashes[] = ['type' => $row->identifier_type, 'hash' => $row->identifier_hash];
+            }
+        }
+
+        return $hashes;
+    }
+
     private function resolveNormalizer(): SubjectNormalizer
     {
         if ($this->normalizer !== null) {
             return $this->normalizer;
         }
 
-        if ($this->container->bound(SubjectNormalizer::class)) {
-            return $this->container->make(SubjectNormalizer::class);
+        $container = $this->resolveContainer();
+        if ($container->bound(SubjectNormalizer::class)) {
+            return $container->make(SubjectNormalizer::class);
         }
 
-        return new SubjectNormalizer($this->container);
+        return new SubjectNormalizer($container);
     }
 
     private function resolvePrivacyManager(): PrivacyManager
@@ -333,10 +416,16 @@ final class FieldAccessLogsPrivacyResource implements RetainableResourceContract
             return $this->privacy;
         }
 
-        if ($this->container->bound(PrivacyManager::class)) {
-            return $this->container->make(PrivacyManager::class);
+        $container = $this->resolveContainer();
+        if ($container->bound(PrivacyManager::class)) {
+            return $container->make(PrivacyManager::class);
         }
 
-        return new PrivacyManager($this->container);
+        return new PrivacyManager($container);
+    }
+
+    private function resolveContainer(): Container
+    {
+        return IlluminateContainer::getInstance();
     }
 }
