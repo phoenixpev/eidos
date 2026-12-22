@@ -173,20 +173,23 @@ export function createRecaptchaDriver(): BotClientDriver {
     let api: GrecaptchaApi | null = null;
     let widgetId: number | null = null;
     let ownedContainer: HTMLElement | null = null;
+    let renderedContainer: HTMLElement | null = null;
     let currentToken: string | null = null;
     let loadError: BotClientError | null = null;
     let destroyed = false;
     let pendingCallbackResolve: ((token: string | null) => void) | null = null;
     let pendingCallbackTimeout: ReturnType<typeof setTimeout> | null = null;
 
-    function clearPendingCallback(token: string | null): void {
+    function clearPendingCallback(token: string | null, invoke = true): void {
         if (pendingCallbackTimeout !== null) {
             clearTimeout(pendingCallbackTimeout);
             pendingCallbackTimeout = null;
         }
         const resolver = pendingCallbackResolve;
         pendingCallbackResolve = null;
-        resolver?.(token);
+        if (invoke) {
+            resolver?.(token);
+        }
     }
 
     function ensureWidget(container?: HTMLElement): number | null {
@@ -196,7 +199,7 @@ export function createRecaptchaDriver(): BotClientDriver {
         if (widgetId !== null && !container) {
             return widgetId;
         }
-        if (widgetId !== null && container && ownedContainer === container) {
+        if (widgetId !== null && container && renderedContainer === container) {
             return widgetId;
         }
 
@@ -268,6 +271,7 @@ export function createRecaptchaDriver(): BotClientDriver {
         }
 
         widgetId = api.render(target, baseParams);
+        renderedContainer = target;
         return widgetId;
     }
 
@@ -308,11 +312,18 @@ export function createRecaptchaDriver(): BotClientDriver {
             if (destroyed || !api || !descriptor) {
                 return;
             }
+            if (widgetId !== null && renderedContainer === el) {
+                return;
+            }
             // Clear previous widget reference when mounting into a new explicit container.
             if (ownedContainer && ownedContainer !== el) {
                 ownedContainer.remove();
                 ownedContainer = null;
                 widgetId = null;
+                renderedContainer = null;
+            } else if (renderedContainer && renderedContainer !== el) {
+                widgetId = null;
+                renderedContainer = null;
             }
             ensureWidget(el);
         },
@@ -390,7 +401,7 @@ export function createRecaptchaDriver(): BotClientDriver {
                     });
                 };
                 pendingCallbackTimeout = setTimeout(() => {
-                    clearPendingCallback(null);
+                    clearPendingCallback(null, false);
                     context?.onStatus('error');
                     resolve({
                         driver: 'recaptcha',
@@ -403,7 +414,7 @@ export function createRecaptchaDriver(): BotClientDriver {
                 try {
                     api?.execute(id);
                 } catch {
-                    clearPendingCallback(null);
+                    clearPendingCallback(null, false);
                     context?.onStatus('error');
                     resolve({
                         driver: 'recaptcha',
@@ -436,6 +447,7 @@ export function createRecaptchaDriver(): BotClientDriver {
                 ownedContainer.remove();
                 ownedContainer = null;
             }
+            renderedContainer = null;
             widgetId = null;
             api = null;
             context = null;

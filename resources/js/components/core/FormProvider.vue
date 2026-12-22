@@ -258,6 +258,24 @@ const runtime = useFormBuilder(() => props.schema, {
             case 'review-status':
                 emit('review-status', args[0] as FormBuilderEvents['review-status'][0]);
                 break;
+            case 'field-revealed':
+                emit('field-revealed', args[0] as FormBuilderEvents['field-revealed'][0]);
+                break;
+            case 'field-remasked':
+                emit('field-remasked', args[0] as FormBuilderEvents['field-remasked'][0]);
+                break;
+            case 'bot-status':
+                emit('bot-status', args[0] as FormBuilderEvents['bot-status'][0]);
+                break;
+            case 'bot-challenge':
+                emit('bot-challenge', args[0] as FormBuilderEvents['bot-challenge'][0]);
+                break;
+            case 'bot-blocked':
+                emit('bot-blocked', args[0] as FormBuilderEvents['bot-blocked'][0]);
+                break;
+            case 'session-expired':
+                emit('session-expired', args[0] as FormBuilderEvents['session-expired'][0]);
+                break;
         }
     },
 });

@@ -240,6 +240,8 @@ export function loadExternalScript(
     const policyName = options.trustedTypesPolicyName ?? DEFAULT_TRUSTED_TYPES_POLICY;
     const nonce = resolveCspNonce(options.nonce);
 
+    let failedSync = false;
+
     const promise = new Promise<void>((resolve, reject) => {
         const script = document.createElement('script');
         script.async = true;
@@ -299,6 +301,7 @@ export function loadExternalScript(
                 return;
             }
             settled = true;
+            failedSync = true;
             cleanup();
             loadedScripts.delete(validatedSrc);
             script.remove();
@@ -318,6 +321,7 @@ export function loadExternalScript(
                 return;
             }
             settled = true;
+            failedSync = true;
             cleanup();
             loadedScripts.delete(validatedSrc);
             script.remove();
@@ -334,6 +338,7 @@ export function loadExternalScript(
         } catch (err) {
             if (!settled) {
                 settled = true;
+                failedSync = true;
                 cleanup();
                 loadedScripts.delete(validatedSrc);
                 script.remove();
@@ -346,16 +351,31 @@ export function loadExternalScript(
         const target = document.head ?? document.body ?? document.documentElement;
         if (!target) {
             settled = true;
+            failedSync = true;
             cleanup();
             loadedScripts.delete(validatedSrc);
             reject(new ScriptLoadError('script_blocked', 'No document element available for script injection.'));
             return;
         }
 
-        target.appendChild(script);
+        try {
+            target.appendChild(script);
+        } catch (err) {
+            if (!settled) {
+                settled = true;
+                failedSync = true;
+                cleanup();
+                loadedScripts.delete(validatedSrc);
+                script.remove();
+                const message = err instanceof Error ? err.message : 'Unable to inject script element.';
+                reject(new ScriptLoadError('script_blocked', message));
+            }
+        }
     });
 
-    loadedScripts.set(validatedSrc, promise);
+    if (!failedSync) {
+        loadedScripts.set(validatedSrc, promise);
+    }
     return promise;
 }
 

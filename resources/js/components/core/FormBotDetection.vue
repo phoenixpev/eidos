@@ -4,11 +4,14 @@ import {
     Text,
     computed,
     nextTick,
+    shallowRef,
     useSlots,
     useTemplateRef,
     watch,
+    type ComponentPublicInstance,
     type VNode,
 } from 'vue';
+import { useHeadingLevel } from '../../composables/context';
 import {
     DEFAULT_RECAPTCHA_DISCLOSURE,
     type BotDetectorDescriptor,
@@ -23,7 +26,17 @@ const props = defineProps<{
 }>();
 
 const slots = useSlots();
-const challengeHeadingRef = useTemplateRef<HTMLHeadingElement>('challengeHeading');
+const headingLevel = useHeadingLevel();
+const challengeHeadingTag = computed<string>(() => `h${headingLevel.value}`);
+const rootElRef = useTemplateRef<HTMLDivElement>('rootEl');
+const challengeHeadingRef = useTemplateRef<HTMLElement>('challengeHeading');
+const consentFeedback = shallowRef<string | null>(null);
+const consentAnnouncement = shallowRef('');
+let previousChallengeFocusEl: HTMLElement | null = null;
+const widgetRefCallbacks = new Map<
+    string,
+    (el: Element | ComponentPublicInstance | null) => void
+>();
 
 interface DisclosureSegmentText {
     kind: 'text';
@@ -210,10 +223,46 @@ const consentPromptText = computed<string>(() => {
     return `Verification by ${provider} is required to submit this form.`;
 });
 
-function setWidgetRef(name: string, el: unknown): void {
-    if (el instanceof HTMLElement) {
-        void props.bot.mountWidget(name, el);
+const effectiveLiveAnnouncement = computed<string>(
+    () => consentAnnouncement.value || props.bot.liveAnnouncement.value,
+);
+
+function findFallbackFormFocusTarget(): HTMLElement | null {
+    const form = rootElRef.value?.closest('form');
+    if (!form) {
+        return null;
     }
+    const submitBtn = form.querySelector<HTMLElement>('button[type="submit"]:not([disabled])');
+    if (submitBtn) {
+        return submitBtn;
+    }
+    const focusables = form.querySelectorAll<HTMLElement>(
+        'input:not([disabled]):not([tabindex="-1"]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), a[href]',
+    );
+    for (const candidate of focusables) {
+        if (!candidate.closest('[data-slot="bot-honeypot"]')) {
+            return candidate;
+        }
+    }
+    return form instanceof HTMLElement ? form : null;
+}
+
+function getWidgetRef(
+    name: string,
+): (el: Element | ComponentPublicInstance | null) => void {
+    const existing = widgetRefCallbacks.get(name);
+    if (existing) {
+        return existing;
+    }
+    const cb = (el: Element | ComponentPublicInstance | null): void => {
+        if (el instanceof HTMLElement) {
+            void props.bot.mountWidget(name, el);
+        } else if (el === null) {
+            void props.bot.mountWidget(name, null);
+        }
+    };
+    widgetRefCallbacks.set(name, cb);
+    return cb;
 }
 
 function handleHoneypotInput(name: string, event: Event): void {
@@ -223,18 +272,53 @@ function handleHoneypotInput(name: string, event: Event): void {
     }
 }
 
-function handleGrantConsent(): void {
-    void props.bot.grantConsent();
+async function handleGrantConsent(): Promise<void> {
+    const granted = await props.bot.grantConsent();
+    if (granted) {
+        consentFeedback.value = null;
+        consentAnnouncement.value =
+            'Verification enabled. You can continue completing this form.';
+        await nextTick();
+        findFallbackFormFocusTarget()?.focus();
+        return;
+    }
+    consentFeedback.value =
+        'Unable to update consent preferences. Please allow verification in your privacy settings or contact us another way.';
+    consentAnnouncement.value = consentFeedback.value;
 }
 
 watch(
+    () => props.bot.liveAnnouncement.value,
+    (next) => {
+        if (next) {
+            consentAnnouncement.value = '';
+        }
+    },
+);
+
+watch(
     () => props.bot.challengeRequired.value,
-    async (required) => {
-        if (!required) {
+    async (required, wasRequired) => {
+        if (required) {
+            previousChallengeFocusEl =
+                typeof document !== 'undefined' && document.activeElement instanceof HTMLElement
+                    ? document.activeElement
+                    : null;
+            await nextTick();
+            challengeHeadingRef.value?.focus();
             return;
         }
-        await nextTick();
-        challengeHeadingRef.value?.focus();
+        if (wasRequired) {
+            const target =
+                previousChallengeFocusEl && previousChallengeFocusEl.isConnected
+                    ? previousChallengeFocusEl
+                    : findFallbackFormFocusTarget();
+            previousChallengeFocusEl = null;
+            if (props.bot.stepUpDescriptor.value?.autoResubmit === false) {
+                await nextTick();
+                target?.focus();
+            }
+        }
     },
 );
 </script>
@@ -242,6 +326,7 @@ watch(
 <template>
     <div
         v-if="props.bot.enabled.value"
+        ref="rootEl"
         data-slot="bot-detection"
         :data-state="props.bot.status.value"
         :class="cn('space-y-3', hasHiddenBadge && 'fb-bot-hide-badge')"
@@ -263,7 +348,7 @@ watch(
                 data-slot="bot-status"
                 class="sr-only"
             >
-                {{ props.bot.liveAnnouncement.value }}
+                {{ effectiveLiveAnnouncement }}
             </span>
 
             <div
@@ -315,6 +400,13 @@ watch(
                     >
                         Allow and continue
                     </button>
+                    <p
+                        v-if="consentFeedback"
+                        data-slot="bot-consent-feedback"
+                        class="w-full text-xs text-fb-danger"
+                    >
+                        {{ consentFeedback }}
+                    </p>
                 </slot>
             </div>
 
@@ -322,7 +414,7 @@ watch(
                 v-for="detector in remoteDescriptors"
                 :key="detector.name"
                 :id="`fb-${props.bot.formId.value}-bot-${detector.name}`"
-                :ref="(el) => setWidgetRef(detector.name, el)"
+                :ref="getWidgetRef(detector.name)"
                 :data-slot="detector.inlineBadge ? 'bot-badge' : 'bot-widget'"
                 :data-form-bot="detector.name"
             />
@@ -341,20 +433,21 @@ watch(
                     :heading-id="challengeHeadingId"
                     :hint-id="challengeHintId"
                 >
-                    <h3
+                    <component
+                        :is="challengeHeadingTag"
                         :id="challengeHeadingId"
                         ref="challengeHeading"
                         tabindex="-1"
                         class="text-sm font-semibold text-fb-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
                     >
                         Please confirm you're human
-                    </h3>
+                    </component>
                     <p :id="challengeHintId" class="text-sm text-fb-muted">
                         Complete the verification below to continue.
                     </p>
                     <div
                         :id="stepUpContainerId"
-                        :ref="(el) => setWidgetRef(stepUpName, el)"
+                        :ref="getWidgetRef(stepUpName)"
                         data-slot="bot-widget"
                         :data-form-bot="stepUpName"
                         class="min-w-0 overflow-x-auto"

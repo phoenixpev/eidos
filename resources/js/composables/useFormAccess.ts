@@ -11,12 +11,7 @@ import {
     type MaybeRefOrGetter,
     type Ref,
 } from 'vue';
-import {
-    CONTEXT_TOKEN_HEADER,
-    FORM_BUILDER_HEADER,
-    getCsrfHeaders,
-    isAbortError,
-} from '../engine/http';
+import { FormHttpError, formFetch, isAbortError } from '../engine/http';
 import { sanitizeSameOriginUrl } from '../engine/urlSafety';
 import type {
     FormAccessGateName,
@@ -25,7 +20,8 @@ import type {
     ResendInvitationResult,
     UnlockResult,
 } from '../types/access-and-safety';
-import type { BotPayload } from '../types/bot-detection';
+import type { BotErrorDetails, BotFormErrorCode, BotPayload } from '../types/bot-detection';
+import { isBotFormErrorCode } from './useBotDetection';
 
 export type {
     FormAccessGateName,
@@ -37,9 +33,15 @@ export type {
 
 export interface UseFormAccessOptions {
     contextToken?: MaybeRefOrGetter<string | null | undefined>;
+    locale?: MaybeRefOrGetter<string | null | undefined>;
     getBotPayload?: (endpoint: 'access_unlock' | 'invitation_resend') => Promise<BotPayload | null>;
+    onBotError?: (
+        code: BotFormErrorCode,
+        details?: BotErrorDetails,
+    ) => Promise<'retry' | 'challenge' | 'fail'>;
     onReload?: () => void;
     onSchemaUnlocked?: (schema: Record<string, unknown>, csrfToken?: string) => void;
+    onSessionExpires?: (expiresAtMs: number) => void;
     fetchImpl?: typeof fetch;
     now?: () => number;
 }
@@ -78,22 +80,17 @@ function readRecord(value: unknown): Record<string, unknown> | null {
         : null;
 }
 
-function parseRetryAfterSeconds(response: Response, details: Record<string, unknown> | null): number | null {
+function parseRetryAfterSeconds(
+    retryAfterMs: number | undefined,
+    details: Record<string, unknown> | null,
+): number | null {
     const rawDetail = details?.retryAfter;
     if (typeof rawDetail === 'number' && Number.isFinite(rawDetail) && rawDetail >= 0) {
         return Math.ceil(rawDetail);
     }
 
-    const header = response.headers.get('retry-after');
-    if (typeof header === 'string' && header.trim().length > 0) {
-        const trimmed = header.trim();
-        if (/^\d+$/.test(trimmed)) {
-            return Number(trimmed);
-        }
-        const parsedMs = Date.parse(trimmed);
-        if (!Number.isNaN(parsedMs)) {
-            return Math.max(0, Math.ceil((parsedMs - Date.now()) / 1000));
-        }
+    if (typeof retryAfterMs === 'number' && Number.isFinite(retryAfterMs) && retryAfterMs >= 0) {
+        return Math.ceil(retryAfterMs / 1000);
     }
     return null;
 }
@@ -110,7 +107,6 @@ export function useFormAccess(
     options: UseFormAccessOptions = {},
 ): UseFormAccessReturn {
     const getNow = options.now ?? Date.now;
-    const doFetch: typeof fetch = options.fetchImpl ?? fetch;
 
     const attemptsRemaining = shallowRef<number | null>(null);
     const lockedUntil = shallowRef<string | null>(null);
@@ -200,18 +196,7 @@ export function useFormAccess(
         }
     }
 
-    function buildHeaders(contextToken: string | null): Record<string, string> {
-        return {
-            Accept: 'application/json',
-            'Content-Type': 'application/json',
-            'X-Requested-With': 'XMLHttpRequest',
-            [FORM_BUILDER_HEADER]: '1',
-            ...getCsrfHeaders(),
-            ...(contextToken ? { [CONTEXT_TOKEN_HEADER]: contextToken } : {}),
-        };
-    }
-
-    async function unlock(password: string): Promise<UnlockResult> {
+    async function unlock(password: string, retriedBot = false): Promise<UnlockResult> {
         if (disposed) {
             return { granted: false, message: 'Access gate is no longer active.' };
         }
@@ -246,23 +231,22 @@ export function useFormAccess(
                 ...(botPayload ? { _fb_bot: botPayload } : {}),
             };
 
-            const response = await doFetch(endpoint, {
+            const parsed = await formFetch<unknown>(endpoint, {
                 method: 'POST',
-                headers: buildHeaders(contextToken),
-                credentials: 'same-origin',
-                body: JSON.stringify(body),
+                contextToken,
+                locale: toValue(options.locale) ?? null,
+                body,
                 signal: controller.signal,
+                fetchImpl: options.fetchImpl,
+                onSessionExpires: options.onSessionExpires,
             });
-
-            const parsed: unknown = await response.json().catch(() => null);
             const record = readRecord(parsed);
-            const details = readRecord(record?.details);
 
             if (disposed || controller.signal.aborted) {
                 return { granted: false };
             }
 
-            if (response.ok && record?.granted === true) {
+            if (record?.granted === true) {
                 stopLockoutTimer();
                 isLockedOut.value = false;
                 lockedUntil.value = null;
@@ -274,6 +258,8 @@ export function useFormAccess(
                 const schemaPayload = readRecord(record.schema) ?? undefined;
                 const csrfToken =
                     typeof record.csrfToken === 'string' ? record.csrfToken : undefined;
+                const accessGrant =
+                    typeof record.accessGrant === 'string' ? record.accessGrant : undefined;
                 const shouldReload = record.reload !== false && !schemaPayload;
 
                 if (schemaPayload && options.onSchemaUnlocked) {
@@ -291,6 +277,7 @@ export function useFormAccess(
                     reload: shouldReload,
                     schema: schemaPayload,
                     csrfToken,
+                    ...(accessGrant !== undefined ? { accessGrant } : {}),
                 };
             }
 
@@ -298,45 +285,76 @@ export function useFormAccess(
             const rawMessage =
                 typeof record?.message === 'string' && record.message.trim().length > 0
                     ? record.message
-                    : `Unable to unlock form (status ${response.status}).`;
-
-            if (response.status === 429) {
-                const retryAfterSeconds = parseRetryAfterSeconds(response, details);
-                const untilIso =
-                    typeof details?.lockedUntil === 'string' ? details.lockedUntil : null;
-                applyLockout(untilIso, retryAfterSeconds);
-                if (!error.value) {
-                    error.value = rawMessage;
-                }
-                return {
-                    granted: false,
-                    errorCode: rawCode ?? 'rate_limited',
-                    message: error.value,
-                    lockedUntil: lockedUntil.value,
-                    retryAfterSeconds,
-                };
-            }
-
-            const remaining =
-                typeof details?.attemptsRemaining === 'number' &&
-                Number.isFinite(details.attemptsRemaining)
-                    ? details.attemptsRemaining
-                    : null;
-            if (remaining !== null) {
-                attemptsRemaining.value = remaining;
-            }
+                    : 'Unable to unlock form.';
             errorCode.value = rawCode;
             error.value = rawMessage;
-
             return {
                 granted: false,
                 errorCode: rawCode,
                 message: rawMessage,
-                attemptsRemaining: remaining,
             };
         } catch (err) {
-            if (isAbortError(err) || disposed) {
+            if (isAbortError(err) || disposed || controller.signal.aborted) {
                 return { granted: false };
+            }
+            if (err instanceof FormHttpError) {
+                const record = readRecord(err.payload);
+                const details = readRecord(record?.details);
+                const rawCode = err.code ?? (typeof record?.code === 'string' ? record.code : null);
+                const rawMessage =
+                    typeof record?.message === 'string' && record.message.trim().length > 0
+                        ? record.message
+                        : err.message.trim().length > 0
+                          ? err.message
+                          : `Unable to unlock form (status ${err.status}).`;
+
+                if (isBotFormErrorCode(rawCode) && options.onBotError) {
+                    const outcome = await options.onBotError(rawCode, {
+                        reason: typeof details?.reason === 'string' ? details.reason : undefined,
+                        message: rawMessage,
+                    });
+                    if (outcome === 'retry' && !retriedBot && !disposed && !controller.signal.aborted) {
+                        if (activeAbort === controller) {
+                            activeAbort = null;
+                        }
+                        return await unlock(password, true);
+                    }
+                }
+
+                if (err.status === 429) {
+                    const retryAfterSeconds = parseRetryAfterSeconds(err.retryAfterMs, details);
+                    const untilIso =
+                        typeof details?.lockedUntil === 'string' ? details.lockedUntil : null;
+                    applyLockout(untilIso, retryAfterSeconds);
+                    if (!error.value) {
+                        error.value = rawMessage;
+                    }
+                    return {
+                        granted: false,
+                        errorCode: rawCode ?? 'rate_limited',
+                        message: error.value,
+                        lockedUntil: lockedUntil.value,
+                        retryAfterSeconds,
+                    };
+                }
+
+                const remaining =
+                    typeof details?.attemptsRemaining === 'number' &&
+                    Number.isFinite(details.attemptsRemaining)
+                        ? details.attemptsRemaining
+                        : null;
+                if (remaining !== null) {
+                    attemptsRemaining.value = remaining;
+                }
+                errorCode.value = rawCode;
+                error.value = rawMessage;
+
+                return {
+                    granted: false,
+                    errorCode: rawCode,
+                    message: rawMessage,
+                    attemptsRemaining: remaining,
+                };
             }
             const msg = 'Unable to reach the server. Please try again.';
             error.value = msg;
@@ -352,7 +370,10 @@ export function useFormAccess(
         }
     }
 
-    async function resendInvitation(email: string): Promise<ResendInvitationResult> {
+    async function resendInvitation(
+        email: string,
+        retriedBot = false,
+    ): Promise<ResendInvitationResult> {
         if (disposed) {
             return { accepted: false, message: 'Access gate is no longer active.' };
         }
@@ -389,12 +410,18 @@ export function useFormAccess(
                 ...(botPayload ? { _fb_bot: botPayload } : {}),
             };
 
-            const response = await doFetch(endpoint, {
+            let status = 0;
+            const parsed = await formFetch<unknown>(endpoint, {
                 method: 'POST',
-                headers: buildHeaders(contextToken),
-                credentials: 'same-origin',
-                body: JSON.stringify(body),
+                contextToken,
+                locale: toValue(options.locale) ?? null,
+                body,
                 signal: controller.signal,
+                fetchImpl: options.fetchImpl,
+                onSessionExpires: options.onSessionExpires,
+                onResponse: (res) => {
+                    status = res.status;
+                },
             });
 
             if (disposed || controller.signal.aborted) {
@@ -402,7 +429,7 @@ export function useFormAccess(
             }
 
             // Enumeration-safe 202 response always renders identical confirmation copy.
-            if (response.status === 202) {
+            if (status === 202) {
                 resendAccepted.value = true;
                 resendMessage.value = INVITATION_RESEND_CONFIRMATION;
                 return {
@@ -411,28 +438,57 @@ export function useFormAccess(
                 };
             }
 
-            const parsed: unknown = await response.json().catch(() => null);
             const record = readRecord(parsed);
-            const details = readRecord(record?.details);
             const rawCode = typeof record?.code === 'string' ? record.code : null;
             const rawMessage =
                 typeof record?.message === 'string' && record.message.trim().length > 0
                     ? record.message
                     : 'Unable to send a new invitation link. Please try again.';
-            const retryAfterSeconds =
-                response.status === 429 ? parseRetryAfterSeconds(response, details) : null;
-
             errorCode.value = rawCode;
             error.value = rawMessage;
             return {
                 accepted: false,
                 errorCode: rawCode,
                 message: rawMessage,
-                retryAfterSeconds,
             };
         } catch (err) {
-            if (isAbortError(err) || disposed) {
+            if (isAbortError(err) || disposed || controller.signal.aborted) {
                 return { accepted: false, message: '' };
+            }
+            if (err instanceof FormHttpError) {
+                const record = readRecord(err.payload);
+                const details = readRecord(record?.details);
+                const rawCode = err.code ?? (typeof record?.code === 'string' ? record.code : null);
+                const rawMessage =
+                    typeof record?.message === 'string' && record.message.trim().length > 0
+                        ? record.message
+                        : err.message.trim().length > 0
+                          ? err.message
+                          : 'Unable to send a new invitation link. Please try again.';
+
+                if (isBotFormErrorCode(rawCode) && options.onBotError) {
+                    const outcome = await options.onBotError(rawCode, {
+                        reason: typeof details?.reason === 'string' ? details.reason : undefined,
+                        message: rawMessage,
+                    });
+                    if (outcome === 'retry' && !retriedBot && !disposed && !controller.signal.aborted) {
+                        if (resendAbort === controller) {
+                            resendAbort = null;
+                        }
+                        return await resendInvitation(email, true);
+                    }
+                }
+
+                const retryAfterSeconds =
+                    err.status === 429 ? parseRetryAfterSeconds(err.retryAfterMs, details) : null;
+                errorCode.value = rawCode;
+                error.value = rawMessage;
+                return {
+                    accepted: false,
+                    errorCode: rawCode,
+                    message: rawMessage,
+                    retryAfterSeconds,
+                };
             }
             const msg = 'Unable to reach the server. Please try again.';
             error.value = msg;

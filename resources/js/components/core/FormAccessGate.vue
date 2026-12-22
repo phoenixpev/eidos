@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, shallowRef, useTemplateRef } from 'vue';
+import { computed, nextTick, onMounted, shallowRef, useId, useTemplateRef, watch } from 'vue';
+import { useHeadingLevel } from '../../composables/context';
 import type { UseBotDetection } from '../../composables/useBotDetection';
 import {
     useFormAccess,
@@ -37,19 +38,29 @@ const emit = defineEmits<{
     resent: [result: ResendInvitationResult];
 }>();
 
+const headingLevel = useHeadingLevel();
+const headingTag = computed<string>(() => `h${headingLevel.value}`);
+
+const headingRef = useTemplateRef<HTMLElement>('headingRef');
 const passwordInputRef = useTemplateRef<HTMLInputElement>('passwordInput');
+const resendEmailRef = useTemplateRef<HTMLInputElement>('resendEmailInput');
+const resendStatusBoxRef = useTemplateRef<HTMLParagraphElement>('resendStatusBox');
 const passwordValue = shallowRef('');
 const showPassword = shallowRef(false);
 const resendEmail = shallowRef('');
 
-const botInstance = props.bot;
 const controller: UseFormAccessReturn =
     props.accessController ??
     useFormAccess(() => props.access, {
         contextToken: () => props.contextToken,
-        getBotPayload: botInstance
-            ? (endpoint) => botInstance.getPayload(endpoint)
-            : undefined,
+        getBotPayload: (endpoint) =>
+            props.bot && props.bot.enabled.value
+                ? props.bot.getPayload(endpoint)
+                : Promise.resolve(null),
+        onBotError: (code, details) =>
+            props.bot
+                ? props.bot.handleError(code, details)
+                : Promise.resolve('fail'),
         onReload: props.onReload,
         onSchemaUnlocked: props.onSchemaUnlocked,
         fetchImpl: props.fetchImpl,
@@ -89,10 +100,13 @@ const invitationReasonCopy = computed<string | null>(() => {
     }
 });
 
-const passwordErrorId = 'fb-access-password-error';
-const passwordInputId = 'fb-access-password-input';
-const resendEmailId = 'fb-access-resend-email';
-const resendStatusId = 'fb-access-resend-status';
+const idBase = useId();
+const headingId = `${idBase}-heading`;
+const passwordInputId = `${idBase}-password`;
+const passwordErrorId = `${idBase}-password-error`;
+const resendEmailId = `${idBase}-resend-email`;
+const resendErrorId = `${idBase}-resend-error`;
+const resendStatusId = `${idBase}-resend-status`;
 
 const passwordDescribedBy = computed<string | undefined>(() =>
     controller.error.value ? passwordErrorId : undefined,
@@ -113,6 +127,16 @@ const canSubmitResend = computed<boolean>(
         resendEmail.value.trim().length > 0,
 );
 
+watch(
+    () => controller.isLockedOut.value,
+    async (lockedOut, wasLockedOut) => {
+        if (lockedOut && !wasLockedOut) {
+            await nextTick();
+            headingRef.value?.focus();
+        }
+    },
+);
+
 onMounted(() => {
     if (isPasswordGate.value && !controller.isLockedOut.value && controller.state.value === 'locked') {
         passwordInputRef.value?.focus();
@@ -127,6 +151,13 @@ async function handlePasswordSubmit(): Promise<void> {
     if (result.granted) {
         passwordValue.value = '';
         emit('unlocked', result);
+        return;
+    }
+    await nextTick();
+    if (controller.isLockedOut.value) {
+        headingRef.value?.focus();
+    } else if (controller.state.value === 'locked') {
+        passwordInputRef.value?.focus();
     }
 }
 
@@ -138,10 +169,25 @@ async function handleResendSubmit(): Promise<void> {
     if (result.accepted) {
         resendEmail.value = '';
         emit('resent', result);
+        await nextTick();
+        resendStatusBoxRef.value?.focus();
+        return;
     }
+    await nextTick();
+    resendEmailRef.value?.focus();
+}
+
+function handleTogglePasswordVisibility(): void {
+    if (controller.pending.value || controller.isLockedOut.value) {
+        return;
+    }
+    showPassword.value = !showPassword.value;
 }
 
 function handlePasswordInput(event: Event): void {
+    if (controller.pending.value || controller.isLockedOut.value) {
+        return;
+    }
     const target = event.target;
     if (target instanceof HTMLInputElement) {
         passwordValue.value = target.value;
@@ -152,6 +198,9 @@ function handlePasswordInput(event: Event): void {
 }
 
 function handleResendEmailInput(event: Event): void {
+    if (controller.resendPending.value) {
+        return;
+    }
     const target = event.target;
     if (target instanceof HTMLInputElement) {
         resendEmail.value = target.value;
@@ -164,12 +213,19 @@ function handleResendEmailInput(event: Event): void {
         data-slot="access-gate"
         :data-state="dataState"
         :data-form-access="controller.gate.value"
+        :aria-labelledby="headingId"
         class="mx-auto w-full max-w-md space-y-5 rounded-[var(--radius-fb-card)] border border-fb-border bg-fb-surface p-5 text-start text-fb-foreground shadow-xs sm:p-6"
     >
         <div class="space-y-1.5">
-            <h2 class="text-lg font-semibold text-fb-foreground">
+            <component
+                :is="headingTag"
+                :id="headingId"
+                ref="headingRef"
+                tabindex="-1"
+                class="text-lg font-semibold text-fb-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
+            >
                 {{ controller.title.value }}
-            </h2>
+            </component>
             <p class="text-sm text-fb-muted">
                 {{ controller.message.value }}
             </p>
@@ -183,6 +239,17 @@ function handleResendEmailInput(event: Event): void {
 
         <span role="status" aria-live="polite" aria-atomic="true" class="sr-only">
             {{ controller.lockoutAnnouncement.value }}
+        </span>
+
+        <span
+            :id="resendStatusId"
+            data-slot="access-resend-status"
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            class="sr-only"
+        >
+            {{ controller.resendMessage.value ?? '' }}
         </span>
 
         <form
@@ -202,20 +269,24 @@ function handleResendEmailInput(event: Event): void {
                         name="password"
                         :type="showPassword ? 'text' : 'password'"
                         :value="passwordValue"
-                        :disabled="controller.pending.value || controller.isLockedOut.value"
+                        :disabled="controller.isLockedOut.value"
+                        :readonly="controller.pending.value"
+                        :aria-disabled="controller.pending.value ? 'true' : undefined"
+                        :aria-busy="controller.pending.value ? 'true' : undefined"
                         autocomplete="current-password"
                         :aria-invalid="controller.error.value ? 'true' : undefined"
                         :aria-describedby="passwordDescribedBy"
-                        class="w-full rounded-[var(--radius-fb-input)] border border-fb-border bg-fb-surface px-3 py-2 pe-12 text-sm text-fb-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring disabled:cursor-not-allowed disabled:opacity-60"
+                        class="w-full rounded-[var(--radius-fb-input)] border border-fb-border bg-fb-surface px-3 py-2 pe-12 text-sm text-fb-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring disabled:cursor-not-allowed disabled:opacity-60 aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
                         @input="handlePasswordInput"
                     />
                     <button
                         type="button"
-                        :aria-label="showPassword ? 'Hide password' : 'Show password'"
+                        aria-label="Show password"
                         :aria-pressed="showPassword"
-                        :disabled="controller.pending.value || controller.isLockedOut.value"
-                        class="absolute end-1 inline-flex items-center justify-center rounded-[var(--radius-fb-input)] p-1.5 text-fb-muted fb-touch-target motion-safe:transition-colors hover:bg-fb-surface-muted hover:text-fb-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring disabled:cursor-not-allowed disabled:opacity-50"
-                        @click="showPassword = !showPassword"
+                        :disabled="controller.isLockedOut.value"
+                        :aria-disabled="controller.pending.value ? 'true' : undefined"
+                        class="absolute end-1 inline-flex items-center justify-center rounded-[var(--radius-fb-input)] p-1.5 text-fb-muted fb-touch-target motion-safe:transition-colors hover:bg-fb-surface-muted hover:text-fb-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+                        @click="handleTogglePasswordVisibility"
                     >
                         <svg
                             v-if="showPassword"
@@ -248,7 +319,7 @@ function handleResendEmailInput(event: Event): void {
                 <div
                     v-if="controller.error.value"
                     :id="passwordErrorId"
-                    role="alert"
+                    :role="controller.isLockedOut.value ? undefined : 'alert'"
                     class="flex items-start gap-2 text-sm text-fb-danger"
                 >
                     <svg
@@ -282,8 +353,10 @@ function handleResendEmailInput(event: Event): void {
             <div class="flex flex-wrap items-center justify-end gap-2">
                 <button
                     type="submit"
-                    :disabled="!canSubmitPassword"
-                    class="inline-flex w-full items-center justify-center gap-2 rounded-[var(--radius-fb-input)] bg-fb-primary px-4 py-2 text-sm font-medium text-fb-primary-foreground fb-touch-target motion-safe:transition-colors hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
+                    :disabled="!controller.unlockEndpoint.value || controller.isLockedOut.value"
+                    :aria-disabled="!canSubmitPassword ? 'true' : undefined"
+                    :aria-busy="controller.pending.value ? 'true' : undefined"
+                    class="inline-flex w-full items-center justify-center gap-2 rounded-[var(--radius-fb-input)] bg-fb-primary px-4 py-2 text-sm font-medium text-fb-primary-foreground fb-touch-target motion-safe:transition-colors hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 sm:w-auto"
                 >
                     <span>{{ controller.pending.value ? 'Unlocking…' : 'Unlock' }}</span>
                 </button>
@@ -302,19 +375,22 @@ function handleResendEmailInput(event: Event): void {
                 </label>
                 <input
                     :id="resendEmailId"
+                    ref="resendEmailInput"
                     name="email"
                     type="email"
                     autocomplete="email"
                     :value="resendEmail"
-                    :disabled="controller.resendPending.value"
+                    :readonly="controller.resendPending.value"
+                    :aria-disabled="controller.resendPending.value ? 'true' : undefined"
+                    :aria-busy="controller.resendPending.value ? 'true' : undefined"
                     :aria-invalid="controller.error.value ? 'true' : undefined"
-                    :aria-describedby="controller.error.value ? passwordErrorId : undefined"
-                    class="w-full rounded-[var(--radius-fb-input)] border border-fb-border bg-fb-surface px-3 py-2 text-sm text-fb-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring disabled:cursor-not-allowed disabled:opacity-60"
+                    :aria-describedby="controller.error.value ? resendErrorId : undefined"
+                    class="w-full rounded-[var(--radius-fb-input)] border border-fb-border bg-fb-surface px-3 py-2 text-sm text-fb-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
                     @input="handleResendEmailInput"
                 />
                 <p
                     v-if="controller.error.value"
-                    :id="passwordErrorId"
+                    :id="resendErrorId"
                     role="alert"
                     class="text-sm text-fb-danger"
                 >
@@ -327,8 +403,10 @@ function handleResendEmailInput(event: Event): void {
             <div class="flex flex-wrap items-center justify-between gap-2">
                 <button
                     type="submit"
-                    :disabled="!canSubmitResend"
-                    class="inline-flex w-full items-center justify-center rounded-[var(--radius-fb-input)] bg-fb-primary px-4 py-2 text-sm font-medium text-fb-primary-foreground fb-touch-target motion-safe:transition-colors hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
+                    :disabled="!controller.invitationResendEndpoint.value"
+                    :aria-disabled="!canSubmitResend ? 'true' : undefined"
+                    :aria-busy="controller.resendPending.value ? 'true' : undefined"
+                    class="inline-flex w-full items-center justify-center rounded-[var(--radius-fb-input)] bg-fb-primary px-4 py-2 text-sm font-medium text-fb-primary-foreground fb-touch-target motion-safe:transition-colors hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 sm:w-auto"
                 >
                     {{ controller.resendPending.value ? 'Sending…' : 'Send new link' }}
                 </button>
@@ -336,11 +414,9 @@ function handleResendEmailInput(event: Event): void {
 
             <p
                 v-if="controller.resendMessage.value"
-                :id="resendStatusId"
-                role="status"
-                aria-live="polite"
-                aria-atomic="true"
-                class="rounded-[var(--radius-fb-input)] border border-fb-border-subtle bg-fb-surface-muted px-3 py-2 text-sm text-fb-foreground"
+                ref="resendStatusBox"
+                tabindex="-1"
+                class="rounded-[var(--radius-fb-input)] border border-fb-border-subtle bg-fb-surface-muted px-3 py-2 text-sm text-fb-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
             >
                 {{ controller.resendMessage.value }}
             </p>

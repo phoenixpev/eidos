@@ -60,15 +60,17 @@ describe('FormIdleWarning', () => {
         const getAnnouncement = (): string =>
             getDialogEl()?.querySelector('[role="status"][aria-live="polite"]')?.textContent?.trim() ?? '';
 
-        expect(getAnnouncement()).toBe('Your session will end in 2 minutes.');
+        expect(getDialogEl()?.textContent).toContain('For your security, your session will end in 2 minutes.');
+        expect(getAnnouncement()).toBe('');
 
         await wrapper.setProps({ secondsRemaining: 119 });
-        expect(getAnnouncement()).toBe('Your session will end in 2 minutes.');
+        expect(getAnnouncement()).toBe('');
 
         await wrapper.setProps({ secondsRemaining: 61 });
-        expect(getAnnouncement()).toBe('Your session will end in 2 minutes.');
+        expect(getAnnouncement()).toBe('');
 
-        await wrapper.setProps({ secondsRemaining: 60 });
+        // Drift past 60s threshold (61 -> 59) still announces the 60-second threshold once.
+        await wrapper.setProps({ secondsRemaining: 59 });
         expect(getAnnouncement()).toBe('Your session will end in 60 seconds.');
 
         await wrapper.setProps({ secondsRemaining: 45 });
@@ -85,6 +87,35 @@ describe('FormIdleWarning', () => {
 
         await wrapper.setProps({ secondsRemaining: 5 });
         expect(getAnnouncement()).toBe('Your session will end in 10 seconds.');
+
+        wrapper.unmount();
+    });
+
+    it('wires savingDraft busy state and shows Draft saved confirmation', async () => {
+        const wrapper = mount(FormIdleWarning, {
+            props: {
+                open: true,
+                secondsRemaining: 90,
+                draftsEnabled: true,
+                savingDraft: true,
+            },
+            attachTo: document.body,
+        });
+        await nextTick();
+        await nextTick();
+
+        const dialog = getDialogEl();
+        const saveBtn = Array.from(dialog?.querySelectorAll('button') ?? []).find((btn) =>
+            btn.textContent?.includes('Saving draft'),
+        );
+        expect(saveBtn?.getAttribute('aria-busy')).toBe('true');
+        expect(saveBtn?.getAttribute('aria-disabled')).toBe('true');
+
+        await wrapper.setProps({ savingDraft: false, draftSaved: true });
+        await nextTick();
+        expect(dialog?.querySelector('[data-slot="idle-draft-saved"]')?.textContent?.trim()).toBe(
+            'Draft saved.',
+        );
 
         wrapper.unmount();
     });
