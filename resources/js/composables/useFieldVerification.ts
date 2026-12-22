@@ -8,38 +8,27 @@ import {
     type MaybeRefOrGetter,
     type Ref,
 } from 'vue';
-import { getCsrfHeaders, isAbortError } from '../engine/http';
-import { sanitizeSameOriginUrl } from '../engine/urlSafety';
 import {
+    CONTEXT_TOKEN_HEADER,
     FORM_BUILDER_HEADER,
-    FORM_CONTEXT_HEADER,
-    type BotPayload,
-} from './useBotDetection';
+    getCsrfHeaders,
+    isAbortError,
+} from '../engine/http';
+import { sanitizeSameOriginUrl } from '../engine/urlSafety';
+import type {
+    FieldVerificationChannel,
+    FieldVerificationPreverified,
+    FieldVerificationSchema,
+    VerificationStatus,
+} from '../types/access-and-safety';
+import type { BotPayload } from '../types/bot-detection';
 
-export type FieldVerificationChannel = 'email' | 'sms' | (string & {});
-
-export interface FieldVerificationPreverified {
-    value: string;
-    token: string;
-}
-
-export interface FieldVerificationSchema {
-    channel: FieldVerificationChannel;
-    required: boolean;
-    codeLength: number;
-    sendEndpoint: string;
-    confirmEndpoint: string;
-    preverified?: FieldVerificationPreverified | null;
-}
-
-export type VerificationStatus =
-    | 'unverified'
-    | 'sending'
-    | 'code_sent'
-    | 'confirming'
-    | 'verified'
-    | 'locked'
-    | 'error';
+export type {
+    FieldVerificationChannel,
+    FieldVerificationPreverified,
+    FieldVerificationSchema,
+    VerificationStatus,
+};
 
 interface OtpCredentialRequestOptions extends CredentialRequestOptions {
     otp?: {
@@ -244,7 +233,7 @@ export function useFieldVerification(
             'X-Requested-With': 'XMLHttpRequest',
             [FORM_BUILDER_HEADER]: '1',
             ...getCsrfHeaders(),
-            ...(contextToken ? { [FORM_CONTEXT_HEADER]: contextToken } : {}),
+            ...(contextToken ? { [CONTEXT_TOKEN_HEADER]: contextToken } : {}),
         };
     }
 

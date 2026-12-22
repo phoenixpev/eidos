@@ -1,4 +1,13 @@
 import type {
+    FieldDuplicateCheckSchema,
+    FieldModerationSchema,
+    FieldVerificationSchema,
+    FormAccessSchema,
+    FormSessionSchema,
+} from './access-and-safety';
+import type { BotDetectionSchema } from './bot-detection';
+import type { MaskedFieldSchema } from './privacy';
+import type {
     FileFieldScanSchema,
     TempUploadStatusResponse,
     TempUploadWireStatus,
@@ -6,6 +15,10 @@ import type {
     UploadScanState,
     UploadScanStatusValue,
 } from '../composables/useUploadStatus';
+
+export * from './bot-detection';
+export * from './access-and-safety';
+export * from './privacy';
 
 export type {
     FileFieldScanSchema,
@@ -449,6 +462,10 @@ export interface FieldSchema {
     defaultFrom?: FieldDefaultFromConfig | null;
     lookup?: FieldLookupConfig | null;
     createOptionForm?: CreateOptionFormConfig | null;
+    verification?: FieldVerificationSchema | null;
+    masked?: MaskedFieldSchema | null;
+    moderation?: FieldModerationSchema | null;
+    duplicateCheck?: FieldDuplicateCheckSchema | null;
 }
 
 export interface ContainerSchema {
@@ -837,6 +854,9 @@ export interface FormSchema {
     presence?: FormPresenceConfig | null;
     partialCapture?: FormPartialCaptureConfig | null;
     handoff?: FormHandoffConfig | null;
+    botDetection?: BotDetectionSchema | null;
+    access?: FormAccessSchema | null;
+    session?: FormSessionSchema | null;
 }
 
 export type DeferredSubmissionStatus =

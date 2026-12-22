@@ -44,13 +44,18 @@ import FormFilterBar from '../modes/FormFilterBar.vue';
 import FormSplitPreview from '../modes/FormSplitPreview.vue';
 import AutosaveBanner from './AutosaveBanner.vue';
 import AutosaveStatus from './AutosaveStatus.vue';
+import FormAccessGate from './FormAccessGate.vue';
+import FormBotDetection from './FormBotDetection.vue';
 import FormClosedView from './FormClosedView.vue';
 import FormErrorSummary from './FormErrorSummary.vue';
+import FormIdleWarning from './FormIdleWarning.vue';
 import FormModal from './FormModal.vue';
 import FormNode from './FormNode.vue';
 import FormOutlineSidebar from './FormOutlineSidebar.vue';
 import FormPresenceBanner from './FormPresenceBanner.vue';
+import FormReauthModal from './FormReauthModal.vue';
 import FormReceiptView from './FormReceiptView.vue';
+import FormSessionBanner from './FormSessionBanner.vue';
 import FormSpamField from './FormSpamField.vue';
 import {
     FORM_SLOTS_KEY,
@@ -205,6 +210,24 @@ const runtime = useFormBuilder(() => props.schema, {
             case 'review-status':
                 emit('review-status', args[0] as FormBuilderEvents['review-status'][0]);
                 break;
+            case 'field-revealed':
+                emit('field-revealed', args[0] as FormBuilderEvents['field-revealed'][0]);
+                break;
+            case 'field-remasked':
+                emit('field-remasked', args[0] as FormBuilderEvents['field-remasked'][0]);
+                break;
+            case 'bot-status':
+                emit('bot-status', args[0] as FormBuilderEvents['bot-status'][0]);
+                break;
+            case 'bot-challenge':
+                emit('bot-challenge', args[0] as FormBuilderEvents['bot-challenge'][0]);
+                break;
+            case 'bot-blocked':
+                emit('bot-blocked', args[0] as FormBuilderEvents['bot-blocked'][0]);
+                break;
+            case 'session-expired':
+                emit('session-expired', args[0] as FormBuilderEvents['session-expired'][0]);
+                break;
         }
     },
 });
@@ -335,6 +358,58 @@ const closedAvailability = computed(() =>
         ? props.schema.availability
         : null,
 );
+
+const lockedAccess = computed(() =>
+    props.schema.access &&
+    (props.schema.access.state === 'locked' || props.schema.access.state === 'denied')
+        ? props.schema.access
+        : null,
+);
+
+const hasSessionConfig = computed<boolean>(() => Boolean(props.schema.session));
+const sessionBannerKind = computed(() => runtime.sessionRecovery?.bannerKind.value ?? null);
+const sessionIdleOpen = computed<boolean>(() => runtime.sessionRecovery?.idleWarningOpen.value ?? false);
+const sessionIdleSeconds = computed<number>(
+    () => runtime.sessionRecovery?.idleSecondsRemaining.value ?? 0,
+);
+const sessionKeepalivePending = computed<boolean>(
+    () => runtime.sessionRecovery?.keepalivePending.value ?? false,
+);
+const sessionReauthOpen = computed<boolean>(() => runtime.sessionRecovery?.reauthOpen.value ?? false);
+const sessionPopupBlocked = computed<boolean>(
+    () => runtime.sessionRecovery?.popupBlocked.value ?? false,
+);
+const sessionResubmitConfirm = computed<boolean>(
+    () => runtime.sessionRecovery?.resubmitConfirm.value ?? false,
+);
+
+function handleSessionBannerAction(): void {
+    if (
+        (sessionBannerKind.value === 'schema-changed' || sessionBannerKind.value === 'mismatch') &&
+        typeof window !== 'undefined'
+    ) {
+        window.location.reload();
+    }
+}
+
+function handleIdleSaveDraft(): void {
+    void runtime.saveDraft();
+}
+
+function handleReauthOpenChange(nextOpen: boolean): void {
+    if (!nextOpen) {
+        runtime.sessionRecovery?.cancelReauth();
+    }
+}
+
+function handleReauthSuccess(): void {
+    runtime.sessionRecovery?.completeReauth();
+}
+
+function handleReauthResubmit(): void {
+    runtime.sessionRecovery?.dismissResubmit();
+    void runtime.submit();
+}
 
 const isComparisonMode = computed<boolean>(() => props.schema.mode === 'comparison');
 
@@ -495,6 +570,22 @@ defineExpose({
     </div>
 
     <div
+        v-else-if="lockedAccess"
+        :data-form-id="props.schema.id"
+        :data-form-state="runtime.formState.value"
+        :data-slot="DATA_SLOT.formRoot"
+        :data-theme="effectivePreset"
+        :data-density="effectiveDensity"
+        :class="rootClasses"
+    >
+        <FormAccessGate
+            :access="lockedAccess"
+            :context-token="runtime.contextToken.value"
+            :bot="runtime.botDetection"
+        />
+    </div>
+
+    <div
         v-else-if="isComparisonMode"
         :data-form-id="props.schema.id"
         :data-form-state="runtime.formState.value"
@@ -562,6 +653,14 @@ defineExpose({
                 :soft-locked-fields="presenceSoftLockedFields"
                 :active-editors-by-field="presenceActiveEditors"
                 :field-labels="presenceFieldLabels"
+            />
+
+            <FormSessionBanner
+                v-if="sessionBannerKind"
+                :kind="sessionBannerKind"
+                :dismissible="sessionBannerKind === 'error' || sessionBannerKind === 'popup-blocked'"
+                @action="handleSessionBannerAction"
+                @dismiss="runtime.sessionRecovery?.dismissBanner()"
             />
 
             <div
@@ -649,6 +748,11 @@ defineExpose({
                 </template>
             </FormSpamField>
 
+            <FormBotDetection
+                v-if="runtime.botDetection?.enabled.value"
+                :bot="runtime.botDetection"
+            />
+
             <ActionArea
                 v-if="showFooterActions"
                 :actions="props.schema.actions"
@@ -711,6 +815,14 @@ defineExpose({
             :soft-locked-fields="presenceSoftLockedFields"
             :active-editors-by-field="presenceActiveEditors"
             :field-labels="presenceFieldLabels"
+        />
+
+        <FormSessionBanner
+            v-if="sessionBannerKind"
+            :kind="sessionBannerKind"
+            :dismissible="sessionBannerKind === 'error' || sessionBannerKind === 'popup-blocked'"
+            @action="handleSessionBannerAction"
+            @dismiss="runtime.sessionRecovery?.dismissBanner()"
         />
 
         <div
@@ -783,6 +895,11 @@ defineExpose({
                 </template>
             </FormSpamField>
 
+            <FormBotDetection
+                v-if="runtime.botDetection?.enabled.value"
+                :bot="runtime.botDetection"
+            />
+
             <slot v-if="isCustomActions" name="actions" v-bind="slotScope" />
         </template>
 
@@ -813,6 +930,10 @@ defineExpose({
                             <slot name="captcha" v-bind="captchaScope" />
                         </template>
                     </FormSpamField>
+                    <FormBotDetection
+                        v-if="runtime.botDetection?.enabled.value"
+                        :bot="runtime.botDetection"
+                    />
                     <slot v-if="isCustomActions" name="actions" v-bind="slotScope" />
                     <AutosaveStatus />
                 </div>
@@ -840,6 +961,10 @@ defineExpose({
                         <slot name="captcha" v-bind="captchaScope" />
                     </template>
                 </FormSpamField>
+                <FormBotDetection
+                    v-if="runtime.botDetection?.enabled.value"
+                    :bot="runtime.botDetection"
+                />
                 <slot v-if="isCustomActions" name="actions" v-bind="slotScope" />
                 <AutosaveStatus />
             </template>
@@ -870,6 +995,10 @@ defineExpose({
                     <slot name="captcha" v-bind="captchaScope" />
                 </template>
             </FormSpamField>
+            <FormBotDetection
+                v-if="runtime.botDetection?.enabled.value"
+                :bot="runtime.botDetection"
+            />
         </template>
 
         <template v-else-if="props.schema.mode === 'multi_step'">
@@ -901,6 +1030,10 @@ defineExpose({
                             <slot name="captcha" v-bind="captchaScope" />
                         </template>
                     </FormSpamField>
+                    <FormBotDetection
+                        v-if="runtime.botDetection?.enabled.value"
+                        :bot="runtime.botDetection"
+                    />
                     <ActionArea
                         v-if="showFooterActions"
                         :actions="props.schema.actions"
@@ -934,6 +1067,10 @@ defineExpose({
                         <slot name="captcha" v-bind="captchaScope" />
                     </template>
                 </FormSpamField>
+                <FormBotDetection
+                    v-if="runtime.botDetection?.enabled.value"
+                    :bot="runtime.botDetection"
+                />
                 <ActionArea
                     v-if="showFooterActions"
                     :actions="props.schema.actions"
@@ -978,6 +1115,10 @@ defineExpose({
                             <slot name="captcha" v-bind="captchaScope" />
                         </template>
                     </FormSpamField>
+                    <FormBotDetection
+                        v-if="runtime.botDetection?.enabled.value"
+                        :bot="runtime.botDetection"
+                    />
                     <ActionArea
                         v-if="showFooterActions"
                         :actions="props.schema.actions"
@@ -1036,6 +1177,10 @@ defineExpose({
                             <slot name="captcha" v-bind="captchaScope" />
                         </template>
                     </FormSpamField>
+                    <FormBotDetection
+                        v-if="runtime.botDetection?.enabled.value"
+                        :bot="runtime.botDetection"
+                    />
                     <ActionArea
                         v-if="showFooterActions"
                         :actions="props.schema.actions"
@@ -1086,6 +1231,11 @@ defineExpose({
                     </template>
                 </FormSpamField>
 
+                <FormBotDetection
+                    v-if="runtime.botDetection?.enabled.value"
+                    :bot="runtime.botDetection"
+                />
+
                 <ActionArea
                     v-if="showFooterActions"
                     :actions="props.schema.actions"
@@ -1098,7 +1248,7 @@ defineExpose({
     </form>
 
     <ConfirmModal
-        v-if="!closedAvailability && !isViewOrComparisonMode"
+        v-if="!closedAvailability && !lockedAccess && !isViewOrComparisonMode"
         :open="pendingConfirmAction !== null"
         :title="pendingConfirmAction?.confirm?.title ?? ''"
         :description="pendingConfirmAction?.confirm?.description ?? ''"
@@ -1109,6 +1259,29 @@ defineExpose({
         @update:open="handleConfirmOpenChange"
         @confirm="handleConfirmPendingAction"
         @cancel="runtime.cancelPendingAction()"
+    />
+
+    <FormIdleWarning
+        v-if="hasSessionConfig && !closedAvailability && !lockedAccess && !isViewOrComparisonMode"
+        :open="sessionIdleOpen"
+        :seconds-remaining="sessionIdleSeconds"
+        :drafts-enabled="props.schema.session?.draftsEnabled ?? props.schema.drafts.enabled"
+        :pending="sessionKeepalivePending"
+        :guest="props.schema.session?.guest === true"
+        @stay="runtime.sessionRecovery?.keepAlive()"
+        @save-draft="handleIdleSaveDraft"
+    />
+
+    <FormReauthModal
+        v-if="hasSessionConfig && !closedAvailability && !lockedAccess && !isViewOrComparisonMode"
+        :open="sessionReauthOpen"
+        :popup-blocked="sessionPopupBlocked"
+        :resubmit-confirm="sessionResubmitConfirm"
+        @update:open="handleReauthOpenChange"
+        @success="handleReauthSuccess"
+        @cancel="runtime.sessionRecovery?.cancelReauth()"
+        @resubmit="handleReauthResubmit"
+        @dismiss-resubmit="runtime.sessionRecovery?.dismissResubmit()"
     />
 
     <AsyncFormDebugInspector v-if="isInspectorActive" />
