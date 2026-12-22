@@ -15,12 +15,9 @@ use Eidos\Forms\Privacy\Dsr\SubjectIdentity;
 use Eidos\Forms\Privacy\Dsr\SubjectIndex;
 use Eidos\Forms\Privacy\Dsr\SubjectNormalizer;
 use Eidos\Forms\Privacy\ErasureStrategy;
-use Eidos\Forms\Privacy\Models\FormLegalHold;
-use Eidos\Forms\Privacy\Models\FormSubjectIndex;
 use Eidos\Forms\Privacy\PrivacyManager;
 use Eidos\Forms\Privacy\Retention\AnonymisationPlan;
 use Eidos\Forms\Privacy\Retention\Anonymiser;
-use Eidos\Forms\Privacy\Retention\LegalHoldScope;
 use Eidos\Forms\Privacy\Retention\LegalHoldSubjectRef;
 use Eidos\Forms\Privacy\Retention\RetentionAnchor;
 use Eidos\Forms\Privacy\Retention\RetentionPolicy;
@@ -176,11 +173,7 @@ final class PartialSubmissionsPrivacyResource implements RetainableResourceContr
     {
         $id = $this->stringAttribute($record, 'id');
         $normalizedTenant = TenantContext::normalize($this->stringAttribute($record, 'tenant_id'));
-        $subjectHashes = $this->mergeIndexHashes(
-            $this->hashesForOwnerKey($this->stringAttribute($record, 'owner_key')),
-            $normalizedTenant,
-            $id,
-        );
+        $subjectHashes = $this->hashesForOwnerKey($this->stringAttribute($record, 'owner_key'));
 
         return new LegalHoldSubjectRef(
             tenantId: $normalizedTenant,
@@ -493,56 +486,6 @@ final class PartialSubmissionsPrivacyResource implements RetainableResourceContr
             'type' => SubjectIdentifierType::UserId->value,
             'hash' => $this->resolveNormalizer()->hash(SubjectIdentifierType::UserId->value, $userId),
         ]];
-    }
-
-    /**
-     * @param  list<array{type: string, hash: string}>  $hashes
-     * @return list<array{type: string, hash: string}>
-     */
-    private function mergeIndexHashes(array $hashes, ?string $normalizedTenant, ?string $recordId): array
-    {
-        if ($hashes === [] || $recordId === null) {
-            return $hashes;
-        }
-
-        // LegalHoldService skips form_subject_index when subjectHashes is non-empty, so union index rows if a subject hold is active.
-        $holdQuery = FormLegalHold::query()
-            ->active()
-            ->where('scope_type', LegalHoldScope::TYPE_SUBJECT);
-        if ($normalizedTenant !== null) {
-            $holdQuery->where('tenant_id', $normalizedTenant);
-        } else {
-            $holdQuery->whereNull('tenant_id');
-        }
-
-        if (! $holdQuery->exists()) {
-            return $hashes;
-        }
-
-        $seen = [];
-        foreach ($hashes as $entry) {
-            $seen[$entry['type'].'|'.$entry['hash']] = true;
-        }
-
-        $indexRows = FormSubjectIndex::query()
-            ->where('resource', self::RESOURCE_NAME)
-            ->where('record_id', $recordId)
-            ->when(
-                $normalizedTenant !== null,
-                static fn ($q) => $q->where('tenant_id', $normalizedTenant),
-                static fn ($q) => $q->whereNull('tenant_id'),
-            )
-            ->get(['identifier_type', 'identifier_hash']);
-
-        foreach ($indexRows as $row) {
-            $key = $row->identifier_type.'|'.$row->identifier_hash;
-            if (! isset($seen[$key])) {
-                $seen[$key] = true;
-                $hashes[] = ['type' => $row->identifier_type, 'hash' => $row->identifier_hash];
-            }
-        }
-
-        return $hashes;
     }
 
     private function tableName(): string

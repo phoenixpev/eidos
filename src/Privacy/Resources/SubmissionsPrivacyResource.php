@@ -28,14 +28,11 @@ use Eidos\Forms\Privacy\Dsr\SubjectIdentity;
 use Eidos\Forms\Privacy\Dsr\SubjectIndex;
 use Eidos\Forms\Privacy\Dsr\SubjectNormalizer;
 use Eidos\Forms\Privacy\ErasureStrategy;
-use Eidos\Forms\Privacy\Models\FormLegalHold;
-use Eidos\Forms\Privacy\Models\FormSubjectIndex;
 use Eidos\Forms\Privacy\PrivacyConfig;
 use Eidos\Forms\Privacy\PrivacyDefaultsResolver;
 use Eidos\Forms\Privacy\PrivacyManager;
 use Eidos\Forms\Privacy\Retention\AnonymisationPlan;
 use Eidos\Forms\Privacy\Retention\Anonymiser;
-use Eidos\Forms\Privacy\Retention\LegalHoldScope;
 use Eidos\Forms\Privacy\Retention\LegalHoldSubjectRef;
 use Eidos\Forms\Privacy\Retention\RetentionAnchor;
 use Eidos\Forms\Privacy\Retention\RetentionPolicy;
@@ -187,6 +184,27 @@ final class SubmissionsPrivacyResource implements RetainableResourceContract, Su
         $this->hardDeleteSubmission($submission);
     }
 
+    public function deleteWithoutFiles(Model $record): void
+    {
+        $submission = $this->requireSubmission($record);
+        $this->hardDeleteSubmission($submission);
+    }
+
+    /**
+     * @return iterable<StoredFileRef>
+     */
+    public function filesForAnonymise(Model $record, AnonymisationPlan $plan): iterable
+    {
+        $submission = $this->requireSubmission($record);
+        $archivedSchema = $this->findArchivedSchema($submission->schema_hash);
+        $targetFields = $this->resolveAnonymisationTargets($submission, $archivedSchema, $plan);
+
+        return $this->filterFileRefsForPaths(
+            $this->normalizeFileList($this->files($submission)),
+            array_keys($targetFields),
+        );
+    }
+
     public function anonymise(Model $record, AnonymisationPlan $plan): void
     {
         $submission = $this->requireSubmission($record);
@@ -194,6 +212,12 @@ final class SubmissionsPrivacyResource implements RetainableResourceContract, Su
         if ($result['fileErrors'] > 0) {
             throw new RuntimeException("Failed to delete {$result['fileErrors']} stored file(s) while anonymising submission [{$submission->id}].");
         }
+    }
+
+    public function anonymiseWithoutFiles(Model $record, AnonymisationPlan $plan): void
+    {
+        $submission = $this->requireSubmission($record);
+        $this->performAnonymise($submission, $plan, deleteFiles: false);
     }
 
     /**
@@ -204,6 +228,27 @@ final class SubmissionsPrivacyResource implements RetainableResourceContract, Su
         $submission = $this->requireSubmission($record);
         $result = $this->performPurgeFields($submission, $paths, $anonymiser);
         if ($result['fileErrors'] > 0) {
+            throw new RuntimeException("Failed to delete {$result['fileErrors']} stored file(s) while purging fields on submission [{$submission->id}].");
+        }
+    }
+
+    /**
+     * @param  list<string>  $paths
+     */
+    public function purgeFieldsWithoutFiles(Model $record, array $paths, Anonymiser $anonymiser): void
+    {
+        $submission = $this->requireSubmission($record);
+        $this->performPurgeFields($submission, $paths, $anonymiser, deleteFiles: false);
+    }
+
+    /**
+     * @param  list<string>  $paths
+     */
+    public function purgeFieldsWithPlan(Model $record, array $paths, AnonymisationPlan $plan, bool $deleteFiles = true): void
+    {
+        $submission = $this->requireSubmission($record);
+        $result = $this->performPurgeFields($submission, $paths, $plan->defaultAnonymiser(), $deleteFiles, $plan);
+        if ($deleteFiles && $result['fileErrors'] > 0) {
             throw new RuntimeException("Failed to delete {$result['fileErrors']} stored file(s) while purging fields on submission [{$submission->id}].");
         }
     }
@@ -244,8 +289,6 @@ final class SubmissionsPrivacyResource implements RetainableResourceContract, Su
                 $normalizer->hash(SubjectIdentifierType::UserId->value, $submission->submitter_id),
             );
         }
-
-        $hashes = $this->mergeIndexHashes($hashes, $normalizedTenant, $submission->id);
 
         return new LegalHoldSubjectRef(
             tenantId: $normalizedTenant,
@@ -551,7 +594,7 @@ final class SubmissionsPrivacyResource implements RetainableResourceContract, Su
     /**
      * @return array{filesDeleted: int, fileErrors: int}
      */
-    private function performAnonymise(FormSubmission $submission, AnonymisationPlan $plan): array
+    private function performAnonymise(FormSubmission $submission, AnonymisationPlan $plan, bool $deleteFiles = true): array
     {
         $archivedSchema = $this->findArchivedSchema($submission->schema_hash);
         $rawPayload = $submission->getAttribute('payload');
@@ -559,16 +602,18 @@ final class SubmissionsPrivacyResource implements RetainableResourceContract, Su
         $payload = is_array($rawPayload) ? $rawPayload : [];
 
         $targetFields = $this->resolveAnonymisationTargets($submission, $archivedSchema, $plan);
-        $fileRefs = $this->filterFileRefsForPaths($this->normalizeFileList($this->files($submission)), array_keys($targetFields));
+        $fileResult = ['deleted' => 0, 'errors' => 0];
+        if ($deleteFiles) {
+            $fileRefs = $this->filterFileRefsForPaths($this->normalizeFileList($this->files($submission)), array_keys($targetFields));
+            $fileResult = $this->deleteFiles($fileRefs);
+            if ($fileResult['errors'] > 0) {
+                $this->logFileDeleteFailure($submission->id, $fileResult['errors']);
 
-        $fileResult = $this->deleteFiles($fileRefs);
-        if ($fileResult['errors'] > 0) {
-            $this->logFileDeleteFailure($submission->id, $fileResult['errors']);
-
-            return [
-                'filesDeleted' => $fileResult['deleted'],
-                'fileErrors' => $fileResult['errors'],
-            ];
+                return [
+                    'filesDeleted' => $fileResult['deleted'],
+                    'fileErrors' => $fileResult['errors'],
+                ];
+            }
         }
 
         $purgedPaths = $this->existingPurgedFields($submission);
@@ -640,22 +685,30 @@ final class SubmissionsPrivacyResource implements RetainableResourceContract, Su
      * @param  list<string>  $paths
      * @return array{filesDeleted: int, fileErrors: int}
      */
-    private function performPurgeFields(FormSubmission $submission, array $paths, Anonymiser $anonymiser): array
-    {
+    private function performPurgeFields(
+        FormSubmission $submission,
+        array $paths,
+        Anonymiser $anonymiser,
+        bool $deleteFiles = true,
+        ?AnonymisationPlan $plan = null,
+    ): array {
         $cleanPaths = $this->uniqueSortedStrings($paths);
         if ($cleanPaths === []) {
             return ['filesDeleted' => 0, 'fileErrors' => 0];
         }
 
-        $fileRefs = $this->filterFileRefsForPaths($this->normalizeFileList($this->files($submission)), $cleanPaths);
-        $fileResult = $this->deleteFiles($fileRefs);
-        if ($fileResult['errors'] > 0) {
-            $this->logFileDeleteFailure($submission->id, $fileResult['errors']);
+        $fileResult = ['deleted' => 0, 'errors' => 0];
+        if ($deleteFiles) {
+            $fileRefs = $this->filterFileRefsForPaths($this->normalizeFileList($this->files($submission)), $cleanPaths);
+            $fileResult = $this->deleteFiles($fileRefs);
+            if ($fileResult['errors'] > 0) {
+                $this->logFileDeleteFailure($submission->id, $fileResult['errors']);
 
-            return [
-                'filesDeleted' => $fileResult['deleted'],
-                'fileErrors' => $fileResult['errors'],
-            ];
+                return [
+                    'filesDeleted' => $fileResult['deleted'],
+                    'fileErrors' => $fileResult['errors'],
+                ];
+            }
         }
 
         $rawPayload = $submission->getAttribute('payload');
@@ -674,10 +727,13 @@ final class SubmissionsPrivacyResource implements RetainableResourceContract, Su
         $indexPathsToDelete = [];
 
         foreach ($cleanPaths as $path) {
+            $pathAnonymiser = $plan !== null ? $plan->forField($path) : $anonymiser;
+            $pathCategory = $plan?->categoryForField($path);
+
             if (str_contains($path, '*')) {
                 $concretePaths = $this->expandPayloadPaths($payload, $path);
                 foreach ($concretePaths as $concretePath) {
-                    $replacement = $anonymiser->apply(PathResolver::get($payload, $concretePath), null);
+                    $replacement = $pathAnonymiser->apply(PathResolver::get($payload, $concretePath), $pathCategory);
                     if ($replacement === null) {
                         PathResolver::forget($payload, $concretePath);
                     } else {
@@ -706,7 +762,7 @@ final class SubmissionsPrivacyResource implements RetainableResourceContract, Su
             }
 
             if (PathResolver::exists($payload, $path)) {
-                $replacement = $anonymiser->apply(PathResolver::get($payload, $path), null);
+                $replacement = $pathAnonymiser->apply(PathResolver::get($payload, $path), $pathCategory);
                 if ($replacement === null) {
                     PathResolver::forget($payload, $path);
                 } else {
@@ -1386,56 +1442,6 @@ final class SubmissionsPrivacyResource implements RetainableResourceContract, Su
         } catch (Throwable) {
             return null;
         }
-    }
-
-    /**
-     * @param  list<array{type: string, hash: string}>  $hashes
-     * @return list<array{type: string, hash: string}>
-     */
-    private function mergeIndexHashes(array $hashes, ?string $normalizedTenant, ?string $recordId): array
-    {
-        if ($hashes === [] || $recordId === null) {
-            return $hashes;
-        }
-
-        // LegalHoldService skips form_subject_index when subjectHashes is non-empty, so union index rows if a subject hold is active.
-        $holdQuery = FormLegalHold::query()
-            ->active()
-            ->where('scope_type', LegalHoldScope::TYPE_SUBJECT);
-        if ($normalizedTenant !== null) {
-            $holdQuery->where('tenant_id', $normalizedTenant);
-        } else {
-            $holdQuery->whereNull('tenant_id');
-        }
-
-        if (! $holdQuery->exists()) {
-            return $hashes;
-        }
-
-        $seen = [];
-        foreach ($hashes as $entry) {
-            $seen[$entry['type'].'|'.$entry['hash']] = true;
-        }
-
-        $indexRows = FormSubjectIndex::query()
-            ->where('resource', self::RESOURCE_NAME)
-            ->where('record_id', $recordId)
-            ->when(
-                $normalizedTenant !== null,
-                static fn ($q) => $q->where('tenant_id', $normalizedTenant),
-                static fn ($q) => $q->whereNull('tenant_id'),
-            )
-            ->get(['identifier_type', 'identifier_hash']);
-
-        foreach ($indexRows as $row) {
-            $key = $row->identifier_type.'|'.$row->identifier_hash;
-            if (! isset($seen[$key])) {
-                $seen[$key] = true;
-                $hashes[] = ['type' => $row->identifier_type, 'hash' => $row->identifier_hash];
-            }
-        }
-
-        return $hashes;
     }
 
     private function findSubmission(string $id, ?string $tenantId): ?FormSubmission

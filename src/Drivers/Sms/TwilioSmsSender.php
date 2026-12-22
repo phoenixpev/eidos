@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace Eidos\Forms\Drivers\Sms;
 
 use Eidos\Forms\Contracts\SmsSenderContract;
+use Eidos\Forms\Support\DevToolsGate;
 use Eidos\Forms\Verification\SmsMessage;
 use Eidos\Forms\Verification\SmsSendResult;
+use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
 
@@ -49,7 +51,12 @@ final class TwilioSmsSender implements SmsSenderContract
             $payload['From'] = trim($this->from);
         }
 
-        $endpoint = rtrim($this->baseUrl, '/').'/2010-04-01/Accounts/'.rawurlencode($sid).'/Messages.json';
+        $baseUrl = trim($this->baseUrl);
+        if (! $this->isAllowedUrl($baseUrl)) {
+            throw new RuntimeException('Twilio SMS driver requires an HTTPS base URL outside local and testing environments.');
+        }
+
+        $endpoint = rtrim($baseUrl, '/').'/2010-04-01/Accounts/'.rawurlencode($sid).'/Messages.json';
 
         $response = Http::asForm()
             ->withBasicAuth($sid, $token)
@@ -72,5 +79,31 @@ final class TwilioSmsSender implements SmsSenderContract
             providerMessageId: $providerMessageId,
             driver: 'twilio',
         );
+    }
+
+    private function isAllowedUrl(string $url): bool
+    {
+        $parts = parse_url($url);
+        if (! is_array($parts)) {
+            return false;
+        }
+
+        $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+        $host = $parts['host'] ?? null;
+        if (! is_string($host) || $host === '' || isset($parts['user']) || isset($parts['pass'])) {
+            return false;
+        }
+
+        if ($scheme === 'https') {
+            return true;
+        }
+
+        if ($scheme === 'http') {
+            $env = strtolower(DevToolsGate::currentEnvironment(IlluminateContainer::getInstance()));
+
+            return in_array($env, ['local', 'testing'], true);
+        }
+
+        return false;
     }
 }
