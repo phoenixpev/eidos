@@ -15,6 +15,7 @@ use Eidos\Forms\Destinations\DestinationHttpClientFactory;
 use Eidos\Forms\Destinations\DestinationPayloadSnapshot;
 use Eidos\Forms\Destinations\EndpointConfig;
 use Eidos\Forms\Destinations\IdempotencyStrategy;
+use Eidos\Forms\Destinations\Models\FormWebhookDelivery;
 use Eidos\Forms\Destinations\OutgoingDelivery;
 use Eidos\Forms\Exceptions\InvalidDestinationConfigException;
 use Eidos\Forms\Exceptions\WebhookSecurityException;
@@ -108,7 +109,7 @@ final class OutboundWebhookDriver implements OutboundDestinationContract
             return DeliveryResult::permanent('missing_url', 'Webhook endpoint URL is missing.');
         }
 
-        $body = $this->regenerateFileUrlsIfPresent($context->snapshot);
+        $body = $this->regenerateFileUrlsIfPresent($context->snapshot, $context->delivery);
         $maxBytes = $this->readIntConfig('form-builder.integrations.webhooks.max_payload_bytes', 1_048_576);
         if (strlen($body) > $maxBytes) {
             return DeliveryResult::permanent(
@@ -205,7 +206,7 @@ final class OutboundWebhookDriver implements OutboundDestinationContract
         return IdempotencyStrategy::Header;
     }
 
-    private function regenerateFileUrlsIfPresent(DeliverySnapshot $snapshot): string
+    private function regenerateFileUrlsIfPresent(DeliverySnapshot $snapshot, ?FormWebhookDelivery $delivery = null): string
     {
         $decoded = $snapshot->decodedBody();
         if ($decoded === []) {
@@ -234,10 +235,15 @@ final class OutboundWebhookDriver implements OutboundDestinationContract
         if ($descriptors !== []) {
             $ttlMinutes = max(1, $this->readIntConfig('form-builder.integrations.webhooks.file_url_ttl_minutes', 1440));
             $expiresAt = CarbonImmutable::now('UTC')->addMinutes($ttlMinutes);
+            $rawSubmission = $decoded['submission'] ?? null;
+            $submissionId = is_array($rawSubmission) ? $this->nonEmptyString($rawSubmission['id'] ?? null) : null;
+            $submissionId ??= $this->nonEmptyString($delivery?->submission_id);
+            $tenantId = $this->nonEmptyString($decoded['tenant_id'] ?? null)
+                ?? $this->nonEmptyString($delivery?->tenant_id);
             $resolvedFiles = [];
 
             foreach ($descriptors as $file) {
-                $url = $this->buildFileUrl($file, $expiresAt);
+                $url = $this->buildFileUrl($file, $expiresAt, $submissionId, $tenantId);
                 $resolvedFiles[] = [
                     'field' => $file['field'],
                     'index' => $file['index'],
@@ -258,8 +264,12 @@ final class OutboundWebhookDriver implements OutboundDestinationContract
     /**
      * @param  array{field: string, index: int, disk: string, path: string, name: string, mime: string, size: int}  $file
      */
-    private function buildFileUrl(array $file, CarbonImmutable $expiresAt): string
-    {
+    private function buildFileUrl(
+        array $file,
+        CarbonImmutable $expiresAt,
+        ?string $submissionId = null,
+        ?string $tenantId = null,
+    ): string {
         $container = IlluminateContainer::getInstance();
 
         try {
@@ -268,7 +278,15 @@ final class OutboundWebhookDriver implements OutboundDestinationContract
                 : '';
 
             if ($container->bound('url') && $token !== '') {
-                return URL::temporarySignedRoute('form-builder.files.download', $expiresAt, ['token' => $token]);
+                $parameters = ['token' => $token];
+                if ($submissionId !== null && $submissionId !== '') {
+                    $parameters['submission_id'] = $submissionId;
+                }
+                if ($tenantId !== null && $tenantId !== '') {
+                    $parameters['tenant_id'] = $tenantId;
+                }
+
+                return URL::temporarySignedRoute('form-builder.files.download', $expiresAt, $parameters);
             }
         } catch (Throwable) {
             // Fall back to storage temporaryUrl when the named package route is not registered.
@@ -279,6 +297,17 @@ final class OutboundWebhookDriver implements OutboundDestinationContract
         } catch (Throwable) {
             return '';
         }
+    }
+
+    private function nonEmptyString(mixed $value): ?string
+    {
+        if (! is_string($value)) {
+            return null;
+        }
+
+        $trimmed = trim($value);
+
+        return $trimmed !== '' ? $trimmed : null;
     }
 
     /**
