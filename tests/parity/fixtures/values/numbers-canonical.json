@@ -1,0 +1,287 @@
+{
+  "format": "fb-parity/1",
+  "suite": "values/numbers-canonical",
+  "engineVersion": 2,
+  "cases": [
+    {
+      "id": "canon-zero",
+      "kind": "canonical_number",
+      "input": 0,
+      "state": {},
+      "expect": "0"
+    },
+    {
+      "id": "canon-neg-zero",
+      "kind": "canonical_number",
+      "input": 0,
+      "state": {},
+      "expect": "0"
+    },
+    {
+      "id": "canon-one",
+      "kind": "canonical_number",
+      "input": 1,
+      "state": {},
+      "expect": "1"
+    },
+    {
+      "id": "canon-neg-one",
+      "kind": "canonical_number",
+      "input": -1,
+      "state": {},
+      "expect": "-1"
+    },
+    {
+      "id": "canon-small-int",
+      "kind": "canonical_number",
+      "input": 42,
+      "state": {},
+      "expect": "42"
+    },
+    {
+      "id": "canon-neg-int",
+      "kind": "canonical_number",
+      "input": -987654,
+      "state": {},
+      "expect": "-987654"
+    },
+    {
+      "id": "canon-decimal",
+      "kind": "canonical_number",
+      "input": 3.5,
+      "state": {},
+      "expect": "3.5"
+    },
+    {
+      "id": "canon-trailing-zero-float",
+      "kind": "canonical_number",
+      "input": 10,
+      "state": {},
+      "expect": "10"
+    },
+    {
+      "id": "canon-half",
+      "kind": "canonical_number",
+      "input": 0.5,
+      "state": {},
+      "expect": "0.5"
+    },
+    {
+      "id": "canon-neg-half",
+      "kind": "canonical_number",
+      "input": -0.5,
+      "state": {},
+      "expect": "-0.5"
+    },
+    {
+      "id": "canon-third-approx",
+      "kind": "canonical_number",
+      "input": 0.3333333333333333,
+      "state": {},
+      "expect": "0.3333333333333333"
+    },
+    {
+      "id": "canon-pi",
+      "kind": "canonical_number",
+      "input": 3.141592653589793,
+      "state": {},
+      "expect": "3.141592653589793"
+    },
+    {
+      "id": "canon-e",
+      "kind": "canonical_number",
+      "input": 2.718281828459045,
+      "state": {},
+      "expect": "2.718281828459045"
+    },
+    {
+      "id": "canon-tiny-decimal-6",
+      "kind": "canonical_number",
+      "input": 0.000001,
+      "state": {},
+      "expect": "0.000001"
+    },
+    {
+      "id": "canon-tiny-sci-7",
+      "kind": "canonical_number",
+      "input": 1e-7,
+      "state": {},
+      "expect": "1e-7"
+    },
+    {
+      "id": "canon-tiny-sci-8",
+      "kind": "canonical_number",
+      "input": 1.25e-8,
+      "state": {},
+      "expect": "1.25e-8"
+    },
+    {
+      "id": "canon-tiny-neg-sci",
+      "kind": "canonical_number",
+      "input": -3.45e-12,
+      "state": {},
+      "expect": "-3.45e-12"
+    },
+    {
+      "id": "canon-tiny-subnormal",
+      "kind": "canonical_number",
+      "input": 5e-324,
+      "state": {},
+      "expect": "5e-324"
+    },
+    {
+      "id": "canon-large-1e6",
+      "kind": "canonical_number",
+      "input": 1000000,
+      "state": {},
+      "expect": "1000000"
+    },
+    {
+      "id": "canon-large-1e15",
+      "kind": "canonical_number",
+      "input": 1000000000000000,
+      "state": {},
+      "expect": "1000000000000000"
+    },
+    {
+      "id": "canon-large-1e20",
+      "kind": "canonical_number",
+      "input": 100000000000000000000,
+      "state": {},
+      "expect": "100000000000000000000"
+    },
+    {
+      "id": "canon-large-1e21",
+      "kind": "canonical_number",
+      "input": 1e+21,
+      "state": {},
+      "expect": "1e+21"
+    },
+    {
+      "id": "canon-large-neg-1e21",
+      "kind": "canonical_number",
+      "input": -1e+21,
+      "state": {},
+      "expect": "-1e+21"
+    },
+    {
+      "id": "canon-large-1p23e25",
+      "kind": "canonical_number",
+      "input": 1.23e+25,
+      "state": {},
+      "expect": "1.23e+25"
+    },
+    {
+      "id": "canon-large-9p99e30",
+      "kind": "canonical_number",
+      "input": 9.99e+30,
+      "state": {},
+      "expect": "9.99e+30"
+    },
+    {
+      "id": "canon-max-safe-int",
+      "kind": "canonical_number",
+      "input": 9007199254740991,
+      "state": {},
+      "expect": "9007199254740991"
+    },
+    {
+      "id": "canon-min-safe-int",
+      "kind": "canonical_number",
+      "input": -9007199254740991,
+      "state": {},
+      "expect": "-9007199254740991"
+    },
+    {
+      "id": "canon-point-one",
+      "kind": "canonical_number",
+      "input": 0.1,
+      "state": {},
+      "expect": "0.1"
+    },
+    {
+      "id": "canon-point-two",
+      "kind": "canonical_number",
+      "input": 0.2,
+      "state": {},
+      "expect": "0.2"
+    },
+    {
+      "id": "canon-point-one-plus-two",
+      "kind": "canonical_number",
+      "input": 0.30000000000000004,
+      "state": {},
+      "expect": "0.30000000000000004"
+    },
+    {
+      "id": "canon-thousand-frac",
+      "kind": "canonical_number",
+      "input": 1234.56789,
+      "state": {},
+      "expect": "1234.56789"
+    },
+    {
+      "id": "canon-neg-frac",
+      "kind": "canonical_number",
+      "input": -0.00042,
+      "state": {},
+      "expect": "-0.00042"
+    },
+    {
+      "id": "canon-sci-1p5e2",
+      "kind": "canonical_number",
+      "input": 150,
+      "state": {},
+      "expect": "150"
+    },
+    {
+      "id": "canon-sci-1p5e-6",
+      "kind": "canonical_number",
+      "input": 0.0000015,
+      "state": {},
+      "expect": "0.0000015"
+    },
+    {
+      "id": "canon-sci-1p5e-7",
+      "kind": "canonical_number",
+      "input": 1.5e-7,
+      "state": {},
+      "expect": "1.5e-7"
+    },
+    {
+      "id": "canon-sci-2e20",
+      "kind": "canonical_number",
+      "input": 200000000000000000000,
+      "state": {},
+      "expect": "200000000000000000000"
+    },
+    {
+      "id": "canon-sci-2e21",
+      "kind": "canonical_number",
+      "input": 2e+21,
+      "state": {},
+      "expect": "2e+21"
+    },
+    {
+      "id": "canon-power-2-53",
+      "kind": "canonical_number",
+      "input": 9007199254740992,
+      "state": {},
+      "expect": "9007199254740992"
+    },
+    {
+      "id": "canon-small-eps",
+      "kind": "canonical_number",
+      "input": 2.220446049250313e-16,
+      "state": {},
+      "expect": "2.220446049250313e-16"
+    },
+    {
+      "id": "canon-neg-large",
+      "kind": "canonical_number",
+      "input": -4.567e+100,
+      "state": {},
+      "expect": "-4.567e+100"
+    }
+  ]
+}

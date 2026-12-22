@@ -1,0 +1,1701 @@
+{
+  "format": "fb-parity/1",
+  "suite": "conditions/dates",
+  "engineVersion": 2,
+  "defaults": {
+    "timezone": "UTC",
+    "now": "2026-06-15T12:00:00.000Z"
+  },
+  "cases": [
+    {
+      "id": "dt-before-date-true",
+      "kind": "condition",
+      "ast": {
+        "op": "before",
+        "field": "d",
+        "value": "2026-06-15"
+      },
+      "state": {
+        "d": "2026-06-14"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-before-date-eq",
+      "kind": "condition",
+      "ast": {
+        "op": "before",
+        "field": "d",
+        "value": "2026-06-15"
+      },
+      "state": {
+        "d": "2026-06-15"
+      },
+      "expect": false
+    },
+    {
+      "id": "dt-before-date-false",
+      "kind": "condition",
+      "ast": {
+        "op": "before",
+        "field": "d",
+        "value": "2026-06-15"
+      },
+      "state": {
+        "d": "2026-06-16"
+      },
+      "expect": false
+    },
+    {
+      "id": "dt-before-time-true",
+      "kind": "condition",
+      "ast": {
+        "op": "before",
+        "field": "t",
+        "value": "12:00"
+      },
+      "state": {
+        "t": "09:30"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-before-time-sec",
+      "kind": "condition",
+      "ast": {
+        "op": "before",
+        "field": "t",
+        "value": "12:00:01"
+      },
+      "state": {
+        "t": "12:00:00"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-before-time-eq",
+      "kind": "condition",
+      "ast": {
+        "op": "before",
+        "field": "t",
+        "value": "12:00:00"
+      },
+      "state": {
+        "t": "12:00"
+      },
+      "expect": false
+    },
+    {
+      "id": "dt-before-time-vs-date",
+      "kind": "condition",
+      "ast": {
+        "op": "before",
+        "field": "t",
+        "value": "2026-06-15"
+      },
+      "state": {
+        "t": "09:30"
+      },
+      "expect": false
+    },
+    {
+      "id": "dt-before-datetime-offset",
+      "kind": "condition",
+      "ast": {
+        "op": "before",
+        "field": "d",
+        "value": "2026-06-15T12:00:00Z"
+      },
+      "state": {
+        "d": "2026-06-15T13:59:59+02:00"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-before-datetime-ms",
+      "kind": "condition",
+      "ast": {
+        "op": "before",
+        "field": "d",
+        "value": "2026-06-15T12:00:00.002Z"
+      },
+      "state": {
+        "d": "2026-06-15T12:00:00.001Z"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-before-rel-today",
+      "kind": "condition",
+      "ast": {
+        "op": "before",
+        "field": "d",
+        "value": {
+          "relative": "today",
+          "offsetDays": 0
+        }
+      },
+      "state": {
+        "d": "2026-06-14"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-before-rel-today-offset",
+      "kind": "condition",
+      "ast": {
+        "op": "before",
+        "field": "d",
+        "value": {
+          "relative": "today",
+          "offsetDays": -2
+        }
+      },
+      "state": {
+        "d": "2026-06-12"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-before-rel-now",
+      "kind": "condition",
+      "ast": {
+        "op": "before",
+        "field": "d",
+        "value": {
+          "relative": "now",
+          "offsetMinutes": 30
+        }
+      },
+      "state": {
+        "d": "2026-06-15T12:29:00Z"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-before-valueField",
+      "kind": "condition",
+      "ast": {
+        "op": "before",
+        "field": "start",
+        "valueField": "end"
+      },
+      "state": {
+        "start": "2026-01-01",
+        "end": "2026-01-02"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-before-invalid-leap",
+      "kind": "condition",
+      "ast": {
+        "op": "before",
+        "field": "d",
+        "value": "2026-03-01"
+      },
+      "state": {
+        "d": "2026-02-29"
+      },
+      "expect": false
+    },
+    {
+      "id": "dt-after-date-true",
+      "kind": "condition",
+      "ast": {
+        "op": "after",
+        "field": "d",
+        "value": "2026-06-15"
+      },
+      "state": {
+        "d": "2026-06-16"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-after-date-eq",
+      "kind": "condition",
+      "ast": {
+        "op": "after",
+        "field": "d",
+        "value": "2026-06-15"
+      },
+      "state": {
+        "d": "2026-06-15"
+      },
+      "expect": false
+    },
+    {
+      "id": "dt-after-date-false",
+      "kind": "condition",
+      "ast": {
+        "op": "after",
+        "field": "d",
+        "value": "2026-06-15"
+      },
+      "state": {
+        "d": "2026-06-14"
+      },
+      "expect": false
+    },
+    {
+      "id": "dt-after-time-true",
+      "kind": "condition",
+      "ast": {
+        "op": "after",
+        "field": "t",
+        "value": "09:00"
+      },
+      "state": {
+        "t": "09:00:01"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-after-time-false",
+      "kind": "condition",
+      "ast": {
+        "op": "after",
+        "field": "t",
+        "value": "09:00"
+      },
+      "state": {
+        "t": "08:59:59"
+      },
+      "expect": false
+    },
+    {
+      "id": "dt-after-time-vs-datetime",
+      "kind": "condition",
+      "ast": {
+        "op": "after",
+        "field": "t",
+        "value": "2026-06-15T00:00:00Z"
+      },
+      "state": {
+        "t": "12:00"
+      },
+      "expect": false
+    },
+    {
+      "id": "dt-after-datetime-offset",
+      "kind": "condition",
+      "ast": {
+        "op": "after",
+        "field": "d",
+        "value": "2026-06-15T10:00:00Z"
+      },
+      "state": {
+        "d": "2026-06-15T06:00:01-04:00"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-after-rel-now-neg",
+      "kind": "condition",
+      "ast": {
+        "op": "after",
+        "field": "d",
+        "value": {
+          "relative": "now",
+          "offsetMinutes": -10
+        }
+      },
+      "state": {
+        "d": "2026-06-15T11:51:00Z"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-after-rel-today-pos",
+      "kind": "condition",
+      "ast": {
+        "op": "after",
+        "field": "d",
+        "value": {
+          "relative": "today",
+          "offsetDays": 5
+        }
+      },
+      "state": {
+        "d": "2026-06-21"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-after-valueField",
+      "kind": "condition",
+      "ast": {
+        "op": "after",
+        "field": "end",
+        "valueField": "start"
+      },
+      "state": {
+        "start": "2026-01-01",
+        "end": "2026-01-02"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-after-invalid-apr31",
+      "kind": "condition",
+      "ast": {
+        "op": "after",
+        "field": "d",
+        "value": "2026-04-01"
+      },
+      "state": {
+        "d": "2026-04-31"
+      },
+      "expect": false
+    },
+    {
+      "id": "dt-oob-lt",
+      "kind": "condition",
+      "ast": {
+        "op": "on_or_before",
+        "field": "d",
+        "value": "2026-06-15"
+      },
+      "state": {
+        "d": "2026-06-14"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-oob-eq",
+      "kind": "condition",
+      "ast": {
+        "op": "on_or_before",
+        "field": "d",
+        "value": "2026-06-15"
+      },
+      "state": {
+        "d": "2026-06-15"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-oob-gt",
+      "kind": "condition",
+      "ast": {
+        "op": "on_or_before",
+        "field": "d",
+        "value": "2026-06-15"
+      },
+      "state": {
+        "d": "2026-06-16"
+      },
+      "expect": false
+    },
+    {
+      "id": "dt-oob-date-vs-dt-same-day",
+      "kind": "condition",
+      "ast": {
+        "op": "on_or_before",
+        "field": "d",
+        "value": "2026-06-15"
+      },
+      "state": {
+        "d": "2026-06-15T23:59:59Z"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-oob-rel-today",
+      "kind": "condition",
+      "ast": {
+        "op": "on_or_before",
+        "field": "d",
+        "value": {
+          "relative": "today"
+        }
+      },
+      "state": {
+        "d": "2026-06-15"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-oob-time-eq",
+      "kind": "condition",
+      "ast": {
+        "op": "on_or_before",
+        "field": "t",
+        "value": "23:59:59"
+      },
+      "state": {
+        "t": "23:59:59"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-oob-leap-2024",
+      "kind": "condition",
+      "ast": {
+        "op": "on_or_before",
+        "field": "d",
+        "value": "2024-03-01"
+      },
+      "state": {
+        "d": "2024-02-29"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-oob-valueField",
+      "kind": "condition",
+      "ast": {
+        "op": "on_or_before",
+        "field": "a",
+        "valueField": "b"
+      },
+      "state": {
+        "a": "2026-02-28",
+        "b": "2026-02-28"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-ooa-gt",
+      "kind": "condition",
+      "ast": {
+        "op": "on_or_after",
+        "field": "d",
+        "value": "2026-06-15"
+      },
+      "state": {
+        "d": "2026-06-16"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-ooa-eq",
+      "kind": "condition",
+      "ast": {
+        "op": "on_or_after",
+        "field": "d",
+        "value": "2026-06-15"
+      },
+      "state": {
+        "d": "2026-06-15"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-ooa-lt",
+      "kind": "condition",
+      "ast": {
+        "op": "on_or_after",
+        "field": "d",
+        "value": "2026-06-15"
+      },
+      "state": {
+        "d": "2026-06-14"
+      },
+      "expect": false
+    },
+    {
+      "id": "dt-ooa-date-vs-dt-same-day",
+      "kind": "condition",
+      "ast": {
+        "op": "on_or_after",
+        "field": "d",
+        "value": "2026-06-15"
+      },
+      "state": {
+        "d": "2026-06-15T00:00:00Z"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-ooa-rel-today",
+      "kind": "condition",
+      "ast": {
+        "op": "on_or_after",
+        "field": "d",
+        "value": {
+          "relative": "today",
+          "offsetDays": 0
+        }
+      },
+      "state": {
+        "d": "2026-06-15"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-ooa-time-gt",
+      "kind": "condition",
+      "ast": {
+        "op": "on_or_after",
+        "field": "t",
+        "value": "00:00"
+      },
+      "state": {
+        "t": "00:00:00"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-ooa-null",
+      "kind": "condition",
+      "ast": {
+        "op": "on_or_after",
+        "field": "d",
+        "value": "2026-06-15"
+      },
+      "state": {
+        "d": null
+      },
+      "expect": false
+    },
+    {
+      "id": "dt-ooa-valueField",
+      "kind": "condition",
+      "ast": {
+        "op": "on_or_after",
+        "field": "a",
+        "valueField": "b"
+      },
+      "state": {
+        "a": "2026-03-01",
+        "b": "2026-02-28"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-wld-0-today",
+      "kind": "condition",
+      "ast": {
+        "op": "within_last_days",
+        "field": "d",
+        "value": 0
+      },
+      "state": {
+        "d": "2026-06-15"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-wld-0-yest",
+      "kind": "condition",
+      "ast": {
+        "op": "within_last_days",
+        "field": "d",
+        "value": 0
+      },
+      "state": {
+        "d": "2026-06-14"
+      },
+      "expect": false
+    },
+    {
+      "id": "dt-wld-7-edge-lo",
+      "kind": "condition",
+      "ast": {
+        "op": "within_last_days",
+        "field": "d",
+        "value": 7
+      },
+      "state": {
+        "d": "2026-06-08"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-wld-7-outside-lo",
+      "kind": "condition",
+      "ast": {
+        "op": "within_last_days",
+        "field": "d",
+        "value": 7
+      },
+      "state": {
+        "d": "2026-06-07"
+      },
+      "expect": false
+    },
+    {
+      "id": "dt-wld-7-future-false",
+      "kind": "condition",
+      "ast": {
+        "op": "within_last_days",
+        "field": "d",
+        "value": 7
+      },
+      "state": {
+        "d": "2026-06-16"
+      },
+      "expect": false
+    },
+    {
+      "id": "dt-wld-7-dt-inside",
+      "kind": "condition",
+      "ast": {
+        "op": "within_last_days",
+        "field": "d",
+        "value": 7
+      },
+      "state": {
+        "d": "2026-06-08T23:59:59Z"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-wld-neg-false",
+      "kind": "condition",
+      "ast": {
+        "op": "within_last_days",
+        "field": "d",
+        "value": -1
+      },
+      "state": {
+        "d": "2026-06-15"
+      },
+      "expect": false
+    },
+    {
+      "id": "dt-wld-float-false",
+      "kind": "condition",
+      "ast": {
+        "op": "within_last_days",
+        "field": "d",
+        "value": 1.5
+      },
+      "state": {
+        "d": "2026-06-15"
+      },
+      "expect": false
+    },
+    {
+      "id": "dt-wld-time-false",
+      "kind": "condition",
+      "ast": {
+        "op": "within_last_days",
+        "field": "d",
+        "value": 7
+      },
+      "state": {
+        "d": "12:00"
+      },
+      "expect": false
+    },
+    {
+      "id": "dt-wld-ny-midnight-prev-day",
+      "kind": "condition",
+      "ast": {
+        "op": "within_last_days",
+        "field": "d",
+        "value": 0
+      },
+      "state": {
+        "d": "2026-06-14"
+      },
+      "expect": true,
+      "env": {
+        "timezone": "America/New_York",
+        "now": "2026-06-15T02:00:00.000Z"
+      },
+      "tags": [
+        "tzdata"
+      ]
+    },
+    {
+      "id": "dt-wld-london-bst-next-day",
+      "kind": "condition",
+      "ast": {
+        "op": "within_last_days",
+        "field": "d",
+        "value": 0
+      },
+      "state": {
+        "d": "2026-06-16"
+      },
+      "expect": true,
+      "env": {
+        "timezone": "Europe/London",
+        "now": "2026-06-15T23:30:00.000Z"
+      },
+      "tags": [
+        "tzdata"
+      ]
+    },
+    {
+      "id": "dt-wnd-0-today",
+      "kind": "condition",
+      "ast": {
+        "op": "within_next_days",
+        "field": "d",
+        "value": 0
+      },
+      "state": {
+        "d": "2026-06-15"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-wnd-0-tmrw",
+      "kind": "condition",
+      "ast": {
+        "op": "within_next_days",
+        "field": "d",
+        "value": 0
+      },
+      "state": {
+        "d": "2026-06-16"
+      },
+      "expect": false
+    },
+    {
+      "id": "dt-wnd-7-edge-hi",
+      "kind": "condition",
+      "ast": {
+        "op": "within_next_days",
+        "field": "d",
+        "value": 7
+      },
+      "state": {
+        "d": "2026-06-22"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-wnd-7-outside-hi",
+      "kind": "condition",
+      "ast": {
+        "op": "within_next_days",
+        "field": "d",
+        "value": 7
+      },
+      "state": {
+        "d": "2026-06-23"
+      },
+      "expect": false
+    },
+    {
+      "id": "dt-wnd-7-past-false",
+      "kind": "condition",
+      "ast": {
+        "op": "within_next_days",
+        "field": "d",
+        "value": 7
+      },
+      "state": {
+        "d": "2026-06-14"
+      },
+      "expect": false
+    },
+    {
+      "id": "dt-wnd-7-dt-inside",
+      "kind": "condition",
+      "ast": {
+        "op": "within_next_days",
+        "field": "d",
+        "value": 7
+      },
+      "state": {
+        "d": "2026-06-22T00:00:01Z"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-wnd-neg-false",
+      "kind": "condition",
+      "ast": {
+        "op": "within_next_days",
+        "field": "d",
+        "value": -3
+      },
+      "state": {
+        "d": "2026-06-15"
+      },
+      "expect": false
+    },
+    {
+      "id": "dt-wnd-float-false",
+      "kind": "condition",
+      "ast": {
+        "op": "within_next_days",
+        "field": "d",
+        "value": 2.5
+      },
+      "state": {
+        "d": "2026-06-16"
+      },
+      "expect": false
+    },
+    {
+      "id": "dt-wnd-lordhowe-rollover",
+      "kind": "condition",
+      "ast": {
+        "op": "within_next_days",
+        "field": "d",
+        "value": 0
+      },
+      "state": {
+        "d": "2026-06-16"
+      },
+      "expect": true,
+      "env": {
+        "timezone": "Australia/Lord_Howe",
+        "now": "2026-06-15T14:00:00.000Z"
+      },
+      "tags": [
+        "tzdata"
+      ]
+    },
+    {
+      "id": "dt-between-date-in",
+      "kind": "condition",
+      "ast": {
+        "op": "between",
+        "field": "d",
+        "value": [
+          "2026-06-01",
+          "2026-06-30"
+        ]
+      },
+      "state": {
+        "d": "2026-06-15"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-between-date-lo",
+      "kind": "condition",
+      "ast": {
+        "op": "between",
+        "field": "d",
+        "value": [
+          "2026-06-01",
+          "2026-06-30"
+        ]
+      },
+      "state": {
+        "d": "2026-06-01"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-between-date-hi",
+      "kind": "condition",
+      "ast": {
+        "op": "between",
+        "field": "d",
+        "value": [
+          "2026-06-01",
+          "2026-06-30"
+        ]
+      },
+      "state": {
+        "d": "2026-06-30"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-between-date-out",
+      "kind": "condition",
+      "ast": {
+        "op": "between",
+        "field": "d",
+        "value": [
+          "2026-06-01",
+          "2026-06-30"
+        ]
+      },
+      "state": {
+        "d": "2026-07-01"
+      },
+      "expect": false
+    },
+    {
+      "id": "dt-between-date-inv",
+      "kind": "condition",
+      "ast": {
+        "op": "between",
+        "field": "d",
+        "value": [
+          "2026-06-30",
+          "2026-06-01"
+        ]
+      },
+      "state": {
+        "d": "2026-06-15"
+      },
+      "expect": false
+    },
+    {
+      "id": "dt-between-rel-in",
+      "kind": "condition",
+      "ast": {
+        "op": "between",
+        "field": "d",
+        "value": [
+          {
+            "relative": "today",
+            "offsetDays": -3
+          },
+          {
+            "relative": "today",
+            "offsetDays": 3
+          }
+        ]
+      },
+      "state": {
+        "d": "2026-06-18"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-between-rel-out",
+      "kind": "condition",
+      "ast": {
+        "op": "between",
+        "field": "d",
+        "value": [
+          {
+            "relative": "today",
+            "offsetDays": -3
+          },
+          {
+            "relative": "today",
+            "offsetDays": 3
+          }
+        ]
+      },
+      "state": {
+        "d": "2026-06-19"
+      },
+      "expect": false
+    },
+    {
+      "id": "dt-between-date-open-hi",
+      "kind": "condition",
+      "ast": {
+        "op": "between",
+        "field": "d",
+        "value": [
+          "2026-06-15",
+          null
+        ]
+      },
+      "state": {
+        "d": "2030-01-01"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-between-date-open-lo",
+      "kind": "condition",
+      "ast": {
+        "op": "between",
+        "field": "d",
+        "value": [
+          null,
+          "2026-06-15"
+        ]
+      },
+      "state": {
+        "d": "2020-01-01"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-between-time-in",
+      "kind": "condition",
+      "ast": {
+        "op": "between",
+        "field": "t",
+        "value": [
+          "09:00",
+          "17:00"
+        ]
+      },
+      "state": {
+        "t": "12:30"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-between-time-out",
+      "kind": "condition",
+      "ast": {
+        "op": "between",
+        "field": "t",
+        "value": [
+          "09:00",
+          "17:00"
+        ]
+      },
+      "state": {
+        "t": "17:00:01"
+      },
+      "expect": false
+    },
+    {
+      "id": "dt-gt-iso-date",
+      "kind": "condition",
+      "ast": {
+        "op": "gt",
+        "field": "d",
+        "value": "2026-06-14"
+      },
+      "state": {
+        "d": "2026-06-15"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-lt-iso-date",
+      "kind": "condition",
+      "ast": {
+        "op": "lt",
+        "field": "d",
+        "value": "2026-06-16"
+      },
+      "state": {
+        "d": "2026-06-15"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-gte-iso-date",
+      "kind": "condition",
+      "ast": {
+        "op": "gte",
+        "field": "d",
+        "value": "2026-06-15"
+      },
+      "state": {
+        "d": "2026-06-15"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-lte-iso-date",
+      "kind": "condition",
+      "ast": {
+        "op": "lte",
+        "field": "d",
+        "value": "2026-06-15"
+      },
+      "state": {
+        "d": "2026-06-15"
+      },
+      "expect": true
+    },
+    {
+      "id": "dst-ldn-gap-eq-0230",
+      "kind": "condition",
+      "ast": {
+        "op": "before",
+        "field": "d",
+        "value": "2026-03-29T01:30:01Z"
+      },
+      "state": {
+        "d": "2026-03-29T01:30:00"
+      },
+      "expect": true,
+      "env": {
+        "timezone": "Europe/London",
+        "now": "2026-06-15T12:00:00.000Z"
+      },
+      "tags": [
+        "tzdata"
+      ]
+    },
+    {
+      "id": "dst-ldn-gap-gt-0129z",
+      "kind": "condition",
+      "ast": {
+        "op": "after",
+        "field": "d",
+        "value": "2026-03-29T01:29:59Z"
+      },
+      "state": {
+        "d": "2026-03-29T01:30:00"
+      },
+      "expect": true,
+      "env": {
+        "timezone": "Europe/London",
+        "now": "2026-06-15T12:00:00.000Z"
+      },
+      "tags": [
+        "tzdata"
+      ]
+    },
+    {
+      "id": "dst-ldn-gap-exact-utc",
+      "kind": "condition",
+      "ast": {
+        "op": "on_or_after",
+        "field": "d",
+        "value": "2026-03-29T01:30:00Z"
+      },
+      "state": {
+        "d": "2026-03-29T01:30:00"
+      },
+      "expect": true,
+      "env": {
+        "timezone": "Europe/London",
+        "now": "2026-06-15T12:00:00.000Z"
+      },
+      "tags": [
+        "tzdata"
+      ]
+    },
+    {
+      "id": "dst-ldn-gap-not-0030z",
+      "kind": "condition",
+      "ast": {
+        "op": "after",
+        "field": "d",
+        "value": "2026-03-29T00:30:00Z"
+      },
+      "state": {
+        "d": "2026-03-29T01:30:00"
+      },
+      "expect": true,
+      "env": {
+        "timezone": "Europe/London",
+        "now": "2026-06-15T12:00:00.000Z"
+      },
+      "tags": [
+        "tzdata"
+      ]
+    },
+    {
+      "id": "dst-ldn-pre-gap",
+      "kind": "condition",
+      "ast": {
+        "op": "before",
+        "field": "d",
+        "value": "2026-03-29T01:00:00Z"
+      },
+      "state": {
+        "d": "2026-03-29T00:59:59"
+      },
+      "expect": true,
+      "env": {
+        "timezone": "Europe/London",
+        "now": "2026-06-15T12:00:00.000Z"
+      },
+      "tags": [
+        "tzdata"
+      ]
+    },
+    {
+      "id": "dst-ldn-post-gap",
+      "kind": "condition",
+      "ast": {
+        "op": "on_or_before",
+        "field": "d",
+        "value": "2026-03-29T01:00:00Z"
+      },
+      "state": {
+        "d": "2026-03-29T02:00:00"
+      },
+      "expect": true,
+      "env": {
+        "timezone": "Europe/London",
+        "now": "2026-06-15T12:00:00.000Z"
+      },
+      "tags": [
+        "tzdata"
+      ]
+    },
+    {
+      "id": "dst-ldn-fall-earlier-eq",
+      "kind": "condition",
+      "ast": {
+        "op": "on_or_before",
+        "field": "d",
+        "value": "2026-10-25T00:30:00Z"
+      },
+      "state": {
+        "d": "2026-10-25T01:30:00"
+      },
+      "expect": true,
+      "env": {
+        "timezone": "Europe/London",
+        "now": "2026-06-15T12:00:00.000Z"
+      },
+      "tags": [
+        "tzdata"
+      ]
+    },
+    {
+      "id": "dst-ldn-fall-earlier-after",
+      "kind": "condition",
+      "ast": {
+        "op": "after",
+        "field": "d",
+        "value": "2026-10-25T00:29:59Z"
+      },
+      "state": {
+        "d": "2026-10-25T01:30:00"
+      },
+      "expect": true,
+      "env": {
+        "timezone": "Europe/London",
+        "now": "2026-06-15T12:00:00.000Z"
+      },
+      "tags": [
+        "tzdata"
+      ]
+    },
+    {
+      "id": "dst-ldn-fall-before-later",
+      "kind": "condition",
+      "ast": {
+        "op": "before",
+        "field": "d",
+        "value": "2026-10-25T01:30:00Z"
+      },
+      "state": {
+        "d": "2026-10-25T01:30:00"
+      },
+      "expect": true,
+      "env": {
+        "timezone": "Europe/London",
+        "now": "2026-06-15T12:00:00.000Z"
+      },
+      "tags": [
+        "tzdata"
+      ]
+    },
+    {
+      "id": "dst-ldn-day-boundary-bst",
+      "kind": "condition",
+      "ast": {
+        "op": "on_or_after",
+        "field": "d",
+        "value": "2026-06-16"
+      },
+      "state": {
+        "d": "2026-06-15T23:00:00Z"
+      },
+      "expect": true,
+      "env": {
+        "timezone": "Europe/London",
+        "now": "2026-06-15T12:00:00.000Z"
+      },
+      "tags": [
+        "tzdata"
+      ]
+    },
+    {
+      "id": "dst-ldn-day-boundary-pre",
+      "kind": "condition",
+      "ast": {
+        "op": "before",
+        "field": "d",
+        "value": "2026-06-16"
+      },
+      "state": {
+        "d": "2026-06-15T22:59:59Z"
+      },
+      "expect": true,
+      "env": {
+        "timezone": "Europe/London",
+        "now": "2026-06-15T12:00:00.000Z"
+      },
+      "tags": [
+        "tzdata"
+      ]
+    },
+    {
+      "id": "dst-ny-gap-exact-utc",
+      "kind": "condition",
+      "ast": {
+        "op": "on_or_after",
+        "field": "d",
+        "value": "2026-03-08T07:30:00Z"
+      },
+      "state": {
+        "d": "2026-03-08T02:30:00"
+      },
+      "expect": true,
+      "env": {
+        "timezone": "America/New_York",
+        "now": "2026-06-15T12:00:00.000Z"
+      },
+      "tags": [
+        "tzdata"
+      ]
+    },
+    {
+      "id": "dst-ny-gap-before-utc",
+      "kind": "condition",
+      "ast": {
+        "op": "before",
+        "field": "d",
+        "value": "2026-03-08T07:30:01Z"
+      },
+      "state": {
+        "d": "2026-03-08T02:30:00"
+      },
+      "expect": true,
+      "env": {
+        "timezone": "America/New_York",
+        "now": "2026-06-15T12:00:00.000Z"
+      },
+      "tags": [
+        "tzdata"
+      ]
+    },
+    {
+      "id": "dst-ny-pre-gap",
+      "kind": "condition",
+      "ast": {
+        "op": "on_or_before",
+        "field": "d",
+        "value": "2026-03-08T06:59:59Z"
+      },
+      "state": {
+        "d": "2026-03-08T01:59:59"
+      },
+      "expect": true,
+      "env": {
+        "timezone": "America/New_York",
+        "now": "2026-06-15T12:00:00.000Z"
+      },
+      "tags": [
+        "tzdata"
+      ]
+    },
+    {
+      "id": "dst-ny-post-gap",
+      "kind": "condition",
+      "ast": {
+        "op": "on_or_after",
+        "field": "d",
+        "value": "2026-03-08T07:00:00Z"
+      },
+      "state": {
+        "d": "2026-03-08T03:00:00"
+      },
+      "expect": true,
+      "env": {
+        "timezone": "America/New_York",
+        "now": "2026-06-15T12:00:00.000Z"
+      },
+      "tags": [
+        "tzdata"
+      ]
+    },
+    {
+      "id": "dst-ny-fall-earlier-eq",
+      "kind": "condition",
+      "ast": {
+        "op": "on_or_before",
+        "field": "d",
+        "value": "2026-11-01T05:30:00Z"
+      },
+      "state": {
+        "d": "2026-11-01T01:30:00"
+      },
+      "expect": true,
+      "env": {
+        "timezone": "America/New_York",
+        "now": "2026-06-15T12:00:00.000Z"
+      },
+      "tags": [
+        "tzdata"
+      ]
+    },
+    {
+      "id": "dst-ny-fall-earlier-after",
+      "kind": "condition",
+      "ast": {
+        "op": "after",
+        "field": "d",
+        "value": "2026-11-01T05:29:59Z"
+      },
+      "state": {
+        "d": "2026-11-01T01:30:00"
+      },
+      "expect": true,
+      "env": {
+        "timezone": "America/New_York",
+        "now": "2026-06-15T12:00:00.000Z"
+      },
+      "tags": [
+        "tzdata"
+      ]
+    },
+    {
+      "id": "dst-ny-fall-before-later",
+      "kind": "condition",
+      "ast": {
+        "op": "before",
+        "field": "d",
+        "value": "2026-11-01T06:30:00Z"
+      },
+      "state": {
+        "d": "2026-11-01T01:30:00"
+      },
+      "expect": true,
+      "env": {
+        "timezone": "America/New_York",
+        "now": "2026-06-15T12:00:00.000Z"
+      },
+      "tags": [
+        "tzdata"
+      ]
+    },
+    {
+      "id": "dst-ny-day-boundary-edt",
+      "kind": "condition",
+      "ast": {
+        "op": "before",
+        "field": "d",
+        "value": "2026-06-15"
+      },
+      "state": {
+        "d": "2026-06-15T03:59:59Z"
+      },
+      "expect": true,
+      "env": {
+        "timezone": "America/New_York",
+        "now": "2026-06-15T12:00:00.000Z"
+      },
+      "tags": [
+        "tzdata"
+      ]
+    },
+    {
+      "id": "dst-ny-day-boundary-on",
+      "kind": "condition",
+      "ast": {
+        "op": "on_or_after",
+        "field": "d",
+        "value": "2026-06-15"
+      },
+      "state": {
+        "d": "2026-06-15T04:00:00Z"
+      },
+      "expect": true,
+      "env": {
+        "timezone": "America/New_York",
+        "now": "2026-06-15T12:00:00.000Z"
+      },
+      "tags": [
+        "tzdata"
+      ]
+    },
+    {
+      "id": "dst-lh-gap-exact-utc",
+      "kind": "condition",
+      "ast": {
+        "op": "on_or_after",
+        "field": "d",
+        "value": "2026-10-03T15:45:00Z"
+      },
+      "state": {
+        "d": "2026-10-04T02:15:00"
+      },
+      "expect": true,
+      "env": {
+        "timezone": "Australia/Lord_Howe",
+        "now": "2026-06-15T12:00:00.000Z"
+      },
+      "tags": [
+        "tzdata"
+      ]
+    },
+    {
+      "id": "dst-lh-gap-before-utc",
+      "kind": "condition",
+      "ast": {
+        "op": "before",
+        "field": "d",
+        "value": "2026-10-03T15:45:01Z"
+      },
+      "state": {
+        "d": "2026-10-04T02:15:00"
+      },
+      "expect": true,
+      "env": {
+        "timezone": "Australia/Lord_Howe",
+        "now": "2026-06-15T12:00:00.000Z"
+      },
+      "tags": [
+        "tzdata"
+      ]
+    },
+    {
+      "id": "dst-lh-gap-after-1515z",
+      "kind": "condition",
+      "ast": {
+        "op": "after",
+        "field": "d",
+        "value": "2026-10-03T15:15:00Z"
+      },
+      "state": {
+        "d": "2026-10-04T02:15:00"
+      },
+      "expect": true,
+      "env": {
+        "timezone": "Australia/Lord_Howe",
+        "now": "2026-06-15T12:00:00.000Z"
+      },
+      "tags": [
+        "tzdata"
+      ]
+    },
+    {
+      "id": "dst-lh-fall-earlier-eq",
+      "kind": "condition",
+      "ast": {
+        "op": "on_or_before",
+        "field": "d",
+        "value": "2026-04-04T14:45:00Z"
+      },
+      "state": {
+        "d": "2026-04-05T01:45:00"
+      },
+      "expect": true,
+      "env": {
+        "timezone": "Australia/Lord_Howe",
+        "now": "2026-06-15T12:00:00.000Z"
+      },
+      "tags": [
+        "tzdata"
+      ]
+    },
+    {
+      "id": "dst-lh-fall-earlier-after",
+      "kind": "condition",
+      "ast": {
+        "op": "after",
+        "field": "d",
+        "value": "2026-04-04T14:44:59Z"
+      },
+      "state": {
+        "d": "2026-04-05T01:45:00"
+      },
+      "expect": true,
+      "env": {
+        "timezone": "Australia/Lord_Howe",
+        "now": "2026-06-15T12:00:00.000Z"
+      },
+      "tags": [
+        "tzdata"
+      ]
+    },
+    {
+      "id": "dst-lh-fall-before-later",
+      "kind": "condition",
+      "ast": {
+        "op": "before",
+        "field": "d",
+        "value": "2026-04-04T15:15:00Z"
+      },
+      "state": {
+        "d": "2026-04-05T01:45:00"
+      },
+      "expect": true,
+      "env": {
+        "timezone": "Australia/Lord_Howe",
+        "now": "2026-06-15T12:00:00.000Z"
+      },
+      "tags": [
+        "tzdata"
+      ]
+    },
+    {
+      "id": "dst-lh-day-boundary-lhst",
+      "kind": "condition",
+      "ast": {
+        "op": "on_or_after",
+        "field": "d",
+        "value": "2026-06-16"
+      },
+      "state": {
+        "d": "2026-06-15T13:30:00Z"
+      },
+      "expect": true,
+      "env": {
+        "timezone": "Australia/Lord_Howe",
+        "now": "2026-06-15T12:00:00.000Z"
+      },
+      "tags": [
+        "tzdata"
+      ]
+    },
+    {
+      "id": "dst-lh-day-boundary-pre",
+      "kind": "condition",
+      "ast": {
+        "op": "before",
+        "field": "d",
+        "value": "2026-06-16"
+      },
+      "state": {
+        "d": "2026-06-15T13:29:59Z"
+      },
+      "expect": true,
+      "env": {
+        "timezone": "Australia/Lord_Howe",
+        "now": "2026-06-15T12:00:00.000Z"
+      },
+      "tags": [
+        "tzdata"
+      ]
+    },
+    {
+      "id": "dt-space-separator",
+      "kind": "condition",
+      "ast": {
+        "op": "before",
+        "field": "d",
+        "value": "2026-06-15T12:00:01Z"
+      },
+      "state": {
+        "d": "2026-06-15 12:00:00Z"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-microseconds-truncated-ms",
+      "kind": "condition",
+      "ast": {
+        "op": "after",
+        "field": "d",
+        "value": "2026-06-15T12:00:00.123Z"
+      },
+      "state": {
+        "d": "2026-06-15T12:00:00.124999Z"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-leap-2000-valid",
+      "kind": "condition",
+      "ast": {
+        "op": "on_or_after",
+        "field": "d",
+        "value": "2000-02-29"
+      },
+      "state": {
+        "d": "2000-02-29"
+      },
+      "expect": true
+    },
+    {
+      "id": "dt-nonleap-1900-invalid",
+      "kind": "condition",
+      "ast": {
+        "op": "on_or_after",
+        "field": "d",
+        "value": "1900-02-28"
+      },
+      "state": {
+        "d": "1900-02-29"
+      },
+      "expect": false
+    }
+  ]
+}
