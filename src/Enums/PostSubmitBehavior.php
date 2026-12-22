@@ -11,4 +11,5 @@ enum PostSubmitBehavior: string
     case ResetAndStay = 'reset_and_stay';
     case CloseAndRefreshParent = 'close_and_refresh_parent';
     case ShowReceipt = 'show_receipt';
+    case ShowQuizResult = 'show_quiz_result';
 }
