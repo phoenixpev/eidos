@@ -21,6 +21,7 @@ use Eidos\Forms\Destinations\Mapping\DestinationLinter;
 use Eidos\Forms\Drivers\Sms\SmsManager;
 use Eidos\Forms\Duplicates\DuplicateCheck;
 use Eidos\Forms\Duplicates\Matcher;
+use Eidos\Forms\Engine\Engine;
 use Eidos\Forms\Enums\FormMode;
 use Eidos\Forms\Enums\OversizePolicy;
 use Eidos\Forms\Exceptions\FormulaException;
@@ -34,6 +35,7 @@ use Eidos\Forms\Fields\FileUpload;
 use Eidos\Forms\Fields\OtpInput;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
+use Eidos\Forms\Formulas\FormulaAst;
 use Eidos\Forms\Formulas\FormulaParser;
 use Eidos\Forms\Layouts\AbstractContainer;
 use Eidos\Forms\Layouts\BlockBuilder;
@@ -145,7 +147,7 @@ final class FormLinter
             $this->ensureGraphNode($graph, $varGraphId);
 
             try {
-                $ast = $this->formulaParser->parse($expression);
+                $ast = $this->parseFormulaExpression($expression);
             } catch (FormulaException $exception) {
                 $diagnostics[] = $this->diagnostic(
                     rule: 'invalid_formula',
@@ -962,7 +964,11 @@ final class FormLinter
 
         foreach ($formulas as $formulaKind => $expression) {
             try {
-                $ast = $this->formulaParser->parse($expression);
+                $ast = $this->parseFormulaExpression(
+                    $expression,
+                    allowServerOnly: $formulaKind === 'formula' && $field instanceof Calculated && $field->isServerOnly(),
+                    inRowScope: $scopeId !== '',
+                );
             } catch (FormulaException $exception) {
                 $diagnostics[] = $this->diagnostic(
                     rule: 'invalid_formula',
@@ -2300,6 +2306,8 @@ final class FormLinter
         }
 
         $hasEnterpriseLogic = $formulas !== []
+            || $visibleConditions !== []
+            || $requiredConditions !== []
             || $contextKeys !== []
             || $userKeys !== []
             || $serverConditions !== []
@@ -2352,6 +2360,32 @@ final class FormLinter
         ) as $issue) {
             $diagnostics[] = $issue;
         }
+    }
+
+    private function resolveEngineVersion(): int
+    {
+        $raw = $this->readLinterConfig('form-builder.logic.engine_version', Engine::VERSION);
+
+        return is_int($raw) ? $raw : (is_numeric($raw) ? (int) $raw : Engine::VERSION);
+    }
+
+    private function parseFormulaExpression(string $expression, bool $allowServerOnly = false, bool $inRowScope = false): FormulaAst
+    {
+        if ($this->resolveEngineVersion() >= 2) {
+            $container = IlluminateContainer::getInstance();
+            $registry = $container->bound(FunctionRegistry::class)
+                ? $container->make(FunctionRegistry::class)
+                : new FunctionRegistry;
+
+            return $this->formulaParser->parseV2(
+                expression: $expression,
+                registry: $registry,
+                allowServerOnly: $allowServerOnly,
+                inRowScope: $inRowScope,
+            );
+        }
+
+        return $this->formulaParser->parse($expression);
     }
 
     private function readLinterConfig(string $key, mixed $default = null): mixed

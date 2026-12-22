@@ -656,7 +656,14 @@ final class NativeConstraintCompiler
             if (is_array($mimes)) {
                 foreach ($mimes as $mime) {
                     if (is_string($mime) && $mime !== '') {
-                        $acceptParts[] = $mime;
+                        $trimmed = trim($mime);
+                        if ($trimmed === '') {
+                            continue;
+                        }
+
+                        $acceptParts[] = str_contains($trimmed, '/')
+                            ? $trimmed
+                            : '.'.ltrim(strtolower($trimmed), '.');
                     }
                 }
             }

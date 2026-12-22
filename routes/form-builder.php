@@ -98,20 +98,19 @@ Route::prefix($resolvedPrefix)
             ])
             ->name('files.download');
 
+        // Signature verification runs unconditionally inside NotificationUnsubscribeController::verifySignedParams()
+        // so invalid/expired signatures return the package's JSON 403 forbidden envelope with SECURITY_HEADERS.
         Route::get('/notifications/unsubscribe', [NotificationUnsubscribeController::class, 'show'])
-            ->middleware(['signed'])
             ->name('notifications.unsubscribe.show');
 
         Route::post('/notifications/unsubscribe', [NotificationUnsubscribeController::class, 'store'])
             ->middleware([
-                'signed',
                 FormRateLimiter::class.':unsubscribe',
             ])
             ->name('notifications.unsubscribe.store');
 
         Route::post('/notifications/unsubscribe/one-click', [NotificationUnsubscribeController::class, 'oneClick'])
             ->middleware([
-                'signed',
                 FormRateLimiter::class.':unsubscribe',
             ])
             ->withoutMiddleware([ValidateCsrfToken::class])

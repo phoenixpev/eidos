@@ -15,6 +15,7 @@ use Eidos\Forms\Contracts\OptionProviderContract;
 use Eidos\Forms\Contracts\PiiCategoryContract;
 use Eidos\Forms\DataProviders\OptionContext;
 use Eidos\Forms\DataProviders\OptionItem;
+use Eidos\Forms\Engine\Engine;
 use Eidos\Forms\Engine\EvaluationContext;
 use Eidos\Forms\Engine\LocaleData;
 use Eidos\Forms\Enums\SoftValidationMode;
@@ -1268,7 +1269,7 @@ final class FormValidator
         /** @var array<string, array{name: string, ast: FormulaAst, variables: list<string>}> $parsed */
         $parsed = [];
         foreach ($computedVariables as $name => $expression) {
-            $ast = $parser->parse($expression);
+            $ast = $this->parseFormulaExpression($parser, $expression);
             $parsed[$name] = [
                 'name' => $name,
                 'ast' => $ast,
@@ -1344,23 +1345,23 @@ final class FormValidator
      * @param  list<NodeContract>  $nodes
      * @param  \SplObjectStorage<AbstractField, FormulaAst>  $fieldAsts
      */
-    private function parseFieldFormulas(array $nodes, FormulaParser $parser, \SplObjectStorage $fieldAsts): void
+    private function parseFieldFormulas(array $nodes, FormulaParser $parser, \SplObjectStorage $fieldAsts, bool $inRowScope = false): void
     {
         foreach ($nodes as $node) {
             if ($node instanceof Repeater) {
-                $this->parseFieldFormulas([...$node->getChildren(), ...$node->getPivotSchema()], $parser, $fieldAsts);
+                $this->parseFieldFormulas([...$node->getChildren(), ...$node->getPivotSchema()], $parser, $fieldAsts, true);
 
                 continue;
             }
 
             if ($node instanceof ContainerContract) {
-                $this->parseFieldFormulas($node->getChildren(), $parser, $fieldAsts);
+                $this->parseFieldFormulas($node->getChildren(), $parser, $fieldAsts, $inRowScope);
 
                 continue;
             }
 
             if ($node instanceof AbstractField && ! $node instanceof Calculated && $node->getFormula() !== null) {
-                $fieldAsts[$node] = $parser->parse($node->getFormula());
+                $fieldAsts[$node] = $this->parseFormulaExpression($parser, $node->getFormula(), $inRowScope);
             }
         }
     }
@@ -1738,6 +1739,36 @@ final class FormValidator
         }
 
         return "{$prefix}.{$segment}";
+    }
+
+    private function resolveEngineVersion(): int
+    {
+        $container = $this->resolveContainer();
+        if (! $container->bound('config')) {
+            return Engine::VERSION;
+        }
+
+        $raw = $container->make('config')->get('form-builder.logic.engine_version', Engine::VERSION);
+
+        return is_int($raw) ? $raw : (is_numeric($raw) ? (int) $raw : Engine::VERSION);
+    }
+
+    private function parseFormulaExpression(FormulaParser $parser, string $expression, bool $inRowScope = false): FormulaAst
+    {
+        if ($this->resolveEngineVersion() >= 2) {
+            $container = $this->resolveContainer();
+            $registry = $container->bound(FunctionRegistry::class)
+                ? $container->make(FunctionRegistry::class)
+                : null;
+
+            return $parser->parseV2(
+                expression: $expression,
+                registry: $registry,
+                inRowScope: $inRowScope,
+            );
+        }
+
+        return $parser->parse($expression);
     }
 
     private function resolveFormulaParser(): FormulaParser
