@@ -45,7 +45,7 @@ export interface TimerState {
     durationSeconds: number;
     multiplier: number;
     onExpire: TimerOnExpire;
-    warnAt: number[];
+    warnAt: readonly number[];
     graceSeconds: number;
     extension: TimerExtensionSpec | null;
     pause: TimerPauseSpec | null;

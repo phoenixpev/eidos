@@ -51,6 +51,7 @@ afterEach(() => {
     while (mountedWrappers.length > 0) {
         mountedWrappers.pop()?.unmount();
     }
+    document.body.innerHTML = '';
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
 });
@@ -195,6 +196,12 @@ function makeMockRuntime(
         setValue: (path: string, value: unknown) => {
             values[path] = value;
         },
+        interpolate: (text: string) => text,
+        getWarnings: () => [],
+        getPositiveFeedback: () => null,
+        getInfoFeedback: () => null,
+        getActionableErrors: () => [],
+        isTouchedByUser: () => false,
         emitEvent,
     } as unknown as FormBuilderRuntime;
 
@@ -642,6 +649,7 @@ describe('YearPickerField', () => {
     it('filters years by prefix in typeahead combobox', async () => {
         const wrapper = trackWrapper(
             mount(YearPickerField, {
+                attachTo: document.body,
                 props: {
                     field: makeField({
                         component: 'year',
@@ -658,19 +666,26 @@ describe('YearPickerField', () => {
                     required: false,
                     loading: false,
                 },
-                global: { stubs: portalStubs },
             }),
         );
 
         const input = wrapper.get('input');
         await input.setValue('19');
-        await input.trigger('focus');
-        await wrapper.get('button[aria-label="Toggle years"]').trigger('click');
         await flushPromises();
+        if (!document.body.querySelector('[role="listbox"]')) {
+            await wrapper.get('button[aria-label="Toggle years"]').trigger('click');
+            await flushPromises();
+        }
 
-        const options = wrapper.findAll('[role="option"]');
+        const options = Array.from(document.body.querySelectorAll('[role="option"]'));
         expect(options.length).toBe(5);
-        expect(options.map((o) => o.text().trim())).toEqual(['1995', '1996', '1997', '1998', '1999']);
+        expect(options.map((o) => o.textContent?.trim())).toEqual([
+            '1995',
+            '1996',
+            '1997',
+            '1998',
+            '1999',
+        ]);
     });
 });
 
@@ -765,28 +780,42 @@ describe('UnitNumberField', () => {
                             });
                     },
                 }),
-                { global: { stubs: portalStubs } },
+                { attachTo: document.body },
             ),
         );
 
         const input = wrapper.get('input');
         expect((input.element as HTMLInputElement).value).toBe('12');
 
-        await wrapper.get('[data-slot="unit-select-trigger"]').trigger('click');
+        const trigger = wrapper.get('[data-slot="unit-select-trigger"]');
+        (trigger.element as HTMLElement).focus();
+        await trigger.trigger('keydown', { key: 'Enter' });
         await flushPromises();
-        const cmOption = wrapper.findAll('[role="option"]').find((el) => el.text().includes('cm'));
+        const cmOption = Array.from(
+            document.body.querySelectorAll<HTMLElement>('[role="option"]'),
+        ).find((el) => el.textContent?.includes('cm'));
         expect(cmOption).toBeDefined();
-        await cmOption!.trigger('click');
+        cmOption!.focus();
+        cmOption!.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+        );
         await flushPromises();
 
         expect((input.element as HTMLInputElement).value).toBe('30.48');
         expect(wrapper.find('[aria-live="polite"]').text()).toContain('Converted to 30.48 centimetres');
 
         // Repeated toggle back to inches returns exact 12 with zero drift.
-        await wrapper.get('[data-slot="unit-select-trigger"]').trigger('click');
+        (trigger.element as HTMLElement).focus();
+        await trigger.trigger('keydown', { key: 'Enter' });
         await flushPromises();
-        const inOption = wrapper.findAll('[role="option"]').find((el) => el.text().includes('inches'));
-        await inOption!.trigger('click');
+        const inOption = Array.from(
+            document.body.querySelectorAll<HTMLElement>('[role="option"]'),
+        ).find((el) => el.textContent?.includes('inches'));
+        expect(inOption).toBeDefined();
+        inOption!.focus();
+        inOption!.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+        );
         await flushPromises();
         expect((input.element as HTMLInputElement).value).toBe('12');
     });

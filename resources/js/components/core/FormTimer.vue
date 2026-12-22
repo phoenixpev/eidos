@@ -11,6 +11,7 @@ import {
     computed,
     getCurrentInstance,
     inject,
+    nextTick,
     onBeforeUnmount,
     shallowRef,
     useId,
@@ -76,6 +77,7 @@ const dismissedDeadlineKeys = shallowRef<ReadonlySet<string>>(new Set());
 const announcedThresholds = new Map<string, Set<number>>();
 const assertiveFiredKeys = new Set<string>();
 let lastFocusedBeforeDialog: HTMLElement | null = null;
+let pendingFocusRestore = false;
 
 const currentKey = computed<string>(() => `${props.timer.id}|${props.timer.deadlineAt ?? 'none'}`);
 
@@ -194,10 +196,19 @@ watch(
 watch(
     isPromptOpen,
     (open, wasOpen) => {
-        if (open && !wasOpen && typeof document !== 'undefined') {
-            const active = document.activeElement;
-            lastFocusedBeforeDialog =
-                active instanceof HTMLElement && active !== document.body ? active : null;
+        if (open && !wasOpen) {
+            if (typeof document !== 'undefined') {
+                const active = document.activeElement;
+                lastFocusedBeforeDialog =
+                    active instanceof HTMLElement && active !== document.body ? active : null;
+            }
+            pendingFocusRestore = true;
+            return;
+        }
+        if (!open && wasOpen) {
+            void nextTick(() => {
+                restoreFocus();
+            });
         }
     },
     { immediate: true },
@@ -205,6 +216,7 @@ watch(
 
 onBeforeUnmount(() => {
     lastFocusedBeforeDialog = null;
+    pendingFocusRestore = false;
 });
 
 function handleOpenAutoFocus(event: Event): void {
@@ -212,17 +224,27 @@ function handleOpenAutoFocus(event: Event): void {
     extendButtonRef.value?.focus();
 }
 
-function restoreFocus(): void {
+function restoreFocus(clearOnFail = false): void {
+    if (!pendingFocusRestore || isPromptOpen.value) {
+        return;
+    }
     const target = props.returnFocusTo ?? lastFocusedBeforeDialog;
-    lastFocusedBeforeDialog = null;
-    if (target && target.isConnected) {
-        target.focus();
+    if (!target || !target.isConnected) {
+        pendingFocusRestore = false;
+        lastFocusedBeforeDialog = null;
+        return;
+    }
+    target.focus();
+    const isFocused = typeof document !== 'undefined' && document.activeElement === target;
+    if (clearOnFail || isFocused) {
+        pendingFocusRestore = false;
+        lastFocusedBeforeDialog = null;
     }
 }
 
 function handleCloseAutoFocus(event: Event): void {
     event.preventDefault();
-    restoreFocus();
+    restoreFocus(true);
 }
 
 function handleDismiss(): void {
