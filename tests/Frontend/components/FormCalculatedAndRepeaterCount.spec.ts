@@ -1,7 +1,7 @@
 import { mount } from '@vue/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { defineComponent, effectScope, h, nextTick, ref } from 'vue';
-import { FormProvider } from '@/components/core';
+import FormProvider from '@/components/core/FormProvider.vue';
 import CalculatedField, {
     type CalculatedFieldProps,
 } from '@/components/fields/CalculatedField.vue';
