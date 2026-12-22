@@ -4,51 +4,82 @@ declare(strict_types=1);
 
 namespace Eidos\Forms;
 
+use Eidos\Forms\Access\InvitationManager;
+use Eidos\Forms\Access\OnePerEmailConstraint;
 use Eidos\Forms\Availability\AvailabilityGuard;
+use Eidos\Forms\BotDetection\BotCircuitBreaker;
+use Eidos\Forms\BotDetection\BotDetectionGuard;
+use Eidos\Forms\BotDetection\BotDetectionStack;
+use Eidos\Forms\BotDetection\BotStatsRecorder;
 use Eidos\Forms\Broadcasting\PresenceChannelAuthorizer;
 use Eidos\Forms\Caching\SchemaCache;
 use Eidos\Forms\Collaboration\DraftHandoffStore;
 use Eidos\Forms\Collaboration\ReviewCommentStore;
+use Eidos\Forms\Commands\ApplyRetentionCommand;
 use Eidos\Forms\Commands\ArchiveSchemasCommand;
+use Eidos\Forms\Commands\BotStatsCommand;
+use Eidos\Forms\Commands\CheckBotDetectionCommand;
 use Eidos\Forms\Commands\CheckFormsCommand;
 use Eidos\Forms\Commands\ExportSchemaCommand;
 use Eidos\Forms\Commands\GenerateTypesCommand;
+use Eidos\Forms\Commands\HashPasswordCommand;
 use Eidos\Forms\Commands\MakeFormCommand;
 use Eidos\Forms\Commands\MakeFormFieldCommand;
 use Eidos\Forms\Commands\MakeOptionProviderCommand;
 use Eidos\Forms\Commands\McpManifestCommand;
+use Eidos\Forms\Commands\PrivacyDsrOverdueCommand;
+use Eidos\Forms\Commands\PrivacyEraseCommand;
+use Eidos\Forms\Commands\PrivacyExportCommand;
+use Eidos\Forms\Commands\PrivacyMapCommand;
+use Eidos\Forms\Commands\PrivacyReindexCommand;
+use Eidos\Forms\Commands\PruneBotStatsCommand;
 use Eidos\Forms\Commands\PruneDraftsCommand;
 use Eidos\Forms\Commands\PruneSchemaVersionsCommand;
 use Eidos\Forms\Commands\PruneSubmissionsCommand;
 use Eidos\Forms\Commands\PruneTelemetryCommand;
 use Eidos\Forms\Commands\PruneUploadsCommand;
+use Eidos\Forms\Commands\PruneVerificationsCommand;
 use Eidos\Forms\Commands\PublishComponentCommand;
 use Eidos\Forms\Commands\QuarantineCommand;
 use Eidos\Forms\Commands\ScannerHealthCommand;
 use Eidos\Forms\Compliance\ConsentSnapshotRecorder;
 use Eidos\Forms\Conditions\HiddenStateCleaner;
+use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\FeatureFlagResolverContract;
 use Eidos\Forms\Contracts\FormPluginContract;
+use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\ReferenceGeneratorContract;
 use Eidos\Forms\Contracts\SchemaArchiveContract;
 use Eidos\Forms\Contracts\TempUploadRepositoryContract;
 use Eidos\Forms\Contracts\TenantResolverContract;
 use Eidos\Forms\Drivers\Autosave\AutosaveManager;
+use Eidos\Forms\Drivers\BotDetection\BotDetectionManager;
 use Eidos\Forms\Drivers\Destination\DestinationManager;
 use Eidos\Forms\Drivers\Draft\DraftManager;
+use Eidos\Forms\Drivers\Moderation\ModerationManager;
 use Eidos\Forms\Drivers\Pdf\PdfManager;
 use Eidos\Forms\Drivers\Schema\SchemaDefinitionHydrator;
 use Eidos\Forms\Drivers\Schema\SchemaManager;
+use Eidos\Forms\Drivers\Sms\SmsManager;
 use Eidos\Forms\Drivers\Spam\SpamManager;
 use Eidos\Forms\Drivers\Telemetry\TelemetryManager;
+use Eidos\Forms\Duplicates\DuplicateDetectionService;
+use Eidos\Forms\Events\SubmissionDeleted;
+use Eidos\Forms\Events\SubmissionReceived;
 use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\Export\FormHtmlRenderer;
 use Eidos\Forms\Export\JsonSchemaExporter;
+use Eidos\Forms\Fields\AbstractField;
+use Eidos\Forms\Fields\RichText;
+use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Formulas\FormulaEvaluator;
 use Eidos\Forms\Formulas\FormulaParser;
+use Eidos\Forms\Http\Middleware\HandleFormInvitation;
+use Eidos\Forms\Http\Middleware\VerifyBotDetection;
 use Eidos\Forms\Mcp\McpDraftTool;
 use Eidos\Forms\Mcp\McpFormServer;
 use Eidos\Forms\Mcp\McpToolRegistry;
+use Eidos\Forms\Moderation\ModerationService;
 use Eidos\Forms\Persistence\DeferredSubmissionStore;
 use Eidos\Forms\Persistence\DtoHydrator;
 use Eidos\Forms\Persistence\EloquentPersister;
@@ -64,6 +95,32 @@ use Eidos\Forms\Persistence\TempUploadLedger;
 use Eidos\Forms\Persistence\TempUploadStore;
 use Eidos\Forms\Pipelines\SubmissionPipeline;
 use Eidos\Forms\Plugins\PluginRegistry;
+use Eidos\Forms\Privacy\Dsr\DsrService;
+use Eidos\Forms\Privacy\Dsr\SubjectIndex;
+use Eidos\Forms\Privacy\Dsr\SubjectIndexer;
+use Eidos\Forms\Privacy\Dsr\SubjectNormalizer;
+use Eidos\Forms\Privacy\Masking\MaskedValueResolver;
+use Eidos\Forms\Privacy\Masking\MaskTokenService;
+use Eidos\Forms\Privacy\Masking\RevealService;
+use Eidos\Forms\Privacy\PrivacyDefaultsResolver;
+use Eidos\Forms\Privacy\PrivacyManager;
+use Eidos\Forms\Privacy\Resources\AutosavesPrivacyResource;
+use Eidos\Forms\Privacy\Resources\ConsentSnapshotsPrivacyResource;
+use Eidos\Forms\Privacy\Resources\DraftHandoffsPrivacyResource;
+use Eidos\Forms\Privacy\Resources\DraftsPrivacyResource;
+use Eidos\Forms\Privacy\Resources\DsrRequestsPrivacyResource;
+use Eidos\Forms\Privacy\Resources\FieldAccessLogsPrivacyResource;
+use Eidos\Forms\Privacy\Resources\InvitationsPrivacyResource;
+use Eidos\Forms\Privacy\Resources\PartialSubmissionsPrivacyResource;
+use Eidos\Forms\Privacy\Resources\ReviewCommentsPrivacyResource;
+use Eidos\Forms\Privacy\Resources\RevisionsPrivacyResource;
+use Eidos\Forms\Privacy\Resources\SubmissionClaimsPrivacyResource;
+use Eidos\Forms\Privacy\Resources\SubmissionsPrivacyResource;
+use Eidos\Forms\Privacy\Resources\TempUploadsPrivacyResource;
+use Eidos\Forms\Privacy\Resources\VerificationsPrivacyResource;
+use Eidos\Forms\Privacy\Retention\LegalHoldService;
+use Eidos\Forms\Privacy\Retention\RetentionRunner;
+use Eidos\Forms\Privacy\SubjectIdentifierType;
 use Eidos\Forms\Scanning\FileScannerManager;
 use Eidos\Forms\Scanning\ScanCoordinator;
 use Eidos\Forms\Schema\History\SchemaArchive;
@@ -76,6 +133,7 @@ use Eidos\Forms\Submissions\SubmissionIndexer;
 use Eidos\Forms\Submissions\SubmissionStore;
 use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\FeatureFlagGate;
+use Eidos\Forms\Support\FormErrorCode;
 use Eidos\Forms\Support\FormLinter;
 use Eidos\Forms\Support\HtmlSanitizer;
 use Eidos\Forms\Support\ImageProcessor;
@@ -87,15 +145,24 @@ use Eidos\Forms\Support\WebhookUrlGuard;
 use Eidos\Forms\Testing\FakeDataGenerator;
 use Eidos\Forms\Validation\FormValidator;
 use Eidos\Forms\Validation\SoftValidator;
+use Eidos\Forms\Verification\VerificationManager;
+use Eidos\Forms\Verification\VerificationService;
+use Illuminate\Auth\AuthenticationException;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
+use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Database\ConnectionResolverInterface;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Session\TokenMismatchException;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Manager;
 use Illuminate\Support\ServiceProvider;
+use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
 final class FormBuilderServiceProvider extends ServiceProvider
 {
@@ -116,6 +183,15 @@ final class FormBuilderServiceProvider extends ServiceProvider
         'mcp' => '60,1',
         'context-refresh' => '30,1',
         'admin' => '60,1',
+        'bot-verify' => '30,1',
+        'access-unlock' => '10,1',
+        'invitation-resend' => '5,1',
+        'verification-send' => '5,1',
+        'verification-confirm' => '20,1',
+        'duplicates' => '30,1',
+        'session-keepalive' => '6,1',
+        'reveal' => '20,1',
+        'privacy-admin' => '30,1',
     ];
 
     public function register(): void
@@ -257,6 +333,235 @@ final class FormBuilderServiceProvider extends ServiceProvider
             SpamGuard::class,
             static fn (Application $app): SpamGuard => new SpamGuard(
                 $app->make(SpamManager::class),
+            ),
+        );
+
+        $this->app->scoped(
+            BotCircuitBreaker::class,
+            static function (Application $app): BotCircuitBreaker {
+                $cache = $app->bound('cache.store') ? $app->make('cache.store') : null;
+                $config = $app->bound('config') ? $app->make('config') : null;
+
+                return new BotCircuitBreaker(
+                    container: $app,
+                    cache: $cache instanceof CacheRepository ? $cache : null,
+                    config: $config instanceof ConfigRepository ? $config : null,
+                );
+            },
+        );
+
+        $this->app->scoped(
+            BotStatsRecorder::class,
+            static function (Application $app): BotStatsRecorder {
+                $config = $app->bound('config') ? $app->make('config') : null;
+
+                return new BotStatsRecorder(
+                    container: $app,
+                    config: $config instanceof ConfigRepository ? $config : null,
+                );
+            },
+        );
+
+        $this->app->scoped(
+            BotDetectionManager::class,
+            static fn (Application $app): BotDetectionManager => new BotDetectionManager(
+                container: $app,
+                circuitBreaker: $app->make(BotCircuitBreaker::class),
+            ),
+        );
+
+        $this->app->scoped(
+            BotDetectionGuard::class,
+            static function (Application $app): BotDetectionGuard {
+                $guard = new BotDetectionGuard(
+                    manager: $app->make(BotDetectionManager::class),
+                    statsRecorder: $app->make(BotStatsRecorder::class),
+                    container: $app,
+                );
+
+                $guard->setStackResolver(static function (string $formClass, string $formKey, string $endpoint) use ($app): ?BotDetectionStack {
+                    if (class_exists($formClass) && is_subclass_of($formClass, AbstractForm::class)) {
+                        $reflection = new \ReflectionClass($formClass);
+                        $constructor = $reflection->getConstructor();
+                        if ($reflection->isInstantiable() && ! $reflection->isAnonymous() && ($constructor === null || $constructor->getNumberOfRequiredParameters() === 0)) {
+                            $form = $app->make($formClass);
+                            $config = $form->getConfig();
+                            if ($config->isBotDetectionDisabled()) {
+                                return null;
+                            }
+
+                            $stack = $config->getBotDetectionStack();
+                            if ($stack !== null) {
+                                return $stack;
+                            }
+                        }
+                    }
+
+                    $cfg = $app->bound('config') ? $app->make('config') : null;
+                    if ($cfg instanceof ConfigRepository && $cfg->get('form-builder.bot_detection.apply_by_default', false) === true) {
+                        return BotDetectionStack::make();
+                    }
+
+                    return null;
+                });
+
+                return $guard;
+            },
+        );
+
+        $this->app->scoped(
+            InvitationManager::class,
+            static function (Application $app): InvitationManager {
+                $config = $app->bound('config') ? $app->make('config') : null;
+
+                return new InvitationManager(
+                    config: $config instanceof ConfigRepository ? $config : null,
+                );
+            },
+        );
+
+        $this->app->scoped(
+            SmsManager::class,
+            static fn (Application $app): SmsManager => new SmsManager($app),
+        );
+
+        $this->app->scoped(
+            VerificationManager::class,
+            static fn (Application $app): VerificationManager => new VerificationManager($app),
+        );
+
+        $this->app->scoped(
+            VerificationService::class,
+            static function (Application $app): VerificationService {
+                $config = $app->bound('config') ? $app->make('config') : null;
+
+                return new VerificationService(
+                    manager: $app->make(VerificationManager::class),
+                    config: $config instanceof ConfigRepository ? $config : null,
+                );
+            },
+        );
+
+        $this->app->scoped(
+            ModerationManager::class,
+            static fn (Application $app): ModerationManager => new ModerationManager($app),
+        );
+
+        $this->app->scoped(
+            ModerationService::class,
+            static fn (Application $app): ModerationService => new ModerationService(
+                manager: $app->make(ModerationManager::class),
+                container: $app,
+            ),
+        );
+
+        $this->app->scoped(
+            DuplicateDetectionService::class,
+            static fn (Application $app): DuplicateDetectionService => new DuplicateDetectionService($app),
+        );
+
+        $this->app->scoped(
+            SubjectNormalizer::class,
+            static fn (Application $app): SubjectNormalizer => new SubjectNormalizer($app),
+        );
+
+        $this->app->scoped(
+            SubjectIndex::class,
+            static fn (): SubjectIndex => new SubjectIndex,
+        );
+
+        $this->app->scoped(
+            SubjectIndexer::class,
+            static fn (Application $app): SubjectIndexer => new SubjectIndexer(
+                normalizer: $app->make(SubjectNormalizer::class),
+                container: $app,
+            ),
+        );
+
+        $this->app->scoped(
+            PrivacyDefaultsResolver::class,
+            static fn (Application $app): PrivacyDefaultsResolver => new PrivacyDefaultsResolver($app),
+        );
+
+        $this->app->scoped(
+            LegalHoldService::class,
+            static fn (Application $app): LegalHoldService => new LegalHoldService(
+                normalizer: $app->make(SubjectNormalizer::class),
+                container: $app,
+            ),
+        );
+
+        $this->app->scoped(
+            MaskTokenService::class,
+            static fn (Application $app): MaskTokenService => new MaskTokenService($app),
+        );
+
+        $this->app->scoped(
+            MaskedValueResolver::class,
+            static fn (Application $app): MaskedValueResolver => new MaskedValueResolver(
+                tokens: $app->make(MaskTokenService::class),
+            ),
+        );
+
+        $this->app->scoped(
+            RevealService::class,
+            static fn (Application $app): RevealService => new RevealService(
+                tokens: $app->make(MaskTokenService::class),
+                container: $app,
+            ),
+        );
+
+        // Register all 14 built-in privacy resources inside the singleton PrivacyManager factory
+        // so resource registrations and custom categories survive Octane scoped resets while
+        // individual resources resolve request-scoped drivers and normalizers dynamically.
+        $this->app->singleton(
+            PrivacyManager::class,
+            static function (Application $app): PrivacyManager {
+                $privacy = new PrivacyManager($app);
+                $archive = $app->make(SchemaArchiveContract::class);
+
+                $resources = [
+                    new SubmissionsPrivacyResource(schemaArchive: $archive, container: $app),
+                    new DraftsPrivacyResource(container: $app),
+                    new AutosavesPrivacyResource(container: $app),
+                    new RevisionsPrivacyResource(container: $app),
+                    new ConsentSnapshotsPrivacyResource(container: $app),
+                    new PartialSubmissionsPrivacyResource(container: $app),
+                    new ReviewCommentsPrivacyResource(container: $app),
+                    new DraftHandoffsPrivacyResource(container: $app),
+                    new TempUploadsPrivacyResource(container: $app),
+                    new InvitationsPrivacyResource(container: $app),
+                    new SubmissionClaimsPrivacyResource(container: $app),
+                    new VerificationsPrivacyResource(container: $app),
+                    new FieldAccessLogsPrivacyResource(container: $app),
+                    new DsrRequestsPrivacyResource(container: $app),
+                ];
+
+                foreach ($resources as $resource) {
+                    $privacy->registerResource($resource);
+                }
+
+                return $privacy;
+            },
+        );
+
+        $this->app->scoped(
+            RetentionRunner::class,
+            static fn (Application $app): RetentionRunner => new RetentionRunner(
+                privacy: $app->make(PrivacyManager::class),
+                legalHolds: $app->make(LegalHoldService::class),
+                container: $app,
+            ),
+        );
+
+        $this->app->scoped(
+            DsrService::class,
+            static fn (Application $app): DsrService => new DsrService(
+                privacy: $app->make(PrivacyManager::class),
+                normalizer: $app->make(SubjectNormalizer::class),
+                index: $app->make(SubjectIndex::class),
+                legalHolds: $app->make(LegalHoldService::class),
+                container: $app,
             ),
         );
 
@@ -736,10 +1041,13 @@ final class FormBuilderServiceProvider extends ServiceProvider
             $this->app->make(PluginRegistry::class)->freeze();
         });
 
+        $this->registerMiddlewareAliases();
         $this->loadRoutesFrom(__DIR__.'/../routes/form-builder.php');
         $this->loadTranslationsFrom(__DIR__.'/../lang', 'form-builder');
 
         $this->registerRateLimiters();
+        $this->registerEventListeners();
+        $this->registerExceptionRenderables();
 
         if ($this->app->runningInConsole()) {
             $timestamp = time();
@@ -765,7 +1073,21 @@ final class FormBuilderServiceProvider extends ServiceProvider
                 __DIR__.'/../database/migrations/create_form_schema_versions_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 13).'_create_form_schema_versions_table.php'),
                 __DIR__.'/../database/migrations/create_form_temp_uploads_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 14).'_create_form_temp_uploads_table.php'),
                 __DIR__.'/../database/migrations/add_edition_columns_to_form_base_tables.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 15).'_add_edition_columns_to_form_base_tables.php'),
+                __DIR__.'/../database/migrations/create_form_bot_detection_stats_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 16).'_create_form_bot_detection_stats_table.php'),
+                __DIR__.'/../database/migrations/create_form_invitations_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 17).'_create_form_invitations_table.php'),
+                __DIR__.'/../database/migrations/create_form_submission_claims_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 18).'_create_form_submission_claims_table.php'),
+                __DIR__.'/../database/migrations/create_form_verifications_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 19).'_create_form_verifications_table.php'),
+                __DIR__.'/../database/migrations/create_form_subject_index_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 20).'_create_form_subject_index_table.php'),
+                __DIR__.'/../database/migrations/create_form_legal_holds_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 21).'_create_form_legal_holds_table.php'),
+                __DIR__.'/../database/migrations/create_form_retention_runs_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 22).'_create_form_retention_runs_table.php'),
+                __DIR__.'/../database/migrations/create_form_retention_actions_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 23).'_create_form_retention_actions_table.php'),
+                __DIR__.'/../database/migrations/create_form_dsr_requests_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 24).'_create_form_dsr_requests_table.php'),
+                __DIR__.'/../database/migrations/create_form_field_access_logs_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 25).'_create_form_field_access_logs_table.php'),
             ], 'form-builder-migrations');
+
+            $this->publishes([
+                __DIR__.'/../resources/moderation/wordlists' => $this->app->resourcePath('form-builder/moderation/wordlists'),
+            ], 'form-builder-moderation');
 
             $this->publishes([
                 __DIR__.'/../lang' => $this->app->langPath('vendor/form-builder'),
@@ -776,19 +1098,30 @@ final class FormBuilderServiceProvider extends ServiceProvider
             ], 'form-builder-stubs');
 
             $this->commands([
+                ApplyRetentionCommand::class,
                 ArchiveSchemasCommand::class,
+                BotStatsCommand::class,
+                CheckBotDetectionCommand::class,
                 CheckFormsCommand::class,
                 ExportSchemaCommand::class,
                 GenerateTypesCommand::class,
+                HashPasswordCommand::class,
                 MakeFormCommand::class,
                 MakeFormFieldCommand::class,
                 MakeOptionProviderCommand::class,
                 McpManifestCommand::class,
+                PrivacyDsrOverdueCommand::class,
+                PrivacyEraseCommand::class,
+                PrivacyExportCommand::class,
+                PrivacyMapCommand::class,
+                PrivacyReindexCommand::class,
+                PruneBotStatsCommand::class,
                 PruneDraftsCommand::class,
                 PruneSchemaVersionsCommand::class,
                 PruneSubmissionsCommand::class,
                 PruneTelemetryCommand::class,
                 PruneUploadsCommand::class,
+                PruneVerificationsCommand::class,
                 PublishComponentCommand::class,
                 QuarantineCommand::class,
                 ScannerHealthCommand::class,
@@ -821,6 +1154,178 @@ final class FormBuilderServiceProvider extends ServiceProvider
 
         $pluginRegistry->registerAll($registry);
         $pluginRegistry->bootAll($registry);
+    }
+
+    private function registerMiddlewareAliases(): void
+    {
+        if (! $this->app->bound('router')) {
+            return;
+        }
+
+        $router = $this->app->make('router');
+        $router->aliasMiddleware('form-builder.bot', VerifyBotDetection::class);
+        $router->aliasMiddleware('form-builder.invitation', HandleFormInvitation::class);
+    }
+
+    private function registerEventListeners(): void
+    {
+        $app = $this->app;
+
+        Event::listen(SubmissionDeleted::class, static function (SubmissionDeleted $event) use ($app): void {
+            $submission = $event->submission;
+            OnePerEmailConstraint::releaseForSubmission($submission->id);
+
+            if ($app->bound(SubjectIndexer::class)) {
+                $app->make(SubjectIndexer::class)->deleteForRecord(
+                    SubmissionsPrivacyResource::RESOURCE_NAME,
+                    $submission->id,
+                    $submission->tenant_id,
+                );
+            }
+        });
+
+        Event::listen(SubmissionReceived::class, static function (SubmissionReceived $event) use ($app): void {
+            if (! $app->bound(SubjectIndexer::class) || ! $app->bound(FormBuilderRegistry::class)) {
+                return;
+            }
+
+            $submission = $event->submission;
+            $rawPayload = $submission->payload;
+            /** @var array<string, mixed> $values */
+            $values = is_array($rawPayload) ? $rawPayload : [];
+
+            $extra = [];
+            if (is_string($submission->guest_email) && trim($submission->guest_email) !== '') {
+                $extra[] = [
+                    'type' => SubjectIdentifierType::Email->value,
+                    'value' => $submission->guest_email,
+                    'fieldPath' => null,
+                    'role' => 'subject',
+                ];
+            }
+
+            $nodes = [];
+            $registry = $app->make(FormBuilderRegistry::class);
+            if ($submission->form_class !== null && class_exists($submission->form_class) && is_subclass_of($submission->form_class, AbstractForm::class)) {
+                $form = $app->make($submission->form_class);
+                if ($form instanceof AbstractForm) {
+                    $nodes = $form->resolvedSchema();
+                }
+            } elseif ($submission->form_key !== '' && $registry->hasForm($submission->form_key)) {
+                $nodes = $registry->resolve($submission->form_key)->resolvedSchema();
+            }
+
+            $indexMentions = $app->bound('config')
+                && $app->make('config')->get('form-builder.privacy.dsr.index_mentions', false) === true;
+
+            if ($extra === [] && ! self::schemaHasIndexableFields($nodes, $indexMentions)) {
+                return;
+            }
+
+            $app->make(SubjectIndexer::class)->indexPayload(
+                resource: SubmissionsPrivacyResource::RESOURCE_NAME,
+                recordId: $submission->id,
+                tenantId: $submission->tenant_id,
+                nodes: $nodes,
+                values: $values,
+                extraIdentifiers: $extra,
+            );
+        });
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
+     */
+    private static function schemaHasIndexableFields(array $nodes, bool $indexMentions): bool
+    {
+        foreach ($nodes as $node) {
+            if ($node instanceof ContainerContract) {
+                if (self::schemaHasIndexableFields($node->getChildren(), $indexMentions)) {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if ($node instanceof AbstractField) {
+                if ($node->isSubjectIdentifier()) {
+                    return true;
+                }
+
+                if ($indexMentions && $node instanceof RichText && $node->getMentionsProvider() !== null) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private function registerExceptionRenderables(): void
+    {
+        if (! $this->app->bound(ExceptionHandler::class)) {
+            return;
+        }
+
+        /** @var ExceptionHandler $handler */
+        $handler = $this->app->make(ExceptionHandler::class);
+        if (! method_exists($handler, 'renderable')) {
+            return;
+        }
+
+        $handler->renderable(static function (TokenMismatchException $exception, Request $request): ?JsonResponse {
+            if ($request->header('X-Form-Builder') !== '1') {
+                return null;
+            }
+
+            return self::csrfMismatchJsonResponse();
+        });
+
+        // Laravel's Handler::prepareException() wraps TokenMismatchException in HttpException(419).
+        $handler->renderable(static function (HttpExceptionInterface $exception, Request $request): ?JsonResponse {
+            if ($request->header('X-Form-Builder') !== '1' || $exception->getStatusCode() !== 419) {
+                return null;
+            }
+
+            return self::csrfMismatchJsonResponse();
+        });
+
+        $handler->renderable(static function (AuthenticationException $exception, Request $request): ?JsonResponse {
+            if ($request->header('X-Form-Builder') !== '1') {
+                return null;
+            }
+
+            $key = 'form-builder::form-builder.errors.unauthenticated';
+            $translated = trans($key);
+            $message = is_string($translated) && $translated !== '' && $translated !== $key
+                ? $translated
+                : 'Your session has expired. Please sign in again.';
+
+            return new JsonResponse([
+                'error' => FormErrorCode::Unauthenticated->value,
+                'code' => FormErrorCode::Unauthenticated->value,
+                'message' => $message,
+            ], Response::HTTP_UNAUTHORIZED, [
+                'Cache-Control' => 'no-store',
+            ]);
+        });
+    }
+
+    private static function csrfMismatchJsonResponse(): JsonResponse
+    {
+        $key = 'form-builder::form-builder.errors.csrf_token_mismatch';
+        $translated = trans($key);
+        $message = is_string($translated) && $translated !== '' && $translated !== $key
+            ? $translated
+            : 'Your session has expired. Please refresh and try again.';
+
+        return new JsonResponse([
+            'error' => 'csrf_token_mismatch',
+            'code' => 'csrf_token_mismatch',
+            'message' => $message,
+        ], 419, [
+            'Cache-Control' => 'no-store',
+        ]);
     }
 
     private function registerRateLimiters(): void

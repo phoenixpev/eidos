@@ -103,6 +103,36 @@ abstract class TestCase extends OrchestraTestCase
         $editionColumnsMigration = require __DIR__.'/../database/migrations/add_edition_columns_to_form_base_tables.php.stub';
         $editionColumnsMigration->up();
 
+        $botStatsMigration = require __DIR__.'/../database/migrations/create_form_bot_detection_stats_table.php.stub';
+        $botStatsMigration->up();
+
+        $invitationsMigration = require __DIR__.'/../database/migrations/create_form_invitations_table.php.stub';
+        $invitationsMigration->up();
+
+        $claimsMigration = require __DIR__.'/../database/migrations/create_form_submission_claims_table.php.stub';
+        $claimsMigration->up();
+
+        $verificationsMigration = require __DIR__.'/../database/migrations/create_form_verifications_table.php.stub';
+        $verificationsMigration->up();
+
+        $subjectIndexMigration = require __DIR__.'/../database/migrations/create_form_subject_index_table.php.stub';
+        $subjectIndexMigration->up();
+
+        $legalHoldsMigration = require __DIR__.'/../database/migrations/create_form_legal_holds_table.php.stub';
+        $legalHoldsMigration->up();
+
+        $retentionRunsMigration = require __DIR__.'/../database/migrations/create_form_retention_runs_table.php.stub';
+        $retentionRunsMigration->up();
+
+        $retentionActionsMigration = require __DIR__.'/../database/migrations/create_form_retention_actions_table.php.stub';
+        $retentionActionsMigration->up();
+
+        $dsrRequestsMigration = require __DIR__.'/../database/migrations/create_form_dsr_requests_table.php.stub';
+        $dsrRequestsMigration->up();
+
+        $fieldAccessLogsMigration = require __DIR__.'/../database/migrations/create_form_field_access_logs_table.php.stub';
+        $fieldAccessLogsMigration->up();
+
         $this->createFixtureTables();
     }
 

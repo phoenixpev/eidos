@@ -6,7 +6,9 @@ namespace Eidos\Forms\Facades;
 
 use Closure;
 use DateTimeInterface;
+use Eidos\Forms\Access\InvitationManager;
 use Eidos\Forms\Actions\AbstractAction;
+use Eidos\Forms\BotDetection\BotDetectionGuard;
 use Eidos\Forms\Contracts\AutosaveDriverContract;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\DestinationDriverContract;
@@ -15,20 +17,28 @@ use Eidos\Forms\Contracts\FormPluginContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\OptionProviderContract;
 use Eidos\Forms\Drivers\Autosave\AutosaveManager;
+use Eidos\Forms\Drivers\BotDetection\BotDetectionManager;
 use Eidos\Forms\Drivers\Destination\DestinationManager;
 use Eidos\Forms\Drivers\Draft\DraftManager;
 use Eidos\Forms\Drivers\Draft\DraftRecord;
+use Eidos\Forms\Drivers\Moderation\ModerationManager;
 use Eidos\Forms\Drivers\Pdf\PdfManager;
 use Eidos\Forms\Drivers\Schema\SchemaManager;
+use Eidos\Forms\Drivers\Sms\SmsManager;
 use Eidos\Forms\Drivers\Spam\SpamManager;
 use Eidos\Forms\Drivers\Telemetry\TelemetryManager;
+use Eidos\Forms\Duplicates\DuplicateDetectionService;
 use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
+use Eidos\Forms\Moderation\ModerationService;
 use Eidos\Forms\Persistence\Media\MediaAdapterManager;
 use Eidos\Forms\Plugins\PluginRegistry;
+use Eidos\Forms\Privacy\PrivacyManager;
 use Eidos\Forms\Scanning\FileScannerManager;
 use Eidos\Forms\Submissions\SubmissionQuery;
 use Eidos\Forms\Testing\TestableForm;
+use Eidos\Forms\Verification\VerificationManager;
+use Eidos\Forms\Verification\VerificationService;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Facade;
@@ -70,6 +80,17 @@ use Illuminate\Support\Facades\Facade;
  * @method static array<string, Closure> getFileScanners()
  * @method static SchemaManager schemaManager()
  * @method static SpamManager spamManager()
+ * @method static BotDetectionManager botDetectionManager()
+ * @method static BotDetectionGuard botDetectionGuard()
+ * @method static InvitationManager invitationManager()
+ * @method static SmsManager smsManager()
+ * @method static VerificationManager verificationManager()
+ * @method static VerificationService verificationService()
+ * @method static VerificationService fakeVerification()
+ * @method static ModerationManager moderationManager()
+ * @method static ModerationService moderationService()
+ * @method static DuplicateDetectionService duplicateDetectionService()
+ * @method static PrivacyManager privacyManager()
  * @method static PdfManager pdfManager()
  * @method static TelemetryManager telemetryManager()
  * @method static MediaAdapterManager mediaAdapterManager()

@@ -655,7 +655,7 @@ final class TestableForm
                 $this->response = null;
             } finally {
                 $this->capturingEvents = false;
-                if ($restoreBotFake && $botManager !== null) {
+                if ($restoreBotFake) {
                     $botManager->clearFake();
                 }
             }
@@ -2157,7 +2157,7 @@ final class TestableForm
     {
         $meta = $this->capturedBotMeta();
         $degraded = $this->lastBotDegraded !== null
-            || ($this->lastBotVerdict?->degraded ?? false)
+            || ($this->lastBotVerdict->degraded ?? false)
             || (($meta['degraded'] ?? false) === true);
 
         Assert::assertTrue($degraded, 'Expected bot detection to be degraded, but no degraded verdict or event was captured.');
@@ -2312,7 +2312,7 @@ final class TestableForm
         );
 
         if ($reason !== null) {
-            $actualReason = is_array($access) && isset($access['reason']) && is_string($access['reason'])
+            $actualReason = isset($access['reason']) && is_string($access['reason'])
                 ? $access['reason']
                 : null;
             Assert::assertSame(
@@ -2524,7 +2524,7 @@ final class TestableForm
 
         $found = $this->locateFieldInSchema($field);
         $verification = is_array($found['node']['verification'] ?? null) ? $found['node']['verification'] : null;
-        if (is_array($verification) && isset($verification['preverified']) && $verification['preverified'] !== null) {
+        if (is_array($verification) && isset($verification['preverified'])) {
             return $this;
         }
 
@@ -2735,7 +2735,7 @@ final class TestableForm
         Assert::assertSame(
             $expected,
             $actual,
-            "Expected field [{$path}] sensitivity [{$expected->value}], got [".($actual?->value ?? 'null').'].',
+            "Expected field [{$path}] sensitivity [{$expected->value}], got [".($actual->value ?? 'null').'].',
         );
 
         return $this;

@@ -6,7 +6,6 @@ namespace Eidos\Forms\Http\Controllers\Admin;
 
 use Eidos\Forms\Exceptions\InvalidPrivacyStateException;
 use Eidos\Forms\Exceptions\InvalidTenantContextException;
-use Eidos\Forms\Privacy\Models\FormRetentionAction;
 use Eidos\Forms\Privacy\Models\FormRetentionRun;
 use Eidos\Forms\Privacy\Retention\RetentionRunner;
 use Eidos\Forms\Support\FormErrorCode;
@@ -74,9 +73,7 @@ final class PrivacyRetentionController
 
         $data = [];
         foreach ($paginator->items() as $item) {
-            if ($item instanceof FormRetentionRun) {
-                $data[] = $this->serializeRun($item, includeActions: false);
-            }
+            $data[] = $this->serializeRun($item, includeActions: false);
         }
 
         return new JsonResponse([
@@ -283,21 +280,19 @@ final class PrivacyRetentionController
         if ($includeActions) {
             $actions = [];
             foreach ($run->actions as $action) {
-                if ($action instanceof FormRetentionAction) {
-                    $actions[] = [
-                        'id' => $action->id,
-                        'resource' => $action->resource,
-                        'form_key' => $action->form_key,
-                        'action' => $action->action,
-                        'policy_source' => $action->policy_source,
-                        'policy_key' => $action->policy_key,
-                        'field_paths' => $action->field_paths,
-                        'record_count' => $action->record_count,
-                        'record_ids' => $action->record_ids,
-                        'files_deleted' => $action->files_deleted,
-                        'file_errors' => $action->file_errors,
-                    ];
-                }
+                $actions[] = [
+                    'id' => $action->id,
+                    'resource' => $action->resource,
+                    'form_key' => $action->form_key,
+                    'action' => $action->action,
+                    'policy_source' => $action->policy_source,
+                    'policy_key' => $action->policy_key,
+                    'field_paths' => $action->field_paths,
+                    'record_count' => $action->record_count,
+                    'record_ids' => $action->record_ids,
+                    'files_deleted' => $action->files_deleted,
+                    'file_errors' => $action->file_errors,
+                ];
             }
             $payload['actions'] = $actions;
         }

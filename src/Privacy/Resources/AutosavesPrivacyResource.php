@@ -58,7 +58,7 @@ final class AutosavesPrivacyResource implements RetainableResourceContract, Subj
         return self::RESOURCE_NAME;
     }
 
-    public function defaultPolicy(): ?RetentionPolicy
+    public function defaultPolicy(): RetentionPolicy
     {
         $ttlHours = 72;
         if ($this->container->bound('config')) {
@@ -274,7 +274,7 @@ final class AutosavesPrivacyResource implements RetainableResourceContract, Subj
                 }
             }
 
-            if ($includeDriverOwnerRef && $ownerKey !== null) {
+            if ($includeDriverOwnerRef) {
                 yield new PrivacyRecordRef(
                     resource: self::RESOURCE_NAME,
                     recordId: self::OWNER_REF_PREFIX.$ownerKey,

@@ -4,8 +4,16 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Fields;
 
+use Eidos\Forms\Fields\Traits\HasDuplicateCheck;
+use Eidos\Forms\Fields\Traits\HasModeration;
+use Eidos\Forms\Fields\Traits\HasVerification;
+
 class TextInput extends AbstractField
 {
+    use HasDuplicateCheck;
+    use HasModeration;
+    use HasVerification;
+
     protected string $type = 'text';
 
     protected ?int $minLength = null;

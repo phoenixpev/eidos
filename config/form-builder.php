@@ -157,6 +157,15 @@ return [
             'mcp' => '60,1',
             'context-refresh' => '30,1',
             'admin' => '60,1',
+            'bot-verify' => '30,1',
+            'access-unlock' => '10,1',
+            'invitation-resend' => '5,1',
+            'verification-send' => '5,1',
+            'verification-confirm' => '20,1',
+            'duplicates' => '30,1',
+            'session-keepalive' => '6,1',
+            'reveal' => '20,1',
+            'privacy-admin' => '30,1',
         ],
     ],
 
@@ -241,6 +250,9 @@ return [
         // Optional Inertia page component name for GET /_form-builder/playground browser visits (e.g. 'Playground').
         // When null, PlaygroundController serves a self-contained HTML summary (or JSON for Accept: application/json).
         'playground_inertia_component' => null,
+
+        // When true, Debug Inspector may display PII values outside production (always suppressed in production).
+        'inspector_show_pii' => false,
     ],
 
     'plugins' => [],
@@ -261,6 +273,264 @@ return [
     'features' => [
         'resolver' => PennantFeatureFlagResolver::class,
         'flags' => [],
+    ],
+
+    'bot_detection' => [
+        'enabled' => (bool) env('FORM_BUILDER_BOT_DETECTION_ENABLED', true),
+        'apply_by_default' => false,
+        'default' => env('FORM_BUILDER_BOT_DEFAULT', 'honeypot'),
+        'strategy' => 'any_fails', // 'any_fails' | 'score_weighted'
+        'fail_mode' => 'closed', // 'closed' (default) | 'open' — Misconfigured ALWAYS fails closed
+        'on_low_score' => 'block', // 'block' | 'challenge' | 'flag'
+        'observe_only' => false,
+        'step_up' => null,
+        'step_up_max_attempts' => 3,
+        'score_weighted' => [
+            'block_below' => 0.3,
+            'challenge_below' => 0.5,
+        ],
+        'endpoints' => [
+            'submit' => 'token',
+            'verify' => 'token',
+            'drafts' => 'clearance',
+            'autosave' => 'clearance',
+            'uploads' => 'clearance',
+            'options' => 'off',
+            'submission_lookup' => 'token',
+            'guest_resume' => 'token',
+            'otp_send' => 'token',
+            'access_unlock' => 'token',
+            'invitation_resend' => 'token',
+            'address' => 'clearance',
+            'payments' => 'token',
+            'capacity_hold' => 'clearance',
+            'quiz_attempt' => 'token',
+        ],
+        'clearance' => [
+            'ttl_seconds' => 900,
+        ],
+        'circuit_breaker' => [
+            'enabled' => true,
+            'failures' => 5,
+            'window_seconds' => 60,
+            'cooldown_seconds' => 30,
+        ],
+        'escalation' => [
+            'enabled' => false,
+            'max_blocks' => 5,
+            'decay_seconds' => 600,
+            'then' => 'challenge',
+        ],
+        'payload' => [
+            'max_bytes' => 8192,
+            'max_token_length' => 4096,
+        ],
+        'http' => [
+            'timeout_seconds' => 5,
+            'connect_timeout_seconds' => 3,
+        ],
+        'client' => [
+            'load' => 'interaction', // 'eager' | 'interaction' | 'submit'
+            'timeout_ms' => 8000,
+        ],
+        'consent' => [
+            'required' => false,
+            'category' => 'functional',
+        ],
+        'skip' => [
+            'authenticated' => false,
+            'abilities' => [],
+            'trusted_ips' => [],
+            'rules' => [],
+        ],
+        'telemetry' => [
+            'stats' => false,
+            'table' => 'form_bot_detection_stats',
+            'retention_days' => 90,
+            'log_channel' => null,
+        ],
+        'detectors' => [
+            'honeypot' => [
+                'driver' => 'honeypot',
+                'field_name' => '_fb_hp_website',
+                'min_fill_seconds' => 2,
+                'max_age_seconds' => 14400,
+                'js_proof' => [
+                    'enabled' => false,
+                    'difficulty' => 3,
+                ],
+            ],
+            'null' => [
+                'driver' => 'null',
+            ],
+            'recaptcha' => [
+                'driver' => 'recaptcha',
+                'version' => 'v3', // 'v3' | 'v2_checkbox' | 'v2_invisible' | 'enterprise'
+                'site_key' => env('FORM_BUILDER_RECAPTCHA_SITE_KEY'),
+                'secret_key' => env('FORM_BUILDER_RECAPTCHA_SECRET_KEY'),
+                'min_score' => 0.5,
+                'disclosure' => 'auto', // 'auto' | 'always'
+            ],
+            'turnstile' => [
+                'driver' => 'turnstile',
+                'site_key' => env('FORM_BUILDER_TURNSTILE_SITE_KEY'),
+                'secret_key' => env('FORM_BUILDER_TURNSTILE_SECRET_KEY'),
+            ],
+            'hcaptcha' => [
+                'driver' => 'hcaptcha',
+                'site_key' => env('FORM_BUILDER_HCAPTCHA_SITE_KEY'),
+                'secret_key' => env('FORM_BUILDER_HCAPTCHA_SECRET_KEY'),
+                'min_score' => 0.5,
+            ],
+        ],
+    ],
+
+    'access' => [
+        'invitations' => [
+            'table' => 'form_invitations',
+            'expires_after_days' => 14,
+            'max_submissions' => 1,
+            'max_sends' => 5,
+            'resend_cooldown_seconds' => 60,
+            'notification' => null,
+            'queue' => env('FORM_BUILDER_INVITATIONS_QUEUE'),
+        ],
+        'one_per_email' => [
+            'table' => 'form_submission_claims',
+        ],
+    ],
+
+    'verification' => [
+        'table' => 'form_verifications',
+        'code_length' => 6,
+        'ttl_minutes' => 10,
+        'max_attempts' => 5,
+        'max_sends' => 5,
+        'cooldowns' => [30, 60, 120, 300],
+        'reuse_window_minutes' => 30,
+        'prune_unconsumed_hours' => 24,
+        'queue' => env('FORM_BUILDER_VERIFICATION_QUEUE'),
+        'limits' => [
+            'per_form_per_minute' => 60,
+            'per_ip_per_hour' => 20,
+            'per_target_per_day' => 10,
+        ],
+        'email' => [
+            'notification' => null,
+        ],
+        'sms' => [
+            'driver' => env('FORM_BUILDER_SMS_DRIVER', 'log'), // 'log' | 'null' | 'twilio' | 'notification' | 'fake'
+            'allowed_countries' => [],
+            'webotp' => true,
+            'drivers' => [
+                'log' => [
+                    'channel' => null,
+                ],
+                'notification' => [
+                    'channel' => '',
+                ],
+                'twilio' => [
+                    'sid' => env('TWILIO_ACCOUNT_SID', ''),
+                    'token' => env('TWILIO_AUTH_TOKEN', ''),
+                    'from' => env('TWILIO_FROM'),
+                    'messaging_service_sid' => env('TWILIO_MESSAGING_SERVICE_SID'),
+                    'timeout_ms' => 5000,
+                ],
+            ],
+        ],
+    ],
+
+    'moderation' => [
+        'enabled' => true,
+        'default_using' => ['wordlist'],
+        'on_error' => 'allow', // 'allow' | 'flag' | 'block'
+        'max_chars' => 20000,
+        'cache_ttl' => 300,
+        'redaction_placeholder' => '[removed]',
+        'reveal_matches' => false,
+        'remote_excludes' => [
+            'encrypted',
+            'sensitive',
+            'redacted',
+            'sensitivity:special',
+            'pii:credential',
+            'pii:credentials',
+            'pii:financial',
+            'pii:government_id',
+        ],
+        'drivers' => [
+            'wordlist' => [
+                'path' => null,
+                'allowlist' => [],
+            ],
+            'openai' => [
+                'api_key' => env('OPENAI_API_KEY'),
+                'model' => 'omni-moderation-latest',
+                'timeout_ms' => 3000,
+            ],
+        ],
+    ],
+
+    'duplicates' => [
+        'cache_ttl' => 60,
+        'max_candidates' => 200,
+        'queue' => env('FORM_BUILDER_DUPLICATES_QUEUE'),
+    ],
+
+    'session_recovery' => [
+        'login_url' => null,
+        'reauth_mode' => 'popup', // 'popup' | 'modal' | 'redirect' | 'none'
+        'idle_warning_seconds' => 120,
+    ],
+
+    'privacy' => [
+        'pii' => [
+            'defaults' => [],
+            'categories' => [],
+        ],
+        'retention' => [
+            'enabled' => false,
+            'runs_table' => 'form_retention_runs',
+            'actions_table' => 'form_retention_actions',
+            'chunk' => 500,
+            'max_seconds' => null,
+            'anonymiser' => null,
+            'tables' => [],
+            'categories' => [],
+        ],
+        'legal_holds' => [
+            'table' => 'form_legal_holds',
+        ],
+        'dsr' => [
+            'table' => 'form_dsr_requests',
+            'response_days' => 30,
+            'dry_run_valid_minutes' => 1440,
+            'require_second_approver' => false,
+            'consent_snapshots_on_erasure' => 'anonymise', // 'anonymise' | 'delete'
+            'index_mentions' => false,
+            'clear_identifiers_after_days' => 30,
+            'export_disk' => env('FORM_BUILDER_DSR_EXPORT_DISK', 'local'),
+            'export_ttl_days' => 7,
+            'zip_encryption' => 'aes256',
+        ],
+        'blind_index' => [
+            'table' => 'form_subject_index',
+            'key' => env('FORM_BUILDER_BLIND_INDEX_KEY'),
+        ],
+        'access_log' => [
+            'enabled' => true,
+            'table' => 'form_field_access_logs',
+            'retention_days' => 365,
+            'ip_hash' => true,
+            'store_user_agent' => true,
+            'show_reason_to_auditors' => true,
+        ],
+        'masking' => [
+            'default_ability' => 'form-builder.reveal',
+            'default_remask_seconds' => 30,
+            'max_extensions' => 3,
+            'reason_min_length' => 10,
+        ],
     ],
 
     'spam' => [

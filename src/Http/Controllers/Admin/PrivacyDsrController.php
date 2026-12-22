@@ -96,9 +96,7 @@ final class PrivacyDsrController
 
         $data = [];
         foreach ($paginator->items() as $item) {
-            if ($item instanceof FormDsrRequest) {
-                $data[] = $this->serializeRequest($item, includePlan: false);
-            }
+            $data[] = $this->serializeRequest($item, includePlan: false);
         }
 
         return new JsonResponse([

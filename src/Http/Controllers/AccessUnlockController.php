@@ -218,12 +218,6 @@ final class AccessUnlockController
                 $exception->statusCode,
                 $this->responseHeaders($request),
             );
-        } catch (FormBuilderException $exception) {
-            return new JsonResponse(
-                $exception->toArray(),
-                $exception->statusCode,
-                $this->responseHeaders($request),
-            );
         }
 
         if ($result->allowed()) {

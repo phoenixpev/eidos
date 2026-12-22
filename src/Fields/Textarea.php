@@ -4,8 +4,12 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Fields;
 
+use Eidos\Forms\Fields\Traits\HasModeration;
+
 class Textarea extends AbstractField
 {
+    use HasModeration;
+
     protected int $rows = 4;
 
     protected ?int $cols = null;

@@ -65,7 +65,30 @@ return [
         'infected' => 'This file was blocked because a threat was detected.',
     ],
 
+    'access' => [
+        'locked' => 'This form is currently locked.',
+        'invitation_resend_disabled' => 'Self-service invitation resend is not enabled for this form.',
+        'invitation_resent' => "If that address is on the invitation list, we've sent a new link.",
+    ],
+
+    'bot_detection' => [
+        'blocked' => 'Bot verification failed. Please try again.',
+        'challenge_required' => 'Additional verification is required to continue.',
+        'expired' => 'Your verification expired. Please try again.',
+        'token_required' => 'Please complete the security check to continue.',
+        'unavailable' => 'Verification service is temporarily unavailable. Please try again shortly.',
+        'unavailable_client' => 'Could not load the security check. Please disable blockers or try again.',
+        'disclosure' => [
+            'recaptcha' => 'This site is protected by reCAPTCHA and the Google Privacy Policy and Terms of Service apply.',
+        ],
+    ],
+
     'errors' => [
+        'unauthenticated' => 'Your session has expired. Please sign in again.',
+        'csrf_token_mismatch' => 'Your session has expired. Please refresh and try again.',
+        'context_user_mismatch' => 'Your account changed while this form was open. Please reload before continuing.',
+        'access_locked' => 'This form is currently locked.',
+        'unknown_field' => 'The requested field could not be found.',
         'invalid_context_token' => 'The form context token is invalid or has expired.',
         'context_token_expired' => 'The form context token has expired and can no longer be refreshed.',
         'preview_token_read_only' => 'Preview tokens are read-only and cannot access this endpoint.',

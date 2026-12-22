@@ -80,9 +80,7 @@ final class PrivacyHoldController
 
         $data = [];
         foreach ($paginator->items() as $item) {
-            if ($item instanceof FormLegalHold) {
-                $data[] = $this->serializeHold($item, includeNotes: $includeNotes);
-            }
+            $data[] = $this->serializeHold($item, includeNotes: $includeNotes);
         }
 
         return new JsonResponse([

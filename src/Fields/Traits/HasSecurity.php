@@ -24,6 +24,7 @@ trait HasSecurity
     {
         $this->encrypted = $encrypted;
         $this->encryptOnModel = $encrypted && $encryptOnModel;
+        $this->markExplicitPrivacyAttribute('encrypted');
 
         return $this;
     }
@@ -41,6 +42,7 @@ trait HasSecurity
     public function redacted(bool $redacted = true): static
     {
         $this->redacted = $redacted;
+        $this->markExplicitPrivacyAttribute('redacted');
 
         return $this;
     }
@@ -53,6 +55,7 @@ trait HasSecurity
     public function sensitive(bool $sensitive = true): static
     {
         $this->sensitive = $sensitive;
+        $this->markExplicitPrivacyAttribute('sensitive');
 
         return $this;
     }
@@ -65,6 +68,7 @@ trait HasSecurity
     public function excludeFromDrafts(bool $exclude = true): static
     {
         $this->excludeFromDrafts = $exclude;
+        $this->markExplicitPrivacyAttribute('excludeFromDrafts');
 
         return $this;
     }
@@ -77,6 +81,7 @@ trait HasSecurity
     public function excludeFromAutosave(bool $exclude = true): static
     {
         $this->excludeFromAutosave = $exclude;
+        $this->markExplicitPrivacyAttribute('excludeFromAutosave');
 
         return $this;
     }

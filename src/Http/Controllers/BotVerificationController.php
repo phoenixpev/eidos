@@ -8,7 +8,6 @@ use Carbon\CarbonImmutable;
 use Eidos\Forms\BotDetection\BotDetectionGuard;
 use Eidos\Forms\BotDetection\BotDetectionStack;
 use Eidos\Forms\Exceptions\BotClearanceRequiredException;
-use Eidos\Forms\Exceptions\FormBuilderException;
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Http\Middleware\RunFormMiddleware;
@@ -92,12 +91,6 @@ final class BotVerificationController
                 contextTtlSeconds: $contextTtl,
             );
         } catch (BotClearanceRequiredException $exception) {
-            return new JsonResponse(
-                $exception->toArray(),
-                $exception->statusCode,
-                $this->responseHeaders($request),
-            );
-        } catch (FormBuilderException $exception) {
             return new JsonResponse(
                 $exception->toArray(),
                 $exception->statusCode,

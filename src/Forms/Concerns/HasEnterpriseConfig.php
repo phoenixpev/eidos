@@ -7,6 +7,9 @@ namespace Eidos\Forms\Forms\Concerns;
 use Closure;
 use DateTimeImmutable;
 use DateTimeInterface;
+use Eidos\Forms\BotDetection\BotDetectionStack;
+use Eidos\Forms\Contracts\FormAccessGateContract;
+use Eidos\Forms\Duplicates\DuplicateCheck;
 use Eidos\Forms\Enums\OversizePolicy;
 use Eidos\Forms\Enums\ScanMode;
 use Eidos\Forms\Forms\Config\AvailabilityConfig;
@@ -15,12 +18,38 @@ use Eidos\Forms\Forms\Config\McpConfig;
 use Eidos\Forms\Forms\Config\PartialCaptureConfig;
 use Eidos\Forms\Forms\Config\SpamConfig;
 use Eidos\Forms\Forms\Config\SubmissionConfig;
+use Eidos\Forms\Privacy\ErasureStrategy;
+use Eidos\Forms\Privacy\LawfulBasis;
+use Eidos\Forms\Privacy\PrivacyConfig;
+use Eidos\Forms\Privacy\Retention\RetentionPolicy;
+use Eidos\Forms\Privacy\SpecialCategoryCondition;
 use Illuminate\Container\Container as IlluminateContainer;
 use InvalidArgumentException;
 
 trait HasEnterpriseConfig
 {
     protected ?SpamConfig $spamConfig = null;
+
+    protected ?BotDetectionStack $botDetectionStack = null;
+
+    protected bool $botDetectionDisabled = false;
+
+    /** @var list<FormAccessGateContract> */
+    protected array $accessGates = [];
+
+    /** @var array<string, mixed> */
+    protected array $moderationDefaults = [];
+
+    /** @var list<DuplicateCheck> */
+    protected array $duplicateChecks = [];
+
+    protected ?PrivacyConfig $privacyConfig = null;
+
+    /** @var list<RetentionPolicy> */
+    protected array $retentionPolicies = [];
+
+    /** @var array<string, mixed> */
+    protected array $privacyDefaults = [];
 
     protected bool $pdfExportEnabled = false;
 
@@ -69,6 +98,8 @@ trait HasEnterpriseConfig
     protected ?FileScanningConfig $fileScanningConfig = null;
 
     /**
+     * @deprecated Use {@see self::botDetection()} (E04) instead.
+     *
      * @param  string|array<array-key, string>  $drivers
      * @param  array<string, mixed>  $overrides
      */
@@ -103,6 +134,195 @@ trait HasEnterpriseConfig
     public function hasSpamProtection(): bool
     {
         return $this->spamConfig !== null && $this->spamConfig->hasActiveDrivers();
+    }
+
+    /**
+     * @param  BotDetectionStack|Closure(BotDetectionStack): void  $stack
+     */
+    public function botDetection(BotDetectionStack|Closure $stack): static
+    {
+        if ($stack instanceof Closure) {
+            $instance = BotDetectionStack::make();
+            $stack($instance);
+            $this->botDetectionStack = $instance;
+        } else {
+            $this->botDetectionStack = $stack;
+        }
+
+        $this->botDetectionDisabled = false;
+
+        return $this;
+    }
+
+    public function withoutBotDetection(bool $disabled = true): static
+    {
+        $this->botDetectionDisabled = $disabled;
+        if ($disabled) {
+            $this->botDetectionStack = null;
+        }
+
+        return $this;
+    }
+
+    public function isBotDetectionDisabled(): bool
+    {
+        return $this->botDetectionDisabled;
+    }
+
+    public function getBotDetectionStack(): ?BotDetectionStack
+    {
+        return $this->botDetectionStack;
+    }
+
+    /**
+     * @param  FormAccessGateContract|array<array-key, FormAccessGateContract>  ...$gates
+     */
+    public function access(FormAccessGateContract|array ...$gates): static
+    {
+        $normalized = [];
+        foreach ($gates as $entry) {
+            if (is_array($entry)) {
+                foreach ($entry as $gate) {
+                    $normalized[] = $gate;
+                }
+
+                continue;
+            }
+
+            $normalized[] = $entry;
+        }
+
+        $this->accessGates = $normalized;
+
+        return $this;
+    }
+
+    /**
+     * @return list<FormAccessGateContract>
+     */
+    public function getAccessGates(): array
+    {
+        return $this->accessGates;
+    }
+
+    /**
+     * @param  array<string, mixed>  $defaults
+     */
+    public function moderation(array $defaults): static
+    {
+        $this->moderationDefaults = $defaults;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function getModerationDefaults(): array
+    {
+        return $this->moderationDefaults;
+    }
+
+    /**
+     * @param  DuplicateCheck|array<array-key, DuplicateCheck>  ...$checks
+     */
+    public function duplicateCheck(DuplicateCheck|array ...$checks): static
+    {
+        foreach ($checks as $entry) {
+            if (is_array($entry)) {
+                foreach ($entry as $check) {
+                    $this->duplicateChecks[] = $check;
+                }
+
+                continue;
+            }
+
+            $this->duplicateChecks[] = $entry;
+        }
+
+        return $this;
+    }
+
+    /**
+     * @return list<DuplicateCheck>
+     */
+    public function getDuplicateChecks(): array
+    {
+        return $this->duplicateChecks;
+    }
+
+    public function privacy(
+        PrivacyConfig|string|null $purpose = null,
+        LawfulBasis|string|null $lawfulBasis = null,
+        SpecialCategoryCondition|string|null $specialCategoryCondition = null,
+        ErasureStrategy|string $erasure = ErasureStrategy::Delete,
+        ?string $controller = null,
+    ): static {
+        $this->privacyConfig = $purpose instanceof PrivacyConfig
+            ? $purpose
+            : PrivacyConfig::make(
+                purpose: $purpose,
+                lawfulBasis: $lawfulBasis,
+                specialCategoryCondition: $specialCategoryCondition,
+                erasure: $erasure,
+                controller: $controller,
+            );
+
+        return $this;
+    }
+
+    public function getPrivacyConfig(): ?PrivacyConfig
+    {
+        return $this->privacyConfig;
+    }
+
+    /**
+     * @param  RetentionPolicy|array<array-key, RetentionPolicy>  ...$policies
+     */
+    public function retention(RetentionPolicy|array ...$policies): static
+    {
+        $normalized = [];
+        foreach ($policies as $entry) {
+            if (is_array($entry)) {
+                foreach ($entry as $policy) {
+                    $normalized[] = $policy;
+                }
+
+                continue;
+            }
+
+            $normalized[] = $entry;
+        }
+
+        $this->retentionPolicies = $normalized;
+
+        return $this;
+    }
+
+    /**
+     * @return list<RetentionPolicy>
+     */
+    public function getRetentionPolicies(): array
+    {
+        return $this->retentionPolicies;
+    }
+
+    /**
+     * @param  array<string, mixed>  $defaults
+     */
+    public function privacyDefaults(array $defaults): static
+    {
+        $this->privacyDefaults = $defaults;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function getPrivacyDefaults(): array
+    {
+        return $this->privacyDefaults;
     }
 
     /**

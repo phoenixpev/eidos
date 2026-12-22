@@ -4,8 +4,12 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Fields;
 
+use Eidos\Forms\Fields\Traits\HasModeration;
+
 class TagInput extends AbstractOptionField
 {
+    use HasModeration;
+
     protected ?int $minTags = null;
 
     protected ?int $maxTags = null;

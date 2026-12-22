@@ -39,7 +39,9 @@
         "ext-intl": "Required for IDN/punycode normalization of internationalized domain names in WebhookUrlGuard.",
         "laravel/pennant": "Required for Pennant-backed feature flags in PennantFeatureFlagResolver (falls back to config form-builder.features.flags when absent).",
         "spatie/browsershot": "Required for generating PDFs with headless Chromium via BrowsershotPdfDriver.",
-        "spatie/laravel-medialibrary": "Required when using the spatie media adapter (SpatieMediaLibraryAdapter) for FileUpload and ImageUpload fields."
+        "spatie/laravel-medialibrary": "Required when using the spatie media adapter (SpatieMediaLibraryAdapter) for FileUpload and ImageUpload fields.",
+        "twilio/sdk": "Optional SDK for custom Twilio SMS senders (built-in TwilioSmsSender uses Laravel's Http facade directly).",
+        "vonage/client": "Optional SDK for custom Vonage SMS senders registered via SmsManager::extend()."
     },
     "autoload": {
         "psr-4": {

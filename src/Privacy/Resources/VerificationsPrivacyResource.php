@@ -54,7 +54,7 @@ final class VerificationsPrivacyResource implements RetainableResourceContract, 
         return self::RESOURCE_NAME;
     }
 
-    public function defaultPolicy(): ?RetentionPolicy
+    public function defaultPolicy(): RetentionPolicy
     {
         return RetentionPolicy::days(30)->from(RetentionAnchor::createdAt());
     }

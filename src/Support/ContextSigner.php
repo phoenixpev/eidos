@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Support;
 
+use Eidos\Forms\Events\FormContextUserMismatch;
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\Forms\AbstractForm;
@@ -14,6 +15,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Log;
 use Throwable;
 
@@ -46,6 +48,7 @@ final class ContextSigner
         int|string|null $expectedTenantId = null,
         bool $allowConsumedGuestLink = false,
         bool $allowPreview = false,
+        bool $allowLocked = false,
     ): ContextTokenPayload {
         $payload = self::decodeAndValidateBase($token, $expectedFormKey, $expectedTenantId);
 
@@ -59,8 +62,19 @@ final class ContextSigner
             throw new InvalidContextTokenException('The form context token purpose is not valid for this endpoint.');
         }
 
+        // 5b. Locked access gate enforcement: only explicit allow_locked/schema_load flows pass locked tokens.
+        if ($payload->locked && ! $allowLocked && ! $allowSchemaLoad) {
+            throw new InvalidContextTokenException(
+                'This form is currently locked.',
+                errorCode: FormErrorCode::AccessLocked->value,
+                statusCode: 403,
+            );
+        }
+
         // 6. Owner key binding (guest_link:* tokens bind to the session minted by GuestFormController@show,
         //    or require the original signed guest token header for stateless JSON APIs).
+        //    Note: authHash mismatch (409 context_user_mismatch) is enforced on refresh/csrf endpoints
+        //    (verifyForRefreshWithResolvers) so cross-user replays on standard endpoints preserve 403 invalid_context_token.
         if (str_starts_with($payload->ownerKey, self::GUEST_LINK_PREFIX)) {
             self::assertGuestLinkBinding($payload, $request, $expectedFormKey, $expectedTenantId, $allowConsumedGuestLink);
         } elseif (! hash_equals($payload->ownerKey, self::resolveOwnerKey($request))) {
@@ -124,6 +138,10 @@ final class ContextSigner
         $expectedFormClass = $expectedFormClassResolver($payload);
         if ($expectedFormClass === null || ! hash_equals($expectedFormClass, $payload->formClass)) {
             throw new InvalidContextTokenException('The form context token does not match this form class.');
+        }
+
+        if ($request !== null) {
+            self::assertAuthHashMatches($payload, $request);
         }
 
         $expectedOwnerKey = $expectedOwnerKeyResolver($payload);
@@ -328,6 +346,47 @@ final class ContextSigner
         }
 
         return 'guest:'.hash_hmac('sha256', $sessionId, self::resolveAppKey());
+    }
+
+    /**
+     * Compute a stable, zero-PII auth hash representing the current user (or guest state).
+     */
+    public static function computeAuthHash(Request $request): string
+    {
+        $user = $request->user();
+        if ($user !== null) {
+            $identifier = $user->getAuthIdentifier();
+            $identity = 'user:'.$user::class.':'.(is_scalar($identifier) ? (string) $identifier : '');
+        } else {
+            $identity = 'guest';
+        }
+
+        return hash_hmac('sha256', $identity, self::resolveAppKey());
+    }
+
+    private static function assertAuthHashMatches(ContextTokenPayload $payload, Request $request): void
+    {
+        if ($payload->authHash === null || $payload->authHash === '') {
+            return;
+        }
+
+        $currentAuthHash = self::computeAuthHash($request);
+        if (! hash_equals($payload->authHash, $currentAuthHash)) {
+            if (IlluminateContainer::getInstance()->bound('events')) {
+                Event::dispatch(new FormContextUserMismatch(
+                    formKey: $payload->formId,
+                    tenantId: $payload->tenantId,
+                    originalAuthHash: $payload->authHash,
+                    currentAuthHash: $currentAuthHash,
+                ));
+            }
+
+            throw new InvalidContextTokenException(
+                'Your account changed while this form was open. Please reload before continuing.',
+                errorCode: 'context_user_mismatch',
+                statusCode: 409,
+            );
+        }
     }
 
     private static function decodeAndValidateBase(

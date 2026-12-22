@@ -134,9 +134,7 @@ final class PrivacyAccessLogController
         $showReasonToAuditors = $this->readBoolConfig('form-builder.privacy.access_log.show_reason_to_auditors', true);
         $data = [];
         foreach ($paginator->items() as $item) {
-            if ($item instanceof FormFieldAccessLog) {
-                $data[] = $this->serializeLog($item, $user, $showReasonToAuditors);
-            }
+            $data[] = $this->serializeLog($item, $user, $showReasonToAuditors);
         }
 
         return new JsonResponse([

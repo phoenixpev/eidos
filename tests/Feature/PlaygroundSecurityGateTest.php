@@ -140,6 +140,7 @@ it('does not register dev routes by default and returns 404', function (): void 
         'playground_enabled' => false,
         'environments' => ['local', 'testing'],
         'playground_inertia_component' => null,
+        'inspector_show_pii' => false,
     ]);
 
     expect(Route::has('form-builder.playground'))->toBeFalse();

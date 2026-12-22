@@ -6,7 +6,9 @@ namespace Eidos\Forms;
 
 use Closure;
 use DateTimeInterface;
+use Eidos\Forms\Access\InvitationManager;
 use Eidos\Forms\Actions\AbstractAction;
+use Eidos\Forms\BotDetection\BotDetectionGuard;
 use Eidos\Forms\Broadcasting\PresenceChannelAuthorizer;
 use Eidos\Forms\Collaboration\DraftHandoffStore;
 use Eidos\Forms\Contracts\AutosaveDriverContract;
@@ -17,18 +19,24 @@ use Eidos\Forms\Contracts\FormPluginContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\OptionProviderContract;
 use Eidos\Forms\Drivers\Autosave\AutosaveManager;
+use Eidos\Forms\Drivers\BotDetection\BotDetectionManager;
 use Eidos\Forms\Drivers\Destination\DestinationManager;
 use Eidos\Forms\Drivers\Draft\DraftManager;
 use Eidos\Forms\Drivers\Draft\DraftRecord;
+use Eidos\Forms\Drivers\Moderation\ModerationManager;
 use Eidos\Forms\Drivers\Pdf\PdfManager;
 use Eidos\Forms\Drivers\Schema\SchemaManager;
+use Eidos\Forms\Drivers\Sms\SmsManager;
 use Eidos\Forms\Drivers\Spam\SpamManager;
 use Eidos\Forms\Drivers\Telemetry\TelemetryManager;
+use Eidos\Forms\Duplicates\DuplicateDetectionService;
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\Forms\AbstractForm;
+use Eidos\Forms\Moderation\ModerationService;
 use Eidos\Forms\Persistence\Media\MediaAdapterManager;
 use Eidos\Forms\Plugins\PluginRegistry;
+use Eidos\Forms\Privacy\PrivacyManager;
 use Eidos\Forms\Scanning\FileScannerManager;
 use Eidos\Forms\Submissions\SubmissionIndexer;
 use Eidos\Forms\Submissions\SubmissionQuery;
@@ -36,6 +44,8 @@ use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\ContextTokenPayload;
 use Eidos\Forms\Support\TenantContext;
 use Eidos\Forms\Testing\TestableForm;
+use Eidos\Forms\Verification\VerificationManager;
+use Eidos\Forms\Verification\VerificationService;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Eloquent\Model;
@@ -563,6 +573,61 @@ final class FormBuilderRegistry
     public function spamManager(): SpamManager
     {
         return $this->container->make(SpamManager::class);
+    }
+
+    public function botDetectionManager(): BotDetectionManager
+    {
+        return $this->container->make(BotDetectionManager::class);
+    }
+
+    public function botDetectionGuard(): BotDetectionGuard
+    {
+        return $this->container->make(BotDetectionGuard::class);
+    }
+
+    public function invitationManager(): InvitationManager
+    {
+        return $this->container->make(InvitationManager::class);
+    }
+
+    public function smsManager(): SmsManager
+    {
+        return $this->container->make(SmsManager::class);
+    }
+
+    public function verificationManager(): VerificationManager
+    {
+        return $this->container->make(VerificationManager::class);
+    }
+
+    public function verificationService(): VerificationService
+    {
+        return $this->container->make(VerificationService::class);
+    }
+
+    public function fakeVerification(): VerificationService
+    {
+        return $this->verificationService()->fake();
+    }
+
+    public function moderationManager(): ModerationManager
+    {
+        return $this->container->make(ModerationManager::class);
+    }
+
+    public function moderationService(): ModerationService
+    {
+        return $this->container->make(ModerationService::class);
+    }
+
+    public function duplicateDetectionService(): DuplicateDetectionService
+    {
+        return $this->container->make(DuplicateDetectionService::class);
+    }
+
+    public function privacyManager(): PrivacyManager
+    {
+        return $this->container->make(PrivacyManager::class);
     }
 
     public function pdfManager(): PdfManager

@@ -2,12 +2,21 @@
 
 declare(strict_types=1);
 
+use Eidos\Forms\Http\Controllers\AccessUnlockController;
+use Eidos\Forms\Http\Controllers\Admin\PrivacyAccessLogController;
+use Eidos\Forms\Http\Controllers\Admin\PrivacyDsrController;
+use Eidos\Forms\Http\Controllers\Admin\PrivacyHoldController;
+use Eidos\Forms\Http\Controllers\Admin\PrivacyRetentionController;
 use Eidos\Forms\Http\Controllers\AutosaveController;
+use Eidos\Forms\Http\Controllers\BotVerificationController;
 use Eidos\Forms\Http\Controllers\ContextRefreshController;
 use Eidos\Forms\Http\Controllers\DeferredSubmissionStatusController;
 use Eidos\Forms\Http\Controllers\DraftController;
 use Eidos\Forms\Http\Controllers\DraftHandoffController;
+use Eidos\Forms\Http\Controllers\FieldRevealController;
+use Eidos\Forms\Http\Controllers\FieldVerificationController;
 use Eidos\Forms\Http\Controllers\GuestFormController;
+use Eidos\Forms\Http\Controllers\InvitationResendController;
 use Eidos\Forms\Http\Controllers\LookupController;
 use Eidos\Forms\Http\Controllers\McpController;
 use Eidos\Forms\Http\Controllers\OptionsController;
@@ -17,6 +26,7 @@ use Eidos\Forms\Http\Controllers\PlaygroundController;
 use Eidos\Forms\Http\Controllers\ReviewCommentController;
 use Eidos\Forms\Http\Controllers\RevisionController;
 use Eidos\Forms\Http\Controllers\SchemaController;
+use Eidos\Forms\Http\Controllers\SessionRecoveryController;
 use Eidos\Forms\Http\Controllers\TelemetryController;
 use Eidos\Forms\Http\Controllers\TemplateController;
 use Eidos\Forms\Http\Controllers\TempUploadController;
@@ -24,6 +34,7 @@ use Eidos\Forms\Http\Controllers\ValidateFormController;
 use Eidos\Forms\Http\Middleware\EnsureMcpEnabled;
 use Eidos\Forms\Http\Middleware\FormRateLimiter;
 use Eidos\Forms\Http\Middleware\RunFormMiddleware;
+use Eidos\Forms\Http\Middleware\VerifyBotDetection;
 use Eidos\Forms\Http\Middleware\VerifyFormContextToken;
 use Eidos\Forms\Support\DevToolsGate;
 use Illuminate\Support\Facades\Route;
@@ -70,6 +81,13 @@ Route::prefix($resolvedPrefix)
                 FormRateLimiter::class.':drafts',
             ])
             ->name('handoff.show');
+
+        Route::get('/reauth/start', [SessionRecoveryController::class, 'reauthStart'])
+            ->name('reauth.start');
+
+        Route::get('/reauth/complete', [SessionRecoveryController::class, 'reauthComplete'])
+            ->middleware(['auth'])
+            ->name('reauth.complete');
 
         Route::get('/{formKey}/schema', [SchemaController::class, 'show'])
             ->middleware([
@@ -308,6 +326,80 @@ Route::prefix($resolvedPrefix)
             ])
             ->name('telemetry');
 
+        Route::post('/{formKey}/bot/verify', BotVerificationController::class)
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':bot-verify',
+            ])
+            ->name('bot.verify');
+
+        Route::post('/{formKey}/access/unlock', AccessUnlockController::class)
+            ->middleware([
+                VerifyFormContextToken::class.':allow_locked',
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':access-unlock',
+                VerifyBotDetection::class.':access_unlock',
+            ])
+            ->name('access.unlock');
+
+        Route::post('/{formKey}/invitations/resend', InvitationResendController::class)
+            ->middleware([
+                VerifyFormContextToken::class.':allow_locked',
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':invitation-resend',
+                VerifyBotDetection::class.':invitation_resend',
+            ])
+            ->name('invitations.resend');
+
+        Route::post('/{formKey}/fields/{field}/verification/send', [FieldVerificationController::class, 'send'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':verification-send',
+                VerifyBotDetection::class.':otp_send',
+            ])
+            ->name('fields.verification.send');
+
+        Route::post('/{formKey}/fields/{field}/verification/confirm', [FieldVerificationController::class, 'confirm'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':verification-confirm',
+            ])
+            ->name('fields.verification.confirm');
+
+        Route::get('/{formKey}/session/csrf', [SessionRecoveryController::class, 'csrf'])
+            ->middleware([
+                VerifyFormContextToken::class.':refresh',
+                FormRateLimiter::class.':context-refresh',
+            ])
+            ->name('session.csrf');
+
+        Route::post('/{formKey}/session/keepalive', [SessionRecoveryController::class, 'keepalive'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':session-keepalive',
+            ])
+            ->name('session.keepalive');
+
+        Route::post('/{formKey}/fields/{field}/reveal', [FieldRevealController::class, 'reveal'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':reveal',
+            ])
+            ->name('fields.reveal');
+
+        Route::get('/{formKey}/fields/{field}/reveal-file', [FieldRevealController::class, 'revealFile'])
+            ->middleware([
+                'signed',
+                'auth',
+                FormRateLimiter::class.':reveal',
+            ])
+            ->name('fields.reveal-file');
+
         if (DevToolsGate::isPlaygroundEnabled(app())) {
             Route::get('/playground', PlaygroundController::class)
                 ->name('playground');
@@ -323,3 +415,68 @@ Route::prefix($resolvedPrefix)
                 ->name('dev.fake-data');
         }
     });
+
+// Admin privacy routes are opt-in and never use VerifyFormContextToken.
+if (config('form-builder.admin.enabled') === true) {
+    $adminPrefix = config('form-builder.admin.prefix', 'form-builder/admin');
+    $resolvedAdminPrefix = is_string($adminPrefix) && trim($adminPrefix) !== ''
+        ? trim($adminPrefix, '/')
+        : 'form-builder/admin';
+    $adminMiddleware = config('form-builder.admin.middleware', ['web', 'auth']);
+    $resolvedAdminMiddleware = is_array($adminMiddleware)
+        ? array_values($adminMiddleware)
+        : (is_string($adminMiddleware) && trim($adminMiddleware) !== '' ? [trim($adminMiddleware)] : ['web', 'auth']);
+
+    Route::prefix($resolvedAdminPrefix)
+        ->middleware([
+            ...$resolvedAdminMiddleware,
+            FormRateLimiter::class.':admin',
+            FormRateLimiter::class.':privacy-admin',
+        ])
+        ->name('form-builder.admin.')
+        ->group(static function (): void {
+            Route::prefix('privacy')
+                ->name('privacy.')
+                ->group(static function (): void {
+                    Route::get('/retention/runs', [PrivacyRetentionController::class, 'index'])
+                        ->name('retention.runs.index');
+                    Route::get('/retention/runs/{run}', [PrivacyRetentionController::class, 'show'])
+                        ->name('retention.runs.show');
+                    Route::post('/retention/preview', [PrivacyRetentionController::class, 'preview'])
+                        ->name('retention.preview');
+                    Route::post('/retention/execute', [PrivacyRetentionController::class, 'execute'])
+                        ->name('retention.execute');
+
+                    Route::get('/holds', [PrivacyHoldController::class, 'index'])
+                        ->name('holds.index');
+                    Route::post('/holds', [PrivacyHoldController::class, 'store'])
+                        ->name('holds.store');
+                    Route::post('/holds/{hold}/release', [PrivacyHoldController::class, 'release'])
+                        ->name('holds.release');
+
+                    Route::get('/requests', [PrivacyDsrController::class, 'index'])
+                        ->name('requests.index');
+                    Route::post('/requests', [PrivacyDsrController::class, 'store'])
+                        ->name('requests.store');
+                    Route::get('/requests/{id}', [PrivacyDsrController::class, 'show'])
+                        ->name('requests.show');
+                    Route::post('/requests/{id}/verify', [PrivacyDsrController::class, 'verify'])
+                        ->name('requests.verify');
+                    Route::post('/requests/{id}/dry-run', [PrivacyDsrController::class, 'dryRun'])
+                        ->name('requests.dry-run');
+                    Route::post('/requests/{id}/execute', [PrivacyDsrController::class, 'execute'])
+                        ->name('requests.execute');
+                    Route::post('/requests/{id}/export', [PrivacyDsrController::class, 'export'])
+                        ->name('requests.export');
+                    Route::post('/requests/{id}/reject', [PrivacyDsrController::class, 'reject'])
+                        ->name('requests.reject');
+                    Route::post('/requests/{id}/cancel', [PrivacyDsrController::class, 'cancel'])
+                        ->name('requests.cancel');
+                    Route::get('/requests/{id}/download', [PrivacyDsrController::class, 'download'])
+                        ->name('requests.download');
+
+                    Route::get('/access-logs', [PrivacyAccessLogController::class, 'index'])
+                        ->name('access-logs.index');
+                });
+        });
+}

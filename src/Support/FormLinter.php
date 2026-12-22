@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Support;
 
+use Eidos\Forms\Access\OnePerEmailConstraint;
+use Eidos\Forms\Access\PasswordAccessGate;
 use Eidos\Forms\Actions\AbstractAction;
+use Eidos\Forms\BotDetection\BotFailMode;
 use Eidos\Forms\Conditions\Condition;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\FieldContract;
@@ -12,6 +15,8 @@ use Eidos\Forms\Contracts\LookupProviderContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\OptionProviderContract;
 use Eidos\Forms\Contracts\ProvidesLintChecks;
+use Eidos\Forms\Duplicates\DuplicateCheck;
+use Eidos\Forms\Duplicates\Matcher;
 use Eidos\Forms\Enums\FormMode;
 use Eidos\Forms\Enums\OversizePolicy;
 use Eidos\Forms\Exceptions\FormulaException;
@@ -30,7 +35,10 @@ use Eidos\Forms\Layouts\Columns;
 use Eidos\Forms\Layouts\Grid;
 use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
+use Eidos\Forms\Moderation\FieldModerationConfig;
+use Eidos\Forms\Privacy\Sensitivity;
 use Eidos\Forms\Submissions\SubmissionIndexer;
+use Eidos\Forms\Verification\FieldVerificationConfig;
 use Illuminate\Container\Container as IlluminateContainer;
 use InvalidArgumentException;
 use ReflectionClass;
@@ -266,6 +274,9 @@ final class FormLinter
         }
 
         $this->lintFileScanningConfig($formKey, $config, $diagnostics);
+        $this->lintBotDetectionConfig($formKey, $config, $diagnostics);
+        $this->lintAccessConfig($formKey, $config, $diagnostics);
+        $this->lintFieldSafetyAndPrivacy($formKey, $config, $collectedNodes, $diagnostics);
 
         $errors = 0;
         $warnings = 0;
@@ -1798,6 +1809,240 @@ final class FormLinter
                     'disk' => $quarantineDisk,
                     'visibility' => $visibility,
                 ],
+            );
+        }
+    }
+
+    /**
+     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>|stdClass}>  $diagnostics
+     */
+    private function lintBotDetectionConfig(string $formKey, FormConfig $config, array &$diagnostics): void
+    {
+        if ($config->isBotDetectionDisabled()) {
+            $diagnostics[] = $this->diagnostic(
+                rule: 'bot_detection_disabled',
+                severity: 'warning',
+                path: null,
+                message: "Form [{$formKey}] explicitly disables bot detection via withoutBotDetection().",
+            );
+
+            return;
+        }
+
+        $stack = $config->getBotDetectionStack();
+        if ($stack === null) {
+            return;
+        }
+
+        $configuredDetectors = $this->readLinterConfig('form-builder.bot_detection.detectors', []);
+        $detectorMap = is_array($configuredDetectors) ? $configuredDetectors : [];
+
+        foreach (array_keys($stack->getDetectors()) as $detectorName) {
+            if (! array_key_exists($detectorName, $detectorMap)) {
+                $diagnostics[] = $this->diagnostic(
+                    rule: 'bot_unknown_detector',
+                    severity: 'error',
+                    path: null,
+                    message: "Form [{$formKey}] references unconfigured bot detector [{$detectorName}].",
+                    meta: ['detector' => $detectorName],
+                );
+            }
+        }
+
+        $env = $this->readLinterEnvironment();
+        $isProduction = in_array(strtolower($env), ['production', 'prod'], true);
+
+        if ($isProduction) {
+            $globalFailMode = $this->readLinterConfig('form-builder.bot_detection.fail_mode', BotFailMode::Closed->value);
+            $effectiveFailMode = $stack->getFailMode()->value ?? (is_string($globalFailMode) ? strtolower(trim($globalFailMode)) : 'closed');
+            if ($effectiveFailMode === BotFailMode::Open->value) {
+                $diagnostics[] = $this->diagnostic(
+                    rule: 'bot_fail_open_in_production',
+                    severity: 'warning',
+                    path: null,
+                    message: "Form [{$formKey}] uses fail-open bot detection in production.",
+                    meta: ['environment' => $env],
+                );
+            }
+
+            foreach (array_keys($stack->getDetectors()) as $detectorName) {
+                $entry = $detectorMap[$detectorName] ?? null;
+                if (is_array($entry) && ($entry['driver'] ?? null) === 'null') {
+                    $diagnostics[] = $this->diagnostic(
+                        rule: 'bot_null_driver_in_production',
+                        severity: 'warning',
+                        path: null,
+                        message: "Form [{$formKey}] uses the null bot detector [{$detectorName}] in production.",
+                        meta: ['detector' => $detectorName],
+                    );
+                }
+            }
+        }
+    }
+
+    /**
+     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>|stdClass}>  $diagnostics
+     */
+    private function lintAccessConfig(string $formKey, FormConfig $config, array &$diagnostics): void
+    {
+        foreach ($config->getAccessGates() as $gate) {
+            if ($gate instanceof PasswordAccessGate && ! $gate->hasValidHashFormat()) {
+                $diagnostics[] = $this->diagnostic(
+                    rule: 'password_gate_empty_hash',
+                    severity: 'warning',
+                    path: null,
+                    message: "Form [{$formKey}] configures PasswordAccessGate without a password hash.",
+                );
+            }
+
+            if ($gate instanceof OnePerEmailConstraint && $gate->requiresVerification() && $gate->getField() === '') {
+                $diagnostics[] = $this->diagnostic(
+                    rule: 'one_per_email_empty_field',
+                    severity: 'error',
+                    path: null,
+                    message: "Form [{$formKey}] configures OnePerEmailConstraint with an empty field path.",
+                );
+            }
+        }
+
+        foreach ($config->getDuplicateChecks() as $index => $check) {
+            $this->lintDuplicateCheck($check, "form:duplicateCheck[{$index}]", $diagnostics);
+        }
+    }
+
+    /**
+     * @param  list<array{scopeId: string, path: string, graphId: string, node: NodeContract, ancestorHasRestrictedCanSee: bool}>  $collectedNodes
+     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>|stdClass}>  $diagnostics
+     */
+    private function lintFieldSafetyAndPrivacy(
+        string $formKey,
+        FormConfig $config,
+        array $collectedNodes,
+        array &$diagnostics,
+    ): void {
+        $env = $this->readLinterEnvironment();
+        $isProduction = in_array(strtolower($env), ['production', 'prod'], true);
+        $globalSmsDriver = $this->readLinterConfig('form-builder.verification.sms.driver', 'log');
+        $globalSmsCountries = $this->readLinterConfig('form-builder.verification.sms.allowed_countries', []);
+        $accessLogEnabled = $this->readLinterConfig('form-builder.privacy.access_log.enabled', true) === true;
+
+        $hasSpecialCategoryPii = false;
+        $hasRevealableField = false;
+        $hasPrivacyConfig = $config->getPrivacyConfig() !== null;
+
+        foreach ($collectedNodes as $entry) {
+            $node = $entry['node'];
+            $path = $entry['path'];
+            if (! $node instanceof AbstractField) {
+                continue;
+            }
+
+            $verification = method_exists($node, 'getVerificationConfig') ? $node->getVerificationConfig() : null;
+            if ($verification instanceof FieldVerificationConfig && $verification->channel === 'sms') {
+                if ($isProduction && $globalSmsDriver === 'log') {
+                    $diagnostics[] = $this->diagnostic(
+                        rule: 'sms_log_driver_in_production',
+                        severity: 'warning',
+                        path: $path,
+                        message: "Field [{$path}] uses SMS verification while the SMS driver is set to [log] in production.",
+                    );
+                }
+
+                $fieldCountries = $verification->allowedCountries;
+                $effectiveCountries = $fieldCountries !== null && $fieldCountries !== []
+                    ? $fieldCountries
+                    : (is_array($globalSmsCountries) ? $globalSmsCountries : []);
+                if ($effectiveCountries === []) {
+                    $diagnostics[] = $this->diagnostic(
+                        rule: 'sms_empty_allowed_countries',
+                        severity: 'warning',
+                        path: $path,
+                        message: "Field [{$path}] uses SMS verification with no allowed country codes configured.",
+                    );
+                }
+            }
+
+            $moderation = method_exists($node, 'getModerationConfig') ? $node->getModerationConfig() : null;
+            if (
+                $moderation instanceof FieldModerationConfig
+                && $moderation->allowRemote
+                && ($node->isEncrypted() || $node->isSensitive() || $node->getSensitivity() === Sensitivity::Special)
+            ) {
+                $diagnostics[] = $this->diagnostic(
+                    rule: 'moderation_remote_on_sensitive_field',
+                    severity: 'warning',
+                    path: $path,
+                    message: "Field [{$path}] allows remote moderation despite being marked sensitive, encrypted, or special-category PII.",
+                );
+            }
+
+            $duplicateCheck = method_exists($node, 'getDuplicateCheck') ? $node->getDuplicateCheck() : null;
+            if ($duplicateCheck instanceof DuplicateCheck) {
+                $this->lintDuplicateCheck($duplicateCheck, $path, $diagnostics);
+            }
+
+            if ($node->getSensitivity() === Sensitivity::Special) {
+                $hasSpecialCategoryPii = true;
+            }
+
+            if ($node->isRevealable() === true) {
+                $hasRevealableField = true;
+            }
+
+            if ($hasPrivacyConfig && ! $node->hasPii() && ! $node->isNotPii()) {
+                $diagnostics[] = $this->diagnostic(
+                    rule: 'privacy_untagged_field',
+                    severity: 'warning',
+                    path: $path,
+                    message: "Field [{$path}] has neither pii() nor notPii() declared on a form with privacy() configured.",
+                );
+            }
+        }
+
+        if ($hasSpecialCategoryPii && $config->getPrivacyConfig()?->specialCategoryCondition === null) {
+            $diagnostics[] = $this->diagnostic(
+                rule: 'privacy_special_missing_condition',
+                severity: 'warning',
+                path: null,
+                message: "Form [{$formKey}] collects special-category PII without a specialCategoryCondition in privacy().",
+            );
+        }
+
+        if ($config->getSubmissionConfig()?->enabled === true && $config->getRetentionPolicies() === []) {
+            $diagnostics[] = $this->diagnostic(
+                rule: 'privacy_store_without_retention',
+                severity: 'warning',
+                path: null,
+                message: "Form [{$formKey}] stores submissions without a retention() policy.",
+            );
+        }
+
+        if ($hasRevealableField && ! $accessLogEnabled) {
+            $diagnostics[] = $this->diagnostic(
+                rule: 'privacy_reveal_without_access_log',
+                severity: 'warning',
+                path: null,
+                message: "Form [{$formKey}] marks fields as revealable while privacy.access_log.enabled is false.",
+            );
+        }
+    }
+
+    /**
+     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>|stdClass}>  $diagnostics
+     */
+    private function lintDuplicateCheck(DuplicateCheck $check, string $path, array &$diagnostics): void
+    {
+        $matcher = $check->getMatcher();
+        if (
+            $matcher instanceof Matcher
+            && $matcher->getType() !== 'exact'
+            && $check->getBlockingKeyCallback() === null
+        ) {
+            $diagnostics[] = $this->diagnostic(
+                rule: 'duplicate_fuzzy_missing_blocking_key',
+                severity: 'warning',
+                path: $path,
+                message: "Duplicate check on [{$path}] uses fuzzy matcher [{$matcher->getType()}] without a blockingKey().",
             );
         }
     }
