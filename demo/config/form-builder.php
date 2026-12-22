@@ -674,10 +674,10 @@ return [
         'retry' => [
             'max_attempts' => 8,
             'schedule' => [10, 60, 300, 1800, 7200, 21600, 43200],
-            'jitter' => true,
+            'jitter' => 0.2,
             'max_delay_seconds' => 43200,
             'max_retry_after_seconds' => 3600,
-            'max_window_hours' => 24,
+            'max_window_hours' => 72,
         ],
         'health' => [
             'circuit' => [
@@ -688,7 +688,7 @@ return [
                 'enabled' => true,
                 'after_consecutive_failures' => 25,
                 'min_failing_hours' => 24,
-                'suppressed' => true,
+                'suppressed' => 'store',
             ],
         ],
         'replay' => [
