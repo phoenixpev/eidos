@@ -19,6 +19,7 @@ use Eidos\Forms\Exceptions\InvalidPrivacyStateException;
 use Eidos\Forms\Privacy\ErasureStrategy;
 use Eidos\Forms\Privacy\Models\FormDsrRequest;
 use Eidos\Forms\Privacy\PrivacyManager;
+use Eidos\Forms\Privacy\Resources\DsrRequestsPrivacyResource;
 use Eidos\Forms\Privacy\Retention\LegalHoldService;
 use Eidos\Forms\Support\TenantContext;
 use Illuminate\Container\Container as IlluminateContainer;
@@ -26,6 +27,7 @@ use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Database\Eloquent\Collection;
+use InvalidArgumentException;
 use Throwable;
 
 final class DsrService
@@ -336,6 +338,8 @@ final class DsrService
             throw InvalidPrivacyStateException::invalidState("Cannot export DSR request in status [{$request->status->value}].");
         }
 
+        $encryptZip = $this->resolveZipEncryptionConfig();
+
         $this->lastExportPassword = null;
         $request->status = DsrStatus::Processing;
         $request->executed_by_type = $by !== null ? $by::class : null;
@@ -343,7 +347,6 @@ final class DsrService
         $request->executed_at = CarbonImmutable::now();
         $request->save();
 
-        $encryptZip = $this->readBoolConfig('form-builder.privacy.dsr.zip_encryption', true);
         $disk = $this->readStringConfig('form-builder.privacy.dsr.export_disk', 'local');
         $ttlDays = max(1, $this->readIntConfig('form-builder.privacy.dsr.export_ttl_days', 7));
 
@@ -541,6 +544,12 @@ final class DsrService
                     continue;
                 }
 
+                // Never include the in-flight DSR request in its own plan/erasure;
+                // encrypted identifiers stay until clearExpiredIdentifiers() or retention runs.
+                if ($resource->name() === DsrRequestsPrivacyResource::RESOURCE_NAME && $ref->recordId === $request->id) {
+                    continue;
+                }
+
                 $item = $resource->plan($ref, $strategy);
 
                 if ($request->type === DsrType::Erasure) {
@@ -596,6 +605,33 @@ final class DsrService
         $value = $this->container->make('config')->get($key, $default);
 
         return is_int($value) ? $value : (is_numeric($value) ? (int) $value : $default);
+    }
+
+    private function resolveZipEncryptionConfig(): bool
+    {
+        if (! $this->container->bound('config')) {
+            return true;
+        }
+
+        $value = $this->container->make('config')->get('form-builder.privacy.dsr.zip_encryption', true);
+
+        if (is_bool($value)) {
+            return $value;
+        }
+
+        if (is_string($value)) {
+            return match (strtolower(trim($value))) {
+                'aes256' => true,
+                'none' => false,
+                default => throw new InvalidArgumentException(
+                    "Invalid form-builder.privacy.dsr.zip_encryption value [{$value}]; expected true, false, 'aes256', or 'none'.",
+                ),
+            };
+        }
+
+        throw new InvalidArgumentException(
+            'Invalid form-builder.privacy.dsr.zip_encryption value of type ['.get_debug_type($value)."]; expected true, false, 'aes256', or 'none'.",
+        );
     }
 
     private function readBoolConfig(string $key, bool $default): bool
