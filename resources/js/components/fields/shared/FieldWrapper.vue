@@ -28,6 +28,7 @@ import {
     useRepeaterRow,
 } from '../../../composables/context';
 import { useLookup } from '../../../composables/useLookup';
+import { isMaskedValue, type MaskedValue } from '../../../composables/useMaskedField';
 import { cn } from '../../../engine/cn';
 import { resolveSafeErrorAction, type ResolvedErrorAction } from '../../../engine/http';
 import {
@@ -48,6 +49,8 @@ import type {
     ActionableErrorPayload,
     ErrorDisplayConfig,
     ErrorPlacement,
+    FieldRemaskedEventPayload,
+    FieldRevealedEventPayload,
     FieldSchema,
     FormBuilderEvents,
     FormBuilderRuntime,
@@ -55,6 +58,17 @@ import type {
     ReviewCommentStatus,
 } from '../../../types';
 import FieldReviewBadge from './FieldReviewBadge.vue';
+import FormFieldVerification from './FormFieldVerification.vue';
+import FormMaskedValue from './FormMaskedValue.vue';
+
+interface ViewMaskedEventBridge {
+    onRevealed: (payload: FieldRevealedEventPayload) => void;
+    onRemasked: (payload: FieldRemaskedEventPayload) => void;
+}
+
+const VIEW_MASKED_EVENTS_KEY: InjectionKey<ViewMaskedEventBridge> = Symbol.for(
+    'eidos:form-builder:view-masked-events',
+);
 
 interface VisibleErrorItem {
     message: string;
@@ -142,10 +156,120 @@ const runtime = useOptionalFormRuntime();
 const registry = useFormBuilderRegistry();
 const rowScope = useRepeaterRow();
 const modalDepth = inject(FORM_MODAL_DEPTH_KEY, 0);
+const viewMaskedEvents = inject(VIEW_MASKED_EVENTS_KEY, null);
 const tooltipContentStyle = computed(() => ({ zIndex: 48 + Math.max(0, modalDepth - 1) * 10 }));
+
+const emit = defineEmits<{
+    'field-revealed': [payload: FieldRevealedEventPayload];
+    'field-remasked': [payload: FieldRemaskedEventPayload];
+}>();
 
 const wrapperEl = useTemplateRef<HTMLElement>('wrapperEl');
 const concretePath = computed(() => resolveFieldModelPath(props.field.path, rowScope.value));
+
+const maskedConfig = computed(() => props.field.masked ?? null);
+const currentRawFieldValue = computed<unknown>(() =>
+    runtime ? runtime.getValue(concretePath.value) : null,
+);
+const maskedValuePayload = computed<MaskedValue | null>(() =>
+    isMaskedValue(currentRawFieldValue.value) ? currentRawFieldValue.value : null,
+);
+const preservedMaskedPayload = shallowRef<MaskedValue | null>(null);
+
+watch(
+    concretePath,
+    () => {
+        preservedMaskedPayload.value = maskedValuePayload.value;
+    },
+    { immediate: true },
+);
+
+watch(maskedValuePayload, (next) => {
+    if (next) {
+        preservedMaskedPayload.value = next;
+    }
+});
+
+const isMaskedDisplayActive = computed<boolean>(
+    () => Boolean(maskedConfig.value || maskedValuePayload.value),
+);
+const resolvedMaskToken = computed<string | null>(
+    () =>
+        preservedMaskedPayload.value?.maskToken ??
+        maskedValuePayload.value?.maskToken ??
+        maskedConfig.value?.maskToken ??
+        null,
+);
+const resolvedMaskedDisplay = computed<string>(
+    () =>
+        preservedMaskedPayload.value?.display ??
+        maskedValuePayload.value?.display ??
+        maskedConfig.value?.display ??
+        '••••••••',
+);
+const resolvedRevealEndpoint = computed<string | null>(() => {
+    const fromMasked = maskedConfig.value?.revealEndpoint;
+    if (typeof fromMasked === 'string' && fromMasked.length > 0) {
+        return fromMasked;
+    }
+    const fromProps = props.field.props.revealEndpoint;
+    return typeof fromProps === 'string' && fromProps.length > 0 ? fromProps : null;
+});
+const isEditableMasked = computed<boolean>(
+    () => !props.readonly && !props.disabled && runtime?.schema.value.mode !== 'view',
+);
+
+function handleFieldRevealed(payload: FieldRevealedEventPayload): void {
+    emit('field-revealed', payload);
+    viewMaskedEvents?.onRevealed(payload);
+    runtime?.emitEvent('field-revealed', payload);
+}
+
+function handleFieldRemasked(payload: FieldRemaskedEventPayload): void {
+    emit('field-remasked', payload);
+    viewMaskedEvents?.onRemasked(payload);
+    runtime?.emitEvent('field-remasked', payload);
+}
+
+function handleMaskedEditInput(value: string): void {
+    runtime?.setValue(concretePath.value, value, props.field);
+}
+
+function handleMaskedCancelChange(): void {
+    if (preservedMaskedPayload.value) {
+        runtime?.setValue(concretePath.value, { ...preservedMaskedPayload.value }, props.field, {
+            source: 'system',
+        });
+    }
+}
+
+const showFieldVerification = computed<boolean>(
+    () =>
+        Boolean(props.field.verification) &&
+        !props.readonly &&
+        runtime?.schema.value.mode !== 'view' &&
+        !isMaskedDisplayActive.value,
+);
+const verificationFieldValue = computed<string>(() => {
+    if (runtime) {
+        const raw = runtime.getValue(concretePath.value);
+        return raw === null || raw === undefined ? '' : String(raw);
+    }
+    return props.copyValue === null || props.copyValue === undefined
+        ? ''
+        : String(props.copyValue);
+});
+const verificationGetBotPayload = computed(() => {
+    const bot = runtime?.botDetection;
+    if (!bot || !bot.enabled.value) {
+        return undefined;
+    }
+    return (endpoint: 'otp_send') => bot.getPayload(endpoint);
+});
+
+function handleVerificationTokenChange(payload: { fieldPath: string; token: string | null }): void {
+    runtime?.setVerificationToken?.(payload.fieldPath, payload.token);
+}
 
 const reviewsEnabled = computed<boolean>(
     () => runtime?.schema.value.reviews?.enabled === true,
@@ -1231,7 +1355,28 @@ async function handleCopy(): Promise<void> {
         <div :class="cn('flex min-w-0 flex-col gap-1', resolvedLabelPosition === 'left' && !inlineLabel && positionStyles.control)">
             <div :class="cn('min-w-0', showInlineReviewRow && 'flex flex-wrap items-start justify-between gap-2 sm:flex-nowrap')">
                 <div :class="cn('min-w-0', showInlineReviewRow && 'flex-auto sm:flex-1')" @focusout="handleControlFocusOut">
-                <div v-if="hasAddonChrome" :class="chromeClasses">
+                <FormMaskedValue
+                    v-if="isMaskedDisplayActive"
+                    :path="concretePath"
+                    :label="resolvedLabel"
+                    :display="resolvedMaskedDisplay"
+                    :mask-token="resolvedMaskToken"
+                    :reveal-endpoint="resolvedRevealEndpoint"
+                    :context-token="runtime?.contextToken.value ?? null"
+                    :revealable="maskedConfig?.revealable ?? true"
+                    :has-value="maskedConfig?.hasValue ?? true"
+                    :reason-required="maskedConfig?.reasonRequired ?? false"
+                    :reason-min-length="maskedConfig?.reasonMinLength"
+                    :remask-after-seconds="maskedConfig?.remaskAfterSeconds"
+                    :max-extensions="maskedConfig?.maxExtensions"
+                    :editable="isEditableMasked"
+                    @revealed="handleFieldRevealed"
+                    @remasked="handleFieldRemasked"
+                    @cancel-change="handleMaskedCancelChange"
+                    @edit-input="handleMaskedEditInput"
+                />
+
+                <div v-else-if="hasAddonChrome" :class="chromeClasses">
                     <span
                         v-if="resolvedIcon"
                         aria-hidden="true"
@@ -1325,6 +1470,19 @@ async function handleCopy(): Promise<void> {
                     :update-status="handleReviewUpdateStatus"
                 />
             </div>
+
+            <FormFieldVerification
+                v-if="showFieldVerification && props.field.verification"
+                :field-path="concretePath"
+                :field-label="resolvedLabel"
+                :verification="props.field.verification"
+                :value="verificationFieldValue"
+                :context-token="runtime?.contextToken.value ?? null"
+                :hint-id="resolvedHint ? hintId : undefined"
+                :disabled="props.disabled || props.readonly"
+                :get-bot-payload="verificationGetBotPayload"
+                @token-change="handleVerificationTokenChange"
+            />
 
             <div
                 v-if="hasLookup || showResetToDefault"

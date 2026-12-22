@@ -26,6 +26,9 @@ export {
     FormHttpError,
     DEFAULT_FETCH_TIMEOUT_MS,
     CONTEXT_TOKEN_HEADER,
+    FORM_BUILDER_HEADER,
+    BOT_CLEARANCE_HEADER,
+    SESSION_EXPIRES_HEADER,
     LOCALE_HEADER,
     SERVER_TIME_HEADER,
     PRECOGNITION_FEEDBACK_HEADER,
@@ -35,6 +38,8 @@ export {
     getFormHeaders,
     formFetch,
     readResponseHeader,
+    parseSessionExpiresHeader,
+    readSessionExpiresHeader,
     decodePrecognitionFeedbackHeader,
     normalizePrecognitionFeedback,
     isSafeActionUrl,
@@ -120,6 +125,34 @@ export {
     type UseUploadStatusReturn,
 } from './composables/useUploadStatus';
 export {
+    DEFAULT_RECAPTCHA_DISCLOSURE,
+    registerBotDriver,
+    resetBotClearanceCache,
+    useBotDetection,
+    type FormSchemaWithBotDetection,
+    type UseBotDetection,
+    type UseBotDetectionOptions,
+} from './composables/useBotDetection';
+export {
+    useFormAccess,
+    type UseFormAccessOptions,
+    type UseFormAccessReturn,
+} from './composables/useFormAccess';
+export {
+    formatResendCountdown,
+    useFieldVerification,
+    type UseFieldVerificationOptions,
+    type UseFieldVerificationReturn,
+} from './composables/useFieldVerification';
+export {
+    DEFAULT_MAX_EXTENSIONS,
+    DEFAULT_REASON_MIN_LENGTH,
+    DEFAULT_REMASK_SECONDS,
+    TEN_SECOND_WARNING_THRESHOLD,
+    isMaskedValue,
+    useMaskedField,
+} from './composables/useMaskedField';
+export {
     DEFAULT_VIRTUAL_ESTIMATE_SIZE,
     DEFAULT_VIRTUAL_OVERSCAN,
     DEFAULT_VIRTUAL_THRESHOLD,
@@ -175,6 +208,14 @@ export {
 } from './components/core/FormSpamField.vue';
 export { default as FormFieldInline } from './components/core/FormFieldInline.vue';
 export { default as FormOutlineSidebar } from './components/core/FormOutlineSidebar.vue';
+export { default as FormBotDetection } from './components/core/FormBotDetection.vue';
+export { default as FormAccessGate } from './components/core/FormAccessGate.vue';
+export { default as FormIdleWarning } from './components/core/FormIdleWarning.vue';
+export { default as FormReauthModal } from './components/core/FormReauthModal.vue';
+export {
+    default as FormSessionBanner,
+    type SessionBannerKind,
+} from './components/core/FormSessionBanner.vue';
 
 // Mode components
 export { default as FormFilterBar } from './components/modes/FormFilterBar.vue';
@@ -220,6 +261,11 @@ export {
 } from './components/fields/shared/FormUploadScanStatus.vue';
 export { default as OptionTemplateRenderer } from './components/fields/shared/OptionTemplateRenderer.vue';
 export { default as RemoteOptionsFooter } from './components/fields/shared/RemoteOptionsFooter.vue';
+export { default as FormFieldVerification } from './components/fields/shared/FormFieldVerification.vue';
+export {
+    default as FormMaskedValue,
+    type FormMaskedValueProps,
+} from './components/fields/shared/FormMaskedValue.vue';
 
 // Display elements
 export { default as AlertElement } from './components/fields/display/AlertElement.vue';

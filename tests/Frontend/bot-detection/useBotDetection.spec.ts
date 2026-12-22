@@ -115,13 +115,32 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 describe('scriptLoader', () => {
+    let stagingHead: HTMLHeadElement;
+
     beforeEach(() => {
         resetScriptLoaderCache();
         document.head.innerHTML = '';
+        stagingHead = document.createElement('head');
+
+        const originalAppendChild = HTMLHeadElement.prototype.appendChild;
+        // Intercept script injection into a detached <head> so happy-dom does not emit a
+        // synchronous NotSupportedError error event when JavaScript file loading is disabled.
+        vi.spyOn(HTMLHeadElement.prototype, 'appendChild').mockImplementation(function <
+            T extends Node,
+        >(this: Node, node: T): T {
+            if (this === document.head && node instanceof HTMLScriptElement) {
+                originalAppendChild.call(stagingHead, node);
+                return node;
+            }
+            originalAppendChild.call(this, node);
+            return node;
+        });
     });
 
     afterEach(() => {
+        vi.restoreAllMocks();
         resetScriptLoaderCache();
+        stagingHead.innerHTML = '';
         document.head.innerHTML = '';
         vi.useRealTimers();
     });
@@ -150,7 +169,7 @@ describe('scriptLoader', () => {
         const first = loadExternalScript(url);
         const second = loadExternalScript(url);
 
-        const scripts = document.head.querySelectorAll('script');
+        const scripts = stagingHead.querySelectorAll('script');
         expect(scripts).toHaveLength(1);
         const injected = scripts[0];
         expect(injected?.getAttribute('nonce')).toBe('nonce-from-meta');
@@ -162,7 +181,11 @@ describe('scriptLoader', () => {
     });
 
     it('applies Trusted Types createScriptURL when available', async () => {
-        const createScriptURL = vi.fn((input: string) => ({ __brand: 'TrustedScriptURL' as const, input }));
+        const createScriptURL = vi.fn((input: string) => ({
+            __brand: 'TrustedScriptURL' as const,
+            input,
+            toString: () => input,
+        }));
         const createPolicy = vi.fn(() => ({ createScriptURL }));
         const originalDescriptor = Object.getOwnPropertyDescriptor(window, 'trustedTypes');
         Object.defineProperty(window, 'trustedTypes', {
@@ -175,7 +198,9 @@ describe('scriptLoader', () => {
             const promise = loadExternalScript(url);
             expect(createPolicy).toHaveBeenCalledWith('form-builder', expect.any(Object));
             expect(createScriptURL).toHaveBeenCalledWith(url);
-            const script = document.head.querySelector('script');
+            const script = stagingHead.querySelector('script');
+            expect(script).not.toBeNull();
+            expect(script?.getAttribute('src')).toBe(url);
             script?.dispatchEvent(new Event('load'));
             await promise;
         } finally {
@@ -190,13 +215,14 @@ describe('scriptLoader', () => {
     it('evicts failed or timed-out script loads so retries can proceed', async () => {
         const url = 'https://js.hcaptcha.com/1/api.js?render=explicit';
         const first = loadExternalScript(url);
-        const firstScript = document.head.querySelector('script');
+        const firstScript = stagingHead.querySelector('script');
+        expect(firstScript).not.toBeNull();
         firstScript?.dispatchEvent(new Event('error'));
         await expect(first).rejects.toBeInstanceOf(ScriptLoadError);
-        expect(document.head.querySelectorAll('script')).toHaveLength(0);
+        expect(stagingHead.querySelectorAll('script')).toHaveLength(0);
 
         const retry = loadExternalScript(url);
-        const retryScript = document.head.querySelector('script');
+        const retryScript = stagingHead.querySelector('script');
         expect(retryScript).not.toBeNull();
         retryScript?.dispatchEvent(new Event('load'));
         await expect(retry).resolves.toBeUndefined();
@@ -385,10 +411,10 @@ describe('useBotDetection', () => {
 
     it('handles token_expired retry limit, step-up challenge, and auto-resubmit', async () => {
         const onAutoResubmit = vi.fn();
-        let capturedStepUpCtx: BotDriverContext | null = null;
+        const capturedStepUp: { ctx: BotDriverContext | null } = { ctx: null };
         const stepUpDriver: BotClientDriver = {
             load: async (_descriptor, ctx) => {
-                capturedStepUpCtx = ctx;
+                capturedStepUp.ctx = ctx;
                 ctx.onStatus('ready');
             },
             payload: async () => ({ driver: 'fake', token: 'step-ok' }),
@@ -420,8 +446,8 @@ describe('useBotDetection', () => {
         expect(bot.status.value).toBe('challenge');
 
         await flushPromises();
-        expect(capturedStepUpCtx).not.toBeNull();
-        capturedStepUpCtx?.onToken('solved-step-up-token');
+        expect(capturedStepUp.ctx).not.toBeNull();
+        capturedStepUp.ctx?.onToken('solved-step-up-token');
 
         expect(bot.challengeRequired.value).toBe(false);
         expect(bot.status.value).toBe('verified');
