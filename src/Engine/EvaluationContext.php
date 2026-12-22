@@ -7,12 +7,11 @@ namespace Eidos\Forms\Engine;
 use Carbon\CarbonImmutable;
 use Carbon\CarbonInterface;
 use Closure;
-use Eidos\Forms\Formulas\FormulaAst;
 use Eidos\Forms\Forms\AbstractForm;
+use Eidos\Forms\Formulas\FormulaAst;
 use Eidos\Forms\Logic\FunctionRegistry;
 use Eidos\Forms\Logic\LookupTable;
 use Illuminate\Container\Container;
-use Illuminate\Contracts\Translation\Translator;
 use Psr\Log\LoggerInterface;
 
 /**
@@ -69,11 +68,9 @@ final readonly class EvaluationContext
         $container = Container::getInstance();
         if ($container->bound('translator')) {
             $translator = $container->make('translator');
-            if ($translator instanceof Translator) {
-                $resolved = $translator->getLocale();
-                if ($resolved !== '') {
-                    $locale = $resolved;
-                }
+            $resolved = $translator->getLocale();
+            if ($resolved !== '') {
+                $locale = $resolved;
             }
         }
 
@@ -86,7 +83,7 @@ final readonly class EvaluationContext
             state: $state,
             scope: $scope,
             timezone: $timezone !== '' ? $timezone : 'UTC',
-            locale: $locale !== '' ? $locale : 'en',
+            locale: $locale,
             now: CarbonImmutable::now('UTC'),
             localeData: LocaleData::default(),
             functions: new FunctionRegistry,
@@ -708,9 +705,9 @@ final readonly class EvaluationContext
     /**
      * Build a nested scope chain from a concrete row path like `orders.1.lines.2`.
      *
-     * @return array{rowPath: string, index: int, parent: array<string, mixed>|null}|null
+     * @return array{rowPath: string, index: int, parent: array<string, mixed>|null}
      */
-    private static function buildScopeChain(string $rowPath): ?array
+    private static function buildScopeChain(string $rowPath): array
     {
         $segments = explode('.', $rowPath);
         $scope = null;

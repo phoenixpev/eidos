@@ -113,7 +113,7 @@ class Calculated extends AbstractField
      */
     public function dependsOn(array $paths): static
     {
-        $this->explicitDependsOn = array_values($paths);
+        $this->explicitDependsOn = $paths;
 
         return $this;
     }

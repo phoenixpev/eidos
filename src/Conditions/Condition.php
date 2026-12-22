@@ -207,7 +207,7 @@ final readonly class Condition implements JsonSerializable
     {
         return new self(
             combinator: 'and',
-            children: self::normalizeCombinatorArgs($conditions, 'and'),
+            children: self::normalizeCombinatorArgs(array_values($conditions), 'and'),
         );
     }
 
@@ -220,7 +220,7 @@ final readonly class Condition implements JsonSerializable
     {
         return new self(
             combinator: 'or',
-            children: self::normalizeCombinatorArgs($conditions, 'or'),
+            children: self::normalizeCombinatorArgs(array_values($conditions), 'or'),
         );
     }
 
@@ -248,7 +248,7 @@ final readonly class Condition implements JsonSerializable
         if (is_array($conditionsOrRepeaterPath)) {
             return new self(
                 combinator: 'and',
-                children: array_values($conditionsOrRepeaterPath),
+                children: $conditionsOrRepeaterPath,
             );
         }
 
@@ -271,7 +271,7 @@ final readonly class Condition implements JsonSerializable
         if (is_array($conditionsOrRepeaterPath)) {
             return new self(
                 combinator: 'or',
-                children: array_values($conditionsOrRepeaterPath),
+                children: $conditionsOrRepeaterPath,
             );
         }
 
@@ -294,7 +294,7 @@ final readonly class Condition implements JsonSerializable
     /**
      * E10 repeater quantifier `count(repeaterPath, cmp, value, where?)`.
      *
-     * @param  int|array{0: int|float|null, 1: int|float|null}  $value
+     * @param  int|array<int|string, int|float|null>  $value
      * @param  (Closure(ConditionScope): self)|self|null  $where
      */
     public static function count(
@@ -481,7 +481,7 @@ final readonly class Condition implements JsonSerializable
             }
 
             $where = null;
-            if (isset($ast['where']) && $ast['where'] !== null) {
+            if (isset($ast['where'])) {
                 if (! is_array($ast['where'])) {
                     throw new InvalidConditionException('Quantifier [count] [where] must be a condition array.');
                 }
@@ -715,7 +715,7 @@ final readonly class Condition implements JsonSerializable
     }
 
     /**
-     * @param  array<int, self|list<self>>  $conditions
+     * @param  list<mixed>  $conditions
      * @return list<self>
      */
     private static function normalizeCombinatorArgs(array $conditions, string $name): array
@@ -745,7 +745,7 @@ final readonly class Condition implements JsonSerializable
 
     /**
      * @param  'any'|'all'|'none'  $quantifier
-     * @param  (Closure(ConditionScope): self)|self|Operator|string|null  $whereOrOp
+     * @param  (Closure(ConditionScope): mixed)|self|Operator|string|null  $whereOrOp
      */
     private static function buildQuantifier(
         string $quantifier,
@@ -799,7 +799,7 @@ final readonly class Condition implements JsonSerializable
     }
 
     /**
-     * @param  (Closure(ConditionScope): self)|self|null  $where
+     * @param  (Closure(ConditionScope): mixed)|self|null  $where
      */
     private static function resolveOptionalWhere(Closure|self|null $where): ?self
     {
