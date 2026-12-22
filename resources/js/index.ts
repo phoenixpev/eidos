@@ -16,6 +16,69 @@ export {
     type EvaluateFormulaOptions,
     type FormulaErrorCode,
 } from './engine/evaluateFormula';
+export { ENGINE_VERSION, ENGINE_LIMITS } from './engine/version';
+export {
+    evaluateConditionV2,
+    collectConditionV2Dependencies,
+    conditionHasRelativeDate,
+} from './engine/conditions';
+export {
+    evaluateFormulaV2,
+    evaluateFormulaAst,
+    parseFormula as parseFormulaV2,
+    collectFormulaDependencies as collectFormulaV2Dependencies,
+    FormulaCompileError,
+    FORMULA_FUNCTION_META,
+    listCanonicalFunctions,
+    normalizeFunctionName,
+    resolveFunctionMeta,
+    type FormulaFunctionMeta,
+    type ParseFormulaOptions,
+} from './engine/formula';
+export {
+    getEngineRegistry,
+    CONDITION_AST_OPERATORS,
+    CONDITION_LEAF_OPERATORS,
+    FORMULA_FUNCTIONS,
+    FORMULA_ERROR_CODES,
+} from './engine/engineRegistry';
+export {
+    getLocaleDataFile,
+    getSupportedLocales,
+    resolveLocaleKey,
+    getLocaleData,
+} from './engine/localeData';
+export {
+    eq,
+    isBlank,
+    isTruthy,
+    toNumber,
+    toBool,
+    trimT,
+    normalizeValue,
+    codePointLength,
+} from './engine/values';
+export {
+    roundHalfAway,
+    formatNumber,
+    formatDisplayValue,
+    canonicalNumberToString,
+    valueToCanonicalString,
+} from './engine/numbers';
+export {
+    toDate,
+    addDaysToValue,
+    diffDaysBetween,
+    diffYearsBetween,
+    formatDateValue,
+    compareTemporal,
+    isValidDateFormatPattern,
+} from './engine/dates';
+export {
+    compilePortableRegex,
+    testPortableRegex,
+    PortableRegexError,
+} from './engine/regex';
 export { interpolate, type InterpolateOptions } from './engine/interpolate';
 export * from './engine/clearHidden';
 export * from './engine/mask';
@@ -164,6 +227,33 @@ export {
     type VirtualItemSlice,
     type VirtualizerLike,
 } from './composables/useVirtualOptions';
+export {
+    RESUME_SESSION_SUPERSEDED_CODE,
+    DEFAULT_RESUME_ENDPOINT,
+    DEFAULT_RESUME_RESEND_ENDPOINT,
+    getBrowserTimezone,
+    useGuestResume,
+    type UseGuestResumeOptions,
+    type GuestResumeSendOptions,
+    type GuestResumeResendOptions,
+    type UseGuestResumeReturn,
+} from './composables/useGuestResume';
+export {
+    useServerConditions,
+    type UseServerConditionsOptions,
+    type ServerConditionEvaluateRequest,
+    type ServerConditionEvaluateResponse,
+    type ServerConditionDebugEntry,
+} from './composables/useServerConditions';
+export {
+    useRepeaterCount,
+    type RepeaterShrinkBehavior,
+    type PendingRepeaterShrink,
+    type RepeaterHydrationExcess,
+    type RepeaterCountHistoryHook,
+    type RepeaterCountChangedPayload,
+    type UseRepeaterCountOptions,
+} from './composables/useRepeaterCount';
 
 // Plugin
 export { createFormBuilder, createFormBuilderContext } from './plugin';
@@ -216,6 +306,9 @@ export {
     default as FormSessionBanner,
     type SessionBannerKind,
 } from './components/core/FormSessionBanner.vue';
+export { default as FormResumeLaterDialog } from './components/core/FormResumeLaterDialog.vue';
+export { default as FormResumeSupersededBanner } from './components/core/FormResumeSupersededBanner.vue';
+export { default as FormReferenceDisplay } from './components/core/FormReferenceDisplay.vue';
 
 // Mode components
 export { default as FormFilterBar } from './components/modes/FormFilterBar.vue';
@@ -296,3 +389,8 @@ export { default as DateTimePickerField } from './components/fields/DateTimePick
 export { default as DateRangePickerField } from './components/fields/DateRangePickerField.vue';
 export { default as FileUploadField } from './components/fields/FileUploadField.vue';
 export { default as ImageUploadField } from './components/fields/ImageUploadField.vue';
+export {
+    default as CalculatedField,
+    type CalculatedDisplayFormat,
+    type CalculatedFieldProps,
+} from './components/fields/CalculatedField.vue';

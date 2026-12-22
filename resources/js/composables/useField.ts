@@ -9,14 +9,99 @@ import {
 } from '../engine/id';
 import { applyMask, unmaskValue } from '../engine/mask';
 import { resolveFieldModelPath } from '../engine/path';
-import type { ActionableErrorPayload, FieldSchema, RepeaterRowScope } from '../types';
+import { REPEATER_COMPONENTS } from '../registry/constants';
+import type {
+    ActionableErrorPayload,
+    ContainerSchema,
+    FieldSchema,
+    FormBuilderRuntime,
+    NativeConstraints,
+    RepeaterRowScope,
+    SchemaNode,
+} from '../types';
 import { useFormRuntime, useRepeaterRow } from './context';
+
+export type EnterKeyHintValue = NonNullable<NativeConstraints['enterkeyhint']>;
+
+export interface FieldNativeAttrs {
+    required?: boolean;
+    maxlength?: number;
+    minlength?: number;
+    min?: number | string;
+    max?: number | string;
+    step?: number | 'any';
+    pattern?: string;
+    type?: NativeConstraints['type'];
+    inputmode?: NativeConstraints['inputmode'];
+    autocomplete?: string;
+    enterkeyhint?: EnterKeyHintValue;
+    spellcheck?: boolean;
+    accept?: string;
+}
 
 export interface UseFieldOptions {
     parentVisible?: MaybeRefOrGetter<boolean>;
     parentDisabled?: MaybeRefOrGetter<boolean>;
     parentReadonly?: MaybeRefOrGetter<boolean>;
     rowScope?: MaybeRefOrGetter<RepeaterRowScope | null>;
+}
+
+function findStepContainerByName(
+    nodes: readonly SchemaNode[],
+    stepName: string,
+): ContainerSchema | null {
+    for (const node of nodes) {
+        if (node.nodeType !== 'container') {
+            continue;
+        }
+        if (node.component === 'step' && node.name === stepName) {
+            return node;
+        }
+        const nested = findStepContainerByName(node.children, stepName);
+        if (nested) {
+            return nested;
+        }
+    }
+    return null;
+}
+
+function collectEditableFieldPaths(
+    nodes: readonly SchemaNode[],
+    runtime: FormBuilderRuntime,
+    parentVisible = true,
+): string[] {
+    const out: string[] = [];
+
+    for (const node of nodes) {
+        if (node.nodeType === 'display') {
+            continue;
+        }
+        if (node.nodeType === 'container') {
+            if (REPEATER_COMPONENTS.has(node.component)) {
+                continue;
+            }
+            const visible = runtime.getContainerState
+                ? runtime.getContainerState(node, null, parentVisible, false, false).visible
+                : parentVisible;
+            if (!visible) {
+                continue;
+            }
+            out.push(...collectEditableFieldPaths(node.children, runtime, visible));
+            continue;
+        }
+        if (node.component === 'hidden' || node.component === 'calculated') {
+            continue;
+        }
+        const visible = runtime.getFieldState
+            ? runtime.getFieldState(node, null, parentVisible, false, false).visible
+            : parentVisible;
+        if (!visible) {
+            continue;
+        }
+        out.push(node.path);
+    }
+
+    return out;
 }
 
 export function useField<TValue = unknown>(
@@ -133,6 +218,90 @@ export function useField<TValue = unknown>(
         return field.value.labelPosition ?? runtime.schema.value.ui.labelPosition;
     });
 
+    const enterkeyhint = computed<EnterKeyHintValue | undefined>(() => {
+        const explicit = field.value.native?.enterkeyhint;
+        if (explicit) {
+            return explicit;
+        }
+        if (field.value.component === 'hidden' || field.value.component === 'calculated') {
+            return undefined;
+        }
+        if (field.value.component === 'textarea') {
+            return 'enter';
+        }
+        if (field.value.native?.type === 'search' || field.value.props.type === 'search') {
+            return 'search';
+        }
+
+        const schemaNodes = runtime.schema?.value?.schema;
+        if (!Array.isArray(schemaNodes)) {
+            return undefined;
+        }
+
+        const visibleSteps = runtime.visibleSteps?.value ?? [];
+        const isWizard = visibleSteps.length > 0;
+        const activeStepName = runtime.activeStep?.value ?? null;
+        const currentStepIndex = runtime.currentStepIndex?.value ?? -1;
+
+        const scopeNodes =
+            isWizard && activeStepName
+                ? (findStepContainerByName(schemaNodes, activeStepName)?.children ?? schemaNodes)
+                : schemaNodes;
+        const editablePaths = collectEditableFieldPaths(scopeNodes, runtime);
+        if (editablePaths.length === 0) {
+            return undefined;
+        }
+
+        const lastPath = editablePaths[editablePaths.length - 1];
+        const isLastField = rowScope.value === null && lastPath === path.value;
+        if (!isLastField) {
+            return 'next';
+        }
+        if (isWizard && currentStepIndex >= 0 && currentStepIndex < visibleSteps.length - 1) {
+            return 'next';
+        }
+        return 'done';
+    });
+
+    const nativeAttrs = computed<FieldNativeAttrs>(() => {
+        const validationMode = runtime.schema?.value?.validation?.validationMode ?? 'hints';
+        const native = field.value.native;
+        const attrs: FieldNativeAttrs = {};
+
+        if (native) {
+            if (native.type !== undefined) attrs.type = native.type;
+            if (native.autocomplete !== undefined) attrs.autocomplete = native.autocomplete;
+            if (native.enterkeyhint !== undefined) attrs.enterkeyhint = native.enterkeyhint;
+
+            if (validationMode !== 'off') {
+                if (native.required !== undefined) attrs.required = native.required;
+                if (native.maxlength !== undefined) attrs.maxlength = native.maxlength;
+                if (native.minlength !== undefined) attrs.minlength = native.minlength;
+                if (native.min !== undefined) attrs.min = native.min;
+                if (native.max !== undefined) attrs.max = native.max;
+                if (native.step !== undefined) attrs.step = native.step;
+                if (native.pattern !== undefined) attrs.pattern = native.pattern;
+                if (native.inputmode !== undefined) attrs.inputmode = native.inputmode;
+                if (native.spellcheck !== undefined) attrs.spellcheck = native.spellcheck;
+                if (native.accept !== undefined) attrs.accept = native.accept;
+            }
+        }
+
+        if (
+            validationMode === 'browser' &&
+            field.value.conditions?.required !== null &&
+            field.value.conditions?.required !== undefined
+        ) {
+            attrs.required = effective.value.required;
+        }
+
+        if (attrs.enterkeyhint === undefined && enterkeyhint.value !== undefined) {
+            attrs.enterkeyhint = enterkeyhint.value;
+        }
+
+        return attrs;
+    });
+
     function onBlur(): void {
         runtime.handleFieldBlur(path.value, field.value);
     }
@@ -174,6 +343,8 @@ export function useField<TValue = unknown>(
         ariaInvalid,
         ariaRequired,
         labelPosition,
+        nativeAttrs,
+        enterkeyhint,
         onBlur,
         validate,
         resetToDefault,

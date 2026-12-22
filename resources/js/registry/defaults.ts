@@ -1,4 +1,5 @@
 import type { Component } from 'vue';
+import CalculatedField from '../components/fields/CalculatedField.vue';
 import CheckboxField from '../components/fields/CheckboxField.vue';
 import CheckboxGroupField from '../components/fields/CheckboxGroupField.vue';
 import ComboboxField from '../components/fields/ComboboxField.vue';
@@ -60,6 +61,7 @@ export const defaultFieldComponents: Record<string, Component> = {
     get 'date-range'() { return DateRangePickerField; },
     get file() { return FileUploadField; },
     get image() { return ImageUploadField; },
+    get calculated() { return CalculatedField; },
 };
 
 export const defaultDisplayComponents: Record<string, Component> = {

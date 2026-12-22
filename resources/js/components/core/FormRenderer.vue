@@ -273,6 +273,9 @@ defineExpose({
         @bot-challenge="emit('bot-challenge', $event)"
         @bot-blocked="emit('bot-blocked', $event)"
         @session-expired="emit('session-expired', $event)"
+        @engine-mismatch="emit('engine-mismatch', $event)"
+        @resume-link-sent="emit('resume-link-sent', $event)"
+        @resume-superseded="emit('resume-superseded', $event)"
     >
         <template v-for="(_, slotName) in $slots" #[slotName]="slotProps">
             <slot :name="slotName" v-bind="slotProps ?? {}" />
