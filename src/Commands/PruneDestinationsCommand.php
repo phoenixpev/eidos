@@ -13,6 +13,7 @@ use Eidos\Forms\Destinations\Models\FormWebhookDeliveryAttempt;
 use Eidos\Forms\Support\TenantContext;
 use Illuminate\Console\Command;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
+use Illuminate\Support\Facades\Log;
 
 final class PruneDestinationsCommand extends Command
 {
@@ -32,16 +33,16 @@ final class PruneDestinationsCommand extends Command
         $rawDays = $this->option('days');
         $dryRun = (bool) $this->option('dry-run');
 
+        // Tenant teardown mode: `--tenant=` without `--days=` removes all destination rows for the tenant.
+        if ($tenantId !== null && ($rawDays === null || $rawDays === '')) {
+            return $this->pruneEntireTenant($tenantId, $dryRun);
+        }
+
         $deliveryModel = new FormWebhookDelivery;
         if (! $deliveryModel->getConnection()->getSchemaBuilder()->hasTable($deliveryModel->getTable())) {
             $this->warn("Table [{$deliveryModel->getTable()}] does not exist; skipping destination pruning.");
 
             return self::SUCCESS;
-        }
-
-        // Tenant teardown mode: `--tenant=` without `--days=` removes all destination rows for the tenant.
-        if ($tenantId !== null && ($rawDays === null || $rawDays === '')) {
-            return $this->pruneEntireTenant($tenantId, $dryRun);
         }
 
         if ($rawDays !== null && $rawDays !== '') {
@@ -123,28 +124,46 @@ final class PruneDestinationsCommand extends Command
 
     private function pruneEntireTenant(string $tenantId, bool $dryRun): int
     {
-        $deliveriesQuery = FormWebhookDelivery::query()->where('tenant_id', $tenantId);
+        $attemptModel = new FormWebhookDeliveryAttempt;
+        $deliveryModel = new FormWebhookDelivery;
+        $endpointModel = new FormDestinationEndpoint;
+        $connectionModel = new FormDestinationConnection;
+
+        $hasAttempts = $attemptModel->getConnection()->getSchemaBuilder()->hasTable($attemptModel->getTable());
+        $hasDeliveries = $deliveryModel->getConnection()->getSchemaBuilder()->hasTable($deliveryModel->getTable());
+        $hasEndpoints = $endpointModel->getConnection()->getSchemaBuilder()->hasTable($endpointModel->getTable());
+        $hasConnections = $connectionModel->getConnection()->getSchemaBuilder()->hasTable($connectionModel->getTable());
+
         $attemptsQuery = FormWebhookDeliveryAttempt::query()->where('tenant_id', $tenantId);
+        $deliveriesQuery = FormWebhookDelivery::query()->where('tenant_id', $tenantId);
         $endpointsQuery = FormDestinationEndpoint::query()->where('tenant_id', $tenantId);
         $connectionsQuery = FormDestinationConnection::query()->where('tenant_id', $tenantId);
 
         if ($dryRun) {
             $this->info(sprintf(
                 '[dry-run] Would delete %d delivery(ies), %d attempt(s), %d endpoint(s), %d connection(s) for tenant [%s].',
-                $deliveriesQuery->count(),
-                $attemptsQuery->count(),
-                $endpointsQuery->count(),
-                $connectionsQuery->count(),
+                $hasDeliveries ? $deliveriesQuery->count() : 0,
+                $hasAttempts ? $attemptsQuery->count() : 0,
+                $hasEndpoints ? $endpointsQuery->count() : 0,
+                $hasConnections ? $connectionsQuery->count() : 0,
                 $tenantId,
             ));
 
             return self::SUCCESS;
         }
 
-        $attempts = $attemptsQuery->delete();
-        $deliveries = $deliveriesQuery->delete();
-        $endpoints = $endpointsQuery->delete();
-        $connections = $connectionsQuery->delete();
+        $attempts = $hasAttempts ? $attemptsQuery->delete() : 0;
+        $deliveries = $hasDeliveries ? $deliveriesQuery->delete() : 0;
+        $endpoints = $hasEndpoints ? $endpointsQuery->delete() : 0;
+        $connections = $hasConnections ? $connectionsQuery->delete() : 0;
+
+        Log::info('Pruned all destination records for tenant.', [
+            'tenant_id' => $tenantId,
+            'deliveries' => $deliveries,
+            'attempts' => $attempts,
+            'endpoints' => $endpoints,
+            'connections' => $connections,
+        ]);
 
         $this->info("Deleted {$deliveries} delivery(ies), {$attempts} attempt(s), {$endpoints} endpoint(s), {$connections} connection(s) for tenant [{$tenantId}].");
 

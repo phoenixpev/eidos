@@ -26,4 +26,19 @@ final readonly class ConnectionCredentials
 
         return is_string($email) && $email !== '' ? $email : null;
     }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function __debugInfo(): array
+    {
+        return [
+            'connectionId' => $this->connectionId,
+            'driver' => $this->driver,
+            'authType' => $this->authType,
+            'accessToken' => $this->accessToken !== null ? '[REDACTED]' : null,
+            'expiresAt' => $this->expiresAt,
+            'meta' => $this->meta,
+        ];
+    }
 }
