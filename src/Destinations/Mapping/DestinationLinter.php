@@ -18,6 +18,7 @@ use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Formulas\FormulaParser;
 use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Support\FormErrorCode;
+use Eidos\Forms\Support\WebhookUrlGuard;
 use stdClass;
 
 final class DestinationLinter
@@ -25,7 +26,7 @@ final class DestinationLinter
     public function __construct(
         private readonly FormulaParser $formulaParser = new FormulaParser,
         private readonly TeamsUrlValidator $teamsUrlValidator = new TeamsUrlValidator,
-        private readonly DestinationHttpClientFactory $httpFactory = new DestinationHttpClientFactory,
+        private readonly ?DestinationHttpClientFactory $httpFactory = null,
         private readonly MappingCompiler $mappingCompiler = new MappingCompiler,
     ) {}
 
@@ -180,7 +181,7 @@ final class DestinationLinter
             }
 
             try {
-                $this->httpFactory->validateUrl($url, ['allowed_hosts' => ['hooks.slack.com', 'slack.com']]);
+                $this->resolveHttpFactory($options)->validateUrl($url, ['allowed_hosts' => ['hooks.slack.com', 'slack.com']]);
             } catch (WebhookSecurityException $exception) {
                 $diagnostics[] = $this->diagnostic(
                     rule: 'destination_ssrf_blocked',
@@ -196,7 +197,7 @@ final class DestinationLinter
 
         if ($driver === 'webhook') {
             try {
-                $this->httpFactory->validateUrl($url, $options);
+                $this->resolveHttpFactory($options)->validateUrl($url, $options);
             } catch (WebhookSecurityException $exception) {
                 $diagnostics[] = $this->diagnostic(
                     rule: 'destination_ssrf_blocked',
@@ -207,6 +208,25 @@ final class DestinationLinter
                 );
             }
         }
+    }
+
+    /**
+     * @param  array<string, mixed>  $options
+     */
+    private function resolveHttpFactory(array $options): DestinationHttpClientFactory
+    {
+        if ($this->httpFactory !== null) {
+            return $this->httpFactory;
+        }
+
+        if (($options['dns_resolution'] ?? false) === true) {
+            return new DestinationHttpClientFactory;
+        }
+
+        // Pure static lint skips live DNS resolution unless explicitly opted in; IP literals and schemes are still validated.
+        return new DestinationHttpClientFactory(
+            urlGuard: new WebhookUrlGuard(static fn (): array => ['93.184.216.34']),
+        );
     }
 
     /**

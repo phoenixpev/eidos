@@ -103,6 +103,8 @@ final class PruneDraftsCommand extends Command
                 $this->pruneCollaborationTables($handoffs, $partials, $maxBatches);
             }
 
+            $this->pruneIdempotencyRecords($maxBatches);
+
             return self::SUCCESS;
         }
 
@@ -123,6 +125,7 @@ final class PruneDraftsCommand extends Command
 
         $this->info("Pruned {$draftPruned} expired draft(s) [driver: {$draftDriverName}] and {$autosavePruned} expired autosave(s) [driver: {$autosaveDriverName}].");
         $this->pruneCollaborationTables($handoffs, $partials, $maxBatches);
+        $this->pruneIdempotencyRecords($maxBatches);
 
         return self::SUCCESS;
     }
@@ -154,17 +157,21 @@ final class PruneDraftsCommand extends Command
             }
         }
 
+        $this->info("Pruned {$handoffPruned} expired draft handoff(s) and {$partialPruned} expired partial submission(s).");
+    }
+
+    private function pruneIdempotencyRecords(int $maxBatches): void
+    {
         $idempotencyPruned = 0;
         try {
             $idempotencyTable = FormIdempotencyRecord::configuredTable();
             if (Schema::hasTable($idempotencyTable)) {
-                $idempotencyPruned = (new DatabaseIdempotencyStore)->pruneExpired();
+                $idempotencyPruned = (new DatabaseIdempotencyStore)->pruneExpired(maxBatches: $maxBatches);
             }
         } catch (Throwable $exception) {
             $this->warn('Skipped idempotency record pruning: '.$exception->getMessage());
         }
 
-        $this->info("Pruned {$handoffPruned} expired draft handoff(s) and {$partialPruned} expired partial submission(s).");
         $this->info("Pruned {$idempotencyPruned} expired idempotency record(s).");
     }
 }

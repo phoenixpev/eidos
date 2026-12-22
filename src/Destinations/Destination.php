@@ -115,7 +115,7 @@ final class Destination
 
     public function botToken(string $token): self
     {
-        $this->options['bot_token'] = $token;
+        $this->secret = $token;
 
         return $this;
     }

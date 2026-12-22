@@ -10,9 +10,14 @@ use Eidos\Forms\Support\WebhookUrlGuard;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Http\Client\Factory as HttpFactory;
 use Illuminate\Http\Client\PendingRequest;
+use Psr\Http\Message\RequestInterface;
+use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\StreamInterface;
 
 final class DestinationHttpClientFactory
 {
+    public const int DEFAULT_MAX_RESPONSE_BYTES = 1_048_576;
+
     private readonly WebhookUrlGuard $urlGuard;
 
     public function __construct(
@@ -61,12 +66,20 @@ final class DestinationHttpClientFactory
         $timeout = max(1, min(60, $timeoutSeconds));
         $connectTimeout = max(1, min(30, $connectTimeoutSeconds));
 
+        $maxResponseBytes = $this->resolveMaxResponseBytes($options);
+
         $clientOptions = [
             'allow_redirects' => false,
             'timeout' => $timeout,
             'connect_timeout' => $connectTimeout,
             'proxy' => '',
         ];
+
+        $hasPsr7 = interface_exists(StreamInterface::class) && interface_exists(ResponseInterface::class);
+        if ($hasPsr7) {
+            // Keep Guzzle on CurlHandler (do not set stream => true, which drops CURLOPT_RESOLVE/CURLOPT_PROXY).
+            $clientOptions['sink'] = new CappedBufferStream($maxResponseBytes);
+        }
 
         $isIpLiteral = filter_var($safe['host'], FILTER_VALIDATE_IP) !== false;
         $hasCurlConstants = defined('CURLOPT_RESOLVE') && defined('CURLOPT_PROXY');
@@ -94,11 +107,78 @@ final class DestinationHttpClientFactory
         }
 
         $client = $this->resolveHttpFactory()->withOptions($clientOptions);
+        if ($hasPsr7) {
+            $client = $client->withMiddleware(static function (callable $handler) use ($maxResponseBytes): callable {
+                return new class($handler, $maxResponseBytes)
+                {
+                    /** @var callable */
+                    private $handler;
+
+                    public function __construct(
+                        callable $handler,
+                        private readonly int $maxResponseBytes,
+                    ) {
+                        $this->handler = $handler;
+                    }
+
+                    /**
+                     * @param  array<string, mixed>  $options
+                     */
+                    public function __invoke(RequestInterface $request, array $options): mixed
+                    {
+                        $promise = ($this->handler)($request, $options);
+                        if (! is_object($promise) || ! method_exists($promise, 'then')) {
+                            return $promise;
+                        }
+
+                        $maxResponseBytes = $this->maxResponseBytes;
+
+                        return $promise->then(
+                            static fn (mixed $response): mixed => $response instanceof ResponseInterface
+                                ? DestinationHttpClientFactory::capResponseBody($response, $maxResponseBytes)
+                                : $response,
+                        );
+                    }
+                };
+            });
+        }
 
         return [
             'client' => $client,
             'safe' => $safe,
         ];
+    }
+
+    public static function capResponseBody(ResponseInterface $response, int $maxResponseBytes): ResponseInterface
+    {
+        $body = $response->getBody();
+        $size = $body->getSize();
+        if ($size !== null && $size <= $maxResponseBytes) {
+            return $response;
+        }
+
+        if ($body->isSeekable()) {
+            $body->rewind();
+        }
+
+        $capped = new CappedBufferStream($maxResponseBytes);
+        $remaining = $maxResponseBytes;
+        while ($remaining > 0 && ! $body->eof()) {
+            $chunk = $body->read(min(8192, $remaining));
+            if ($chunk === '') {
+                break;
+            }
+            $capped->write($chunk);
+            $remaining -= strlen($chunk);
+        }
+
+        if (! $body->eof()) {
+            $body->close();
+        }
+
+        $capped->rewind();
+
+        return $response->withBody($capped);
     }
 
     /**
@@ -154,10 +234,20 @@ final class DestinationHttpClientFactory
         $segments = explode('/', $path);
         $maskedSegments = [];
         $maskNext = false;
+        $maskAll = false;
+        $seenWorkflows = false;
+        $totalSegments = count($segments);
 
-        foreach ($segments as $segment) {
+        for ($i = 0; $i < $totalSegments; $i++) {
+            $segment = $segments[$i];
             if ($segment === '') {
                 $maskedSegments[] = '';
+
+                continue;
+            }
+
+            if ($maskAll) {
+                $maskedSegments[] = '****';
 
                 continue;
             }
@@ -170,9 +260,26 @@ final class DestinationHttpClientFactory
                 continue;
             }
 
-            if (in_array($lower, ['webhook', 'webhooks', 'hooks', 'tokens', 'sig', 'signatures'], true)) {
+            if (in_array($lower, ['webhook', 'webhooks', 'hooks', 'services', 'tokens', 'sig', 'signatures'], true)) {
                 $maskedSegments[] = $segment;
-                $maskNext = true;
+                $maskAll = true;
+
+                continue;
+            }
+
+            if ($lower === 'triggers') {
+                $maskedSegments[] = $segment;
+                $remaining = array_values(array_map('strtolower', array_filter(
+                    array_slice($segments, $i + 1),
+                    static fn (string $s): bool => $s !== '',
+                )));
+
+                // Preserve Azure Logic Apps' literal constant tail while masking all other /triggers/ segments.
+                if ($seenWorkflows && $remaining === ['manual', 'paths', 'invoke']) {
+                    continue;
+                }
+
+                $maskAll = true;
 
                 continue;
             }
@@ -180,6 +287,7 @@ final class DestinationHttpClientFactory
             if ($lower === 'workflows') {
                 $maskedSegments[] = $segment;
                 $maskNext = true;
+                $seenWorkflows = true;
 
                 continue;
             }
@@ -228,20 +336,187 @@ final class DestinationHttpClientFactory
     {
         $configured = $this->readConfiguredSsrf();
 
+        $globalAllowHttp = ($configured['allow_http'] ?? false) === true;
+        $globalAllowPrivate = ($configured['allow_private_networks'] ?? false) === true;
+
         $merged = [
-            'allow_http' => ($options['allow_http'] ?? $configured['allow_http'] ?? false) === true,
-            'allow_private_networks' => ($options['allow_private_networks'] ?? $configured['allow_private_networks'] ?? false) === true,
+            // Endpoint options may tighten global SSRF policy, never relax it.
+            'allow_http' => $globalAllowHttp && (($options['allow_http'] ?? true) === true),
+            'allow_private_networks' => $globalAllowPrivate && (($options['allow_private_networks'] ?? true) === true),
             'blocked_cidrs' => $this->mergeStringLists($configured['blocked_cidrs'] ?? [], $options['blocked_cidrs'] ?? []),
-            'allowed_hosts' => array_key_exists('allowed_hosts', $options) && is_array($options['allowed_hosts']) && $options['allowed_hosts'] !== []
-                ? $options['allowed_hosts']
-                : ($configured['allowed_hosts'] ?? []),
+            'allowed_hosts' => $this->intersectAllowedHosts(
+                $configured['allowed_hosts'] ?? [],
+                $options['allowed_hosts'] ?? [],
+            ),
         ];
 
-        if (array_key_exists('allowed_ports', $options)) {
-            $merged['allowed_ports'] = $options['allowed_ports'];
+        $allowedPorts = $this->intersectAllowedPorts(
+            $configured['allowed_ports'] ?? [],
+            $options['allowed_ports'] ?? [],
+        );
+        if ($allowedPorts !== []) {
+            $merged['allowed_ports'] = $allowedPorts;
         }
 
         return $merged;
+    }
+
+    /**
+     * @return list<string>
+     *
+     * @throws WebhookSecurityException
+     */
+    private function intersectAllowedHosts(mixed $globalRaw, mixed $optionRaw): array
+    {
+        $globalHosts = $this->extractHostList($globalRaw);
+        $optionHosts = $this->extractHostList($optionRaw);
+
+        if ($globalHosts === []) {
+            return $optionHosts;
+        }
+
+        if ($optionHosts === []) {
+            return $globalHosts;
+        }
+
+        $intersection = [];
+        foreach ($optionHosts as $candidate) {
+            if ($this->hostPatternMatchesAny($candidate, $globalHosts) && ! in_array($candidate, $intersection, true)) {
+                $intersection[] = $candidate;
+            }
+        }
+
+        foreach ($globalHosts as $candidate) {
+            if ($this->hostPatternMatchesAny($candidate, $optionHosts) && ! in_array($candidate, $intersection, true)) {
+                $intersection[] = $candidate;
+            }
+        }
+
+        if ($intersection === []) {
+            throw new WebhookSecurityException('Endpoint allowed_hosts does not intersect with global allowed_hosts configuration.');
+        }
+
+        return $intersection;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function extractHostList(mixed $raw): array
+    {
+        if (! is_array($raw)) {
+            return [];
+        }
+
+        $hosts = [];
+        foreach ($raw as $entry) {
+            if (! is_string($entry)) {
+                continue;
+            }
+
+            $normalized = strtolower(trim($entry));
+            if (str_ends_with($normalized, '.')) {
+                $normalized = substr($normalized, 0, -1);
+            }
+
+            if ($normalized !== '' && ! in_array($normalized, $hosts, true)) {
+                $hosts[] = $normalized;
+            }
+        }
+
+        return $hosts;
+    }
+
+    /**
+     * @param  list<string>  $patterns
+     */
+    private function hostPatternMatchesAny(string $candidate, array $patterns): bool
+    {
+        foreach ($patterns as $pattern) {
+            if ($candidate === $pattern) {
+                return true;
+            }
+
+            if (str_starts_with($pattern, '*.')) {
+                $base = substr($pattern, 2);
+                if ($base !== '' && $candidate !== $base && str_ends_with($candidate, '.'.$base)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @return list<int>
+     *
+     * @throws WebhookSecurityException
+     */
+    private function intersectAllowedPorts(mixed $globalRaw, mixed $optionRaw): array
+    {
+        $globalPorts = $this->extractPortList($globalRaw);
+        $optionPorts = $this->extractPortList($optionRaw);
+
+        if ($globalPorts === []) {
+            return $optionPorts;
+        }
+
+        if ($optionPorts === []) {
+            return $globalPorts;
+        }
+
+        $intersection = array_values(array_intersect($globalPorts, $optionPorts));
+        if ($intersection === []) {
+            throw new WebhookSecurityException('Endpoint allowed_ports does not intersect with global allowed_ports configuration.');
+        }
+
+        return $intersection;
+    }
+
+    /**
+     * @return list<int>
+     */
+    private function extractPortList(mixed $raw): array
+    {
+        if (! is_array($raw)) {
+            return [];
+        }
+
+        $ports = [];
+        foreach ($raw as $entry) {
+            if (is_int($entry) && $entry >= 1 && $entry <= 65535 && ! in_array($entry, $ports, true)) {
+                $ports[] = $entry;
+            }
+        }
+
+        return $ports;
+    }
+
+    /**
+     * @param  array<string, mixed>  $options
+     */
+    private function resolveMaxResponseBytes(array $options): int
+    {
+        $override = $options['max_response_bytes'] ?? null;
+        if (is_int($override) && $override >= 1) {
+            return $override;
+        }
+
+        $container = IlluminateContainer::getInstance();
+        if ($container->bound('config')) {
+            $configured = $container->make('config')->get('form-builder.integrations.webhooks.max_response_bytes');
+            if (is_numeric($configured) && (int) $configured >= 1) {
+                return (int) $configured;
+            }
+
+            $excerptBytes = $container->make('config')->get('form-builder.integrations.log.response_excerpt_bytes', 8192);
+            if (is_numeric($excerptBytes) && (int) $excerptBytes > self::DEFAULT_MAX_RESPONSE_BYTES) {
+                return (int) $excerptBytes;
+            }
+        }
+
+        return self::DEFAULT_MAX_RESPONSE_BYTES;
     }
 
     /**

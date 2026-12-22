@@ -15,6 +15,7 @@ use Illuminate\Contracts\Validation\Factory as ValidatorFactory;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
+use stdClass;
 use Symfony\Component\HttpFoundation\Response;
 
 final class IntegrationConnectionController
@@ -153,12 +154,12 @@ final class IntegrationConnectionController
      * Expose only non-secret ConnectionMeta fields matching the frontend contract.
      *
      * @param  array<string, mixed>|null  $meta
-     * @return array<string, mixed>
+     * @return array<string, mixed>|stdClass
      */
-    private function sanitizeMeta(?array $meta): array
+    private function sanitizeMeta(?array $meta): array|stdClass
     {
         if ($meta === null) {
-            return [];
+            return new stdClass;
         }
 
         $safe = [];
@@ -181,7 +182,7 @@ final class IntegrationConnectionController
             ];
         }
 
-        return $safe;
+        return $safe === [] ? new stdClass : $safe;
     }
 
     /**
