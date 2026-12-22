@@ -6,6 +6,7 @@ namespace Eidos\Forms\Scanning;
 
 use Eidos\Forms\Contracts\FileScannerContract;
 use Illuminate\Support\Manager;
+use InvalidArgumentException;
 
 final class FileScannerManager extends Manager
 {
@@ -110,6 +111,62 @@ final class FileScannerManager extends Manager
     public function createClamavDriver(): FileScannerContract
     {
         return $this->buildClamavDriver();
+    }
+
+    public function createVirustotalDriver(): FileScannerContract
+    {
+        $rawConfig = $this->config->get('form-builder.file_scanning.drivers.virustotal', []);
+        /** @var array<string, mixed> $vt */
+        $vt = is_array($rawConfig) ? $rawConfig : [];
+
+        $rawKey = $vt['key'] ?? null;
+        $apiKey = is_string($rawKey) && trim($rawKey) !== '' ? trim($rawKey) : null;
+
+        return new VirusTotalFileScanner(
+            apiKey: $apiKey,
+            baseUrl: $this->nonEmptyString($vt['base_url'] ?? null, 'https://www.virustotal.com/api/v3'),
+            uploadUnknown: array_key_exists('upload_unknown', $vt) ? (bool) $vt['upload_unknown'] : false,
+            maliciousThreshold: $this->positiveInt($vt['malicious_threshold'] ?? null, 1),
+            timeoutSeconds: $this->positiveInt($vt['timeout_seconds'] ?? null, 15),
+        );
+    }
+
+    public function createStackDriver(): FileScannerContract
+    {
+        $rawConfig = $this->config->get('form-builder.file_scanning.drivers.stack', []);
+        /** @var array<string, mixed> $stack */
+        $stack = is_array($rawConfig) ? $rawConfig : [];
+
+        $rawDrivers = $stack['drivers'] ?? ['clamav'];
+        if (! is_array($rawDrivers) || $rawDrivers === []) {
+            throw new InvalidArgumentException('Stack file scanner requires at least one configured driver.');
+        }
+
+        /** @var list<FileScannerContract> $scanners */
+        $scanners = [];
+        foreach ($rawDrivers as $entry) {
+            if (! is_string($entry) || trim($entry) === '') {
+                continue;
+            }
+
+            $name = trim($entry);
+            if (strtolower($name) === 'stack') {
+                throw new InvalidArgumentException('Stack file scanner cannot recursively reference the stack driver.');
+            }
+
+            $scanners[] = $this->driver($name);
+        }
+
+        if ($scanners === []) {
+            throw new InvalidArgumentException('Stack file scanner requires at least one configured driver.');
+        }
+
+        $strategy = $this->nonEmptyString($stack['strategy'] ?? null, 'any_infected');
+
+        return new StackFileScanner(
+            scanners: $scanners,
+            strategy: $strategy,
+        );
     }
 
     private function buildClamavDriver(?int $readTimeoutOverride = null): FileScannerContract
