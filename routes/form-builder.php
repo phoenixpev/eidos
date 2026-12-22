@@ -339,7 +339,6 @@ Route::prefix($resolvedPrefix)
                 VerifyFormContextToken::class.':allow_locked',
                 RunFormMiddleware::class,
                 FormRateLimiter::class.':access-unlock',
-                VerifyBotDetection::class.':access_unlock',
             ])
             ->name('access.unlock');
 

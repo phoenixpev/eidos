@@ -122,6 +122,7 @@ use Eidos\Forms\Validation\ActionableError;
 use Eidos\Forms\Validation\FormValidator;
 use Eidos\Forms\Validation\SoftValidator;
 use Eidos\Forms\Verification\FieldVerificationConfig;
+use Eidos\Forms\Verification\VerificationManager;
 use Eidos\Forms\Verification\VerificationService;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Auth\Authenticatable;
@@ -1087,7 +1088,7 @@ abstract class AbstractForm
                 tenantId: $tenantId,
                 locale: app()->bound('translator') ? app()->getLocale() : null,
                 isPrecognition: $request->isPrecognitive(),
-                allowRemote: ! $request->isPrecognitive(),
+                allowRemote: true,
                 defaults: $config->getModerationDefaults(),
             )
             : null;
@@ -1521,8 +1522,13 @@ abstract class AbstractForm
             );
         }
 
+        $botResult = $request->attributes->get(VerifyBotDetection::RESULT_ATTRIBUTE);
+        if (! $botResult instanceof BotDetectionResult) {
+            $botResult = null;
+        }
+
         // Enforce E04 bot detection unless VerifyBotDetection middleware already evaluated this request.
-        if (! $config->isBotDetectionDisabled() && $container->bound(BotDetectionGuard::class) && ! $request->attributes->get(VerifyBotDetection::RESULT_ATTRIBUTE) instanceof BotDetectionResult) {
+        if (! $config->isBotDetectionDisabled() && $container->bound(BotDetectionGuard::class) && $botResult === null) {
             $botGuard = $container->make(BotDetectionGuard::class);
             $applyByDefault = $container->bound('config')
                 && $container->make('config')->get('form-builder.bot_detection.apply_by_default', false) === true;
@@ -1579,6 +1585,8 @@ abstract class AbstractForm
             : null;
         /** @var array<string, ModerationOutcome>|null $moderationOutcomes */
         $moderationOutcomes = null;
+        /** @var list<string>|null $moderationRedactedPaths */
+        $moderationRedactedPaths = null;
 
         $validation = $validator->validate(
             nodes: $nodes,
@@ -1601,6 +1609,7 @@ abstract class AbstractForm
             moderationService: $moderationService,
             moderationContext: $moderationContext,
             moderationOutcomes: $moderationOutcomes,
+            moderationRedactedPaths: $moderationRedactedPaths,
         );
 
         $silentDuplicateTargets = [];
@@ -1674,83 +1683,115 @@ abstract class AbstractForm
         }
         $this->lastValidatedData = $validated;
 
-        // Enforce E05 OTP verification tokens after validation and warning acknowledgement pass.
+        // Enforce E05 OTP verification tokens and one-per-email/phone claims atomically
+        // so invalid tokens fail before claims (no oracle) and duplicate claims roll back OTP consumption.
         $verifiedFields = [];
-        if ($container->bound(VerificationService::class)) {
-            $verificationService = $container->make(VerificationService::class);
-            $sessionId = $request->hasSession() ? $request->session()->getId() : null;
-            foreach ($this->collectVerificationFields($nodes, null) as [$vPath, $vField, $vConfig]) {
-                $vValue = PathResolver::get($validated, $vPath);
-                if (! is_string($vValue) || trim($vValue) === '') {
-                    continue;
+        /** @var list<FormSubmissionClaim> $recordedClaims */
+        $recordedClaims = [];
+        $verificationFields = $container->bound(VerificationService::class)
+            ? $this->collectVerificationFields($nodes, null)
+            : [];
+
+        if ($verificationFields !== [] || $claimConstraints !== []) {
+            $verifyAndClaim = function () use (
+                $container,
+                $verificationFields,
+                $validated,
+                $authContext,
+                $verificationTokens,
+                $payload,
+                $request,
+                $claimConstraints,
+                &$verifiedFields,
+                &$recordedClaims,
+            ): void {
+                if ($verificationFields !== []) {
+                    $verificationService = $container->make(VerificationService::class);
+                    $sessionId = $request->hasSession() ? $request->session()->getId() : null;
+                    foreach ($verificationFields as [$vPath, $vField, $vConfig]) {
+                        $vValue = PathResolver::get($validated, $vPath);
+                        if (! is_string($vValue) || trim($vValue) === '') {
+                            continue;
+                        }
+
+                        if ($vConfig->skipWhen !== null) {
+                            $vUser = ($authContext['user'] ?? null) instanceof Authenticatable ? $authContext['user'] : null;
+                            $vNormalized = $container->bound(VerificationManager::class)
+                                ? $container->make(VerificationManager::class)->channel($vConfig->channel)->normalize($vValue, $vField)
+                                : $vValue;
+
+                            if (($vConfig->skipWhen)($vUser, $vNormalized) === true) {
+                                $verifiedFields[$vPath] = true;
+
+                                continue;
+                            }
+                        }
+
+                        $token = $verificationTokens[$vPath] ?? '';
+                        if ($token === '') {
+                            if ($vConfig->required) {
+                                throw new FormBuilderException(
+                                    message: 'Please verify this field before submitting.',
+                                    errorCode: FormErrorCode::VerificationRequired->value,
+                                    statusCode: 422,
+                                    details: ['field' => $vPath],
+                                );
+                            }
+
+                            continue;
+                        }
+
+                        $verificationService->consumeForSubmission(
+                            token: $token,
+                            formKey: $this->id(),
+                            tenantId: $payload->tenantId,
+                            templatePath: $vPath,
+                            field: $vField,
+                            channel: $vConfig->channel,
+                            submittedValue: $vValue,
+                            idempotencyKey: $payload->idempotencyKey,
+                            sessionId: $sessionId,
+                        );
+                        $verifiedFields[$vPath] = true;
+                    }
                 }
 
-                if ($vConfig->skipWhen !== null && (bool) ($vConfig->skipWhen)($validated, $authContext)) {
-                    $verifiedFields[$vPath] = true;
+                foreach ($claimConstraints as $constraint) {
+                    $claimValue = PathResolver::get($validated, $constraint->getField());
+                    if (! is_string($claimValue) || trim($claimValue) === '') {
+                        continue;
+                    }
 
-                    continue;
-                }
-
-                $token = $verificationTokens[$vPath] ?? '';
-                if ($token === '') {
-                    if ($vConfig->required) {
+                    if ($constraint->requiresVerification() && ! isset($verifiedFields[$constraint->getField()])) {
                         throw new FormBuilderException(
                             message: 'Please verify this field before submitting.',
                             errorCode: FormErrorCode::VerificationRequired->value,
                             statusCode: 422,
-                            details: ['field' => $vPath],
+                            details: ['field' => $constraint->getField()],
                         );
                     }
 
-                    continue;
-                }
-
-                $verificationService->consumeForSubmission(
-                    token: $token,
-                    formKey: $this->id(),
-                    tenantId: $payload->tenantId,
-                    templatePath: $vPath,
-                    field: $vField,
-                    channel: $vConfig->channel,
-                    submittedValue: $vValue,
-                    idempotencyKey: $payload->idempotencyKey,
-                    sessionId: $sessionId,
-                );
-                $verifiedFields[$vPath] = true;
-            }
-        }
-
-        // Record E05 one-per-email / one-per-phone claims atomically after verification.
-        /** @var list<FormSubmissionClaim> $recordedClaims */
-        $recordedClaims = [];
-        try {
-            foreach ($claimConstraints as $constraint) {
-                $claimValue = PathResolver::get($validated, $constraint->getField());
-                if (! is_string($claimValue) || trim($claimValue) === '') {
-                    continue;
-                }
-
-                if ($constraint->requiresVerification() && ! isset($verifiedFields[$constraint->getField()])) {
-                    throw new FormBuilderException(
-                        message: 'Please verify this field before submitting.',
-                        errorCode: FormErrorCode::VerificationRequired->value,
-                        statusCode: 422,
-                        details: ['field' => $constraint->getField()],
+                    $recordedClaims[] = $constraint->claim(
+                        formKey: $this->id(),
+                        tenantId: $payload->tenantId,
+                        value: $claimValue,
                     );
                 }
+            };
 
-                $recordedClaims[] = $constraint->claim(
-                    formKey: $this->id(),
-                    tenantId: $payload->tenantId,
-                    value: $claimValue,
-                );
-            }
-        } catch (\Throwable $claimException) {
-            foreach ($recordedClaims as $claim) {
-                $claim->delete();
-            }
+            if ($container->bound(FormTransactionManager::class)) {
+                $container->make(FormTransactionManager::class)->run($verifyAndClaim);
+            } else {
+                try {
+                    $verifyAndClaim();
+                } catch (\Throwable $claimException) {
+                    foreach ($recordedClaims as $claim) {
+                        $claim->delete();
+                    }
 
-            throw $claimException;
+                    throw $claimException;
+                }
+            }
         }
 
         if (StepBranchEvaluator::hasStepJumpRules($nodes)) {
@@ -1811,6 +1852,8 @@ abstract class AbstractForm
         $actorId = is_scalar($actorRawId) ? (string) $actorRawId : null;
         $submitDurationMs = (int) max(0, round((hrtime(true) - $startedAtHr) / 1_000_000));
         $sessionHash = $this->resolveTelemetrySessionHash($container, $request);
+        $botMeta = $botResult?->toSummary();
+        $moderationMeta = $this->buildModerationMeta($moderationOutcomes, $moderationRedactedPaths ?? []);
 
         try {
             $result = $this->executeCoreSubmission(
@@ -1838,6 +1881,8 @@ abstract class AbstractForm
                 rawNodes: $effective['rawNodes'],
                 source: 'http',
                 transport: $request->header('X-Inertia') ? 'inertia' : ($expectsPlainJson ? 'json' : 'http'),
+                botMeta: $botMeta,
+                moderationMeta: $moderationMeta,
             );
         } catch (\Throwable $submissionException) {
             foreach ($recordedClaims as $claim) {
@@ -1870,6 +1915,7 @@ abstract class AbstractForm
                 tenantId: $payload->tenantId,
                 submissionId: $storedSubmissionId,
                 outcomes: $moderationOutcomes,
+                redactedPaths: $moderationRedactedPaths ?? [],
             );
         }
 
@@ -2309,6 +2355,8 @@ abstract class AbstractForm
      * @param  array<string, string>  $info
      * @param  array{linkId: string, expiresAt: int}|null  $singleUseGuestLink
      * @param  list<NodeContract>|null  $rawNodes
+     * @param  array<string, mixed>|null  $botMeta
+     * @param  array<string, mixed>|null  $moderationMeta
      */
     private function executeCoreSubmission(
         Container $container,
@@ -2339,6 +2387,8 @@ abstract class AbstractForm
         ?array $rawNodes = null,
         ?string $source = null,
         ?string $transport = null,
+        ?array $botMeta = null,
+        ?array $moderationMeta = null,
     ): mixed {
         $this->currentChanges = StateDiffer::diff($originalState, $persistable, $this->getRedactedPaths());
 
@@ -2416,6 +2466,8 @@ abstract class AbstractForm
                 $quotaReserved,
                 $rawNodes,
                 $source,
+                $botMeta,
+                $moderationMeta,
                 $scanConfig,
                 &$submissionStore,
                 &$storedSubmission,
@@ -2476,6 +2528,8 @@ abstract class AbstractForm
                         ipAddress: $ipAddress,
                         preHashedIp: $preHashedIp,
                         userAgent: $userAgent,
+                        botMeta: $botMeta,
+                        moderationMeta: $moderationMeta,
                     );
 
                     $storedSubmission = $submissionStore->record(
@@ -2986,6 +3040,8 @@ abstract class AbstractForm
     }
 
     /**
+     * @param  array<string, mixed>|null  $botMeta
+     * @param  array<string, mixed>|null  $moderationMeta
      * @return array<string, mixed>
      */
     private function buildSubmissionStoreMeta(
@@ -2993,6 +3049,8 @@ abstract class AbstractForm
         ?string $ipAddress,
         ?string $preHashedIp,
         ?string $userAgent,
+        ?array $botMeta = null,
+        ?array $moderationMeta = null,
     ): array {
         $meta = [
             'source' => $source !== null && trim($source) !== '' ? trim($source) : 'web',
@@ -3009,7 +3067,69 @@ abstract class AbstractForm
             $meta['user_agent'] = Str::substr($userAgent, 0, 512, 'UTF-8');
         }
 
+        if ($botMeta !== null) {
+            $meta['bot'] = $botMeta;
+        }
+
+        if ($moderationMeta !== null) {
+            $meta['moderation'] = $moderationMeta;
+        }
+
         return $meta;
+    }
+
+    /**
+     * Build the redacted `meta.moderation` summary without dispatching events inside the DB transaction.
+     *
+     * @param  array<string, ModerationOutcome>|null  $outcomes
+     * @param  list<string>  $redactedPaths
+     * @return array{
+     *     status: string,
+     *     error: bool,
+     *     flags: list<array{field: string, category: string, score: float, moderator: string}>,
+     *     redacted_paths: list<string>,
+     * }|null
+     */
+    private function buildModerationMeta(?array $outcomes, array $redactedPaths): ?array
+    {
+        if ($outcomes === null || $outcomes === []) {
+            return null;
+        }
+
+        $metaFlags = [];
+        $hasErrors = false;
+        $hasFlagAction = false;
+
+        foreach ($outcomes as $fieldPath => $outcome) {
+            if ($outcome->hasErrors) {
+                $hasErrors = true;
+            }
+
+            if ($outcome->shouldFlag()) {
+                $hasFlagAction = true;
+            }
+
+            foreach ($outcome->toMetaFlags($fieldPath) as $entry) {
+                $metaFlags[] = $entry;
+            }
+        }
+
+        $normalizedRedacted = array_values(array_unique($redactedPaths));
+        $status = 'clean';
+        if ($hasFlagAction) {
+            $status = 'flagged';
+        } elseif ($normalizedRedacted !== []) {
+            $status = 'redacted';
+        } elseif ($metaFlags !== []) {
+            $status = 'warned';
+        }
+
+        return [
+            'status' => $status,
+            'error' => $hasErrors,
+            'flags' => $metaFlags,
+            'redacted_paths' => $normalizedRedacted,
+        ];
     }
 
     private function readConfigString(Container $container, string $key, string $default): string

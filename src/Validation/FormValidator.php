@@ -67,6 +67,7 @@ final class FormValidator
      * @param  array<string, ActionableError|Closure>  $formActionableMessages
      * @param  (Closure(array<string, mixed>, list<string>|null, array<string, list<string>>): array{positive?: array<string, string>, info?: array<string, string>})|null  $feedbackResolver
      * @param  array<string, ModerationOutcome>|null  $moderationOutcomes
+     * @param  list<string>|null  $moderationRedactedPaths
      * @return array{
      *     data: array<string, mixed>,
      *     errors: array<string, list<string>>,
@@ -100,6 +101,7 @@ final class FormValidator
         ?ModerationService $moderationService = null,
         ?ModerationContext $moderationContext = null,
         ?array &$moderationOutcomes = null,
+        ?array &$moderationRedactedPaths = null,
     ): array {
         $normalizedInput = $this->cleaner->cleanAuthorized(
             nodes: $nodes,
@@ -314,12 +316,15 @@ final class FormValidator
                 }
             }
 
+            $redactedPaths = [];
             if ($isSubmit && $collectedOutcomes !== []) {
                 $redacted = $moderationService->applyRedactions($sanitized, $collectedOutcomes, $compiled['fields']);
                 $sanitized = $redacted['values'];
+                $redactedPaths = $redacted['redactedPaths'];
             }
 
             $moderationOutcomes = $collectedOutcomes;
+            $moderationRedactedPaths = $redactedPaths;
         }
 
         $feedback = $this->collectFeedback(

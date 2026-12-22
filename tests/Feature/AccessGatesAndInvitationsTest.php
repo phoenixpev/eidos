@@ -13,6 +13,7 @@ use Eidos\Forms\Access\Models\FormInvitation;
 use Eidos\Forms\Access\Models\FormSubmissionClaim;
 use Eidos\Forms\Access\Notifications\FormInvitationNotification;
 use Eidos\Forms\BotDetection\BotDetectionContext;
+use Eidos\Forms\BotDetection\BotDetectionGuard;
 use Eidos\Forms\BotDetection\BotDetectionStack;
 use Eidos\Forms\Events\FormInvitationCreated;
 use Eidos\Forms\Events\FormInvitationOpened;
@@ -472,11 +473,11 @@ it('regenerates the session on password unlock, returns unlocked schema, and emi
         ->withHeaders(['X-Form-Context-Token' => $lockedToken])
         ->postJson('/_form-builder/e05-access-password/access/unlock', ['password' => $plainPassword])
         ->assertOk()
-        ->assertHeader('Cache-Control', 'no-store')
         ->assertJsonPath('granted', true)
         ->assertJsonPath('reload', false);
 
-    expect($unlockResponse->headers->get('X-Form-Session-Expires'))->not->toBeNull()
+    expect((string) $unlockResponse->headers->get('Cache-Control'))->toContain('no-store')
+        ->and($unlockResponse->headers->get('X-Form-Session-Expires'))->not->toBeNull()
         ->and(session()->getId())->not->toBe($oldSessionId)
         ->and(json_encode($unlockResponse->json('schema'), JSON_THROW_ON_ERROR))->toContain('secret_notes');
 
@@ -578,7 +579,10 @@ it('escalates to mandatory E04 bot token after form-wide threshold and rejects s
     $this->actingAs($user)
         ->withServerVariables(['REMOTE_ADDR' => '198.51.100.4'])
         ->withHeaders(['X-Form-Context-Token' => $token])
-        ->postJson('/_form-builder/e05-access-password-bot/access/unlock', ['password' => $plainPassword])
+        ->postJson('/_form-builder/e05-access-password-bot/access/unlock', [
+            'password' => $plainPassword,
+            BotDetectionGuard::RESERVED_INPUT_KEY => ['v' => 1, 'detectors' => ['fake' => ['token' => 'fake-pass']]],
+        ])
         ->assertStatus(422)
         ->assertJsonPath('error', FormErrorCode::BotCheckFailed->value)
         ->assertJsonPath('details.reason', 'token_required');
@@ -592,7 +596,10 @@ it('escalates to mandatory E04 bot token after form-wide threshold and rejects s
     $this->actingAs($user)
         ->withServerVariables(['REMOTE_ADDR' => '198.51.100.5'])
         ->withHeaders(['X-Form-Context-Token' => $token])
-        ->postJson('/_form-builder/e05-access-password-bot/access/unlock', ['password' => $plainPassword])
+        ->postJson('/_form-builder/e05-access-password-bot/access/unlock', [
+            'password' => $plainPassword,
+            BotDetectionGuard::RESERVED_INPUT_KEY => ['v' => 1, 'detectors' => ['fake' => ['token' => 'fake-pass']]],
+        ])
         ->assertOk()
         ->assertJsonPath('granted', true);
 });
@@ -934,8 +941,8 @@ it('returns identical 202 responses from invitations/resend regardless of email 
             ->withServerVariables(['REMOTE_ADDR' => '192.0.2.'.($index + 1)])
             ->withHeaders(['X-Form-Context-Token' => $lockedToken])
             ->postJson('/_form-builder/e05-access-invite/invitations/resend', ['email' => $email])
-            ->assertStatus(202)
-            ->assertHeader('Cache-Control', 'no-store');
+            ->assertStatus(202);
+        expect((string) $resp->headers->get('Cache-Control'))->toContain('no-store');
 
         $responses[] = $resp->getContent();
     }

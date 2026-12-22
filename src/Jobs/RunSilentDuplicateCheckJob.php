@@ -126,10 +126,18 @@ final class RunSilentDuplicateCheckJob implements ShouldQueue
 
     private function resolveCheckFromForm(AbstractForm $form): ?DuplicateCheck
     {
-        if ($this->checkName !== null && $this->checkName !== '' && method_exists($form, 'getDuplicateCheck')) {
-            $named = $form->getDuplicateCheck($this->checkName);
-            if ($named instanceof DuplicateCheck) {
-                return $named;
+        if ($this->checkName !== null && $this->checkName !== '') {
+            if (preg_match('/^form:(\d+)\z/', $this->checkName, $matches) === 1) {
+                $checks = $form->getConfig()->getDuplicateChecks();
+
+                return $checks[(int) $matches[1]] ?? null;
+            }
+
+            if (method_exists($form, 'getDuplicateCheck')) {
+                $named = $form->getDuplicateCheck($this->checkName);
+                if ($named instanceof DuplicateCheck) {
+                    return $named;
+                }
             }
         }
 

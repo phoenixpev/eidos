@@ -176,7 +176,7 @@ final class InvitationAccessGate implements FormAccessGateContract
             return FormAccessState::locked(self::GATE_KEY, $unavailableReason);
         }
 
-        return FormAccessState::granted(self::GATE_KEY, ['invitationId' => $invitation->id]);
+        return FormAccessState::granted(self::GATE_KEY, ['invitation_id' => $invitation->id]);
     }
 
     public function resolveInvitation(FormAccessContext $context): ?FormInvitation
