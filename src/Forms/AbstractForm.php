@@ -791,10 +791,7 @@ abstract class AbstractForm
         }
 
         /** @var array<string, mixed> $resolvedValues */
-        $redactedPaths = $serializer->collectSecurityPathsFromNodes(
-            $effective['rawNodes'],
-            static fn (FieldContract $field): bool => $field->isRedacted() || $field->isEncrypted() || $field->isSensitive(),
-        );
+        $redactedPaths = $this->collectRedactedPaths($effective['rawNodes'], $config);
 
         $mergedOptions = [...$config->getPdfOptions(), ...$options];
         $pdfOptions = PdfOptions::fromConfig($mergedOptions);
@@ -858,10 +855,7 @@ abstract class AbstractForm
     {
         $serializer = $this->resolveSerializer($this->resolveContainer());
         $effective = $serializer->resolveEffectiveSchema($this);
-        $encryptedPaths = $serializer->collectSecurityPathsFromNodes(
-            $effective['rawNodes'],
-            static fn (FieldContract $field): bool => $field->isEncrypted(),
-        );
+        $encryptedPaths = $this->getEncryptedPaths();
 
         $data = FieldEncryption::decryptPayload($rawPayload, $encryptedPaths, $encryptionContext);
 
@@ -911,10 +905,7 @@ abstract class AbstractForm
      */
     public function getRedactedPaths(): array
     {
-        return $this->collectResolvedPrivacyPaths(
-            static fn (array $resolved): bool => $resolved['redacted'] || $resolved['encrypted'] || $resolved['sensitive'],
-            static fn (FieldContract $field): bool => $field->isRedacted() || $field->isEncrypted() || $field->isSensitive(),
-        );
+        return $this->collectRedactedPaths();
     }
 
     /**
@@ -923,8 +914,8 @@ abstract class AbstractForm
     public function getExcludedFromDraftPaths(): array
     {
         return $this->collectResolvedPrivacyPaths(
-            static fn (array $resolved): bool => $resolved['excludeFromDrafts'],
-            static fn (FieldContract $field): bool => $field->isExcludedFromDrafts(),
+            static fn (array $resolved): bool => $resolved['excludeFromDrafts'] || $resolved['masked'] !== null,
+            static fn (FieldContract $field): bool => $field->isExcludedFromDrafts() || self::isPrivacyMaskedField($field),
         );
     }
 
@@ -934,8 +925,8 @@ abstract class AbstractForm
     public function getExcludedFromAutosavePaths(): array
     {
         return $this->collectResolvedPrivacyPaths(
-            static fn (array $resolved): bool => $resolved['excludeFromAutosave'],
-            static fn (FieldContract $field): bool => $field->isExcludedFromAutosave(),
+            static fn (array $resolved): bool => $resolved['excludeFromAutosave'] || $resolved['masked'] !== null,
+            static fn (FieldContract $field): bool => $field->isExcludedFromAutosave() || self::isPrivacyMaskedField($field),
         );
     }
 
@@ -4896,21 +4887,31 @@ abstract class AbstractForm
      *     offlineAllowed: bool,
      * }): bool  $resolvedPredicate
      * @param  callable(FieldContract): bool  $fieldPredicate
+     * @param  list<NodeContract>|null  $rawNodes
      * @return list<string>
      */
-    private function collectResolvedPrivacyPaths(callable $resolvedPredicate, callable $fieldPredicate): array
-    {
+    private function collectResolvedPrivacyPaths(
+        callable $resolvedPredicate,
+        callable $fieldPredicate,
+        ?array $rawNodes = null,
+        ?FormConfig $config = null,
+    ): array {
         $container = $this->resolveContainer();
-        if (! $container->bound(PrivacyDefaultsResolver::class)) {
-            return $this->collectSecurityPaths($fieldPredicate);
+        $serializer = $this->resolveSerializer($container);
+        if ($rawNodes === null || $config === null) {
+            $effective = $serializer->resolveEffectiveSchema($this);
+            $rawNodes = $effective['rawNodes'];
+            $config = $effective['config'];
         }
 
-        $serializer = $this->resolveSerializer($container);
-        $effective = $serializer->resolveEffectiveSchema($this);
+        if (! $container->bound(PrivacyDefaultsResolver::class)) {
+            return $serializer->collectSecurityPathsFromNodes($rawNodes, $fieldPredicate);
+        }
+
         $resolver = $container->make(PrivacyDefaultsResolver::class);
         $paths = [];
 
-        foreach (PrivacySchemaWalker::walk($effective['rawNodes'], $resolver, $effective['config']->getPrivacyDefaults()) as $entry) {
+        foreach (PrivacySchemaWalker::walk($rawNodes, $resolver, $config->getPrivacyDefaults()) as $entry) {
             if ($resolvedPredicate($entry['resolved'])) {
                 $paths[] = $entry['path'];
             }
@@ -4920,15 +4921,24 @@ abstract class AbstractForm
     }
 
     /**
-     * @param  callable(FieldContract): bool  $predicate
+     * @param  list<NodeContract>|null  $rawNodes
      * @return list<string>
      */
-    private function collectSecurityPaths(callable $predicate): array
+    private function collectRedactedPaths(?array $rawNodes = null, ?FormConfig $config = null): array
     {
-        $serializer = $this->resolveSerializer($this->resolveContainer());
-        $effective = $serializer->resolveEffectiveSchema($this);
+        return $this->collectResolvedPrivacyPaths(
+            static fn (array $resolved): bool => $resolved['redacted'] || $resolved['encrypted'] || $resolved['sensitive'] || $resolved['masked'] !== null,
+            static fn (FieldContract $field): bool => $field->isRedacted() || $field->isEncrypted() || $field->isSensitive() || self::isPrivacyMaskedField($field),
+            $rawNodes,
+            $config,
+        );
+    }
 
-        return $serializer->collectSecurityPathsFromNodes($effective['rawNodes'], $predicate);
+    private static function isPrivacyMaskedField(FieldContract $field): bool
+    {
+        return $field instanceof AbstractField
+            && $field->hasExplicitPrivacyAttribute('masked')
+            && ! $field->isMaskingExplicitlyDisabled();
     }
 
     /**
