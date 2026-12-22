@@ -65,9 +65,18 @@ final class Values
         }
 
         if ($value instanceof stdClass) {
-            $asArray = (array) $value;
+            $props = get_object_vars($value);
+            if ($props === []) {
+                return [];
+            }
 
-            return $asArray === [] ? [] : self::normalize($asArray);
+            $map = new stdClass;
+            foreach ($props as $k => $v) {
+                $key = (string) $k;
+                $map->{$key} = self::normalize($v);
+            }
+
+            return $map;
         }
 
         if (is_array($value)) {
@@ -97,12 +106,14 @@ final class Values
 
     public static function isList(mixed $value): bool
     {
-        return is_array($value) && array_is_list($value);
+        return (is_array($value) && array_is_list($value))
+            || ($value instanceof stdClass && get_object_vars($value) === []);
     }
 
     public static function isMap(mixed $value): bool
     {
-        return is_array($value) && $value !== [] && ! array_is_list($value);
+        return (is_array($value) && $value !== [] && ! array_is_list($value))
+            || ($value instanceof stdClass && get_object_vars($value) !== []);
     }
 
     /**
@@ -110,7 +121,9 @@ final class Values
      */
     public static function isBlank(mixed $value): bool
     {
-        return $value === null || (is_array($value) && $value === []);
+        return $value === null
+            || (is_array($value) && $value === [])
+            || ($value instanceof stdClass && get_object_vars($value) === []);
     }
 
     /**
@@ -130,6 +143,10 @@ final class Values
 
         if (is_array($value)) {
             return $value !== [];
+        }
+
+        if ($value instanceof stdClass) {
+            return get_object_vars($value) !== [];
         }
 
         return true;
@@ -201,12 +218,12 @@ final class Values
             return $a === null && $b === null;
         }
 
-        // 2. Both lists (includes [] === []) -> set equality
+        // 2. Both lists (includes [] and {}) -> set equality
         if (self::isList($a) && self::isList($b)) {
             /** @var list<mixed> $listA */
-            $listA = $a;
+            $listA = $a instanceof stdClass ? [] : $a;
             /** @var list<mixed> $listB */
-            $listB = $b;
+            $listB = $b instanceof stdClass ? [] : $b;
             foreach ($listA as $itemA) {
                 $found = false;
                 foreach ($listB as $itemB) {
@@ -238,18 +255,20 @@ final class Values
 
         // 3. Both maps -> same key set and eq on every value
         if (self::isMap($a) && self::isMap($b)) {
-            /** @var array<int|string, mixed> $a */
-            /** @var array<int|string, mixed> $b */
-            if (count($a) !== count($b)) {
+            /** @var array<int|string, mixed> $rawA */
+            $rawA = $a instanceof stdClass ? get_object_vars($a) : $a;
+            /** @var array<int|string, mixed> $rawB */
+            $rawB = $b instanceof stdClass ? get_object_vars($b) : $b;
+            if (count($rawA) !== count($rawB)) {
                 return false;
             }
 
             $mapB = [];
-            foreach ($b as $kb => $vb) {
+            foreach ($rawB as $kb => $vb) {
                 $mapB[(string) $kb] = $vb;
             }
 
-            foreach ($a as $ka => $va) {
+            foreach ($rawA as $ka => $va) {
                 $key = (string) $ka;
                 if (! array_key_exists($key, $mapB)) {
                     return false;
@@ -262,8 +281,8 @@ final class Values
             return true;
         }
 
-        // 4. One side list/map, other scalar -> false
-        if (is_array($a) || is_array($b)) {
+        // 4. One side list/map, other scalar (or list vs map) -> false
+        if (is_array($a) || $a instanceof stdClass || is_array($b) || $b instanceof stdClass) {
             return false;
         }
 
@@ -315,6 +334,10 @@ final class Values
 
         if (is_array($value)) {
             return count($value);
+        }
+
+        if ($value instanceof stdClass) {
+            return count(get_object_vars($value));
         }
 
         return null;
@@ -378,6 +401,28 @@ final class Values
             return is_string($actual) && is_string($expected) && $actual === $expected;
         }
 
+        if ($actual instanceof stdClass && $expected instanceof stdClass) {
+            return self::strictEqualMaps(get_object_vars($actual), get_object_vars($expected));
+        }
+
+        if ($actual instanceof stdClass && is_array($expected)) {
+            $obj = get_object_vars($actual);
+            if ($obj === [] || $expected === [] || array_is_list($expected)) {
+                return false;
+            }
+
+            return self::strictEqualMaps($obj, $expected);
+        }
+
+        if (is_array($actual) && $expected instanceof stdClass) {
+            $obj = get_object_vars($expected);
+            if ($obj === [] || $actual === [] || array_is_list($actual)) {
+                return false;
+            }
+
+            return self::strictEqualMaps($actual, $obj);
+        }
+
         if (is_array($actual) && is_array($expected)) {
             if (count($actual) !== count($expected)) {
                 return false;
@@ -404,24 +449,37 @@ final class Values
                 return true;
             }
 
-            $expectedMap = [];
-            foreach ($expected as $ek => $ev) {
-                $expectedMap[(string) $ek] = $ev;
-            }
-
-            foreach ($actual as $ak => $av) {
-                $key = (string) $ak;
-                if (! array_key_exists($key, $expectedMap)) {
-                    return false;
-                }
-                if (! self::strictEqual($av, $expectedMap[$key])) {
-                    return false;
-                }
-            }
-
-            return true;
+            return self::strictEqualMaps($actual, $expected);
         }
 
         return false;
+    }
+
+    /**
+     * @param  array<int|string, mixed>  $actual
+     * @param  array<int|string, mixed>  $expected
+     */
+    private static function strictEqualMaps(array $actual, array $expected): bool
+    {
+        if (count($actual) !== count($expected)) {
+            return false;
+        }
+
+        $expectedMap = [];
+        foreach ($expected as $ek => $ev) {
+            $expectedMap[(string) $ek] = $ev;
+        }
+
+        foreach ($actual as $ak => $av) {
+            $key = (string) $ak;
+            if (! array_key_exists($key, $expectedMap)) {
+                return false;
+            }
+            if (! self::strictEqual($av, $expectedMap[$key])) {
+                return false;
+            }
+        }
+
+        return true;
     }
 }

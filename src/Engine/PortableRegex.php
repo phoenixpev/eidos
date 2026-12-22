@@ -175,13 +175,10 @@ final class PortableRegex
                     continue;
                 }
 
-                // Bare '{' that is not a valid quantifier acts as a literal.
-                $output .= $ch;
-                $atomCanQuantify = true;
-                $justClosedGroup = false;
-                $i++;
-
-                continue;
+                throw new InvalidConditionException(
+                    'Invalid or bare brace quantifier in regex pattern.',
+                    'invalid_regex',
+                );
             }
 
             if ($ch === '|' || $ch === '^' || $ch === '$') {
