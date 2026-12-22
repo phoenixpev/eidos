@@ -1,5 +1,11 @@
 <script lang="ts">
 import { defineAsyncComponent } from 'vue';
+import type { ResolvedErrorAction } from '../../../engine/http';
+
+export interface VisibleErrorItem {
+    message: string;
+    action: ResolvedErrorAction | null;
+}
 
 const AsyncFormFieldVerification = defineAsyncComponent(
     () => import('./FormFieldVerification.vue'),
@@ -41,7 +47,7 @@ import {
 import { useLookup } from '../../../composables/useLookup';
 import { isMaskedValue, type MaskedValue } from '../../../composables/useMaskedField';
 import { cn } from '../../../engine/cn';
-import { resolveSafeErrorAction, type ResolvedErrorAction } from '../../../engine/http';
+import { resolveSafeErrorAction } from '../../../engine/http';
 import {
     buildFieldCountId,
     buildFieldErrorId,
@@ -78,11 +84,6 @@ interface ViewMaskedEventBridge {
 const VIEW_MASKED_EVENTS_KEY: InjectionKey<ViewMaskedEventBridge> = Symbol.for(
     'eidos:form-builder:view-masked-events',
 );
-
-interface VisibleErrorItem {
-    message: string;
-    action: ResolvedErrorAction | null;
-}
 
 const FORM_MODAL_DEPTH_KEY: InjectionKey<number> = Symbol.for('eidos:form-builder:modal-depth');
 
@@ -1433,6 +1434,7 @@ async function handleCopy(): Promise<void> {
                     :revealable="maskedConfig?.revealable ?? true"
                     :has-value="effectiveHasValue"
                     :reason-required="resolvedReasonRequired"
+                    :reason-mode="maskedConfig?.reasonMode"
                     :reason-min-length="maskedConfig?.reasonMinLength"
                     :remask-after-seconds="maskedConfig?.remaskAfterSeconds"
                     :max-extensions="maskedConfig?.maxExtensions"
