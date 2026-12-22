@@ -5,12 +5,14 @@ declare(strict_types=1);
 namespace Eidos\Forms\Jobs;
 
 use Carbon\CarbonImmutable;
+use Eidos\Forms\Enums\TempUploadStatus;
 use Eidos\Forms\Events\NotificationFailed;
 use Eidos\Forms\Events\NotificationSent;
 use Eidos\Forms\Events\NotificationSkipped;
 use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Models\FormSubmission;
+use Eidos\Forms\Models\TempUpload;
 use Eidos\Forms\Notifications\Attachment;
 use Eidos\Forms\Notifications\FormSubmissionNotification;
 use Eidos\Forms\Notifications\Models\FormNotificationLog;
@@ -35,6 +37,7 @@ use Illuminate\Notifications\AnonymousNotifiable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use ReflectionObject;
 use Throwable;
@@ -426,7 +429,21 @@ final class SendFormNotificationJob implements ShouldBeEncrypted, ShouldQueue
                         continue;
                     }
 
-                    if ($scanEnabled && ($ref['scan_status'] ?? null) !== 'clean') {
+                    if (! $this->isDiskAllowed($config, $disk)) {
+                        $notes[] = 'An uploaded file could not be attached.';
+                        $logNotes[] = 'upload_omitted_disallowed_disk';
+
+                        continue;
+                    }
+
+                    if (! $this->isSafeRelativePath($path)) {
+                        $notes[] = 'An uploaded file could not be attached.';
+                        $logNotes[] = 'upload_omitted_invalid_path';
+
+                        continue;
+                    }
+
+                    if ($scanEnabled && ! $this->isUploadVerifiedClean($disk, $path)) {
                         $notes[] = 'An uploaded file was omitted because its security scan is not clean.';
                         $logNotes[] = 'upload_omitted_scan_not_clean';
 
@@ -447,8 +464,11 @@ final class SendFormNotificationJob implements ShouldBeEncrypted, ShouldQueue
                     }
 
                     $attachment = MailAttachment::fromStorageDisk($disk, $path);
-                    if (isset($ref['name']) && is_string($ref['name']) && trim($ref['name']) !== '') {
-                        $attachment->as(trim($ref['name']));
+                    if (isset($ref['name']) && is_string($ref['name'])) {
+                        $safeName = trim(str_replace(["\r", "\n", "\0", '/', '\\'], '', basename($ref['name'])));
+                        if ($safeName !== '') {
+                            $attachment->as($safeName);
+                        }
                     }
                     if (isset($ref['mime']) && is_string($ref['mime']) && trim($ref['mime']) !== '') {
                         $attachment->withMime(trim($ref['mime']));
@@ -542,7 +562,104 @@ final class SendFormNotificationJob implements ShouldBeEncrypted, ShouldQueue
             bcc: $bcc,
             slackChannel: is_string($this->rendered['slackChannel'] ?? null) ? $this->rendered['slackChannel'] : null,
             attachmentNotes: $attachmentNotes,
+            tenantId: $this->tenantId,
+            notificationLogId: $this->logId,
+            preEscaped: ($this->rendered['preEscaped'] ?? true) === true,
         );
+    }
+
+    private function isDiskAllowed(ConfigRepository $config, string $disk): bool
+    {
+        if (preg_match('/\A[A-Za-z0-9_-]{1,64}\z/', $disk) !== 1) {
+            return false;
+        }
+
+        $configuredDisks = $config->get('filesystems.disks', []);
+        if (! is_array($configuredDisks) || ! array_key_exists($disk, $configuredDisks)) {
+            return false;
+        }
+
+        $explicitAllowlist = $config->get('form-builder.notifications.mail.attachments.allowed_disks');
+        if (is_array($explicitAllowlist) && $explicitAllowlist !== []) {
+            $allowed = [];
+            foreach ($explicitAllowlist as $entry) {
+                if (is_string($entry) && trim($entry) !== '') {
+                    $allowed[] = trim($entry);
+                }
+            }
+
+            if ($allowed !== [] && ! in_array($disk, $allowed, true)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private function isSafeRelativePath(string $path): bool
+    {
+        if ($path === '' || str_starts_with($path, '/')) {
+            return false;
+        }
+
+        if (str_contains($path, '\\') || preg_match('/[\x00-\x1F\x7F]/', $path) === 1) {
+            return false;
+        }
+
+        foreach (explode('/', $path) as $segment) {
+            if ($segment === '' || $segment === '.' || $segment === '..') {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private function isUploadVerifiedClean(string $disk, string $path): bool
+    {
+        if (! Schema::hasTable(TempUpload::configuredTable())) {
+            return false;
+        }
+
+        $query = TempUpload::query()
+            ->where('form_key', $this->formKey)
+            ->where('disk', $disk)
+            ->where('path', $path);
+
+        if ($this->tenantId === null) {
+            $query->whereNull('tenant_id');
+        } else {
+            $query->where('tenant_id', $this->tenantId);
+        }
+
+        $upload = $query->orderByDesc('created_at')->first();
+        if (! $upload instanceof TempUpload) {
+            return false;
+        }
+
+        if ($upload->scan_status !== 'clean') {
+            return false;
+        }
+
+        if (in_array($upload->status, [
+            TempUploadStatus::Deleted,
+            TempUploadStatus::Expired,
+            TempUploadStatus::Infected,
+            TempUploadStatus::Quarantined,
+            TempUploadStatus::Rejected,
+            TempUploadStatus::ScanFailed,
+        ], true)) {
+            return false;
+        }
+
+        if (
+            $upload->status !== TempUploadStatus::Promoted
+            && $upload->expires_at->setTimezone('UTC')->lessThanOrEqualTo(CarbonImmutable::now('UTC'))
+        ) {
+            return false;
+        }
+
+        return true;
     }
 
     private function resolveForm(Container $container, FormSubmission $submission): AbstractForm

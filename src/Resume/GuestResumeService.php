@@ -217,7 +217,7 @@ final class GuestResumeService
      *     message: string,
      *     maskedEmail: string,
      *     expiresAt: string,
-     *     resume: FormGuestResume,
+     *     resume: FormGuestResume|null,
      *     mailQueued: bool,
      *     suppressed: bool,
      *     rateLimited: bool,
@@ -225,6 +225,7 @@ final class GuestResumeService
      * }
      *
      * @throws GuestResumeDriverException
+     * @throws InvalidArgumentException
      */
     public function issue(
         AbstractForm $form,
@@ -271,9 +272,10 @@ final class GuestResumeService
             : $this->assertValidEmail($email);
         $emailHash = $existing !== null ? $existing->email_hash : self::hashEmail($effectiveEmail);
 
+        $configuredReturnUrl ??= $form->getConfig()->getGuestResumeConfig()?->returnUrl;
         $effectiveReturnUrl = ($configuredReturnUrl !== null && trim($configuredReturnUrl) !== '')
             ? self::assertValidReturnUrl(trim($configuredReturnUrl))
-            : self::assertValidReturnUrl($returnUrl ?? $existing->return_url ?? '/');
+            : self::assertValidReturnUrl($returnUrl ?? $existing?->return_url ?? '/');
 
         $validatedTimezone = self::validateTimezone($clientTimezone) ?? $existing?->client_timezone;
 
@@ -281,6 +283,30 @@ final class GuestResumeService
         $configTtlDays = $this->readPositiveIntConfig('form-builder.guest_resume.ttl_days', 30);
         $effectiveTtlDays = min($draftTtlDays, $ttlDays !== null ? max(1, $ttlDays) : $configTtlDays);
         $expiresAt = $now->addDays($effectiveTtlDays);
+
+        $suppressed = $this->suppressions->isHashSuppressed(
+            emailHash: SuppressionList::hashEmail($effectiveEmail),
+            category: FormNotificationLog::CATEGORY_TRANSACTIONAL,
+            formKey: $formKey,
+            tenantId: $normalizedTenant,
+        );
+
+        $rateLimited = ! $suppressed && ! $this->acquireEmailSendSlot($normalizedTenant, $formKey, $emailHash);
+        $shouldSendMail = ! $suppressed && ! $rateLimited;
+
+        // Avoid persisting unbounded new draft/resume rows when suppressed or already rate-limited.
+        if ($existing === null && ! $shouldSendMail) {
+            return [
+                'message' => self::DEFAULT_MESSAGE,
+                'maskedEmail' => self::maskEmail($effectiveEmail),
+                'expiresAt' => $expiresAt->setTimezone('UTC')->format('Y-m-d\TH:i:s\Z'),
+                'resume' => null,
+                'mailQueued' => false,
+                'suppressed' => $suppressed,
+                'rateLimited' => $rateLimited,
+                'plainUrl' => null,
+            ];
+        }
 
         $resumeId = $existing !== null ? $existing->id : (string) Str::ulid();
         $draftKey = new DraftKey(
@@ -304,16 +330,6 @@ final class GuestResumeService
             lastActiveStep: $lastActiveStep,
             expiresAt: $expiresAt,
         ));
-
-        $suppressed = $this->suppressions->isHashSuppressed(
-            emailHash: SuppressionList::hashEmail($effectiveEmail),
-            category: FormNotificationLog::CATEGORY_TRANSACTIONAL,
-            formKey: $formKey,
-            tenantId: $normalizedTenant,
-        );
-
-        $rateLimited = ! $suppressed && $this->isEmailRateLimited($normalizedTenant, $formKey, $emailHash);
-        $shouldSendMail = ! $suppressed && ! $rateLimited;
 
         $token = $shouldSendMail ? ResumeToken::generate() : null;
 
@@ -378,8 +394,6 @@ final class GuestResumeService
                 clientTimezone: $validatedTimezone,
             );
 
-            $this->recordEmailSend($normalizedTenant, $formKey, $emailHash);
-
             Event::dispatch(new GuestResumeLinkIssued(
                 resumeId: $resume->id,
                 formKey: $formKey,
@@ -432,6 +446,8 @@ final class GuestResumeService
             return 0;
         }
 
+        [$maxAttempts] = $this->parseSilentEmailLimit();
+
         $query = FormGuestResume::query()
             ->withoutTenantScope()
             ->where('form_key', $formKey)
@@ -446,11 +462,15 @@ final class GuestResumeService
             $query->where('tenant_id', $normalizedTenant);
         }
 
+        if ($maxAttempts > 0) {
+            $query->limit($maxAttempts);
+        }
+
         $resumes = $query->get();
         $queued = 0;
 
         foreach ($resumes as $resume) {
-            if ($this->isEmailRateLimited($normalizedTenant, $formKey, $emailHash)) {
+            if (! $this->acquireEmailSendSlot($normalizedTenant, $formKey, $emailHash)) {
                 break;
             }
 
@@ -471,8 +491,6 @@ final class GuestResumeService
                 expiresAt: $resume->expires_at,
                 clientTimezone: $resume->client_timezone,
             );
-
-            $this->recordEmailSend($normalizedTenant, $formKey, $emailHash);
 
             Event::dispatch(new GuestResumeLinkIssued(
                 resumeId: $resume->id,
@@ -775,6 +793,25 @@ final class GuestResumeService
         return URL::to($relative);
     }
 
+    /**
+     * Update the `last_activity_at` timestamp on a bound guest-resume draft row.
+     */
+    public function touchBoundDraftActivity(string $draftId, ?CarbonImmutable $at = null): void
+    {
+        $trimmedId = trim($draftId);
+        if ($trimmedId === '') {
+            return;
+        }
+
+        $table = $this->config->get('form-builder.drafts.table', 'form_drafts');
+        $tableName = is_string($table) && trim($table) !== '' ? trim($table) : 'form_drafts';
+        $timestamp = ($at ?? CarbonImmutable::now('UTC'))->setTimezone('UTC')->toDateTimeString();
+
+        DB::table($tableName)
+            ->where('id', $trimmedId)
+            ->update(['last_activity_at' => $timestamp]);
+    }
+
     private function assertValidEmail(string $email): string
     {
         $normalized = self::normalizeEmail($email);
@@ -863,41 +900,41 @@ final class GuestResumeService
         $mailFactory->mailer()->to($email)->queue($mailable);
     }
 
-    private function isEmailRateLimited(?string $tenantId, string $formKey, string $emailHash): bool
-    {
-        [$maxAttempts] = $this->parseSilentEmailLimit();
-        if ($maxAttempts <= 0) {
-            return false;
-        }
-
-        $cache = $this->resolveCache();
-        if ($cache === null) {
-            return false;
-        }
-
-        $count = $cache->get($this->silentLimitCacheKey($tenantId, $formKey, $emailHash), 0);
-
-        return (is_int($count) ? $count : (is_numeric($count) ? (int) $count : 0)) >= $maxAttempts;
-    }
-
-    private function recordEmailSend(?string $tenantId, string $formKey, string $emailHash): void
+    /**
+     * Atomically claim one email send slot within the rolling `silent_email_limit` window.
+     *
+     * Returns `true` when sending is permitted and `false` when the cap has been exceeded.
+     */
+    private function acquireEmailSendSlot(?string $tenantId, string $formKey, string $emailHash): bool
     {
         [$maxAttempts, $decayMinutes] = $this->parseSilentEmailLimit();
         if ($maxAttempts <= 0) {
-            return;
+            return true;
         }
 
         $cache = $this->resolveCache();
         if ($cache === null) {
-            return;
+            return true;
         }
 
         $key = $this->silentLimitCacheKey($tenantId, $formKey, $emailHash);
         $ttlSeconds = max(60, $decayMinutes * 60);
 
-        if (! $cache->add($key, 1, $ttlSeconds)) {
-            $cache->increment($key);
+        if ($cache->add($key, 1, $ttlSeconds)) {
+            return true;
         }
+
+        $next = $cache->increment($key);
+        if (is_int($next)) {
+            return $next <= $maxAttempts;
+        }
+
+        // Key may have expired between add() and increment(); retry add() once.
+        if ($next === false && $cache->add($key, 1, $ttlSeconds)) {
+            return true;
+        }
+
+        return false;
     }
 
     /**
@@ -905,13 +942,13 @@ final class GuestResumeService
      */
     private function parseSilentEmailLimit(): array
     {
-        $raw = $this->config->get('form-builder.guest_resume.silent_email_limit', '3,60');
+        $raw = $this->config->get('form-builder.guest_resume.silent_email_limit', '5,60');
         if (! is_string($raw) || ! str_contains($raw, ',')) {
-            return [3, 60];
+            return [5, 60];
         }
 
         [$attempts, $minutes] = explode(',', $raw, 2);
-        $maxAttempts = is_numeric(trim($attempts)) ? max(0, (int) trim($attempts)) : 3;
+        $maxAttempts = is_numeric(trim($attempts)) ? max(0, (int) trim($attempts)) : 5;
         $decayMinutes = is_numeric(trim($minutes)) ? max(1, (int) trim($minutes)) : 60;
 
         return [$maxAttempts, $decayMinutes];

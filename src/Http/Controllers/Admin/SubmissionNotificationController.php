@@ -10,6 +10,7 @@ use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Models\FormSubmission;
 use Eidos\Forms\Notifications\Models\FormNotificationLog;
+use Eidos\Forms\Notifications\Models\FormNotificationSuppression;
 use Eidos\Forms\Notifications\NotificationDispatcher;
 use Eidos\Forms\Notifications\NotificationRule;
 use Eidos\Forms\Notifications\SuppressionList;
@@ -58,23 +59,58 @@ final class SubmissionNotificationController
         $form = $this->resolveForm($submissionModel, $formKey);
         $rulesByKey = $form !== null ? $this->collectNotificationRules($form) : [];
 
-        $logs = FormNotificationLog::query()
+        $perPageRaw = $request->query('per_page');
+        $perPage = is_string($perPageRaw) && ctype_digit(trim($perPageRaw))
+            ? max(1, min(200, (int) trim($perPageRaw)))
+            : (is_int($perPageRaw) ? max(1, min(200, $perPageRaw)) : 100);
+
+        $paginator = FormNotificationLog::query()
             ->forTenant($tenantId)
             ->where('form_key', $formKey)
             ->where('submission_id', $submissionModel->id)
             ->orderByDesc('created_at')
             ->orderByDesc('id')
-            ->get();
+            ->simplePaginate($perPage);
+
+        /** @var array<int, FormNotificationLog> $logs */
+        $logs = $paginator->items();
+
+        $uniqueHashes = [];
+        foreach ($logs as $log) {
+            $hash = strtolower(trim($log->recipient_hash));
+            if (preg_match('/\A[a-f0-9]{64}\z/', $hash) === 1) {
+                $uniqueHashes[$hash] = true;
+            }
+        }
+
+        /** @var array<string, list<FormNotificationSuppression>> $suppressionsByHash */
+        $suppressionsByHash = [];
+        if ($uniqueHashes !== []) {
+            $suppressionRows = FormNotificationSuppression::query()
+                ->forTenant($tenantId)
+                ->whereIn('email_hash', array_keys($uniqueHashes))
+                ->whereIn('scope', [FormNotificationSuppression::SCOPE_ALL, 'form:'.trim($formKey)])
+                ->get();
+
+            foreach ($suppressionRows as $row) {
+                $suppressionsByHash[strtolower(trim($row->email_hash))][] = $row;
+            }
+        }
 
         $data = [];
         foreach ($logs as $log) {
             $rule = $rulesByKey[$log->rule_key] ?? null;
-            $canResend = $this->canResendLog($log, $submissionModel, $rule);
+            $canResend = $this->canResendLog($log, $submissionModel, $rule, $suppressionsByHash);
             $data[] = $log->toApiArray($rule?->getLabel(), $canResend);
         }
 
         return new JsonResponse([
             'data' => $data,
+            'meta' => [
+                'currentPage' => $paginator->currentPage(),
+                'perPage' => $paginator->perPage(),
+                'hasMore' => $paginator->hasMorePages(),
+            ],
         ], Response::HTTP_OK, self::SECURITY_HEADERS);
     }
 
@@ -208,6 +244,16 @@ final class SubmissionNotificationController
             }
         }
 
+        $receipt = $config->getReceipt();
+        if ($receipt !== null) {
+            try {
+                $receiptRule = $receipt->toNotificationRule($form);
+                $rules[$receiptRule->getKey()] = $receiptRule;
+            } catch (Throwable) {
+                // Form may no longer store submissions; preserve other rules.
+            }
+        }
+
         return $rules;
     }
 
@@ -235,10 +281,14 @@ final class SubmissionNotificationController
         return $rules;
     }
 
+    /**
+     * @param  array<string, list<FormNotificationSuppression>>|null  $suppressionsByHash
+     */
     private function canResendLog(
         FormNotificationLog $log,
         FormSubmission $submission,
         ?NotificationRule $rule,
+        ?array $suppressionsByHash = null,
     ): bool {
         if ($rule === null || $submission->anonymised_at !== null) {
             return false;
@@ -248,12 +298,38 @@ final class SubmissionNotificationController
             return false;
         }
 
+        if ($suppressionsByHash !== null) {
+            return ! $this->isLogSuppressedFromMap($log, $suppressionsByHash);
+        }
+
         return ! $this->suppressions->isHashSuppressed(
             emailHash: $log->recipient_hash,
             category: $log->category,
             formKey: $log->form_key,
             tenantId: $log->tenant_id,
         );
+    }
+
+    /**
+     * @param  array<string, list<FormNotificationSuppression>>  $suppressionsByHash
+     */
+    private function isLogSuppressedFromMap(FormNotificationLog $log, array $suppressionsByHash): bool
+    {
+        $hash = strtolower(trim($log->recipient_hash));
+        $rows = $suppressionsByHash[$hash] ?? [];
+        $expectedFormScope = 'form:'.trim($log->form_key);
+
+        foreach ($rows as $row) {
+            if ($row->scope !== FormNotificationSuppression::SCOPE_ALL && $row->scope !== $expectedFormScope) {
+                continue;
+            }
+
+            if ($row->suppressesCategory($log->category)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
