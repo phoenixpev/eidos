@@ -1,4 +1,4 @@
-import type { RepeaterRowScope } from '../types';
+import type { RepeaterRowScope, SchemaVariables } from '../types';
 import { isEmptyValue } from './evaluateCondition';
 import { getByPath, isSafeKey, resolveFieldPath } from './path';
 
@@ -8,6 +8,7 @@ const MAX_DECIMALS = 6;
 
 const VAR_REF_RE = /^\$[A-Za-z_][A-Za-z0-9_]*$/;
 const VAR_CAPTURE_RE = /^\$([A-Za-z_][A-Za-z0-9_]*)$/;
+const SCHEMA_VAR_REF_RE = /^\$(context|user)\.([A-Za-z_][A-Za-z0-9_]*)$/;
 const TARGET_PATH_RE = /^(?:\$\.|(?:\.\.\/)+)?[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/;
 const STRICT_NUMBER_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)$/;
 const INTEGER_RE = /^-?\d+$/;
@@ -57,6 +58,7 @@ const SHORT_MONTHS = [
 export interface InterpolateOptions {
     rowScope?: RepeaterRowScope | null;
     variables?: Record<string, unknown>;
+    schemaVariables?: SchemaVariables | null;
     redactedPaths?: ReadonlySet<string>;
 }
 
@@ -88,6 +90,7 @@ export function interpolate(
 
     const rowScope = options?.rowScope ?? null;
     const variables = options?.variables ?? {};
+    const schemaVariables = options?.schemaVariables ?? null;
     const redactedPaths = options?.redactedPaths;
 
     let output = '';
@@ -124,7 +127,14 @@ export function interpolate(
         const rawToken = template.slice(openPos, closePos + 2);
         const inner = template.slice(openPos + 2, closePos).trim();
 
-        const evaluated = evaluateExpression(inner, state, rowScope, variables, redactedPaths);
+        const evaluated = evaluateExpression(
+            inner,
+            state,
+            rowScope,
+            variables,
+            schemaVariables,
+            redactedPaths,
+        );
         if (evaluated === null) {
             output += rawToken;
         } else {
@@ -150,6 +160,7 @@ function evaluateExpression(
     state: Record<string, unknown>,
     rowScope: RepeaterRowScope | null,
     variables: Record<string, unknown>,
+    schemaVariables: SchemaVariables | null,
     redactedPaths: ReadonlySet<string> | undefined,
 ): string | null {
     if (inner === '') {
@@ -167,7 +178,14 @@ function evaluateExpression(
         return null;
     }
 
-    let value = resolveTarget(target, state, rowScope, variables, redactedPaths);
+    let value = resolveTarget(
+        target,
+        state,
+        rowScope,
+        variables,
+        schemaVariables,
+        redactedPaths,
+    );
 
     for (let i = 1; i < segments.length; i += 1) {
         const segment = segments[i];
@@ -318,7 +336,7 @@ function isValidTarget(target: string): boolean {
         return false;
     }
 
-    if (VAR_REF_RE.test(target)) {
+    if (VAR_REF_RE.test(target) || SCHEMA_VAR_REF_RE.test(target)) {
         return true;
     }
 
@@ -385,8 +403,8 @@ function isRedacted(
         return true;
     }
 
-    // Computed variables use a distinct `$var` namespace and only match exact entries.
-    if (VAR_REF_RE.test(target)) {
+    // Computed and schema variables use distinct `$` namespaces and only match exact entries.
+    if (VAR_REF_RE.test(target) || SCHEMA_VAR_REF_RE.test(target)) {
         return false;
     }
 
@@ -429,9 +447,39 @@ function resolveTarget(
     state: Record<string, unknown>,
     rowScope: RepeaterRowScope | null,
     variables: Record<string, unknown>,
+    schemaVariables: SchemaVariables | null,
     redactedPaths: ReadonlySet<string> | undefined,
 ): unknown {
     if (isRedacted(target, rowScope, redactedPaths)) {
+        return null;
+    }
+
+    const schemaVarMatch = SCHEMA_VAR_REF_RE.exec(target);
+    if (schemaVarMatch) {
+        const namespace = schemaVarMatch[1] as 'context' | 'user' | undefined;
+        const key = schemaVarMatch[2];
+        if (!namespace || !key || !isSafeKey(key)) {
+            return null;
+        }
+        const bucket = schemaVariables?.[namespace];
+        if (bucket && !Array.isArray(bucket) && hasOwn(bucket, key)) {
+            return bucket[key] ?? null;
+        }
+        if (!Array.isArray(variables)) {
+            if (hasOwn(variables, namespace)) {
+                const nested = variables[namespace];
+                if (isObjectRecord(nested) && hasOwn(nested, key)) {
+                    return nested[key] ?? null;
+                }
+            }
+            const dottedKey = `${namespace}.${key}`;
+            if (hasOwn(variables, dottedKey)) {
+                return variables[dottedKey] ?? null;
+            }
+            if (hasOwn(variables, target)) {
+                return variables[target] ?? null;
+            }
+        }
         return null;
     }
 

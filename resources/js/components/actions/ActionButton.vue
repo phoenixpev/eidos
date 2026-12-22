@@ -70,6 +70,13 @@ const isVisible = computed<boolean>(() => {
             return false;
         }
     }
+    if (action.type === 'resume_later' && runtime?.schema.value.guestResume?.enabled === false) {
+        return false;
+    }
+    const evalCtx = runtime?.evaluationContext?.(rowScope);
+    if (evalCtx && action.conditions.visible) {
+        return evaluateCondition(action.conditions.visible, evalCtx);
+    }
     return evaluateCondition(
         action.conditions.visible,
         stateValues.value,
@@ -101,6 +108,9 @@ const isRuntimeLoading = computed<boolean>(() => {
     if (action.type === 'next_step') {
         return runtime.validating.value;
     }
+    if (action.type === 'resume_later') {
+        return runtime.guestResume?.status.value === 'sending';
+    }
     return false;
 });
 
@@ -127,6 +137,10 @@ const effectiveDisabled = computed<boolean>(() => {
     }
     if (isStepBoundaryDisabled.value) {
         return true;
+    }
+    const evalCtx = runtime?.evaluationContext?.(rowScope);
+    if (evalCtx && action.conditions.disabled) {
+        return evaluateCondition(action.conditions.disabled, evalCtx);
     }
     return evaluateCondition(
         action.conditions.disabled,

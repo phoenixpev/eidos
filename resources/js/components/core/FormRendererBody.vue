@@ -72,6 +72,8 @@ import FormNode from './FormNode.vue';
 import FormOutlineSidebar from './FormOutlineSidebar.vue';
 import FormPresenceBanner from './FormPresenceBanner.vue';
 import FormReceiptView from './FormReceiptView.vue';
+import FormResumeLaterDialog from './FormResumeLaterDialog.vue';
+import FormResumeSupersededBanner from './FormResumeSupersededBanner.vue';
 import FormSpamField from './FormSpamField.vue';
 import {
     FORM_SLOTS_KEY,
@@ -244,6 +246,15 @@ const runtime = useFormBuilder(() => props.schema, {
             case 'session-expired':
                 emit('session-expired', args[0] as FormBuilderEvents['session-expired'][0]);
                 break;
+            case 'engine-mismatch':
+                emit('engine-mismatch', args[0] as FormBuilderEvents['engine-mismatch'][0]);
+                break;
+            case 'resume-link-sent':
+                emit('resume-link-sent', args[0] as FormBuilderEvents['resume-link-sent'][0]);
+                break;
+            case 'resume-superseded':
+                emit('resume-superseded', args[0] as FormBuilderEvents['resume-superseded'][0]);
+                break;
         }
     },
 });
@@ -368,6 +379,35 @@ const showFooterActions = computed(
         actionPosition.value === 'both',
 );
 const isCustomActions = computed(() => actionPosition.value === 'custom');
+
+const formNoValidate = computed<boolean>(
+    () => props.schema.validation?.validationMode !== 'browser',
+);
+const engineMismatch = computed<boolean>(() => runtime.engineMismatch?.value === true);
+const resumeSuperseded = computed<boolean>(() => runtime.guestResume?.superseded.value === true);
+const guestResumeEnabled = computed<boolean>(() => props.schema.guestResume?.enabled === true);
+
+function handleResumeReload(): void {
+    if (typeof window !== 'undefined' && typeof window.location?.reload === 'function') {
+        window.location.reload();
+    }
+}
+
+function handleResumeDialogOpenChange(nextOpen: boolean): void {
+    if (!nextOpen) {
+        runtime.guestResume?.closeDialog();
+    }
+}
+
+function handleResumeDialogSubmit(payload: { email: string; reminderConsent: boolean }): void {
+    void runtime.guestResume?.send(payload.email || undefined, {
+        reminderConsent: payload.reminderConsent,
+    });
+}
+
+function handleResumeDifferentEmail(): void {
+    runtime.guestResume?.reset({ clearBound: true });
+}
 
 const closedAvailability = computed(() =>
     props.schema.availability && props.schema.availability.open === false
@@ -687,9 +727,25 @@ defineExpose({
             :data-theme="effectivePreset"
             :data-density="effectiveDensity"
             :class="rootClasses"
-            novalidate
+            :novalidate="formNoValidate"
             @submit.prevent="handleFormSubmit(runtime)"
         >
+            <div
+                v-if="engineMismatch"
+                role="alert"
+                data-slot="engine-mismatch-banner"
+                class="rounded-[var(--radius-fb-card)] border border-fb-warning/40 bg-fb-warning/10 px-4 py-3 text-start text-sm text-fb-foreground print:hidden"
+            >
+                <p class="font-medium">
+                    This form requires logic engine v{{ props.schema.engine?.version }}, which differs from this client (v{{ runtime.engineVersion }}). Please refresh the page.
+                </p>
+            </div>
+
+            <FormResumeSupersededBanner
+                v-if="resumeSuperseded"
+                @reload="handleResumeReload"
+            />
+
             <FormPresenceBanner
                 v-if="props.schema.presence?.enabled"
                 :peers="presencePeers"
@@ -850,9 +906,25 @@ defineExpose({
         :data-theme="effectivePreset"
         :data-density="effectiveDensity"
         :class="rootClasses"
-        novalidate
+        :novalidate="formNoValidate"
         @submit.prevent="handleFormSubmit(runtime)"
     >
+        <div
+            v-if="engineMismatch"
+            role="alert"
+            data-slot="engine-mismatch-banner"
+            class="rounded-[var(--radius-fb-card)] border border-fb-warning/40 bg-fb-warning/10 px-4 py-3 text-start text-sm text-fb-foreground print:hidden"
+        >
+            <p class="font-medium">
+                This form requires logic engine v{{ props.schema.engine?.version }}, which differs from this client (v{{ runtime.engineVersion }}). Please refresh the page.
+            </p>
+        </div>
+
+        <FormResumeSupersededBanner
+            v-if="resumeSuperseded"
+            @reload="handleResumeReload"
+        />
+
         <FormPresenceBanner
             v-if="props.schema.presence?.enabled"
             :peers="presencePeers"
@@ -1331,6 +1403,22 @@ defineExpose({
         @resubmit="handleReauthResubmit"
         @dismiss-resubmit="runtime.sessionRecovery?.dismissResubmit()"
         @retry-popup="handleReauthRetryPopup"
+    />
+
+    <FormResumeLaterDialog
+        v-if="guestResumeEnabled && runtime.guestResume && !closedAvailability && !isViewOrComparisonMode"
+        :open="runtime.guestResume.open.value"
+        :status="runtime.guestResume.status.value"
+        :masked-email="runtime.guestResume.maskedEmail.value"
+        :expires-at="runtime.guestResume.expiresAt.value"
+        :ask-reminder-consent="props.schema.guestResume?.askReminderConsent ?? false"
+        :privacy-hint="props.schema.guestResume?.privacyHint ?? undefined"
+        :error-message="runtime.guestResume.errorMessage.value"
+        :response-message="runtime.guestResume.responseMessage.value"
+        :resume-url="runtime.guestResume.resumeUrl.value"
+        @update:open="handleResumeDialogOpenChange"
+        @submit="handleResumeDialogSubmit"
+        @use-different-email="handleResumeDifferentEmail"
     />
 
     <AsyncFormDebugInspector v-if="isInspectorActive" />

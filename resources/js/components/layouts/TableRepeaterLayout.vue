@@ -1,7 +1,16 @@
 <script setup lang="ts">
 import {
+    AlertDialogContent,
+    AlertDialogDescription,
+    AlertDialogOverlay,
+    AlertDialogPortal,
+    AlertDialogRoot,
+    AlertDialogTitle,
+} from 'reka-ui';
+import {
     computed,
     defineComponent,
+    getCurrentInstance,
     inject,
     nextTick,
     onBeforeUnmount,
@@ -9,6 +18,7 @@ import {
     toRaw,
     useTemplateRef,
     watch,
+    type InjectionKey,
     type PropType,
 } from 'vue';
 import {
@@ -18,6 +28,7 @@ import {
     useNextHeadingLevel,
     useRepeaterRow,
 } from '../../composables/context';
+import { useRepeaterCount } from '../../composables/useRepeaterCount';
 import { cn } from '../../engine/cn';
 import { CSV_MAX_INPUT_BYTES, mapCsvToRepeaterRows } from '../../engine/csvImport';
 import {
@@ -41,11 +52,30 @@ import type {
     CollapseBreakpoint,
     ContainerSchema,
     FieldSchema,
+    RepeaterCountFrom,
     RepeaterRowScope,
     SchemaNode,
 } from '../../types';
 import FormField from '../core/FormField.vue';
 import { FORM_VIEW_MODE_KEY } from '../core/FormProvider.vue';
+
+const FORM_MODAL_DEPTH_KEY: InjectionKey<number> = Symbol.for('eidos:form-builder:modal-depth');
+
+function findFieldLabelByPath(nodes: readonly SchemaNode[], targetPath: string): string | null {
+    for (const node of nodes) {
+        if (node.nodeType === 'field') {
+            if (node.path === targetPath || node.name === targetPath) {
+                return node.label;
+            }
+        } else if (node.nodeType === 'container') {
+            const match = findFieldLabelByPath(node.children, targetPath);
+            if (match !== null) {
+                return match;
+            }
+        }
+    }
+    return null;
+}
 
 const RepeaterRowProvider = defineComponent({
     name: 'TableRepeaterRowProvider',
@@ -228,11 +258,133 @@ const headingTag = computed<string>(() => `h${headingLevel.value}`);
 const isInteractive = computed<boolean>(
     () => !containerState.value.disabled && !containerState.value.readonly && !isViewMode.value,
 );
+
+const countFromConfig = computed<RepeaterCountFrom | null>(() => {
+    const raw = props.node.countFrom ?? props.node.props.countFrom;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return null;
+    }
+    const rec = raw as Record<string, unknown>;
+    if (typeof rec.field !== 'string' || rec.field.trim().length === 0) {
+        return null;
+    }
+    return {
+        field: rec.field.trim(),
+        shrink: rec.shrink === 'silent' ? 'silent' : 'confirm_if_filled',
+        debounceMs:
+            typeof rec.debounceMs === 'number' && Number.isFinite(rec.debounceMs)
+                ? rec.debounceMs
+                : 600,
+    };
+});
+const hasCountFrom = computed<boolean>(() => countFromConfig.value !== null);
+
+const countSourcePath = computed<string | null>(() => {
+    const cfg = countFromConfig.value;
+    if (!cfg) {
+        return null;
+    }
+    return resolveFieldModelPath(cfg.field, effectiveParentScope.value);
+});
+
+const countSourceLabel = computed<string>(() => {
+    const cfg = countFromConfig.value;
+    if (!cfg) {
+        return '';
+    }
+    const resolvedPath = countSourcePath.value ?? cfg.field;
+    return (
+        findFieldLabelByPath(runtime.schema.value.schema, resolvedPath) ??
+        findFieldLabelByPath(runtime.schema.value.schema, cfg.field) ??
+        cfg.field
+    );
+});
+
 const canAdd = computed<boolean>(
-    () => isInteractive.value && (maxItems.value === null || rows.value.length < maxItems.value),
+    () =>
+        isInteractive.value &&
+        !hasCountFrom.value &&
+        (maxItems.value === null || rows.value.length < maxItems.value),
 );
 const canRemove = computed<boolean>(
-    () => isInteractive.value && rows.value.length > minItems.value,
+    () => isInteractive.value && !hasCountFrom.value && rows.value.length > minItems.value,
+);
+
+const repeaterCount = useRepeaterCount({
+    path: repeaterPath,
+    config: countFromConfig,
+    sourceValue: () => (countSourcePath.value ? runtime.getValue(countSourcePath.value) : null),
+    setSource: (nextVal) => {
+        if (countSourcePath.value) {
+            runtime.setValue(countSourcePath.value, nextVal, undefined, { source: 'system' });
+        }
+    },
+    rows: () => rows.value,
+    setRows: (nextRows) => {
+        const prevLen = rows.value.length;
+        commitRows(nextRows);
+        if (nextRows.length < prevLen) {
+            applyRemappedErrors((oldIdx) => (oldIdx >= nextRows.length ? null : oldIdx));
+        }
+    },
+    minItems,
+    maxItems,
+    visible: () => containerState.value.visible && !isViewMode.value,
+    sourceLabel: countSourceLabel,
+    createDefaultRow: () => buildDefaultRow(props.node.children),
+    getItemLabel: (_row, index) => `Row ${index + 1}`,
+    history: {
+        recordImmediate: runtime.history?.recordImmediate,
+        runBatched: runtime.history?.runBatched,
+    },
+});
+
+const pendingShrink = computed(() => repeaterCount.pendingShrink.value);
+const hydrationExcess = computed(() => repeaterCount.hydrationExcess.value);
+const keepButtonRef = useTemplateRef<HTMLButtonElement>('keepButton');
+const parentModalDepth = getCurrentInstance() ? inject(FORM_MODAL_DEPTH_KEY, 0) : 0;
+const shrinkModalZIndexStyle = computed(() => ({ zIndex: 50 + parentModalDepth * 10 }));
+
+function handleShrinkKeep(): void {
+    repeaterCount.cancelShrink();
+}
+
+function handleShrinkConfirm(): void {
+    repeaterCount.confirmShrink();
+}
+
+function handleShrinkOpenChange(nextOpen: boolean): void {
+    if (!nextOpen && pendingShrink.value !== null) {
+        repeaterCount.cancelShrink();
+    }
+}
+
+function handleShrinkOpenAutoFocus(event: Event): void {
+    event.preventDefault();
+    void nextTick(() => {
+        keepButtonRef.value?.focus();
+    });
+}
+
+watch(
+    [rootRef, countSourcePath],
+    ([rootEl, sourcePath], _prev, onCleanup) => {
+        if (!rootEl || !sourcePath || typeof document === 'undefined') {
+            return;
+        }
+        const targetContainer: EventTarget = rootEl.closest('form') ?? rootEl.ownerDocument ?? document;
+        const handleFocusOut = (event: Event): void => {
+            const target = event.target;
+            if (target instanceof Element && target.getAttribute('name') === sourcePath) {
+                repeaterCount.onSourceBlur();
+            }
+        };
+        targetContainer.addEventListener('focusout', handleFocusOut);
+        onCleanup(() => {
+            targetContainer.removeEventListener('focusout', handleFocusOut);
+        });
+    },
+    { immediate: true },
 );
 
 const plusIcon = computed(() => registry.resolveIcon('plus'));
@@ -663,7 +815,7 @@ const iconButtonClasses =
                 </p>
             </div>
 
-            <div v-if="isInteractive && rows.length > 0" class="flex flex-wrap items-center gap-2 print:hidden">
+            <div v-if="isInteractive && rows.length > 0 && !hasCountFrom" class="flex flex-wrap items-center gap-2 print:hidden">
                 <button
                     v-if="isCsvImportable"
                     type="button"
@@ -723,6 +875,29 @@ const iconButtonClasses =
         >
             {{ csvStatusMessage }}
         </p>
+
+        <div
+            v-if="hydrationExcess"
+            role="alert"
+            data-slot="repeater-hydration-excess"
+            class="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-fb-input)] border border-fb-warning/40 bg-fb-warning/10 px-3 py-2 text-start text-sm text-fb-foreground"
+        >
+            <p class="min-w-0 flex-1">{{ hydrationExcess.message }}</p>
+            <button
+                v-if="isInteractive"
+                type="button"
+                data-repeater-action="resolve-excess"
+                :class="
+                    cn(
+                        'inline-flex shrink-0 items-center justify-center rounded-[var(--radius-fb-input)] px-3 py-1.5 text-xs font-medium fb-touch-target motion-safe:transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2',
+                        ACTION_VARIANT_CLASSES.outline,
+                    )
+                "
+                @click="repeaterCount.resolveHydrationExcess()"
+            >
+                Remove excess
+            </button>
+        </div>
 
         <div
             v-if="compositeErrors.length > 0"
@@ -856,7 +1031,7 @@ const iconButtonClasses =
                             </button>
                         </template>
                         <button
-                            v-if="isCloneable"
+                            v-if="isCloneable && !hasCountFrom"
                             type="button"
                             :disabled="!canAdd"
                             :aria-label="`Duplicate row ${item.index + 1}`"
@@ -870,6 +1045,7 @@ const iconButtonClasses =
                             </svg>
                         </button>
                         <button
+                            v-if="!hasCountFrom"
                             type="button"
                             data-repeater-action="remove"
                             :disabled="!canRemove"
@@ -1021,7 +1197,7 @@ const iconButtonClasses =
                                         </button>
                                     </template>
                                     <button
-                                        v-if="isCloneable"
+                                        v-if="isCloneable && !hasCountFrom"
                                         type="button"
                                         :disabled="!canAdd"
                                         :aria-label="`Duplicate row ${item.index + 1}`"
@@ -1035,6 +1211,7 @@ const iconButtonClasses =
                                         </svg>
                                     </button>
                                     <button
+                                        v-if="!hasCountFrom"
                                         type="button"
                                         data-repeater-action="remove"
                                         :disabled="!canRemove"
@@ -1054,5 +1231,65 @@ const iconButtonClasses =
                 </tbody>
             </table>
         </div>
+
+        <AlertDialogRoot
+            v-if="hasCountFrom"
+            :open="pendingShrink !== null"
+            @update:open="handleShrinkOpenChange"
+        >
+            <AlertDialogPortal>
+                <AlertDialogOverlay
+                    :style="shrinkModalZIndexStyle"
+                    class="fixed inset-0 bg-black/50 backdrop-blur-[1px] motion-safe:transition-opacity"
+                />
+                <AlertDialogContent
+                    data-slot="repeater-shrink-dialog"
+                    :data-state="pendingShrink !== null ? 'open' : 'closed'"
+                    :style="shrinkModalZIndexStyle"
+                    class="fixed start-1/2 top-1/2 max-h-[calc(100vh-2rem)] w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-y-auto overscroll-contain rounded-[var(--radius-fb-card)] border border-fb-border bg-fb-surface p-5 text-start text-fb-foreground shadow-xl focus:outline-none sm:p-6 rtl:translate-x-1/2"
+                    @open-auto-focus="handleShrinkOpenAutoFocus"
+                    @escape-key-down="handleShrinkKeep"
+                    @pointer-down-outside="(event) => event.preventDefault()"
+                >
+                    <div class="space-y-2">
+                        <AlertDialogTitle class="text-base font-semibold text-fb-foreground">
+                            {{ pendingShrink?.title ?? '' }}
+                        </AlertDialogTitle>
+                        <AlertDialogDescription class="text-sm text-fb-muted">
+                            {{ pendingShrink?.description ?? '' }}
+                        </AlertDialogDescription>
+                    </div>
+                    <div class="mt-6 flex flex-wrap items-center justify-end gap-2">
+                        <button
+                            ref="keepButton"
+                            type="button"
+                            data-repeater-action="shrink-keep"
+                            :class="
+                                cn(
+                                    'inline-flex items-center justify-center rounded-[var(--radius-fb-input)] px-4 py-2 text-sm font-medium fb-touch-target motion-safe:transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2',
+                                    ACTION_VARIANT_CLASSES.outline,
+                                )
+                            "
+                            @click="handleShrinkKeep"
+                        >
+                            Keep
+                        </button>
+                        <button
+                            type="button"
+                            data-repeater-action="shrink-confirm"
+                            :class="
+                                cn(
+                                    'inline-flex items-center justify-center rounded-[var(--radius-fb-input)] px-4 py-2 text-sm font-medium fb-touch-target motion-safe:transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2',
+                                    ACTION_VARIANT_CLASSES.destructive,
+                                )
+                            "
+                            @click="handleShrinkConfirm"
+                        >
+                            Remove
+                        </button>
+                    </div>
+                </AlertDialogContent>
+            </AlertDialogPortal>
+        </AlertDialogRoot>
     </div>
 </template>
