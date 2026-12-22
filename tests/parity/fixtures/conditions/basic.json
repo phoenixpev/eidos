@@ -1,0 +1,1299 @@
+{
+  "format": "fb-parity/1",
+  "suite": "conditions/basic",
+  "engineVersion": 2,
+  "cases": [
+    {
+      "id": "cond-filled-str",
+      "kind": "condition",
+      "ast": {
+        "op": "filled",
+        "field": "a"
+      },
+      "state": {
+        "a": "hi"
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-filled-empty-str",
+      "kind": "condition",
+      "ast": {
+        "op": "filled",
+        "field": "a"
+      },
+      "state": {
+        "a": ""
+      },
+      "expect": false
+    },
+    {
+      "id": "cond-filled-ws-only",
+      "kind": "condition",
+      "ast": {
+        "op": "filled",
+        "field": "a"
+      },
+      "state": {
+        "a": " ​  "
+      },
+      "expect": false
+    },
+    {
+      "id": "cond-filled-null",
+      "kind": "condition",
+      "ast": {
+        "op": "filled",
+        "field": "a"
+      },
+      "state": {
+        "a": null
+      },
+      "expect": false
+    },
+    {
+      "id": "cond-filled-missing",
+      "kind": "condition",
+      "ast": {
+        "op": "filled",
+        "field": "a"
+      },
+      "state": {},
+      "expect": false
+    },
+    {
+      "id": "cond-filled-zero",
+      "kind": "condition",
+      "ast": {
+        "op": "filled",
+        "field": "a"
+      },
+      "state": {
+        "a": 0
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-filled-zero-str",
+      "kind": "condition",
+      "ast": {
+        "op": "filled",
+        "field": "a"
+      },
+      "state": {
+        "a": "0"
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-filled-false",
+      "kind": "condition",
+      "ast": {
+        "op": "filled",
+        "field": "a"
+      },
+      "state": {
+        "a": false
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-filled-empty-arr",
+      "kind": "condition",
+      "ast": {
+        "op": "filled",
+        "field": "a"
+      },
+      "state": {
+        "a": []
+      },
+      "expect": false
+    },
+    {
+      "id": "cond-filled-nonempty-arr",
+      "kind": "condition",
+      "ast": {
+        "op": "filled",
+        "field": "a"
+      },
+      "state": {
+        "a": [
+          "x"
+        ]
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-filled-empty-obj",
+      "kind": "condition",
+      "ast": {
+        "op": "filled",
+        "field": "a"
+      },
+      "state": {
+        "a": {}
+      },
+      "expect": false
+    },
+    {
+      "id": "cond-filled-nonempty-obj",
+      "kind": "condition",
+      "ast": {
+        "op": "filled",
+        "field": "a"
+      },
+      "state": {
+        "a": {
+          "k": null
+        }
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-empty-str",
+      "kind": "condition",
+      "ast": {
+        "op": "empty",
+        "field": "a"
+      },
+      "state": {
+        "a": ""
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-empty-ws",
+      "kind": "condition",
+      "ast": {
+        "op": "empty",
+        "field": "a"
+      },
+      "state": {
+        "a": "\t\n　"
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-empty-null",
+      "kind": "condition",
+      "ast": {
+        "op": "empty",
+        "field": "a"
+      },
+      "state": {
+        "a": null
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-empty-missing",
+      "kind": "condition",
+      "ast": {
+        "op": "empty",
+        "field": "a"
+      },
+      "state": {},
+      "expect": true
+    },
+    {
+      "id": "cond-empty-arr",
+      "kind": "condition",
+      "ast": {
+        "op": "empty",
+        "field": "a"
+      },
+      "state": {
+        "a": []
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-empty-obj",
+      "kind": "condition",
+      "ast": {
+        "op": "empty",
+        "field": "a"
+      },
+      "state": {
+        "a": {}
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-empty-zero",
+      "kind": "condition",
+      "ast": {
+        "op": "empty",
+        "field": "a"
+      },
+      "state": {
+        "a": 0
+      },
+      "expect": false
+    },
+    {
+      "id": "cond-empty-false",
+      "kind": "condition",
+      "ast": {
+        "op": "empty",
+        "field": "a"
+      },
+      "state": {
+        "a": false
+      },
+      "expect": false
+    },
+    {
+      "id": "cond-empty-str-zero",
+      "kind": "condition",
+      "ast": {
+        "op": "empty",
+        "field": "a"
+      },
+      "state": {
+        "a": "0"
+      },
+      "expect": false
+    },
+    {
+      "id": "cond-empty-nonempty-arr",
+      "kind": "condition",
+      "ast": {
+        "op": "empty",
+        "field": "a"
+      },
+      "state": {
+        "a": [
+          null
+        ]
+      },
+      "expect": false
+    },
+    {
+      "id": "cond-is-true-bool",
+      "kind": "condition",
+      "ast": {
+        "op": "is_true",
+        "field": "a"
+      },
+      "state": {
+        "a": true
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-is-true-false",
+      "kind": "condition",
+      "ast": {
+        "op": "is_true",
+        "field": "a"
+      },
+      "state": {
+        "a": false
+      },
+      "expect": false
+    },
+    {
+      "id": "cond-is-true-1",
+      "kind": "condition",
+      "ast": {
+        "op": "is_true",
+        "field": "a"
+      },
+      "state": {
+        "a": 1
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-is-true-0",
+      "kind": "condition",
+      "ast": {
+        "op": "is_true",
+        "field": "a"
+      },
+      "state": {
+        "a": 0
+      },
+      "expect": false
+    },
+    {
+      "id": "cond-is-true-yes",
+      "kind": "condition",
+      "ast": {
+        "op": "is_true",
+        "field": "a"
+      },
+      "state": {
+        "a": "yes"
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-is-true-on",
+      "kind": "condition",
+      "ast": {
+        "op": "is_true",
+        "field": "a"
+      },
+      "state": {
+        "a": "on"
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-is-true-str-true",
+      "kind": "condition",
+      "ast": {
+        "op": "is_true",
+        "field": "a"
+      },
+      "state": {
+        "a": "true"
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-is-true-upper-reject",
+      "kind": "condition",
+      "ast": {
+        "op": "is_true",
+        "field": "a"
+      },
+      "state": {
+        "a": "TRUE"
+      },
+      "expect": false
+    },
+    {
+      "id": "cond-is-true-null",
+      "kind": "condition",
+      "ast": {
+        "op": "is_true",
+        "field": "a"
+      },
+      "state": {
+        "a": null
+      },
+      "expect": false
+    },
+    {
+      "id": "cond-is-false-bool",
+      "kind": "condition",
+      "ast": {
+        "op": "is_false",
+        "field": "a"
+      },
+      "state": {
+        "a": false
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-is-false-true",
+      "kind": "condition",
+      "ast": {
+        "op": "is_false",
+        "field": "a"
+      },
+      "state": {
+        "a": true
+      },
+      "expect": false
+    },
+    {
+      "id": "cond-is-false-0",
+      "kind": "condition",
+      "ast": {
+        "op": "is_false",
+        "field": "a"
+      },
+      "state": {
+        "a": 0
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-is-false-str-0",
+      "kind": "condition",
+      "ast": {
+        "op": "is_false",
+        "field": "a"
+      },
+      "state": {
+        "a": "0"
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-is-false-no",
+      "kind": "condition",
+      "ast": {
+        "op": "is_false",
+        "field": "a"
+      },
+      "state": {
+        "a": "no"
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-is-false-off",
+      "kind": "condition",
+      "ast": {
+        "op": "is_false",
+        "field": "a"
+      },
+      "state": {
+        "a": "off"
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-is-false-str-false",
+      "kind": "condition",
+      "ast": {
+        "op": "is_false",
+        "field": "a"
+      },
+      "state": {
+        "a": "false"
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-is-false-null",
+      "kind": "condition",
+      "ast": {
+        "op": "is_false",
+        "field": "a"
+      },
+      "state": {
+        "a": null
+      },
+      "expect": false
+    },
+    {
+      "id": "cond-is-false-empty-str",
+      "kind": "condition",
+      "ast": {
+        "op": "is_false",
+        "field": "a"
+      },
+      "state": {
+        "a": ""
+      },
+      "expect": false
+    },
+    {
+      "id": "cond-gt-true",
+      "kind": "condition",
+      "ast": {
+        "op": "gt",
+        "field": "x",
+        "value": 5
+      },
+      "state": {
+        "x": 6
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-gt-eq",
+      "kind": "condition",
+      "ast": {
+        "op": "gt",
+        "field": "x",
+        "value": 5
+      },
+      "state": {
+        "x": 5
+      },
+      "expect": false
+    },
+    {
+      "id": "cond-gt-neg",
+      "kind": "condition",
+      "ast": {
+        "op": "gt",
+        "field": "x",
+        "value": -10
+      },
+      "state": {
+        "x": -5
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-gt-field",
+      "kind": "condition",
+      "ast": {
+        "op": "gt",
+        "field": "a",
+        "valueField": "b"
+      },
+      "state": {
+        "a": 10,
+        "b": 3
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-gt-null",
+      "kind": "condition",
+      "ast": {
+        "op": "gt",
+        "field": "x",
+        "value": 5
+      },
+      "state": {
+        "x": null
+      },
+      "expect": false
+    },
+    {
+      "id": "cond-gt-str-nonnum",
+      "kind": "condition",
+      "ast": {
+        "op": "gt",
+        "field": "x",
+        "value": "apple"
+      },
+      "state": {
+        "x": "banana"
+      },
+      "expect": false
+    },
+    {
+      "id": "cond-gte-eq",
+      "kind": "condition",
+      "ast": {
+        "op": "gte",
+        "field": "x",
+        "value": 5
+      },
+      "state": {
+        "x": 5
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-gte-lt",
+      "kind": "condition",
+      "ast": {
+        "op": "gte",
+        "field": "x",
+        "value": 5
+      },
+      "state": {
+        "x": 4.999
+      },
+      "expect": false
+    },
+    {
+      "id": "cond-gte-str-num",
+      "kind": "condition",
+      "ast": {
+        "op": "gte",
+        "field": "x",
+        "value": "10"
+      },
+      "state": {
+        "x": 10
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-gte-field",
+      "kind": "condition",
+      "ast": {
+        "op": "gte",
+        "field": "a",
+        "valueField": "b"
+      },
+      "state": {
+        "a": 7,
+        "b": 7
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-gte-null",
+      "kind": "condition",
+      "ast": {
+        "op": "gte",
+        "field": "x",
+        "value": 0
+      },
+      "state": {
+        "x": null
+      },
+      "expect": false
+    },
+    {
+      "id": "cond-lt-true",
+      "kind": "condition",
+      "ast": {
+        "op": "lt",
+        "field": "x",
+        "value": 10
+      },
+      "state": {
+        "x": 9.9
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-lt-eq",
+      "kind": "condition",
+      "ast": {
+        "op": "lt",
+        "field": "x",
+        "value": 10
+      },
+      "state": {
+        "x": 10
+      },
+      "expect": false
+    },
+    {
+      "id": "cond-lt-neg",
+      "kind": "condition",
+      "ast": {
+        "op": "lt",
+        "field": "x",
+        "value": -2
+      },
+      "state": {
+        "x": -3
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-lt-field",
+      "kind": "condition",
+      "ast": {
+        "op": "lt",
+        "field": "a",
+        "valueField": "b"
+      },
+      "state": {
+        "a": 1,
+        "b": 2
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-lt-null",
+      "kind": "condition",
+      "ast": {
+        "op": "lt",
+        "field": "x",
+        "value": 10
+      },
+      "state": {
+        "x": null
+      },
+      "expect": false
+    },
+    {
+      "id": "cond-lte-eq",
+      "kind": "condition",
+      "ast": {
+        "op": "lte",
+        "field": "x",
+        "value": 10
+      },
+      "state": {
+        "x": 10
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-lte-gt",
+      "kind": "condition",
+      "ast": {
+        "op": "lte",
+        "field": "x",
+        "value": 10
+      },
+      "state": {
+        "x": 10.01
+      },
+      "expect": false
+    },
+    {
+      "id": "cond-lte-str-num",
+      "kind": "condition",
+      "ast": {
+        "op": "lte",
+        "field": "x",
+        "value": 100
+      },
+      "state": {
+        "x": "1e2"
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-lte-field",
+      "kind": "condition",
+      "ast": {
+        "op": "lte",
+        "field": "a",
+        "valueField": "b"
+      },
+      "state": {
+        "a": 4,
+        "b": 4
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-lte-bool-false",
+      "kind": "condition",
+      "ast": {
+        "op": "lte",
+        "field": "x",
+        "value": 1
+      },
+      "state": {
+        "x": true
+      },
+      "expect": false
+    },
+    {
+      "id": "cond-between-num-in",
+      "kind": "condition",
+      "ast": {
+        "op": "between",
+        "field": "x",
+        "value": [
+          1,
+          10
+        ]
+      },
+      "state": {
+        "x": 5
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-between-num-lo",
+      "kind": "condition",
+      "ast": {
+        "op": "between",
+        "field": "x",
+        "value": [
+          1,
+          10
+        ]
+      },
+      "state": {
+        "x": 1
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-between-num-hi",
+      "kind": "condition",
+      "ast": {
+        "op": "between",
+        "field": "x",
+        "value": [
+          1,
+          10
+        ]
+      },
+      "state": {
+        "x": 10
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-between-num-below",
+      "kind": "condition",
+      "ast": {
+        "op": "between",
+        "field": "x",
+        "value": [
+          1,
+          10
+        ]
+      },
+      "state": {
+        "x": 0.99
+      },
+      "expect": false
+    },
+    {
+      "id": "cond-between-num-above",
+      "kind": "condition",
+      "ast": {
+        "op": "between",
+        "field": "x",
+        "value": [
+          1,
+          10
+        ]
+      },
+      "state": {
+        "x": 10.01
+      },
+      "expect": false
+    },
+    {
+      "id": "cond-between-num-open-hi",
+      "kind": "condition",
+      "ast": {
+        "op": "between",
+        "field": "x",
+        "value": [
+          5,
+          null
+        ]
+      },
+      "state": {
+        "x": 100
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-between-num-open-lo",
+      "kind": "condition",
+      "ast": {
+        "op": "between",
+        "field": "x",
+        "value": [
+          null,
+          5
+        ]
+      },
+      "state": {
+        "x": -50
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-between-num-open-both",
+      "kind": "condition",
+      "ast": {
+        "op": "between",
+        "field": "x",
+        "value": [
+          null,
+          null
+        ]
+      },
+      "state": {
+        "x": 0
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-between-num-open-both-null",
+      "kind": "condition",
+      "ast": {
+        "op": "between",
+        "field": "x",
+        "value": [
+          null,
+          null
+        ]
+      },
+      "state": {
+        "x": null
+      },
+      "expect": false
+    },
+    {
+      "id": "cond-between-num-inverted",
+      "kind": "condition",
+      "ast": {
+        "op": "between",
+        "field": "x",
+        "value": [
+          10,
+          1
+        ]
+      },
+      "state": {
+        "x": 5
+      },
+      "expect": false
+    },
+    {
+      "id": "cond-and-empty",
+      "kind": "condition",
+      "ast": {
+        "op": "and",
+        "rules": []
+      },
+      "state": {},
+      "expect": true
+    },
+    {
+      "id": "cond-and-all-true",
+      "kind": "condition",
+      "ast": {
+        "op": "and",
+        "rules": [
+          {
+            "op": "const",
+            "value": true
+          },
+          {
+            "op": "equals",
+            "field": "a",
+            "value": 1
+          }
+        ]
+      },
+      "state": {
+        "a": 1
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-and-one-false",
+      "kind": "condition",
+      "ast": {
+        "op": "and",
+        "rules": [
+          {
+            "op": "equals",
+            "field": "a",
+            "value": 1
+          },
+          {
+            "op": "equals",
+            "field": "b",
+            "value": 2
+          }
+        ]
+      },
+      "state": {
+        "a": 1,
+        "b": 9
+      },
+      "expect": false
+    },
+    {
+      "id": "cond-and-short",
+      "kind": "condition",
+      "ast": {
+        "op": "and",
+        "rules": [
+          {
+            "op": "const",
+            "value": false
+          },
+          {
+            "op": "const",
+            "value": true
+          }
+        ]
+      },
+      "state": {},
+      "expect": false
+    },
+    {
+      "id": "cond-and-nested",
+      "kind": "condition",
+      "ast": {
+        "op": "and",
+        "rules": [
+          {
+            "op": "or",
+            "rules": [
+              {
+                "op": "equals",
+                "field": "a",
+                "value": "x"
+              },
+              {
+                "op": "equals",
+                "field": "a",
+                "value": "y"
+              }
+            ]
+          },
+          {
+            "op": "gt",
+            "field": "n",
+            "value": 0
+          }
+        ]
+      },
+      "state": {
+        "a": "y",
+        "n": 3
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-or-empty",
+      "kind": "condition",
+      "ast": {
+        "op": "or",
+        "rules": []
+      },
+      "state": {},
+      "expect": false
+    },
+    {
+      "id": "cond-or-first-true",
+      "kind": "condition",
+      "ast": {
+        "op": "or",
+        "rules": [
+          {
+            "op": "const",
+            "value": true
+          },
+          {
+            "op": "const",
+            "value": false
+          }
+        ]
+      },
+      "state": {},
+      "expect": true
+    },
+    {
+      "id": "cond-or-second-true",
+      "kind": "condition",
+      "ast": {
+        "op": "or",
+        "rules": [
+          {
+            "op": "equals",
+            "field": "a",
+            "value": 1
+          },
+          {
+            "op": "equals",
+            "field": "a",
+            "value": 2
+          }
+        ]
+      },
+      "state": {
+        "a": 2
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-or-none-true",
+      "kind": "condition",
+      "ast": {
+        "op": "or",
+        "rules": [
+          {
+            "op": "equals",
+            "field": "a",
+            "value": 1
+          },
+          {
+            "op": "equals",
+            "field": "a",
+            "value": 2
+          }
+        ]
+      },
+      "state": {
+        "a": 3
+      },
+      "expect": false
+    },
+    {
+      "id": "cond-or-nested",
+      "kind": "condition",
+      "ast": {
+        "op": "or",
+        "rules": [
+          {
+            "op": "and",
+            "rules": [
+              {
+                "op": "filled",
+                "field": "a"
+              },
+              {
+                "op": "filled",
+                "field": "b"
+              }
+            ]
+          },
+          {
+            "op": "is_true",
+            "field": "override"
+          }
+        ]
+      },
+      "state": {
+        "a": "x",
+        "override": true
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-not-true",
+      "kind": "condition",
+      "ast": {
+        "op": "not",
+        "rule": {
+          "op": "const",
+          "value": true
+        }
+      },
+      "state": {},
+      "expect": false
+    },
+    {
+      "id": "cond-not-false",
+      "kind": "condition",
+      "ast": {
+        "op": "not",
+        "rule": {
+          "op": "const",
+          "value": false
+        }
+      },
+      "state": {},
+      "expect": true
+    },
+    {
+      "id": "cond-not-double",
+      "kind": "condition",
+      "ast": {
+        "op": "not",
+        "rule": {
+          "op": "not",
+          "rule": {
+            "op": "equals",
+            "field": "a",
+            "value": "k"
+          }
+        }
+      },
+      "state": {
+        "a": "k"
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-not-empty",
+      "kind": "condition",
+      "ast": {
+        "op": "not",
+        "rule": {
+          "op": "empty",
+          "field": "a"
+        }
+      },
+      "state": {
+        "a": "present"
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-not-or",
+      "kind": "condition",
+      "ast": {
+        "op": "not",
+        "rule": {
+          "op": "or",
+          "rules": [
+            {
+              "op": "equals",
+              "field": "a",
+              "value": 1
+            },
+            {
+              "op": "equals",
+              "field": "b",
+              "value": 2
+            }
+          ]
+        }
+      },
+      "state": {
+        "a": 3,
+        "b": 4
+      },
+      "expect": true
+    },
+    {
+      "id": "cond-const-true",
+      "kind": "condition",
+      "ast": {
+        "op": "const",
+        "value": true
+      },
+      "state": {},
+      "expect": true
+    },
+    {
+      "id": "cond-const-false",
+      "kind": "condition",
+      "ast": {
+        "op": "const",
+        "value": false
+      },
+      "state": {},
+      "expect": false
+    },
+    {
+      "id": "cond-const-in-and",
+      "kind": "condition",
+      "ast": {
+        "op": "and",
+        "rules": [
+          {
+            "op": "const",
+            "value": true
+          },
+          {
+            "op": "const",
+            "value": true
+          }
+        ]
+      },
+      "state": {},
+      "expect": true
+    },
+    {
+      "id": "cond-const-in-or",
+      "kind": "condition",
+      "ast": {
+        "op": "or",
+        "rules": [
+          {
+            "op": "const",
+            "value": false
+          },
+          {
+            "op": "const",
+            "value": true
+          }
+        ]
+      },
+      "state": {},
+      "expect": true
+    },
+    {
+      "id": "cond-const-negated",
+      "kind": "condition",
+      "ast": {
+        "op": "not",
+        "rule": {
+          "op": "const",
+          "value": false
+        }
+      },
+      "state": {},
+      "expect": true
+    }
+  ]
+}

@@ -1,0 +1,327 @@
+{
+  "format": "fb-parity/1",
+  "suite": "formulas/rounding",
+  "engineVersion": 2,
+  "cases": [
+    {
+      "id": "rnd-half-1p005",
+      "kind": "formula",
+      "expression": "round(1.005, 2)",
+      "state": {},
+      "expect": 1.01
+    },
+    {
+      "id": "rnd-half-35p855",
+      "kind": "formula",
+      "expression": "round(35.855, 2)",
+      "state": {},
+      "expect": 35.86
+    },
+    {
+      "id": "rnd-half-neg-1p005",
+      "kind": "formula",
+      "expression": "round(-1.005, 2)",
+      "state": {},
+      "expect": -1.01
+    },
+    {
+      "id": "rnd-half-2p5",
+      "kind": "formula",
+      "expression": "round(2.5)",
+      "state": {},
+      "expect": 3
+    },
+    {
+      "id": "rnd-half-3p5",
+      "kind": "formula",
+      "expression": "round(3.5)",
+      "state": {},
+      "expect": 4
+    },
+    {
+      "id": "rnd-half-neg-2p5",
+      "kind": "formula",
+      "expression": "round(-2.5)",
+      "state": {},
+      "expect": -3
+    },
+    {
+      "id": "rnd-half-0p5",
+      "kind": "formula",
+      "expression": "round(0.5)",
+      "state": {},
+      "expect": 1
+    },
+    {
+      "id": "rnd-half-neg-0p5",
+      "kind": "formula",
+      "expression": "round(-0.5)",
+      "state": {},
+      "expect": -1
+    },
+    {
+      "id": "rnd-half-0p005",
+      "kind": "formula",
+      "expression": "round(0.005, 2)",
+      "state": {},
+      "expect": 0.01
+    },
+    {
+      "id": "rnd-half-neg-0p005",
+      "kind": "formula",
+      "expression": "round(-0.005, 2)",
+      "state": {},
+      "expect": -0.01
+    },
+    {
+      "id": "rnd-down-1p004",
+      "kind": "formula",
+      "expression": "round(1.004, 2)",
+      "state": {},
+      "expect": 1
+    },
+    {
+      "id": "rnd-down-neg-1p004",
+      "kind": "formula",
+      "expression": "round(-1.004, 2)",
+      "state": {},
+      "expect": -1
+    },
+    {
+      "id": "rnd-carry-9p999",
+      "kind": "formula",
+      "expression": "round(9.999, 2)",
+      "state": {},
+      "expect": 10
+    },
+    {
+      "id": "rnd-carry-neg-9p999",
+      "kind": "formula",
+      "expression": "round(-9.999, 2)",
+      "state": {},
+      "expect": -10
+    },
+    {
+      "id": "rnd-neg-zero-result",
+      "kind": "formula",
+      "expression": "round(-0.001, 2)",
+      "state": {},
+      "expect": 0,
+      "expectCanonical": "0"
+    },
+    {
+      "id": "rnd-neg-prec-1",
+      "kind": "formula",
+      "expression": "round(125, -1)",
+      "state": {},
+      "expect": 130
+    },
+    {
+      "id": "rnd-neg-prec-neg-1",
+      "kind": "formula",
+      "expression": "round(-125, -1)",
+      "state": {},
+      "expect": -130
+    },
+    {
+      "id": "rnd-neg-prec-2-down",
+      "kind": "formula",
+      "expression": "round(1234, -2)",
+      "state": {},
+      "expect": 1200
+    },
+    {
+      "id": "rnd-neg-prec-2-up",
+      "kind": "formula",
+      "expression": "round(1250, -2)",
+      "state": {},
+      "expect": 1300
+    },
+    {
+      "id": "rnd-neg-prec-2-50",
+      "kind": "formula",
+      "expression": "round(50, -2)",
+      "state": {},
+      "expect": 100
+    },
+    {
+      "id": "rnd-neg-prec-2-49",
+      "kind": "formula",
+      "expression": "round(49, -2)",
+      "state": {},
+      "expect": 0
+    },
+    {
+      "id": "rnd-neg-prec-3",
+      "kind": "formula",
+      "expression": "round(1500, -3)",
+      "state": {},
+      "expect": 2000
+    },
+    {
+      "id": "rnd-prec-trunc-pos",
+      "kind": "formula",
+      "expression": "round(1.25, 1.9)",
+      "state": {},
+      "expect": 1.3
+    },
+    {
+      "id": "rnd-prec-trunc-neg",
+      "kind": "formula",
+      "expression": "round(125, -1.9)",
+      "state": {},
+      "expect": 130
+    },
+    {
+      "id": "rnd-prec-clamp-high",
+      "kind": "formula",
+      "expression": "round(1.5, 20)",
+      "state": {},
+      "expect": 1.5
+    },
+    {
+      "id": "rnd-prec-clamp-low",
+      "kind": "formula",
+      "expression": "round(1.5, -20)",
+      "state": {},
+      "expect": 0
+    },
+    {
+      "id": "rnd-zero-val",
+      "kind": "formula",
+      "expression": "round(0, 2)",
+      "state": {},
+      "expect": 0,
+      "expectCanonical": "0"
+    },
+    {
+      "id": "rnd-null-val",
+      "kind": "formula",
+      "expression": "round(null, 2)",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "rnd-null-prec",
+      "kind": "formula",
+      "expression": "round(1.5, null)",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "rnd-str-input",
+      "kind": "formula",
+      "expression": "round('2.345', 2)",
+      "state": {},
+      "expect": 2.35
+    },
+    {
+      "id": "flr-pos",
+      "kind": "formula",
+      "expression": "floor(3.9)",
+      "state": {},
+      "expect": 3
+    },
+    {
+      "id": "flr-neg",
+      "kind": "formula",
+      "expression": "floor(-3.1)",
+      "state": {},
+      "expect": -4
+    },
+    {
+      "id": "flr-exact",
+      "kind": "formula",
+      "expression": "floor(5)",
+      "state": {},
+      "expect": 5
+    },
+    {
+      "id": "flr-neg-zero",
+      "kind": "formula",
+      "expression": "floor(-0)",
+      "state": {},
+      "expect": 0,
+      "expectCanonical": "0"
+    },
+    {
+      "id": "flr-null",
+      "kind": "formula",
+      "expression": "floor(null)",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "flr-str",
+      "kind": "formula",
+      "expression": "floor('2.99')",
+      "state": {},
+      "expect": 2
+    },
+    {
+      "id": "ceil-pos",
+      "kind": "formula",
+      "expression": "ceil(3.1)",
+      "state": {},
+      "expect": 4
+    },
+    {
+      "id": "ceil-neg",
+      "kind": "formula",
+      "expression": "ceil(-3.9)",
+      "state": {},
+      "expect": -3
+    },
+    {
+      "id": "ceil-neg-frac-zero",
+      "kind": "formula",
+      "expression": "ceil(-0.5)",
+      "state": {},
+      "expect": 0,
+      "expectCanonical": "0"
+    },
+    {
+      "id": "ceil-exact",
+      "kind": "formula",
+      "expression": "ceil(-5)",
+      "state": {},
+      "expect": -5
+    },
+    {
+      "id": "ceil-null",
+      "kind": "formula",
+      "expression": "ceil(null)",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "abs-neg",
+      "kind": "formula",
+      "expression": "abs(-42.5)",
+      "state": {},
+      "expect": 42.5
+    },
+    {
+      "id": "abs-pos",
+      "kind": "formula",
+      "expression": "abs(42.5)",
+      "state": {},
+      "expect": 42.5
+    },
+    {
+      "id": "abs-neg-zero",
+      "kind": "formula",
+      "expression": "abs(-0)",
+      "state": {},
+      "expect": 0,
+      "expectCanonical": "0"
+    },
+    {
+      "id": "abs-null",
+      "kind": "formula",
+      "expression": "abs(null)",
+      "state": {},
+      "expect": null
+    }
+  ]
+}
