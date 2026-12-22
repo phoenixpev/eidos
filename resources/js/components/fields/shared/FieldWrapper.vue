@@ -169,7 +169,9 @@ const concretePath = computed(() => resolveFieldModelPath(props.field.path, rowS
 
 const maskedConfig = computed(() => props.field.masked ?? null);
 const currentRawFieldValue = computed<unknown>(() =>
-    runtime ? runtime.getValue(concretePath.value) : null,
+    runtime && typeof runtime.getValue === 'function'
+        ? runtime.getValue(concretePath.value)
+        : null,
 );
 const maskedValuePayload = computed<MaskedValue | null>(() =>
     isMaskedValue(currentRawFieldValue.value) ? currentRawFieldValue.value : null,
@@ -222,22 +224,28 @@ const isEditableMasked = computed<boolean>(
 function handleFieldRevealed(payload: FieldRevealedEventPayload): void {
     emit('field-revealed', payload);
     viewMaskedEvents?.onRevealed(payload);
-    runtime?.emitEvent('field-revealed', payload);
+    if (runtime && typeof runtime.emitEvent === 'function') {
+        runtime.emitEvent('field-revealed', payload);
+    }
 }
 
 function handleFieldRemasked(payload: FieldRemaskedEventPayload): void {
     emit('field-remasked', payload);
     viewMaskedEvents?.onRemasked(payload);
-    runtime?.emitEvent('field-remasked', payload);
+    if (runtime && typeof runtime.emitEvent === 'function') {
+        runtime.emitEvent('field-remasked', payload);
+    }
 }
 
 function handleMaskedEditInput(value: string): void {
-    runtime?.setValue(concretePath.value, value, props.field);
+    if (runtime && typeof runtime.setValue === 'function') {
+        runtime.setValue(concretePath.value, value, props.field);
+    }
 }
 
 function handleMaskedCancelChange(): void {
-    if (preservedMaskedPayload.value) {
-        runtime?.setValue(concretePath.value, { ...preservedMaskedPayload.value }, props.field, {
+    if (preservedMaskedPayload.value && runtime && typeof runtime.setValue === 'function') {
+        runtime.setValue(concretePath.value, { ...preservedMaskedPayload.value }, props.field, {
             source: 'system',
         });
     }
@@ -251,7 +259,7 @@ const showFieldVerification = computed<boolean>(
         !isMaskedDisplayActive.value,
 );
 const verificationFieldValue = computed<string>(() => {
-    if (runtime) {
+    if (runtime && typeof runtime.getValue === 'function') {
         const raw = runtime.getValue(concretePath.value);
         return raw === null || raw === undefined ? '' : String(raw);
     }
@@ -268,7 +276,9 @@ const verificationGetBotPayload = computed(() => {
 });
 
 function handleVerificationTokenChange(payload: { fieldPath: string; token: string | null }): void {
-    runtime?.setVerificationToken?.(payload.fieldPath, payload.token);
+    if (runtime && typeof runtime.setVerificationToken === 'function') {
+        runtime.setVerificationToken(payload.fieldPath, payload.token);
+    }
 }
 
 const reviewsEnabled = computed<boolean>(
