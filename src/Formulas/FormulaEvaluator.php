@@ -105,6 +105,7 @@ final class FormulaEvaluator
                 allowServerOnly: $context->allowServerOnly,
                 lookupTables: $context->lookupTables,
                 inRowScope: $context->scope !== null,
+                knownReferences: $context->knownReferences,
                 serverOnlyNamespaces: $serverOnlyNamespaces,
             );
 
@@ -429,7 +430,7 @@ final class FormulaEvaluator
         $hasDefault = array_key_exists(2, $args);
 
         if ($fn === 'lookup') {
-            if ($key === null || is_array($key)) {
+            if ($key === null || is_array($key) || $key instanceof \stdClass) {
                 return $hasDefault ? $this->evaluateV2Node($args[2], $context, $registry, $depth + 1) : $table->getDefault();
             }
 
@@ -552,27 +553,23 @@ final class FormulaEvaluator
             return (float) count($value);
         }
 
-        if ($value === null) {
-            return 0.0;
-        }
-
-        return 1.0;
+        return 0.0;
     }
 
     private function v2CountFilled(mixed $value): float
     {
-        if (is_array($value) && array_is_list($value)) {
-            $count = 0;
-            foreach ($value as $item) {
-                if (! Values::isBlank($item)) {
-                    $count++;
-                }
-            }
-
-            return (float) $count;
+        if (! is_array($value) || ! array_is_list($value)) {
+            return 0.0;
         }
 
-        return Values::isBlank($value) ? 0.0 : 1.0;
+        $count = 0;
+        foreach ($value as $item) {
+            if (! Values::isBlank($item)) {
+                $count++;
+            }
+        }
+
+        return (float) $count;
     }
 
     private function v2AddDays(mixed $d, mixed $n, EvaluationContext $context): ?string

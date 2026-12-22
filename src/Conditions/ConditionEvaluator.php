@@ -10,6 +10,7 @@ use Eidos\Forms\Engine\PortableRegex;
 use Eidos\Forms\Engine\Values;
 use Eidos\Forms\Enums\Operator;
 use Eidos\Forms\Support\PathResolver;
+use stdClass;
 
 /**
  * Dual-version Condition evaluator (Approved Default #1):
@@ -360,7 +361,7 @@ final class ConditionEvaluator
 
     private function evaluateInV2(mixed $actual, mixed $target, bool $ci): bool
     {
-        if (! is_array($target) || ! array_is_list($target) || is_array($actual)) {
+        if (! is_array($target) || ! array_is_list($target) || is_array($actual) || $actual instanceof stdClass) {
             return false;
         }
 
@@ -525,11 +526,11 @@ final class ConditionEvaluator
             return false;
         }
 
-        if (is_array($actual) || is_array($target) || $actual === null || $target === null) {
+        if (! is_string($actual) || ! $this->isScalarOperandV2($target)) {
             return false;
         }
 
-        $haystack = Values::canonicalString($actual);
+        $haystack = $actual;
         $needle = Values::canonicalString($target);
 
         if ($ci) {
@@ -542,11 +543,11 @@ final class ConditionEvaluator
 
     private function evaluateAffixV2(mixed $actual, mixed $target, bool $ci, bool $startsWith): bool
     {
-        if (is_array($actual) || is_array($target) || $actual === null || $target === null) {
+        if (! is_string($actual) || ! $this->isScalarOperandV2($target)) {
             return false;
         }
 
-        $haystack = Values::canonicalString($actual);
+        $haystack = $actual;
         $needle = Values::canonicalString($target);
 
         if ($ci) {
@@ -557,6 +558,13 @@ final class ConditionEvaluator
         return $startsWith
             ? str_starts_with($haystack, $needle)
             : str_ends_with($haystack, $needle);
+    }
+
+    private function isScalarOperandV2(mixed $value): bool
+    {
+        return is_string($value)
+            || is_bool($value)
+            || ((is_int($value) || is_float($value)) && is_finite((float) $value));
     }
 
     private function evaluateRegexV2(mixed $actual, mixed $target, string $flags, EvaluationContext $context): bool

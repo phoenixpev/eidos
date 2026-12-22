@@ -13,6 +13,7 @@ use Eidos\Forms\Logic\FunctionRegistry;
 use Eidos\Forms\Logic\LookupTable;
 use Illuminate\Container\Container;
 use Psr\Log\LoggerInterface;
+use stdClass;
 
 /**
  * Immutable evaluation environment for Engine v2 conditions and formulas (E10 §0.8–§0.9, §8–§9).
@@ -32,6 +33,7 @@ final readonly class EvaluationContext
      * @param  array<string, bool>  $serverFlags
      * @param  (Closure(string): bool)|null  $isHidden
      * @param  array<string, Closure(string): mixed>  $namespaceResolvers
+     * @param  array<string, true>|null  $knownReferences
      */
     public function __construct(
         public array $state = [],
@@ -51,6 +53,7 @@ final readonly class EvaluationContext
         public ?LoggerInterface $logger = null,
         public int $maxRegexPatternLength = Engine::MAX_REGEX_PATTERN_LENGTH,
         public int $maxRegexSubjectLength = Engine::MAX_REGEX_SUBJECT_LENGTH,
+        public ?array $knownReferences = null,
     ) {
         $resolvedNow = ($now ?? new CarbonImmutable('2026-01-15T12:00:00.000Z', 'UTC'))->setTimezone('UTC');
         $this->now = $resolvedNow;
@@ -171,6 +174,16 @@ final readonly class EvaluationContext
             $scope = self::buildScopeChain($env['scope']['row']);
         }
 
+        $knownReferences = null;
+        if (array_key_exists('knownReferences', $env) && is_array($env['knownReferences'])) {
+            $knownReferences = [];
+            foreach ($env['knownReferences'] as $ref) {
+                if (is_string($ref) && $ref !== '') {
+                    $knownReferences[$ref] = true;
+                }
+            }
+        }
+
         return new self(
             state: $state,
             scope: $scope,
@@ -185,6 +198,7 @@ final readonly class EvaluationContext
             localeData: $localeData ?? LocaleData::default(),
             functions: $functions ?? new FunctionRegistry,
             allowServerOnly: (bool) ($env['allowServerOnly'] ?? false),
+            knownReferences: $knownReferences,
         );
     }
 
@@ -208,6 +222,7 @@ final readonly class EvaluationContext
             logger: $this->logger,
             maxRegexPatternLength: $this->maxRegexPatternLength,
             maxRegexSubjectLength: $this->maxRegexSubjectLength,
+            knownReferences: $this->knownReferences,
         );
     }
 
@@ -234,6 +249,7 @@ final readonly class EvaluationContext
             logger: $this->logger,
             maxRegexPatternLength: $this->maxRegexPatternLength,
             maxRegexSubjectLength: $this->maxRegexSubjectLength,
+            knownReferences: $this->knownReferences,
         );
     }
 
@@ -261,6 +277,7 @@ final readonly class EvaluationContext
             logger: $this->logger,
             maxRegexPatternLength: $this->maxRegexPatternLength,
             maxRegexSubjectLength: $this->maxRegexSubjectLength,
+            knownReferences: $this->knownReferences,
         );
     }
 
@@ -297,6 +314,7 @@ final readonly class EvaluationContext
             logger: $this->logger,
             maxRegexPatternLength: $this->maxRegexPatternLength,
             maxRegexSubjectLength: $this->maxRegexSubjectLength,
+            knownReferences: $this->knownReferences,
         );
     }
 
@@ -328,6 +346,7 @@ final readonly class EvaluationContext
             logger: $this->logger,
             maxRegexPatternLength: $this->maxRegexPatternLength,
             maxRegexSubjectLength: $this->maxRegexSubjectLength,
+            knownReferences: $this->knownReferences,
         );
     }
 
@@ -354,6 +373,7 @@ final readonly class EvaluationContext
             logger: $this->logger,
             maxRegexPatternLength: $this->maxRegexPatternLength,
             maxRegexSubjectLength: $this->maxRegexSubjectLength,
+            knownReferences: $this->knownReferences,
         );
     }
 
@@ -380,6 +400,7 @@ final readonly class EvaluationContext
             logger: $this->logger,
             maxRegexPatternLength: $this->maxRegexPatternLength,
             maxRegexSubjectLength: $this->maxRegexSubjectLength,
+            knownReferences: $this->knownReferences,
         );
     }
 
@@ -403,6 +424,7 @@ final readonly class EvaluationContext
             logger: $this->logger,
             maxRegexPatternLength: $this->maxRegexPatternLength,
             maxRegexSubjectLength: $this->maxRegexSubjectLength,
+            knownReferences: $this->knownReferences,
         );
     }
 
@@ -426,6 +448,7 @@ final readonly class EvaluationContext
             logger: $this->logger,
             maxRegexPatternLength: $this->maxRegexPatternLength,
             maxRegexSubjectLength: $this->maxRegexSubjectLength,
+            knownReferences: $this->knownReferences,
         );
     }
 
@@ -449,6 +472,7 @@ final readonly class EvaluationContext
             logger: $this->logger,
             maxRegexPatternLength: $this->maxRegexPatternLength,
             maxRegexSubjectLength: $this->maxRegexSubjectLength,
+            knownReferences: $this->knownReferences,
         );
     }
 
@@ -564,24 +588,48 @@ final readonly class EvaluationContext
         }
 
         if (str_starts_with($path, '../')) {
+            if ($this->scope === null) {
+                return null;
+            }
+
             $remainder = $path;
             $targetScope = $this->scope;
+            $atRoot = false;
             while (str_starts_with($remainder, '../')) {
                 $remainder = substr($remainder, 3);
+                if ($atRoot || $targetScope === null) {
+                    return null;
+                }
                 $parent = $targetScope['parent'] ?? null;
-                $targetScope = is_array($parent) ? $parent : null;
+                if (is_array($parent)) {
+                    $targetScope = $parent;
+                } else {
+                    $targetScope = null;
+                    $atRoot = true;
+                }
+            }
+
+            if ($remainder === '') {
+                if ($atRoot || $targetScope === null) {
+                    return null;
+                }
+
+                $base = $targetScope['rowPath'];
+
+                return is_string($base) && $base !== '' ? $base : null;
+            }
+
+            if ($atRoot) {
+                return $remainder;
             }
 
             if ($targetScope === null) {
-                return $remainder !== '' ? $remainder : null;
+                return null;
             }
 
             $base = $targetScope['rowPath'];
-            if (! is_string($base) || $base === '') {
-                return $remainder !== '' ? $remainder : null;
-            }
 
-            return $remainder !== '' ? $base.'.'.$remainder : $base;
+            return is_string($base) && $base !== '' ? $base.'.'.$remainder : $remainder;
         }
 
         return $path;
@@ -623,9 +671,9 @@ final readonly class EvaluationContext
     }
 
     /**
-     * @param  array<int|string, mixed>  $data
+     * @param  array<int|string, mixed>|stdClass  $data
      */
-    private function readNested(array $data, string $path): mixed
+    private function readNested(array|stdClass $data, string $path): mixed
     {
         if ($path === '') {
             return null;
@@ -633,6 +681,19 @@ final readonly class EvaluationContext
 
         $cursor = $data;
         foreach (explode('.', $path) as $segment) {
+            if ($cursor instanceof stdClass) {
+                $props = get_object_vars($cursor);
+                if (array_key_exists($segment, $props)) {
+                    $cursor = $props[$segment];
+                } elseif (ctype_digit($segment) && array_key_exists((int) $segment, $props)) {
+                    $cursor = $props[(int) $segment];
+                } else {
+                    return null;
+                }
+
+                continue;
+            }
+
             if (! is_array($cursor)) {
                 return null;
             }
@@ -672,6 +733,10 @@ final readonly class EvaluationContext
         }
 
         if ($concretePrefix !== '' && $this->isPathHidden($concretePrefix)) {
+            if (! in_array('*', array_slice($segments, $index), true)) {
+                $results[] = null;
+            }
+
             return;
         }
 
@@ -691,7 +756,14 @@ final readonly class EvaluationContext
 
         $nextPrefix = $concretePrefix === '' ? $segment : "{$concretePrefix}.{$segment}";
         $next = null;
-        if (is_array($current)) {
+        if ($current instanceof stdClass) {
+            $props = get_object_vars($current);
+            if (array_key_exists($segment, $props)) {
+                $next = $props[$segment];
+            } elseif (ctype_digit($segment) && array_key_exists((int) $segment, $props)) {
+                $next = $props[(int) $segment];
+            }
+        } elseif (is_array($current)) {
             if (array_key_exists($segment, $current)) {
                 $next = $current[$segment];
             } elseif (ctype_digit($segment) && array_key_exists((int) $segment, $current)) {
