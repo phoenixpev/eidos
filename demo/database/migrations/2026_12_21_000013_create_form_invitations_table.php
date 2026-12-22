@@ -14,7 +14,7 @@ return new class extends Migration
             $table->ulid('id')->primary();
             // ScopeHash::make($tenantId, $formKey, 'invite', $emailHash).
             $table->char('scope_hash', 64)->unique();
-            $table->string('tenant_id', 64)->nullable()->index();
+            $table->string('tenant_id', 64)->nullable();
             $table->string('form_key', 191);
             // Encrypted at rest by the application layer.
             $table->text('email');
@@ -40,6 +40,7 @@ return new class extends Migration
 
             $table->index(['form_key', 'status'], 'fb_invitations_form_status_idx');
             $table->index(['tenant_id', 'form_key'], 'fb_invitations_tenant_form_idx');
+            $table->index('created_at', 'fb_invitations_created_idx');
         });
     }
 

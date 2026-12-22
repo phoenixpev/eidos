@@ -12,7 +12,7 @@ return new class extends Migration
     {
         Schema::create($this->tableName(), static function (Blueprint $table): void {
             $table->ulid('id')->primary();
-            $table->string('tenant_id', 64)->nullable()->index();
+            $table->string('tenant_id', 64)->nullable();
             $table->string('scope_type', 16);
             $table->string('scope_ref', 150)->nullable();
             $table->json('subject_hashes')->nullable();

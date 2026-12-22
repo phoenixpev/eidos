@@ -244,6 +244,7 @@ return [
         'observe_only' => false,
         'step_up' => null,
         'step_up_max_attempts' => 3,
+        'step_up_auto_resubmit' => true,
         'score_weighted' => [
             'block_below' => 0.3,
             'challenge_below' => 0.5,
