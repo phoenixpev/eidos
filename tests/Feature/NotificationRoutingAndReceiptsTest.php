@@ -3,7 +3,6 @@
 declare(strict_types=1);
 
 use Carbon\CarbonImmutable;
-use Closure;
 use Eidos\Forms\Contracts\DnsResolverContract;
 use Eidos\Forms\Contracts\PdfDriverContract;
 use Eidos\Forms\Destinations\DeliveryService;
@@ -62,7 +61,6 @@ use Eidos\Forms\Support\FieldEncryption;
 use Eidos\Forms\Support\FormErrorCode;
 use Eidos\Forms\Support\NullTenantResolver;
 use Eidos\Forms\Support\Redactor;
-use Eidos\Forms\Support\TenantContext;
 use Eidos\Forms\Support\WebhookUrlGuard;
 use Eidos\Forms\Tests\Fixtures\Models\TestUser;
 use Illuminate\Contracts\Events\ShouldDispatchAfterCommit;
@@ -382,7 +380,6 @@ beforeEach(function (): void {
     config()->set('form-builder.tenancy.resolver', NullTenantResolver::class);
     config()->set('form-builder.tenancy.strict', false);
     FormBuilder::resolveTenantUsing(null);
-    app(TenantContext::class)->flush();
     FormBuilder::register(E02NotifRoutingForm::class);
     FormBuilder::register(E02NotifReceiptForm::class);
     FormBuilder::register(E02NotifAnswerRecipientForm::class);
@@ -392,7 +389,6 @@ beforeEach(function (): void {
 
 afterEach(function (): void {
     FormBuilder::resolveTenantUsing(null);
-    app(TenantContext::class)->flush();
     CarbonImmutable::setTestNow();
 });
 
@@ -417,7 +413,7 @@ it('routes conditional NotificationRule AST rules and deduplicates via dedupe_ke
         ruleKey: 'high_value',
         triggerKey: 'processed',
         submissionId: $highSubmission->id,
-        roundPart: $highSubmission->workflow_round,
+        roundPart: max(0, (int) $highSubmission->workflow_round),
         channel: 'mail',
         recipientHash: SuppressionList::hashEmail('vip@example.com'),
     ));
@@ -798,8 +794,7 @@ it('serves signed unsubscribe endpoints with HTML, JSON, optional Inertia, and C
         ->assertJsonPath('scope', 'all');
 
     config()->set('form-builder.notifications.unsubscribe_inertia_component', 'FormBuilder/Unsubscribe');
-    $this->withHeader('X-Inertia', 'true')
-        ->get($showUrl)
+    $this->get($showUrl, ['X-Inertia' => 'true'])
         ->assertOk()
         ->assertJsonPath('component', 'FormBuilder/Unsubscribe')
         ->assertJsonPath('props.scope', 'all');
@@ -1353,7 +1348,7 @@ it('supports NotificationLogsPrivacyResource and NotificationSuppressionsPrivacy
 
     $suppPlan = $suppressionsResource->plan($suppMatches[0], ErasureStrategy::Delete);
     expect($suppPlan->action)->toBe('delete');
-    expect($suppressionsResource->erase($suppPlan)->outcome)->toBe('deleted');
+    expect($suppressionsResource->erase($suppPlan)->status)->toBe('deleted');
 
     expect(FormNotificationSuppression::query()->withoutTenantScope()->find($suppA->id))->toBeNull();
     expect(FormNotificationSuppression::query()->withoutTenantScope()->find($suppB->id))->not->toBeNull();
