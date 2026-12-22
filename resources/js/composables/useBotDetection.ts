@@ -115,6 +115,7 @@ export interface UseBotDetection {
     formId: ComputedRef<string>;
     status: Readonly<Ref<BotClientStatus>>;
     enabled: ComputedRef<boolean>;
+    loadMode: ComputedRef<BotDetectionSchema['load'] | null>;
     challengeRequired: Readonly<Ref<boolean>>;
     consentRequired: Readonly<Ref<boolean>>;
     error: Readonly<Ref<BotFormErrorCode | null>>;
@@ -417,6 +418,7 @@ export function useBotDetection(
         return explicit ?? schemaRef.value?.contextToken ?? '';
     });
     const enabled = computed<boolean>(() => botConfig.value !== null && botConfig.value.detectors.length > 0);
+    const loadMode = computed<BotDetectionSchema['load'] | null>(() => botConfig.value?.load ?? null);
     const detectors = computed<readonly BotDetectorDescriptor[]>(
         () => botConfig.value?.detectors ?? [],
     );
@@ -441,6 +443,7 @@ export function useBotDetection(
     });
 
     const driverInstances = new Map<string, BotClientDriver>();
+    const loadedDrivers = new WeakSet<BotClientDriver>();
     const driverFingerprints = new Map<string, string>();
     const pendingWidgetEls = new Map<string, HTMLElement>();
     const mountedWidgets = new Map<string, { driver: BotClientDriver; el: HTMLElement }>();
@@ -589,6 +592,9 @@ export function useBotDetection(
         }
 
         await driver.load(descriptor, createDriverContext(descriptor.name, false));
+        if (!disposed) {
+            loadedDrivers.add(driver);
+        }
 
         const pendingEl = pendingWidgetEls.get(descriptor.name);
         if (pendingEl && typeof driver.render === 'function' && !disposed) {
@@ -612,11 +618,14 @@ export function useBotDetection(
 
     function loadStepUpDriver(): Promise<void> {
         const stepUp = stepUpDescriptor.value;
-        if (!stepUp || disposed || stepUpDriver) {
+        if (!stepUp || disposed) {
             return Promise.resolve();
         }
         if (stepUpLoadPromise) {
             return stepUpLoadPromise;
+        }
+        if (stepUpDriver && loadedDrivers.has(stepUpDriver)) {
+            return Promise.resolve();
         }
 
         const task = (async (): Promise<void> => {
@@ -638,6 +647,9 @@ export function useBotDetection(
             }
             stepUpDriver = driver;
             await driver.load(stepUp, createDriverContext(stepUp.name, true));
+            if (!disposed) {
+                loadedDrivers.add(driver);
+            }
 
             const pendingEl = pendingWidgetEls.get(stepUp.name);
             if (pendingEl && typeof driver.render === 'function' && !disposed) {
@@ -763,8 +775,12 @@ export function useBotDetection(
 
         pendingWidgetEls.set(name, el);
         if (stepUpDescriptor.value?.name === name) {
-            if (!stepUpDriver) {
-                await loadStepUpDriver();
+            if (!stepUpDriver || !loadedDrivers.has(stepUpDriver)) {
+                if (stepUpLoadPromise) {
+                    await stepUpLoadPromise;
+                } else if (!stepUpDriver) {
+                    await loadStepUpDriver();
+                }
                 return;
             }
             const mounted = mountedWidgets.get(name);
@@ -789,7 +805,7 @@ export function useBotDetection(
         }
 
         const existing = driverInstances.get(name);
-        if (existing && typeof existing.render === 'function') {
+        if (existing && loadedDrivers.has(existing) && typeof existing.render === 'function') {
             const mounted = mountedWidgets.get(name);
             if (mounted && mounted.driver === existing && mounted.el === el) {
                 return;
@@ -937,7 +953,6 @@ export function useBotDetection(
             error.value = code;
             errorMessage.value = details.message ?? defaultErrorMessage(code, details.reason);
             status.value = 'expired';
-            announce('Verification expired. Please complete it again.');
             return 'fail';
         }
 
@@ -1214,6 +1229,7 @@ export function useBotDetection(
         formId,
         status: readonly(status),
         enabled,
+        loadMode,
         challengeRequired: readonly(challengeRequired),
         consentRequired: readonly(consentRequired),
         error: readonly(error),

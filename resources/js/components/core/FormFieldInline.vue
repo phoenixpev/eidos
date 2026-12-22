@@ -16,7 +16,8 @@ import {
     useTemplateRef,
     watch,
 } from 'vue';
-import { useFormBuilderRegistry } from '../../composables/context';
+import { useFormBuilderRegistry, useOptionalFormRuntime } from '../../composables/context';
+import { isRecoverableSessionError } from '../../composables/useSessionRecovery';
 import { cn } from '../../engine/cn';
 import { evaluateCondition, isEmptyValue } from '../../engine/evaluateCondition';
 import { formFetch, FormHttpError, isAbortError } from '../../engine/http';
@@ -84,6 +85,7 @@ defineSlots<{
     }) => unknown;
 }>();
 
+const runtime = useOptionalFormRuntime();
 const registry = useFormBuilderRegistry();
 const modalDepth = inject(FORM_MODAL_DEPTH_KEY, 0);
 const popoverStyle = computed(() => ({ zIndex: 48 + Math.max(0, modalDepth - 1) * 10 }));
@@ -274,6 +276,7 @@ const inlineErrors = ref<string[]>([]);
 const savedAnnouncement = shallowRef<string>('');
 
 let activeController: AbortController | null = null;
+let activeInertiaCleanup: (() => void) | null = null;
 let announcementTimer: ReturnType<typeof setTimeout> | null = null;
 let isDisposed = false;
 
@@ -281,6 +284,8 @@ onScopeDispose(() => {
     isDisposed = true;
     activeController?.abort();
     activeController = null;
+    activeInertiaCleanup?.();
+    activeInertiaCleanup = null;
     if (announcementTimer !== null) {
         clearTimeout(announcementTimer);
         announcementTimer = null;
@@ -469,6 +474,8 @@ function openEditor(): void {
 function cancelEdit(): void {
     activeController?.abort();
     activeController = null;
+    activeInertiaCleanup?.();
+    activeInertiaCleanup = null;
     saving.value = false;
     draftValue.value = cloneValue(committedValue.value);
     inlineErrors.value = [];
@@ -587,54 +594,264 @@ async function save(): Promise<void> {
     if (props.submitMode === 'inertia') {
         const inertiaMethod =
             props.method === 'PATCH' ? 'patch' : props.method === 'PUT' ? 'put' : 'post';
-        const inertiaHeaders: Record<string, string> = {
-            'X-Form-Builder': '1',
-            ...headers,
-            ...(currentContextToken.value
-                ? { 'X-Form-Context-Token': currentContextToken.value }
-                : {}),
-        };
-        await new Promise<void>((resolve) => {
-            router.visit(url, {
-                method: inertiaMethod,
-                data: toInertiaPayload(payload),
-                headers: inertiaHeaders,
-                preserveScroll: true,
-                preserveState: true,
-                onSuccess: (page) => {
-                    if (isDisposed) {
+        const executeInertiaSave = (retriedSession = false): Promise<void> =>
+            new Promise<void>((resolve) => {
+                let settled = false;
+                let handlingInvalid = false;
+                let started = false;
+
+                const cleanup = (): void => {
+                    if (typeof document !== 'undefined') {
+                        document.removeEventListener('inertia:invalid', onInertiaInvalid);
+                    }
+                    if (activeInertiaCleanup === cleanup) {
+                        activeInertiaCleanup = null;
+                    }
+                };
+
+                const finish = (): void => {
+                    if (settled) {
                         return;
                     }
-                    const rotated = readRotatedToken(page);
-                    if (rotated) {
-                        currentContextToken.value = rotated;
+                    settled = true;
+                    cleanup();
+                    if (!isDisposed) {
+                        saving.value = false;
                     }
-                    committedValue.value = cloneValue(draftValue.value);
-                    inlineErrors.value = [];
-                    isOpen.value = false;
-                    announceSaved();
-                    emit('saved', {
-                        field: fieldPath,
-                        value: cloneValue(committedValue.value),
-                        response: page,
-                    });
-                    emit('open-change', false);
-                    void restoreTriggerFocus();
-                },
-                onError: (errors) => {
-                    if (isDisposed) {
-                        return;
-                    }
-                    const messages = normalizeInertiaErrors(errors, fieldPath);
-                    inlineErrors.value = messages;
-                    emit('error', { field: fieldPath, errors: messages, status: 422 });
-                },
-                onFinish: () => {
-                    saving.value = false;
                     resolve();
-                },
+                };
+
+                const emitInvalidError = (message: string, status: number): void => {
+                    if (isDisposed) {
+                        finish();
+                        return;
+                    }
+                    inlineErrors.value = [message];
+                    emit('error', { field: fieldPath, errors: [message], status });
+                    finish();
+                };
+
+                const retryWithUpdatedToken = (): void => {
+                    cleanup();
+                    settled = true;
+                    const refreshedToken = runtime?.sessionRecovery?.contextToken.value;
+                    if (refreshedToken) {
+                        currentContextToken.value = refreshedToken;
+                    }
+                    void executeInertiaSave(true).then(resolve);
+                };
+
+                const onInertiaInvalid = (event: Event): void => {
+                    if (settled || isDisposed || !started) {
+                        return;
+                    }
+                    const response = (
+                        event as CustomEvent<{
+                            response?: { status?: number; data?: unknown };
+                        }>
+                    ).detail?.response;
+                    const status = response?.status;
+                    const rawData = response?.data;
+                    let parsed: unknown = rawData;
+                    if (typeof rawData === 'string') {
+                        try {
+                            parsed = JSON.parse(rawData);
+                        } catch {
+                            parsed = null;
+                        }
+                    }
+                    const record = isPlainObject(parsed) ? parsed : null;
+                    const rawCode =
+                        typeof record?.code === 'string'
+                            ? record.code
+                            : typeof record?.error === 'string'
+                              ? record.error
+                              : null;
+                    const serverMessage =
+                        typeof record?.message === 'string' && record.message.trim().length > 0
+                            ? record.message.trim()
+                            : null;
+
+                    if (status === 409 && rawCode === 'context_user_mismatch') {
+                        event.preventDefault();
+                        handlingInvalid = true;
+                        runtime?.sessionRecovery?.triggerAuthMismatch();
+                        emitInvalidError(
+                            serverMessage ??
+                                "You're signed in as a different user. Reload to continue.",
+                            409,
+                        );
+                        return;
+                    }
+
+                    if (status === 401) {
+                        event.preventDefault();
+                        handlingInvalid = true;
+                        const sessionRecovery = runtime?.sessionRecovery;
+                        const reauthMode =
+                            runtime?.schema?.value?.session?.reauthMode ?? 'none';
+                        if (sessionRecovery && reauthMode !== 'none' && !retriedSession) {
+                            void sessionRecovery.startReauth().then((reauthed) => {
+                                if (isDisposed) {
+                                    finish();
+                                    return;
+                                }
+                                if (
+                                    reauthed &&
+                                    !sessionRecovery.resubmitConfirm.value &&
+                                    !sessionRecovery.authMismatch.value
+                                ) {
+                                    retryWithUpdatedToken();
+                                    return;
+                                }
+                                emitInvalidError(
+                                    serverMessage ??
+                                        'Your session has expired. Please sign in and try again.',
+                                    401,
+                                );
+                            });
+                            return;
+                        }
+                        if (sessionRecovery && reauthMode === 'none') {
+                            void sessionRecovery.startReauth();
+                        }
+                        emitInvalidError(
+                            serverMessage ??
+                                'Your session has expired. Please sign in and try again.',
+                            401,
+                        );
+                        return;
+                    }
+
+                    if (
+                        status !== undefined &&
+                        isRecoverableSessionError({
+                            status,
+                            code: rawCode,
+                            payload: parsed,
+                        })
+                    ) {
+                        event.preventDefault();
+                        handlingInvalid = true;
+                        const sessionRecovery = runtime?.sessionRecovery;
+                        if (retriedSession || !sessionRecovery) {
+                            emitInvalidError(
+                                serverMessage ??
+                                    'Your session has expired. Please reload the page and try again.',
+                                status,
+                            );
+                            return;
+                        }
+
+                        const isCsrfMismatch =
+                            status === 419 && rawCode === 'csrf_token_mismatch';
+                        const csrfEndpoint = runtime?.schema?.value?.session?.csrfEndpoint;
+                        const refreshEndpoint = runtime?.schema?.value?.contextRefreshEndpoint;
+                        const runRecover = async (): Promise<boolean> => {
+                            if (isCsrfMismatch && csrfEndpoint) {
+                                const refreshed = await sessionRecovery.refreshCsrf();
+                                return (
+                                    Boolean(refreshed) &&
+                                    !isDisposed &&
+                                    !sessionRecovery.authMismatch.value
+                                );
+                            }
+                            if (status === 419 && csrfEndpoint) {
+                                await sessionRecovery.refreshCsrf();
+                                if (isDisposed || sessionRecovery.authMismatch.value) {
+                                    return false;
+                                }
+                            }
+                            if (refreshEndpoint) {
+                                return await sessionRecovery.recover();
+                            }
+                            return status === 419 && Boolean(csrfEndpoint);
+                        };
+
+                        void runRecover().then((recovered) => {
+                            if (isDisposed) {
+                                finish();
+                                return;
+                            }
+                            if (recovered && !sessionRecovery.authMismatch.value) {
+                                retryWithUpdatedToken();
+                                return;
+                            }
+                            emitInvalidError(
+                                serverMessage ??
+                                    'Your session has expired. Please reload the page and try again.',
+                                status,
+                            );
+                        });
+                    }
+                };
+
+                activeInertiaCleanup?.();
+                activeInertiaCleanup = cleanup;
+                if (typeof document !== 'undefined') {
+                    document.addEventListener('inertia:invalid', onInertiaInvalid);
+                }
+
+                const visitPayload = buildInlinePayload(fieldPath);
+                const inertiaHeaders: Record<string, string> = {
+                    'X-Form-Builder': '1',
+                    ...headers,
+                    ...(currentContextToken.value
+                        ? { 'X-Form-Context-Token': currentContextToken.value }
+                        : {}),
+                };
+
+                router.visit(url, {
+                    method: inertiaMethod,
+                    data: toInertiaPayload(visitPayload),
+                    headers: inertiaHeaders,
+                    preserveScroll: true,
+                    preserveState: true,
+                    onStart: () => {
+                        started = true;
+                    },
+                    onSuccess: (page) => {
+                        if (isDisposed) {
+                            return;
+                        }
+                        const rotated = readRotatedToken(page);
+                        if (rotated) {
+                            currentContextToken.value = rotated;
+                        }
+                        committedValue.value = cloneValue(draftValue.value);
+                        inlineErrors.value = [];
+                        isOpen.value = false;
+                        announceSaved();
+                        emit('saved', {
+                            field: fieldPath,
+                            value: cloneValue(committedValue.value),
+                            response: page,
+                        });
+                        emit('open-change', false);
+                        void restoreTriggerFocus();
+                    },
+                    onError: (errors) => {
+                        if (isDisposed) {
+                            return;
+                        }
+                        const messages = normalizeInertiaErrors(errors, fieldPath);
+                        inlineErrors.value = messages;
+                        emit('error', { field: fieldPath, errors: messages, status: 422 });
+                    },
+                    onCancel: () => {
+                        if (!handlingInvalid) {
+                            finish();
+                        }
+                    },
+                    onFinish: () => {
+                        if (!handlingInvalid) {
+                            finish();
+                        }
+                    },
+                });
             });
-        });
+
+        await executeInertiaSave(false);
         return;
     }
 
