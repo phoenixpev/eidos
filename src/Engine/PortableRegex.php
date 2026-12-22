@@ -11,12 +11,33 @@ use Psr\Log\LoggerInterface;
  * Validates and rewrites regex patterns into the cross-engine portable subset (E10 §9.4).
  * Rejects backreferences, lookarounds, possessive/atomic groups, inline flags, \b/\B,
  * nested-quantifier ReDoS patterns, and patterns longer than 512 characters.
+ *
+ * @phpstan-type FirstSet array{ranges: list<array{0: int, 1: int}>, props: list<string>, unknown: bool}
+ * @phpstan-type BranchState array{
+ *     firstClosed: bool,
+ *     firstSet: FirstSet,
+ *     pendingFirstSet: FirstSet|null,
+ *     pendingFirstNullable: bool,
+ *     leadingRun: list<FirstSet>,
+ *     trailingRun: list<FirstSet>,
+ *     brokenTrailingRun: list<FirstSet>,
+ *     hasBreak: bool,
+ *     pendingReset: bool,
+ *     pendingAtomSet: FirstSet|null,
+ * }
+ * @phpstan-type GroupState array{
+ *     hasQuantifier: bool,
+ *     hasOverlappingAlternation: bool,
+ *     branches: list<BranchState>,
+ * }
  */
 final class PortableRegex
 {
     private const MAX_COMPILED_CACHE = 256;
 
-    private const MAX_ADJACENT_UNBOUNDED_QUANTIFIERS = 3;
+    private const MAX_ADJACENT_UNBOUNDED_TOTAL = 3;
+
+    private const MAX_ADJACENT_UNBOUNDED_OVERLAPPING = 2;
 
     private const MAX_CODE_POINT = 0x10FFFF;
 
@@ -37,9 +58,12 @@ final class PortableRegex
      *
      * @throws InvalidConditionException
      */
-    public static function compile(string $pattern, int $maxLength = Engine::MAX_REGEX_PATTERN_LENGTH): string
-    {
-        return self::compileEntry($pattern, $maxLength)['output'];
+    public static function compile(
+        string $pattern,
+        int $maxLength = Engine::MAX_REGEX_PATTERN_LENGTH,
+        string $flags = '',
+    ): string {
+        return self::compileEntry($pattern, $maxLength, $flags)['output'];
     }
 
     /**
@@ -47,9 +71,17 @@ final class PortableRegex
      *
      * @throws InvalidConditionException
      */
-    private static function compileEntry(string $pattern, int $maxLength): array
+    private static function compileEntry(string $pattern, int $maxLength, string $flags = ''): array
     {
-        $cacheKey = "{$maxLength}:{$pattern}";
+        if ($flags !== '' && $flags !== 'i') {
+            throw new InvalidConditionException(
+                "Unsupported regex flag [{$flags}] in portable regex.",
+                'invalid_regex',
+            );
+        }
+
+        $caseInsensitive = str_contains($flags, 'i');
+        $cacheKey = $maxLength.':'.($caseInsensitive ? 'i' : '').":{$pattern}";
         if (isset(self::$compiledCache[$cacheKey])) {
             $entry = self::$compiledCache[$cacheKey];
             unset(self::$compiledCache[$cacheKey]);
@@ -72,18 +104,7 @@ final class PortableRegex
         $output = '';
         $atomCanQuantify = false;
 
-        /**
-         * @var list<array{
-         *     hasQuantifier: bool,
-         *     hasOverlappingAlternation: bool,
-         *     branches: list<array{
-         *         firstStarted: bool,
-         *         firstSet: array{ranges: list<array{0: int, 1: int}>, props: list<string>, unknown: bool},
-         *         adjacentUnbounded: int,
-         *         pendingReset: bool,
-         *     }>,
-         * }> $groupStack
-         */
+        /** @var list<GroupState> $groupStack */
         $groupStack = [[
             'hasQuantifier' => false,
             'hasOverlappingAlternation' => false,
@@ -102,7 +123,7 @@ final class PortableRegex
                 }
                 $next = $pattern[$i + 1];
                 $i += 2;
-                $atomSet = self::escapeFirstSet($next, $pattern, $i);
+                $atomSet = self::escapeFirstSet($next, $pattern, $i, $caseInsensitive);
                 $output .= self::rewriteEscape($next, $pattern, $i);
                 self::recordConsumingAtom($groupStack, $atomSet);
                 $atomCanQuantify = true;
@@ -112,7 +133,7 @@ final class PortableRegex
             }
 
             if ($ch === '[') {
-                $classResult = self::parseCharClass($pattern, $i, $len);
+                $classResult = self::parseCharClass($pattern, $i, $len, $caseInsensitive);
                 $output .= $classResult['output'];
                 $i = $classResult['nextIndex'];
                 self::recordConsumingAtom($groupStack, $classResult['firstSet']);
@@ -123,7 +144,7 @@ final class PortableRegex
             }
 
             if ($ch === '(') {
-                self::commitPendingReset($groupStack);
+                self::flushTopBranch($groupStack);
                 $justClosedGroup = false;
                 $atomCanQuantify = false;
 
@@ -169,22 +190,59 @@ final class PortableRegex
                 }
 
                 $branch = array_pop($parent['branches']) ?? self::emptyBranch();
-                if (! $branch['firstStarted'] && $analysis['isConsuming']) {
-                    $branch['firstStarted'] = true;
-                    $branch['firstSet'] = $analysis['firstSet'];
+                $branch['pendingFirstSet'] = $analysis['firstSet'];
+                $branch['pendingFirstNullable'] = ! $analysis['isConsuming'];
+
+                $hasGroupRuns = $analysis['leadingRun'] !== []
+                    || $analysis['unbrokenRun'] !== []
+                    || $analysis['trailingRun'] !== []
+                    || $analysis['brokenTrailingRun'] !== [];
+
+                if ($analysis['leadingRun'] !== []) {
+                    self::assertValidUnboundedRun([...$branch['trailingRun'], ...$analysis['leadingRun']]);
+                    if ($branch['brokenTrailingRun'] !== []) {
+                        self::assertValidUnboundedRun([...$branch['brokenTrailingRun'], ...$analysis['leadingRun']]);
+                    }
                 }
 
-                if ($analysis['maxAdjacentUnbounded'] > 0) {
-                    $branch['adjacentUnbounded'] += $analysis['maxAdjacentUnbounded'];
-                    $branch['pendingReset'] = false;
-                    if ($branch['adjacentUnbounded'] > self::MAX_ADJACENT_UNBOUNDED_QUANTIFIERS) {
-                        throw new InvalidConditionException(
-                            'Excessive adjacent unbounded quantifiers are rejected in portable regex to prevent ReDoS.',
-                            'invalid_regex',
-                        );
+                if ($analysis['allBreak']) {
+                    if ($hasGroupRuns) {
+                        if (! $branch['hasBreak'] && $analysis['leadingRun'] !== []) {
+                            $branch['leadingRun'] = [...$branch['leadingRun'], ...$analysis['leadingRun']];
+                        }
+                        $branch['trailingRun'] = $analysis['trailingRun'];
+                        $branch['brokenTrailingRun'] = [];
+                        $branch['hasBreak'] = true;
+                        $branch['pendingReset'] = false;
+                        $branch['pendingAtomSet'] = null;
+                    } elseif ($analysis['isConsuming']) {
+                        $branch['pendingReset'] = true;
+                        $branch['pendingAtomSet'] = $analysis['firstSet'];
+                    } else {
+                        $branch['pendingReset'] = false;
+                        $branch['pendingAtomSet'] = null;
                     }
-                } elseif ($analysis['isConsuming']) {
-                    $branch['pendingReset'] = true;
+                } else {
+                    if ($analysis['unbrokenRun'] !== []) {
+                        $branch['trailingRun'] = [...$branch['trailingRun'], ...$analysis['unbrokenRun']];
+                        self::assertValidUnboundedRun($branch['trailingRun']);
+                        if ($branch['brokenTrailingRun'] !== []) {
+                            $branch['brokenTrailingRun'] = [...$branch['brokenTrailingRun'], ...$analysis['unbrokenRun']];
+                            self::assertValidUnboundedRun($branch['brokenTrailingRun']);
+                        }
+                        if (! $branch['hasBreak']) {
+                            $branch['leadingRun'] = [...$branch['leadingRun'], ...$analysis['unbrokenRun']];
+                        }
+                    }
+                    if ($analysis['brokenTrailingRun'] !== []) {
+                        $branch['brokenTrailingRun'] = $branch['brokenTrailingRun'] === []
+                            ? $analysis['brokenTrailingRun']
+                            : self::mergeRunsFromEnd([$branch['brokenTrailingRun'], $analysis['brokenTrailingRun']]);
+                    }
+                    $branch['pendingReset'] = false;
+                    $branch['pendingAtomSet'] = $analysis['isConsuming']
+                        ? $analysis['firstSet']
+                        : ['ranges' => [], 'props' => [], 'unknown' => true];
                 }
 
                 $parent['branches'][] = $branch;
@@ -228,18 +286,24 @@ final class PortableRegex
                     }
                     $branch = array_pop($top['branches']) ?? self::emptyBranch();
                     $top['hasQuantifier'] = true;
-                    $branch['pendingReset'] = false;
+
+                    self::commitPendingFirst($branch, self::isOptionalQuantifier($quantifier));
 
                     if (self::isUnboundedQuantifier($quantifier)) {
-                        $branch['adjacentUnbounded'] += 1;
-                        if ($branch['adjacentUnbounded'] > self::MAX_ADJACENT_UNBOUNDED_QUANTIFIERS) {
-                            throw new InvalidConditionException(
-                                'Excessive adjacent unbounded quantifiers are rejected in portable regex to prevent ReDoS.',
-                                'invalid_regex',
-                            );
+                        $atomSet = $branch['pendingAtomSet'] ?? ['ranges' => [], 'props' => [], 'unknown' => true];
+                        $branch['pendingReset'] = false;
+                        $branch['pendingAtomSet'] = null;
+                        $branch['trailingRun'][] = $atomSet;
+                        self::assertValidUnboundedRun($branch['trailingRun']);
+                        if ($branch['brokenTrailingRun'] !== []) {
+                            $branch['brokenTrailingRun'][] = $atomSet;
+                            self::assertValidUnboundedRun($branch['brokenTrailingRun']);
+                        }
+                        if (! $branch['hasBreak']) {
+                            $branch['leadingRun'][] = $atomSet;
                         }
                     } else {
-                        $branch['adjacentUnbounded'] = 0;
+                        self::commitPendingReset($branch);
                     }
 
                     $top['branches'][] = $branch;
@@ -274,7 +338,7 @@ final class PortableRegex
             }
 
             if ($ch === '^' || $ch === '$') {
-                self::commitPendingReset($groupStack);
+                self::flushTopBranch($groupStack);
                 $output .= $ch;
                 $atomCanQuantify = false;
                 $justClosedGroup = false;
@@ -295,9 +359,12 @@ final class PortableRegex
 
             $char = self::readUtf8Char($pattern, $i);
             $ord = mb_check_encoding($char, 'UTF-8') ? mb_ord($char, 'UTF-8') : null;
-            $atomSet = $ord !== null
-                ? ['ranges' => [[$ord, $ord]], 'props' => [], 'unknown' => false]
-                : ['ranges' => [], 'props' => [], 'unknown' => true];
+            if ($ord !== null) {
+                $ranges = $caseInsensitive ? self::foldAsciiCaseRanges([[$ord, $ord]]) : [[$ord, $ord]];
+                $atomSet = ['ranges' => $ranges, 'props' => [], 'unknown' => false];
+            } else {
+                $atomSet = ['ranges' => [], 'props' => [], 'unknown' => true];
+            }
             self::recordConsumingAtom($groupStack, $atomSet);
             $output .= $char;
             $atomCanQuantify = true;
@@ -309,7 +376,7 @@ final class PortableRegex
             throw new InvalidConditionException('Unclosed group in regex pattern.', 'invalid_regex');
         }
 
-        $delimited = '/'.self::escapeSlashDelimiter($output).'/u';
+        $delimited = '/'.self::escapeSlashDelimiter($output).'/u'.($caseInsensitive ? 'i' : '');
         set_error_handler(static fn (): bool => true);
         try {
             $valid = preg_match($delimited, '');
@@ -354,12 +421,12 @@ final class PortableRegex
         }
 
         try {
-            $compiled = self::compileEntry($pattern, $maxPatternLength);
+            $compiled = self::compileEntry($pattern, $maxPatternLength, $flags);
         } catch (InvalidConditionException) {
             return false;
         }
 
-        $delimited = $flags === 'i' ? $compiled['delimited'].'i' : $compiled['delimited'];
+        $delimited = $compiled['delimited'];
         $matched = false;
 
         set_error_handler(static fn (): bool => true);
@@ -522,7 +589,7 @@ final class PortableRegex
     }
 
     /**
-     * @return array{ranges: list<array{0: int, 1: int}>, props: list<string>, unknown: bool}
+     * @return FirstSet
      */
     private static function emptyFirstSet(): array
     {
@@ -530,7 +597,7 @@ final class PortableRegex
     }
 
     /**
-     * @return array{ranges: list<array{0: int, 1: int}>, props: list<string>, unknown: bool}
+     * @return FirstSet
      */
     private static function dotFirstSet(): array
     {
@@ -542,77 +609,158 @@ final class PortableRegex
     }
 
     /**
-     * @return array{
-     *     firstStarted: bool,
-     *     firstSet: array{ranges: list<array{0: int, 1: int}>, props: list<string>, unknown: bool},
-     *     adjacentUnbounded: int,
-     *     pendingReset: bool,
-     * }
+     * @return BranchState
      */
     private static function emptyBranch(): array
     {
         return [
-            'firstStarted' => false,
+            'firstClosed' => false,
             'firstSet' => self::emptyFirstSet(),
-            'adjacentUnbounded' => 0,
+            'pendingFirstSet' => null,
+            'pendingFirstNullable' => false,
+            'leadingRun' => [],
+            'trailingRun' => [],
+            'brokenTrailingRun' => [],
+            'hasBreak' => false,
             'pendingReset' => false,
+            'pendingAtomSet' => null,
         ];
     }
 
     /**
-     * @param  list<array{hasQuantifier: bool, hasOverlappingAlternation: bool, branches: list<array{firstStarted: bool, firstSet: array{ranges: list<array{0: int, 1: int}>, props: list<string>, unknown: bool}, adjacentUnbounded: int, pendingReset: bool}>}>  $groupStack
+     * @param  BranchState  $branch
      */
-    private static function commitPendingReset(array &$groupStack): void
+    private static function commitPendingFirst(array &$branch, bool $forceOptional): void
     {
-        $topIdx = count($groupStack) - 1;
-        $branchIdx = count($groupStack[$topIdx]['branches']) - 1;
-        if ($groupStack[$topIdx]['branches'][$branchIdx]['pendingReset']) {
-            $groupStack[$topIdx]['branches'][$branchIdx]['adjacentUnbounded'] = 0;
-            $groupStack[$topIdx]['branches'][$branchIdx]['pendingReset'] = false;
+        if ($branch['pendingFirstSet'] === null) {
+            return;
+        }
+
+        if (! $branch['firstClosed']) {
+            $branch['firstSet'] = self::unionFirstSets($branch['firstSet'], $branch['pendingFirstSet']);
+            if (! $forceOptional && ! $branch['pendingFirstNullable']) {
+                $branch['firstClosed'] = true;
+            }
+        }
+
+        $branch['pendingFirstSet'] = null;
+        $branch['pendingFirstNullable'] = false;
+    }
+
+    /**
+     * @param  BranchState  $branch
+     */
+    private static function commitPendingReset(array &$branch): void
+    {
+        if ($branch['pendingReset']) {
+            $branch['trailingRun'] = [];
+            $branch['brokenTrailingRun'] = [];
+            $branch['hasBreak'] = true;
+            $branch['pendingReset'] = false;
+            $branch['pendingAtomSet'] = null;
         }
     }
 
     /**
-     * @param  list<array{hasQuantifier: bool, hasOverlappingAlternation: bool, branches: list<array{firstStarted: bool, firstSet: array{ranges: list<array{0: int, 1: int}>, props: list<string>, unknown: bool}, adjacentUnbounded: int, pendingReset: bool}>}>  $groupStack
-     * @param  array{ranges: list<array{0: int, 1: int}>, props: list<string>, unknown: bool}  $atomSet
+     * @param  list<GroupState>  $groupStack
+     */
+    private static function flushTopBranch(array &$groupStack): void
+    {
+        $top = array_pop($groupStack);
+        if ($top === null) {
+            return;
+        }
+        $branch = array_pop($top['branches']) ?? self::emptyBranch();
+        self::commitPendingFirst($branch, false);
+        self::commitPendingReset($branch);
+        $top['branches'][] = $branch;
+        $groupStack[] = $top;
+    }
+
+    /**
+     * @param  list<GroupState>  $groupStack
+     * @param  FirstSet  $atomSet
      */
     private static function recordConsumingAtom(array &$groupStack, array $atomSet): void
     {
-        $topIdx = count($groupStack) - 1;
-        $branchIdx = count($groupStack[$topIdx]['branches']) - 1;
-        if ($groupStack[$topIdx]['branches'][$branchIdx]['pendingReset']) {
-            $groupStack[$topIdx]['branches'][$branchIdx]['adjacentUnbounded'] = 0;
+        $top = array_pop($groupStack);
+        if ($top === null) {
+            return;
         }
-        $groupStack[$topIdx]['branches'][$branchIdx]['pendingReset'] = true;
-        if (! $groupStack[$topIdx]['branches'][$branchIdx]['firstStarted']) {
-            $groupStack[$topIdx]['branches'][$branchIdx]['firstStarted'] = true;
-            $groupStack[$topIdx]['branches'][$branchIdx]['firstSet'] = $atomSet;
-        }
+        $branch = array_pop($top['branches']) ?? self::emptyBranch();
+        self::commitPendingFirst($branch, false);
+        self::commitPendingReset($branch);
+        $branch['pendingFirstSet'] = $atomSet;
+        $branch['pendingFirstNullable'] = false;
+        $branch['pendingReset'] = true;
+        $branch['pendingAtomSet'] = $atomSet;
+        $top['branches'][] = $branch;
+        $groupStack[] = $top;
     }
 
     /**
-     * @param  array{hasQuantifier: bool, hasOverlappingAlternation: bool, branches: list<array{firstStarted: bool, firstSet: array{ranges: list<array{0: int, 1: int}>, props: list<string>, unknown: bool}, adjacentUnbounded: int, pendingReset: bool}>}  $closed
-     * @return array{hasOverlappingAlternation: bool, firstSet: array{ranges: list<array{0: int, 1: int}>, props: list<string>, unknown: bool}, isConsuming: bool, maxAdjacentUnbounded: int}
+     * @param  GroupState  $closed
+     * @return array{
+     *     hasOverlappingAlternation: bool,
+     *     firstSet: FirstSet,
+     *     isConsuming: bool,
+     *     leadingRun: list<FirstSet>,
+     *     unbrokenRun: list<FirstSet>,
+     *     trailingRun: list<FirstSet>,
+     *     brokenTrailingRun: list<FirstSet>,
+     *     allBreak: bool,
+     * }
      */
     private static function analyzeClosedGroup(array $closed): array
     {
         $hasOverlapping = $closed['hasOverlappingAlternation'];
         $union = self::emptyFirstSet();
         $isConsuming = true;
-        $maxAdjacent = 0;
         $hasMultipleBranches = count($closed['branches']) > 1;
+        $allBreak = true;
+
+        /** @var list<list<FirstSet>> $leadingRuns */
+        $leadingRuns = [];
+        /** @var list<list<FirstSet>> $unbrokenRuns */
+        $unbrokenRuns = [];
+        /** @var list<list<FirstSet>> $trailingRuns */
+        $trailingRuns = [];
+        /** @var list<list<FirstSet>> $brokenTrailingRuns */
+        $brokenTrailingRuns = [];
 
         foreach ($closed['branches'] as $branch) {
-            $trailing = $branch['pendingReset'] ? 0 : $branch['adjacentUnbounded'];
-            if ($trailing > $maxAdjacent) {
-                $maxAdjacent = $trailing;
+            self::commitPendingFirst($branch, false);
+            self::commitPendingReset($branch);
+
+            if ($branch['leadingRun'] !== []) {
+                $leadingRuns[] = $branch['leadingRun'];
+            }
+            if ($branch['trailingRun'] !== []) {
+                $trailingRuns[] = $branch['trailingRun'];
+            }
+            if ($branch['hasBreak']) {
+                if ($branch['trailingRun'] !== []) {
+                    $brokenTrailingRuns[] = $branch['trailingRun'];
+                }
+                if ($branch['brokenTrailingRun'] !== []) {
+                    $brokenTrailingRuns[] = $branch['brokenTrailingRun'];
+                }
+            } else {
+                $allBreak = false;
+                if ($branch['leadingRun'] !== []) {
+                    $unbrokenRuns[] = $branch['leadingRun'];
+                }
+                if ($branch['brokenTrailingRun'] !== []) {
+                    $brokenTrailingRuns[] = $branch['brokenTrailingRun'];
+                }
             }
 
-            if (! $branch['firstStarted']) {
+            if (! $branch['firstClosed']) {
                 $isConsuming = false;
                 if ($hasMultipleBranches) {
                     $hasOverlapping = true;
                 }
+                $union = self::unionFirstSets($union, $branch['firstSet']);
 
                 continue;
             }
@@ -626,16 +774,118 @@ final class PortableRegex
 
         return [
             'hasOverlappingAlternation' => $hasOverlapping,
-            'firstSet' => $isConsuming ? $union : ['ranges' => [], 'props' => [], 'unknown' => true],
+            'firstSet' => $union,
             'isConsuming' => $isConsuming,
-            'maxAdjacentUnbounded' => $maxAdjacent,
+            'leadingRun' => self::mergeRunsFromStart($leadingRuns),
+            'unbrokenRun' => self::mergeRunsFromStart($unbrokenRuns),
+            'trailingRun' => self::mergeRunsFromEnd($trailingRuns),
+            'brokenTrailingRun' => self::mergeRunsFromEnd($brokenTrailingRuns),
+            'allBreak' => $allBreak,
         ];
     }
 
     /**
-     * @return array{ranges: list<array{0: int, 1: int}>, props: list<string>, unknown: bool}
+     * @param  list<FirstSet>  $run
+     *
+     * @throws InvalidConditionException
      */
-    private static function escapeFirstSet(string $next, string $pattern, int $afterEscapeIdx): array
+    private static function assertValidUnboundedRun(array $run): void
+    {
+        if (count($run) > self::MAX_ADJACENT_UNBOUNDED_TOTAL) {
+            throw new InvalidConditionException(
+                'Excessive adjacent unbounded quantifiers are rejected in portable regex to prevent ReDoS.',
+                'invalid_regex',
+            );
+        }
+
+        $overlapStreak = 0;
+        $prev = null;
+        foreach ($run as $set) {
+            if ($prev !== null && self::setsOverlap($prev, $set)) {
+                $overlapStreak++;
+            } else {
+                $overlapStreak = 1;
+            }
+            $prev = $set;
+
+            if ($overlapStreak > self::MAX_ADJACENT_UNBOUNDED_OVERLAPPING) {
+                throw new InvalidConditionException(
+                    'Excessive adjacent unbounded quantifiers are rejected in portable regex to prevent ReDoS.',
+                    'invalid_regex',
+                );
+            }
+        }
+    }
+
+    /**
+     * @param  list<list<FirstSet>>  $runs
+     * @return list<FirstSet>
+     */
+    private static function mergeRunsFromStart(array $runs): array
+    {
+        if ($runs === []) {
+            return [];
+        }
+
+        $maxLen = 0;
+        foreach ($runs as $run) {
+            $maxLen = max($maxLen, count($run));
+        }
+
+        $merged = [];
+        for ($idx = 0; $idx < $maxLen; $idx++) {
+            $slot = null;
+            foreach ($runs as $run) {
+                if (! isset($run[$idx])) {
+                    continue;
+                }
+                $slot = $slot === null ? $run[$idx] : self::unionFirstSets($slot, $run[$idx]);
+            }
+            if ($slot !== null) {
+                $merged[] = $slot;
+            }
+        }
+
+        return $merged;
+    }
+
+    /**
+     * @param  list<list<FirstSet>>  $runs
+     * @return list<FirstSet>
+     */
+    private static function mergeRunsFromEnd(array $runs): array
+    {
+        if ($runs === []) {
+            return [];
+        }
+
+        $maxLen = 0;
+        foreach ($runs as $run) {
+            $maxLen = max($maxLen, count($run));
+        }
+
+        $merged = [];
+        for ($idx = 0; $idx < $maxLen; $idx++) {
+            $slot = null;
+            foreach ($runs as $run) {
+                $runIdx = count($run) - $maxLen + $idx;
+                if ($runIdx < 0) {
+                    continue;
+                }
+                $slot = $slot === null ? $run[$runIdx] : self::unionFirstSets($slot, $run[$runIdx]);
+            }
+            if ($slot !== null) {
+                $merged[] = $slot;
+            }
+        }
+
+        return $merged;
+    }
+
+    /**
+     * @return FirstSet
+     */
+    private static function escapeFirstSet(string $next, string $pattern, int $afterEscapeIdx, bool $caseInsensitive = false): array
     {
         if ($next === 'd') {
             return ['ranges' => [[48, 57]], 'props' => [], 'unknown' => false];
@@ -661,16 +911,17 @@ final class PortableRegex
             'v' => 11,
             default => ord($next),
         };
+        $ranges = $caseInsensitive ? self::foldAsciiCaseRanges([[$ord, $ord]]) : [[$ord, $ord]];
 
-        return ['ranges' => [[$ord, $ord]], 'props' => [], 'unknown' => false];
+        return ['ranges' => $ranges, 'props' => [], 'unknown' => false];
     }
 
     /**
-     * @return array{output: string, nextIndex: int, firstSet: array{ranges: list<array{0: int, 1: int}>, props: list<string>, unknown: bool}}
+     * @return array{output: string, nextIndex: int, firstSet: FirstSet}
      *
      * @throws InvalidConditionException
      */
-    private static function parseCharClass(string $pattern, int $start, int $len): array
+    private static function parseCharClass(string $pattern, int $start, int $len, bool $caseInsensitive = false): array
     {
         $i = $start + 1;
         $output = '[';
@@ -701,10 +952,12 @@ final class PortableRegex
                     if ($unknown || $uniqueProps !== []) {
                         $firstSet = ['ranges' => [], 'props' => [], 'unknown' => true];
                     } else {
-                        $firstSet = ['ranges' => self::complementRanges($mergedRanges), 'props' => [], 'unknown' => false];
+                        $complementSource = $caseInsensitive ? self::foldAsciiCaseRanges($mergedRanges) : $mergedRanges;
+                        $firstSet = ['ranges' => self::complementRanges($complementSource), 'props' => [], 'unknown' => false];
                     }
                 } else {
-                    $firstSet = ['ranges' => $mergedRanges, 'props' => $uniqueProps, 'unknown' => $unknown];
+                    $resolvedRanges = $caseInsensitive ? self::foldAsciiCaseRanges($mergedRanges) : $mergedRanges;
+                    $firstSet = ['ranges' => $resolvedRanges, 'props' => $uniqueProps, 'unknown' => $unknown];
                 }
 
                 return [
@@ -843,6 +1096,25 @@ final class PortableRegex
      * @param  list<array{0: int, 1: int}>  $ranges
      * @return list<array{0: int, 1: int}>
      */
+    private static function foldAsciiCaseRanges(array $ranges): array
+    {
+        $folded = $ranges;
+        foreach ($ranges as [$lo, $hi]) {
+            if ($lo <= 90 && $hi >= 65) {
+                $folded[] = [max($lo, 65) + 32, min($hi, 90) + 32];
+            }
+            if ($lo <= 122 && $hi >= 97) {
+                $folded[] = [max($lo, 97) - 32, min($hi, 122) - 32];
+            }
+        }
+
+        return self::normalizeRanges($folded);
+    }
+
+    /**
+     * @param  list<array{0: int, 1: int}>  $ranges
+     * @return list<array{0: int, 1: int}>
+     */
     private static function complementRanges(array $ranges): array
     {
         $complement = [];
@@ -949,6 +1221,15 @@ final class PortableRegex
         }
 
         return false;
+    }
+
+    private static function isOptionalQuantifier(string $quantifier): bool
+    {
+        $base = rtrim($quantifier, '?');
+
+        return $base === '?'
+            || $base === '*'
+            || preg_match('/^\{0(?:,|\})/', $base) === 1;
     }
 
     private static function isUnboundedQuantifier(string $quantifier): bool
