@@ -10,6 +10,7 @@ use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\ContextTokenPayload;
+use Eidos\Forms\Support\FormBuilderContext;
 use Eidos\Forms\Support\FormErrorCode;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Eloquent\Model;
@@ -17,6 +18,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Pipeline\Pipeline;
 use Illuminate\Routing\MiddlewareNameResolver;
+use Illuminate\Support\Facades\Context;
 use Symfony\Component\HttpFoundation\Response;
 
 final class RunFormMiddleware
@@ -112,6 +114,7 @@ final class RunFormMiddleware
 
         $request->attributes->set(VerifyFormContextToken::CONTEXT_ATTRIBUTE, $payload);
         $request->attributes->set(self::FORM_ATTRIBUTE, $form);
+        self::attachFormContext($container, $form);
 
         return self::throughFormMiddleware($request, $form, $container, $next);
     }
@@ -136,8 +139,23 @@ final class RunFormMiddleware
 
         $form = $registry->resolve($formKey);
         $request->attributes->set(self::FORM_ATTRIBUTE, $form);
+        self::attachFormContext($container, $form);
 
         return self::throughFormMiddleware($request, $form, $container, $next);
+    }
+
+    private static function attachFormContext(Container $container, AbstractForm $form): void
+    {
+        if ($container->bound(FormBuilderContext::class)) {
+            $container->make(FormBuilderContext::class)->setForm($form);
+        }
+
+        $shouldAddLogContext = ! $container->bound('config')
+            || $container->make('config')->get('form-builder.observability.log_context', true) === true;
+
+        if ($shouldAddLogContext && class_exists(Context::class)) {
+            Context::add('form_builder.form_version', $form->version());
+        }
     }
 
     /**

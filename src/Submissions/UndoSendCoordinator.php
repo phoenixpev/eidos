@@ -45,7 +45,8 @@ final class UndoSendCoordinator
 
     public const CANCELLED_IDEMPOTENCY_HASH_META_KEY = 'cancelled_idempotency_hash';
 
-    private const CANCEL_IDEM_HKDF_INFO = 'fb-undo-cancel-idem-v1';
+    /** @var array<string, bool> */
+    private array $tableExistsCache = [];
 
     public function __construct(
         private readonly DeferredSubmissionStore $deferredStore,
@@ -160,8 +161,8 @@ final class UndoSendCoordinator
         $deferredTable = $this->deferredStore->tableName();
         $transitionsTable = $this->transitionsTableName();
         // Perform schema metadata checks outside the locked transaction so Postgres never aborts on metadata checks.
-        $hasDeferredTable = $connection instanceof Connection && $connection->getSchemaBuilder()->hasTable($deferredTable);
-        $hasTransitionsTable = $connection instanceof Connection && $connection->getSchemaBuilder()->hasTable($transitionsTable);
+        $hasDeferredTable = $connection instanceof Connection && $this->hasTable($connection, $deferredTable);
+        $hasTransitionsTable = $connection instanceof Connection && $this->hasTable($connection, $transitionsTable);
         /** @var array<string, mixed> $persistedMeta */
         $persistedMeta = [];
 
@@ -350,9 +351,16 @@ final class UndoSendCoordinator
     /**
      * Claim any `form_submissions` row linked to a deferred submission before job execution.
      * Returns false only if a linked submission is already cancelled or could not be claimed due to cancellation.
+     *
+     * @param  array<string, mixed>|null  $deferredPayload
      */
-    public function claimLinkedSubmissionForProcessing(object $deferredRow): bool
+    public function claimLinkedSubmissionForProcessing(object $deferredRow, ?array $deferredPayload = null): bool
     {
+        $deferredStatus = DeferredSubmissionStore::stringProperty($deferredRow, 'status');
+        if ($deferredStatus !== null && strtolower(trim($deferredStatus)) === 'cancelled') {
+            return false;
+        }
+
         $connection = $this->db !== null ? $this->db->connection() : DB::connection();
         if (! $connection instanceof Connection) {
             return true;
@@ -360,7 +368,7 @@ final class UndoSendCoordinator
 
         $model = new FormSubmission;
         $submissionsTable = $model->getTable();
-        if (! $connection->getSchemaBuilder()->hasTable($submissionsTable)) {
+        if (! $this->hasTable($connection, $submissionsTable)) {
             return true;
         }
 
@@ -381,7 +389,8 @@ final class UndoSendCoordinator
                 ->first(['id', 'processing_status']);
         }
 
-        if ($linked === null && $deferredId !== '') {
+        // Avoid scanning unindexed JSON `meta->deferred_submission_id` on non-undo deferred jobs (PERF-3).
+        if ($linked === null && $deferredId !== '' && $this->payloadSignalsUndoSend($deferredPayload)) {
             $linked = $this->applyTenantScope($connection->table($submissionsTable), $tenantId)
                 ->where('form_key', $formKey)
                 ->where('meta->deferred_submission_id', $deferredId)
@@ -518,20 +527,41 @@ final class UndoSendCoordinator
 
     private function resolveCancelIdempotencyKey(): string
     {
-        $configured = $this->readConfig('form-builder.security.blind_index_key');
-        if (! is_string($configured) || trim($configured) === '') {
-            $configured = $this->readConfig('form-builder.privacy.blind_index.key');
-        }
-        if (! is_string($configured) || trim($configured) === '') {
-            $configured = $this->readConfig('app.key');
+        return KeyDerivation::deriveKey(
+            info: KeyDerivation::INFO_UNDO_CANCEL_IDEM,
+            allowAppKeyFallback: true,
+            container: $this->resolveContainer(),
+        );
+    }
+
+    private function hasTable(Connection $connection, string $table): bool
+    {
+        $cacheKey = ($connection->getName() ?? 'default').':'.$table;
+        if (! array_key_exists($cacheKey, $this->tableExistsCache)) {
+            $this->tableExistsCache[$cacheKey] = $connection->getSchemaBuilder()->hasTable($table);
         }
 
-        $masterKey = is_string($configured) ? trim($configured) : '';
-        if ($masterKey === '') {
-            return KeyDerivation::deriveKey(self::CANCEL_IDEM_HKDF_INFO);
+        return $this->tableExistsCache[$cacheKey];
+    }
+
+    /**
+     * @param  array<string, mixed>|null  $deferredPayload
+     */
+    private function payloadSignalsUndoSend(?array $deferredPayload): bool
+    {
+        if ($deferredPayload === null || $deferredPayload === []) {
+            return false;
         }
 
-        return KeyDerivation::deriveKey(self::CANCEL_IDEM_HKDF_INFO, $masterKey);
+        if (($deferredPayload['undoSend'] ?? $deferredPayload['undo_send'] ?? false) === true) {
+            return true;
+        }
+
+        $windowSeconds = $deferredPayload['undoSendSeconds'] ?? $deferredPayload['undo_send_seconds'] ?? null;
+
+        return (is_int($windowSeconds) && $windowSeconds > 0)
+            || (isset($deferredPayload['undoSendSubmissionId']) && is_string($deferredPayload['undoSendSubmissionId']) && $deferredPayload['undoSendSubmissionId'] !== '')
+            || (isset($deferredPayload['deferred_submission_id']) && is_string($deferredPayload['deferred_submission_id']) && $deferredPayload['deferred_submission_id'] !== '');
     }
 
     /**

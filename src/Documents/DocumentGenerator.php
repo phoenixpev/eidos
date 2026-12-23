@@ -6,22 +6,30 @@ namespace Eidos\Forms\Documents;
 
 use Carbon\CarbonImmutable;
 use Closure;
+use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\DocumentConverterContract;
 use Eidos\Forms\Contracts\DocumentTemplateDriverContract;
+use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Drivers\DocumentConverter\DocumentConverterManager;
 use Eidos\Forms\Drivers\DocumentTemplate\DocumentTemplateManager;
 use Eidos\Forms\Events\Documents\DocumentGenerated;
 use Eidos\Forms\Events\Documents\DocumentGenerationFailed;
 use Eidos\Forms\Events\Documents\DocumentGenerationStarted;
 use Eidos\Forms\Exceptions\FormBuilderException;
+use Eidos\Forms\Fields\FileUpload;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Jobs\GenerateDocumentJob;
+use Eidos\Forms\Layouts\BlockBuilder;
+use Eidos\Forms\Layouts\Group;
+use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Models\FormGeneratedDocument;
 use Eidos\Forms\Models\FormSubmission;
 use Eidos\Forms\Notifications\AnswerPipingRenderer;
+use Eidos\Forms\Support\CapabilityAllowlistCollector;
 use Eidos\Forms\Support\FieldEncryption;
 use Eidos\Forms\Support\PathResolver;
 use Eidos\Forms\Support\Redactor;
+use Eidos\Forms\Support\TenantContext;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Bus\Dispatcher as BusDispatcher;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
@@ -401,10 +409,12 @@ final class DocumentGenerator
         }
 
         $images = [];
-        $defaultDisk = $this->defaultTemplateDisk();
+        $schemaNodes = $form->resolvedSchema();
+        $tenantId = TenantContext::normalize($submission->tenant_id);
         foreach ($template->getImages() as $imageName => $imageSpec) {
             $rawImage = PathResolver::get($values, $imageSpec['path']);
-            $resolvedImage = $this->resolveLocalImage($rawImage, $defaultDisk, $imageSpec['width'], $imageSpec['height']);
+            $allowedDisk = $this->resolveAllowedUploadDisk($schemaNodes, $imageSpec['path']);
+            $resolvedImage = $this->resolveLocalImage($rawImage, $allowedDisk, $tenantId, $imageSpec['width'], $imageSpec['height']);
             if ($resolvedImage !== null) {
                 $images[$imageName] = $resolvedImage;
             }
@@ -592,16 +602,23 @@ final class DocumentGenerator
     }
 
     /**
+     * Resolve and validate a local image reference strictly against the field's configured
+     * upload disk and active tenant path prefix (SEC-014 defense-in-depth).
+     *
      * @return array{disk: string, path: string, width?: int|null, height?: int|null}|null
      */
-    private function resolveLocalImage(mixed $raw, string $defaultDisk, ?int $width, ?int $height): ?array
+    private function resolveLocalImage(mixed $raw, string $allowedDisk, ?string $tenantId, ?int $width, ?int $height): ?array
     {
-        $disk = $defaultDisk;
+        $disk = $allowedDisk;
         $path = null;
 
         if (is_array($raw)) {
             if (isset($raw['disk']) && is_string($raw['disk']) && trim($raw['disk']) !== '') {
-                $disk = trim($raw['disk']);
+                $requestedDisk = trim($raw['disk']);
+                if (! hash_equals($allowedDisk, $requestedDisk)) {
+                    throw new InvalidArgumentException("Document image disk [{$requestedDisk}] is not allowed for this field.");
+                }
+                $disk = $allowedDisk;
             }
             if (isset($raw['path']) && is_string($raw['path'])) {
                 $path = trim($raw['path']);
@@ -624,6 +641,8 @@ final class DocumentGenerator
             throw new InvalidArgumentException("Document image path [{$path}] is unsafe.");
         }
 
+        $this->assertPathMatchesTenantPrefix($normalized, $tenantId);
+
         $diskDriver = $this->config->get("filesystems.disks.{$disk}.driver");
         if (is_string($diskDriver) && strtolower($diskDriver) !== 'local') {
             throw new InvalidArgumentException("Document image disk [{$disk}] must use the local driver.");
@@ -635,6 +654,115 @@ final class DocumentGenerator
             'width' => $width,
             'height' => $height,
         ];
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
+     */
+    private function resolveAllowedUploadDisk(array $nodes, string $fieldPath): string
+    {
+        $fieldDisk = $this->findFieldUploadDisk($nodes, $fieldPath, null);
+        if ($fieldDisk !== null && $fieldDisk !== '') {
+            return $fieldDisk;
+        }
+
+        foreach (['form-builder.uploads.disk', 'form-builder.uploads.temp_disk', 'filesystems.default'] as $key) {
+            $configured = $this->config->get($key);
+            if (is_string($configured) && trim($configured) !== '') {
+                return trim($configured);
+            }
+        }
+
+        return 'local';
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
+     */
+    private function findFieldUploadDisk(array $nodes, string $targetPath, ?string $prefix): ?string
+    {
+        foreach ($nodes as $node) {
+            if ($node instanceof BlockBuilder) {
+                $containerPath = CapabilityAllowlistCollector::joinPath($prefix, $node->getName());
+                foreach ($node->getBlocks() as $block) {
+                    $found = $this->findFieldUploadDisk($block->getSchema(), $targetPath, "{$containerPath}.{$block->getType()}.{$node->getDataKey()}");
+                    if ($found !== null) {
+                        return $found;
+                    }
+                }
+
+                continue;
+            }
+
+            if ($node instanceof Repeater) {
+                $containerPath = CapabilityAllowlistCollector::joinPath($prefix, $node->getName());
+                $found = $this->findFieldUploadDisk([...$node->getChildren(), ...$node->getPivotSchema()], $targetPath, "{$containerPath}.*");
+                if ($found !== null) {
+                    return $found;
+                }
+
+                continue;
+            }
+
+            if ($node instanceof ContainerContract) {
+                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
+                    ? CapabilityAllowlistCollector::joinPath($prefix, $groupPrefix)
+                    : $prefix;
+                $found = $this->findFieldUploadDisk($node->getChildren(), $targetPath, $nextPrefix);
+                if ($found !== null) {
+                    return $found;
+                }
+
+                continue;
+            }
+
+            if (! $node instanceof FileUpload) {
+                continue;
+            }
+
+            $fullPath = CapabilityAllowlistCollector::joinPath($prefix, $node->getName());
+            if ($fullPath === $targetPath || preg_replace('/\.\d+(?=\.|\z)/', '.*', $targetPath) === $fullPath) {
+                $disk = $node->getDisk();
+
+                return is_string($disk) && trim($disk) !== '' ? trim($disk) : null;
+            }
+        }
+
+        return null;
+    }
+
+    private function assertPathMatchesTenantPrefix(string $normalizedPath, ?string $tenantId): void
+    {
+        $segments = explode('/', $normalizedPath);
+        array_pop($segments);
+
+        if ($tenantId === null) {
+            foreach ($segments as $segment) {
+                if (preg_match('/\At_[0-9a-f]{24}\z/i', $segment) === 1) {
+                    throw new InvalidArgumentException("Document image path [{$normalizedPath}] references a tenant-scoped directory.");
+                }
+            }
+
+            return;
+        }
+
+        $tenantSegment = TenantContext::pathSegment($tenantId);
+        $hasActiveTenantPrefix = ($segments[0] ?? null) === $tenantId
+            || ($tenantSegment !== null && in_array($tenantSegment, $segments, true));
+
+        if (! $hasActiveTenantPrefix) {
+            throw new InvalidArgumentException("Document image path [{$normalizedPath}] is outside the active tenant prefix.");
+        }
+
+        foreach ($segments as $segment) {
+            if (
+                preg_match('/\At_[0-9a-f]{24}\z/i', $segment) === 1
+                && ($tenantSegment === null || ! hash_equals(strtolower($tenantSegment), strtolower($segment)))
+            ) {
+                throw new InvalidArgumentException("Document image path [{$normalizedPath}] references a different tenant prefix.");
+            }
+        }
     }
 
     /**

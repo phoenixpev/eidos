@@ -170,6 +170,9 @@ final class FormBuilderRegistry
 
     private ?Closure $deliveryResponseClassifier = null;
 
+    /** @var (Closure(?string, AbstractForm): bool)|null */
+    private ?Closure $aiEnableCallback = null;
+
     private bool $frozen = false;
 
     public function __construct(?Container $container = null)
@@ -1530,9 +1533,21 @@ final class FormBuilderRegistry
     {
         $this->assertNotFrozen(__METHOD__);
 
-        $this->container->make(AiAccessGate::class)->enableAiUsing($callback);
+        $this->aiEnableCallback = $callback;
+
+        if ($this->container->resolved(AiAccessGate::class)) {
+            $this->container->make(AiAccessGate::class)->enableAiUsing($callback);
+        }
 
         return $this;
+    }
+
+    /**
+     * @return (Closure(?string, AbstractForm): bool)|null
+     */
+    public function getAiEnableCallback(): ?Closure
+    {
+        return $this->aiEnableCallback;
     }
 
     private function assertNotFrozen(string $operation): void

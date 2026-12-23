@@ -7,11 +7,13 @@ namespace Eidos\Forms\Support;
 use Eidos\Forms\Contracts\HeadlessFormRegistryContract;
 use Eidos\Forms\Embed\EmbedPolicy;
 use Eidos\Forms\Embed\EmbedTokenService;
+use Eidos\Forms\Embed\OriginValidator;
 use Eidos\Forms\Events\FormContextUserMismatch;
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Headless\HeadlessConfig;
+use Eidos\Forms\Headless\HeadlessRequestGuard;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
@@ -89,7 +91,7 @@ final class ContextSigner
         if (str_starts_with($payload->ownerKey, self::GUEST_LINK_PREFIX)) {
             self::assertGuestLinkBinding($payload, $request, $expectedFormKey, $expectedTenantId, $allowConsumedGuestLink);
         } elseif (str_starts_with($payload->ownerKey, self::HEADLESS_GUEST_PREFIX)) {
-            self::assertHeadlessGuestBinding($payload, $expectedFormKey);
+            self::assertHeadlessGuestBinding($payload, $request, $expectedFormKey);
         } elseif (str_starts_with($payload->ownerKey, self::EMBED_OWNER_PREFIX)) {
             self::assertEmbedSessionBinding($payload, $request, $expectedFormKey, $expectedTenantId);
         } elseif (! hash_equals($payload->ownerKey, self::resolveOwnerKey($request))) {
@@ -173,7 +175,7 @@ final class ContextSigner
                 throw new InvalidContextTokenException('The guest form context token is invalid.');
             }
         } elseif (str_starts_with($payload->ownerKey, self::HEADLESS_GUEST_PREFIX)) {
-            self::assertHeadlessGuestBinding($payload, $expectedFormId);
+            self::assertHeadlessGuestBinding($payload, $request, $expectedFormId);
         } elseif (str_starts_with($payload->ownerKey, self::EMBED_OWNER_PREFIX)) {
             if ($request === null) {
                 throw new InvalidContextTokenException('A valid embed session header is required.');
@@ -267,7 +269,7 @@ final class ContextSigner
         if (str_starts_with($payload->ownerKey, self::GUEST_LINK_PREFIX)) {
             self::assertGuestLinkBinding($payload, $request, $expectedFormKey, $expectedTenantId, allowConsumedGuestLink: false);
         } elseif (str_starts_with($payload->ownerKey, self::HEADLESS_GUEST_PREFIX)) {
-            self::assertHeadlessGuestBinding($payload, $expectedFormKey);
+            self::assertHeadlessGuestBinding($payload, $request, $expectedFormKey);
         } elseif (str_starts_with($payload->ownerKey, self::EMBED_OWNER_PREFIX)) {
             self::assertEmbedSessionBinding($payload, $request, $expectedFormKey, $expectedTenantId);
         } elseif (! hash_equals($payload->ownerKey, self::resolveOwnerKey($request))) {
@@ -584,8 +586,17 @@ final class ContextSigner
 
     private static function assertHeadlessGuestBinding(
         ContextTokenPayload $payload,
+        ?Request $request,
         string $expectedFormKey,
     ): void {
+        if (
+            ! $request instanceof Request
+            || $request->attributes->get(HeadlessRequestGuard::VERIFIED_REQUEST_ATTRIBUTE) !== true
+            || $request->user() !== null
+        ) {
+            throw new InvalidContextTokenException('The headless guest context token cannot be used outside a verified guest headless request.');
+        }
+
         $container = IlluminateContainer::getInstance();
         $config = $container->bound('config') ? $container->make('config') : null;
         if (! $config instanceof ConfigRepository || $config->get('form-builder.headless.enabled', false) !== true) {
@@ -640,9 +651,10 @@ final class ContextSigner
             ? $container->make(EmbedTokenService::class)
             : new EmbedTokenService;
 
-        $allowHttp = $container->bound(EmbedPolicy::class)
-            ? $container->make(EmbedPolicy::class)->allowsHttpOrigins()
-            : strtolower(DevToolsGate::currentEnvironment($container)) === 'local';
+        $policy = $container->bound(EmbedPolicy::class)
+            ? $container->make(EmbedPolicy::class)
+            : new EmbedPolicy($container);
+        $allowHttp = $policy->allowsHttpOrigins();
 
         $claims = $tokenService->verifySession(
             token: trim($headerSession),
@@ -654,6 +666,31 @@ final class ContextSigner
 
         if ($claims === null || ! hash_equals(self::EMBED_OWNER_PREFIX.$claims->sid, $payload->ownerKey)) {
             throw new InvalidContextTokenException('The form context token does not match the provided embed session.');
+        }
+
+        $form = $container->make($payload->formClass);
+        if (
+            ! $form instanceof AbstractForm
+            || ! $policy->isFormEmbeddable($form)
+            || ! $policy->allows($form, $claims->origin, $expectedTenantId)
+        ) {
+            throw new InvalidContextTokenException('Embed origin or form policy is no longer permitted.');
+        }
+
+        if ($request->headers->has('Origin')) {
+            $rawOrigin = $request->headers->get('Origin');
+            $normalizedOrigin = is_string($rawOrigin)
+                ? OriginValidator::normalizeExactOrigin(trim($rawOrigin), $allowHttp)
+                : null;
+            $sameOrigin = strtolower($request->getSchemeAndHttpHost());
+            $normalizedSameOrigin = OriginValidator::normalizeExactOrigin($sameOrigin, $allowHttp) ?? $sameOrigin;
+
+            if (
+                $normalizedOrigin === null
+                || (! hash_equals($claims->origin, $normalizedOrigin) && ! hash_equals($normalizedSameOrigin, $normalizedOrigin))
+            ) {
+                throw new InvalidContextTokenException('The request origin does not match the embed session.');
+            }
         }
     }
 

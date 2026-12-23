@@ -1644,7 +1644,8 @@ abstract class AbstractForm
 
         $verificationTokens = $this->extractVerificationTokens($request);
 
-        $rawInput = $this->extractRequestPayload($request);
+        $requestInput = $this->extractRequestPayload($request);
+        $rawInput = $requestInput;
         if ($grantedInvitation !== null && $grantedInvitationGate->getPrefillMap() !== []) {
             $rawInput = $container->make(InvitationManager::class)->applyPrefill(
                 input: $rawInput,
@@ -1657,6 +1658,10 @@ abstract class AbstractForm
         $originalState = $this->record !== null
             ? $serializer->hydrateRecordStateFromNodes($nodes, $this->record, $authContext)
             : $this->loadHandoffDraftValues($container, $config, $payload, $subjectId, $serializer, $effective, $authContext);
+
+        // Reject forged ['disk', 'path'] file objects on raw request-submitted FileUpload/ImageUpload fields (SEC-014).
+        // Evaluated against raw request input + hydrated record state so server-side hooks and forRecord() keep working.
+        $this->assertNoForgedUploadRefs($nodes, $requestInput, $originalState, $expectsPlainJson, null);
 
         /** @var list<string>|null $onlyKeys */
         $onlyKeys = null;
@@ -5444,13 +5449,237 @@ abstract class AbstractForm
         return false;
     }
 
+    /**
+     * Reject forged associative file reference objects containing `disk`/`path` keys
+     * in raw request-submitted FileUpload/ImageUpload fields unless verbatim-identical
+     * to the hydrated `$originalState` (e.g. from `$form->forRecord()`).
+     *
+     * @param  list<NodeContract>  $nodes
+     * @param  array<array-key, mixed>  $submitted
+     * @param  array<array-key, mixed>  $original
+     */
+    private function assertNoForgedUploadRefs(
+        array $nodes,
+        array $submitted,
+        array $original,
+        bool $expectsPlainJson,
+        ?string $prefix,
+    ): void {
+        /** @var array<string, list<string>> $errors */
+        $errors = [];
+        $this->collectForgedUploadRefErrors($nodes, $submitted, $original, $prefix, $errors);
+
+        if ($errors !== []) {
+            throw FormValidationException::fromFeedback(
+                errors: $errors,
+                errorBag: $this->errorBag(),
+                asJsonResponse: $expectsPlainJson,
+                formId: $this->id(),
+            );
+        }
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
+     * @param  array<array-key, mixed>  $submitted
+     * @param  array<array-key, mixed>  $original
+     * @param  array<string, list<string>>  $errors
+     */
+    private function collectForgedUploadRefErrors(
+        array $nodes,
+        array $submitted,
+        array $original,
+        ?string $prefix,
+        array &$errors,
+    ): void {
+        foreach ($nodes as $node) {
+            if ($node instanceof BlockBuilder) {
+                $name = $node->getName();
+                $fullPath = $this->joinPath($prefix, $name);
+                if (! isset($submitted[$name]) || ! is_array($submitted[$name])) {
+                    continue;
+                }
+
+                $typeKey = $node->getTypeKey();
+                $dataKey = $node->getDataKey();
+                $originalRows = isset($original[$name]) && is_array($original[$name]) ? $original[$name] : [];
+
+                foreach ($submitted[$name] as $idx => $subRow) {
+                    if (! is_array($subRow)) {
+                        continue;
+                    }
+                    $blockType = $subRow[$typeKey] ?? null;
+                    if (! is_string($blockType)) {
+                        continue;
+                    }
+                    $block = $node->getBlock($blockType);
+                    $subBlockData = $subRow[$dataKey] ?? null;
+                    if ($block === null || ! is_array($subBlockData)) {
+                        continue;
+                    }
+
+                    $origRow = isset($originalRows[$idx]) && is_array($originalRows[$idx]) && ($originalRows[$idx][$typeKey] ?? null) === $blockType
+                        ? $originalRows[$idx]
+                        : [];
+                    $origBlockData = isset($origRow[$dataKey]) && is_array($origRow[$dataKey]) ? $origRow[$dataKey] : [];
+
+                    $this->collectForgedUploadRefErrors(
+                        $block->getSchema(),
+                        $subBlockData,
+                        $origBlockData,
+                        "{$fullPath}.{$idx}.{$dataKey}",
+                        $errors,
+                    );
+                }
+
+                continue;
+            }
+
+            if ($node instanceof Repeater) {
+                $name = $node->getName();
+                $fullPath = $this->joinPath($prefix, $name);
+                if (! isset($submitted[$name]) || ! is_array($submitted[$name])) {
+                    continue;
+                }
+
+                $originalRows = isset($original[$name]) && is_array($original[$name]) ? $original[$name] : [];
+                $rowSchema = [...$node->getChildren(), ...$node->getPivotSchema()];
+
+                foreach ($submitted[$name] as $idx => $subRow) {
+                    if (! is_array($subRow)) {
+                        continue;
+                    }
+                    $origRow = isset($originalRows[$idx]) && is_array($originalRows[$idx]) ? $originalRows[$idx] : [];
+                    $this->collectForgedUploadRefErrors($rowSchema, $subRow, $origRow, "{$fullPath}.{$idx}", $errors);
+                }
+
+                continue;
+            }
+
+            if ($node instanceof ContainerContract) {
+                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                if ($groupPrefix !== null && $groupPrefix !== '') {
+                    if (! isset($submitted[$groupPrefix]) || ! is_array($submitted[$groupPrefix])) {
+                        continue;
+                    }
+                    $origGroup = isset($original[$groupPrefix]) && is_array($original[$groupPrefix]) ? $original[$groupPrefix] : [];
+                    $this->collectForgedUploadRefErrors(
+                        $node->getChildren(),
+                        $submitted[$groupPrefix],
+                        $origGroup,
+                        $this->joinPath($prefix, $groupPrefix),
+                        $errors,
+                    );
+
+                    continue;
+                }
+
+                $this->collectForgedUploadRefErrors($node->getChildren(), $submitted, $original, $prefix, $errors);
+
+                continue;
+            }
+
+            if (! $node instanceof FileUpload) {
+                continue;
+            }
+
+            $name = $node->getName();
+            if (! array_key_exists($name, $submitted)) {
+                continue;
+            }
+
+            $fullPath = $this->joinPath($prefix, $name);
+            $value = $submitted[$name];
+            $existing = $original[$name] ?? null;
+
+            if ($this->uploadRefMatchesVerbatim($value, $existing)) {
+                continue;
+            }
+
+            if ($node->isMultiple() && is_array($value) && array_is_list($value)) {
+                $existingEntries = is_array($existing) && array_is_list($existing) ? $existing : [];
+                foreach ($value as $entry) {
+                    if ($this->matchesAnyOriginalUpload($entry, $existingEntries)) {
+                        continue;
+                    }
+                    if ($this->isForgedUploadRefObject($entry)) {
+                        $errors[$fullPath] = ['Invalid file reference submitted.'];
+                        break;
+                    }
+                }
+
+                continue;
+            }
+
+            if ($this->isForgedUploadRefObject($value)) {
+                $errors[$fullPath] = ['Invalid file reference submitted.'];
+            }
+        }
+    }
+
+    private function isForgedUploadRefObject(mixed $value): bool
+    {
+        if (! is_array($value) || array_is_list($value)) {
+            return false;
+        }
+
+        foreach (array_keys($value) as $key) {
+            if (in_array(strtolower((string) $key), ['disk', 'path', 'storedpath', 'stored_path'], true)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param  list<mixed>  $existingEntries
+     */
+    private function matchesAnyOriginalUpload(mixed $candidate, array $existingEntries): bool
+    {
+        foreach ($existingEntries as $existing) {
+            if ($this->uploadRefMatchesVerbatim($candidate, $existing)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function uploadRefMatchesVerbatim(mixed $candidate, mixed $existing): bool
+    {
+        if (! is_array($candidate) || ! is_array($existing)) {
+            return $candidate === $existing;
+        }
+
+        if (count($candidate) !== count($existing)) {
+            return false;
+        }
+
+        foreach ($candidate as $key => $value) {
+            if (! array_key_exists($key, $existing)) {
+                return false;
+            }
+
+            if (! $this->uploadRefMatchesVerbatim($value, $existing[$key])) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private function extractTempToken(mixed $value): ?string
     {
         if (is_string($value) && str_starts_with($value, 'tmp_')) {
             return $value;
         }
 
-        if (is_array($value) && isset($value['token']) && is_string($value['token']) && str_starts_with($value['token'], 'tmp_')) {
+        if (is_array($value) && ! array_is_list($value) && isset($value['token']) && is_string($value['token']) && str_starts_with($value['token'], 'tmp_')) {
+            if ($this->isForgedUploadRefObject($value)) {
+                return null;
+            }
+
             return $value['token'];
         }
 

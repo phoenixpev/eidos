@@ -14,6 +14,7 @@ use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\Exceptions\InvalidUploadTokenException;
 use Eidos\Forms\Exceptions\OptimisticLockException;
 use Eidos\Forms\Fields\FileUpload;
+use Eidos\Forms\Fields\PasswordInput;
 use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Http\Middleware\VerifyFormContextToken;
@@ -291,6 +292,16 @@ final class SubmissionEditController
         $newSchemaHash = $archive->ensure($form);
         $now = CarbonImmutable::now('UTC');
 
+        // Pre-resolve schema metadata outside the locked transaction (PERF-6).
+        $envelopesTable = $this->resolveEnvelopesTable();
+        $hasEnvelopesTable = Schema::connection($record->getConnectionName())->hasTable($envelopesTable);
+        $writeRevisions = $this->readBoolConfig('form-builder.submissions.edit.revisions', true);
+        $revisionsTable = $this->readStringConfig('form-builder.revisions.table', 'form_revisions');
+        $schemaBuilder = $connection->getSchemaBuilder();
+        $hasRevisionsTable = $writeRevisions && $schemaBuilder->hasTable($revisionsTable);
+        $hasRevisionSubmissionId = $hasRevisionsTable && $schemaBuilder->hasColumn($revisionsTable, 'submission_id');
+        $hasRevisionSchemaHash = $hasRevisionsTable && $schemaBuilder->hasColumn($revisionsTable, 'schema_hash');
+
         try {
             /** @var array{submission: FormSubmission, changes: array<string, array{old: mixed, new: mixed}>, wasChangesRequested: bool} $result */
             $result = $connection->transaction(function () use (
@@ -308,6 +319,12 @@ final class SubmissionEditController
                 $newSchemaHash,
                 $tenantId,
                 $now,
+                $envelopesTable,
+                $hasEnvelopesTable,
+                $revisionsTable,
+                $hasRevisionsTable,
+                $hasRevisionSubmissionId,
+                $hasRevisionSchemaHash,
             ): array {
                 $locked = FormSubmission::query()
                     ->withoutGlobalScope('tenant')
@@ -319,7 +336,12 @@ final class SubmissionEditController
                     throw new FormBuilderException('The requested submission could not be found.', FormErrorCode::RecordNotFound->value, 404);
                 }
 
-                $grant->assertValidFor($locked, $allowedStatuses, $this->hasActiveSigningEnvelope($locked), $now);
+                $grant->assertValidFor(
+                    $locked,
+                    $allowedStatuses,
+                    $this->hasActiveSigningEnvelope($locked, $envelopesTable, $hasEnvelopesTable),
+                    $now,
+                );
 
                 if ($locked->lock_version !== $expectedLockVersion) {
                     throw OptimisticLockException::forVersionMismatch($locked);
@@ -329,7 +351,7 @@ final class SubmissionEditController
                 /** @var array<string, mixed> $oldPayload */
                 $oldPayload = is_array($rawOld) ? $rawOld : [];
 
-                // Verify temp upload ownership for any newly submitted FileUpload tokens.
+                // Strictly allowlist FileUpload/ImageUpload values (verified tmp_<uuid> or exact existing value).
                 $this->verifySubmittedUploadOwnership(
                     nodes: $nodes,
                     oldData: $oldPayload,
@@ -348,11 +370,13 @@ final class SubmissionEditController
                 // Deep-merge only declared editable paths, keeping sibling keys and
                 // wildcard-aware canSee(false)/canEdit(false)/readonly/disabled fields intact.
                 $candidatePayload = $oldPayload;
+                $firstPassRoot = $this->narrowStringKeyedArray(array_replace($oldPayload, $expandedSubmitted));
                 $this->mergeEditableNodes(
                     nodes: $nodes,
                     oldData: $oldPayload,
                     submittedData: $expandedSubmitted,
                     mergedData: $candidatePayload,
+                    rootValues: $firstPassRoot,
                     authContext: $authContext,
                     extraProtectedPaths: $extraProtectedPaths,
                     prefix: null,
@@ -395,11 +419,13 @@ final class SubmissionEditController
                 // Re-apply allowlisted editable deep-merge from sanitized/validated output onto $oldPayload
                 // so removed historical keys and protected sibling/wildcard fields are preserved verbatim.
                 $mergedPayload = $oldPayload;
+                $validatedRoot = $this->narrowStringKeyedArray($validation['data']);
                 $this->mergeEditableNodes(
                     nodes: $nodes,
                     oldData: $oldPayload,
                     submittedData: $validation['data'],
                     mergedData: $mergedPayload,
+                    rootValues: $validatedRoot,
                     authContext: $authContext,
                     extraProtectedPaths: $extraProtectedPaths,
                     prefix: null,
@@ -408,18 +434,29 @@ final class SubmissionEditController
                 );
 
                 $normalizedMergedPayload = $this->narrowStringKeyedArray($mergedPayload);
+                $this->pruneExcludedValues($nodes, $normalizedMergedPayload, $normalizedMergedPayload, null);
 
                 $changes = StateDiffer::diff($oldPayload, $normalizedMergedPayload, $redactedPaths);
 
-                if ($this->readBoolConfig('form-builder.submissions.edit.revisions', true)) {
-                    $this->writeRevisionSnapshot($locked, $oldPayload, $changes, $context, $authContext['user'] instanceof Authenticatable ? $authContext['user'] : null, $now);
+                if ($hasRevisionsTable) {
+                    $this->writeRevisionSnapshot(
+                        submission: $locked,
+                        oldPayload: $oldPayload,
+                        changes: $changes,
+                        context: $context,
+                        actor: $authContext['user'] instanceof Authenticatable ? $authContext['user'] : null,
+                        now: $now,
+                        table: $revisionsTable,
+                        hasSubmissionId: $hasRevisionSubmissionId,
+                        hasSchemaHash: $hasRevisionSchemaHash,
+                    );
                 }
 
                 $indexResult = $this->indexer->buildIndex($nodes, $normalizedMergedPayload);
                 $wasChangesRequested = $locked->status === 'changes_requested';
 
                 $locked->forceFill([
-                    'payload' => $mergedPayload,
+                    'payload' => $normalizedMergedPayload,
                     'form_version' => $form->version(),
                     'schema_hash' => $newSchemaHash,
                     'index_data' => $indexResult['index_data'],
@@ -647,6 +684,7 @@ final class SubmissionEditController
      * @param  array<int|string, mixed>  $oldData
      * @param  array<int|string, mixed>  $submittedData
      * @param  array<int|string, mixed>  $mergedData
+     * @param  array<string, mixed>  $rootValues
      * @param  array<string, mixed>  $authContext
      * @param  list<string>  $extraProtectedPaths
      */
@@ -655,6 +693,7 @@ final class SubmissionEditController
         array $oldData,
         array $submittedData,
         array &$mergedData,
+        array $rootValues,
         array $authContext,
         array $extraProtectedPaths,
         ?string $prefix,
@@ -679,6 +718,26 @@ final class SubmissionEditController
                 $typeKey = $node->getTypeKey();
                 $dataKey = $node->getDataKey();
                 $oldRows = isset($oldData[$name]) && is_array($oldData[$name]) ? $oldData[$name] : [];
+
+                // Identify hidden (canSee=false) existing block rows BEFORE iterating submitted rows (SEC-017).
+                /** @var array<int|string, array<array-key, mixed>> $hiddenOldRows */
+                $hiddenOldRows = [];
+                foreach ($oldRows as $idx => $oldRow) {
+                    if (! is_array($oldRow)) {
+                        continue;
+                    }
+                    $oldBlockType = isset($oldRow[$typeKey]) && is_string($oldRow[$typeKey]) ? $oldRow[$typeKey] : null;
+                    if ($oldBlockType === null) {
+                        continue;
+                    }
+                    $oldBlock = $node->getBlock($oldBlockType);
+                    if ($oldBlock !== null && ! $oldBlock->canBeSeen($authContext)) {
+                        $hiddenOldRows[$idx] = $oldRow;
+                    }
+                }
+
+                /** @var array<int|string, true> $carriedHiddenIndices */
+                $carriedHiddenIndices = [];
                 $newRows = [];
 
                 foreach ($submittedData[$name] as $idx => $subRow) {
@@ -696,12 +755,16 @@ final class SubmissionEditController
                     if ($block === null || ! $block->canBeSeen($authContext)) {
                         if ($oldRow !== [] && ($oldRow[$typeKey] ?? null) === $blockType) {
                             $newRows[] = $oldRow;
+                            if (array_key_exists($idx, $hiddenOldRows)) {
+                                $carriedHiddenIndices[$idx] = true;
+                            }
                         }
 
                         continue;
                     }
 
-                    $oldBlockData = isset($oldRow[$dataKey]) && is_array($oldRow[$dataKey]) && ($oldRow[$typeKey] ?? null) === $blockType
+                    $sameTypeAsOld = ($oldRow[$typeKey] ?? null) === $blockType;
+                    $oldBlockData = $sameTypeAsOld && isset($oldRow[$dataKey]) && is_array($oldRow[$dataKey])
                         ? $oldRow[$dataKey]
                         : [];
                     $subBlockData = isset($subRow[$dataKey]) && is_array($subRow[$dataKey])
@@ -714,6 +777,7 @@ final class SubmissionEditController
                         oldData: $oldBlockData,
                         submittedData: $subBlockData,
                         mergedData: $mergedBlockData,
+                        rootValues: $rootValues,
                         authContext: $authContext,
                         extraProtectedPaths: $extraProtectedPaths,
                         prefix: "{$fullPath}.{$blockType}.{$dataKey}",
@@ -721,24 +785,17 @@ final class SubmissionEditController
                         ancestorCannotEdit: false,
                     );
 
-                    $rowOut = $oldRow;
+                    // Never copy a hidden/different-type old row's array into a visible block replacement (SEC-017).
+                    $rowOut = $sameTypeAsOld ? $oldRow : [];
                     $rowOut[$typeKey] = $blockType;
                     $rowOut[$dataKey] = $mergedBlockData;
                     $newRows[] = $rowOut;
                 }
 
-                // Preserve any hidden block rows that existed in the stored submission.
-                foreach ($oldRows as $idx => $oldRow) {
-                    if (! is_array($oldRow) || array_key_exists($idx, $submittedData[$name])) {
-                        continue;
-                    }
-                    $oldBlockType = isset($oldRow[$typeKey]) && is_string($oldRow[$typeKey]) ? $oldRow[$typeKey] : null;
-                    if ($oldBlockType === null) {
-                        continue;
-                    }
-                    $block = $node->getBlock($oldBlockType);
-                    if ($block !== null && ! $block->canBeSeen($authContext)) {
-                        $newRows[] = $oldRow;
+                // Unconditionally preserve every hidden old row not already carried verbatim into $newRows (SEC-017).
+                foreach ($hiddenOldRows as $idx => $hiddenRow) {
+                    if (! isset($carriedHiddenIndices[$idx])) {
+                        $newRows[] = $hiddenRow;
                     }
                 }
 
@@ -775,6 +832,7 @@ final class SubmissionEditController
                         oldData: $oldRow,
                         submittedData: $subRow,
                         mergedData: $mergedRow,
+                        rootValues: $rootValues,
                         authContext: $authContext,
                         extraProtectedPaths: $extraProtectedPaths,
                         prefix: "{$fullPath}.*",
@@ -810,6 +868,7 @@ final class SubmissionEditController
                         oldData: $oldChild,
                         submittedData: $submittedData[$groupPrefix],
                         mergedData: $mergedChild,
+                        rootValues: $rootValues,
                         authContext: $authContext,
                         extraProtectedPaths: $extraProtectedPaths,
                         prefix: $fullPath,
@@ -831,6 +890,7 @@ final class SubmissionEditController
                     oldData: $oldData,
                     submittedData: $submittedData,
                     mergedData: $mergedData,
+                    rootValues: $rootValues,
                     authContext: $authContext,
                     extraProtectedPaths: $extraProtectedPaths,
                     prefix: $prefix,
@@ -849,13 +909,128 @@ final class SubmissionEditController
             $fullPath = CapabilityAllowlistCollector::joinPath($prefix, $name);
             $isReadonly = method_exists($node, 'isReadonly') && $node->isReadonly();
             $isDisabled = method_exists($node, 'isDisabled') && $node->isDisabled();
+            $excludedFromStore = $node instanceof PasswordInput
+                || (method_exists($node, 'isExcludedFromSubmissionStore') && $node->isExcludedFromSubmissionStore() === true)
+                || ! $node->shouldSave($rootValues);
 
-            if ($cannotSee || $cannotEdit || $isReadonly || $isDisabled || $this->isProtectedPath($fullPath, $extraProtectedPaths)) {
+            if ($cannotSee || $cannotEdit || $isReadonly || $isDisabled || $excludedFromStore || $this->isProtectedPath($fullPath, $extraProtectedPaths)) {
                 continue;
             }
 
             if (array_key_exists($name, $submittedData)) {
                 $mergedData[$name] = $submittedData[$name];
+            }
+        }
+    }
+
+    /**
+     * Prune PasswordInput, explicitly excluded fields, and shouldSave(false) values before persistence (SEC-016).
+     *
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $rootValues
+     * @param  array<string, mixed>  $targetValues
+     */
+    private function pruneExcludedValues(
+        array $nodes,
+        array $rootValues,
+        array &$targetValues,
+        ?string $prefix,
+    ): void {
+        foreach ($nodes as $node) {
+            if ($node instanceof BlockBuilder) {
+                $containerPath = CapabilityAllowlistCollector::joinPath($prefix, $node->getName());
+                $rows = PathResolver::get($targetValues, $containerPath);
+                if (! is_array($rows)) {
+                    continue;
+                }
+
+                $typeKey = $node->getTypeKey();
+                $dataKey = $node->getDataKey();
+
+                foreach ($rows as $rowIndex => $row) {
+                    if (! is_array($row)) {
+                        continue;
+                    }
+
+                    $rowType = $row[$typeKey] ?? null;
+                    if (! is_string($rowType)) {
+                        continue;
+                    }
+
+                    $block = $node->getBlock($rowType);
+                    $rowData = $row[$dataKey] ?? null;
+                    if ($block === null || ! is_array($rowData)) {
+                        continue;
+                    }
+
+                    /** @var array<string, mixed> $rowData */
+                    $this->pruneExcludedValues($block->getSchema(), $rootValues, $rowData, null);
+                    $row[$dataKey] = $rowData;
+                    $rows[$rowIndex] = $row;
+                }
+
+                PathResolver::set($targetValues, $containerPath, $rows);
+
+                continue;
+            }
+
+            if ($node instanceof Repeater) {
+                $containerPath = CapabilityAllowlistCollector::joinPath($prefix, $node->getName());
+                $rows = PathResolver::get($targetValues, $containerPath);
+                if (! is_array($rows)) {
+                    continue;
+                }
+
+                $repeaterChildren = [...$node->getChildren(), ...$node->getPivotSchema()];
+
+                foreach ($rows as $rowIndex => $row) {
+                    if (! is_array($row)) {
+                        continue;
+                    }
+
+                    /** @var array<string, mixed> $row */
+                    $this->pruneExcludedValues($repeaterChildren, $rootValues, $row, null);
+                    $rows[$rowIndex] = $row;
+                }
+
+                PathResolver::set($targetValues, $containerPath, $rows);
+
+                continue;
+            }
+
+            if ($node instanceof ContainerContract) {
+                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
+                    ? CapabilityAllowlistCollector::joinPath($prefix, $groupPrefix)
+                    : $prefix;
+
+                $this->pruneExcludedValues($node->getChildren(), $rootValues, $targetValues, $nextPrefix);
+
+                continue;
+            }
+
+            if (! $node instanceof FieldContract) {
+                continue;
+            }
+
+            $path = CapabilityAllowlistCollector::joinPath($prefix, $node->getName());
+            if ($path === '') {
+                continue;
+            }
+
+            $excludedByFlag = method_exists($node, 'isExcludedFromSubmissionStore')
+                && $node->isExcludedFromSubmissionStore() === true;
+
+            if (
+                $node instanceof PasswordInput
+                || $excludedByFlag
+                || ! $node->shouldSave($rootValues)
+            ) {
+                if (str_contains($path, '*')) {
+                    $targetValues = PathResolver::forgetAtPaths($targetValues, [$path]);
+                } else {
+                    PathResolver::forget($targetValues, $path);
+                }
             }
         }
     }
@@ -1044,16 +1219,15 @@ final class SubmissionEditController
                 continue;
             }
 
-            $newTokens = [];
-            $existingTokens = [];
-            $this->extractTempUploadTokens($submittedData[$name], $newTokens);
-            $this->extractTempUploadTokens($oldData[$name] ?? null, $existingTokens);
-            $existingLookup = array_fill_keys($existingTokens, true);
-
-            $tokensToVerify = array_values(array_filter(
-                array_unique($newTokens),
-                static fn (string $token): bool => ! isset($existingLookup[$token]),
-            ));
+            $tokensToVerify = [];
+            $this->collectStrictSubmittedUploadTokens(
+                value: $submittedData[$name],
+                existingValue: $oldData[$name] ?? null,
+                multiple: $node->isMultiple(),
+                fieldPath: $fullPath,
+                tokens: $tokensToVerify,
+            );
+            $tokensToVerify = array_values(array_unique($tokensToVerify));
 
             if ($tokensToVerify === []) {
                 continue;
@@ -1076,7 +1250,7 @@ final class SubmissionEditController
                 }
 
                 $storedField = is_string($meta['fieldPath'] ?? null) ? $meta['fieldPath'] : '';
-                if ($storedField !== '' && $storedField !== $fieldTracking && $storedField !== $fullPath) {
+                if ($storedField === '' || (! hash_equals($fieldTracking, $storedField) && ! hash_equals($fullPath, $storedField))) {
                     throw new FormBuilderException(
                         'The uploaded file does not match this field.',
                         FormErrorCode::ValidationFailed->value,
@@ -1089,29 +1263,126 @@ final class SubmissionEditController
     }
 
     /**
+     * Strictly allowlist every non-null/non-empty value for a FileUpload/ImageUpload field (SEC-014):
+     * only verified `tmp_<uuid>` strings (or `['token' => 'tmp_<uuid>']` without `disk`/`path` keys)
+     * or exact verbatim matches against `$existingValue` are permitted.
+     *
      * @param  list<string>  $tokens
      */
-    private function extractTempUploadTokens(mixed $value, array &$tokens): void
-    {
-        if (is_string($value)) {
-            if (preg_match('/\Atmp_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/i', $value) === 1) {
-                $tokens[] = $value;
+    private function collectStrictSubmittedUploadTokens(
+        mixed $value,
+        mixed $existingValue,
+        bool $multiple,
+        string $fieldPath,
+        array &$tokens,
+    ): void {
+        if ($value === null || $value === '' || $value === []) {
+            return;
+        }
+
+        if ($this->uploadValuesMatchVerbatim($value, $existingValue)) {
+            return;
+        }
+
+        $existingEntries = $multiple && is_array($existingValue) && array_is_list($existingValue)
+            ? $existingValue
+            : [];
+
+        if ($multiple && is_array($value) && array_is_list($value)) {
+            foreach ($value as $entry) {
+                if ($entry === null || $entry === '' || $entry === []) {
+                    continue;
+                }
+
+                if ($this->matchesAnyUploadEntryVerbatim($entry, $existingEntries)) {
+                    continue;
+                }
+
+                $tokens[] = $this->extractStrictUploadTokenOrFail($entry, $fieldPath);
             }
 
             return;
         }
 
-        if (is_array($value)) {
-            if (isset($value['token']) && is_string($value['token'])) {
-                $this->extractTempUploadTokens($value['token'], $tokens);
+        if ($this->matchesAnyUploadEntryVerbatim($value, $existingEntries)) {
+            return;
+        }
+
+        $tokens[] = $this->extractStrictUploadTokenOrFail($value, $fieldPath);
+    }
+
+    private function extractStrictUploadTokenOrFail(mixed $entry, string $fieldPath): string
+    {
+        if (is_string($entry)) {
+            if (preg_match('/\Atmp_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/i', $entry) === 1) {
+                return $entry;
             }
 
-            foreach ($value as $entry) {
-                if (is_string($entry) || is_array($entry)) {
-                    $this->extractTempUploadTokens($entry, $tokens);
+            throw $this->invalidUploadReferenceException($fieldPath);
+        }
+
+        if (is_array($entry) && ! array_is_list($entry)) {
+            foreach (array_keys($entry) as $key) {
+                $normalizedKey = strtolower((string) $key);
+                if (in_array($normalizedKey, ['disk', 'path', 'storedpath', 'stored_path'], true)) {
+                    throw $this->invalidUploadReferenceException($fieldPath);
                 }
             }
+
+            $token = $entry['token'] ?? null;
+            if (is_string($token) && preg_match('/\Atmp_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/i', $token) === 1) {
+                return $token;
+            }
         }
+
+        throw $this->invalidUploadReferenceException($fieldPath);
+    }
+
+    /**
+     * @param  list<mixed>  $existingEntries
+     */
+    private function matchesAnyUploadEntryVerbatim(mixed $candidate, array $existingEntries): bool
+    {
+        foreach ($existingEntries as $existing) {
+            if ($this->uploadValuesMatchVerbatim($candidate, $existing)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function uploadValuesMatchVerbatim(mixed $candidate, mixed $existing): bool
+    {
+        if (! is_array($candidate) || ! is_array($existing)) {
+            return $candidate === $existing;
+        }
+
+        if (count($candidate) !== count($existing)) {
+            return false;
+        }
+
+        foreach ($candidate as $key => $value) {
+            if (! array_key_exists($key, $existing)) {
+                return false;
+            }
+
+            if (! $this->uploadValuesMatchVerbatim($value, $existing[$key])) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private function invalidUploadReferenceException(string $fieldPath): FormBuilderException
+    {
+        return new FormBuilderException(
+            'Only verified temporary upload tokens or unchanged existing files may be submitted.',
+            FormErrorCode::ValidationFailed->value,
+            422,
+            details: ['errors' => [$fieldPath => ['Invalid file reference submitted.']]],
+        );
     }
 
     /**
@@ -1146,15 +1417,11 @@ final class SubmissionEditController
         ContextTokenPayload $context,
         ?Authenticatable $actor,
         CarbonImmutable $now,
+        string $table,
+        bool $hasSubmissionId,
+        bool $hasSchemaHash,
     ): void {
-        $table = $this->readStringConfig('form-builder.revisions.table', 'form_revisions');
         $connection = $submission->getConnection();
-        $schema = $connection->getSchemaBuilder();
-        if (! $schema->hasTable($table)) {
-            return;
-        }
-
-        $hasSubmissionId = $schema->hasColumn($table, 'submission_id');
         $maxQuery = $connection->table($table)->where('form_key', $submission->form_key);
         if ($hasSubmissionId) {
             $maxQuery->where('submission_id', $submission->id);
@@ -1189,7 +1456,7 @@ final class SubmissionEditController
         if ($hasSubmissionId) {
             $row['submission_id'] = $submission->id;
         }
-        if ($schema->hasColumn($table, 'schema_hash')) {
+        if ($hasSchemaHash) {
             $row['schema_hash'] = $submission->schema_hash;
         }
 
@@ -1207,16 +1474,26 @@ final class SubmissionEditController
         $form->handleEdit($values, $submission, $changes);
     }
 
-    private function hasActiveSigningEnvelope(FormSubmission $submission): bool
+    private function resolveEnvelopesTable(): string
     {
         $fallback = $this->readStringConfig('form-builder.signing.envelopes_table', 'form_signing_envelopes');
-        $table = $this->readStringConfig('form-builder.signing.tables.envelopes', $fallback);
-        if (! Schema::connection($submission->getConnectionName())->hasTable($table)) {
+
+        return $this->readStringConfig('form-builder.signing.tables.envelopes', $fallback);
+    }
+
+    private function hasActiveSigningEnvelope(
+        FormSubmission $submission,
+        ?string $table = null,
+        ?bool $tableExists = null,
+    ): bool {
+        $resolvedTable = $table ?? $this->resolveEnvelopesTable();
+        $exists = $tableExists ?? Schema::connection($submission->getConnectionName())->hasTable($resolvedTable);
+        if (! $exists) {
             return false;
         }
 
         return DB::connection($submission->getConnectionName())
-            ->table($table)
+            ->table($resolvedTable)
             ->where('submission_id', $submission->id)
             ->whereIn('status', ['pending', 'in_progress'])
             ->exists();
