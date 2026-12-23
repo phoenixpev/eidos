@@ -10,6 +10,7 @@ use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
+use Eidos\Forms\Models\FormUploadSession;
 use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\ContextTokenPayload;
 use Eidos\Forms\Support\FormErrorCode;
@@ -19,6 +20,7 @@ use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Route;
+use Illuminate\Support\Facades\Schema;
 use ReflectionClass;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -72,6 +74,20 @@ final class VerifyFormContextToken
                     request: $request,
                     reportPreviewReadOnly: true,
                 );
+            } elseif ($purpose === 'resumable_existing') {
+                $payload = ContextSigner::verifyForResumableExisting(
+                    token: $token,
+                    request: $request,
+                    expectedFormKey: $formKey,
+                    expectedTenantId: $expectedTenantId,
+                );
+
+                if (
+                    $payload->expiresAt < CarbonImmutable::now('UTC')->getTimestamp()
+                    && ! $this->matchesExistingResumableSession($request, $formKey, $payload)
+                ) {
+                    return $this->contextExpiredResponse();
+                }
             } else {
                 $payload = ContextSigner::verify(
                     token: $token,
@@ -286,5 +302,49 @@ final class VerifyFormContextToken
         return CarbonImmutable::now('UTC')
             ->addMinutes($minutes)
             ->toIso8601ZuluString();
+    }
+
+    private function matchesExistingResumableSession(Request $request, string $formKey, ContextTokenPayload $payload): bool
+    {
+        $sessionId = $request->route('id') ?? $request->route('session');
+        if (! is_string($sessionId) || $sessionId === '') {
+            return false;
+        }
+
+        $table = FormUploadSession::configuredTable();
+        if (! Schema::hasTable($table)) {
+            return false;
+        }
+
+        $normalizedTenant = TenantContext::normalize($payload->tenantId);
+        $ownerKeyHash = hash('sha256', $payload->ownerKey);
+        $contextIdempotencyHash = hash('sha256', $payload->idempotencyKey);
+
+        $query = FormUploadSession::query()
+            ->whereKey($sessionId)
+            ->where('form_key', $formKey)
+            ->where('owner_key_hash', $ownerKeyHash)
+            ->where('context_idempotency_hash', $contextIdempotencyHash)
+            ->where('expires_at', '>', CarbonImmutable::now('UTC'));
+
+        if ($normalizedTenant === null) {
+            $query->whereNull('tenant_id');
+        } else {
+            $query->where('tenant_id', $normalizedTenant);
+        }
+
+        /** @var FormUploadSession|null $session */
+        $session = $query->first();
+        if (! $session instanceof FormUploadSession) {
+            return false;
+        }
+
+        $tenantMatches = $normalizedTenant === null
+            ? $session->tenant_id === null
+            : ($session->tenant_id !== null && hash_equals($normalizedTenant, $session->tenant_id));
+
+        return $tenantMatches
+            && hash_equals($ownerKeyHash, $session->owner_key_hash)
+            && hash_equals($contextIdempotencyHash, $session->context_idempotency_hash);
     }
 }

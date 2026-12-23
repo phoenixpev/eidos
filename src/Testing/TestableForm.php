@@ -129,6 +129,7 @@ use Illuminate\Support\Testing\Fakes\QueueFake;
 use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use PHPUnit\Framework\Assert;
+use PHPUnit\Framework\AssertionFailedError;
 use ReflectionObject;
 use RuntimeException;
 use Symfony\Component\HttpFoundation\Response;
@@ -4314,5 +4315,142 @@ final class TestableForm
         $disks = $this->container->make('config')->get('filesystems.disks');
 
         return is_array($disks) && array_key_exists($disk, $disks) && is_array($disks[$disk]);
+    }
+
+    /**
+     * Assert that the form serialized schema exposes zero quiz answer keys, penalties, feedback, or explanations.
+     */
+    public function assertSchemaOmitsQuizSecrets(?Request $request = null): self
+    {
+        $props = $this->form()->toInertiaProps($request ?? $this->buildRequest('GET'));
+        $schema = $props['schema'] ?? [];
+        $forbidden = ['correct', 'correctAnswer', 'correct_answer', 'penalty', 'feedback', 'explanation', 'grader', 'questionGrader', 'answerKey', 'scoreFormula'];
+
+        $stack = is_array($schema) ? $schema : [];
+        while ($stack !== []) {
+            $node = array_pop($stack);
+            if (! is_array($node)) {
+                continue;
+            }
+            foreach ($forbidden as $key) {
+                if (array_key_exists($key, $node)) {
+                    throw new AssertionFailedError("Serialized schema leaked forbidden quiz key [{$key}].");
+                }
+            }
+            foreach (['props', 'quiz'] as $nested) {
+                if (isset($node[$nested]) && is_array($node[$nested])) {
+                    foreach ($forbidden as $key) {
+                        if (array_key_exists($key, $node[$nested])) {
+                            throw new AssertionFailedError("Serialized schema leaked forbidden quiz key [{$nested}.{$key}].");
+                        }
+                    }
+                }
+            }
+            if (isset($node['options']) && is_array($node['options'])) {
+                foreach ($node['options'] as $opt) {
+                    if (is_array($opt)) {
+                        foreach (['correct', 'penalty', 'feedback', 'explanation'] as $optKey) {
+                            if (array_key_exists($optKey, $opt)) {
+                                throw new AssertionFailedError("Serialized option leaked forbidden quiz key [{$optKey}].");
+                            }
+                        }
+                    }
+                }
+            }
+            if (isset($node['children']) && is_array($node['children'])) {
+                foreach ($node['children'] as $child) {
+                    $stack[] = $child;
+                }
+            }
+        }
+
+        return $this;
+    }
+
+    /**
+     * Assert that a field in the serialized schema contains the expected Wave 4E property key.
+     */
+    public function assertFieldSchemaHas(string $fieldPath, string $key, ?Request $request = null): self
+    {
+        $props = $this->form()->toInertiaProps($request ?? $this->buildRequest('GET'));
+        $schema = $props['schema'] ?? [];
+        $found = $this->findSerializedField(is_array($schema) ? $schema : [], $fieldPath);
+
+        if ($found === null) {
+            throw new AssertionFailedError("Field [{$fieldPath}] was not found in serialized schema.");
+        }
+
+        $exists = array_key_exists($key, $found)
+            || (isset($found['props']) && is_array($found['props']) && array_key_exists($key, $found['props']));
+
+        if (! $exists) {
+            throw new AssertionFailedError("Field [{$fieldPath}] serialized schema does not contain [{$key}].");
+        }
+
+        return $this;
+    }
+
+    /**
+     * Assert that the form has the configured quiz, timer, or randomization config.
+     */
+    public function assertHasQuizConfig(): self
+    {
+        if ($this->form()->getConfig()->getQuizConfig() === null) {
+            throw new AssertionFailedError('Expected form to define a quiz() configuration.');
+        }
+
+        return $this;
+    }
+
+    public function assertHasTimerConfig(): self
+    {
+        if ($this->form()->getConfig()->getTimerConfig() === null) {
+            throw new AssertionFailedError('Expected form to define a timeLimit() configuration.');
+        }
+
+        return $this;
+    }
+
+    public function assertHasRandomizationConfig(): self
+    {
+        if ($this->form()->getConfig()->getRandomizationConfig() === null) {
+            throw new AssertionFailedError('Expected form to define a randomization() configuration.');
+        }
+
+        return $this;
+    }
+
+    public function assertHasCapacityField(string $fieldPath): self
+    {
+        $field = $this->findRawField($this->form()->resolvedSchema(), $fieldPath, null);
+        if (! $field instanceof AbstractOptionField || ! $field->hasCapacity()) {
+            throw new AssertionFailedError("Expected field [{$fieldPath}] to be an option field with capacity configured.");
+        }
+
+        return $this;
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $nodes
+     * @return array<string, mixed>|null
+     */
+    private function findSerializedField(array $nodes, string $fieldPath): ?array
+    {
+        foreach ($nodes as $node) {
+            if (! is_array($node)) {
+                continue;
+            }
+            if (($node['path'] ?? null) === $fieldPath || ($node['name'] ?? null) === $fieldPath) {
+                return $node;
+            }
+            if (isset($node['children']) && is_array($node['children'])) {
+                $nested = $this->findSerializedField($node['children'], $fieldPath);
+                if ($nested !== null) {
+                    return $nested;
+                }
+            }
+        }
+
+        return null;
     }
 }

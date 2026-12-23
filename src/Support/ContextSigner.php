@@ -208,6 +208,50 @@ final class ContextSigner
     }
 
     /**
+     * Verify a context token for continuing an existing resumable upload session.
+     *
+     * Tolerates expired `expiresAt` ONLY for authentic `purpose === 'form'`, non-preview,
+     * non-locked tokens whose owner binding (including guest links) and tenant match.
+     */
+    public static function verifyForResumableExisting(
+        string $token,
+        Request $request,
+        string $expectedFormKey,
+        int|string|null $expectedTenantId = null,
+    ): ContextTokenPayload {
+        $payload = self::decodeTokenPayload($token);
+        self::validateBasePayload($payload, $expectedFormKey, $expectedTenantId, enforceExpiry: false);
+
+        if ($payload->purpose === 'preview') {
+            throw new InvalidContextTokenException(
+                'Preview tokens are read-only and cannot access this endpoint.',
+                errorCode: FormErrorCode::PreviewTokenReadOnly->value,
+                statusCode: 403,
+            );
+        }
+
+        if ($payload->purpose !== 'form') {
+            throw new InvalidContextTokenException('The form context token purpose is not valid for this endpoint.');
+        }
+
+        if ($payload->locked) {
+            throw new InvalidContextTokenException(
+                'This form is currently locked.',
+                errorCode: FormErrorCode::AccessLocked->value,
+                statusCode: 403,
+            );
+        }
+
+        if (str_starts_with($payload->ownerKey, self::GUEST_LINK_PREFIX)) {
+            self::assertGuestLinkBinding($payload, $request, $expectedFormKey, $expectedTenantId, allowConsumedGuestLink: false);
+        } elseif (! hash_equals($payload->ownerKey, self::resolveOwnerKey($request))) {
+            throw new InvalidContextTokenException('The form context token does not match the current user or session.');
+        }
+
+        return $payload;
+    }
+
+    /**
      * Strictly verify an encrypted guest link URL token (`purpose === 'guest'`).
      */
     public static function verifyGuestToken(

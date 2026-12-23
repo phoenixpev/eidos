@@ -103,6 +103,18 @@ return [
                 'chunk_bytes' => 65536,
                 'stream_max_length' => 104857600,
             ],
+            'virustotal' => [
+                'api_key' => env('FORM_BUILDER_VIRUSTOTAL_API_KEY'),
+                'base_url' => env('FORM_BUILDER_VIRUSTOTAL_BASE_URL', 'https://www.virustotal.com/api/v3'),
+                'upload_unknown' => false,
+                'timeout_seconds' => 10,
+                'connect_timeout_seconds' => 3,
+                'max_upload_bytes' => 32 * 1024 * 1024,
+            ],
+            'stack' => [
+                'drivers' => ['clamav'],
+                'strategy' => 'any_infected',
+            ],
         ],
     ],
 
@@ -173,6 +185,14 @@ return [
             'unsubscribe' => '30,1',
             'integrations-admin' => '60,1',
             'conditions' => '60,1',
+            'address' => '60,1',
+            'geocode' => '30,1',
+            'payments' => '10,1',
+            'payment-return' => '30,1',
+            'upload-chunks' => '600,1',
+            'capacity' => '30,1',
+            'quiz' => '30,1',
+            'timer' => '30,1',
         ],
     ],
 
@@ -819,6 +839,191 @@ return [
                 'view' => 'form-builder.analytics.view',
                 'export' => 'form-builder.analytics.export',
             ],
+        ],
+    ],
+
+    // Wave 4E: E07 Additional Fields
+    'enums' => [
+        'filament_interop' => true,
+        'label_lang_prefix' => 'forms.enums',
+    ],
+
+    'option_providers' => [
+        'default_per_page' => 25,
+        'max_per_page' => 100,
+    ],
+
+    'phone' => [
+        'default_country' => env('FORM_BUILDER_PHONE_DEFAULT_COUNTRY', 'GB'),
+    ],
+
+    'tree_select' => [
+        'max_static_nodes' => 1000,
+    ],
+
+    'address_lookup' => [
+        'default' => env('FORM_BUILDER_ADDRESS_DRIVER', 'null'),
+        'drivers' => [
+            'google_places' => [
+                'api_key' => env('FORM_BUILDER_GOOGLE_PLACES_API_KEY'),
+                'base_url' => 'https://places.googleapis.com/v1',
+                'timeout_seconds' => 5,
+            ],
+            'loqate' => [
+                'api_key' => env('FORM_BUILDER_LOQATE_API_KEY'),
+                'base_url' => 'https://api.addressy.com/Capture/Interactive',
+                'timeout_seconds' => 5,
+            ],
+            'null' => [],
+        ],
+    ],
+
+    'location' => [
+        'geocoder' => env('FORM_BUILDER_GEOCODER_DRIVER', 'null'),
+        'drivers' => [
+            'google' => [
+                'api_key' => env('FORM_BUILDER_GOOGLE_MAPS_API_KEY'),
+                'base_url' => 'https://maps.googleapis.com/maps/api/geocode/json',
+                'timeout_seconds' => 5,
+            ],
+            'nominatim' => [
+                'base_url' => env('FORM_BUILDER_NOMINATIM_URL', 'https://nominatim.openstreetmap.org'),
+                'user_agent' => env('FORM_BUILDER_NOMINATIM_USER_AGENT'),
+                'timeout_seconds' => 5,
+            ],
+            'null' => [],
+        ],
+    ],
+
+    'payments' => [
+        'default' => env('FORM_BUILDER_PAYMENT_DRIVER', 'stripe'),
+        'currency' => env('FORM_BUILDER_PAYMENT_CURRENCY', 'gbp'),
+        'allowed_currencies' => [],
+        'allow_redirect_methods' => false,
+        'webhook_path' => 'webhooks/payments/{gateway}',
+        'webhook_middleware' => [],
+        'webhook_secrets' => [],
+        'webhook_tolerance_seconds' => 300,
+        'intent_lock_seconds' => 10,
+        'orphan_after_minutes' => 30,
+        'orphan_action' => 'event',
+        'queue' => env('FORM_BUILDER_PAYMENTS_QUEUE'),
+        'tables' => [
+            'payments' => 'form_payments',
+            'events' => 'form_payment_events',
+        ],
+        'drivers' => [
+            'stripe' => [
+                'secret_key' => env('STRIPE_SECRET'),
+                'publishable_key' => env('STRIPE_KEY'),
+                'api_version' => env('FORM_BUILDER_STRIPE_API_VERSION', '2024-12-18.acacia'),
+                'timeout_seconds' => 10,
+            ],
+        ],
+    ],
+
+    'code_editor' => [
+        'max_json_depth' => 32,
+        'max_bytes' => 131_072,
+    ],
+
+    'calendar_units' => [
+        'default_first_day_of_week' => 1,
+    ],
+
+    'recurrence' => [
+        'max_rule_length' => 1000,
+        'max_exdates' => 100,
+        'max_expansion_ms' => 45,
+    ],
+
+    'units' => [
+        'registry_path' => null,
+    ],
+
+    // Wave 4E: E08 Resumable Media, Capture & Annotation
+    'resumable_uploads' => [
+        'enabled' => false,
+        'table' => 'form_upload_sessions',
+        'session_ttl_hours' => 24,
+        'max_active_sessions_per_owner' => 10,
+        'finalize_sync_max_bytes' => 52_428_800,
+        'tus' => [
+            'staging_disk' => env('FORM_BUILDER_TUS_DISK', 'local'),
+            'staging_directory' => 'form-builder/tus',
+            'chunk_size' => 5 * 1024 * 1024,
+            'max_size' => 5 * 1024 * 1024 * 1024,
+            'checksum_algorithms' => ['sha256'],
+        ],
+        's3_multipart' => [
+            'disk' => env('FORM_BUILDER_S3_MULTIPART_DISK', 's3'),
+            'part_size' => 8 * 1024 * 1024,
+            'max_parts_per_presign_request' => 50,
+            'presign_ttl_seconds' => 900,
+            'checksum_algorithm' => 'SHA256',
+        ],
+    ],
+
+    'media_capture' => [
+        'ffprobe_binary' => env('FORM_BUILDER_FFPROBE_BINARY', 'ffprobe'),
+        'ffmpeg_binary' => env('FORM_BUILDER_FFMPEG_BINARY', 'ffmpeg'),
+        'transcoder' => env('FORM_BUILDER_TRANSCODER_DRIVER', 'null'),
+        'duration_tolerance_seconds' => 1.0,
+    ],
+
+    'image_annotation' => [
+        'driver' => env('FORM_BUILDER_ANNOTATION_DRIVER', 'gd'),
+        'renderer' => env('FORM_BUILDER_ANNOTATION_RENDERER', 'gd'),
+        'font_path' => env('FORM_BUILDER_ANNOTATION_FONT_PATH'),
+        'default_format' => 'image/webp',
+        'default_quality' => 0.9,
+        'max_pixels' => 50_000_000,
+        'max_dimension' => 16_384,
+        'max_blur_pixels' => 25_000_000,
+        'max_shapes' => 100,
+    ],
+
+    // Wave 4E: E09 Surveys, Quizzes, Capacity, Timers, Randomization & Presets
+    'choice' => [
+        'other' => [
+            'path_suffix' => '_other',
+            'max_length' => 255,
+            'required' => true,
+        ],
+    ],
+
+    'capacity' => [
+        'driver' => env('FORM_BUILDER_CAPACITY_DRIVER', 'database'),
+        'pools_table' => 'form_capacity_pools',
+        'claims_table' => 'form_capacity_claims',
+        'hold_minutes' => 10,
+        'show_remaining_below' => 5,
+        'broadcast' => false,
+        'release_on' => ['rejected', 'withdrawn', 'deleted'],
+    ],
+
+    'quiz' => [
+        'attempts_table' => 'form_quiz_attempts',
+        'default_reveal' => 'never',
+        'retention_days' => 365,
+    ],
+
+    'timers' => [
+        'table' => 'form_timed_sessions',
+        'enforce_wcag_extend' => true,
+        'extend_prompt_seconds' => 30,
+        'grace_seconds' => 30,
+        'warn_at' => [300, 60],
+    ],
+
+    'randomization' => [
+        'default_seed_source' => 'per_respondent',
+    ],
+
+    'presets' => [
+        'scales' => [
+            'stack_breakpoint' => 'sm',
+            'nps_colorize' => false,
         ],
     ],
 ];

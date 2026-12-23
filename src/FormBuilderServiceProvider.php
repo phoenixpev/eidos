@@ -6,6 +6,7 @@ namespace Eidos\Forms;
 
 use Eidos\Forms\Access\InvitationManager;
 use Eidos\Forms\Access\OnePerEmailConstraint;
+use Eidos\Forms\Address\AddressProviderManager;
 use Eidos\Forms\Availability\AvailabilityGuard;
 use Eidos\Forms\BotDetection\BotCircuitBreaker;
 use Eidos\Forms\BotDetection\BotDetectionGuard;
@@ -13,6 +14,9 @@ use Eidos\Forms\BotDetection\BotDetectionStack;
 use Eidos\Forms\BotDetection\BotStatsRecorder;
 use Eidos\Forms\Broadcasting\PresenceChannelAuthorizer;
 use Eidos\Forms\Caching\SchemaCache;
+use Eidos\Forms\Capacity\CapacityManager;
+use Eidos\Forms\Capacity\CapacityService;
+use Eidos\Forms\Capacity\Listeners\ReleaseCapacityOnSubmissionStatus;
 use Eidos\Forms\Collaboration\DraftHandoffStore;
 use Eidos\Forms\Collaboration\ReviewCommentStore;
 use Eidos\Forms\Commands\ApplyRetentionCommand;
@@ -22,6 +26,7 @@ use Eidos\Forms\Commands\CheckBotDetectionCommand;
 use Eidos\Forms\Commands\CheckFormsCommand;
 use Eidos\Forms\Commands\EngineEvalCommand;
 use Eidos\Forms\Commands\EngineRegistryCommand;
+use Eidos\Forms\Commands\ExpireTimersCommand;
 use Eidos\Forms\Commands\ExportSchemaCommand;
 use Eidos\Forms\Commands\GenerateTypesCommand;
 use Eidos\Forms\Commands\HashPasswordCommand;
@@ -38,6 +43,7 @@ use Eidos\Forms\Commands\PruneBotStatsCommand;
 use Eidos\Forms\Commands\PruneDestinationsCommand;
 use Eidos\Forms\Commands\PruneDraftsCommand;
 use Eidos\Forms\Commands\PruneNotificationLogsCommand;
+use Eidos\Forms\Commands\PruneQuizAttemptsCommand;
 use Eidos\Forms\Commands\PruneSchemaVersionsCommand;
 use Eidos\Forms\Commands\PruneSubmissionsCommand;
 use Eidos\Forms\Commands\PruneTelemetryCommand;
@@ -45,8 +51,12 @@ use Eidos\Forms\Commands\PruneUploadsCommand;
 use Eidos\Forms\Commands\PruneVerificationsCommand;
 use Eidos\Forms\Commands\PublishComponentCommand;
 use Eidos\Forms\Commands\QuarantineCommand;
+use Eidos\Forms\Commands\QuizRegradeCommand;
+use Eidos\Forms\Commands\ReconcilePaymentsCommand;
+use Eidos\Forms\Commands\ReleaseCapacityHoldsCommand;
 use Eidos\Forms\Commands\RotateDestinationSecretCommand;
 use Eidos\Forms\Commands\ScannerHealthCommand;
+use Eidos\Forms\Commands\ScanObjectCommand;
 use Eidos\Forms\Commands\SweepDestinationsCommand;
 use Eidos\Forms\Compliance\ConsentSnapshotRecorder;
 use Eidos\Forms\Conditions\ConditionEvaluator;
@@ -95,6 +105,7 @@ use Eidos\Forms\Export\JsonSchemaExporter;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Formulas\FormulaEvaluator;
 use Eidos\Forms\Formulas\FormulaParser;
+use Eidos\Forms\Geocode\GeocoderManager;
 use Eidos\Forms\Http\Middleware\HandleFormInvitation;
 use Eidos\Forms\Http\Middleware\VerifyBotDetection;
 use Eidos\Forms\Http\Middleware\VerifyWebhookSignature;
@@ -105,6 +116,7 @@ use Eidos\Forms\Logic\ServerConditionEvaluator;
 use Eidos\Forms\Mcp\McpDraftTool;
 use Eidos\Forms\Mcp\McpFormServer;
 use Eidos\Forms\Mcp\McpToolRegistry;
+use Eidos\Forms\Media\TranscoderManager;
 use Eidos\Forms\Moderation\ModerationService;
 use Eidos\Forms\Notifications\Channels\SlackWebhookChannel;
 use Eidos\Forms\Notifications\Channels\TeamsWebhookChannel;
@@ -112,6 +124,9 @@ use Eidos\Forms\Notifications\NotificationDispatcher;
 use Eidos\Forms\Notifications\NotificationTrigger;
 use Eidos\Forms\Notifications\ReceiptPdfRenderer;
 use Eidos\Forms\Notifications\SuppressionList;
+use Eidos\Forms\Payments\AmountCalculator;
+use Eidos\Forms\Payments\PaymentManager;
+use Eidos\Forms\Payments\PaymentService;
 use Eidos\Forms\Persistence\CacheIdempotencyStore;
 use Eidos\Forms\Persistence\DatabaseIdempotencyStore;
 use Eidos\Forms\Persistence\DeferredSubmissionStore;
@@ -139,6 +154,7 @@ use Eidos\Forms\Privacy\Masking\RevealService;
 use Eidos\Forms\Privacy\PrivacyDefaultsResolver;
 use Eidos\Forms\Privacy\PrivacyManager;
 use Eidos\Forms\Privacy\Resources\AutosavesPrivacyResource;
+use Eidos\Forms\Privacy\Resources\CapacityClaimsPrivacyResource;
 use Eidos\Forms\Privacy\Resources\ConsentSnapshotsPrivacyResource;
 use Eidos\Forms\Privacy\Resources\DraftHandoffsPrivacyResource;
 use Eidos\Forms\Privacy\Resources\DraftsPrivacyResource;
@@ -150,17 +166,30 @@ use Eidos\Forms\Privacy\Resources\InvitationsPrivacyResource;
 use Eidos\Forms\Privacy\Resources\NotificationLogsPrivacyResource;
 use Eidos\Forms\Privacy\Resources\NotificationSuppressionsPrivacyResource;
 use Eidos\Forms\Privacy\Resources\PartialSubmissionsPrivacyResource;
+use Eidos\Forms\Privacy\Resources\PaymentEventsPrivacyResource;
+use Eidos\Forms\Privacy\Resources\PaymentsPrivacyResource;
+use Eidos\Forms\Privacy\Resources\QuizAttemptsPrivacyResource;
 use Eidos\Forms\Privacy\Resources\ReviewCommentsPrivacyResource;
 use Eidos\Forms\Privacy\Resources\RevisionsPrivacyResource;
 use Eidos\Forms\Privacy\Resources\SubmissionClaimsPrivacyResource;
 use Eidos\Forms\Privacy\Resources\SubmissionsPrivacyResource;
 use Eidos\Forms\Privacy\Resources\TempUploadsPrivacyResource;
+use Eidos\Forms\Privacy\Resources\TimedSessionsPrivacyResource;
+use Eidos\Forms\Privacy\Resources\UploadSessionsPrivacyResource;
 use Eidos\Forms\Privacy\Resources\VerificationsPrivacyResource;
 use Eidos\Forms\Privacy\Resources\WebhookDeliveriesPrivacyResource;
 use Eidos\Forms\Privacy\Resources\WebhookDeliveryAttemptsPrivacyResource;
 use Eidos\Forms\Privacy\Retention\LegalHoldService;
 use Eidos\Forms\Privacy\Retention\RetentionRunner;
 use Eidos\Forms\Privacy\SubjectIdentifierType;
+use Eidos\Forms\Quiz\QuestionPoolDrawer;
+use Eidos\Forms\Quiz\QuizFormulaNamespace;
+use Eidos\Forms\Quiz\QuizGrader;
+use Eidos\Forms\Quiz\QuizService;
+use Eidos\Forms\Randomization\RandomizerService;
+use Eidos\Forms\Recurrence\RecurrenceEngine;
+use Eidos\Forms\Recurrence\RecurrenceSummarizer;
+use Eidos\Forms\Reporting\ScalePresets;
 use Eidos\Forms\Resume\GuestResumeService;
 use Eidos\Forms\Scanning\FileScannerManager;
 use Eidos\Forms\Scanning\ScanCoordinator;
@@ -186,6 +215,11 @@ use Eidos\Forms\Support\WebhookUrlGuard;
 use Eidos\Forms\Testing\FakeDataGenerator;
 use Eidos\Forms\Testing\Parity\EngineRegistryExporter;
 use Eidos\Forms\Testing\Parity\ParityRunner;
+use Eidos\Forms\Timers\TimerService;
+use Eidos\Forms\Units\UnitConverter;
+use Eidos\Forms\Units\UnitRegistry;
+use Eidos\Forms\Uploads\FinalizeResumableUpload;
+use Eidos\Forms\Uploads\ResumableUploadManager;
 use Eidos\Forms\Validation\FormValidator;
 use Eidos\Forms\Validation\NativeConstraintCompiler;
 use Eidos\Forms\Validation\SoftValidator;
@@ -246,6 +280,14 @@ final class FormBuilderServiceProvider extends ServiceProvider
         'unsubscribe' => '30,1',
         'integrations-admin' => '60,1',
         'conditions' => '60,1',
+        'address' => '60,1',
+        'geocode' => '30,1',
+        'payments' => '10,1',
+        'payment-return' => '30,1',
+        'upload-chunks' => '600,1',
+        'capacity' => '30,1',
+        'quiz' => '30,1',
+        'timer' => '30,1',
     ];
 
     public function register(): void
@@ -590,7 +632,7 @@ final class FormBuilderServiceProvider extends ServiceProvider
             },
         );
 
-        // Register all 20 built-in privacy resources inside the singleton PrivacyManager factory
+        // Register all 26 built-in privacy resources inside the singleton PrivacyManager factory
         // so resource registrations and custom categories survive Octane scoped resets while
         // individual resources resolve request-scoped drivers and normalizers dynamically.
         $this->app->singleton(
@@ -620,6 +662,12 @@ final class FormBuilderServiceProvider extends ServiceProvider
                     new WebhookDeliveriesPrivacyResource(container: $app),
                     new WebhookDeliveryAttemptsPrivacyResource(container: $app),
                     new IdempotencyRecordsPrivacyResource(container: $app),
+                    new PaymentsPrivacyResource(container: $app),
+                    new PaymentEventsPrivacyResource(container: $app),
+                    new UploadSessionsPrivacyResource(container: $app),
+                    new CapacityClaimsPrivacyResource(container: $app),
+                    new QuizAttemptsPrivacyResource(container: $app),
+                    new TimedSessionsPrivacyResource(container: $app),
                 ];
 
                 foreach ($resources as $resource) {
@@ -861,6 +909,7 @@ final class FormBuilderServiceProvider extends ServiceProvider
                     ['form-builder.autosave.table', 'form_autosaves'],
                     ['form-builder.revisions.table', 'form_revisions'],
                     ['form-builder.compliance.consent_table', 'form_consent_snapshots'],
+                    ['form-builder.quiz.attempts_table', 'form_quiz_attempts'],
                 ];
 
                 foreach ($referenceTables as [$configKey, $defaultTable]) {
@@ -1413,10 +1462,132 @@ final class FormBuilderServiceProvider extends ServiceProvider
                 functions: $app->make(FunctionRegistry::class),
             ),
         );
+
+        // Wave 4E: E07 Additional Fields, E08 Resumable Media & Transcoding, E09 Capacity, Quiz, Timers & Randomization.
+        $this->bindScopedManager(
+            AddressProviderManager::class,
+            static fn (Application $app): AddressProviderManager => new AddressProviderManager($app),
+            static fn (FormBuilderRegistry $registry): array => $registry->getAddressProviders(),
+        );
+
+        $this->bindScopedManager(
+            GeocoderManager::class,
+            static fn (Application $app): GeocoderManager => new GeocoderManager($app),
+            static fn (FormBuilderRegistry $registry): array => $registry->getGeocoders(),
+        );
+
+        $this->bindScopedManager(
+            PaymentManager::class,
+            static fn (Application $app): PaymentManager => new PaymentManager($app),
+            static fn (FormBuilderRegistry $registry): array => $registry->getPaymentDrivers(),
+        );
+
+        $this->app->singleton(
+            AmountCalculator::class,
+            static fn (Application $app): AmountCalculator => new AmountCalculator(
+                evaluator: $app->make(FormulaEvaluator::class),
+            ),
+        );
+
+        $this->app->scoped(
+            PaymentService::class,
+            static function (Application $app): PaymentService {
+                $events = $app->bound('events') ? $app->make('events') : null;
+
+                return new PaymentService(
+                    payments: $app->make(PaymentManager::class),
+                    calculator: $app->make(AmountCalculator::class),
+                    events: $events instanceof EventDispatcher ? $events : null,
+                );
+            },
+        );
+
+        $this->app->singleton(RecurrenceEngine::class);
+
+        $this->app->singleton(
+            RecurrenceSummarizer::class,
+            static fn (Application $app): RecurrenceSummarizer => new RecurrenceSummarizer(
+                engine: $app->make(RecurrenceEngine::class),
+            ),
+        );
+
+        $this->app->singleton(UnitRegistry::class, static fn (): UnitRegistry => UnitRegistry::default());
+        $this->app->singleton(UnitConverter::class);
+
+        $this->bindScopedManager(
+            ResumableUploadManager::class,
+            static fn (Application $app): ResumableUploadManager => new ResumableUploadManager($app),
+            static fn (FormBuilderRegistry $registry): array => $registry->getResumableUploadDrivers(),
+        );
+
+        $this->app->scoped(
+            FinalizeResumableUpload::class,
+            static fn (Application $app): FinalizeResumableUpload => new FinalizeResumableUpload(
+                manager: $app->make(ResumableUploadManager::class),
+                ledger: $app->make(TempUploadRepositoryContract::class),
+                scanCoordinator: $app->bound(ScanCoordinator::class) ? $app->make(ScanCoordinator::class) : null,
+                container: $app,
+            ),
+        );
+
+        $this->bindScopedManager(
+            TranscoderManager::class,
+            static fn (Application $app): TranscoderManager => new TranscoderManager($app),
+            static fn (FormBuilderRegistry $registry): array => $registry->getTranscoders(),
+        );
+
+        $this->app->scoped(
+            CapacityManager::class,
+            static fn (Application $app): CapacityManager => new CapacityManager($app),
+        );
+
+        $this->app->scoped(
+            CapacityService::class,
+            static fn (Application $app): CapacityService => new CapacityService(
+                manager: $app->make(CapacityManager::class),
+                config: $app->make('config'),
+                container: $app,
+            ),
+        );
+
+        $this->app->singleton(RandomizerService::class);
+
+        $this->app->singleton(
+            QuestionPoolDrawer::class,
+            static fn (Application $app): QuestionPoolDrawer => new QuestionPoolDrawer(
+                randomizer: $app->make(RandomizerService::class),
+            ),
+        );
+
+        $this->app->scoped(
+            QuizGrader::class,
+            static fn (Application $app): QuizGrader => new QuizGrader(
+                formulas: $app->make(FormulaEvaluator::class),
+                container: $app,
+            ),
+        );
+
+        $this->app->scoped(
+            QuizService::class,
+            static fn (Application $app): QuizService => new QuizService(
+                grader: $app->make(QuizGrader::class),
+                config: $app->make('config'),
+                container: $app,
+            ),
+        );
+
+        $this->app->scoped(
+            TimerService::class,
+            static fn (Application $app): TimerService => new TimerService(
+                config: $app->make('config'),
+            ),
+        );
     }
 
     public function boot(): void
     {
+        ScalePresets::register();
+        FormulaEvaluator::namespace('quiz', QuizFormulaNamespace::class);
         $this->bootPlugins();
         $this->app->booted(function (): void {
             $this->bootPlugins();
@@ -1474,6 +1645,13 @@ final class FormBuilderServiceProvider extends ServiceProvider
                 __DIR__.'/../database/migrations/create_form_webhook_deliveries_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 31).'_create_form_webhook_deliveries_table.php'),
                 __DIR__.'/../database/migrations/create_form_webhook_delivery_attempts_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 32).'_create_form_webhook_delivery_attempts_table.php'),
                 __DIR__.'/../database/migrations/create_form_idempotency_records_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 33).'_create_form_idempotency_records_table.php'),
+                __DIR__.'/../database/migrations/create_form_upload_sessions_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 34).'_create_form_upload_sessions_table.php'),
+                __DIR__.'/../database/migrations/create_form_capacity_pools_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 35).'_create_form_capacity_pools_table.php'),
+                __DIR__.'/../database/migrations/create_form_capacity_claims_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 36).'_create_form_capacity_claims_table.php'),
+                __DIR__.'/../database/migrations/create_form_quiz_attempts_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 37).'_create_form_quiz_attempts_table.php'),
+                __DIR__.'/../database/migrations/create_form_timed_sessions_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 38).'_create_form_timed_sessions_table.php'),
+                __DIR__.'/../database/migrations/create_form_payments_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 39).'_create_form_payments_table.php'),
+                __DIR__.'/../database/migrations/create_form_payment_events_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 40).'_create_form_payment_events_table.php'),
             ], 'form-builder-migrations');
 
             $this->publishes([
@@ -1494,6 +1672,7 @@ final class FormBuilderServiceProvider extends ServiceProvider
                 BotStatsCommand::class,
                 CheckBotDetectionCommand::class,
                 CheckFormsCommand::class,
+                ExpireTimersCommand::class,
                 ExportSchemaCommand::class,
                 GenerateTypesCommand::class,
                 HashPasswordCommand::class,
@@ -1510,6 +1689,7 @@ final class FormBuilderServiceProvider extends ServiceProvider
                 PruneDestinationsCommand::class,
                 PruneDraftsCommand::class,
                 PruneNotificationLogsCommand::class,
+                PruneQuizAttemptsCommand::class,
                 PruneSchemaVersionsCommand::class,
                 PruneSubmissionsCommand::class,
                 PruneTelemetryCommand::class,
@@ -1517,8 +1697,12 @@ final class FormBuilderServiceProvider extends ServiceProvider
                 PruneVerificationsCommand::class,
                 PublishComponentCommand::class,
                 QuarantineCommand::class,
+                QuizRegradeCommand::class,
+                ReconcilePaymentsCommand::class,
+                ReleaseCapacityHoldsCommand::class,
                 RotateDestinationSecretCommand::class,
                 ScannerHealthCommand::class,
+                ScanObjectCommand::class,
                 SweepDestinationsCommand::class,
             ];
 
@@ -1596,6 +1780,13 @@ final class FormBuilderServiceProvider extends ServiceProvider
                 );
             }
 
+            if ($app->bound(CapacityService::class)) {
+                (new ReleaseCapacityOnSubmissionStatus(
+                    capacity: $app->make(CapacityService::class),
+                    config: $app->make('config'),
+                ))->handle($event);
+            }
+
             if (Schema::hasTable(FormWebhookDelivery::configuredTable())) {
                 FormWebhookDelivery::query()
                     ->forTenant($submission->tenant_id)
@@ -1651,6 +1842,13 @@ final class FormBuilderServiceProvider extends ServiceProvider
         });
 
         Event::listen(SubjectDataErased::class, static function (SubjectDataErased $event) use ($app): void {
+            if ($app->bound(CapacityService::class) && $event->erasedSubmissionIds !== []) {
+                (new ReleaseCapacityOnSubmissionStatus(
+                    capacity: $app->make(CapacityService::class),
+                    config: $app->make('config'),
+                ))->handle($event);
+            }
+
             if (
                 $event->erasedSubmissionIds === []
                 || ! $app->bound('config')

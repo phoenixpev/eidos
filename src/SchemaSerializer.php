@@ -17,6 +17,7 @@ use Eidos\Forms\BotDetection\BotDetectionStack;
 use Eidos\Forms\Broadcasting\PresenceChannelAuthorizer;
 use Eidos\Forms\Caching\CompiledSchemaBlueprint;
 use Eidos\Forms\Caching\SchemaCache;
+use Eidos\Forms\Capacity\CapacityService;
 use Eidos\Forms\Collaboration\DraftReviewSerializer;
 use Eidos\Forms\Collaboration\ReviewCommentStore;
 use Eidos\Forms\Conditions\Condition;
@@ -56,7 +57,9 @@ use Eidos\Forms\Fields\DateRangePicker;
 use Eidos\Forms\Fields\DateTimePicker;
 use Eidos\Forms\Fields\FileUpload;
 use Eidos\Forms\Fields\MatrixField;
+use Eidos\Forms\Fields\MorphToSelect;
 use Eidos\Forms\Fields\PasswordInput;
+use Eidos\Forms\Fields\RadioGroup;
 use Eidos\Forms\Fields\RichText;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
@@ -68,6 +71,8 @@ use Eidos\Forms\Layouts\Block;
 use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
+use Eidos\Forms\Layouts\Section;
+use Eidos\Forms\Layouts\Step;
 use Eidos\Forms\Logic\ContextVariableResolver;
 use Eidos\Forms\Logic\FunctionRegistry;
 use Eidos\Forms\Logic\ServerConditionDefinition;
@@ -1003,6 +1008,50 @@ final class SchemaSerializer
             $payload['proposedValues'] = $comparisonProposed === [] ? new stdClass : $comparisonProposed;
         }
 
+        $quizConfig = $config->getQuizConfig();
+        if ($quizConfig !== null) {
+            $payload['quiz'] = [
+                'attemptsAllowed' => $quizConfig->attempts,
+                'feedback' => $quizConfig->feedback->value,
+                'passMark' => $quizConfig->passMark,
+                'showPoints' => $quizConfig->showPoints,
+                'resultView' => $quizConfig->resultView->value,
+                'startAttemptEndpoint' => $this->routeUrl($routePrefix, "{$formId}/quiz/attempts"),
+                'checkEndpoint' => $this->routeUrl($routePrefix, "{$formId}/quiz/check"),
+            ];
+        }
+
+        $timerConfig = $config->getTimerConfig();
+        if ($timerConfig !== null) {
+            $payload['timers'] = [
+                'durationSeconds' => $timerConfig->durationSeconds,
+                'startOn' => $timerConfig->startOn->value,
+                'onExpire' => $timerConfig->onExpire->value,
+                'warnAt' => $timerConfig->warnAt,
+                'essential' => $timerConfig->essential,
+                'graceSeconds' => $timerConfig->graceSeconds(),
+                'extendable' => $timerConfig->extendable !== null ? [
+                    'times' => $timerConfig->extendable->times,
+                    'addMinutes' => $timerConfig->extendable->minutes,
+                    'promptSeconds' => $timerConfig->extendable->resolvedPromptSeconds($timerConfig->defaultExtendPromptSeconds()),
+                ] : null,
+                'adjustable' => $timerConfig->adjustable !== null ? [
+                    'maxMultiplier' => $timerConfig->adjustable->maxMultiplier,
+                ] : null,
+                'pausable' => [
+                    'allowed' => $timerConfig->pausable->enabled,
+                    'maxPauses' => $timerConfig->pausable->maxPauses,
+                    'maxTotalSeconds' => $timerConfig->pausable->maxTotalSeconds,
+                ],
+                'endpoint' => $this->routeUrl($routePrefix, "{$formId}/timer"),
+            ];
+        }
+
+        $randomizationConfig = $config->getRandomizationConfig();
+        if ($randomizationConfig !== null) {
+            $payload['randomization'] = $randomizationConfig->toPublicArray();
+        }
+
         if ($encryptHistory && $request !== null && $this->container->bound(InertiaHistoryEncryptor::class)) {
             $this->container->make(InertiaHistoryEncryptor::class)->encryptForNodes($nodes, $request, $authContext);
         }
@@ -1051,6 +1100,7 @@ final class SchemaSerializer
         $nodes = $featureGate !== null
             ? $this->pruneFeatureGatedNodes($rawNodes, $featureGate, $featureScope, null, $prunedPaths, true)
             : $rawNodes;
+        $nodes = $this->expandCompanionNodes($nodes);
 
         return [
             'rawNodes' => $rawNodes,
@@ -2154,13 +2204,25 @@ final class SchemaSerializer
                     $fieldCanEdit = false;
                 }
 
+                $localeHeader = ($authContext['request'] ?? null) instanceof Request
+                    ? $authContext['request']->header('X-Form-Locale')
+                    : null;
+                $resolvedLocale = is_string($localeHeader) && preg_match('/\A[A-Za-z]{2,8}(?:[_-][A-Za-z0-9]{1,8}){0,3}\z/', trim($localeHeader)) === 1
+                    ? trim($localeHeader)
+                    : (app()->bound('translator') ? app()->getLocale() : 'en');
+
                 $fieldContext = [
                     ...$authContext,
                     'path' => $displayPath,
                     'formId' => $formId,
                     'routePrefix' => $routePrefix,
+                    'locale' => $resolvedLocale,
                     'inRowScope' => $repeaterFramePrefixes !== [],
                 ];
+
+                if ($node instanceof MorphToSelect && $fieldCanEdit) {
+                    $fieldContext['remoteEndpoint'] = $this->routeUrl($routePrefix, "{$formId}/fields/{$trackingPath}/options");
+                }
 
                 if ($node instanceof AbstractOptionField && $node->getOptionProvider() !== null) {
                     $provider = $node->getOptionProvider();
@@ -2217,6 +2279,41 @@ final class SchemaSerializer
 
                 $serializedField = $node->toArray($fieldContext);
                 $serializedField['path'] = $displayPath;
+
+                // Belt-and-suspenders security lock: never serialize quiz answer keys, penalties, feedback, explanations, or graders.
+                $this->stripQuizSecrets($serializedField);
+
+                if ($node instanceof AbstractOptionField && $node->hasCapacity() && $this->container->bound(CapacityService::class)) {
+                    try {
+                        $capService = $this->container->make(CapacityService::class);
+                        $threshold = $capService->showRemainingBelow($node);
+                        $snapshots = $capService->snapshotField(
+                            field: $node,
+                            formKey: $formId,
+                            fieldPath: $trackingPath,
+                            tenantId: $tenantId !== null ? (string) $tenantId : null,
+                            state: $initialValues,
+                            context: $authContext,
+                        );
+                        $publicSnapshots = [];
+                        foreach ($snapshots as $optKey => $snap) {
+                            $publicSnapshots[(string) $optKey] = [
+                                'state' => $snap->state->value,
+                                'remaining' => ($snap->remaining !== null && $snap->remaining <= $threshold)
+                                    ? $snap->remaining
+                                    : null,
+                            ];
+                        }
+                        $serializedField['capacity'] = [
+                            'endpoint' => $this->routeUrl($routePrefix, "{$formId}/capacity"),
+                            'holdsEndpoint' => $this->routeUrl($routePrefix, "{$formId}/capacity/holds"),
+                            'whenFull' => $node->getWhenFullBehavior()->value,
+                            'snapshots' => $publicSnapshots === [] ? new stdClass : $publicSnapshots,
+                        ];
+                    } catch (\Throwable) {
+                        // Schema serialization remains resilient if capacity tables are not yet migrated.
+                    }
+                }
 
                 if ($uploadTrackingPath !== null && $inBlockBuilder) {
                     if (! isset($serializedField['props']) || ! is_array($serializedField['props'])) {
@@ -5732,5 +5829,111 @@ final class SchemaSerializer
             'fromOwnerKey' => $raw['fromOwnerKey'],
             'subjectId' => $subjectId,
         ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $serializedField
+     */
+    private function stripQuizSecrets(array &$serializedField): void
+    {
+        $forbiddenKeys = [
+            'correct',
+            'correctAnswer',
+            'correct_answer',
+            'penalty',
+            'feedback',
+            'explanation',
+            'grader',
+            'questionGrader',
+            'answerKey',
+            'scoreFormula',
+        ];
+
+        foreach ($forbiddenKeys as $key) {
+            unset($serializedField[$key]);
+        }
+
+        if (isset($serializedField['props']) && is_array($serializedField['props'])) {
+            foreach ($forbiddenKeys as $key) {
+                unset($serializedField['props'][$key]);
+            }
+        }
+
+        if (isset($serializedField['quiz']) && is_array($serializedField['quiz'])) {
+            foreach ($forbiddenKeys as $key) {
+                unset($serializedField['quiz'][$key]);
+            }
+        }
+
+        if (isset($serializedField['options']) && is_array($serializedField['options'])) {
+            foreach ($serializedField['options'] as $idx => $option) {
+                if (! is_array($option)) {
+                    continue;
+                }
+                unset($option['correct'], $option['penalty'], $option['feedback'], $option['explanation']);
+                $serializedField['options'][$idx] = $option;
+            }
+        }
+    }
+
+    /**
+     * Expand E09 companion `allowOther` and `npsFollowUp` fields into effective node lists idempotently.
+     *
+     * @param  list<NodeContract>  $nodes
+     * @return list<NodeContract>
+     */
+    private function expandCompanionNodes(array $nodes): array
+    {
+        /** @var array<string, true> $existingNames */
+        $existingNames = [];
+        foreach ($nodes as $node) {
+            $name = $node->getName();
+            if ($name !== '') {
+                $existingNames[$name] = true;
+            }
+        }
+
+        $expanded = [];
+        foreach ($nodes as $node) {
+            if ($node instanceof Repeater) {
+                $expandedChildren = $this->expandCompanionNodes($node->getChildren());
+                if ($expandedChildren !== $node->getChildren()) {
+                    $cloned = clone $node;
+                    $cloned->schema($expandedChildren);
+                    $expanded[] = $cloned;
+
+                    continue;
+                }
+            } elseif ($node instanceof ContainerContract && ($node instanceof Group || $node instanceof Section || $node instanceof Step)) {
+                $expandedChildren = $this->expandCompanionNodes($node->getChildren());
+                if ($expandedChildren !== $node->getChildren()) {
+                    $cloned = clone $node;
+                    $cloned->schema($expandedChildren);
+                    $expanded[] = $cloned;
+
+                    continue;
+                }
+            }
+
+            $expanded[] = $node;
+
+            if ($node instanceof AbstractOptionField && $node->isCompanionOtherEnabled()) {
+                $companion = $node->buildOtherCompanionField();
+                if ($companion !== null && ! isset($existingNames[$companion->getName()])) {
+                    $expanded[] = $companion;
+                    $existingNames[$companion->getName()] = true;
+                }
+            }
+
+            if ($node instanceof RadioGroup) {
+                $followUp = $node->getNpsFollowUpField();
+                if ($followUp !== null && ! isset($existingNames[$followUp->getName()])) {
+                    $expanded[] = $followUp;
+                    $existingNames[$followUp->getName()] = true;
+                }
+            }
+        }
+
+        return $expanded;
     }
 }

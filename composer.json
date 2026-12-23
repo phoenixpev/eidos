@@ -33,15 +33,22 @@
         "pestphp/pest-plugin-laravel": "^3.0"
     },
     "suggest": {
+        "aws/aws-sdk-php": "Required for S3 multipart presigned uploads via AwsS3MultipartClientAdapter.",
         "dompdf/dompdf": "Required for generating PDFs with the dompdf driver in DompdfPdfDriver.",
         "ext-curl": "Required for SSRF-safe DNS IP pinning (CURLOPT_RESOLVE) and disabling proxies (CURLOPT_PROXY) in WebhookDestinationDriver and GotenbergPdfDriver.",
         "ext-gd": "Required for server-side image resizing, EXIF stripping, and WebP conversion in ImageProcessor.",
         "ext-intl": "Required for IDN/punycode normalization of internationalized domain names in WebhookUrlGuard.",
         "ext-zip": "Required for building AES-256 encrypted DSR export ZIP archives in DsrExportWriter (requires libzip with AES-256 support).",
+        "giggsey/libphonenumber-for-php": "Optional full libphonenumber metadata backend for PhoneNumberNormalizer and the Phone rule.",
+        "intervention/image": "Optional Intervention Image v3 backend for server-side annotation rendering via InterventionAnnotationRenderer.",
         "laravel/pennant": "Required for Pennant-backed feature flags in PennantFeatureFlagResolver (falls back to config form-builder.features.flags when absent).",
+        "laravel/scout": "Required when using ScoutOptionProvider for full-text option search.",
         "laravel/slack-notification-channel": "Optional official Slack Web API notification channel when using bot tokens instead of the built-in slack_webhook incoming webhook channel.",
+        "rlanvin/php-rrule": "Optional RFC 5545 recurrence helper (package ships a zero-dependency RecurrenceEngine and RecurrenceSummarizer).",
         "spatie/browsershot": "Required for generating PDFs with headless Chromium via BrowsershotPdfDriver.",
         "spatie/laravel-medialibrary": "Required when using the spatie media adapter (SpatieMediaLibraryAdapter) for FileUpload and ImageUpload fields.",
+        "stripe/stripe-php": "Optional official Stripe SDK (built-in StripeGateway uses Laravel's Http facade and native HMAC-SHA256 verification).",
+        "symfony/yaml": "Required for ValidYaml validation on CodeEditor fields using YAML.",
         "twilio/sdk": "Optional SDK for custom Twilio SMS senders (built-in TwilioSmsSender uses Laravel's Http facade directly).",
         "vonage/client": "Optional SDK for custom Vonage SMS senders registered via SmsManager::extend()."
     },

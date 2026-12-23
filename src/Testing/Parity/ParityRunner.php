@@ -14,6 +14,9 @@ use Eidos\Forms\Exceptions\FormulaException;
 use Eidos\Forms\Exceptions\InvalidConditionException;
 use Eidos\Forms\Formulas\FormulaEvaluator;
 use Eidos\Forms\Logic\FunctionRegistry;
+use Eidos\Forms\Recurrence\RecurrenceSummarizer;
+use Eidos\Forms\Units\UnitConverter;
+use Eidos\Forms\Units\UnitRegistry;
 use RuntimeException;
 use stdClass;
 
@@ -79,6 +82,41 @@ final class ParityRunner
                 }
 
                 return ['ok' => true, 'value' => Numbers::toCanonicalString($input)];
+            }
+
+            if ($kind === 'unit_convert') {
+                $value = $payload['value'] ?? null;
+                $from = $payload['from'] ?? null;
+                $to = $payload['to'] ?? null;
+                $dimension = isset($payload['dimension']) && is_string($payload['dimension']) ? $payload['dimension'] : null;
+                if ((! is_int($value) && ! is_float($value)) || ! is_string($from) || ! is_string($to)) {
+                    return ['ok' => false, 'error' => 'E_PARSE', 'message' => 'unit_convert requires numeric value and string from/to units (case-sensitive).'];
+                }
+
+                $registry = UnitRegistry::default();
+                $converted = UnitConverter::convert((float) $value, $from, $to, $dimension, $registry);
+                $precision = isset($payload['precision']) && is_int($payload['precision']) ? $payload['precision'] : null;
+
+                return [
+                    'ok' => true,
+                    'value' => $precision !== null ? UnitConverter::roundHalfUp($converted, $precision) : $converted,
+                ];
+            }
+
+            if ($kind === 'recurrence_summary') {
+                $rrule = $payload['rrule'] ?? null;
+                if (! is_string($rrule) || $rrule === '') {
+                    return ['ok' => false, 'error' => 'E_PARSE', 'message' => 'recurrence_summary requires non-empty rrule string.'];
+                }
+
+                $allDay = ($payload['allDay'] ?? false) === true;
+                $tzid = isset($payload['tzid']) && is_string($payload['tzid']) && $payload['tzid'] !== '' ? $payload['tzid'] : null;
+                $exdatesCount = isset($payload['exdatesCount']) && is_int($payload['exdatesCount']) ? max(0, $payload['exdatesCount']) : 0;
+
+                return [
+                    'ok' => true,
+                    'value' => (new RecurrenceSummarizer)->summarize($rrule, $allDay, $tzid, $exdatesCount),
+                ];
             }
 
             return ['ok' => false, 'error' => 'E_PARSE', 'message' => 'Unsupported parity case kind.'];
@@ -214,6 +252,11 @@ final class ParityRunner
         if (array_key_exists('input', $case)) {
             $payload['input'] = $case['input'];
         }
+        foreach (['value', 'from', 'to', 'dimension', 'precision', 'rrule', 'allDay', 'tzid', 'exdatesCount'] as $extraKey) {
+            if (array_key_exists($extraKey, $case)) {
+                $payload[$extraKey] = $case[$extraKey];
+            }
+        }
 
         $outcome = $this->evaluatePayload($payload);
         $isTzTagged = isset($case['tags']) && is_array($case['tags']) && in_array('tzdata', $case['tags'], true);
@@ -236,6 +279,15 @@ final class ParityRunner
         }
 
         $expected = $case['expect'] ?? null;
+        if ($kind === 'unit_convert' && (is_int($expected) || is_float($expected)) && (is_int($outcome['value']) || is_float($outcome['value']))) {
+            $tolerance = isset($case['tolerance']) && (is_int($case['tolerance']) || is_float($case['tolerance']))
+                ? (float) $case['tolerance']
+                : 1e-9;
+            if (abs((float) $outcome['value'] - (float) $expected) <= $tolerance) {
+                return null;
+            }
+        }
+
         if (! Values::strictEqual($outcome['value'], $expected)) {
             return sprintf(
                 '[%s] expected %s, got %s%s',

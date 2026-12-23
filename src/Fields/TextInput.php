@@ -6,12 +6,14 @@ namespace Eidos\Forms\Fields;
 
 use Eidos\Forms\Fields\Traits\HasDuplicateCheck;
 use Eidos\Forms\Fields\Traits\HasModeration;
+use Eidos\Forms\Fields\Traits\HasQuizScoring;
 use Eidos\Forms\Fields\Traits\HasVerification;
 
 class TextInput extends AbstractField
 {
     use HasDuplicateCheck;
     use HasModeration;
+    use HasQuizScoring;
     use HasVerification;
 
     protected string $type = 'text';

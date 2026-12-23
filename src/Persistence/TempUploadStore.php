@@ -455,12 +455,32 @@ final class TempUploadStore
         if (
             ! is_string($metadata['formId'] ?? null)
             || ! hash_equals($metadata['formId'], $formId)
-            || ! is_string($metadata['ownerKey'] ?? null)
-            || ! hash_equals($metadata['ownerKey'], $ownerKey)
             || ! $this->tenantMatches($metadata['tenantId'] ?? null, $normalizedTenantId)
         ) {
             throw new InvalidUploadTokenException('The requested upload could not be found.');
         }
+
+        if (is_string($metadata['ownerKey'] ?? null)) {
+            if (! hash_equals($metadata['ownerKey'], $ownerKey)) {
+                throw new InvalidUploadTokenException('The requested upload could not be found.');
+            }
+
+            return $metadata;
+        }
+
+        // Async FinalizeResumableUploadJob and AnnotationRenderer write sidecar metadata without
+        // raw ownerKey because raw ownerKey is never persisted on upload session/ledger rows.
+        // Verify ownership strictly against form_temp_uploads.owner_key_hash (failing closed if absent).
+        if (array_key_exists('ownerKey', $metadata) && $metadata['ownerKey'] !== null) {
+            throw new InvalidUploadTokenException('The requested upload could not be found.');
+        }
+
+        $ledgerRecord = $this->findRecordForStatus($token, $ownerKey, $formId, $normalizedTenantId);
+        if (! $ledgerRecord instanceof TempUpload) {
+            throw new InvalidUploadTokenException('The requested upload could not be found.');
+        }
+
+        $metadata['ownerKey'] = $ownerKey;
 
         return $metadata;
     }
