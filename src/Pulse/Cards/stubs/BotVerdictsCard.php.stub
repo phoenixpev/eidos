@@ -1,0 +1,40 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Eidos\Forms\Pulse\Livewire;
+
+use Eidos\Forms\Pulse\Cards\BotVerdicts as BotVerdictsData;
+use Eidos\Forms\Pulse\Cards\PulseCardCss;
+use Illuminate\Contracts\View\View;
+use Laravel\Pulse\Livewire\Card;
+use Livewire\Attributes\Lazy;
+
+#[Lazy]
+final class BotVerdicts extends Card
+{
+    protected function css(): string
+    {
+        return PulseCardCss::load();
+    }
+
+    public function render(): View
+    {
+        $formatted = BotVerdictsData::formatRows(
+            $this->aggregate(
+                'form_builder_bot',
+                ['count'],
+                'count',
+                limit: BotVerdictsData::MAX_ROWS,
+            ),
+            $this->aggregate(
+                'form_builder_bot_score',
+                ['count'],
+                'count',
+                limit: BotVerdictsData::MAX_ROWS,
+            ),
+        );
+
+        return view(BotVerdictsData::VIEW, $formatted);
+    }
+}
