@@ -1,0 +1,382 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Eidos\Forms\Experiments;
+
+use Carbon\CarbonImmutable;
+use DateTimeInterface;
+use Eidos\Forms\Analytics\AnalyticsQueryBuilder;
+use Eidos\Forms\Analytics\FunnelStep;
+use Eidos\Forms\FormBuilderRegistry;
+use Eidos\Forms\Forms\AbstractForm;
+use Eidos\Forms\Models\FormFunnelMetricDaily;
+use Eidos\Forms\Support\TenantContext;
+use Illuminate\Container\Container as IlluminateContainer;
+use Illuminate\Contracts\Config\Repository as ConfigRepository;
+use Illuminate\Contracts\Container\Container;
+use Throwable;
+
+final class ExperimentReportBuilder
+{
+    private readonly Container $container;
+
+    private string $formKey = '';
+
+    private ?int $version = null;
+
+    private CarbonImmutable $from;
+
+    private CarbonImmutable $to;
+
+    private ?string $tenantId = null;
+
+    private ?ExperimentDefinition $definition = null;
+
+    public function __construct(
+        private readonly string $experimentKey,
+        private readonly ExperimentsManager $manager,
+        ?Container $container = null,
+    ) {
+        $this->container = $container ?? IlluminateContainer::getInstance();
+        $this->to = CarbonImmutable::now('UTC')->startOfDay();
+        $this->from = $this->to->subDays(30);
+    }
+
+    public function for(string $formClassOrKey): self
+    {
+        $this->formKey = $this->resolveFormKey($formClassOrKey);
+
+        return $this;
+    }
+
+    public function version(?int $version): self
+    {
+        $this->version = $version !== null ? max(1, $version) : null;
+
+        return $this;
+    }
+
+    public function between(DateTimeInterface $from, DateTimeInterface $to): self
+    {
+        $this->from = CarbonImmutable::instance($from)->setTimezone('UTC')->startOfDay();
+        $this->to = CarbonImmutable::instance($to)->setTimezone('UTC')->startOfDay();
+
+        return $this;
+    }
+
+    public function tenant(int|string|null $tenantId): self
+    {
+        $this->tenantId = TenantContext::normalize($tenantId);
+
+        return $this;
+    }
+
+    public function definition(ExperimentDefinition $definition): self
+    {
+        $this->definition = $definition;
+
+        return $this;
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    public function variants(): array
+    {
+        return $this->build()->variants();
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    public function comparison(): ?array
+    {
+        return $this->build()->comparison();
+    }
+
+    public function build(): ExperimentReport
+    {
+        $config = $this->resolveConfig();
+        $alpha = $this->readFloatConfig($config, 'form-builder.experiments.alpha', 0.05);
+        $srmAlpha = $this->readFloatConfig($config, 'form-builder.experiments.srm_alpha', 0.001);
+        $defaultMinSample = max(1, $this->readIntConfig($config, 'form-builder.experiments.default_min_sample_per_variant', 400));
+
+        $definition = $this->definition ?? $this->manager->definition($this->formKey, $this->experimentKey);
+        $minSample = $definition !== null ? max(1, $definition->minSamplePerVariant) : $defaultMinSample;
+
+        $variantNames = $this->discoverVariantNames($definition);
+        $expectedSplit = $definition !== null
+            ? $definition->expectedSplit
+            : $this->equalSplit($variantNames);
+
+        /** @var list<array{
+         *     variant: string,
+         *     views: int,
+         *     starts: int,
+         *     submissions: int,
+         *     completionRate: float|null,
+         *     ci95: array{0: float, 1: float}|null,
+         *     medianCompletionMs: float|null,
+         * }> $variantRows
+         */
+        $variantRows = [];
+        /** @var array<string, list<array<string, mixed>>> $funnelByVariant */
+        $funnelByVariant = [];
+        /** @var array<string, int> $observedViews */
+        $observedViews = [];
+        /** @var array<string, array{starts: int, submissions: int}> $countsByVariant */
+        $countsByVariant = [];
+
+        foreach ($variantNames as $variantName) {
+            $builder = (new AnalyticsQueryBuilder($this->formKey, $this->container))
+                ->between($this->from, $this->to)
+                ->tenant($this->tenantId)
+                ->variant($this->experimentKey, $variantName);
+
+            if ($this->version !== null) {
+                $builder->version($this->version);
+            }
+
+            $summary = $builder->summary();
+            $observedViews[$variantName] = $summary['views'];
+            $countsByVariant[$variantName] = [
+                'starts' => $summary['starts'],
+                'submissions' => $summary['submissions'],
+            ];
+
+            $ci95 = $summary['completionRate'] !== null
+                ? ExperimentStatistics::proportionCi95($summary['submissions'], $summary['starts'])
+                : null;
+
+            $variantRows[] = [
+                'variant' => $variantName,
+                'views' => $summary['views'],
+                'starts' => $summary['starts'],
+                'submissions' => $summary['submissions'],
+                'completionRate' => $summary['completionRate'],
+                'ci95' => $ci95,
+                'medianCompletionMs' => $summary['medianCompletionMs'],
+            ];
+
+            $funnelByVariant[$variantName] = array_map(
+                static fn (FunnelStep $step): array => $step->toArray(),
+                $builder->funnel()->values()->all(),
+            );
+        }
+
+        $srm = ExperimentStatistics::sampleRatioMismatch($observedViews, $expectedSplit, $srmAlpha);
+
+        /** @var list<string> $baseWarnings */
+        $baseWarnings = [
+            'Peeking warning: repeated looks inflate false positives; decide the sample size in advance.',
+            'Novelty effects may temporarily skew variant conversion rates.',
+            'Analytics consent filtering may bias the measured population.',
+        ];
+
+        if ($srm['mismatch']) {
+            array_unshift(
+                $baseWarnings,
+                'Sample ratio mismatch — assignment or tracking may be broken; do not trust results.',
+            );
+        }
+
+        if ($this->spansMultipleVersions()) {
+            $baseWarnings[] = 'This date range spans multiple form versions; split reports by version to avoid confounding.';
+        }
+
+        $activeVariants = array_values(array_filter(
+            $variantRows,
+            static fn (array $row): bool => $row['views'] > 0 || $row['starts'] > 0 || $row['submissions'] > 0,
+        ));
+
+        if (count($activeVariants) < 2) {
+            $baseWarnings[] = 'Insufficient data: at least two variants require observations before comparisons can be computed.';
+
+            return new ExperimentReport(
+                key: $this->experimentKey,
+                formKey: $this->formKey,
+                variants: $variantRows,
+                comparisons: [],
+                funnelByVariant: $funnelByVariant,
+                srm: $srm,
+                warnings: $baseWarnings,
+            );
+        }
+
+        $control = $definition !== null ? $definition->controlVariant() : $variantNames[0];
+        $treatments = array_values(array_filter(
+            $variantNames,
+            static fn (string $v): bool => $v !== $control,
+        ));
+
+        $adjustedAlpha = ExperimentStatistics::bonferroniAlpha($alpha, count($treatments));
+        if (count($treatments) > 1) {
+            $baseWarnings[] = sprintf(
+                'Multiple comparisons: Bonferroni-adjusted alpha %.4f applied across %d pairwise comparisons against [%s].',
+                $adjustedAlpha,
+                count($treatments),
+                $control,
+            );
+        }
+
+        $comparisons = [];
+        $controlCounts = $countsByVariant[$control] ?? ['starts' => 0, 'submissions' => 0];
+
+        foreach ($treatments as $treatment) {
+            $treatmentCounts = $countsByVariant[$treatment] ?? ['starts' => 0, 'submissions' => 0];
+            $test = ExperimentStatistics::twoProportionZTest(
+                x1: $controlCounts['submissions'],
+                n1: $controlCounts['starts'],
+                x2: $treatmentCounts['submissions'],
+                n2: $treatmentCounts['starts'],
+                alpha: $adjustedAlpha,
+            );
+
+            $sampleTooSmall = $controlCounts['starts'] < $minSample || $treatmentCounts['starts'] < $minSample;
+            $significant = $test['significant'] && ! $sampleTooSmall && ! $srm['mismatch'];
+            $compWarnings = $baseWarnings;
+
+            if ($sampleTooSmall) {
+                $compWarnings[] = "Minimum sample of {$minSample} starts per variant has not been reached.";
+            }
+
+            $comparisons[] = [
+                'metric' => ExperimentDefinition::METRIC_COMPLETION,
+                'control' => $control,
+                'treatment' => $treatment,
+                'diff' => $test['diff'],
+                'ci95' => $test['ci95'],
+                'pValue' => $test['pValue'],
+                'significant' => $significant,
+                'adjustedAlpha' => $adjustedAlpha,
+                'warnings' => $compWarnings,
+                'label' => $significant
+                    ? sprintf('Statistically significant at %d%%', (int) round((1.0 - $adjustedAlpha) * 100))
+                    : 'Directional only',
+            ];
+        }
+
+        return new ExperimentReport(
+            key: $this->experimentKey,
+            formKey: $this->formKey,
+            variants: $variantRows,
+            comparisons: $comparisons,
+            funnelByVariant: $funnelByVariant,
+            srm: $srm,
+            warnings: $baseWarnings,
+        );
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function discoverVariantNames(?ExperimentDefinition $definition): array
+    {
+        if ($definition !== null) {
+            return $definition->variants;
+        }
+
+        /** @var list<string> $observed */
+        $observed = FormFunnelMetricDaily::query()
+            ->forTenant($this->tenantId)
+            ->where('form_key', $this->formKey)
+            ->where('experiment_key', $this->experimentKey)
+            ->where('variant', '!=', '')
+            ->whereDate('date', '>=', $this->from->format('Y-m-d'))
+            ->whereDate('date', '<=', $this->to->format('Y-m-d'))
+            ->distinct()
+            ->orderBy('variant')
+            ->pluck('variant')
+            ->filter(static fn (mixed $v): bool => is_string($v) && $v !== '')
+            ->values()
+            ->all();
+
+        return $observed;
+    }
+
+    /**
+     * @param  list<string>  $variants
+     * @return array<string, float>
+     */
+    private function equalSplit(array $variants): array
+    {
+        if ($variants === []) {
+            return [];
+        }
+
+        $weight = 1.0 / count($variants);
+        $split = [];
+        foreach ($variants as $variant) {
+            $split[$variant] = $weight;
+        }
+
+        return $split;
+    }
+
+    private function spansMultipleVersions(): bool
+    {
+        if ($this->version !== null) {
+            return false;
+        }
+
+        $count = FormFunnelMetricDaily::query()
+            ->forTenant($this->tenantId)
+            ->where('form_key', $this->formKey)
+            ->where('experiment_key', $this->experimentKey)
+            ->whereDate('date', '>=', $this->from->format('Y-m-d'))
+            ->whereDate('date', '<=', $this->to->format('Y-m-d'))
+            ->distinct()
+            ->count('form_version');
+
+        return $count > 1;
+    }
+
+    private function resolveFormKey(string $formClassOrKey): string
+    {
+        if (class_exists($formClassOrKey) && is_subclass_of($formClassOrKey, AbstractForm::class)) {
+            try {
+                $form = $this->container->make($formClassOrKey);
+                if ($form instanceof AbstractForm && $form->id() !== '') {
+                    return $form->id();
+                }
+            } catch (Throwable) {
+                // Fall through to raw key.
+            }
+        }
+
+        if ($this->container->bound(FormBuilderRegistry::class)) {
+            $registry = $this->container->make(FormBuilderRegistry::class);
+            if ($registry instanceof FormBuilderRegistry && $registry->hasForm($formClassOrKey)) {
+                return $formClassOrKey;
+            }
+        }
+
+        return $formClassOrKey;
+    }
+
+    private function resolveConfig(): ?ConfigRepository
+    {
+        if (! $this->container->bound('config')) {
+            return null;
+        }
+
+        $config = $this->container->make('config');
+
+        return $config instanceof ConfigRepository ? $config : null;
+    }
+
+    private function readFloatConfig(?ConfigRepository $config, string $key, float $default): float
+    {
+        $raw = $config?->get($key, $default);
+
+        return is_float($raw) || is_int($raw) ? (float) $raw : (is_numeric($raw) ? (float) $raw : $default);
+    }
+
+    private function readIntConfig(?ConfigRepository $config, string $key, int $default): int
+    {
+        $raw = $config?->get($key, $default);
+
+        return is_int($raw) ? $raw : (is_numeric($raw) ? (int) $raw : $default);
+    }
+}
