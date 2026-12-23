@@ -99,7 +99,8 @@ final class FormSubmissionPolicy
             return false;
         }
 
-        return $this->allowsGate($user, 'form-builder.submissions.viewRestrictedHistory', $submission);
+        return $this->allowsGate($user, 'form-builder.submissions.viewRestrictedHistory', $submission)
+            || $this->allowsGate($user, 'viewRestrictedHistory', $submission);
     }
 
     private function decide(
@@ -176,11 +177,9 @@ final class FormSubmissionPolicy
 
         $gate = $container->make(GateContract::class)->forUser($user);
 
-        if ($submission !== null && $gate->allows($ability, $submission)) {
-            return true;
-        }
-
-        return $gate->allows($ability);
+        return $submission !== null
+            ? $gate->allows($ability, $submission)
+            : $gate->allows($ability);
     }
 
     private function resolveFormInboxAbility(string $formKey): ?string

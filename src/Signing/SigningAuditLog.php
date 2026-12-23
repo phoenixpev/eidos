@@ -338,6 +338,12 @@ final class SigningAuditLog
         /** @var ConfigRepository $config */
         $config = $this->container->make('config');
         $raw = $config->get('form-builder.signing.record_ip', 'encrypted');
+        if ($raw === false) {
+            return 'none';
+        }
+        if ($raw === true) {
+            return 'encrypted';
+        }
         $mode = is_string($raw) ? strtolower(trim($raw)) : 'encrypted';
 
         return in_array($mode, ['encrypted', 'hash', 'none'], true) ? $mode : 'encrypted';

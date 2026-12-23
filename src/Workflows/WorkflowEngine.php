@@ -189,11 +189,7 @@ final class WorkflowEngine
             }
 
             if ($expectedLockVersion !== null && $locked->lock_version !== $expectedLockVersion) {
-                throw new OptimisticLockException(
-                    currentUpdatedAt: $locked->updated_at?->utc()->toIso8601String(),
-                    context: ['submission_id' => $locked->id, 'current_lock_version' => $locked->lock_version],
-                    details: ['current_lock_version' => $locked->lock_version],
-                );
+                throw OptimisticLockException::forVersionMismatch($locked);
             }
 
             $now = CarbonImmutable::now('UTC');
@@ -689,7 +685,7 @@ final class WorkflowEngine
 
         if ($transition->ability !== null && $transition->ability !== '') {
             $gate = $this->resolveGate();
-            if ($gate !== null && ! $gate->forUser($actor)->allows($transition->ability, $locked) && ! $gate->forUser($actor)->allows($transition->ability)) {
+            if ($gate !== null && ! $gate->forUser($actor)->allows($transition->ability, $locked)) {
                 throw WorkflowException::forbidden('You lack the required ability for this transition.');
             }
         }

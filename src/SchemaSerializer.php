@@ -75,7 +75,6 @@ use Eidos\Forms\Forms\FormConfig;
 use Eidos\Forms\Formulas\FormulaAst;
 use Eidos\Forms\Formulas\FormulaParser;
 use Eidos\Forms\Http\Controllers\DraftHandoffController;
-use Eidos\Forms\Http\Controllers\EmbedController;
 use Eidos\Forms\Http\Middleware\VerifyFormContextToken;
 use Eidos\Forms\I18n\LangFilesTranslationStore;
 use Eidos\Forms\I18n\TranslationOverlayBuilder;
@@ -176,6 +175,7 @@ final class SchemaSerializer
         ?array $draftOverrideValues = null,
         bool $encryptHistory = true,
         ?array $preResolvedEffective = null,
+        ?string $ownerKeyOverride = null,
     ): array {
         $formId = $form->id();
         $subject = $form->getRecord();
@@ -184,7 +184,7 @@ final class SchemaSerializer
         $subjectId = is_int($rawSubjectKey) || is_string($rawSubjectKey) ? $rawSubjectKey : null;
         $guestLinkMeta = $this->resolveGuestLinkAttribute($request);
         $handoffMeta = $this->resolveHandoffAttribute($request);
-        $embedOwnerKey = $this->resolveEmbedOwnerKey($request);
+        $embedOwnerKey = $ownerKeyOverride !== null ? $this->validateOwnerKeyOverride($ownerKeyOverride) : null;
         $ownerKeyForDrivers = ($guestLinkMeta === null && $embedOwnerKey === null && $request !== null)
             ? ContextSigner::resolveOwnerKey($request)
             : null;
@@ -6216,26 +6216,20 @@ final class SchemaSerializer
     }
 
     /**
-     * Resolve a server-assigned owner key for stateless cookieless embed rendering.
-     * Never reads HTTP headers, query parameters, or request body input.
+     * Validate a server-supplied owner key override for stateless cookieless embed rendering.
      */
-    private function resolveEmbedOwnerKey(?Request $request): ?string
+    private function validateOwnerKeyOverride(string $override): string
     {
-        if ($request === null) {
-            return null;
+        if (! str_starts_with($override, ContextSigner::EMBED_OWNER_PREFIX)) {
+            throw new InvalidArgumentException('SchemaSerializer ownerKeyOverride must start with the embed: prefix.');
         }
 
-        $raw = $request->attributes->get(EmbedController::EMBED_OWNER_KEY_ATTRIBUTE);
-        if (! is_string($raw) || ! str_starts_with($raw, 'embed:')) {
-            return null;
-        }
-
-        $suffix = substr($raw, 6);
+        $suffix = substr($override, strlen(ContextSigner::EMBED_OWNER_PREFIX));
         if ($suffix === '' || preg_match('/\A[A-Za-z0-9:_-]{1,128}\z/', $suffix) !== 1) {
-            return null;
+            throw new InvalidArgumentException('SchemaSerializer ownerKeyOverride contains an invalid identifier.');
         }
 
-        return $raw;
+        return $override;
     }
 
     /**
