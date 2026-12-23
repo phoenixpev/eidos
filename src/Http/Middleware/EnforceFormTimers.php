@@ -9,6 +9,7 @@ use Closure;
 use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Support\ContextTokenPayload;
 use Eidos\Forms\Support\FormErrorCode;
+use Eidos\Forms\Support\TenantContext;
 use Eidos\Forms\Timers\Models\FormTimedSession;
 use Eidos\Forms\Timers\TimerConfig;
 use Eidos\Forms\Timers\TimerExpiry;
@@ -20,6 +21,7 @@ use Illuminate\Http\Request;
 use Illuminate\Routing\Route;
 use Illuminate\Support\Facades\Schema;
 use Symfony\Component\HttpFoundation\Response;
+use WeakMap;
 
 final class EnforceFormTimers
 {
@@ -37,9 +39,17 @@ final class EnforceFormTimers
         'form-builder.validate',
     ];
 
+    /** @var WeakMap<object, array<string, true>>|null */
+    private static ?WeakMap $knownTables = null;
+
     public function __construct(
         private readonly TimerService $timers,
     ) {}
+
+    public static function flushTableExistsCache(): void
+    {
+        self::$knownTables = null;
+    }
 
     /**
      * @param  Closure(Request): Response  $next
@@ -59,24 +69,36 @@ final class EnforceFormTimers
         $context = $request->attributes->get(VerifyFormContextToken::CONTEXT_ATTRIBUTE);
         if ($context instanceof ContextTokenPayload && $this->tableExists()) {
             $sessionRef = TimerService::sessionRefFromOwnerKey($context->ownerKey);
+            $tenantId = TenantContext::normalize($context->tenantId);
+            $timerConfig = $this->resolveTimerConfig($context->formId);
             $this->timers->expireOverdueTimers(
+                graceSeconds: $timerConfig instanceof TimerConfig ? $timerConfig->graceSeconds() : null,
                 formKey: $context->formId,
                 sessionRef: $sessionRef,
+                tenantId: $tenantId,
             );
 
             $route = $request->route();
             $routeName = $route instanceof Route ? $route->getName() : null;
             if (is_string($routeName) && in_array($routeName, self::MUTATION_ROUTES, true)) {
                 $runKey = $context->attemptId ?? $context->idempotencyKey;
-                $locked = FormTimedSession::query()
+                $lockedQuery = FormTimedSession::query()
                     ->where('form_key', $context->formId)
                     ->where('session_ref', $sessionRef)
                     ->where('run_key', $runKey)
                     ->where('scope', 'form')
-                    ->where('status', TimerStatus::Expired->value)
-                    ->exists();
+                    ->where('status', TimerStatus::Expired->value);
 
-                if ($locked && $this->shouldBlockMutations($context->formId)) {
+                if ($tenantId === null) {
+                    $lockedQuery->whereNull('tenant_id');
+                } else {
+                    $lockedQuery->where('tenant_id', $tenantId);
+                }
+
+                $blocksMutations = ! ($timerConfig instanceof TimerConfig)
+                    || $timerConfig->onExpire !== TimerExpiry::WarnOnly;
+
+                if ($lockedQuery->exists() && $blocksMutations) {
                     $response = new JsonResponse([
                         'error' => FormErrorCode::TimerLocked->value,
                         'code' => FormErrorCode::TimerLocked->value,
@@ -98,35 +120,46 @@ final class EnforceFormTimers
         return $response;
     }
 
-    private function shouldBlockMutations(string $formKey): bool
+    private function resolveTimerConfig(string $formKey): ?TimerConfig
     {
         $container = IlluminateContainer::getInstance();
         if (! $container->bound(FormBuilderRegistry::class)) {
-            return true;
+            return null;
         }
 
         $registry = $container->make(FormBuilderRegistry::class);
         if (! $registry->hasForm($formKey)) {
-            return true;
+            return null;
         }
 
         try {
-            $form = $registry->resolve($formKey);
-            $timerConfig = $form->getConfig()->getTimerConfig();
-            if ($timerConfig instanceof TimerConfig) {
-                return $timerConfig->onExpire !== TimerExpiry::WarnOnly;
-            }
+            return $registry->resolve($formKey)->getConfig()->getTimerConfig();
         } catch (\Throwable) {
-            return true;
+            return null;
         }
-
-        return true;
     }
 
     private function tableExists(): bool
     {
         try {
-            return Schema::hasTable(FormTimedSession::configuredTable());
+            $model = new FormTimedSession;
+            $table = $model->getTable();
+            $connection = $model->getConnection();
+            $key = $connection->getDatabaseName().'|'.$table;
+
+            if (self::$knownTables !== null && isset(self::$knownTables[$connection][$key])) {
+                return true;
+            }
+
+            $exists = Schema::connection($connection->getName())->hasTable($table);
+            if ($exists) {
+                self::$knownTables ??= new WeakMap;
+                $tables = self::$knownTables[$connection] ?? [];
+                $tables[$key] = true;
+                self::$knownTables[$connection] = $tables;
+            }
+
+            return $exists;
         } catch (\Throwable) {
             return false;
         }

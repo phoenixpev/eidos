@@ -66,10 +66,10 @@ export default defineConfig({
                     'codemirror',
                     '@codemirror/state',
                     '@codemirror/view',
+                    '@codemirror/commands',
+                    '@codemirror/language',
                     '@codemirror/lint',
                     '@codemirror/lang-',
-                    'rrule',
-                    'tus-js-client',
                 ].some((pkg) =>
                     pkg.endsWith('-')
                         ? id.startsWith(pkg)

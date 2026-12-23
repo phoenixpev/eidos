@@ -1536,9 +1536,10 @@ final class FormBuilderServiceProvider extends ServiceProvider
             static fn (FormBuilderRegistry $registry): array => $registry->getTranscoders(),
         );
 
-        $this->app->scoped(
+        $this->bindScopedManager(
             CapacityManager::class,
             static fn (Application $app): CapacityManager => new CapacityManager($app),
+            static fn (FormBuilderRegistry $registry): array => $registry->getCapacityDrivers(),
         );
 
         $this->app->scoped(
