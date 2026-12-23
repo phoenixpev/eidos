@@ -1045,10 +1045,22 @@ final class TestableForm
 
     public function assertSchemaMatchesSnapshot(string $snapshotPath, bool $update = false): static
     {
+        $envUpdate = $update;
+        if (! $envUpdate) {
+            $flag = getenv('FORM_BUILDER_UPDATE_SNAPSHOTS');
+            if ($flag === false && isset($_ENV['FORM_BUILDER_UPDATE_SNAPSHOTS']) && is_string($_ENV['FORM_BUILDER_UPDATE_SNAPSHOTS'])) {
+                $flag = $_ENV['FORM_BUILDER_UPDATE_SNAPSHOTS'];
+            }
+            if ($flag === false && isset($_SERVER['FORM_BUILDER_UPDATE_SNAPSHOTS']) && is_string($_SERVER['FORM_BUILDER_UPDATE_SNAPSHOTS'])) {
+                $flag = $_SERVER['FORM_BUILDER_UPDATE_SNAPSHOTS'];
+            }
+            $envUpdate = $flag === '1' || $flag === 'true';
+        }
+
         SchemaSnapshotAssertion::assertMatches(
             schema: $this->lastSchema ?? $this->schema(),
             snapshotPath: $snapshotPath,
-            update: $update,
+            update: $envUpdate,
         );
 
         return $this;

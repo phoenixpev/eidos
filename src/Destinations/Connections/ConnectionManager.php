@@ -60,6 +60,8 @@ final class ConnectionManager
 
         $provider = match ($driver) {
             'google' => $this->container->make(GoogleConnectionProvider::class),
+            'hubspot' => $this->container->make(HubSpotConnectionProvider::class),
+            'salesforce' => $this->container->make(SalesforceConnectionProvider::class),
             default => throw new InvalidArgumentException("Connection provider [{$driver}] is not registered."),
         };
 
@@ -174,7 +176,8 @@ final class ConnectionManager
 
     public function hasProvider(string $driver): bool
     {
-        return $driver === 'google' || isset($this->customCreators[$driver]);
+        return in_array($driver, ['google', 'hubspot', 'salesforce'], true)
+            || isset($this->customCreators[$driver]);
     }
 
     /**

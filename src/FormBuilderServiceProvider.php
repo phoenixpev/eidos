@@ -7,11 +7,23 @@ namespace Eidos\Forms;
 use Eidos\Forms\Access\InvitationManager;
 use Eidos\Forms\Access\OnePerEmailConstraint;
 use Eidos\Forms\Address\AddressProviderManager;
+use Eidos\Forms\Ai\AiAccessGate;
+use Eidos\Forms\Ai\AiClassifier;
+use Eidos\Forms\Ai\AiDocumentLookupProvider;
+use Eidos\Forms\Ai\AiManager;
+use Eidos\Forms\Ai\AiRunRecorder;
+use Eidos\Forms\Ai\AiSourcePolicy;
+use Eidos\Forms\Ai\FormBlueprintGenerator;
+use Eidos\Forms\Ai\FormBlueprintValidator;
+use Eidos\Forms\Ai\PiiRedactor;
+use Eidos\Forms\Analytics\AnalyticsAggregator;
+use Eidos\Forms\Analytics\AnalyticsManager;
 use Eidos\Forms\Availability\AvailabilityGuard;
 use Eidos\Forms\BotDetection\BotCircuitBreaker;
 use Eidos\Forms\BotDetection\BotDetectionGuard;
 use Eidos\Forms\BotDetection\BotDetectionStack;
 use Eidos\Forms\BotDetection\BotStatsRecorder;
+use Eidos\Forms\Branding\BrandingResolver;
 use Eidos\Forms\Broadcasting\PresenceChannelAuthorizer;
 use Eidos\Forms\Caching\SchemaCache;
 use Eidos\Forms\Capacity\CapacityManager;
@@ -19,17 +31,27 @@ use Eidos\Forms\Capacity\CapacityService;
 use Eidos\Forms\Capacity\Listeners\ReleaseCapacityOnSubmissionStatus;
 use Eidos\Forms\Collaboration\DraftHandoffStore;
 use Eidos\Forms\Collaboration\ReviewCommentStore;
+use Eidos\Forms\Commands\AggregateAnalyticsCommand;
 use Eidos\Forms\Commands\ApplyRetentionCommand;
 use Eidos\Forms\Commands\ArchiveSchemasCommand;
 use Eidos\Forms\Commands\BotStatsCommand;
+use Eidos\Forms\Commands\CacheFormsCommand;
 use Eidos\Forms\Commands\CheckBotDetectionCommand;
 use Eidos\Forms\Commands\CheckFormsCommand;
+use Eidos\Forms\Commands\CheckSlaCommand;
+use Eidos\Forms\Commands\DiffFormsCommand;
+use Eidos\Forms\Commands\DocsFormsCommand;
+use Eidos\Forms\Commands\DocumentFieldsCommand;
 use Eidos\Forms\Commands\EngineEvalCommand;
 use Eidos\Forms\Commands\EngineRegistryCommand;
+use Eidos\Forms\Commands\ExperimentReportCommand;
 use Eidos\Forms\Commands\ExpireTimersCommand;
 use Eidos\Forms\Commands\ExportSchemaCommand;
+use Eidos\Forms\Commands\ExportTranslationsCommand;
+use Eidos\Forms\Commands\FixtureFormCommand;
 use Eidos\Forms\Commands\GenerateTypesCommand;
 use Eidos\Forms\Commands\HashPasswordCommand;
+use Eidos\Forms\Commands\ImportTranslationsCommand;
 use Eidos\Forms\Commands\MakeFormCommand;
 use Eidos\Forms\Commands\MakeFormFieldCommand;
 use Eidos\Forms\Commands\MakeOptionProviderCommand;
@@ -39,9 +61,12 @@ use Eidos\Forms\Commands\PrivacyEraseCommand;
 use Eidos\Forms\Commands\PrivacyExportCommand;
 use Eidos\Forms\Commands\PrivacyMapCommand;
 use Eidos\Forms\Commands\PrivacyReindexCommand;
+use Eidos\Forms\Commands\ProcessSigningCommand;
+use Eidos\Forms\Commands\PruneAiRunsCommand;
 use Eidos\Forms\Commands\PruneBotStatsCommand;
 use Eidos\Forms\Commands\PruneDestinationsCommand;
 use Eidos\Forms\Commands\PruneDraftsCommand;
+use Eidos\Forms\Commands\PruneExportsCommand;
 use Eidos\Forms\Commands\PruneNotificationLogsCommand;
 use Eidos\Forms\Commands\PruneQuizAttemptsCommand;
 use Eidos\Forms\Commands\PruneSchemaVersionsCommand;
@@ -53,24 +78,44 @@ use Eidos\Forms\Commands\PublishComponentCommand;
 use Eidos\Forms\Commands\QuarantineCommand;
 use Eidos\Forms\Commands\QuizRegradeCommand;
 use Eidos\Forms\Commands\ReconcilePaymentsCommand;
+use Eidos\Forms\Commands\ReindexSubmissionsCommand;
 use Eidos\Forms\Commands\ReleaseCapacityHoldsCommand;
 use Eidos\Forms\Commands\RotateDestinationSecretCommand;
 use Eidos\Forms\Commands\ScannerHealthCommand;
 use Eidos\Forms\Commands\ScanObjectCommand;
+use Eidos\Forms\Commands\SendDraftRemindersCommand;
+use Eidos\Forms\Commands\SnapshotFormsCommand;
 use Eidos\Forms\Commands\SweepDestinationsCommand;
+use Eidos\Forms\Commands\TranslationStatusCommand;
+use Eidos\Forms\Commands\UpgradeFormBuilderCommand;
+use Eidos\Forms\Commands\VerifyEnvelopeCommand;
 use Eidos\Forms\Compliance\ConsentSnapshotRecorder;
 use Eidos\Forms\Conditions\ConditionEvaluator;
 use Eidos\Forms\Conditions\HiddenStateCleaner;
+use Eidos\Forms\Conflicts\ConflictResolver;
+use Eidos\Forms\Contracts\BrandingResolverContract;
+use Eidos\Forms\Contracts\ConditionDescriberContract;
+use Eidos\Forms\Contracts\ConflictResolverContract;
 use Eidos\Forms\Contracts\DeliveryLoggerContract;
 use Eidos\Forms\Contracts\DnsResolverContract;
+use Eidos\Forms\Contracts\EmbedPolicyContract;
 use Eidos\Forms\Contracts\EndpointHealthContract;
 use Eidos\Forms\Contracts\FeatureFlagResolverContract;
+use Eidos\Forms\Contracts\FilterPresetRepositoryContract;
 use Eidos\Forms\Contracts\FormPluginContract;
+use Eidos\Forms\Contracts\HeadlessFormRegistryContract;
 use Eidos\Forms\Contracts\IdempotencyStoreContract;
+use Eidos\Forms\Contracts\PiiRedactorContract;
 use Eidos\Forms\Contracts\ReferenceGeneratorContract;
 use Eidos\Forms\Contracts\SchemaArchiveContract;
+use Eidos\Forms\Contracts\SchemaSnapshotterContract;
+use Eidos\Forms\Contracts\SubmissionExporterContract;
+use Eidos\Forms\Contracts\TaskStatusResolverContract;
 use Eidos\Forms\Contracts\TempUploadRepositoryContract;
 use Eidos\Forms\Contracts\TenantResolverContract;
+use Eidos\Forms\Contracts\TracerContract;
+use Eidos\Forms\Contracts\TranslationStoreContract;
+use Eidos\Forms\DataProviders\SelectedHydrator;
 use Eidos\Forms\Destinations\Connections\ConnectionManager;
 use Eidos\Forms\Destinations\DeliveryResponseClassifier;
 use Eidos\Forms\Destinations\DeliveryService;
@@ -82,9 +127,18 @@ use Eidos\Forms\Destinations\DestinationPayloadSnapshot;
 use Eidos\Forms\Destinations\DestinationRegistry;
 use Eidos\Forms\Destinations\EndpointHealthTracker;
 use Eidos\Forms\Destinations\Models\FormWebhookDelivery;
+use Eidos\Forms\Destinations\OAuth\OAuthConnectionService;
+use Eidos\Forms\Destinations\OAuth\OAuthStateStore;
+use Eidos\Forms\DevTools\Docs\DataDictionaryManager;
+use Eidos\Forms\DevTools\Preview\FormPreviewer;
+use Eidos\Forms\DevTools\Preview\PreviewRegistry;
+use Eidos\Forms\DevTools\Snapshot\SchemaSnapshotter;
+use Eidos\Forms\Documents\DocumentGenerator;
 use Eidos\Forms\Drivers\Autosave\AutosaveManager;
 use Eidos\Forms\Drivers\BotDetection\BotDetectionManager;
 use Eidos\Forms\Drivers\Destination\DestinationManager;
+use Eidos\Forms\Drivers\DocumentConverter\DocumentConverterManager;
+use Eidos\Forms\Drivers\DocumentTemplate\DocumentTemplateManager;
 use Eidos\Forms\Drivers\Draft\DraftManager;
 use Eidos\Forms\Drivers\Moderation\ModerationManager;
 use Eidos\Forms\Drivers\Pdf\PdfManager;
@@ -94,21 +148,31 @@ use Eidos\Forms\Drivers\Sms\SmsManager;
 use Eidos\Forms\Drivers\Spam\SpamManager;
 use Eidos\Forms\Drivers\Telemetry\TelemetryManager;
 use Eidos\Forms\Duplicates\DuplicateDetectionService;
+use Eidos\Forms\Embed\EmbedPolicy;
 use Eidos\Forms\Engine\LocaleData;
 use Eidos\Forms\Events\SubjectDataErased;
 use Eidos\Forms\Events\SubmissionDeleted;
 use Eidos\Forms\Events\SubmissionProcessed;
 use Eidos\Forms\Events\SubmissionReceived;
 use Eidos\Forms\Exceptions\InvalidTenantContextException;
+use Eidos\Forms\Experiments\ExperimentResolver;
+use Eidos\Forms\Experiments\ExperimentsManager;
 use Eidos\Forms\Export\FormHtmlRenderer;
 use Eidos\Forms\Export\JsonSchemaExporter;
+use Eidos\Forms\FilterPresets\FilterPresetRepository;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Formulas\FormulaEvaluator;
 use Eidos\Forms\Formulas\FormulaParser;
 use Eidos\Forms\Geocode\GeocoderManager;
+use Eidos\Forms\Headless\HeadlessFormRegistry;
+use Eidos\Forms\Headless\HeadlessRequestGuard;
 use Eidos\Forms\Http\Middleware\HandleFormInvitation;
+use Eidos\Forms\Http\Middleware\ShareFormBuilderFlash;
 use Eidos\Forms\Http\Middleware\VerifyBotDetection;
+use Eidos\Forms\Http\Middleware\VerifyOfflineReplay;
 use Eidos\Forms\Http\Middleware\VerifyWebhookSignature;
+use Eidos\Forms\I18n\TranslationOverlayBuilder;
+use Eidos\Forms\I18n\TranslationStoreManager;
 use Eidos\Forms\Logic\ContextVariableResolver;
 use Eidos\Forms\Logic\FunctionRegistry;
 use Eidos\Forms\Logic\RepeaterCountValidator;
@@ -117,6 +181,8 @@ use Eidos\Forms\Mcp\McpDraftTool;
 use Eidos\Forms\Mcp\McpFormServer;
 use Eidos\Forms\Mcp\McpToolRegistry;
 use Eidos\Forms\Media\TranscoderManager;
+use Eidos\Forms\Models\FormFilterPreset;
+use Eidos\Forms\Models\FormSubmission;
 use Eidos\Forms\Moderation\ModerationService;
 use Eidos\Forms\Notifications\Channels\SlackWebhookChannel;
 use Eidos\Forms\Notifications\Channels\TeamsWebhookChannel;
@@ -124,6 +190,11 @@ use Eidos\Forms\Notifications\NotificationDispatcher;
 use Eidos\Forms\Notifications\NotificationTrigger;
 use Eidos\Forms\Notifications\ReceiptPdfRenderer;
 use Eidos\Forms\Notifications\SuppressionList;
+use Eidos\Forms\Observability\AttachFormBuilderContext;
+use Eidos\Forms\Observability\NullTracer;
+use Eidos\Forms\Observability\OpenTelemetryTracer;
+use Eidos\Forms\Observability\TraceContext;
+use Eidos\Forms\Offline\OfflineSubmissionService;
 use Eidos\Forms\Payments\AmountCalculator;
 use Eidos\Forms\Payments\PaymentManager;
 use Eidos\Forms\Payments\PaymentService;
@@ -144,6 +215,10 @@ use Eidos\Forms\Persistence\TempUploadLedger;
 use Eidos\Forms\Persistence\TempUploadStore;
 use Eidos\Forms\Pipelines\SubmissionPipeline;
 use Eidos\Forms\Plugins\PluginRegistry;
+use Eidos\Forms\Policies\FilterPresetPolicy;
+use Eidos\Forms\Policies\FormSubmissionPolicy;
+use Eidos\Forms\Print\BlankPrintRenderer;
+use Eidos\Forms\Print\ConditionDescriber;
 use Eidos\Forms\Privacy\Dsr\DsrService;
 use Eidos\Forms\Privacy\Dsr\SubjectIndex;
 use Eidos\Forms\Privacy\Dsr\SubjectIndexer;
@@ -153,13 +228,18 @@ use Eidos\Forms\Privacy\Masking\MaskTokenService;
 use Eidos\Forms\Privacy\Masking\RevealService;
 use Eidos\Forms\Privacy\PrivacyDefaultsResolver;
 use Eidos\Forms\Privacy\PrivacyManager;
+use Eidos\Forms\Privacy\Resources\AiRunsPrivacyResource;
 use Eidos\Forms\Privacy\Resources\AutosavesPrivacyResource;
 use Eidos\Forms\Privacy\Resources\CapacityClaimsPrivacyResource;
 use Eidos\Forms\Privacy\Resources\ConsentSnapshotsPrivacyResource;
 use Eidos\Forms\Privacy\Resources\DraftHandoffsPrivacyResource;
+use Eidos\Forms\Privacy\Resources\DraftRemindersPrivacyResource;
 use Eidos\Forms\Privacy\Resources\DraftsPrivacyResource;
 use Eidos\Forms\Privacy\Resources\DsrRequestsPrivacyResource;
 use Eidos\Forms\Privacy\Resources\FieldAccessLogsPrivacyResource;
+use Eidos\Forms\Privacy\Resources\FilterPresetDefaultsPrivacyResource;
+use Eidos\Forms\Privacy\Resources\FilterPresetsPrivacyResource;
+use Eidos\Forms\Privacy\Resources\GeneratedDocumentsPrivacyResource;
 use Eidos\Forms\Privacy\Resources\GuestResumesPrivacyResource;
 use Eidos\Forms\Privacy\Resources\IdempotencyRecordsPrivacyResource;
 use Eidos\Forms\Privacy\Resources\InvitationsPrivacyResource;
@@ -171,8 +251,14 @@ use Eidos\Forms\Privacy\Resources\PaymentsPrivacyResource;
 use Eidos\Forms\Privacy\Resources\QuizAttemptsPrivacyResource;
 use Eidos\Forms\Privacy\Resources\ReviewCommentsPrivacyResource;
 use Eidos\Forms\Privacy\Resources\RevisionsPrivacyResource;
+use Eidos\Forms\Privacy\Resources\SigningEnvelopesPrivacyResource;
+use Eidos\Forms\Privacy\Resources\SigningEventsPrivacyResource;
+use Eidos\Forms\Privacy\Resources\SigningSignersPrivacyResource;
+use Eidos\Forms\Privacy\Resources\SubmissionApprovalsPrivacyResource;
 use Eidos\Forms\Privacy\Resources\SubmissionClaimsPrivacyResource;
+use Eidos\Forms\Privacy\Resources\SubmissionExportsPrivacyResource;
 use Eidos\Forms\Privacy\Resources\SubmissionsPrivacyResource;
+use Eidos\Forms\Privacy\Resources\SubmissionTransitionsPrivacyResource;
 use Eidos\Forms\Privacy\Resources\TempUploadsPrivacyResource;
 use Eidos\Forms\Privacy\Resources\TimedSessionsPrivacyResource;
 use Eidos\Forms\Privacy\Resources\UploadSessionsPrivacyResource;
@@ -182,6 +268,7 @@ use Eidos\Forms\Privacy\Resources\WebhookDeliveryAttemptsPrivacyResource;
 use Eidos\Forms\Privacy\Retention\LegalHoldService;
 use Eidos\Forms\Privacy\Retention\RetentionRunner;
 use Eidos\Forms\Privacy\SubjectIdentifierType;
+use Eidos\Forms\Pulse\PulseCardRegistrar;
 use Eidos\Forms\Quiz\QuestionPoolDrawer;
 use Eidos\Forms\Quiz\QuizFormulaNamespace;
 use Eidos\Forms\Quiz\QuizGrader;
@@ -189,18 +276,25 @@ use Eidos\Forms\Quiz\QuizService;
 use Eidos\Forms\Randomization\RandomizerService;
 use Eidos\Forms\Recurrence\RecurrenceEngine;
 use Eidos\Forms\Recurrence\RecurrenceSummarizer;
+use Eidos\Forms\Reminders\DraftReminderPlanner;
 use Eidos\Forms\Reporting\ScalePresets;
 use Eidos\Forms\Resume\GuestResumeService;
 use Eidos\Forms\Scanning\FileScannerManager;
 use Eidos\Forms\Scanning\ScanCoordinator;
+use Eidos\Forms\Schema\History\HistoricalSchemaResolver;
 use Eidos\Forms\Schema\History\SchemaArchive;
 use Eidos\Forms\Security\FormLogRedactionTap;
 use Eidos\Forms\Security\InertiaHistoryEncryptor;
 use Eidos\Forms\Security\RedactingLogProcessor;
 use Eidos\Forms\Security\SpamGuard;
+use Eidos\Forms\Signing\CompletionCertificate;
+use Eidos\Forms\Signing\EnvelopeService;
+use Eidos\Forms\Signing\SigningAuditLog;
 use Eidos\Forms\Submissions\RandomReferenceGenerator;
+use Eidos\Forms\Submissions\SubmissionExporter;
 use Eidos\Forms\Submissions\SubmissionIndexer;
 use Eidos\Forms\Submissions\SubmissionStore;
+use Eidos\Forms\Submissions\UndoSendCoordinator;
 use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\FeatureFlagGate;
 use Eidos\Forms\Support\FormErrorCode;
@@ -212,6 +306,7 @@ use Eidos\Forms\Support\PennantFeatureFlagResolver;
 use Eidos\Forms\Support\SchemaDefinitionResolver;
 use Eidos\Forms\Support\TenantContext;
 use Eidos\Forms\Support\WebhookUrlGuard;
+use Eidos\Forms\TaskList\TaskStatusResolver;
 use Eidos\Forms\Testing\FakeDataGenerator;
 use Eidos\Forms\Testing\Parity\EngineRegistryExporter;
 use Eidos\Forms\Testing\Parity\ParityRunner;
@@ -225,19 +320,23 @@ use Eidos\Forms\Validation\NativeConstraintCompiler;
 use Eidos\Forms\Validation\SoftValidator;
 use Eidos\Forms\Verification\VerificationManager;
 use Eidos\Forms\Verification\VerificationService;
+use Eidos\Forms\Workflows\WorkflowEngine;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Cache\RateLimiting\Limit;
+use Illuminate\Contracts\Auth\Access\Gate as GateContract;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Events\Dispatcher as EventDispatcher;
 use Illuminate\Contracts\Foundation\Application;
+use Illuminate\Contracts\Validation\Factory as ValidatorFactory;
 use Illuminate\Database\ConnectionResolverInterface;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Notifications\ChannelManager;
 use Illuminate\Session\TokenMismatchException;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Schema;
@@ -288,6 +387,31 @@ final class FormBuilderServiceProvider extends ServiceProvider
         'capacity' => '30,1',
         'quiz' => '30,1',
         'timer' => '30,1',
+        // Wave 4F (24 new -> 61 total)
+        'inbox' => '120,1',
+        'export' => '10,1',
+        'transitions' => '30,1',
+        'submission-edit' => '20,1',
+        'submission-lookup' => '5,1',
+        'undo' => '10,1',
+        'documents' => '30,1',
+        'signing' => '30,1',
+        'oauth' => '10,1',
+        'offline' => '30,1',
+        'print' => '10,1',
+        'embed' => '30,1',
+        'i18n' => '30,1',
+        'conflicts' => '20,1',
+        'filter-presets' => '30,1',
+        'nodes' => '120,1',
+        'hydrate' => '60,1',
+        'analytics' => '120,1',
+        'headless-schema' => '60,1',
+        'headless-validate' => '60,1',
+        'headless-submit' => '10,1',
+        'headless-guest-submit' => '5,1',
+        'dev' => '30,1',
+        'ai' => '10,1',
     ];
 
     public function register(): void
@@ -632,7 +756,7 @@ final class FormBuilderServiceProvider extends ServiceProvider
             },
         );
 
-        // Register all 26 built-in privacy resources inside the singleton PrivacyManager factory
+        // Register all 37 built-in privacy resources inside the singleton PrivacyManager factory
         // so resource registrations and custom categories survive Octane scoped resets while
         // individual resources resolve request-scoped drivers and normalizers dynamically.
         $this->app->singleton(
@@ -668,6 +792,18 @@ final class FormBuilderServiceProvider extends ServiceProvider
                     new CapacityClaimsPrivacyResource(container: $app),
                     new QuizAttemptsPrivacyResource(container: $app),
                     new TimedSessionsPrivacyResource(container: $app),
+                    // Wave 4F (11 new -> 37 total)
+                    new SubmissionTransitionsPrivacyResource(container: $app),
+                    new SubmissionApprovalsPrivacyResource(container: $app),
+                    new SubmissionExportsPrivacyResource(container: $app),
+                    new DraftRemindersPrivacyResource(container: $app),
+                    new GeneratedDocumentsPrivacyResource(container: $app),
+                    new SigningEnvelopesPrivacyResource(container: $app),
+                    new SigningSignersPrivacyResource(container: $app),
+                    new SigningEventsPrivacyResource(container: $app),
+                    new FilterPresetsPrivacyResource(container: $app),
+                    new FilterPresetDefaultsPrivacyResource(container: $app),
+                    new AiRunsPrivacyResource(container: $app),
                 ];
 
                 foreach ($resources as $resource) {
@@ -910,6 +1046,7 @@ final class FormBuilderServiceProvider extends ServiceProvider
                     ['form-builder.revisions.table', 'form_revisions'],
                     ['form-builder.compliance.consent_table', 'form_consent_snapshots'],
                     ['form-builder.quiz.attempts_table', 'form_quiz_attempts'],
+                    ['form-builder.documents.table', 'form_generated_documents'],
                 ];
 
                 foreach ($referenceTables as [$configKey, $defaultTable]) {
@@ -1583,6 +1720,322 @@ final class FormBuilderServiceProvider extends ServiceProvider
                 config: $app->make('config'),
             ),
         );
+
+        $this->registerWave4FServices();
+    }
+
+    private function registerWave4FServices(): void
+    {
+        // E01 Workflows, Exports, Undo-Send & Historical Schema
+        $this->app->scoped(
+            WorkflowEngine::class,
+            static fn (Application $app): WorkflowEngine => new WorkflowEngine(
+                container: $app,
+                events: $app->bound('events') ? $app->make('events') : null,
+            ),
+        );
+
+        $this->app->scoped(
+            SubmissionExporter::class,
+            static fn (Application $app): SubmissionExporter => new SubmissionExporter($app),
+        );
+        $this->app->scoped(
+            SubmissionExporterContract::class,
+            static fn (Application $app): SubmissionExporterContract => $app->make(SubmissionExporter::class),
+        );
+
+        $this->app->scoped(
+            UndoSendCoordinator::class,
+            static fn (Application $app): UndoSendCoordinator => new UndoSendCoordinator(
+                deferredStore: $app->make(DeferredSubmissionStore::class),
+                db: $app->bound('db') ? $app->make('db') : null,
+                container: $app,
+            ),
+        );
+
+        $this->app->scoped(
+            HistoricalSchemaResolver::class,
+            static fn (Application $app): HistoricalSchemaResolver => new HistoricalSchemaResolver(
+                archive: $app->make(SchemaArchiveContract::class),
+                container: $app,
+            ),
+        );
+
+        // E02 F4 Reminders, F5 Documents & F6 E-Signing
+        $this->app->scoped(
+            DraftReminderPlanner::class,
+            static fn (Application $app): DraftReminderPlanner => new DraftReminderPlanner(
+                registry: $app->make(FormBuilderRegistry::class),
+                suppressions: $app->make(SuppressionList::class),
+                resumes: $app->make(GuestResumeService::class),
+                db: $app->make('db'),
+                config: $app->bound('config') ? $app->make('config') : null,
+                container: $app,
+            ),
+        );
+
+        $this->app->scoped(
+            DocumentTemplateManager::class,
+            static fn (Application $app): DocumentTemplateManager => new DocumentTemplateManager($app),
+        );
+
+        $this->app->scoped(
+            DocumentConverterManager::class,
+            static fn (Application $app): DocumentConverterManager => new DocumentConverterManager($app),
+        );
+
+        $this->app->scoped(
+            DocumentGenerator::class,
+            static fn (Application $app): DocumentGenerator => new DocumentGenerator(
+                templates: $app->make(DocumentTemplateManager::class),
+                converters: $app->make(DocumentConverterManager::class),
+                config: $app->bound('config') ? $app->make('config') : null,
+                container: $app,
+            ),
+        );
+
+        $this->app->scoped(
+            SigningAuditLog::class,
+            static fn (Application $app): SigningAuditLog => new SigningAuditLog($app),
+        );
+
+        $this->app->scoped(
+            CompletionCertificate::class,
+            static fn (Application $app): CompletionCertificate => new CompletionCertificate(
+                pdfs: $app->make(PdfManager::class),
+                auditLog: $app->make(SigningAuditLog::class),
+                config: $app->bound('config') ? $app->make('config') : null,
+                container: $app,
+            ),
+        );
+
+        $this->app->scoped(
+            EnvelopeService::class,
+            static fn (Application $app): EnvelopeService => new EnvelopeService(
+                auditLog: $app->make(SigningAuditLog::class),
+                certificates: $app->make(CompletionCertificate::class),
+                documents: $app->make(DocumentGenerator::class),
+                suppressions: $app->make(SuppressionList::class),
+                registry: $app->make(FormBuilderRegistry::class),
+                config: $app->bound('config') ? $app->make('config') : null,
+                container: $app,
+            ),
+        );
+
+        // E03 OAuth PKCE & Offline Replay
+        $this->app->scoped(
+            OAuthStateStore::class,
+            static function (Application $app): OAuthStateStore {
+                $cache = $app->bound('cache.store') ? $app->make('cache.store') : null;
+
+                return new OAuthStateStore($cache instanceof CacheRepository ? $cache : null);
+            },
+        );
+
+        $this->app->scoped(
+            OAuthConnectionService::class,
+            static fn (Application $app): OAuthConnectionService => new OAuthConnectionService(
+                connections: $app->make(ConnectionManager::class),
+                stateStore: $app->make(OAuthStateStore::class),
+                container: $app,
+            ),
+        );
+
+        $this->app->scoped(
+            OfflineSubmissionService::class,
+            static function (Application $app): OfflineSubmissionService {
+                $cache = $app->bound('cache.store') ? $app->make('cache.store') : null;
+
+                return new OfflineSubmissionService(
+                    idempotencyStore: $app->make(IdempotencyStoreContract::class),
+                    container: $app,
+                    cache: $cache instanceof CacheRepository ? $cache : null,
+                    tenantContext: $app->make(TenantContext::class),
+                );
+            },
+        );
+
+        // E11 UX Patterns, Print, Embed, Branding, i18n, Conflicts & Filter Presets
+        $this->app->singleton(TaskStatusResolver::class);
+        $this->app->singleton(TaskStatusResolverContract::class, static fn (Application $app): TaskStatusResolverContract => $app->make(TaskStatusResolver::class));
+
+        $this->app->singleton(ConditionDescriber::class);
+        $this->app->singleton(ConditionDescriberContract::class, static fn (Application $app): ConditionDescriberContract => $app->make(ConditionDescriber::class));
+
+        $this->app->scoped(
+            BlankPrintRenderer::class,
+            static fn (Application $app): BlankPrintRenderer => new BlankPrintRenderer(
+                serializer: $app->make(SchemaSerializer::class),
+                describer: $app->make(ConditionDescriberContract::class),
+                brandingResolver: $app->make(BrandingResolver::class),
+                container: $app,
+            ),
+        );
+
+        $this->app->scoped(EmbedPolicy::class, static fn (Application $app): EmbedPolicy => new EmbedPolicy($app));
+        $this->app->scoped(EmbedPolicyContract::class, static fn (Application $app): EmbedPolicyContract => $app->make(EmbedPolicy::class));
+
+        $this->app->scoped(BrandingResolver::class, static fn (Application $app): BrandingResolver => new BrandingResolver($app));
+        $this->app->scoped(BrandingResolverContract::class, static fn (Application $app): BrandingResolverContract => $app->make(BrandingResolver::class));
+
+        $this->app->scoped(
+            TranslationStoreManager::class,
+            static fn (Application $app): TranslationStoreManager => new TranslationStoreManager($app),
+        );
+        $this->app->scoped(
+            TranslationStoreContract::class,
+            static function (Application $app): TranslationStoreContract {
+                $store = $app->make(TranslationStoreManager::class)->driver();
+                if (! $store instanceof TranslationStoreContract) {
+                    throw new \InvalidArgumentException('Configured translation store must implement '.TranslationStoreContract::class.'.');
+                }
+
+                return $store;
+            },
+        );
+        $this->app->scoped(
+            TranslationOverlayBuilder::class,
+            static fn (Application $app): TranslationOverlayBuilder => new TranslationOverlayBuilder(
+                storeManager: $app->make(TranslationStoreManager::class),
+                serializer: $app->make(SchemaSerializer::class),
+                container: $app,
+            ),
+        );
+
+        $this->app->scoped(
+            ConflictResolver::class,
+            static fn (Application $app): ConflictResolver => new ConflictResolver(
+                serializer: $app->make(SchemaSerializer::class),
+                container: $app,
+            ),
+        );
+        $this->app->scoped(ConflictResolverContract::class, static fn (Application $app): ConflictResolverContract => $app->make(ConflictResolver::class));
+
+        $this->app->scoped(
+            FilterPresetRepository::class,
+            static fn (Application $app): FilterPresetRepository => new FilterPresetRepository($app),
+        );
+        $this->app->scoped(FilterPresetRepositoryContract::class, static fn (Application $app): FilterPresetRepositoryContract => $app->make(FilterPresetRepository::class));
+
+        // E12 Headless, Batching, Observability, Analytics & Experiments
+        $this->app->singleton(HeadlessFormRegistry::class, static fn (Application $app): HeadlessFormRegistry => new HeadlessFormRegistry($app));
+        $this->app->singleton(HeadlessFormRegistryContract::class, static fn (Application $app): HeadlessFormRegistryContract => $app->make(HeadlessFormRegistry::class));
+
+        $this->app->scoped(
+            HeadlessRequestGuard::class,
+            static fn (Application $app): HeadlessRequestGuard => new HeadlessRequestGuard(
+                headlessRegistry: $app->make(HeadlessFormRegistryContract::class),
+                container: $app,
+            ),
+        );
+
+        $this->app->scoped(TraceContext::class, static fn (): TraceContext => new TraceContext);
+
+        $this->app->scoped(
+            TracerContract::class,
+            static function (Application $app): TracerContract {
+                $config = $app->bound('config') ? $app->make('config') : null;
+                $enabled = $config instanceof ConfigRepository && $config->get('form-builder.observability.otel.enabled', false) === true;
+
+                if ($enabled && OpenTelemetryTracer::isAvailable()) {
+                    return new OpenTelemetryTracer($app);
+                }
+
+                return new NullTracer;
+            },
+        );
+
+        $this->app->scoped(
+            SelectedHydrator::class,
+            static fn (Application $app): SelectedHydrator => new SelectedHydrator(
+                container: $app,
+                tracer: $app->make(TracerContract::class),
+                events: $app->bound('events') ? $app->make('events') : null,
+            ),
+        );
+
+        $this->app->scoped(AnalyticsManager::class, static fn (Application $app): AnalyticsManager => new AnalyticsManager($app));
+        $this->app->scoped(ExperimentsManager::class, static fn (Application $app): ExperimentsManager => new ExperimentsManager($app));
+        $this->app->scoped(ExperimentResolver::class, static fn (Application $app): ExperimentResolver => new ExperimentResolver($app));
+        $this->app->scoped(
+            AnalyticsAggregator::class,
+            static fn (Application $app): AnalyticsAggregator => new AnalyticsAggregator(
+                connections: $app->bound('db') ? $app->make('db') : null,
+                container: $app,
+            ),
+        );
+
+        // E13 Dev Tooling, Snapshots, Docs, Preview-as & AI Helpers
+        $this->app->scoped(SchemaSnapshotter::class, static fn (Application $app): SchemaSnapshotter => new SchemaSnapshotter($app));
+        $this->app->scoped(SchemaSnapshotterContract::class, static fn (Application $app): SchemaSnapshotterContract => $app->make(SchemaSnapshotter::class));
+
+        $this->app->singleton(DataDictionaryManager::class);
+        $this->app->singleton(PreviewRegistry::class);
+
+        $this->app->scoped(
+            FormPreviewer::class,
+            static fn (Application $app): FormPreviewer => new FormPreviewer(
+                container: $app,
+                serializer: $app->make(SchemaSerializer::class),
+                tenantContext: $app->make(TenantContext::class),
+            ),
+        );
+
+        $this->app->singleton(AiManager::class, static fn (Application $app): AiManager => new AiManager($app));
+        $this->app->singleton(
+            AiAccessGate::class,
+            static fn (Application $app): AiAccessGate => new AiAccessGate(
+                config: $app->bound('config') ? $app->make('config') : null,
+            ),
+        );
+        $this->app->singleton(
+            AiSourcePolicy::class,
+            static fn (Application $app): AiSourcePolicy => new AiSourcePolicy(
+                config: $app->bound('config') ? $app->make('config') : null,
+            ),
+        );
+        $this->app->scoped(
+            AiRunRecorder::class,
+            static fn (Application $app): AiRunRecorder => new AiRunRecorder(
+                config: $app->bound('config') ? $app->make('config') : null,
+                events: $app->bound('events') ? $app->make('events') : null,
+            ),
+        );
+        $this->app->singleton(PiiRedactorContract::class, static fn (): PiiRedactorContract => new PiiRedactor);
+        $this->app->scoped(
+            AiClassifier::class,
+            static function (Application $app): AiClassifier {
+                $cache = $app->bound('cache.store') ? $app->make('cache.store') : null;
+
+                return new AiClassifier(
+                    container: $app,
+                    aiManager: $app->make(AiManager::class),
+                    accessGate: $app->make(AiAccessGate::class),
+                    sourcePolicy: $app->make(AiSourcePolicy::class),
+                    runRecorder: $app->make(AiRunRecorder::class),
+                    redactor: $app->make(PiiRedactorContract::class),
+                    config: $app->bound('config') ? $app->make('config') : null,
+                    cache: $cache instanceof CacheRepository ? $cache : null,
+                    events: $app->bound('events') ? $app->make('events') : null,
+                );
+            },
+        );
+        $this->app->scoped(
+            AiDocumentLookupProvider::class,
+            static fn (Application $app): AiDocumentLookupProvider => new AiDocumentLookupProvider(
+                aiManager: $app->make(AiManager::class),
+                accessGate: $app->make(AiAccessGate::class),
+                sourcePolicy: $app->make(AiSourcePolicy::class),
+                runRecorder: $app->make(AiRunRecorder::class),
+                tempUploads: $app->make(TempUploadStore::class),
+                registry: $app->make(FormBuilderRegistry::class),
+                validatorFactory: $app->make(ValidatorFactory::class),
+                config: $app->bound('config') ? $app->make('config') : null,
+                events: $app->bound('events') ? $app->make('events') : null,
+            ),
+        );
+        $this->app->singleton(FormBlueprintValidator::class);
+        $this->app->singleton(FormBlueprintGenerator::class);
     }
 
     public function boot(): void
@@ -1593,12 +2046,37 @@ final class FormBuilderServiceProvider extends ServiceProvider
         $this->app->booted(function (): void {
             $this->bootPlugins();
             $this->app->make(PluginRegistry::class)->freeze();
+
+            $headlessRegistry = $this->app->make(HeadlessFormRegistry::class);
+            $config = $this->app->bound('config') ? $this->app->make('config') : null;
+            $configuredCachePath = $config instanceof ConfigRepository ? $config->get('form-builder.headless.cache_path') : null;
+            $cachePath = is_string($configuredCachePath) && trim($configuredCachePath) !== ''
+                ? trim($configuredCachePath)
+                : $this->app->bootstrapPath('cache/form-builder.php');
+
+            if (is_file($cachePath)) {
+                $cached = require $cachePath;
+                if (is_array($cached)) {
+                    $headlessRegistry->loadCachedMap($cached);
+                }
+            }
+
+            $shouldFreeze = ! $this->app->environment('testing')
+                && (! $config instanceof ConfigRepository || $config->get('form-builder.octane.freeze_registries', true) === true);
+
+            if ($shouldFreeze) {
+                $headlessRegistry->freeze();
+                $this->app->make(FormBuilderRegistry::class)->freeze();
+            }
         });
 
         $this->registerMiddlewareAliases();
+        $this->registerPolicies();
         $this->registerNotificationChannels();
         $this->loadRoutesFrom(__DIR__.'/../routes/form-builder.php');
         $this->loadTranslationsFrom(__DIR__.'/../lang', 'form-builder');
+        $this->loadViewsFrom(__DIR__.'/../resources/views', 'form-builder');
+        PulseCardRegistrar::register();
 
         $this->registerRateLimiters();
         $this->registerEventListeners();
@@ -1653,7 +2131,26 @@ final class FormBuilderServiceProvider extends ServiceProvider
                 __DIR__.'/../database/migrations/create_form_timed_sessions_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 38).'_create_form_timed_sessions_table.php'),
                 __DIR__.'/../database/migrations/create_form_payments_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 39).'_create_form_payments_table.php'),
                 __DIR__.'/../database/migrations/create_form_payment_events_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 40).'_create_form_payment_events_table.php'),
+                // Wave 4F (14 new -> 55 total, matching 000037..000050 order)
+                __DIR__.'/../database/migrations/create_form_submission_transitions_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 41).'_create_form_submission_transitions_table.php'),
+                __DIR__.'/../database/migrations/create_form_submission_approvals_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 42).'_create_form_submission_approvals_table.php'),
+                __DIR__.'/../database/migrations/create_form_submission_exports_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 43).'_create_form_submission_exports_table.php'),
+                __DIR__.'/../database/migrations/create_form_draft_reminders_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 44).'_create_form_draft_reminders_table.php'),
+                __DIR__.'/../database/migrations/create_form_generated_documents_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 45).'_create_form_generated_documents_table.php'),
+                __DIR__.'/../database/migrations/create_form_signing_envelopes_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 46).'_create_form_signing_envelopes_table.php'),
+                __DIR__.'/../database/migrations/create_form_signing_signers_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 47).'_create_form_signing_signers_table.php'),
+                __DIR__.'/../database/migrations/create_form_signing_events_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 48).'_create_form_signing_events_table.php'),
+                __DIR__.'/../database/migrations/create_form_filter_presets_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 49).'_create_form_filter_presets_table.php'),
+                __DIR__.'/../database/migrations/create_form_filter_preset_defaults_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 50).'_create_form_filter_preset_defaults_table.php'),
+                __DIR__.'/../database/migrations/create_form_translations_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 51).'_create_form_translations_table.php'),
+                __DIR__.'/../database/migrations/create_form_field_metrics_daily_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 52).'_create_form_field_metrics_daily_table.php'),
+                __DIR__.'/../database/migrations/create_form_funnel_metrics_daily_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 53).'_create_form_funnel_metrics_daily_table.php'),
+                __DIR__.'/../database/migrations/create_form_ai_runs_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 54).'_create_form_ai_runs_table.php'),
             ], 'form-builder-migrations');
+
+            $this->publishes([
+                __DIR__.'/../resources/stubs/form-builder-sw.js' => $this->app->publicPath('sw-form-builder.js'),
+            ], 'form-builder-sw');
 
             $this->publishes([
                 __DIR__.'/../resources/moderation/wordlists' => $this->app->resourcePath('form-builder/moderation/wordlists'),
@@ -1668,15 +2165,25 @@ final class FormBuilderServiceProvider extends ServiceProvider
             ], 'form-builder-stubs');
 
             $commands = [
+                AggregateAnalyticsCommand::class,
                 ApplyRetentionCommand::class,
                 ArchiveSchemasCommand::class,
                 BotStatsCommand::class,
+                CacheFormsCommand::class,
                 CheckBotDetectionCommand::class,
                 CheckFormsCommand::class,
+                CheckSlaCommand::class,
+                DiffFormsCommand::class,
+                DocsFormsCommand::class,
+                DocumentFieldsCommand::class,
+                ExperimentReportCommand::class,
                 ExpireTimersCommand::class,
                 ExportSchemaCommand::class,
+                ExportTranslationsCommand::class,
+                FixtureFormCommand::class,
                 GenerateTypesCommand::class,
                 HashPasswordCommand::class,
+                ImportTranslationsCommand::class,
                 MakeFormCommand::class,
                 MakeFormFieldCommand::class,
                 MakeOptionProviderCommand::class,
@@ -1686,9 +2193,12 @@ final class FormBuilderServiceProvider extends ServiceProvider
                 PrivacyExportCommand::class,
                 PrivacyMapCommand::class,
                 PrivacyReindexCommand::class,
+                ProcessSigningCommand::class,
+                PruneAiRunsCommand::class,
                 PruneBotStatsCommand::class,
                 PruneDestinationsCommand::class,
                 PruneDraftsCommand::class,
+                PruneExportsCommand::class,
                 PruneNotificationLogsCommand::class,
                 PruneQuizAttemptsCommand::class,
                 PruneSchemaVersionsCommand::class,
@@ -1700,11 +2210,17 @@ final class FormBuilderServiceProvider extends ServiceProvider
                 QuarantineCommand::class,
                 QuizRegradeCommand::class,
                 ReconcilePaymentsCommand::class,
+                ReindexSubmissionsCommand::class,
                 ReleaseCapacityHoldsCommand::class,
                 RotateDestinationSecretCommand::class,
                 ScannerHealthCommand::class,
                 ScanObjectCommand::class,
+                SendDraftRemindersCommand::class,
+                SnapshotFormsCommand::class,
                 SweepDestinationsCommand::class,
+                TranslationStatusCommand::class,
+                UpgradeFormBuilderCommand::class,
+                VerifyEnvelopeCommand::class,
             ];
 
             if ($this->app->environment(['local', 'testing'])) {
@@ -1753,6 +2269,19 @@ final class FormBuilderServiceProvider extends ServiceProvider
         $router->aliasMiddleware('form-builder.bot', VerifyBotDetection::class);
         $router->aliasMiddleware('form-builder.invitation', HandleFormInvitation::class);
         $router->aliasMiddleware('form-builder.verify-webhook', VerifyWebhookSignature::class);
+        $router->aliasMiddleware('form-builder.offline-replay', VerifyOfflineReplay::class);
+        $router->aliasMiddleware('form-builder.flash', ShareFormBuilderFlash::class);
+        $router->aliasMiddleware('form-builder.context', AttachFormBuilderContext::class);
+    }
+
+    private function registerPolicies(): void
+    {
+        if (! $this->app->bound(GateContract::class)) {
+            return;
+        }
+
+        Gate::policy(FormSubmission::class, FormSubmissionPolicy::class);
+        Gate::policy(FormFilterPreset::class, FilterPresetPolicy::class);
     }
 
     private function registerNotificationChannels(): void

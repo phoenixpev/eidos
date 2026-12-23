@@ -64,6 +64,13 @@ abstract class AbstractField implements FieldContract
      */
     protected ?array $lookup = null;
 
+    protected ?bool $analyticsOverride = null;
+
+    protected bool $excludeFromBlankPrint = false;
+
+    /** @var array<string, mixed>|null */
+    protected ?array $blankPrintOptions = null;
+
     public function __construct(string $name)
     {
         $this->name = $name;
@@ -239,6 +246,55 @@ abstract class AbstractField implements FieldContract
     public function getLookup(): ?array
     {
         return $this->lookup;
+    }
+
+    public function withoutAnalytics(bool $exclude = true): static
+    {
+        $this->analyticsOverride = $exclude ? false : null;
+
+        return $this;
+    }
+
+    public function withAnalytics(): static
+    {
+        $this->analyticsOverride = true;
+
+        return $this;
+    }
+
+    public function getAnalyticsOverride(): ?bool
+    {
+        return $this->analyticsOverride;
+    }
+
+    public function excludeFromBlankPrint(bool $exclude = true): static
+    {
+        $this->excludeFromBlankPrint = $exclude;
+
+        return $this;
+    }
+
+    public function isExcludedFromBlankPrint(): bool
+    {
+        return $this->excludeFromBlankPrint;
+    }
+
+    /**
+     * @param  array<string, mixed>  $options
+     */
+    public function blankPrint(array $options): static
+    {
+        $this->blankPrintOptions = $options;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    public function getBlankPrintOptions(): ?array
+    {
+        return $this->blankPrintOptions;
     }
 
     /**

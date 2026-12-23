@@ -30,6 +30,7 @@ use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\LazyCollection;
 use InvalidArgumentException;
 
@@ -184,6 +185,13 @@ final class SubmissionApprovalsPrivacyResource implements RetainableResourceCont
      */
     public function locate(SubjectIdentity $subject, SubjectIndex $index): LazyCollection
     {
+        if (! Schema::hasTable((new FormSubmissionApproval)->getTable())) {
+            /** @var LazyCollection<int, PrivacyRecordRef> $empty */
+            $empty = new LazyCollection([]);
+
+            return $empty;
+        }
+
         $hashes = $this->resolveNormalizer()->hashesForIdentity($subject);
         $normalizedTenant = TenantContext::normalize($subject->tenantId());
         $userType = $subject->userType();

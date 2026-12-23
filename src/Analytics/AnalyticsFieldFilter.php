@@ -87,14 +87,12 @@ final class AnalyticsFieldFilter
      */
     public static function isFieldExcluded(AbstractField $field): bool
     {
-        if (method_exists($field, 'getAnalyticsOverride')) {
-            $override = $field->getAnalyticsOverride();
-            if ($override === true) {
-                return false;
-            }
-            if ($override === false) {
-                return true;
-            }
+        $override = $field->getAnalyticsOverride();
+        if ($override === true) {
+            return false;
+        }
+        if ($override === false) {
+            return true;
         }
 
         if ($field instanceof PasswordInput || $field->isSensitive()) {

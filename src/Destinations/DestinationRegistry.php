@@ -8,7 +8,9 @@ use Closure;
 use Eidos\Forms\Contracts\OutboundDestinationContract;
 use Eidos\Forms\Destinations\Drivers\FakeOutboundDestinationDriver;
 use Eidos\Forms\Destinations\Drivers\GoogleSheetsDestinationDriver;
+use Eidos\Forms\Destinations\Drivers\HubSpotDestinationDriver;
 use Eidos\Forms\Destinations\Drivers\OutboundWebhookDriver;
+use Eidos\Forms\Destinations\Drivers\SalesforceDestinationDriver;
 use Eidos\Forms\Destinations\Drivers\SlackDestinationDriver;
 use Eidos\Forms\Destinations\Drivers\TeamsDestinationDriver;
 use Illuminate\Contracts\Container\Container;
@@ -65,6 +67,8 @@ final class DestinationRegistry
             'slack' => $this->container->make(SlackDestinationDriver::class),
             'teams' => $this->container->make(TeamsDestinationDriver::class),
             'google_sheets' => $this->container->make(GoogleSheetsDestinationDriver::class),
+            'hubspot' => $this->container->make(HubSpotDestinationDriver::class),
+            'salesforce' => $this->container->make(SalesforceDestinationDriver::class),
             default => throw new InvalidArgumentException("Outbound destination driver [{$name}] is not registered."),
         };
 
@@ -76,7 +80,7 @@ final class DestinationRegistry
     public function has(string $name): bool
     {
         return isset($this->customCreators[$name])
-            || in_array($name, ['webhook', 'slack', 'teams', 'google_sheets'], true);
+            || in_array($name, ['webhook', 'slack', 'teams', 'google_sheets', 'hubspot', 'salesforce'], true);
     }
 
     /**
@@ -109,6 +113,8 @@ final class DestinationRegistry
             'slack',
             'teams',
             'google_sheets',
+            'hubspot',
+            'salesforce',
             ...array_keys($this->customCreators),
         ]));
     }

@@ -41,9 +41,18 @@
         "ext-zip": "Required for building AES-256 encrypted DSR export ZIP archives in DsrExportWriter (requires libzip with AES-256 support).",
         "giggsey/libphonenumber-for-php": "Optional full libphonenumber metadata backend for PhoneNumberNormalizer and the Phone rule.",
         "intervention/image": "Optional Intervention Image v3 backend for server-side annotation rendering via InterventionAnnotationRenderer.",
+        "laravel/ai": "Optional Laravel AI SDK backend for LaravelAiDriver.",
+        "laravel/octane": "Optional Laravel Octane support (package includes Octane-safe scoped services and registry freezing).",
         "laravel/pennant": "Required for Pennant-backed feature flags in PennantFeatureFlagResolver (falls back to config form-builder.features.flags when absent).",
+        "laravel/pulse": "Optional Laravel Pulse dashboard cards and recorders for form builder observability.",
         "laravel/scout": "Required when using ScoutOptionProvider for full-text option search.",
         "laravel/slack-notification-channel": "Optional official Slack Web API notification channel when using bot tokens instead of the built-in slack_webhook incoming webhook channel.",
+        "open-telemetry/api": "Optional OpenTelemetry API integration for OpenTelemetryTracer spans.",
+        "openspout/openspout": "Optional streaming XLSX export driver for SubmissionExporter (native CSV streaming works without it).",
+        "phpoffice/phpword": "Optional DOCX template driver backend for DocxDriver.",
+        "phpstan/phpstan": "Optional PHPStan static analysis engine for the bundled extension.neon rule set.",
+        "prism-php/prism": "Optional Prism PHP AI backend for PrismAiDriver.",
+        "rector/rector": "Optional Rector automated upgrade engine for form-builder:upgrade sets.",
         "rlanvin/php-rrule": "Optional RFC 5545 recurrence helper (package ships a zero-dependency RecurrenceEngine and RecurrenceSummarizer).",
         "spatie/browsershot": "Required for generating PDFs with headless Chromium via BrowsershotPdfDriver.",
         "spatie/laravel-medialibrary": "Required when using the spatie media adapter (SpatieMediaLibraryAdapter) for FileUpload and ImageUpload fields.",
@@ -70,6 +79,11 @@
             "aliases": {
                 "FormBuilder": "Eidos\\Forms\\Facades\\FormBuilder"
             }
+        },
+        "phpstan": {
+            "includes": [
+                "extension.neon"
+            ]
         }
     },
     "scripts": {

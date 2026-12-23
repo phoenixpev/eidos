@@ -38,7 +38,6 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Inertia\Inertia;
-use ReflectionMethod;
 use Symfony\Component\HttpFoundation\RedirectResponse;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -563,14 +562,10 @@ final class SubmissionEditController
      */
     private function invokeHandleEdit(AbstractForm $form, FormSubmission $submission, array $changes): void
     {
-        if (! method_exists($form, 'handleEdit')) {
-            return;
-        }
-
-        $method = new ReflectionMethod($form, 'handleEdit');
         $rawPayload = $submission->getAttribute('payload');
+        /** @var array<string, mixed> $values */
         $values = is_array($rawPayload) ? $rawPayload : [];
-        $method->invoke($form, $values, $submission, $changes);
+        $form->handleEdit($values, $submission, $changes);
     }
 
     private function hasActiveSigningEnvelope(FormSubmission $submission): bool

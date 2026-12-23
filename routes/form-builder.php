@@ -4,33 +4,59 @@ declare(strict_types=1);
 
 use Eidos\Forms\Http\Controllers\AccessUnlockController;
 use Eidos\Forms\Http\Controllers\AddressLookupController;
+use Eidos\Forms\Http\Controllers\Admin\AnalyticsController;
 use Eidos\Forms\Http\Controllers\Admin\IntegrationConnectionController;
 use Eidos\Forms\Http\Controllers\Admin\IntegrationDeliveryController;
 use Eidos\Forms\Http\Controllers\Admin\IntegrationEndpointController;
+use Eidos\Forms\Http\Controllers\Admin\IntegrationOAuthController;
 use Eidos\Forms\Http\Controllers\Admin\PrivacyAccessLogController;
 use Eidos\Forms\Http\Controllers\Admin\PrivacyDsrController;
 use Eidos\Forms\Http\Controllers\Admin\PrivacyHoldController;
 use Eidos\Forms\Http\Controllers\Admin\PrivacyRetentionController;
+use Eidos\Forms\Http\Controllers\Admin\SubmissionDocumentController;
+use Eidos\Forms\Http\Controllers\Admin\SubmissionEnvelopeController;
 use Eidos\Forms\Http\Controllers\Admin\SubmissionNotificationController;
+use Eidos\Forms\Http\Controllers\Ai\ClassifyController;
 use Eidos\Forms\Http\Controllers\AutosaveController;
+use Eidos\Forms\Http\Controllers\BlankPrintController;
 use Eidos\Forms\Http\Controllers\BotVerificationController;
 use Eidos\Forms\Http\Controllers\CapacityController;
+use Eidos\Forms\Http\Controllers\ConflictController;
 use Eidos\Forms\Http\Controllers\ContextRefreshController;
 use Eidos\Forms\Http\Controllers\DeferredSubmissionStatusController;
 use Eidos\Forms\Http\Controllers\DestinationFileDownloadController;
+use Eidos\Forms\Http\Controllers\Dev\PreviewAsController;
 use Eidos\Forms\Http\Controllers\DraftController;
 use Eidos\Forms\Http\Controllers\DraftHandoffController;
+use Eidos\Forms\Http\Controllers\EmbedController;
 use Eidos\Forms\Http\Controllers\FieldRevealController;
 use Eidos\Forms\Http\Controllers\FieldVerificationController;
+use Eidos\Forms\Http\Controllers\FilterPresetController;
 use Eidos\Forms\Http\Controllers\GeocodeController;
 use Eidos\Forms\Http\Controllers\GuestFormController;
 use Eidos\Forms\Http\Controllers\GuestResumeController;
+use Eidos\Forms\Http\Controllers\Headless\HeadlessFormsController;
+use Eidos\Forms\Http\Controllers\Headless\HeadlessLookupController;
+use Eidos\Forms\Http\Controllers\Headless\HeadlessOptionsController;
+use Eidos\Forms\Http\Controllers\Headless\HeadlessOptionsHydrateController;
+use Eidos\Forms\Http\Controllers\Headless\HeadlessSchemaController;
+use Eidos\Forms\Http\Controllers\Headless\HeadlessSubmissionStatusController;
+use Eidos\Forms\Http\Controllers\Headless\HeadlessSubmitController;
+use Eidos\Forms\Http\Controllers\Headless\HeadlessValidateController;
+use Eidos\Forms\Http\Controllers\Inbox\InboxController;
+use Eidos\Forms\Http\Controllers\Inbox\InboxExportController;
+use Eidos\Forms\Http\Controllers\Inbox\InboxSubmissionController;
+use Eidos\Forms\Http\Controllers\Inbox\InboxTransitionController;
 use Eidos\Forms\Http\Controllers\InvitationResendController;
+use Eidos\Forms\Http\Controllers\LazyNodeController;
+use Eidos\Forms\Http\Controllers\LocaleOverlayController;
 use Eidos\Forms\Http\Controllers\LookupController;
 use Eidos\Forms\Http\Controllers\McpController;
 use Eidos\Forms\Http\Controllers\MultipartUploadController;
 use Eidos\Forms\Http\Controllers\NotificationUnsubscribeController;
+use Eidos\Forms\Http\Controllers\OfflineSubmissionController;
 use Eidos\Forms\Http\Controllers\OptionsController;
+use Eidos\Forms\Http\Controllers\OptionsHydrateController;
 use Eidos\Forms\Http\Controllers\PartialSubmissionController;
 use Eidos\Forms\Http\Controllers\PaymentController;
 use Eidos\Forms\Http\Controllers\PaymentWebhookController;
@@ -41,7 +67,13 @@ use Eidos\Forms\Http\Controllers\ReviewCommentController;
 use Eidos\Forms\Http\Controllers\RevisionController;
 use Eidos\Forms\Http\Controllers\SchemaController;
 use Eidos\Forms\Http\Controllers\ServerConditionController;
+use Eidos\Forms\Http\Controllers\SessionPingController;
 use Eidos\Forms\Http\Controllers\SessionRecoveryController;
+use Eidos\Forms\Http\Controllers\Signing\DocumentDownloadController;
+use Eidos\Forms\Http\Controllers\Signing\SigningController;
+use Eidos\Forms\Http\Controllers\Submissions\SubmissionCancelController;
+use Eidos\Forms\Http\Controllers\Submissions\SubmissionEditController;
+use Eidos\Forms\Http\Controllers\Submissions\SubmissionLookupController;
 use Eidos\Forms\Http\Controllers\TelemetryController;
 use Eidos\Forms\Http\Controllers\TemplateController;
 use Eidos\Forms\Http\Controllers\TempUploadController;
@@ -54,6 +86,7 @@ use Eidos\Forms\Http\Middleware\FormRateLimiter;
 use Eidos\Forms\Http\Middleware\RunFormMiddleware;
 use Eidos\Forms\Http\Middleware\VerifyBotDetection;
 use Eidos\Forms\Http\Middleware\VerifyFormContextToken;
+use Eidos\Forms\Http\Middleware\VerifyOfflineReplay;
 use Eidos\Forms\Support\DevToolsGate;
 use Illuminate\Foundation\Http\Middleware\ValidateCsrfToken;
 use Illuminate\Support\Facades\Route;
@@ -153,6 +186,23 @@ Route::prefix($resolvedPrefix)
         Route::get('/reauth/complete', [SessionRecoveryController::class, 'reauthComplete'])
             ->middleware(['auth'])
             ->name('reauth.complete');
+
+        Route::get('/session', SessionPingController::class)
+            ->name('session.ping');
+
+        Route::get('/oauth/{driver}/callback', [IntegrationOAuthController::class, 'callback'])
+            ->middleware([
+                'auth',
+                FormRateLimiter::class.':oauth',
+            ])
+            ->name('oauth.callback');
+
+        if (DevToolsGate::isPlaygroundEnabled(app())) {
+            Route::get('/playground/manifest.json', [PlaygroundController::class, '__invoke'])
+                ->defaults('format', 'json')
+                ->middleware([FormRateLimiter::class.':dev'])
+                ->name('playground.manifest');
+        }
 
         Route::get('/{formKey}/schema', [SchemaController::class, 'show'])
             ->middleware([
@@ -664,6 +714,58 @@ Route::prefix($resolvedPrefix)
             ])
             ->name('revisions.show');
 
+        // Wave 4F: Submission lookup MUST be registered before whereUlid('submission') routes.
+        Route::get('/{formKey}/submissions/lookup', [SubmissionLookupController::class, 'create'])
+            ->middleware([
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':submission-lookup',
+            ])
+            ->name('submissions.lookup.create');
+
+        Route::post('/{formKey}/submissions/lookup', [SubmissionLookupController::class, 'store'])
+            ->middleware([
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':submission-lookup',
+                VerifyBotDetection::class.':submission_lookup',
+            ])
+            ->name('submissions.lookup.store');
+
+        Route::get('/{formKey}/submissions/{submission}', [SubmissionEditController::class, 'view'])
+            ->whereUlid('submission')
+            ->middleware([
+                FormRateLimiter::class.':submission-edit',
+            ])
+            ->name('submissions.view');
+
+        Route::get('/{formKey}/submissions/{submission}/edit', [SubmissionEditController::class, 'edit'])
+            ->whereUlid('submission')
+            ->middleware([
+                FormRateLimiter::class.':submission-edit',
+            ])
+            ->name('submissions.edit');
+
+        Route::put('/{formKey}/submissions/{submission}', [SubmissionEditController::class, 'update'])
+            ->whereUlid('submission')
+            ->middleware([
+                FormRateLimiter::class.':submission-edit',
+            ])
+            ->name('submissions.update');
+
+        Route::post('/{formKey}/submissions/{submission}/withdraw', [SubmissionEditController::class, 'withdraw'])
+            ->whereUlid('submission')
+            ->middleware([
+                FormRateLimiter::class.':transitions',
+            ])
+            ->name('submissions.withdraw');
+
+        Route::post('/{formKey}/submissions/{submission}/cancel', SubmissionCancelController::class)
+            ->whereUlid('submission')
+            ->middleware([
+                VerifyFormContextToken::class,
+                FormRateLimiter::class.':undo',
+            ])
+            ->name('submissions.cancel');
+
         Route::get('/{formKey}/submissions/{submissionId}/status', DeferredSubmissionStatusController::class)
             ->middleware([
                 VerifyFormContextToken::class,
@@ -687,6 +789,171 @@ Route::prefix($resolvedPrefix)
                 FormRateLimiter::class.':telemetry',
             ])
             ->name('telemetry');
+
+        // Wave 4F: Opt-in CSRF-exempt beacon alias delegating to canonical TelemetryController.
+        Route::post('/{formKey}/analytics/events', TelemetryController::class)
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':analytics',
+            ])
+            ->withoutMiddleware([ValidateCsrfToken::class])
+            ->name('analytics.events');
+
+        // Wave 4F: E02 Documents & E-Signing
+        Route::get('/{formKey}/documents/{document}/download', DocumentDownloadController::class)
+            ->whereUlid('document')
+            ->middleware([
+                'signed',
+                FormRateLimiter::class.':documents',
+            ])
+            ->name('documents.download');
+
+        Route::get('/{formKey}/sign/{token}', [SigningController::class, 'start'])
+            ->middleware([
+                FormRateLimiter::class.':signing',
+            ])
+            ->name('signing.start');
+
+        Route::post('/{formKey}/sign/{token}', [SigningController::class, 'open'])
+            ->middleware([
+                FormRateLimiter::class.':signing',
+            ])
+            ->name('signing.open');
+
+        Route::get('/{formKey}/signing/{signer}', [SigningController::class, 'show'])
+            ->whereUlid('signer')
+            ->middleware([
+                FormRateLimiter::class.':signing',
+            ])
+            ->name('signing.show');
+
+        Route::get('/{formKey}/signing/{signer}/document', [SigningController::class, 'document'])
+            ->whereUlid('signer')
+            ->middleware([
+                FormRateLimiter::class.':signing',
+            ])
+            ->name('signing.document');
+
+        Route::post('/{formKey}/signing/{signer}', [SigningController::class, 'sign'])
+            ->whereUlid('signer')
+            ->middleware([
+                FormRateLimiter::class.':signing',
+            ])
+            ->name('signing.sign');
+
+        Route::post('/{formKey}/signing/{signer}/decline', [SigningController::class, 'decline'])
+            ->whereUlid('signer')
+            ->middleware([
+                FormRateLimiter::class.':signing',
+            ])
+            ->name('signing.decline');
+
+        // Wave 4F: E03 Offline Submission Replay
+        Route::post('/{formKey}/offline-submissions', OfflineSubmissionController::class)
+            ->middleware([
+                VerifyOfflineReplay::class,
+                FormRateLimiter::class.':offline',
+            ])
+            ->name('offline.store');
+
+        // Wave 4F: E11 UX Patterns, Reach & Localization
+        Route::get('/{formKey}/print/blank', [BlankPrintController::class, 'show'])
+            ->middleware([
+                FormRateLimiter::class.':print',
+            ])
+            ->name('print.blank');
+
+        Route::get('/{formKey}/i18n/{locale}', [LocaleOverlayController::class, 'show'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':i18n',
+            ])
+            ->name('i18n.overlay');
+
+        Route::post('/{formKey}/conflict', [ConflictController::class, 'diff'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':conflicts',
+            ])
+            ->name('conflict');
+
+        // Filter presets: register /default BEFORE /{preset}.
+        Route::get('/{formKey}/filter-presets', [FilterPresetController::class, 'index'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':filter-presets',
+            ])
+            ->name('filter-presets.index');
+
+        Route::post('/{formKey}/filter-presets', [FilterPresetController::class, 'store'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':filter-presets',
+            ])
+            ->name('filter-presets.store');
+
+        Route::put('/{formKey}/filter-presets/default', [FilterPresetController::class, 'setDefault'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':filter-presets',
+            ])
+            ->name('filter-presets.default');
+
+        Route::patch('/{formKey}/filter-presets/{preset}', [FilterPresetController::class, 'update'])
+            ->whereUlid('preset')
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':filter-presets',
+            ])
+            ->name('filter-presets.update');
+
+        Route::delete('/{formKey}/filter-presets/{preset}', [FilterPresetController::class, 'destroy'])
+            ->whereUlid('preset')
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':filter-presets',
+            ])
+            ->name('filter-presets.destroy');
+
+        Route::get('/{formKey}/nodes/{nodeKey}', [LazyNodeController::class, 'show'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':nodes',
+            ])
+            ->name('nodes.show');
+
+        // Wave 4F: E12 Batching & Opt-in Public GET Options
+        Route::post('/{formKey}/options/hydrate', OptionsHydrateController::class)
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':hydrate',
+            ])
+            ->name('options.hydrate');
+
+        Route::get('/{formKey}/fields/{field}/options', [OptionsHydrateController::class, 'getPublicOptions'])
+            ->middleware([
+                FormRateLimiter::class.':options',
+            ])
+            ->name('options.public');
+
+        // Wave 4F: E13 AI Classification
+        Route::post('/{formKey}/fields/{field}/ai/classify', ClassifyController::class)
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':ai',
+            ])
+            ->name('ai.classify');
 
         Route::post('/{formKey}/bot/verify', BotVerificationController::class)
             ->middleware([
@@ -774,6 +1041,22 @@ Route::prefix($resolvedPrefix)
                     FormRateLimiter::class.':options',
                 ])
                 ->name('dev.fake-data');
+
+            Route::post('/{formKey}/dev/preview-as', [PreviewAsController::class, 'preview'])
+                ->middleware([
+                    VerifyFormContextToken::class,
+                    RunFormMiddleware::class,
+                    FormRateLimiter::class.':dev',
+                ])
+                ->name('dev.preview-as');
+
+            Route::get('/{formKey}/dev/preview-as/subjects', [PreviewAsController::class, 'subjects'])
+                ->middleware([
+                    VerifyFormContextToken::class,
+                    RunFormMiddleware::class,
+                    FormRateLimiter::class.':dev',
+                ])
+                ->name('dev.preview-as.subjects');
         }
     });
 
@@ -873,6 +1156,9 @@ if (config('form-builder.admin.enabled') === true) {
 
                     Route::get('/connections', [IntegrationConnectionController::class, 'index'])
                         ->name('connections.index');
+                    Route::post('/connections/{driver}/authorize', [IntegrationOAuthController::class, 'authorize'])
+                        ->middleware([FormRateLimiter::class.':oauth'])
+                        ->name('connections.authorize');
                     Route::post('/connections/{connection}/revoke', [IntegrationConnectionController::class, 'revoke'])
                         ->name('connections.revoke');
                 });
@@ -880,10 +1166,173 @@ if (config('form-builder.admin.enabled') === true) {
             Route::prefix('inbox')
                 ->name('inbox.')
                 ->group(static function (): void {
+                    Route::get('/', [InboxController::class, 'forms'])
+                        ->middleware([FormRateLimiter::class.':inbox'])
+                        ->name('forms');
+                    Route::get('/{formKey}', [InboxController::class, 'index'])
+                        ->middleware([FormRateLimiter::class.':inbox'])
+                        ->name('index');
+                    Route::get('/{formKey}/submissions/{submission}', [InboxSubmissionController::class, 'show'])
+                        ->whereUlid('submission')
+                        ->middleware([FormRateLimiter::class.':inbox'])
+                        ->name('submissions.show');
+                    Route::post('/{formKey}/submissions/{submission}/transitions', [InboxTransitionController::class, 'store'])
+                        ->whereUlid('submission')
+                        ->middleware([FormRateLimiter::class.':transitions'])
+                        ->name('submissions.transitions');
+                    Route::post('/{formKey}/submissions/{submission}/edit-link', [InboxSubmissionController::class, 'editLink'])
+                        ->whereUlid('submission')
+                        ->middleware([FormRateLimiter::class.':transitions'])
+                        ->name('submissions.edit-link');
+                    Route::delete('/{formKey}/submissions/{submission}', [InboxSubmissionController::class, 'destroy'])
+                        ->whereUlid('submission')
+                        ->middleware([FormRateLimiter::class.':transitions'])
+                        ->name('submissions.destroy');
+                    Route::post('/{formKey}/exports', [InboxExportController::class, 'store'])
+                        ->middleware([FormRateLimiter::class.':export'])
+                        ->name('exports.store');
+                    Route::get('/{formKey}/exports/{export}', [InboxExportController::class, 'show'])
+                        ->whereUlid('export')
+                        ->middleware([FormRateLimiter::class.':inbox'])
+                        ->name('exports.show');
+                    Route::get('/{formKey}/exports/{export}/download', [InboxExportController::class, 'download'])
+                        ->whereUlid('export')
+                        ->middleware(['signed', FormRateLimiter::class.':export'])
+                        ->name('exports.download');
                     Route::get('/{formKey}/submissions/{submission}/notifications', [SubmissionNotificationController::class, 'index'])
                         ->name('submissions.notifications.index');
                     Route::post('/{formKey}/submissions/{submission}/notifications/{log}/resend', [SubmissionNotificationController::class, 'resend'])
                         ->name('submissions.notifications.resend');
                 });
+
+            // E02 Documents & E-Signing admin endpoints (named form-builder.admin.documents.* / envelopes.*).
+            Route::get('/inbox/{formKey}/submissions/{submission}/documents/{document}', [SubmissionDocumentController::class, 'download'])
+                ->whereUlid('submission')
+                ->whereUlid('document')
+                ->middleware([FormRateLimiter::class.':documents'])
+                ->name('documents.download');
+            Route::post('/inbox/{formKey}/submissions/{submission}/documents/{templateKey}/regenerate', [SubmissionDocumentController::class, 'regenerate'])
+                ->whereUlid('submission')
+                ->middleware([FormRateLimiter::class.':documents'])
+                ->name('documents.regenerate');
+            Route::get('/inbox/{formKey}/submissions/{submission}/envelopes', [SubmissionEnvelopeController::class, 'index'])
+                ->whereUlid('submission')
+                ->middleware([FormRateLimiter::class.':signing'])
+                ->name('envelopes.index');
+            Route::post('/inbox/{formKey}/submissions/{submission}/envelopes/{envelope}/void', [SubmissionEnvelopeController::class, 'void'])
+                ->whereUlid('submission')
+                ->whereUlid('envelope')
+                ->middleware([FormRateLimiter::class.':signing'])
+                ->name('envelopes.void');
+            Route::post('/inbox/{formKey}/submissions/{submission}/envelopes/{envelope}/signers/{signer}/resend', [SubmissionEnvelopeController::class, 'resend'])
+                ->whereUlid('submission')
+                ->whereUlid('envelope')
+                ->whereUlid('signer')
+                ->middleware([FormRateLimiter::class.':signing'])
+                ->name('envelopes.signers.resend');
+            Route::post('/inbox/{formKey}/submissions/{submission}/envelopes/{envelope}/signers/{signer}/reassign', [SubmissionEnvelopeController::class, 'reassign'])
+                ->whereUlid('submission')
+                ->whereUlid('envelope')
+                ->whereUlid('signer')
+                ->middleware([FormRateLimiter::class.':signing'])
+                ->name('envelopes.signers.reassign');
+            Route::get('/inbox/{formKey}/submissions/{submission}/envelopes/{envelope}/certificate', [SubmissionEnvelopeController::class, 'certificate'])
+                ->whereUlid('submission')
+                ->whereUlid('envelope')
+                ->middleware([FormRateLimiter::class.':signing'])
+                ->name('envelopes.certificate');
+
+            // E12 Analytics & Experiments admin endpoints.
+            Route::prefix('analytics')
+                ->middleware([FormRateLimiter::class.':analytics'])
+                ->name('analytics.')
+                ->group(static function (): void {
+                    Route::get('/{formKey}', [AnalyticsController::class, 'show'])
+                        ->name('show');
+                    Route::get('/{formKey}/export.csv', [AnalyticsController::class, 'exportCsv'])
+                        ->name('export');
+                    Route::get('/{formKey}/experiments/{key}', [AnalyticsController::class, 'experiment'])
+                        ->name('experiments.show');
+                });
+        });
+}
+
+// Wave 4F: Stateless Embed routes (no web/CSRF middleware).
+if (config('form-builder.embed.enabled') === true) {
+    Route::prefix($resolvedPrefix)
+        ->name('form-builder.embed.')
+        ->group(static function (): void {
+            Route::get('/{formKey}/embed', [EmbedController::class, 'document'])
+                ->middleware([FormRateLimiter::class.':embed'])
+                ->name('document');
+            Route::post('/{formKey}/embed/session', [EmbedController::class, 'session'])
+                ->middleware([FormRateLimiter::class.':embed'])
+                ->name('session');
+            Route::options('/{formKey}/embed/session', [EmbedController::class, 'preflight'])
+                ->middleware([FormRateLimiter::class.':embed'])
+                ->name('preflight');
+        });
+}
+
+// Wave 4F: Stateless Headless JSON API routes (no web/CSRF middleware).
+if (config('form-builder.headless.enabled') === true) {
+    $headlessPrefix = config('form-builder.headless.prefix', 'api/_form-builder/v1');
+    $resolvedHeadlessPrefix = is_string($headlessPrefix) && trim($headlessPrefix) !== ''
+        ? trim($headlessPrefix, '/')
+        : 'api/_form-builder/v1';
+    $headlessMiddleware = config('form-builder.headless.middleware', ['api']);
+    $resolvedHeadlessMiddleware = is_array($headlessMiddleware)
+        ? array_values($headlessMiddleware)
+        : (is_string($headlessMiddleware) && trim($headlessMiddleware) !== '' ? [trim($headlessMiddleware)] : ['api']);
+
+    Route::prefix($resolvedHeadlessPrefix)
+        ->middleware($resolvedHeadlessMiddleware)
+        ->name('form-builder.headless.')
+        ->group(static function (): void {
+            Route::get('/forms', [HeadlessFormsController::class, 'index'])
+                ->middleware([FormRateLimiter::class.':headless-schema'])
+                ->name('forms.index');
+            Route::get('/{formKey}/schema', [HeadlessSchemaController::class, 'show'])
+                ->middleware([FormRateLimiter::class.':headless-schema'])
+                ->name('schema');
+            Route::post('/{formKey}/validate', HeadlessValidateController::class)
+                ->middleware([FormRateLimiter::class.':headless-validate'])
+                ->name('validate');
+            Route::post('/{formKey}/submit', HeadlessSubmitController::class)
+                ->middleware([FormRateLimiter::class.':headless-submit'])
+                ->name('submit');
+            Route::get('/{formKey}/submissions/{submissionId}/status', HeadlessSubmissionStatusController::class)
+                ->middleware([FormRateLimiter::class.':headless-schema'])
+                ->name('submissions.status');
+            Route::post('/{formKey}/fields/{field}/options', HeadlessOptionsController::class)
+                ->middleware([FormRateLimiter::class.':options'])
+                ->name('options');
+            Route::post('/{formKey}/options/hydrate', HeadlessOptionsHydrateController::class)
+                ->middleware([FormRateLimiter::class.':hydrate'])
+                ->name('options.hydrate');
+            Route::post('/{formKey}/fields/{field}/lookup', HeadlessLookupController::class)
+                ->middleware([FormRateLimiter::class.':options'])
+                ->name('lookup');
+            Route::post('/{formKey}/uploads/temp', [TempUploadController::class, 'store'])
+                ->middleware([VerifyFormContextToken::class, RunFormMiddleware::class, FormRateLimiter::class.':uploads'])
+                ->name('uploads.store');
+            Route::delete('/{formKey}/uploads/temp/{token}', [TempUploadController::class, 'destroy'])
+                ->middleware([VerifyFormContextToken::class, RunFormMiddleware::class, FormRateLimiter::class.':uploads'])
+                ->name('uploads.destroy');
+            Route::get('/{formKey}/drafts', [DraftController::class, 'index'])
+                ->middleware([VerifyFormContextToken::class, RunFormMiddleware::class, FormRateLimiter::class.':drafts'])
+                ->name('drafts.index');
+            Route::post('/{formKey}/drafts', [DraftController::class, 'store'])
+                ->middleware([VerifyFormContextToken::class, RunFormMiddleware::class, FormRateLimiter::class.':drafts'])
+                ->name('drafts.store');
+            Route::delete('/{formKey}/drafts/{draftId}', [DraftController::class, 'destroy'])
+                ->middleware([VerifyFormContextToken::class, RunFormMiddleware::class, FormRateLimiter::class.':drafts'])
+                ->name('drafts.destroy');
+            Route::get('/{formKey}/i18n/{locale}', [LocaleOverlayController::class, 'show'])
+                ->middleware([VerifyFormContextToken::class, RunFormMiddleware::class, FormRateLimiter::class.':i18n'])
+                ->name('i18n.overlay');
+            Route::post('/{formKey}/context/refresh', ContextRefreshController::class)
+                ->middleware([FormRateLimiter::class.':context-refresh'])
+                ->name('context.refresh');
         });
 }
