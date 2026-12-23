@@ -31,6 +31,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\LazyCollection;
 use InvalidArgumentException;
@@ -241,6 +242,13 @@ final class SubmissionExportsPrivacyResource implements RetainableResourceContra
      */
     public function locate(SubjectIdentity $subject, SubjectIndex $index): LazyCollection
     {
+        if (! Schema::hasTable((new FormSubmissionExport)->getTable())) {
+            /** @var LazyCollection<int, PrivacyRecordRef> $empty */
+            $empty = new LazyCollection([]);
+
+            return $empty;
+        }
+
         $hashes = $this->resolveNormalizer()->hashesForIdentity($subject);
         $normalizedTenant = TenantContext::normalize($subject->tenantId());
         $userType = $subject->userType();

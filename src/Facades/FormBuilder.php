@@ -168,6 +168,12 @@ use Illuminate\Support\Facades\Facade;
  * @method static void registerPresenceChannel(?Closure $authorizer = null)
  * @method static Closure|null getPresenceChannelAuthorizer()
  * @method static TestableForm test(class-string<AbstractForm> $formClass)
+ * @method static FormBuilderRegistry freeze()
+ * @method static bool isFrozen()
+ * @method static FormBuilderRegistry previewPersonas(array<string, Closure|\Illuminate\Contracts\Auth\Authenticatable|null> $personas)
+ * @method static FormBuilderRegistry resolvePreviewSubjectUsing(Closure $resolver)
+ * @method static FormBuilderRegistry searchPreviewSubjectsUsing(Closure $searcher)
+ * @method static FormBuilderRegistry enableAiUsing(Closure $callback)
  *
  * @see FormBuilderRegistry
  */

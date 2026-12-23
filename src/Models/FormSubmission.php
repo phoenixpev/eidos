@@ -22,11 +22,13 @@ use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Concerns\HasUlids;
 use Illuminate\Database\Eloquent\Factories\Factory;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\MorphTo;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Support\Carbon;
@@ -83,6 +85,8 @@ use RuntimeException;
  * @property-read Model|null $submitter
  * @property-read Model|null $subject
  * @property-read FormSchemaVersion|null $schemaVersion
+ * @property-read Collection<int, FormSubmissionTransition> $transitions
+ * @property-read Collection<int, FormSubmissionApproval> $approvals
  */
 final class FormSubmission extends Model
 {
@@ -210,6 +214,22 @@ final class FormSubmission extends Model
     public function schemaVersion(): BelongsTo
     {
         return $this->belongsTo(FormSchemaVersion::class, 'schema_hash', 'schema_hash');
+    }
+
+    /**
+     * @return HasMany<FormSubmissionTransition, $this>
+     */
+    public function transitions(): HasMany
+    {
+        return $this->hasMany(FormSubmissionTransition::class, 'submission_id');
+    }
+
+    /**
+     * @return HasMany<FormSubmissionApproval, $this>
+     */
+    public function approvals(): HasMany
+    {
+        return $this->hasMany(FormSubmissionApproval::class, 'submission_id');
     }
 
     /**

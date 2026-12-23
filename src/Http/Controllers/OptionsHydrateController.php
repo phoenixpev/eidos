@@ -328,12 +328,8 @@ final class OptionsHydrateController
             ], 404);
         }
 
-        $fieldVisibility = method_exists($optionField, 'getHttpCacheVisibility')
-            ? $this->coerceCacheVisibility($optionField->getHttpCacheVisibility())
-            : null;
-        $fieldMaxAge = method_exists($optionField, 'getHttpCacheMaxAge')
-            ? $this->coerceNullableInt($optionField->getHttpCacheMaxAge())
-            : null;
+        $fieldVisibility = $this->coerceCacheVisibility($optionField->getHttpCacheVisibility());
+        $fieldMaxAge = $this->coerceNullableInt($optionField->getHttpCacheMaxAge());
 
         $policy = $this->hydrator->resolveEffectiveCache($provider, $fieldVisibility, $fieldMaxAge);
         if ($policy['visibility'] !== CacheVisibility::Public) {

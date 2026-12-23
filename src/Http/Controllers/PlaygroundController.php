@@ -84,7 +84,7 @@ final class PlaygroundController
 
         $payload = $this->buildPayload($request);
 
-        if (($request->expectsJson() || $request->query('format') === 'json') && ! $request->header('X-Inertia')) {
+        if (($request->expectsJson() || $request->query('format') === 'json' || $request->route('format') === 'json') && ! $request->header('X-Inertia')) {
             return new JsonResponse($payload, 200, self::SECURITY_HEADERS);
         }
 

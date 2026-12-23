@@ -529,7 +529,7 @@ it('inherits container PII categories onto child fields and allows notPii() opt-
         ->and($optedOut['masked'])->toBeNull();
 });
 
-it('registers all 26 built-in privacy resources and supports custom Privacy::registerResource()', function (): void {
+it('registers all 37 built-in privacy resources and supports custom Privacy::registerResource()', function (): void {
     $expected = [
         'form_submissions',
         'form_drafts',
@@ -557,13 +557,24 @@ it('registers all 26 built-in privacy resources and supports custom Privacy::reg
         'form_capacity_claims',
         'form_quiz_attempts',
         'form_timed_sessions',
+        'form_submission_transitions',
+        'form_submission_approvals',
+        'form_submission_exports',
+        'form_draft_reminders',
+        'form_generated_documents',
+        'form_signing_envelopes',
+        'form_signing_signers',
+        'form_signing_events',
+        'form_filter_presets',
+        'form_filter_preset_defaults',
+        'form_ai_runs',
     ];
 
     $retainable = array_keys(Privacy::retainableResources());
     $subject = array_keys(Privacy::subjectResources());
 
-    expect($retainable)->toHaveCount(26)
-        ->and($subject)->toHaveCount(26);
+    expect($retainable)->toHaveCount(37)
+        ->and($subject)->toHaveCount(37);
 
     foreach ($expected as $name) {
         expect(Privacy::retainableResource($name))->not->toBeNull()

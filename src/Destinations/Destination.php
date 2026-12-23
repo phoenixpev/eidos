@@ -83,6 +83,16 @@ final class Destination
         return new self($key, 'google_sheets');
     }
 
+    public static function hubspot(string $key): self
+    {
+        return new self($key, 'hubspot');
+    }
+
+    public static function salesforce(string $key): self
+    {
+        return new self($key, 'salesforce');
+    }
+
     /**
      * Reference a globally configured or database-managed endpoint by key.
      */

@@ -494,17 +494,8 @@ final class AiClassifier
         $defaultMin = (float) ($this->config?->get('form-builder.ai.classification.min_confidence', 0.5) ?? 0.5);
         $defaultMax = $this->readIntConfig('form-builder.ai.classification.max_suggestions', 3);
 
-        if (! method_exists($field, 'getAiSuggestConfig')) {
-            return [
-                'sourcePaths' => [],
-                'minConfidence' => $defaultMin,
-                'maxSuggestions' => $defaultMax,
-                'instructions' => null,
-            ];
-        }
-
         $raw = $field->getAiSuggestConfig();
-        if (! is_array($raw)) {
+        if ($raw === null) {
             return [
                 'sourcePaths' => [],
                 'minConfidence' => $defaultMin,
@@ -512,21 +503,14 @@ final class AiClassifier
                 'instructions' => null,
             ];
         }
-
-        $rawSources = $raw['sourcePaths'] ?? $raw['source'] ?? [];
-        $sources = is_string($rawSources)
-            ? [$rawSources]
-            : (is_array($rawSources) ? array_values(array_filter($rawSources, 'is_string')) : []);
 
         return [
-            'sourcePaths' => $sources,
-            'minConfidence' => isset($raw['minConfidence']) && is_numeric($raw['minConfidence'])
-                ? (float) $raw['minConfidence']
-                : $defaultMin,
-            'maxSuggestions' => isset($raw['maxSuggestions']) && is_int($raw['maxSuggestions'])
+            'sourcePaths' => $raw['sourcePaths'],
+            'minConfidence' => $raw['minConfidence'] ?? $defaultMin,
+            'maxSuggestions' => $raw['maxSuggestions'] !== null
                 ? max(1, $raw['maxSuggestions'])
                 : $defaultMax,
-            'instructions' => is_string($raw['instructions'] ?? null) ? $raw['instructions'] : null,
+            'instructions' => $raw['instructions'],
         ];
     }
 

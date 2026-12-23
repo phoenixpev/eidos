@@ -9,6 +9,7 @@ use DateTimeInterface;
 use Eidos\Forms\Access\InvitationManager;
 use Eidos\Forms\Actions\AbstractAction;
 use Eidos\Forms\Address\AddressProviderManager;
+use Eidos\Forms\Ai\AiAccessGate;
 use Eidos\Forms\BotDetection\BotDetectionGuard;
 use Eidos\Forms\Broadcasting\PresenceChannelAuthorizer;
 use Eidos\Forms\Capacity\CapacityManager;
@@ -25,6 +26,7 @@ use Eidos\Forms\Destinations\DeliveryResponseClassifier;
 use Eidos\Forms\Destinations\DeliveryService;
 use Eidos\Forms\Destinations\DestinationDispatcher;
 use Eidos\Forms\Destinations\DestinationRegistry;
+use Eidos\Forms\DevTools\Preview\PreviewRegistry;
 use Eidos\Forms\Drivers\Autosave\AutosaveManager;
 use Eidos\Forms\Drivers\BotDetection\BotDetectionManager;
 use Eidos\Forms\Drivers\Destination\DestinationManager;
@@ -39,6 +41,7 @@ use Eidos\Forms\Drivers\Telemetry\TelemetryManager;
 use Eidos\Forms\Duplicates\DuplicateDetectionService;
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Exceptions\InvalidTenantContextException;
+use Eidos\Forms\Exceptions\RegistryFrozenException;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Geocode\GeocoderManager;
 use Eidos\Forms\Logic\ContextVariableResolver;
@@ -65,6 +68,7 @@ use Eidos\Forms\Uploads\ResumableUploadManager;
 use Eidos\Forms\Verification\VerificationManager;
 use Eidos\Forms\Verification\VerificationService;
 use Illuminate\Container\Container as IlluminateContainer;
+use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
@@ -166,10 +170,24 @@ final class FormBuilderRegistry
 
     private ?Closure $deliveryResponseClassifier = null;
 
+    private bool $frozen = false;
+
     public function __construct(?Container $container = null)
     {
         $this->container = $container ?? IlluminateContainer::getInstance();
         $this->seedConfiguredForms();
+    }
+
+    public function freeze(): self
+    {
+        $this->frozen = true;
+
+        return $this;
+    }
+
+    public function isFrozen(): bool
+    {
+        return $this->frozen;
     }
 
     /**
@@ -177,6 +195,8 @@ final class FormBuilderRegistry
      */
     public function register(string $formClass, ?string $key = null): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         if (! class_exists($formClass) || ! is_subclass_of($formClass, AbstractForm::class)) {
             throw new \InvalidArgumentException("Form class [{$formClass}] must extend ".AbstractForm::class.'.');
         }
@@ -232,6 +252,8 @@ final class FormBuilderRegistry
      */
     public function registerField(string $alias, string $class): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         if ($alias === '') {
             throw new \InvalidArgumentException('Field alias cannot be empty.');
         }
@@ -258,6 +280,8 @@ final class FormBuilderRegistry
      */
     public function registerLayout(string $alias, string $class): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         if ($alias === '') {
             throw new \InvalidArgumentException('Layout alias cannot be empty.');
         }
@@ -284,6 +308,8 @@ final class FormBuilderRegistry
      */
     public function registerAction(string $alias, string $class): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         if ($alias === '') {
             throw new \InvalidArgumentException('Action alias cannot be empty.');
         }
@@ -310,6 +336,8 @@ final class FormBuilderRegistry
      */
     public function registerOptionProvider(string $alias, string $class): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         if ($alias === '') {
             throw new \InvalidArgumentException('Option provider alias cannot be empty.');
         }
@@ -333,6 +361,8 @@ final class FormBuilderRegistry
 
     public function registerDraftDriver(string $name, Closure $callback): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         if ($name === '') {
             throw new \InvalidArgumentException('Draft driver name cannot be empty.');
         }
@@ -349,6 +379,8 @@ final class FormBuilderRegistry
 
     public function registerAutosaveDriver(string $name, Closure $callback): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         if ($name === '') {
             throw new \InvalidArgumentException('Autosave driver name cannot be empty.');
         }
@@ -365,6 +397,8 @@ final class FormBuilderRegistry
 
     public function registerDestinationDriver(string $name, Closure $callback): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         if ($name === '') {
             throw new \InvalidArgumentException('Destination driver name cannot be empty.');
         }
@@ -440,6 +474,8 @@ final class FormBuilderRegistry
 
     public function registerSchemaDriver(string $name, Closure $callback): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         if ($name === '') {
             throw new \InvalidArgumentException('Schema driver name cannot be empty.');
         }
@@ -456,6 +492,8 @@ final class FormBuilderRegistry
 
     public function registerSpamDriver(string $name, Closure $callback): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         if ($name === '') {
             throw new \InvalidArgumentException('Spam driver name cannot be empty.');
         }
@@ -472,6 +510,8 @@ final class FormBuilderRegistry
 
     public function registerPdfDriver(string $name, Closure $callback): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         if ($name === '') {
             throw new \InvalidArgumentException('PDF driver name cannot be empty.');
         }
@@ -488,6 +528,8 @@ final class FormBuilderRegistry
 
     public function registerTelemetryDriver(string $name, Closure $callback): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         if ($name === '') {
             throw new \InvalidArgumentException('Telemetry driver name cannot be empty.');
         }
@@ -504,6 +546,8 @@ final class FormBuilderRegistry
 
     public function registerMediaAdapter(string $name, Closure $callback): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         if ($name === '') {
             throw new \InvalidArgumentException('Media adapter name cannot be empty.');
         }
@@ -520,6 +564,8 @@ final class FormBuilderRegistry
 
     public function registerFileScanner(string $name, Closure $callback): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         if ($name === '') {
             throw new \InvalidArgumentException('File scanner name cannot be empty.');
         }
@@ -536,6 +582,8 @@ final class FormBuilderRegistry
 
     public function registerBotDetector(string $name, Closure $callback): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         if ($name === '') {
             throw new \InvalidArgumentException('Bot detector name cannot be empty.');
         }
@@ -552,6 +600,8 @@ final class FormBuilderRegistry
 
     public function registerSmsDriver(string $name, Closure $callback): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         if ($name === '') {
             throw new \InvalidArgumentException('SMS driver name cannot be empty.');
         }
@@ -568,6 +618,8 @@ final class FormBuilderRegistry
 
     public function registerVerificationChannel(string $name, Closure $callback): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         if ($name === '') {
             throw new \InvalidArgumentException('Verification channel name cannot be empty.');
         }
@@ -584,6 +636,8 @@ final class FormBuilderRegistry
 
     public function registerModerator(string $name, Closure $callback): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         if ($name === '') {
             throw new \InvalidArgumentException('Moderator name cannot be empty.');
         }
@@ -690,6 +744,8 @@ final class FormBuilderRegistry
 
     public function registerPaymentDriver(string $name, Closure $callback): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         if ($name === '') {
             throw new \InvalidArgumentException('Payment driver name cannot be empty.');
         }
@@ -718,6 +774,8 @@ final class FormBuilderRegistry
 
     public function registerAddressProvider(string $name, Closure $callback): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         if ($name === '') {
             throw new \InvalidArgumentException('Address provider name cannot be empty.');
         }
@@ -746,6 +804,8 @@ final class FormBuilderRegistry
 
     public function registerGeocoder(string $name, Closure $callback): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         if ($name === '') {
             throw new \InvalidArgumentException('Geocoder name cannot be empty.');
         }
@@ -774,6 +834,8 @@ final class FormBuilderRegistry
 
     public function registerResumableUploadDriver(string $name, Closure $callback): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         if ($name === '') {
             throw new \InvalidArgumentException('Resumable upload driver name cannot be empty.');
         }
@@ -802,6 +864,8 @@ final class FormBuilderRegistry
 
     public function registerTranscoder(string $name, Closure $callback): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         if ($name === '') {
             throw new \InvalidArgumentException('Transcoder name cannot be empty.');
         }
@@ -830,6 +894,8 @@ final class FormBuilderRegistry
 
     public function registerCapacityDriver(string $name, Closure $callback): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         if ($name === '') {
             throw new \InvalidArgumentException('Capacity driver name cannot be empty.');
         }
@@ -1002,6 +1068,8 @@ final class FormBuilderRegistry
 
     public function registerConnectionProvider(string $driver, Closure $callback): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         if (trim($driver) === '') {
             throw new \InvalidArgumentException('Connection provider driver name cannot be empty.');
         }
@@ -1417,6 +1485,53 @@ final class FormBuilderRegistry
         }
 
         return new TestableForm($formClass);
+    }
+
+    /**
+     * @param  array<string, Closure|Authenticatable|null>  $personas
+     */
+    public function previewPersonas(array $personas): self
+    {
+        $this->container->make(PreviewRegistry::class)->registerPersonas($personas);
+
+        return $this;
+    }
+
+    /**
+     * @param  Closure(string): ?Authenticatable  $resolver
+     */
+    public function resolvePreviewSubjectUsing(Closure $resolver): self
+    {
+        $this->container->make(PreviewRegistry::class)->resolveSubjectUsing($resolver);
+
+        return $this;
+    }
+
+    /**
+     * @param  Closure(string, int): array{data: list<array{id: string, label: string, description?: string}>, has_more: bool}  $searcher
+     */
+    public function searchPreviewSubjectsUsing(Closure $searcher): self
+    {
+        $this->container->make(PreviewRegistry::class)->searchSubjectsUsing($searcher);
+
+        return $this;
+    }
+
+    /**
+     * @param  Closure(?string, AbstractForm): bool  $callback
+     */
+    public function enableAiUsing(Closure $callback): self
+    {
+        $this->container->make(AiAccessGate::class)->enableAiUsing($callback);
+
+        return $this;
+    }
+
+    private function assertNotFrozen(string $operation): void
+    {
+        if ($this->frozen) {
+            throw RegistryFrozenException::forMutation($operation);
+        }
     }
 
     private function seedConfiguredForms(): void

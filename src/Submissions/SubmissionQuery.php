@@ -82,6 +82,10 @@ final class SubmissionQuery
 
     private ?string $submitterId = null;
 
+    private ?string $assignedStage = null;
+
+    private bool $onlyOverdue = false;
+
     private string $sortColumn = 'submitted_at';
 
     /** @var 'asc'|'desc' */
@@ -240,6 +244,23 @@ final class SubmissionQuery
             $identifier = $user->getAuthIdentifier();
             $clone->submitterId = is_int($identifier) || is_string($identifier) ? (string) $identifier : '';
         }
+
+        return $clone;
+    }
+
+    public function assignedTo(string $stage): self
+    {
+        $clone = clone $this;
+        $trimmed = trim($stage);
+        $clone->assignedStage = $trimmed !== '' ? $trimmed : null;
+
+        return $clone;
+    }
+
+    public function overdue(bool $onlyOverdue = true): self
+    {
+        $clone = clone $this;
+        $clone->onlyOverdue = $onlyOverdue;
 
         return $clone;
     }
@@ -428,6 +449,17 @@ final class SubmissionQuery
             $builder
                 ->where($model->qualifyColumn('submitter_type'), $this->submitterType)
                 ->where($model->qualifyColumn('submitter_id'), $this->submitterId);
+        }
+
+        if ($this->assignedStage !== null) {
+            $builder->where($model->qualifyColumn('workflow_stage'), $this->assignedStage);
+        }
+
+        if ($this->onlyOverdue) {
+            $builder
+                ->whereNull($model->qualifyColumn('closed_at'))
+                ->whereNotNull($model->qualifyColumn('stage_due_at'))
+                ->where($model->qualifyColumn('stage_due_at'), '<', CarbonImmutable::now('UTC')->toDateTimeString());
         }
 
         $driver = $model->getConnection()->getDriverName();

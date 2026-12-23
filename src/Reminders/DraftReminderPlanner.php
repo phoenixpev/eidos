@@ -819,6 +819,19 @@ final class DraftReminderPlanner
 
     private function isConfigClosed(object $config): bool
     {
+        if (method_exists($config, 'getAvailabilityConfig')) {
+            $availability = $config->getAvailabilityConfig();
+            if (is_object($availability)) {
+                $now = CarbonImmutable::now('UTC');
+                if (property_exists($availability, 'opensAt') && $availability->opensAt instanceof \DateTimeInterface && $now->lessThan($availability->opensAt)) {
+                    return true;
+                }
+                if (property_exists($availability, 'closesAt') && $availability->closesAt instanceof \DateTimeInterface && $now->greaterThan($availability->closesAt)) {
+                    return true;
+                }
+            }
+        }
+
         if (! method_exists($config, 'getAvailability')) {
             return false;
         }

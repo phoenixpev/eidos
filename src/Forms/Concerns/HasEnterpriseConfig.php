@@ -9,18 +9,24 @@ use Closure;
 use DateTimeImmutable;
 use DateTimeInterface;
 use Eidos\Forms\BotDetection\BotDetectionStack;
+use Eidos\Forms\Branding\FormBranding;
 use Eidos\Forms\Contracts\FormAccessGateContract;
+use Eidos\Forms\Contracts\PiiCategoryContract;
 use Eidos\Forms\Contracts\QuizAnswerKeyProviderContract;
 use Eidos\Forms\Contracts\ServerConditionContract;
+use Eidos\Forms\Documents\DocumentTemplate;
 use Eidos\Forms\Duplicates\DuplicateCheck;
 use Eidos\Forms\Enums\OversizePolicy;
 use Eidos\Forms\Enums\ScanMode;
+use Eidos\Forms\Experiments\ExperimentDefinition;
+use Eidos\Forms\FilterPresets\FilterPresetDefinition;
 use Eidos\Forms\Forms\Config\AvailabilityConfig;
 use Eidos\Forms\Forms\Config\FileScanningConfig;
 use Eidos\Forms\Forms\Config\McpConfig;
 use Eidos\Forms\Forms\Config\PartialCaptureConfig;
 use Eidos\Forms\Forms\Config\SpamConfig;
 use Eidos\Forms\Forms\Config\SubmissionConfig;
+use Eidos\Forms\Headless\HeadlessConfig;
 use Eidos\Forms\Logic\ContextVariable;
 use Eidos\Forms\Logic\LookupTable;
 use Eidos\Forms\Logic\NativeConstraintMode;
@@ -28,6 +34,7 @@ use Eidos\Forms\Logic\ServerConditionDefinition;
 use Eidos\Forms\Logic\ServerConditionPending;
 use Eidos\Forms\Notifications\NotificationRule;
 use Eidos\Forms\Notifications\Receipt;
+use Eidos\Forms\Offline\OfflineSchemaConfig;
 use Eidos\Forms\Privacy\ErasureStrategy;
 use Eidos\Forms\Privacy\LawfulBasis;
 use Eidos\Forms\Privacy\PrivacyConfig;
@@ -40,13 +47,17 @@ use Eidos\Forms\Quiz\QuizFeedback;
 use Eidos\Forms\Quiz\QuizResultView;
 use Eidos\Forms\Randomization\RandomizationConfig;
 use Eidos\Forms\Randomization\SeedSource;
+use Eidos\Forms\Reminders\DraftReminders;
 use Eidos\Forms\Resume\GuestResumeConfig;
+use Eidos\Forms\Signing\SigningEnvelope;
+use Eidos\Forms\TaskList\TaskCompletion;
 use Eidos\Forms\Timers\TimerAdjust;
 use Eidos\Forms\Timers\TimerConfig;
 use Eidos\Forms\Timers\TimerExpiry;
 use Eidos\Forms\Timers\TimerExtension;
 use Eidos\Forms\Timers\TimerPause;
 use Eidos\Forms\Timers\TimerStart;
+use Eidos\Forms\Workflows\SubmissionWorkflow;
 use Illuminate\Container\Container as IlluminateContainer;
 use InvalidArgumentException;
 
@@ -149,6 +160,70 @@ trait HasEnterpriseConfig
     protected ?TimerConfig $timerConfig = null;
 
     protected ?RandomizationConfig $randomizationConfig = null;
+
+    protected ?SubmissionWorkflow $workflow = null;
+
+    /** @var list<DocumentTemplate> */
+    protected array $documents = [];
+
+    protected ?DraftReminders $draftReminders = null;
+
+    /** @var list<SigningEnvelope> */
+    protected array $signingEnvelopes = [];
+
+    protected ?OfflineSchemaConfig $offlineConfig = null;
+
+    protected ?string $inboxLabel = null;
+
+    protected ?string $inboxAbility = null;
+
+    /** @var list<string> */
+    protected array $editWindowStatuses = [];
+
+    protected ?string $editPage = null;
+
+    protected bool $submissionLookupEnabled = false;
+
+    protected ?TaskCompletion $taskListCompletion = null;
+
+    /** @var list<string> */
+    protected array $taskListHiddenTasks = [];
+
+    protected bool $checkAnswersPerTask = false;
+
+    protected bool $blankPrintable = false;
+
+    protected bool $blankPrintablePublic = false;
+
+    protected bool $embeddable = false;
+
+    /** @var array<string, mixed> */
+    protected array $embedConfig = [];
+
+    protected ?FormBranding $branding = null;
+
+    /** @var list<string> */
+    protected array $availableLocales = [];
+
+    /** @var list<FilterPresetDefinition|array<string, mixed>> */
+    protected array $systemFilterPresets = [];
+
+    protected ?bool $allowSharedFilterPresets = null;
+
+    protected ?HeadlessConfig $headlessConfig = null;
+
+    protected bool $analyticsEnabled = true;
+
+    /** @var list<string> */
+    protected array $analyticsExcludeFields = [];
+
+    /** @var array<string, ExperimentDefinition> */
+    protected array $experiments = [];
+
+    protected ?bool $aiEnabled = null;
+
+    /** @var list<PiiCategoryContract|string> */
+    protected array $aiAllowCategories = [];
 
     /**
      * @deprecated Use {@see self::botDetection()} (E04) instead.
@@ -1044,6 +1119,428 @@ trait HasEnterpriseConfig
     public function getRandomizationConfig(): ?RandomizationConfig
     {
         return $this->randomizationConfig;
+    }
+
+    public function workflow(SubmissionWorkflow $workflow): static
+    {
+        $this->workflow = $workflow;
+
+        return $this;
+    }
+
+    public function getWorkflow(): ?SubmissionWorkflow
+    {
+        return $this->workflow;
+    }
+
+    /**
+     * @param  list<DocumentTemplate>  $templates
+     */
+    public function documents(array $templates): static
+    {
+        $this->documents = $templates;
+
+        return $this;
+    }
+
+    /**
+     * @return list<DocumentTemplate>
+     */
+    public function getDocuments(): array
+    {
+        return $this->documents;
+    }
+
+    public function draftReminders(?DraftReminders $reminders): static
+    {
+        $this->draftReminders = $reminders;
+
+        return $this;
+    }
+
+    public function getDraftReminders(): ?DraftReminders
+    {
+        return $this->draftReminders;
+    }
+
+    /**
+     * @param  list<SigningEnvelope>  $envelopes
+     */
+    public function signingEnvelopes(array $envelopes): static
+    {
+        $this->signingEnvelopes = $envelopes;
+
+        return $this;
+    }
+
+    /**
+     * @return list<SigningEnvelope>
+     */
+    public function getSigningEnvelopes(): array
+    {
+        return $this->signingEnvelopes;
+    }
+
+    /**
+     * @param  OfflineSchemaConfig|array<string, mixed>|bool  $config
+     */
+    public function offline(OfflineSchemaConfig|array|bool $config): static
+    {
+        if ($config === false) {
+            $this->offlineConfig = null;
+
+            return $this;
+        }
+
+        if ($config instanceof OfflineSchemaConfig) {
+            $this->offlineConfig = $config;
+
+            return $this;
+        }
+
+        $options = is_array($config) ? $config : [];
+        $options['enabled'] = array_key_exists('enabled', $options) ? ($options['enabled'] === true) : true;
+
+        $this->offlineConfig = OfflineSchemaConfig::fromConfig(
+            formKey: $this->formId,
+            options: $options,
+            routePrefix: $this->routePrefix,
+            formEndpointUrl: $this->endpointUrl !== '' ? $this->endpointUrl : null,
+        );
+
+        return $this;
+    }
+
+    public function getOfflineConfig(): ?OfflineSchemaConfig
+    {
+        return $this->offlineConfig;
+    }
+
+    public function inboxLabel(?string $label): static
+    {
+        $this->inboxLabel = $label !== null && trim($label) !== '' ? trim($label) : null;
+
+        return $this;
+    }
+
+    public function getInboxLabel(): ?string
+    {
+        return $this->inboxLabel;
+    }
+
+    public function inboxAbility(?string $ability): static
+    {
+        $this->inboxAbility = $ability !== null && trim($ability) !== '' ? trim($ability) : null;
+
+        return $this;
+    }
+
+    public function getInboxAbility(): ?string
+    {
+        return $this->inboxAbility;
+    }
+
+    /**
+     * @param  list<string>  $statuses
+     */
+    public function editWindowStatuses(array $statuses): static
+    {
+        $normalized = [];
+        foreach ($statuses as $status) {
+            $trimmed = trim($status);
+            if ($trimmed !== '' && ! in_array($trimmed, $normalized, true)) {
+                $normalized[] = $trimmed;
+            }
+        }
+        $this->editWindowStatuses = $normalized;
+
+        return $this;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getEditWindowStatuses(): array
+    {
+        return $this->editWindowStatuses;
+    }
+
+    public function editPage(?string $page): static
+    {
+        $this->editPage = $page !== null && trim($page) !== '' ? trim($page) : null;
+
+        return $this;
+    }
+
+    public function getEditPage(): ?string
+    {
+        return $this->editPage;
+    }
+
+    public function submissionLookup(bool $enabled = true): static
+    {
+        $this->submissionLookupEnabled = $enabled;
+
+        return $this;
+    }
+
+    public function isSubmissionLookupEnabled(): bool
+    {
+        return $this->submissionLookupEnabled;
+    }
+
+    public function taskListCompletion(TaskCompletion|string $completion): static
+    {
+        $this->taskListCompletion = $completion instanceof TaskCompletion
+            ? $completion
+            : TaskCompletion::from(strtolower(trim($completion)));
+
+        return $this;
+    }
+
+    public function getTaskListCompletion(): ?TaskCompletion
+    {
+        return $this->taskListCompletion;
+    }
+
+    /**
+     * @param  list<string>  $tasks
+     */
+    public function taskListHiddenTasks(array $tasks): static
+    {
+        $this->taskListHiddenTasks = array_values(array_filter(array_map('trim', $tasks), static fn (string $t): bool => $t !== ''));
+
+        return $this;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getTaskListHiddenTasks(): array
+    {
+        return $this->taskListHiddenTasks;
+    }
+
+    public function checkAnswersPerTask(bool $enabled = true): static
+    {
+        $this->checkAnswersPerTask = $enabled;
+
+        return $this;
+    }
+
+    public function shouldCheckAnswersPerTask(): bool
+    {
+        return $this->checkAnswersPerTask;
+    }
+
+    public function blankPrintable(bool $enabled = true, bool $public = false): static
+    {
+        $this->blankPrintable = $enabled;
+        $this->blankPrintablePublic = $enabled && $public;
+
+        return $this;
+    }
+
+    public function isBlankPrintable(): bool
+    {
+        return $this->blankPrintable;
+    }
+
+    public function isBlankPrintablePublic(): bool
+    {
+        return $this->blankPrintablePublic;
+    }
+
+    /**
+     * @param  array<string, mixed>  $config
+     */
+    public function embeddable(bool $enabled = true, array $config = []): static
+    {
+        $this->embeddable = $enabled;
+        $this->embedConfig = $enabled ? $config : [];
+
+        return $this;
+    }
+
+    public function isEmbeddable(): bool
+    {
+        return $this->embeddable;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function getEmbedConfig(): array
+    {
+        return $this->embedConfig;
+    }
+
+    public function branding(?FormBranding $branding): static
+    {
+        $this->branding = $branding;
+
+        return $this;
+    }
+
+    public function getBranding(): ?FormBranding
+    {
+        return $this->branding;
+    }
+
+    /**
+     * @param  list<string>  $locales
+     */
+    public function availableLocales(array $locales): static
+    {
+        $normalized = [];
+        foreach ($locales as $locale) {
+            $trimmed = trim($locale);
+            if ($trimmed !== '' && ! in_array($trimmed, $normalized, true)) {
+                $normalized[] = $trimmed;
+            }
+        }
+        $this->availableLocales = $normalized;
+
+        return $this;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getAvailableLocales(): array
+    {
+        return $this->availableLocales;
+    }
+
+    /**
+     * @param  list<FilterPresetDefinition|array<string, mixed>>  $presets
+     */
+    public function systemFilterPresets(array $presets): static
+    {
+        $this->systemFilterPresets = $presets;
+
+        return $this;
+    }
+
+    /**
+     * @return list<FilterPresetDefinition|array<string, mixed>>
+     */
+    public function getSystemFilterPresets(): array
+    {
+        return $this->systemFilterPresets;
+    }
+
+    public function allowSharedFilterPresets(?bool $allow): static
+    {
+        $this->allowSharedFilterPresets = $allow;
+
+        return $this;
+    }
+
+    public function allowsSharedFilterPresets(): ?bool
+    {
+        return $this->allowSharedFilterPresets;
+    }
+
+    /**
+     * @param  list<string>  $abilities
+     */
+    public function headless(
+        HeadlessConfig|bool $enabled = true,
+        ?string $guard = null,
+        array $abilities = [],
+        bool $guest = false,
+        ?Closure $subjectResolver = null,
+    ): static {
+        if ($enabled instanceof HeadlessConfig) {
+            $this->headlessConfig = $enabled;
+
+            return $this;
+        }
+
+        $resolvedGuard = $guard !== null && trim($guard) !== '' ? trim($guard) : 'sanctum';
+        $this->headlessConfig = new HeadlessConfig(
+            enabled: $enabled,
+            guard: $resolvedGuard,
+            abilities: $abilities,
+            guest: $guest,
+            subjectResolver: $subjectResolver,
+        );
+
+        return $this;
+    }
+
+    public function getHeadlessConfig(): ?HeadlessConfig
+    {
+        return $this->headlessConfig;
+    }
+
+    public function isHeadlessEnabled(): bool
+    {
+        return $this->headlessConfig !== null && $this->headlessConfig->enabled;
+    }
+
+    /**
+     * @param  list<string>  $excludeFields
+     */
+    public function analytics(bool $enabled = true, array $excludeFields = []): static
+    {
+        $this->analyticsEnabled = $enabled;
+        $this->analyticsExcludeFields = array_values(array_filter(array_map('trim', $excludeFields), static fn (string $f): bool => $f !== ''));
+
+        return $this;
+    }
+
+    public function isAnalyticsEnabled(): bool
+    {
+        return $this->analyticsEnabled;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getAnalyticsExcludeFields(): array
+    {
+        return $this->analyticsExcludeFields;
+    }
+
+    public function experiment(ExperimentDefinition $definition): static
+    {
+        $this->experiments[$definition->key] = $definition;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, ExperimentDefinition>
+     */
+    public function getExperiments(): array
+    {
+        return $this->experiments;
+    }
+
+    /**
+     * @param  list<PiiCategoryContract|string>  $allowCategories
+     */
+    public function ai(bool $enabled = true, array $allowCategories = []): static
+    {
+        $this->aiEnabled = $enabled;
+        $this->aiAllowCategories = $allowCategories;
+
+        return $this;
+    }
+
+    public function isAiEnabled(): ?bool
+    {
+        return $this->aiEnabled;
+    }
+
+    /**
+     * @return list<PiiCategoryContract|string>
+     */
+    public function getAiAllowCategories(): array
+    {
+        return $this->aiAllowCategories;
     }
 
     private function readEnterpriseConfigBool(string $key, bool $default): bool

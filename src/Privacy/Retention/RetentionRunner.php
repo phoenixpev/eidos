@@ -166,6 +166,11 @@ final class RetentionRunner
                             tenantId: $singleTenantOnly ? $normalizedTenant : ($normalizedTenant ?? null),
                         );
 
+                        $targetModel = $query->getModel();
+                        if (! $targetModel->getConnection()->getSchemaBuilder()->hasTable($targetModel->getTable())) {
+                            continue;
+                        }
+
                         if ($entry['formKey'] !== null) {
                             $query->where($query->getModel()->qualifyColumn('form_key'), $entry['formKey']);
                         } elseif ($entry['excludeFormKeys'] !== []) {

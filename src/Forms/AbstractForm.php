@@ -12,6 +12,7 @@ use Eidos\Forms\Access\Models\FormSubmissionClaim;
 use Eidos\Forms\Access\OnePerEmailConstraint;
 use Eidos\Forms\Actions\AbstractAction;
 use Eidos\Forms\Actions\ActionArea;
+use Eidos\Forms\Ai\AiRunRecorder;
 use Eidos\Forms\Availability\AvailabilityGuard;
 use Eidos\Forms\BotDetection\BotDetectionGuard;
 use Eidos\Forms\BotDetection\BotDetectionResult;
@@ -109,6 +110,7 @@ use Eidos\Forms\Formulas\FormulaParser;
 use Eidos\Forms\Http\Middleware\EnforceFormTimers;
 use Eidos\Forms\Http\Middleware\VerifyBotDetection;
 use Eidos\Forms\Http\Middleware\VerifyFormContextToken;
+use Eidos\Forms\Http\Middleware\VerifyOfflineReplay;
 use Eidos\Forms\Jobs\ProcessDeferredSubmissionJob;
 use Eidos\Forms\Jobs\TranscodeMediaJob;
 use Eidos\Forms\Layouts\AbstractContainer;
@@ -1395,7 +1397,7 @@ abstract class AbstractForm
                 );
             }
 
-            if ($config->usesIdempotency()) {
+            if ($config->usesIdempotency() && $request->attributes->get(VerifyOfflineReplay::OFFLINE_ALREADY_CLAIMED_ATTRIBUTE) !== true) {
                 $idempotencyDriver = $this->readConfigString($container, 'form-builder.security.idempotency_store', 'cache');
                 if ($idempotencyDriver === 'database' && $container->bound(IdempotencyStoreContract::class)) {
                     $durableStore = $container->make(IdempotencyStoreContract::class);
@@ -2089,7 +2091,7 @@ abstract class AbstractForm
             userAgent: $request->userAgent(),
             singleUseGuestLink: $singleUseGuestLink,
             rawNodes: $effective['rawNodes'],
-            source: 'http',
+            source: $request->attributes->get(VerifyBotDetection::OFFLINE_REPLAY_ATTRIBUTE) === true ? 'offline_replay' : 'http',
             transport: $request->header('X-Inertia') ? 'inertia' : ($expectsPlainJson ? 'json' : 'http'),
             botMeta: $botMeta,
             moderationMeta: $moderationMeta,
@@ -2105,6 +2107,29 @@ abstract class AbstractForm
         );
 
         $storedSubmissionId = $this->lastStoredSubmission?->id;
+
+        if ($container->bound(AiRunRecorder::class)) {
+            $rawFbMeta = $request->input('_fb_meta');
+            $aiRuns = $this->extractAiRunsMeta($rawFbMeta);
+            if ($aiRuns !== []) {
+                try {
+                    $container->make(AiRunRecorder::class)->recordAppliedRuns(
+                        formKey: $this->id(),
+                        aiRuns: $aiRuns,
+                        submissionId: $storedSubmissionId,
+                        tenantId: $payload->tenantId !== null ? (string) $payload->tenantId : null,
+                        actor: $request->user() instanceof Authenticatable ? $request->user() : null,
+                    );
+                } catch (\Throwable $exception) {
+                    $this->logPostCommitWarning(
+                        $container,
+                        'Failed to record applied AI runs after submission commit.',
+                        $payload,
+                        $exception,
+                    );
+                }
+            }
+        }
 
         if ($moderationService !== null && $moderationOutcomes !== null && $moderationOutcomes !== []) {
             $moderationService->recordFlags(
@@ -7317,6 +7342,53 @@ abstract class AbstractForm
             'warningActions' => $warningActions,
             'silentTargets' => $silentTargets,
         ];
+    }
+
+    /**
+     * Optional hook executed after a submitted record is edited via the self-service edit window.
+     *
+     * @param  array<string, mixed>  $values
+     * @param  array<string, array{old: mixed, new: mixed}>  $changes
+     */
+    public function handleEdit(array $values, FormSubmission $submission, array $changes = []): void {}
+
+    /**
+     * Optional hook to tailor the node list rendered by blank print/PDF views.
+     *
+     * @param  list<NodeContract>  $nodes
+     * @return list<NodeContract>
+     */
+    public function blankPrintSchema(array $nodes): array
+    {
+        return $nodes;
+    }
+
+    /**
+     * @return list<array{runId: string, appliedPaths: list<string>}>
+     */
+    private function extractAiRunsMeta(mixed $rawFbMeta): array
+    {
+        if (! is_array($rawFbMeta) || ! isset($rawFbMeta['aiRuns']) || ! is_array($rawFbMeta['aiRuns'])) {
+            return [];
+        }
+
+        $runs = [];
+        foreach (array_slice($rawFbMeta['aiRuns'], 0, 50) as $entry) {
+            if (! is_array($entry) || ! is_string($entry['runId'] ?? null) || $entry['runId'] === '') {
+                continue;
+            }
+            $applied = [];
+            if (is_array($entry['appliedPaths'] ?? null)) {
+                foreach ($entry['appliedPaths'] as $path) {
+                    if (is_string($path) && $path !== '') {
+                        $applied[] = $path;
+                    }
+                }
+            }
+            $runs[] = ['runId' => $entry['runId'], 'appliedPaths' => $applied];
+        }
+
+        return $runs;
     }
 
     /**

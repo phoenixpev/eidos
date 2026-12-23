@@ -121,6 +121,9 @@ return [
 
     'submissions' => [
         'table' => 'form_submissions',
+        'transitions_table' => 'form_submission_transitions',
+        'approvals_table' => 'form_submission_approvals',
+        'exports_table' => 'form_submission_exports',
         'store_by_default' => false,
         'reference' => [
             'generator' => 'random',
@@ -133,6 +136,16 @@ return [
             'max_length' => 20000,
         ],
         'transient_ttl_hours' => 24,
+        'edit' => [
+            'default_statuses' => ['submitted', 'changes_requested'],
+            'link_ttl_minutes' => 1440,
+            'max_edits' => 10,
+        ],
+        'lookup' => [
+            'enabled' => false,
+            'min_response_ms' => 400,
+            'link_ttl_minutes' => 60,
+        ],
     ],
 
     'schema_history' => [
@@ -140,6 +153,7 @@ return [
         'table' => 'form_schema_versions',
         'known_hash_cache_ttl' => 86400,
         'compress' => true,
+        'removed_field_policy' => 'preserve',
     ],
 
     'security' => [
@@ -194,6 +208,31 @@ return [
             'capacity' => '30,1',
             'quiz' => '30,1',
             'timer' => '30,1',
+            // Wave 4F
+            'inbox' => '120,1',
+            'export' => '10,1',
+            'transitions' => '30,1',
+            'submission-edit' => '20,1',
+            'submission-lookup' => '5,1',
+            'undo' => '10,1',
+            'documents' => '30,1',
+            'signing' => '30,1',
+            'oauth' => '10,1',
+            'offline' => '30,1',
+            'print' => '10,1',
+            'embed' => '30,1',
+            'i18n' => '30,1',
+            'conflicts' => '20,1',
+            'filter-presets' => '30,1',
+            'nodes' => '120,1',
+            'hydrate' => '60,1',
+            'analytics' => '120,1',
+            'headless-schema' => '60,1',
+            'headless-validate' => '60,1',
+            'headless-submit' => '10,1',
+            'headless-guest-submit' => '5,1',
+            'dev' => '30,1',
+            'ai' => '10,1',
         ],
     ],
 
@@ -769,7 +808,22 @@ return [
                 'x-hubspot-ratelimit-remaining',
             ],
         ],
+        'oauth' => [
+            'enabled' => (bool) env('FORM_BUILDER_OAUTH_ENABLED', false),
+            'redirect_route' => 'form-builder.oauth.callback',
+            'state_ttl_minutes' => 10,
+        ],
         'offline' => [
+            'enabled' => (bool) env('FORM_BUILDER_OFFLINE_ENABLED', false),
+            'require_auth' => true,
+            'allow_sensitive' => false,
+            'encrypt_at_rest' => true,
+            'default_window_hours' => 72,
+            'max_window_hours' => 168,
+            'max_queued' => 50,
+            'max_upload_bytes' => 52_428_800,
+            'max_payload_bytes' => 2_097_152,
+            'background_sync_tag' => 'form-builder-outbox',
             'idempotency_retention_hours' => 192,
         ],
         'drivers' => [
@@ -781,7 +835,15 @@ return [
                 'card_version' => '1.4',
                 'max_body_bytes' => 27_648,
             ],
+            'hubspot' => [
+                'base_url' => env('FORM_BUILDER_HUBSPOT_BASE_URL', 'https://api.hubapi.com'),
+                'api_version' => env('FORM_BUILDER_HUBSPOT_API_VERSION', 'v3'),
+                'allowed_hosts' => ['api.hubapi.com'],
+                'path_template' => '/crm/{api_version}/objects/{object_type}/batch/upsert',
+                'create_path_template' => '/crm/{api_version}/objects/{object_type}',
+            ],
             'salesforce' => [
+                'api_version' => env('FORM_BUILDER_SALESFORCE_API_VERSION', 'v61.0'),
                 'pause_at_usage_ratio' => 0.9,
             ],
         ],
@@ -1051,6 +1113,318 @@ return [
         'scales' => [
             'stack_breakpoint' => 'sm',
             'nps_colorize' => false,
+        ],
+    ],
+
+    // Wave 4F: E01 Inbox, Workflows, Exports & Undo-Send
+    'inbox' => [
+        'per_page' => 25,
+        'max_per_page' => 100,
+    ],
+
+    'export' => [
+        'disk' => env('FORM_BUILDER_EXPORT_DISK', 'local'),
+        'directory' => 'form-builder/exports',
+        'download_ttl_minutes' => 60,
+        'prune_after_days' => 7,
+        'csv_injection_guard' => true,
+    ],
+
+    'workflows' => [
+        'role_resolver' => null,
+        'comments' => [
+            'max_length' => 5000,
+        ],
+    ],
+
+    'undo_send' => [
+        'default_seconds' => 10,
+        'min_seconds' => 3,
+        'max_seconds' => 60,
+        'clock_skew_ms' => 2000,
+    ],
+
+    // Wave 4F: E02 F4 Draft Reminders, F5 Generated Documents & F6 E-Signing
+    'reminders' => [
+        'enabled' => (bool) env('FORM_BUILDER_REMINDERS_ENABLED', false),
+        'table' => 'form_draft_reminders',
+        'chunk_size' => 200,
+        'max_per_run' => 1000,
+        'default_timezone' => null,
+        'quiet_hours' => null,
+        'retention_days' => 180,
+        'unsubscribe' => [
+            'link_ttl_days' => 30,
+        ],
+    ],
+
+    'documents' => [
+        'enabled' => (bool) env('FORM_BUILDER_DOCUMENTS_ENABLED', false),
+        'table' => 'form_generated_documents',
+        'default_driver' => env('FORM_BUILDER_DOCUMENTS_DRIVER', 'null'),
+        'converter' => env('FORM_BUILDER_DOCUMENTS_CONVERTER', 'null'),
+        'driver_map' => [],
+        'template_disk' => env('FORM_BUILDER_DOCUMENTS_TEMPLATE_DISK', 'local'),
+        'template_directory' => 'form-builder/templates',
+        'output_disk' => env('FORM_BUILDER_DOCUMENTS_OUTPUT_DISK', 'local'),
+        'queue' => env('FORM_BUILDER_DOCUMENTS_QUEUE'),
+        'timeout_seconds' => 60,
+        'retention_days' => 365,
+        'strict_placeholders' => false,
+        'download' => [
+            'link_ttl_minutes' => 15,
+        ],
+        'drivers' => [
+            'docx' => [
+                'max_entries' => 1000,
+                'max_uncompressed_bytes' => 52_428_800,
+            ],
+            'pdf_acroform' => [
+                'binary' => env('FORM_BUILDER_PDFTK_BINARY', 'pdftk'),
+            ],
+        ],
+        'converters' => [
+            'libreoffice' => [
+                'binary' => env('FORM_BUILDER_LIBREOFFICE_BINARY', 'soffice'),
+            ],
+            'gotenberg' => [
+                'url' => env('FORM_BUILDER_GOTENBERG_URL'),
+                'allow_http' => false,
+                'allow_private_networks' => false,
+                'allowed_ports' => [443, 3000],
+                'allowed_hosts' => [],
+                'blocked_cidrs' => [],
+            ],
+        ],
+    ],
+
+    'signing' => [
+        'enabled' => (bool) env('FORM_BUILDER_SIGNING_ENABLED', false),
+        'envelopes_table' => 'form_signing_envelopes',
+        'tables' => [
+            'envelopes' => 'form_signing_envelopes',
+            'signers' => 'form_signing_signers',
+            'events' => 'form_signing_events',
+        ],
+        'link_ttl_days' => 14,
+        'retention_days' => 2555,
+        'record_ip' => true,
+        'consent_text_key' => 'form-builder::form-builder.signing.default_consent',
+        'certificate' => [
+            'pdf_driver' => null,
+            'view' => 'form-builder::signing.certificate',
+        ],
+    ],
+
+    // Wave 4F: E11 UX Patterns, Reach & Localization
+    'task_list' => [
+        'completion' => 'auto',
+        'hidden_tasks' => 'ignore',
+        'check_answers_per_task' => false,
+    ],
+
+    'review' => [
+        'show_change_links' => true,
+    ],
+
+    'downstream_warning' => [
+        'enabled' => true,
+    ],
+
+    'print' => [
+        'blank' => [
+            'enabled' => (bool) env('FORM_BUILDER_BLANK_PRINT_ENABLED', true),
+            'paper' => 'a4',
+            'numbering' => 'hierarchical',
+            'repeater_rows' => 3,
+            'conditional_notes' => true,
+            'remote_options' => 'write_in',
+            'list_top_limit' => 10,
+            'pdf_driver' => null,
+        ],
+    ],
+
+    'embed' => [
+        'enabled' => (bool) env('FORM_BUILDER_EMBED_ENABLED', false),
+        'allowed_origins' => [],
+        'bundle_url' => env('FORM_BUILDER_EMBED_BUNDLE_URL'),
+        'session_ttl_minutes' => 60,
+        'cors' => [
+            'max_age' => 600,
+            'expose_headers' => ['X-Form-Server-Time', 'X-Form-Session-Expires'],
+        ],
+    ],
+
+    'branding' => [
+        'enabled' => (bool) env('FORM_BUILDER_BRANDING_ENABLED', true),
+        'defaults' => null,
+        'tokens' => [],
+        'fonts' => [],
+        'logo' => [
+            'allowed_hosts' => [],
+        ],
+        'contrast' => [
+            'enforcement' => 'auto_fix',
+            'text_min' => 4.5,
+            'non_text_min' => 3.0,
+        ],
+    ],
+
+    'i18n' => [
+        'store' => env('FORM_BUILDER_I18N_STORE', 'lang_files'),
+        'table' => 'form_translations',
+        'available' => ['en'],
+        'rtl_locales' => ['ar', 'fa', 'he', 'ur'],
+        'persist' => 'session',
+        'export_path' => null,
+    ],
+
+    'conflicts' => [
+        'base_source' => 'revision_then_client',
+        'resolution_token_ttl_minutes' => 30,
+    ],
+
+    'filter_presets' => [
+        'enabled' => (bool) env('FORM_BUILDER_FILTER_PRESETS_ENABLED', false),
+        'table' => 'form_filter_presets',
+        'defaults_table' => 'form_filter_preset_defaults',
+        'allow_shared' => true,
+        'max_per_user' => 25,
+        'show_owner' => true,
+    ],
+
+    'prefetch' => [
+        'enabled' => true,
+    ],
+
+    'lazy' => [
+        'enabled' => true,
+    ],
+
+    // Wave 4F: E12 Headless, Batching, Caching, Octane, Observability, Analytics & Experiments
+    'headless' => [
+        'enabled' => (bool) env('FORM_BUILDER_HEADLESS_ENABLED', false),
+        'prefix' => 'api/_form-builder/v1',
+        'middleware' => ['api'],
+        'guard' => 'sanctum',
+        'forms' => [],
+        'cache_path' => null,
+        'context_token_ttl_minutes' => 60,
+        'max_payload_kb' => 1024,
+        'supported_schema_formats' => [1],
+    ],
+
+    'batching' => [
+        'hydrate' => [
+            'enabled' => true,
+            'max_fields' => 50,
+            'max_values_per_field' => 200,
+        ],
+    ],
+
+    'http_cache' => [
+        'options' => [
+            'get_transport' => (bool) env('FORM_BUILDER_OPTIONS_GET_TRANSPORT', false),
+            'default_max_age' => 300,
+            'public_max_age_cap' => 3600,
+        ],
+    ],
+
+    'octane' => [
+        'freeze_registries' => (bool) env('FORM_BUILDER_FREEZE_REGISTRIES', true),
+    ],
+
+    'observability' => [
+        'events' => false,
+        'log_context' => true,
+        'otel' => [
+            'enabled' => (bool) env('FORM_BUILDER_OTEL_ENABLED', false),
+            'hash_tenant' => true,
+            'include_tenant' => false,
+        ],
+    ],
+
+    'analytics' => [
+        'enabled' => (bool) env('FORM_BUILDER_ANALYTICS_ENABLED', false),
+        'field_metrics_table' => 'form_field_metrics_daily',
+        'funnel_metrics_table' => 'form_funnel_metrics_daily',
+        'min_cohort_size' => 10,
+        'raw_retention_days' => 90,
+        'require_consent' => false,
+        'dwell_buckets_ms' => [500, 1000, 2000, 5000, 10000, 30000, 60000],
+    ],
+
+    'experiments' => [
+        'enabled' => (bool) env('FORM_BUILDER_EXPERIMENTS_ENABLED', false),
+        'alpha' => 0.05,
+        'srm_alpha' => 0.001,
+        'default_min_sample_per_variant' => 100,
+        'guest_cookie' => 'fb_exp_id',
+    ],
+
+    // Wave 4F: E13 Dev Tooling, Snapshots, Diff, Docs, Preview-as & AI Helpers
+    'dev_tooling' => [
+        'preview_as' => [
+            'enabled' => (bool) env('FORM_BUILDER_PREVIEW_AS_ENABLED', false),
+            'feature_store' => null,
+        ],
+        'discovery' => [
+            'paths' => ['app/Forms'],
+        ],
+        'snapshots' => [
+            'path' => 'tests/Fixtures/forms',
+            'locale' => 'en',
+        ],
+        'diff' => [
+            'fail_on' => 'breaking',
+            'ignore' => [],
+            'rename_similarity' => 0.65,
+        ],
+        'docs' => [
+            'output' => 'docs/forms',
+            'format' => 'markdown',
+            'include_graph' => true,
+            'locale' => 'en',
+            'max_graph_nodes' => 150,
+        ],
+    ],
+
+    'ai' => [
+        'enabled' => (bool) env('FORM_BUILDER_AI_ENABLED', false),
+        'driver' => env('FORM_BUILDER_AI_DRIVER', 'null'),
+        'timeout_seconds' => 20,
+        'max_input_chars' => 4000,
+        'pii_policy' => [
+            'default' => 'block',
+            'categories' => [],
+        ],
+        'classification' => [
+            'cache_ttl' => 300,
+            'max_candidates' => 200,
+            'max_suggestions' => 3,
+            'min_confidence' => 0.5,
+        ],
+        'extraction' => [
+            'max_bytes' => 10 * 1024 * 1024,
+            'mimes' => ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'],
+            'require_clean_scan' => true,
+            'require_consent' => true,
+        ],
+        'log' => [
+            'enabled' => (bool) env('FORM_BUILDER_AI_LOG_ENABLED', true),
+            'table' => 'form_ai_runs',
+            'retention_days' => 90,
+            'store_payloads' => false,
+        ],
+        'drivers' => [
+            'laravel_ai' => [
+                'provider' => env('FORM_BUILDER_AI_PROVIDER'),
+                'model' => env('FORM_BUILDER_AI_MODEL'),
+            ],
+            'prism' => [
+                'provider' => env('FORM_BUILDER_AI_PROVIDER'),
+                'model' => env('FORM_BUILDER_AI_MODEL'),
+            ],
         ],
     ],
 ];

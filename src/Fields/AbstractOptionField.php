@@ -12,6 +12,7 @@ use Eidos\Forms\Contracts\HasLabel;
 use Eidos\Forms\Contracts\OptionProviderContract;
 use Eidos\Forms\DataProviders\OptionItem;
 use Eidos\Forms\Engine\Values;
+use Eidos\Forms\Enums\CacheVisibility;
 use Eidos\Forms\Enums\DependencyBehavior;
 use Eidos\Forms\Enums\OptionTemplate;
 use Eidos\Forms\Fields\Options\Option;
@@ -151,6 +152,20 @@ abstract class AbstractOptionField extends AbstractField
      */
     protected ?array $createOptionForm = null;
 
+    protected ?CacheVisibility $httpCacheVisibility = null;
+
+    protected ?int $httpCacheMaxAge = null;
+
+    /**
+     * @var array{
+     *     sourcePaths: list<string>,
+     *     minConfidence: float|null,
+     *     maxSuggestions: int|null,
+     *     instructions: string|null,
+     * }|null
+     */
+    protected ?array $aiSuggestConfig = null;
+
     /**
      * @param  array<int|string, mixed>|class-string<BackedEnum>  $options
      */
@@ -178,6 +193,71 @@ abstract class AbstractOptionField extends AbstractField
     public function getOptions(): array
     {
         return $this->options;
+    }
+
+    public function httpCache(CacheVisibility|string $visibility, ?int $maxAge = null): static
+    {
+        $this->httpCacheVisibility = $visibility instanceof CacheVisibility
+            ? $visibility
+            : CacheVisibility::from($visibility);
+        $this->httpCacheMaxAge = $maxAge !== null ? max(0, $maxAge) : null;
+
+        return $this;
+    }
+
+    public function getHttpCacheVisibility(): ?CacheVisibility
+    {
+        return $this->httpCacheVisibility;
+    }
+
+    public function getHttpCacheMaxAge(): ?int
+    {
+        return $this->httpCacheMaxAge;
+    }
+
+    /**
+     * @param  string|list<string>  $sources
+     */
+    public function aiSuggestFrom(
+        string|array $sources,
+        ?float $minConfidence = null,
+        ?int $maxSuggestions = null,
+        ?string $instructions = null,
+    ): static {
+        $rawList = is_string($sources) ? [$sources] : $sources;
+        $normalized = [];
+        foreach ($rawList as $source) {
+            $trimmed = $this->validateSafeFieldPath($source, 'aiSuggestFrom source');
+            if (! in_array($trimmed, $normalized, true)) {
+                $normalized[] = $trimmed;
+            }
+        }
+
+        if ($normalized === []) {
+            throw new \InvalidArgumentException("Field [{$this->name}] aiSuggestFrom() requires at least one source path.");
+        }
+
+        $this->aiSuggestConfig = [
+            'sourcePaths' => $normalized,
+            'minConfidence' => $minConfidence !== null ? max(0.0, min(1.0, $minConfidence)) : null,
+            'maxSuggestions' => $maxSuggestions !== null ? max(1, min(10, $maxSuggestions)) : null,
+            'instructions' => $instructions !== null && trim($instructions) !== '' ? trim($instructions) : null,
+        ];
+
+        return $this;
+    }
+
+    /**
+     * @return array{
+     *     sourcePaths: list<string>,
+     *     minConfidence: float|null,
+     *     maxSuggestions: int|null,
+     *     instructions: string|null,
+     * }|null
+     */
+    public function getAiSuggestConfig(): ?array
+    {
+        return $this->aiSuggestConfig;
     }
 
     public function searchable(bool $searchable = true, int $minChars = 0, int $debounceMs = 250): static
