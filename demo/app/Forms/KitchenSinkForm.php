@@ -10,6 +10,7 @@ use Eidos\Forms\Actions\ResetAction;
 use Eidos\Forms\Actions\SubmitAction;
 use Eidos\Forms\Enums\ActionAlign;
 use Eidos\Forms\Enums\ActionPosition;
+use Eidos\Forms\Enums\CacheVisibility;
 use Eidos\Forms\Enums\FormMode;
 use Eidos\Forms\Enums\OptionTemplate;
 use Eidos\Forms\Enums\PostSubmitBehavior;
@@ -69,7 +70,8 @@ final class KitchenSinkForm extends AbstractForm
             ->mode(FormMode::SinglePage)
             ->validation(ValidationMode::OnBlur, usePrecognition: true, debounceMs: 300)
             ->drafts(enabled: false)
-            ->autosave(enabled: false);
+            ->autosave(enabled: false)
+            ->blankPrintable(true, public: true);
     }
 
     public function schema(): array
@@ -171,6 +173,7 @@ final class KitchenSinkForm extends AbstractForm
                             ->label('Focus Tags')
                             ->placeholder('Pick tags...')
                             ->remoteOptions(TagOptionsProvider::class)
+                            ->httpCache(CacheVisibility::Public, 300)
                             ->searchable()
                             ->paginated(true, 6)
                             ->optionTemplate(OptionTemplate::BadgeRow)
@@ -288,6 +291,17 @@ final class KitchenSinkForm extends AbstractForm
                     ]),
                 ]),
             ]),
+
+            Section::make('Additional Reference Notes', 'lazy_reference_section')
+                ->description('Collapsible lazy section illustrating deferred node rendering.')
+                ->collapsible()
+                ->collapsed()
+                ->lazy()
+                ->schema([
+                    Paragraph::make('lazy_reference_copy')
+                        ->text('This section is marked lazy so its contents stay deferred until expanded.')
+                        ->muted(),
+                ]),
 
             Divider::make('bottom_divider')->label('Live Summary'),
 

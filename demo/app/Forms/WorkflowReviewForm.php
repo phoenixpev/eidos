@@ -24,6 +24,7 @@ use Eidos\Forms\Forms\FormConfig;
 use Eidos\Forms\Forms\FormSubmissionResult;
 use Eidos\Forms\Layouts\Grid;
 use Eidos\Forms\Layouts\Section;
+use Eidos\Forms\Workflows\SubmissionWorkflow;
 
 final class WorkflowReviewForm extends AbstractForm
 {
@@ -54,7 +55,13 @@ final class WorkflowReviewForm extends AbstractForm
                 canReview: static fn (array $ctx): bool => ($ctx['user'] ?? null) !== null,
                 lockApprovedOnChangesRequested: true,
             )
-            ->captureConsentSnapshot(true);
+            ->captureConsentSnapshot(true)
+            ->storeSubmissions(enabled: true, referencePrefix: 'WR')
+            ->workflow(SubmissionWorkflow::default())
+            ->inboxLabel('Workflow Reviews')
+            ->editWindowStatuses(['submitted', 'changes_requested'])
+            ->submissionLookup(true)
+            ->blankPrintable(true, public: false);
     }
 
     public function schema(): array
@@ -75,6 +82,8 @@ final class WorkflowReviewForm extends AbstractForm
                             ->default('Q1 Platform Modernization')
                             ->required()
                             ->maxLength(160)
+                            ->inboxColumn(true, 'Project', 1)
+                            ->searchableInInbox(true)
                             ->columnSpan(['default' => 12, 'md' => 6]),
 
                         TextInput::make('department')
@@ -82,6 +91,7 @@ final class WorkflowReviewForm extends AbstractForm
                             ->placeholder('Platform Engineering')
                             ->default('Platform Engineering')
                             ->maxLength(120)
+                            ->inboxColumn(true, 'Department', 2)
                             ->columnSpan(['default' => 12, 'md' => 6]),
 
                         CurrencyInput::make('budget_amount')
@@ -100,6 +110,7 @@ final class WorkflowReviewForm extends AbstractForm
                                 'high' => 'High',
                             ])
                             ->default('high')
+                            ->inboxColumn(true, 'Priority', 3)
                             ->columnSpan(['default' => 12, 'md' => 6]),
 
                         Textarea::make('scope_summary')
@@ -131,6 +142,42 @@ final class WorkflowReviewForm extends AbstractForm
                 SaveDraftAction::make('Save Draft'),
                 SubmitAction::make('Submit Review')->afterSubmit(PostSubmitBehavior::StayAndRehydrate),
             ]);
+    }
+
+    /**
+     * Deterministic three-way concurrent-edit payload for the Wave 4F inbox/conflict showcase.
+     *
+     * @return array{
+     *     base: array<string, mixed>,
+     *     mine: array<string, mixed>,
+     *     theirs: array<string, mixed>,
+     * }
+     */
+    public static function conflictDemoState(): array
+    {
+        return [
+            'base' => [
+                'project_name' => 'Q1 Platform Modernization',
+                'department' => 'Platform Engineering',
+                'budget_amount' => 95000,
+                'priority' => 'medium',
+                'scope_summary' => 'Roll out workflow collaboration to internal pilot forms.',
+            ],
+            'mine' => [
+                'project_name' => 'Q1 Platform Modernization',
+                'department' => 'Platform Engineering',
+                'budget_amount' => 120000,
+                'priority' => 'high',
+                'scope_summary' => 'Roll out workflow collaboration and review locks across internal intake forms.',
+            ],
+            'theirs' => [
+                'project_name' => 'Q1 Platform Modernization',
+                'department' => 'Core Infrastructure',
+                'budget_amount' => 110000,
+                'priority' => 'high',
+                'scope_summary' => 'Roll out workflow collaboration to internal pilot forms.',
+            ],
+        ];
     }
 
     public function handle(mixed $data): FormSubmissionResult
