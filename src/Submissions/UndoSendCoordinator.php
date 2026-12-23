@@ -1,0 +1,451 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Eidos\Forms\Submissions;
+
+use Carbon\CarbonImmutable;
+use Eidos\Forms\Events\Submissions\SubmissionSendCancelled;
+use Eidos\Forms\Exceptions\FormBuilderException;
+use Eidos\Forms\Models\FormSubmission;
+use Eidos\Forms\Models\FormSubmissionTransition;
+use Eidos\Forms\Persistence\DeferredSubmissionStore;
+use Eidos\Forms\Support\ContextTokenPayload;
+use Eidos\Forms\Support\FormErrorCode;
+use Eidos\Forms\Support\TenantContext;
+use Illuminate\Container\Container as IlluminateContainer;
+use Illuminate\Contracts\Container\Container;
+use Illuminate\Contracts\Events\Dispatcher;
+use Illuminate\Database\Connection;
+use Illuminate\Database\ConnectionResolverInterface;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
+use InvalidArgumentException;
+use Throwable;
+
+/**
+ * Coordinates the Gmail-style undo-send window by reconciling `form_submissions`
+ * with the existing `DeferredSubmissionStore` (`form_deferred_submissions`).
+ *
+ * Intentionally does NOT create a second queue store.
+ */
+final class UndoSendCoordinator
+{
+    public const DEFAULT_MIN_SECONDS = 3;
+
+    public const DEFAULT_MAX_SECONDS = 30;
+
+    public const DEFAULT_CLOCK_SKEW_MS = 500;
+
+    public function __construct(
+        private readonly DeferredSubmissionStore $deferredStore,
+        private readonly ?ConnectionResolverInterface $db = null,
+        private readonly ?Container $container = null,
+    ) {}
+
+    public function resolveClockSkewMs(): int
+    {
+        return max(0, $this->readIntConfig('form-builder.undo_send.clock_skew_ms', self::DEFAULT_CLOCK_SKEW_MS));
+    }
+
+    public function resolveWindowSeconds(?int $configuredSeconds = null, ?string $queueConnection = null): int
+    {
+        $seconds = $configuredSeconds;
+        if ($seconds === null) {
+            $raw = $this->readConfig('form-builder.undo_send.default_seconds');
+            if ($raw === null) {
+                return 0;
+            }
+            $seconds = is_int($raw) ? $raw : (is_numeric($raw) ? (int) $raw : 0);
+        }
+
+        if ($seconds <= 0) {
+            return 0;
+        }
+
+        $min = max(1, $this->readIntConfig('form-builder.undo_send.min_seconds', self::DEFAULT_MIN_SECONDS));
+        $max = max($min, $this->readIntConfig('form-builder.undo_send.max_seconds', self::DEFAULT_MAX_SECONDS));
+        if ($seconds < $min || $seconds > $max) {
+            throw new InvalidArgumentException("Undo-send window must be between {$min} and {$max} seconds.");
+        }
+
+        if ($this->isSyncQueue($queueConnection)) {
+            return 0;
+        }
+
+        return $seconds;
+    }
+
+    public function isSyncQueue(?string $connectionName = null): bool
+    {
+        $container = $this->resolveContainer();
+        if (! $container->bound('config')) {
+            return false;
+        }
+
+        $config = $container->make('config');
+        $resolvedConnection = $connectionName;
+        if ($resolvedConnection === null || trim($resolvedConnection) === '') {
+            $configured = $config->get('form-builder.deferred_submissions.queue_connection')
+                ?? $config->get('queue.default', 'sync');
+            $resolvedConnection = is_string($configured) ? $configured : 'sync';
+        }
+
+        $driver = $config->get("queue.connections.{$resolvedConnection}.driver", $resolvedConnection);
+
+        return is_string($driver) && strtolower(trim($driver)) === 'sync';
+    }
+
+    /**
+     * Build the wire shape matching TS `QueuedSubmissionState`.
+     *
+     * @return array{
+     *     id: string,
+     *     reference: string,
+     *     processingStatus: string,
+     *     releaseAt: string|null,
+     *     serverNow: string,
+     *     statusUrl: string,
+     *     cancelUrl: string|null,
+     * }
+     */
+    public function buildQueuedState(
+        FormSubmission $submission,
+        string $statusUrl,
+        ?string $cancelUrl = null,
+    ): array {
+        $now = CarbonImmutable::now('UTC');
+        $isPending = $submission->processing_status === 'pending';
+
+        return [
+            'id' => $submission->id,
+            'reference' => $submission->reference,
+            'processingStatus' => $submission->processing_status,
+            'releaseAt' => $isPending ? $submission->release_at?->toIso8601String() : null,
+            'serverNow' => $now->format('Y-m-d\TH:i:s.v\Z'),
+            'statusUrl' => $statusUrl,
+            'cancelUrl' => $isPending ? $cancelUrl : null,
+        ];
+    }
+
+    /**
+     * Atomically cancel a pending submission and reconcile its linked `form_deferred_submissions` record.
+     *
+     * @return array{processingStatus: 'cancelled', alreadyCancelled: bool, deferredCancelled: bool}
+     *
+     * @throws FormBuilderException
+     */
+    public function cancel(
+        FormSubmission $submission,
+        ContextTokenPayload $context,
+        ?string $deferredSubmissionId = null,
+    ): array {
+        $this->assertCancelAuthorized($submission, $context);
+
+        $connection = $this->db !== null ? $this->db->connection() : DB::connection();
+        $now = CarbonImmutable::now('UTC');
+        $skewMs = $this->resolveClockSkewMs();
+        $cutoff = $now->addMilliseconds($skewMs)->toDateTimeString();
+        $nowString = $now->toDateTimeString();
+
+        /** @var array{processingStatus: 'cancelled', alreadyCancelled: bool, deferredCancelled: bool} $outcome */
+        $outcome = $connection->transaction(function () use (
+            $connection,
+            $submission,
+            $context,
+            $deferredSubmissionId,
+            $cutoff,
+            $nowString,
+        ): array {
+            $submissionsTable = $submission->getTable();
+            $affected = $this->applyTenantScope($connection->table($submissionsTable), $submission->tenant_id)
+                ->where('id', $submission->id)
+                ->where('processing_status', 'pending')
+                ->whereNotNull('release_at')
+                ->where('release_at', '>', $cutoff)
+                ->update([
+                    'processing_status' => 'cancelled',
+                    'payload' => null,
+                    'idempotency_key' => null,
+                    'updated_at' => $nowString,
+                ]);
+
+            if ($affected !== 1) {
+                $current = $this->applyTenantScope($connection->table($submissionsTable), $submission->tenant_id)
+                    ->where('id', $submission->id)
+                    ->first(['processing_status']);
+
+                $currentStatus = $current !== null && property_exists($current, 'processing_status') && is_string($current->processing_status)
+                    ? $current->processing_status
+                    : $submission->processing_status;
+
+                if ($currentStatus === 'cancelled') {
+                    return [
+                        'processingStatus' => 'cancelled',
+                        'alreadyCancelled' => true,
+                        'deferredCancelled' => false,
+                    ];
+                }
+
+                throw new FormBuilderException(
+                    message: 'The undo window has expired and this submission can no longer be cancelled.',
+                    errorCode: FormErrorCode::NotCancellable->value,
+                    statusCode: 409,
+                    details: [
+                        'reason' => 'undo_window_expired',
+                        'processingStatus' => $currentStatus,
+                    ],
+                );
+            }
+
+            $deferredCancelled = $this->cancelDeferredRow(
+                connection: $connection,
+                submission: $submission,
+                idempotencyKey: $context->idempotencyKey,
+                explicitDeferredId: $deferredSubmissionId,
+                nowString: $nowString,
+            );
+
+            $transitionsTable = $this->transitionsTableName();
+            if ($connection->getSchemaBuilder()->hasTable($transitionsTable)) {
+                $transition = new FormSubmissionTransition;
+                $transition->fill([
+                    'tenant_id' => $submission->tenant_id,
+                    'submission_id' => $submission->id,
+                    'workflow' => $submission->workflow,
+                    'transition' => 'cancelled',
+                    'from_status' => $submission->status,
+                    'to_status' => $submission->status,
+                    'stage' => $submission->workflow_stage,
+                    'round' => $submission->workflow_round,
+                    'actor_type' => null,
+                    'actor_id' => null,
+                    'actor_label' => null,
+                    'comment' => null,
+                    'meta' => [
+                        'reason' => 'undo',
+                        'deferred_cancelled' => $deferredCancelled,
+                    ],
+                ]);
+                $transition->save();
+            }
+
+            return [
+                'processingStatus' => 'cancelled',
+                'alreadyCancelled' => false,
+                'deferredCancelled' => $deferredCancelled,
+            ];
+        });
+
+        if (! $outcome['alreadyCancelled']) {
+            $submission->processing_status = 'cancelled';
+            $submission->payload = null;
+            $submission->idempotency_key = null;
+
+            $this->releaseIdempotencyEntry($context->idempotencyKey, $submission->tenant_id);
+            $this->dispatchCancelledEvent($connection, $submission);
+        }
+
+        return $outcome;
+    }
+
+    /**
+     * Atomically claim a `pending` or `queued` submission for pipeline processing (CAS).
+     */
+    public function claimForProcessing(FormSubmission $submission): bool
+    {
+        $connection = $this->db !== null ? $this->db->connection() : DB::connection();
+        $nowString = CarbonImmutable::now('UTC')->toDateTimeString();
+
+        $affected = $this->applyTenantScope($connection->table($submission->getTable()), $submission->tenant_id)
+            ->where('id', $submission->id)
+            ->whereIn('processing_status', ['pending', 'queued'])
+            ->update([
+                'processing_status' => 'processing',
+                'updated_at' => $nowString,
+            ]);
+
+        return $affected === 1;
+    }
+
+    private function assertCancelAuthorized(FormSubmission $submission, ContextTokenPayload $context): void
+    {
+        $normalizedContextTenant = TenantContext::normalize($context->tenantId);
+        $normalizedSubmissionTenant = TenantContext::normalize($submission->tenant_id);
+
+        if ($normalizedContextTenant !== $normalizedSubmissionTenant) {
+            throw new FormBuilderException(
+                message: 'The form context token is invalid for this submission.',
+                errorCode: FormErrorCode::InvalidContextToken->value,
+                statusCode: 403,
+            );
+        }
+
+        if (! hash_equals($submission->form_key, $context->formId)) {
+            throw new FormBuilderException(
+                message: 'The form context token does not match this form.',
+                errorCode: FormErrorCode::InvalidContextToken->value,
+                statusCode: 403,
+            );
+        }
+
+        if (
+            $submission->idempotency_key === null
+            || $submission->idempotency_key === ''
+            || $context->idempotencyKey === ''
+            || ! hash_equals($submission->idempotency_key, $context->idempotencyKey)
+        ) {
+            throw new FormBuilderException(
+                message: 'The form context token cannot cancel this submission.',
+                errorCode: FormErrorCode::InvalidContextToken->value,
+                statusCode: 403,
+            );
+        }
+    }
+
+    private function cancelDeferredRow(
+        object $connection,
+        FormSubmission $submission,
+        string $idempotencyKey,
+        ?string $explicitDeferredId,
+        string $nowString,
+    ): bool {
+        if (! $connection instanceof Connection) {
+            return false;
+        }
+
+        $deferredTable = $this->deferredStore->tableName();
+        if (! $connection->getSchemaBuilder()->hasTable($deferredTable)) {
+            return false;
+        }
+
+        $meta = is_array($submission->meta) ? $submission->meta : [];
+        $metaDeferredId = isset($meta['deferred_submission_id']) && is_string($meta['deferred_submission_id']) && $meta['deferred_submission_id'] !== ''
+            ? $meta['deferred_submission_id']
+            : null;
+        $targetDeferredId = ($explicitDeferredId !== null && $explicitDeferredId !== '')
+            ? $explicitDeferredId
+            : $metaDeferredId;
+
+        $query = $this->applyTenantScope($connection->table($deferredTable), $submission->tenant_id)
+            ->where('form_key', $submission->form_key)
+            ->whereIn('status', ['pending', 'queued', 'scheduled']);
+
+        if ($targetDeferredId !== null && Str::isUuid($targetDeferredId)) {
+            $query->where('id', $targetDeferredId);
+        } else {
+            $idempotencyHash = DeferredSubmissionStore::computeIdempotencyHash(
+                $submission->tenant_id,
+                $submission->form_key,
+                $idempotencyKey,
+            );
+            $query->where('idempotency_hash', $idempotencyHash);
+        }
+
+        $row = $query->first(['id']);
+        if ($row === null || ! property_exists($row, 'id') || ! is_string($row->id)) {
+            return false;
+        }
+
+        // form_deferred_submissions.payload and idempotency_key are NOT NULL in the shipped migration stub;
+        // scrub both to empty string and rotate idempotency_hash so the user can resubmit safely.
+        $releasedHash = hash('sha256', 'cancelled:'.$row->id.':'.Str::uuid()->toString());
+        $updated = $this->applyTenantScope($connection->table($deferredTable), $submission->tenant_id)
+            ->where('id', $row->id)
+            ->whereIn('status', ['pending', 'queued', 'scheduled'])
+            ->update([
+                'status' => 'cancelled',
+                'payload' => '',
+                'idempotency_key' => '',
+                'idempotency_hash' => $releasedHash,
+                'updated_at' => $nowString,
+            ]);
+
+        return $updated === 1;
+    }
+
+    private function releaseIdempotencyEntry(string $idempotencyKey, ?string $tenantId): void
+    {
+        if (trim($idempotencyKey) === '') {
+            return;
+        }
+
+        try {
+            $normalizedTenant = TenantContext::normalize($tenantId);
+            $scopedPrefix = $normalizedTenant !== null
+                ? 'fb:idem:'.substr(hash('sha256', $normalizedTenant), 0, 24).":{$idempotencyKey}"
+                : "fb:idem:{$idempotencyKey}";
+
+            Cache::store()->forget("{$scopedPrefix}:result");
+        } catch (Throwable $exception) {
+            try {
+                if ($this->resolveContainer()->bound('log')) {
+                    Log::warning('Failed to release idempotency cache entry after undo-send cancel.', [
+                        'idempotency_key_hash' => hash('sha256', $idempotencyKey),
+                        'exception' => $exception::class,
+                    ]);
+                }
+            } catch (Throwable) {
+                // Logging failures must never break cancel completion.
+            }
+        }
+    }
+
+    private function dispatchCancelledEvent(object $connection, FormSubmission $submission): void
+    {
+        $container = $this->resolveContainer();
+        if (! $container->bound(Dispatcher::class)) {
+            return;
+        }
+
+        $dispatcher = $container->make(Dispatcher::class);
+        $dispatch = static function () use ($dispatcher, $submission): void {
+            $dispatcher->dispatch(new SubmissionSendCancelled($submission));
+        };
+
+        if ($connection instanceof Connection && $connection->transactionLevel() > 0) {
+            $connection->afterCommit($dispatch);
+
+            return;
+        }
+
+        $dispatch();
+    }
+
+    private function applyTenantScope(\Illuminate\Database\Query\Builder $query, ?string $tenantId): \Illuminate\Database\Query\Builder
+    {
+        $normalized = TenantContext::normalize($tenantId);
+
+        return $normalized === null
+            ? $query->whereNull('tenant_id')
+            : $query->where('tenant_id', $normalized);
+    }
+
+    private function transitionsTableName(): string
+    {
+        $raw = $this->readConfig('form-builder.submissions.transitions_table');
+
+        return is_string($raw) && trim($raw) !== '' ? trim($raw) : 'form_submission_transitions';
+    }
+
+    private function resolveContainer(): Container
+    {
+        return $this->container ?? IlluminateContainer::getInstance();
+    }
+
+    private function readConfig(string $key): mixed
+    {
+        $container = $this->resolveContainer();
+
+        return $container->bound('config') ? $container->make('config')->get($key) : null;
+    }
+
+    private function readIntConfig(string $key, int $default): int
+    {
+        $raw = $this->readConfig($key);
+
+        return is_int($raw) ? $raw : (is_numeric($raw) ? (int) $raw : $default);
+    }
+}
