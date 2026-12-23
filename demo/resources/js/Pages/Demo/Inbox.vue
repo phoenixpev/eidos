@@ -2,10 +2,15 @@
 import {
     FormSubmissionInbox,
     type InboxPageProps,
+    type InboxStatusOption,
+    type ProcessingStatus,
+    type SubmissionSummary,
 } from '@eidos/laravel-forms/admin';
 import {
+    FormBlankPrintButton,
     FormConflictResolver,
     FormFilterPresets,
+    sanitizeSameOriginUrl,
     type ConflictChoice,
     type ConflictField,
     type ConflictPayload,
@@ -18,12 +23,63 @@ import DemoLayout from '../../Layouts/DemoLayout.vue';
 
 defineOptions({ layout: DemoLayout });
 
+interface ServerWorkflowState {
+    name: string;
+    label: string;
+    isInitial?: boolean;
+    isTerminal?: boolean;
+}
+
+interface ServerWorkflowTransition {
+    name: string;
+    label: string;
+    from: string[];
+    to: string | null;
+    by: string;
+    requiresComment?: boolean;
+    variant?: string;
+}
+
+interface ServerWorkflowMeta {
+    name: string;
+    initialState: string;
+    states?: ServerWorkflowState[];
+    transitions?: ServerWorkflowTransition[];
+}
+
+interface ServerSubmissionRow {
+    id: string | number;
+    reference: string;
+    formKey?: string;
+    status: string;
+    processingStatus?: string | null;
+    workflowStage?: string | null;
+    submittedAt?: string | null;
+    editCount?: number;
+    lockVersion?: number;
+}
+
+interface ServerConflictDemo {
+    base?: Record<string, unknown>;
+    mine?: Record<string, unknown>;
+    theirs?: Record<string, unknown>;
+}
+
 const props = defineProps<{
     inbox?: InboxPageProps | null;
     presets?: FilterPresetSummary[] | null;
     conflict?: ConflictPayload | null;
     reloadUrl?: string | null;
     exportEndpoint?: string | null;
+    formKey?: string | null;
+    adminEnabled?: boolean;
+    adminInboxUrl?: string | null;
+    blankPrintUrl?: string | null;
+    seeded?: boolean;
+    submissions?: ServerSubmissionRow[] | null;
+    statuses?: ServerWorkflowState[] | null;
+    workflow?: ServerWorkflowMeta | null;
+    conflictDemo?: ServerConflictDemo | null;
 }>();
 
 const EMPTY_INBOX: InboxPageProps = {
@@ -122,8 +178,118 @@ const DEFAULT_CONFLICT: ConflictPayload = {
     ],
 };
 
-const effectiveInbox = computed<InboxPageProps>(() => props.inbox ?? EMPTY_INBOX);
-const usingFallbackInbox = computed<boolean>(() => !props.inbox);
+function normalizeProcessingStatus(raw: string | null | undefined): ProcessingStatus {
+    switch (raw) {
+        case 'pending':
+        case 'queued':
+        case 'processing':
+        case 'completed':
+        case 'failed':
+        case 'cancelled':
+            return raw;
+        default:
+            return 'completed';
+    }
+}
+
+function readConflictValue(
+    record: Record<string, unknown> | undefined,
+    key: string,
+    fallback: unknown,
+): unknown {
+    if (record && Object.prototype.hasOwnProperty.call(record, key)) {
+        return record[key];
+    }
+    return fallback;
+}
+
+const hasControllerMetadata = computed<boolean>(() =>
+    Boolean(
+        props.formKey ||
+            (props.statuses && props.statuses.length > 0) ||
+            (props.submissions && props.submissions.length > 0) ||
+            props.workflow,
+    ),
+);
+
+const effectiveInbox = computed<InboxPageProps>(() => {
+    if (props.inbox) {
+        return props.inbox;
+    }
+    if (!hasControllerMetadata.value) {
+        return EMPTY_INBOX;
+    }
+
+    const states = props.statuses ?? props.workflow?.states ?? [];
+    const statusLabelMap = new Map<string, string>();
+    for (const state of states) {
+        statusLabelMap.set(state.name, state.label);
+    }
+
+    const rawRows = props.submissions ?? [];
+    const statusCounts = new Map<string, number>();
+    const rows: SubmissionSummary[] = rawRows.map((row) => {
+        statusCounts.set(row.status, (statusCounts.get(row.status) ?? 0) + 1);
+        return {
+            id: String(row.id),
+            reference: row.reference,
+            status: row.status,
+            statusLabel: statusLabelMap.get(row.status) ?? row.status,
+            processingStatus: normalizeProcessingStatus(row.processingStatus),
+            submittedAt: row.submittedAt ?? '',
+            submitter: null,
+            stage: row.workflowStage
+                ? {
+                      name: row.workflowStage,
+                      label: row.workflowStage,
+                      dueAt: null,
+                      overdue: false,
+                  }
+                : null,
+            columns: {},
+        };
+    });
+
+    const statusOptions: InboxStatusOption[] =
+        states.length > 0
+            ? states.map((state) => ({
+                  value: state.name,
+                  label: state.label,
+                  count: statusCounts.get(state.name) ?? 0,
+              }))
+            : EMPTY_INBOX.statuses;
+
+    return {
+        form: {
+            key: props.formKey ?? EMPTY_INBOX.form.key,
+            label: EMPTY_INBOX.form.label,
+        },
+        columns: [],
+        statuses: statusOptions,
+        filters: {},
+        submissions: {
+            data: rows,
+            meta: {
+                current_page: 1,
+                last_page: 1,
+                per_page: Math.max(10, rows.length),
+                total: rows.length,
+            },
+        },
+        can: EMPTY_INBOX.can,
+    };
+});
+
+const usingFallbackInbox = computed<boolean>(
+    () => !props.inbox && !hasControllerMetadata.value,
+);
+const usingControllerMetadata = computed<boolean>(
+    () => !props.inbox && hasControllerMetadata.value,
+);
+const safeAdminInboxUrl = computed<string | null>(() =>
+    props.adminEnabled ? sanitizeSameOriginUrl(props.adminInboxUrl) : null,
+);
+const seededCount = computed<number>(() => props.submissions?.length ?? 0);
 
 const ownPresets = ref<FilterPresetSummary[]>(
     props.presets ? props.presets.filter((p) => p.source === 'own') : [...DEFAULT_OWN_PRESETS],
@@ -147,7 +313,29 @@ const conflictChoices = ref<Record<string, ConflictChoice>>({});
 const conflictEdits = ref<Record<string, string>>({});
 const conflictNotice = shallowRef<string>('Open the conflict resolver to inspect 3-way field merging.');
 
-const effectiveConflict = computed<ConflictPayload>(() => props.conflict ?? DEFAULT_CONFLICT);
+const effectiveConflict = computed<ConflictPayload>(() => {
+    if (props.conflict) {
+        return props.conflict;
+    }
+    if (!props.conflictDemo) {
+        return DEFAULT_CONFLICT;
+    }
+    const { base, mine, theirs } = props.conflictDemo;
+    return {
+        ...DEFAULT_CONFLICT,
+        fields: DEFAULT_CONFLICT.fields.map((field) => {
+            if (field.masked) {
+                return field;
+            }
+            return {
+                ...field,
+                base: readConflictValue(base, field.path, field.base),
+                mine: readConflictValue(mine, field.path, field.mine),
+                theirs: readConflictValue(theirs, field.path, field.theirs),
+            };
+        }),
+    };
+});
 const conflictFields = computed<ConflictField[]>(() =>
     effectiveConflict.value.fields.filter((field) => field.status === 'conflict'),
 );
@@ -274,12 +462,44 @@ function handleConflictDiscard(): void {
             is rendered cleanly alongside interactive filter-preset and conflict-resolution demos.
         </div>
 
+        <div
+            v-else-if="usingControllerMetadata"
+            role="note"
+            class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-fb-border-subtle bg-white px-4 py-3 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400"
+        >
+            <span>
+                Form <code class="font-mono text-slate-900 dark:text-slate-100">{{ effectiveInbox.form.key }}</code>
+                <template v-if="props.workflow">
+                    · Workflow "{{ props.workflow.name }}"
+                    ({{ props.workflow.states?.length ?? props.statuses?.length ?? 0 }} states,
+                    {{ props.workflow.transitions?.length ?? 0 }} transitions)
+                </template>
+                ·
+                {{
+                    props.seeded || seededCount > 0
+                        ? `${seededCount} seeded ${seededCount === 1 ? 'submission' : 'submissions'}`
+                        : 'No seeded submissions yet'
+                }}
+            </span>
+            <a
+                v-if="safeAdminInboxUrl"
+                :href="safeAdminInboxUrl"
+                class="font-medium text-fb-primary underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
+            >
+                Open admin inbox
+            </a>
+        </div>
+
         <FormSubmissionInbox
             :inbox="effectiveInbox"
             :reload-url="props.reloadUrl ?? undefined"
             :export-endpoint="props.exportEndpoint ?? undefined"
         >
             <template #toolbar>
+                <FormBlankPrintButton
+                    v-if="props.blankPrintUrl"
+                    :url="props.blankPrintUrl"
+                />
                 <span class="rounded-full border border-fb-border-subtle bg-fb-surface-muted px-2.5 py-1 text-xs font-medium text-fb-muted">
                     Wave 4F showcase
                 </span>
