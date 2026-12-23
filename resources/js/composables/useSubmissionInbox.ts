@@ -1,7 +1,8 @@
 import { router } from '@inertiajs/vue3';
 import {
     computed,
-    onBeforeUnmount,
+    getCurrentScope,
+    onScopeDispose,
     shallowRef,
     toValue,
     watch,
@@ -277,9 +278,11 @@ export function useSubmissionInbox(
         navigate({ ...filters.value });
     }
 
-    onBeforeUnmount(() => {
-        disposed = true;
-    });
+    if (getCurrentScope()) {
+        onScopeDispose(() => {
+            disposed = true;
+        });
+    }
 
     return {
         filters,

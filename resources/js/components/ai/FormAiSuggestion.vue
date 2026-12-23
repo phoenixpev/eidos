@@ -95,7 +95,7 @@ function handleApply(item: AiSuggestionItem): void {
         class="space-y-2 text-start text-xs text-fb-foreground"
     >
         <FormAiConsentNotice
-            v-if="needsConsent || props.state === 'consent_required'"
+            v-if="props.consentRequired || props.state === 'consent_required'"
             :accepted="props.consentAccepted"
             :provider-name="props.providerName"
             :disclosure-text="props.disclosureText"
@@ -191,7 +191,7 @@ function handleApply(item: AiSuggestionItem): void {
                         class="h-1 w-full max-w-[10rem] overflow-hidden rounded-full bg-fb-border-subtle"
                     >
                         <div
-                            class="h-full bg-fb-primary motion-safe:transition-all"
+                            class="h-full bg-fb-primary motion-safe:transition-[width]"
                             :style="{ width: `${confidencePercent(item.confidence)}%` }"
                         />
                     </div>

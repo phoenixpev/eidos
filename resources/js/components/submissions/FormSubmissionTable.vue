@@ -92,7 +92,10 @@ function formatCellValue(value: unknown): string {
 
 <template>
     <div class="overflow-x-auto rounded-[var(--radius-fb-card)] border border-fb-border-subtle bg-fb-surface">
-        <table class="min-w-full border-collapse text-start text-sm text-fb-foreground">
+        <table
+            :aria-busy="props.loading ? 'true' : undefined"
+            class="min-w-full border-collapse text-start text-sm text-fb-foreground"
+        >
             <caption class="sr-only">{{ props.caption }}</caption>
             <thead class="border-b border-fb-border-subtle bg-fb-surface-muted text-xs font-semibold uppercase tracking-wide text-fb-muted">
                 <tr>
@@ -182,14 +185,14 @@ function formatCellValue(value: unknown): string {
                         :data-form-submission="row.reference"
                         class="hover:bg-fb-surface-muted/50"
                     >
-                        <td class="px-4 py-3 font-mono text-xs font-semibold tabular-nums">
+                        <th scope="row" class="px-4 py-3 text-start font-mono text-xs font-semibold tabular-nums">
                             <a
                                 :href="resolveDetailUrl(row)"
                                 class="inline-flex items-center text-fb-primary underline-offset-4 fb-touch-target hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
                             >
                                 {{ row.reference }}
                             </a>
-                        </td>
+                        </th>
                         <td class="px-4 py-3">
                             <div class="flex flex-wrap items-center gap-1.5">
                                 <FormSubmissionStatusBadge
@@ -199,6 +202,7 @@ function formatCellValue(value: unknown): string {
                                 />
                                 <span
                                     v-if="row.stage?.overdue"
+                                    aria-hidden="true"
                                     class="text-xs font-medium text-fb-danger"
                                 >
                                     Overdue

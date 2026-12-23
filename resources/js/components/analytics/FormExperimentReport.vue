@@ -2,29 +2,8 @@
 import { computed } from 'vue';
 import type { ExperimentFieldErrorDelta, ExperimentReport } from '../../types/analytics';
 
-interface LegacyExperimentFieldErrorDelta {
-    path: string;
-    label: string;
-    controlRate: number | null;
-    treatmentRate: number | null;
-    delta: number | null;
-    suppressed?: boolean;
-}
-
-type FieldErrorDeltaInput = ExperimentFieldErrorDelta | LegacyExperimentFieldErrorDelta;
-
-interface ExperimentReportInput {
-    key: string;
-    formKey: string;
-    variants: ExperimentReport['variants'];
-    comparisons: ExperimentReport['comparisons'];
-    funnelByVariant: ExperimentReport['funnelByVariant'];
-    srm: ExperimentReport['srm'];
-    fieldErrorDeltas?: FieldErrorDeltaInput[];
-}
-
 const props = defineProps<{
-    report: ExperimentReportInput;
+    report: ExperimentReport;
 }>();
 
 const integerFormatter = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
@@ -45,14 +24,7 @@ const hasSignificantResult = computed<boolean>(
 );
 
 const allWarnings = computed<string[]>(() => {
-    const unique = new Set<string>([
-        'Peeking: repeated looks inflate false positives, so decide sample size in advance.',
-        'Novelty effects may temporarily lift or depress engagement with a new variant.',
-        'Consent filtering may bias the measured population.',
-    ]);
-    if (props.report.variants.length > 2) {
-        unique.add('Multiple comparisons detected: pairwise results use a Bonferroni-adjusted alpha.');
-    }
+    const unique = new Set<string>(props.report.warnings ?? []);
     for (const comp of props.report.comparisons) {
         for (const warn of comp.warnings) {
             unique.add(warn);
@@ -61,22 +33,8 @@ const allWarnings = computed<string[]>(() => {
     return [...unique];
 });
 
-function normalizeErrorDelta(entry: FieldErrorDeltaInput): ExperimentFieldErrorDelta {
-    if ('controlErrorRate' in entry) {
-        return entry;
-    }
-    return {
-        path: entry.path,
-        label: entry.label,
-        controlErrorRate: entry.controlRate,
-        treatmentErrorRate: entry.treatmentRate,
-        delta: entry.delta,
-        suppressed: entry.suppressed,
-    };
-}
-
 const topErrorDeltas = computed<ExperimentFieldErrorDelta[]>(() => {
-    const list = (props.report.fieldErrorDeltas ?? []).map(normalizeErrorDelta);
+    const list = [...(props.report.fieldErrorDeltas ?? [])];
     list.sort((a, b) => Math.abs(b.delta ?? 0) - Math.abs(a.delta ?? 0));
     return list.slice(0, 10);
 });
@@ -133,6 +91,7 @@ function formatCi(ci: [number, number] | null): string {
         </div>
 
         <aside
+            v-if="allWarnings.length > 0"
             role="note"
             aria-label="Statistical caveats"
             class="space-y-1.5 rounded-[var(--radius-fb-input)] border border-fb-border-subtle bg-fb-surface-muted p-4 text-xs text-fb-muted"
@@ -214,6 +173,9 @@ function formatCi(ci: [number, number] | null): string {
 
         <section v-if="topErrorDeltas.length > 0" class="space-y-2" aria-label="Field error rate deltas">
             <h2 class="text-base font-semibold">Top field error-rate deltas</h2>
+            <p class="text-xs text-fb-muted">
+                <span aria-hidden="true">—</span> indicates suppressed data (not enough observations to protect privacy) or unavailable values.
+            </p>
             <div class="overflow-x-auto rounded-[var(--radius-fb-card)] border border-fb-border-subtle bg-fb-surface">
                 <table class="min-w-full border-collapse text-start text-sm">
                     <caption class="sr-only">Top 10 field error-rate deltas between variants</caption>
@@ -235,7 +197,8 @@ function formatCi(ci: [number, number] | null): string {
                                 {{ delta.suppressed || delta.treatmentErrorRate === null ? '—' : percentFormatter.format(delta.treatmentErrorRate) }}
                             </td>
                             <td class="px-4 py-2.5 text-end font-medium tabular-nums">
-                                <span v-if="delta.suppressed || delta.delta === null" tabindex="0" title="Not enough data" aria-label="Not enough data" class="text-fb-muted">—</span>
+                                <span v-if="delta.suppressed" class="text-fb-muted"><span aria-hidden="true">—</span><span class="sr-only">Not enough data</span></span>
+                                <span v-else-if="delta.delta === null" class="text-fb-muted">—</span>
                                 <span v-else>{{ signedPercentFormatter.format(delta.delta) }}</span>
                             </td>
                         </tr>

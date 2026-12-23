@@ -217,14 +217,18 @@ async function fetchSession(requestedLocale?: string): Promise<void> {
     } finally {
         if (activeController === controller) {
             activeController = null;
+            loading.value = false;
         }
-        loading.value = false;
     }
 }
 
 watch(
     () => [form, src, locale, token],
-    () => {
+    ([nextForm, nextSrc], [prevForm, prevSrc]) => {
+        if (nextForm !== prevForm || nextSrc !== prevSrc) {
+            schema.value = null;
+            embedSession.value = null;
+        }
         void fetchSession(locale);
     },
 );

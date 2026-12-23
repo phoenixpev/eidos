@@ -24,7 +24,7 @@ import {
     SelectValue,
     SelectViewport,
 } from 'reka-ui';
-import { computed, shallowRef, useId } from 'vue';
+import { computed, nextTick, shallowRef, useId, useTemplateRef } from 'vue';
 import { cn } from '../../engine/cn';
 import { ACTION_VARIANT_CLASSES } from '../../engine/theme';
 import type { FilterPresetSummary, FilterPresetVisibility } from '../../types/ux';
@@ -66,10 +66,15 @@ const emit = defineEmits<{
 }>();
 
 const labelId = useId();
+const valueId = useId();
 const triggerId = useId();
 const saveNameId = useId();
+const saveErrorId = useId();
 const saveVisId = useId();
 const renameNameId = useId();
+const renameErrorId = useId();
+const saveNameInputRef = useTemplateRef<HTMLInputElement>('saveNameInputEl');
+const renameNameInputRef = useTemplateRef<HTMLInputElement>('renameNameInputEl');
 
 const saveDialogOpen = shallowRef<boolean>(false);
 const saveName = shallowRef<string>('');
@@ -81,6 +86,9 @@ const renameTarget = shallowRef<FilterPresetSummary | null>(null);
 const renameMode = shallowRef<'rename' | 'duplicate'>('rename');
 const renameName = shallowRef<string>('');
 const renameError = shallowRef<string>('');
+
+const deleteDialogOpen = shallowRef<boolean>(false);
+const deleteTarget = shallowRef<FilterPresetSummary | null>(null);
 
 const allPresets = computed<FilterPresetSummary[]>(() => [
     ...systemPresets,
@@ -105,10 +113,12 @@ function openSaveDialog(): void {
     saveDialogOpen.value = true;
 }
 
-function submitSave(): void {
+async function submitSave(): Promise<void> {
     const trimmed = saveName.value.trim();
     if (!trimmed) {
         saveError.value = 'Enter a name for this filter preset.';
+        await nextTick();
+        saveNameInputRef.value?.focus();
         return;
     }
     saveDialogOpen.value = false;
@@ -123,11 +133,13 @@ function openRenameDialog(preset: FilterPresetSummary, mode: 'rename' | 'duplica
     renameDialogOpen.value = true;
 }
 
-function submitRename(): void {
+async function submitRename(): Promise<void> {
     const target = renameTarget.value;
     const trimmed = renameName.value.trim();
     if (!target || !trimmed) {
         renameError.value = 'Enter a preset name.';
+        await nextTick();
+        renameNameInputRef.value?.focus();
         return;
     }
     renameDialogOpen.value = false;
@@ -135,6 +147,20 @@ function submitRename(): void {
         emit('duplicate', target.ref, trimmed);
     } else {
         emit('rename', target.ref, trimmed);
+    }
+}
+
+function openDeleteDialog(preset: FilterPresetSummary): void {
+    deleteTarget.value = preset;
+    deleteDialogOpen.value = true;
+}
+
+function confirmDelete(): void {
+    const target = deleteTarget.value;
+    deleteDialogOpen.value = false;
+    deleteTarget.value = null;
+    if (target) {
+        emit('remove', target.ref);
     }
 }
 </script>
@@ -151,10 +177,10 @@ function submitRename(): void {
         >
             <SelectTrigger
                 :id="triggerId"
-                :aria-labelledby="labelId"
+                :aria-labelledby="`${labelId} ${valueId}`"
                 class="fb-touch-target inline-flex min-w-44 items-center justify-between gap-2 rounded-[var(--radius-fb-input)] border border-fb-border bg-fb-surface px-3 py-1.5 text-sm text-fb-foreground hover:bg-fb-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
             >
-                <SelectValue placeholder="Saved filters">
+                <SelectValue :id="valueId" placeholder="Saved filters">
                     <span v-if="activePreset" class="inline-flex items-center gap-1.5">
                         <span>{{ activePreset.name }}</span>
                         <span v-if="isModified" class="text-xs text-fb-muted">(modified)</span>
@@ -309,7 +335,7 @@ function submitRename(): void {
 
                         <DropdownMenuItem
                             class="cursor-pointer rounded-[var(--radius-fb-input)] px-3 py-1.5 text-fb-danger outline-none data-[highlighted]:bg-fb-danger/10"
-                            @select="emit('remove', activePreset.ref)"
+                            @select="openDeleteDialog(activePreset)"
                         >
                             Delete
                         </DropdownMenuItem>
@@ -343,7 +369,7 @@ function submitRename(): void {
         <DialogRoot :open="saveDialogOpen" @update:open="saveDialogOpen = $event">
             <DialogPortal :to="teleportTo">
                 <DialogOverlay class="fixed inset-0 z-50 bg-black/50" />
-                <DialogContent class="fixed start-1/2 top-1/2 z-50 w-[calc(100vw-2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-[var(--radius-fb-card)] border border-fb-border bg-fb-surface p-5 text-start text-fb-foreground shadow-xl focus:outline-none rtl:translate-x-1/2">
+                <DialogContent class="fixed start-1/2 top-1/2 z-50 max-h-[calc(100vh-2rem)] w-[calc(100vw-2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 overflow-y-auto overscroll-contain rounded-[var(--radius-fb-card)] border border-fb-border bg-fb-surface p-5 text-start text-fb-foreground shadow-xl focus:outline-none rtl:translate-x-1/2">
                     <DialogTitle class="text-base font-semibold">Save current filters</DialogTitle>
                     <DialogDescription class="mt-1 text-sm text-fb-muted">
                         Give these filter settings a name to reuse them later.
@@ -356,12 +382,15 @@ function submitRename(): void {
                             </label>
                             <input
                                 :id="saveNameId"
+                                ref="saveNameInputEl"
                                 v-model="saveName"
                                 type="text"
                                 maxlength="120"
+                                :aria-invalid="saveError ? 'true' : undefined"
+                                :aria-describedby="saveError ? saveErrorId : undefined"
                                 class="w-full rounded-[var(--radius-fb-input)] border border-fb-border bg-fb-surface px-3 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
                             />
-                            <p v-if="saveError" role="alert" class="text-xs text-fb-danger">
+                            <p v-if="saveError" :id="saveErrorId" role="alert" class="text-xs text-fb-danger">
                                 {{ saveError }}
                             </p>
                         </div>
@@ -403,7 +432,7 @@ function submitRename(): void {
         <DialogRoot :open="renameDialogOpen" @update:open="renameDialogOpen = $event">
             <DialogPortal :to="teleportTo">
                 <DialogOverlay class="fixed inset-0 z-50 bg-black/50" />
-                <DialogContent class="fixed start-1/2 top-1/2 z-50 w-[calc(100vw-2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 rounded-[var(--radius-fb-card)] border border-fb-border bg-fb-surface p-5 text-start text-fb-foreground shadow-xl focus:outline-none rtl:translate-x-1/2">
+                <DialogContent class="fixed start-1/2 top-1/2 z-50 max-h-[calc(100vh-2rem)] w-[calc(100vw-2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 overflow-y-auto overscroll-contain rounded-[var(--radius-fb-card)] border border-fb-border bg-fb-surface p-5 text-start text-fb-foreground shadow-xl focus:outline-none rtl:translate-x-1/2">
                     <DialogTitle class="text-base font-semibold">
                         {{ renameMode === 'duplicate' ? 'Duplicate preset' : 'Rename preset' }}
                     </DialogTitle>
@@ -418,12 +447,15 @@ function submitRename(): void {
                             </label>
                             <input
                                 :id="renameNameId"
+                                ref="renameNameInputEl"
                                 v-model="renameName"
                                 type="text"
                                 maxlength="120"
+                                :aria-invalid="renameError ? 'true' : undefined"
+                                :aria-describedby="renameError ? renameErrorId : undefined"
                                 class="w-full rounded-[var(--radius-fb-input)] border border-fb-border bg-fb-surface px-3 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
                             />
-                            <p v-if="renameError" role="alert" class="text-xs text-fb-danger">
+                            <p v-if="renameError" :id="renameErrorId" role="alert" class="text-xs text-fb-danger">
                                 {{ renameError }}
                             </p>
                         </div>
@@ -444,6 +476,36 @@ function submitRename(): void {
                             </button>
                         </div>
                     </form>
+                </DialogContent>
+            </DialogPortal>
+        </DialogRoot>
+
+        <DialogRoot :open="deleteDialogOpen" @update:open="deleteDialogOpen = $event">
+            <DialogPortal :to="teleportTo">
+                <DialogOverlay class="fixed inset-0 z-50 bg-black/50" />
+                <DialogContent class="fixed start-1/2 top-1/2 z-50 max-h-[calc(100vh-2rem)] w-[calc(100vw-2rem)] max-w-sm -translate-x-1/2 -translate-y-1/2 overflow-y-auto overscroll-contain rounded-[var(--radius-fb-card)] border border-fb-border bg-fb-surface p-5 text-start text-fb-foreground shadow-xl focus:outline-none rtl:translate-x-1/2">
+                    <DialogTitle class="text-base font-semibold">
+                        Delete filter preset?
+                    </DialogTitle>
+                    <DialogDescription class="mt-1 text-sm text-fb-muted">
+                        This will permanently delete "{{ deleteTarget?.name }}".
+                    </DialogDescription>
+                    <div class="mt-4 flex justify-end gap-2">
+                        <button
+                            type="button"
+                            :class="cn('fb-touch-target rounded-[var(--radius-fb-input)] px-3 py-1.5 text-sm font-medium', ACTION_VARIANT_CLASSES.outline)"
+                            @click="deleteDialogOpen = false"
+                        >
+                            Cancel
+                        </button>
+                        <button
+                            type="button"
+                            class="fb-touch-target rounded-[var(--radius-fb-input)] bg-fb-danger px-3 py-1.5 text-sm font-medium text-fb-danger-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-danger"
+                            @click="confirmDelete"
+                        >
+                            Delete
+                        </button>
+                    </div>
                 </DialogContent>
             </DialogPortal>
         </DialogRoot>

@@ -101,6 +101,7 @@ export default defineConfig({
                 pages: resolve(__dirname, 'resources/js/pages.ts'),
                 'offline/sw': resolve(__dirname, 'resources/js/offline/sw.ts'),
                 embed: resolve(__dirname, 'resources/js/embed/customElement.ts'),
+                'embed/loader': resolve(__dirname, 'resources/js/embed/loader.ts'),
                 'testing/index': resolve(__dirname, 'resources/js/testing/index.ts'),
                 'testing/playwright/index': resolve(__dirname, 'resources/js/testing/playwright/index.ts'),
                 'testing/vitest/index': resolve(__dirname, 'resources/js/testing/vitest/index.ts'),

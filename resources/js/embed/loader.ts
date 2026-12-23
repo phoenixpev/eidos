@@ -3,6 +3,8 @@
  * Strictly validates exact origins, event.source, instance IDs, and http/https redirects.
  */
 
+// Constants intentionally inlined (aligned with @eidos/form-builder-core/embed-protocol)
+// to stay standalone (no shared chunk) and <= 3 KB gzip (importing core pulls path.ts > 5 KB gzip).
 const SOURCE = 'vendor-form-builder';
 const VERSION = 1;
 const SAFE_KEY_RE = /^[A-Za-z0-9_-]{1,120}$/;
@@ -144,9 +146,9 @@ export function mountEmbed(container: HTMLElement): MountedEmbed | null {
     iframe.style.minHeight = `${minHeight}px`;
     iframe.dataset.vendorFormInstance = instance;
 
-    if (ds.title) {
-        iframe.title = ds.title;
-    } else {
+    const explicitTitle = ds.title?.trim() ?? '';
+    iframe.title = explicitTitle || `Embedded form: ${formKey}`;
+    if (!explicitTitle) {
         console.warn(`[vendor-form] Missing data-title for embedded form "${formKey}".`);
     }
     if (ds.capture === 'true') {
@@ -182,7 +184,7 @@ export function mountEmbed(container: HTMLElement): MountedEmbed | null {
 
         const payload = data.payload;
         if (data.type === 'ready') {
-            if (!iframe.title && typeof payload.title === 'string' && payload.title) {
+            if (!explicitTitle && typeof payload.title === 'string' && payload.title) {
                 iframe.title = payload.title;
             }
             if (Object.keys(prefill).length > 0) {

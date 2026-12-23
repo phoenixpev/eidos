@@ -46,6 +46,7 @@ export interface FormAnalyticsReport {
     fields: FieldMetric[];
     funnel: FunnelStep[];
     variants?: string[];
+    allVersions?: boolean;
 }
 
 export interface AnalyticsQueryParams {
@@ -83,6 +84,8 @@ export interface ExperimentComparison {
     pValue: number | null;
     significant: boolean;
     warnings: string[];
+    label: string;
+    adjustedAlpha?: number;
 }
 
 export interface ExperimentFieldErrorDelta {
@@ -95,6 +98,8 @@ export interface ExperimentFieldErrorDelta {
 }
 
 export interface ExperimentSrmStatus {
+    chiSquare: number;
+    df: number;
     pValue: number;
     mismatch: boolean;
 }
@@ -106,6 +111,7 @@ export interface ExperimentReport {
     comparisons: ExperimentComparison[];
     funnelByVariant: Record<string, FunnelStep[]>;
     srm: ExperimentSrmStatus;
+    warnings: string[];
     fieldErrorDeltas?: ExperimentFieldErrorDelta[];
 }
 

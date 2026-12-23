@@ -80,13 +80,15 @@ function handleSubmit(): void {
 </script>
 
 <template>
-    <DialogRoot :open="props.open" @update:open="emit('update:open', $event)">
+    <DialogRoot :open="props.open" @update:open="(v) => { if (!v && props.processing) return; emit('update:open', v); }">
         <DialogPortal>
             <DialogOverlay class="fixed inset-0 z-50 bg-black/50 backdrop-blur-[1px]" />
             <DialogContent
                 data-slot="decline-dialog"
-                class="fixed start-1/2 top-1/2 z-50 w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-[var(--radius-fb-card)] border border-fb-border bg-fb-surface p-6 text-fb-foreground shadow-xl focus:outline-none rtl:translate-x-1/2"
+                class="fixed start-1/2 top-1/2 z-50 max-h-[calc(100vh-2rem)] w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-y-auto overscroll-contain rounded-[var(--radius-fb-card)] border border-fb-border bg-fb-surface p-6 text-fb-foreground shadow-xl focus:outline-none rtl:translate-x-1/2"
                 @close-auto-focus="handleCloseAutoFocus"
+                @escape-key-down="(event) => { if (props.processing) event.preventDefault(); }"
+                @pointer-down-outside="(event) => { if (props.processing) event.preventDefault(); }"
             >
                 <DialogTitle class="text-base font-semibold text-fb-foreground">
                     Decline to sign

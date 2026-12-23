@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, shallowRef } from 'vue';
+import { clampHeadingLevel } from '../../composables/context';
 import { useSubmissionExport } from '../../composables/useSubmissionExport';
 import { useSubmissionInbox } from '../../composables/useSubmissionInbox';
 import type {
@@ -18,13 +19,17 @@ const props = withDefaults(
         reloadUrl?: string;
         exportEndpoint?: string;
         detailUrlBuilder?: (submission: SubmissionSummary) => string;
+        baseHeadingLevel?: number;
     }>(),
     {
         reloadUrl: undefined,
         exportEndpoint: undefined,
         detailUrlBuilder: undefined,
+        baseHeadingLevel: 1,
     },
 );
+
+const headingTag = computed<string>(() => `h${clampHeadingLevel(props.baseHeadingLevel)}`);
 
 const inboxState = useSubmissionInbox(() => props.inbox, {
     reloadUrl: props.reloadUrl,
@@ -73,9 +78,9 @@ async function handleExport(options: ExportRequestOptions): Promise<void> {
     <div data-slot="inbox" class="space-y-5 text-fb-foreground">
         <div class="flex flex-wrap items-center justify-between gap-3">
             <div>
-                <h1 class="text-xl font-semibold text-fb-foreground">
+                <component :is="headingTag" class="text-xl font-semibold text-fb-foreground">
                     {{ props.inbox.form.label }}
-                </h1>
+                </component>
                 <p
                     role="status"
                     aria-live="polite"

@@ -24,7 +24,7 @@ const emit = defineEmits<{
 const stateRef = computed(() => props.queuedState);
 
 const undoState = useUndoSend(stateRef, {
-    contextToken: props.contextToken,
+    contextToken: computed(() => props.contextToken),
     clockSkewMs: props.clockSkewMs,
     onCancelled: (payload) => emit('cancelled', payload),
     onExpired: (payload) => emit('expired', payload),
@@ -33,16 +33,18 @@ const undoState = useUndoSend(stateRef, {
 </script>
 
 <template>
-    <div
-        v-if="props.queuedState && undoState.status.value !== 'idle'"
-        data-slot="undo-toast"
-        :data-state="undoState.status.value"
-        class="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-fb-card)] border border-fb-border bg-fb-surface px-4 py-3 text-sm text-fb-foreground shadow-md motion-safe:transition-transform motion-safe:duration-150"
-    >
-        <!-- Single start + 3-second polite announcement; never moves focus -->
+    <div>
+        <!-- Single persistent start + 3-second polite announcement; never moves focus -->
         <span role="status" aria-live="polite" aria-atomic="true" class="sr-only">
             {{ undoState.announcement.value }}
         </span>
+
+        <div
+            v-if="props.queuedState && undoState.status.value !== 'idle'"
+            data-slot="undo-toast"
+            :data-state="undoState.status.value"
+            class="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-fb-card)] border border-fb-border bg-fb-surface px-4 py-3 text-sm text-fb-foreground shadow-md motion-safe:transition-transform motion-safe:duration-150"
+        >
 
         <div class="min-w-0 flex-1">
             <template v-if="undoState.status.value === 'pending' || undoState.status.value === 'cancelling'">
@@ -72,5 +74,6 @@ const undoState = useUndoSend(stateRef, {
         >
             {{ undoState.status.value === 'cancelling' ? 'Cancelling…' : 'Undo' }}
         </button>
+        </div>
     </div>
 </template>

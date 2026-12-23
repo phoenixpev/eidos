@@ -1,6 +1,7 @@
 import {
     computed,
-    onBeforeUnmount,
+    getCurrentScope,
+    onScopeDispose,
     shallowRef,
     toValue,
     watch,
@@ -100,9 +101,11 @@ export function useEditWindow(
         { immediate: true },
     );
 
-    onBeforeUnmount(() => {
-        stopTimer();
-    });
+    if (getCurrentScope()) {
+        onScopeDispose(() => {
+            stopTimer();
+        });
+    }
 
     return {
         editableUntil,

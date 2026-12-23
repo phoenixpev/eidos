@@ -41,6 +41,8 @@ describe('embedProtocol (pure Node)', () => {
             ['semicolon delimiter', 'https://app.example.com;evil'],
             ['default https port 443', 'https://app.example.com:443'],
             ['default http port 80', 'http://app.example.com:80'],
+            ['uppercase host', 'https://APP.EXAMPLE.COM'],
+            ['uppercase scheme', 'HTTPS://app.example.com'],
             ['out-of-range port', 'https://app.example.com:65536'],
             ['port zero', 'https://app.example.com:0'],
             ['leading space', ' https://app.example.com'],

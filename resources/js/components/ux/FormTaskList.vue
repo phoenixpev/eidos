@@ -54,6 +54,9 @@ const showIncompleteSummary = computed<boolean>(
 );
 
 async function handleSubmit(): Promise<void> {
+    if (submitting) {
+        return;
+    }
     emit('submit');
     if (incompleteTasks.length > 0) {
         await nextTick();
@@ -103,7 +106,7 @@ function handleIncompleteClick(event: MouseEvent, task: ResolvedTaskItem): void 
             role="alert"
             :aria-labelledby="errorTitleId"
             data-slot="task-list-error-summary"
-            class="rounded-[var(--radius-fb-card)] border-2 border-fb-danger bg-fb-danger/5 p-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-fb-danger"
+            class="rounded-[var(--radius-fb-card)] border-2 border-fb-danger bg-fb-danger/5 p-4 focus:outline-none focus:ring-2 focus:ring-fb-danger"
         >
             <p :id="errorTitleId" class="text-sm font-semibold text-fb-foreground">
                 Complete all required sections before submitting
@@ -168,12 +171,13 @@ function handleIncompleteClick(event: MouseEvent, task: ResolvedTaskItem): void 
                 <!-- Submit stays intentionally enabled so clicking reveals incomplete tasks. -->
                 <button
                     type="button"
+                    :disabled="submitting"
                     :aria-busy="submitting ? 'true' : undefined"
                     :class="
                         cn(
                             'fb-touch-target inline-flex items-center justify-center rounded-[var(--radius-fb-input)] px-5 py-2.5 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2',
                             ACTION_VARIANT_CLASSES.primary,
-                            submitting && 'opacity-70',
+                            submitting && 'cursor-not-allowed opacity-70',
                         )
                     "
                     @click="handleSubmit"
