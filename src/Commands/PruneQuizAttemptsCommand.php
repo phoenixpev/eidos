@@ -4,13 +4,16 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Commands;
 
+use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\Quiz\QuizService;
+use Eidos\Forms\Support\TenantContext;
 use Illuminate\Console\Command;
 
 final class PruneQuizAttemptsCommand extends Command
 {
     protected $signature = 'form-builder:prune-quiz-attempts
-        {--hours= : Mark in-progress quiz attempts older than this many hours as abandoned}';
+        {--hours= : Mark in-progress quiz attempts older than this many hours as abandoned}
+        {--tenant= : Only prune stale quiz attempts belonging to this tenant ID}';
 
     protected $description = 'Mark stale in-progress quiz attempts as abandoned';
 
@@ -33,7 +36,19 @@ final class PruneQuizAttemptsCommand extends Command
             $hours = $validated;
         }
 
-        $pruned = $quiz->pruneAbandoned($hours);
+        $tenantId = null;
+        $rawTenant = $this->option('tenant');
+        if (is_string($rawTenant) && trim($rawTenant) !== '') {
+            try {
+                $tenantId = TenantContext::normalize($rawTenant);
+            } catch (InvalidTenantContextException) {
+                $this->error("Invalid --tenant identifier [{$rawTenant}].");
+
+                return self::FAILURE;
+            }
+        }
+
+        $pruned = $quiz->pruneAbandoned($hours, $tenantId);
         $this->info("Marked {$pruned} stale quiz attempt(s) as abandoned.");
 
         return self::SUCCESS;

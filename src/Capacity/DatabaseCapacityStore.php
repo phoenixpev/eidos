@@ -41,33 +41,65 @@ final class DatabaseCapacityStore implements CapacityStoreContract
      */
     public function syncCapacities(PoolKey $pool, array $capacities): void
     {
+        if ($capacities === []) {
+            return;
+        }
+
         $conn = $this->connection();
         $poolsTable = FormCapacityPool::configuredTable();
         $now = CarbonImmutable::now('UTC')->toDateTimeString();
 
+        /** @var array<string, array{optionValue: string, capacity: int|null}> $byHash */
+        $byHash = [];
         foreach ($capacities as $optionValue => $capacity) {
             $valueStr = (string) $optionValue;
-            $scopeHash = $pool->scopeHash($valueStr);
-
-            $conn->table($poolsTable)->insertOrIgnore([
-                'scope_hash' => $scopeHash,
-                'tenant_id' => $pool->tenantId,
-                'pool_key' => $pool->key,
-                'option_value' => $valueStr,
+            $byHash[$pool->scopeHash($valueStr)] = [
+                'optionValue' => $valueStr,
                 'capacity' => $capacity,
-                'confirmed_count' => 0,
-                'held_count' => 0,
-                'waitlist_count' => 0,
-                'created_at' => $now,
-                'updated_at' => $now,
-            ]);
+            ];
+        }
 
-            $conn->table($poolsTable)
-                ->where('scope_hash', $scopeHash)
-                ->update([
-                    'capacity' => $capacity,
-                    'updated_at' => $now,
-                ]);
+        foreach (array_chunk($byHash, 200, true) as $chunk) {
+            $existing = $conn->table($poolsTable)
+                ->select(['scope_hash', 'capacity'])
+                ->whereIn('scope_hash', array_keys($chunk))
+                ->get()
+                ->keyBy('scope_hash');
+
+            $toInsert = [];
+            foreach ($chunk as $scopeHash => $entry) {
+                $row = $existing->get($scopeHash);
+                if ($row === null) {
+                    $toInsert[] = [
+                        'scope_hash' => $scopeHash,
+                        'tenant_id' => $pool->tenantId,
+                        'pool_key' => $pool->key,
+                        'option_value' => $entry['optionValue'],
+                        'capacity' => $entry['capacity'],
+                        'confirmed_count' => 0,
+                        'held_count' => 0,
+                        'waitlist_count' => 0,
+                        'created_at' => $now,
+                        'updated_at' => $now,
+                    ];
+
+                    continue;
+                }
+
+                $existingCapacity = $row->capacity !== null ? (int) $row->capacity : null;
+                if ($existingCapacity !== $entry['capacity']) {
+                    $conn->table($poolsTable)
+                        ->where('scope_hash', $scopeHash)
+                        ->update([
+                            'capacity' => $entry['capacity'],
+                            'updated_at' => $now,
+                        ]);
+                }
+            }
+
+            if ($toInsert !== []) {
+                $conn->table($poolsTable)->insertOrIgnore($toInsert);
+            }
         }
     }
 
@@ -98,11 +130,13 @@ final class DatabaseCapacityStore implements CapacityStoreContract
             $poolIds[] = (int) $row->id;
         }
         if ($poolIds !== []) {
-            $this->releaseExpiredHoldsForPoolIds($poolIds);
-            $rows = $conn->table($poolsTable)
-                ->whereIn('scope_hash', array_values($scopeHashes))
-                ->get()
-                ->keyBy('scope_hash');
+            $released = $this->releaseExpiredHoldsForPoolIds($poolIds, batchSize: 100, maxBatches: 1);
+            if ($released > 0) {
+                $rows = $conn->table($poolsTable)
+                    ->whereIn('scope_hash', array_values($scopeHashes))
+                    ->get()
+                    ->keyBy('scope_hash');
+            }
         }
 
         $lowThreshold = $this->showRemainingBelow();
@@ -303,18 +337,46 @@ final class DatabaseCapacityStore implements CapacityStoreContract
         string|int $value,
         int $quantity,
         ClaimantRef $claimant,
+        ?int $maxWaitlist = null,
     ): CapacityClaim {
         $qty = max(1, $quantity);
         $valueStr = (string) $value;
         $connName = $this->configuredConnectionName();
 
         /** @var CapacityClaim $claim */
-        $claim = $this->runInTransaction(function () use ($pool, $valueStr, $qty, $claimant): CapacityClaim {
+        $claim = $this->runInTransaction(function () use ($pool, $valueStr, $qty, $claimant, $maxWaitlist): CapacityClaim {
             $conn = $this->connection();
             $poolsTable = FormCapacityPool::configuredTable();
             $claimsTable = FormCapacityClaim::configuredTable();
             $poolId = $this->ensurePool($pool, $valueStr);
             $now = CarbonImmutable::now('UTC')->toDateTimeString();
+
+            // Guard waitlist capacity on the pool row first to eliminate TOCTOU and serialize positions.
+            if ($maxWaitlist !== null) {
+                $reserved = $conn->update(
+                    "UPDATE {$poolsTable}
+                     SET waitlist_count = waitlist_count + ?, updated_at = ?
+                     WHERE id = ?
+                       AND waitlist_count + ? <= ?",
+                    [$qty, $now, $poolId, $qty, $maxWaitlist],
+                );
+            } else {
+                $reserved = $conn->update(
+                    "UPDATE {$poolsTable}
+                     SET waitlist_count = waitlist_count + ?, updated_at = ?
+                     WHERE id = ?",
+                    [$qty, $now, $poolId],
+                );
+            }
+
+            if ($reserved === 0) {
+                throw new CapacityExhaustedException(
+                    message: "Option [{$valueStr}] and its waitlist are full.",
+                    poolKey: $pool->key,
+                    optionValue: $valueStr,
+                    waitlistAvailable: false,
+                );
+            }
 
             $maxPosition = $conn->table($claimsTable)
                 ->where('pool_id', $poolId)
@@ -341,11 +403,6 @@ final class DatabaseCapacityStore implements CapacityStoreContract
                 'created_at' => $now,
                 'updated_at' => $now,
             ]);
-
-            $conn->update(
-                "UPDATE {$poolsTable} SET waitlist_count = waitlist_count + ?, updated_at = ? WHERE id = ?",
-                [$qty, $now, $poolId],
-            );
 
             $this->dispatchEvent(new CapacityWaitlisted(
                 claimId: $claimId,
@@ -529,10 +586,11 @@ final class DatabaseCapacityStore implements CapacityStoreContract
         return $released;
     }
 
-    public function releaseExpiredHolds(?PoolKey $pool = null): int
+    public function releaseExpiredHolds(?PoolKey $pool = null, ?string $tenantId = null): int
     {
         $conn = $this->connection();
         $poolsTable = FormCapacityPool::configuredTable();
+        $effectiveTenantId = $pool !== null ? $pool->tenantId : $tenantId;
 
         $poolIds = null;
         if ($pool !== null) {
@@ -552,7 +610,7 @@ final class DatabaseCapacityStore implements CapacityStoreContract
             }
         }
 
-        return $this->releaseExpiredHoldsForPoolIds($poolIds);
+        return $this->releaseExpiredHoldsForPoolIds($poolIds, $effectiveTenantId);
     }
 
     public function promoteWaitlist(PoolKey $pool, string|int $value): ?CapacityClaim
@@ -560,99 +618,106 @@ final class DatabaseCapacityStore implements CapacityStoreContract
         $valueStr = (string) $value;
         $connName = $this->configuredConnectionName();
 
-        /** @var CapacityClaim|null $promoted */
-        $promoted = $this->runInTransaction(function () use ($pool, $valueStr): ?CapacityClaim {
-            $conn = $this->connection();
-            $poolsTable = FormCapacityPool::configuredTable();
-            $claimsTable = FormCapacityClaim::configuredTable();
+        try {
+            /** @var CapacityClaim|null $promoted */
+            $promoted = $this->runInTransaction(function () use ($pool, $valueStr): ?CapacityClaim {
+                $conn = $this->connection();
+                $poolsTable = FormCapacityPool::configuredTable();
+                $claimsTable = FormCapacityClaim::configuredTable();
 
-            $poolRow = $conn->table($poolsTable)
-                ->where('scope_hash', $pool->scopeHash($valueStr))
-                ->first();
+                $poolRow = $conn->table($poolsTable)
+                    ->where('scope_hash', $pool->scopeHash($valueStr))
+                    ->first();
 
-            if ($poolRow === null) {
-                return null;
-            }
+                if ($poolRow === null) {
+                    return null;
+                }
 
-            $poolId = (int) $poolRow->id;
-            $candidate = $conn->table($claimsTable)
-                ->where('pool_id', $poolId)
-                ->where('status', 'waitlisted')
-                ->whereNotNull('active')
-                ->orderBy('waitlist_position')
-                ->orderBy('created_at')
-                ->orderBy('id')
-                ->first();
+                $poolId = (int) $poolRow->id;
+                $candidate = $conn->table($claimsTable)
+                    ->where('pool_id', $poolId)
+                    ->where('status', 'waitlisted')
+                    ->whereNotNull('active')
+                    ->orderBy('waitlist_position')
+                    ->orderBy('created_at')
+                    ->orderBy('id')
+                    ->first();
 
-            if ($candidate === null) {
-                return null;
-            }
+                if ($candidate === null) {
+                    return null;
+                }
 
-            $qty = max(1, (int) $candidate->quantity);
-            $now = CarbonImmutable::now('UTC')->toDateTimeString();
+                $qty = max(1, (int) $candidate->quantity);
+                if (
+                    $poolRow->capacity !== null
+                    && ((int) $poolRow->confirmed_count + (int) $poolRow->held_count + $qty) > (int) $poolRow->capacity
+                ) {
+                    return null;
+                }
 
-            $reserved = $conn->update(
-                "UPDATE {$poolsTable}
-                 SET confirmed_count = confirmed_count + ?,
-                     waitlist_count = CASE WHEN waitlist_count >= ? THEN waitlist_count - ? ELSE 0 END,
-                     updated_at = ?
-                 WHERE id = ?
-                   AND (capacity IS NULL OR confirmed_count + held_count + ? <= capacity)",
-                [$qty, $qty, $qty, $now, $poolId, $qty],
-            );
+                $now = CarbonImmutable::now('UTC')->toDateTimeString();
 
-            if ($reserved === 0) {
-                return null;
-            }
+                // Flip the claim row first (matching release/expiry lock order) to prevent AB-BA deadlocks.
+                $flipped = $conn->table($claimsTable)
+                    ->where('id', (string) $candidate->id)
+                    ->where('status', 'waitlisted')
+                    ->whereNotNull('active')
+                    ->update([
+                        'status' => 'confirmed',
+                        'waitlist_position' => null,
+                        'updated_at' => $now,
+                    ]);
 
-            $flipped = $conn->table($claimsTable)
-                ->where('id', (string) $candidate->id)
-                ->where('status', 'waitlisted')
-                ->whereNotNull('active')
-                ->update([
-                    'status' => 'confirmed',
-                    'waitlist_position' => null,
-                    'updated_at' => $now,
-                ]);
+                if ($flipped !== 1) {
+                    return null;
+                }
 
-            if ($flipped !== 1) {
-                // Roll back counter mutation inside this transaction by throwing or explicitly reversing.
-                $conn->update(
+                $reserved = $conn->update(
                     "UPDATE {$poolsTable}
-                     SET confirmed_count = CASE WHEN confirmed_count >= ? THEN confirmed_count - ? ELSE 0 END,
-                         waitlist_count = waitlist_count + ?,
+                     SET confirmed_count = confirmed_count + ?,
+                         waitlist_count = CASE WHEN waitlist_count >= ? THEN waitlist_count - ? ELSE 0 END,
                          updated_at = ?
-                     WHERE id = ?",
-                    [$qty, $qty, $qty, $now, $poolId],
+                     WHERE id = ?
+                       AND (capacity IS NULL OR confirmed_count + held_count + ? <= capacity)",
+                    [$qty, $qty, $qty, $now, $poolId, $qty],
                 );
 
-                return null;
-            }
+                if ($reserved !== 1) {
+                    // Roll back the claim flip via savepoint without aborting any outer release() transaction.
+                    throw new CapacityExhaustedException(
+                        message: "Option [{$valueStr}] is currently full.",
+                        poolKey: $pool->key,
+                        optionValue: $valueStr,
+                    );
+                }
 
-            $this->dispatchEvent(new CapacityWaitlistPromoted(
-                claimId: (string) $candidate->id,
-                poolKey: $pool->key,
-                optionValue: $valueStr,
-                quantity: $qty,
-                submissionId: is_string($candidate->submission_id) ? $candidate->submission_id : null,
-                tenantId: $pool->tenantId,
-            ));
-            $this->dispatchPoolChanged($pool, $poolId, $valueStr);
+                $this->dispatchEvent(new CapacityWaitlistPromoted(
+                    claimId: (string) $candidate->id,
+                    poolKey: $pool->key,
+                    optionValue: $valueStr,
+                    quantity: $qty,
+                    submissionId: is_string($candidate->submission_id) ? $candidate->submission_id : null,
+                    tenantId: $pool->tenantId,
+                ));
+                $this->dispatchPoolChanged($pool, $poolId, $valueStr);
 
-            return new CapacityClaim(
-                id: (string) $candidate->id,
-                poolKey: $pool->key,
-                optionValue: $valueStr,
-                status: 'confirmed',
-                quantity: $qty,
-                claimantType: (string) $candidate->claimant_type,
-                claimantRef: (string) $candidate->claimant_ref,
-                submissionId: is_string($candidate->submission_id) ? $candidate->submission_id : null,
-                tenantId: $pool->tenantId,
-            );
-        }, $connName);
+                return new CapacityClaim(
+                    id: (string) $candidate->id,
+                    poolKey: $pool->key,
+                    optionValue: $valueStr,
+                    status: 'confirmed',
+                    quantity: $qty,
+                    claimantType: (string) $candidate->claimant_type,
+                    claimantRef: (string) $candidate->claimant_ref,
+                    submissionId: is_string($candidate->submission_id) ? $candidate->submission_id : null,
+                    tenantId: $pool->tenantId,
+                );
+            }, $connName);
 
-        return $promoted;
+            return $promoted;
+        } catch (CapacityExhaustedException) {
+            return null;
+        }
     }
 
     private function confirmSingleInTransaction(
@@ -669,6 +734,8 @@ final class DatabaseCapacityStore implements CapacityStoreContract
         $now = CarbonImmutable::now('UTC')->toDateTimeString();
 
         // 1a. Attempt to convert an unexpired matching hold token.
+        // Flip the claim row first (matching release/expiry lock order) to prevent AB-BA deadlocks
+        // and avoid double-incrementing confirmed_count if the hold concurrently expired or released.
         if ($holdToken !== null && trim($holdToken) !== '') {
             $holdRow = $conn->table($claimsTable)
                 ->where('hold_token', $holdToken)
@@ -679,70 +746,77 @@ final class DatabaseCapacityStore implements CapacityStoreContract
                 ->first();
 
             if ($holdRow !== null) {
+                $claimId = (string) $holdRow->id;
                 $heldQty = max(1, (int) $holdRow->quantity);
                 $diff = $quantity - $heldQty;
 
-                if ($diff > 0) {
-                    $poolUpdated = $conn->update(
-                        "UPDATE {$poolsTable}
-                         SET held_count = CASE WHEN held_count >= ? THEN held_count - ? ELSE 0 END,
-                             confirmed_count = confirmed_count + ?,
-                             updated_at = ?
-                         WHERE id = ?
-                           AND (capacity IS NULL OR confirmed_count + held_count + ? <= capacity)",
-                        [$heldQty, $heldQty, $quantity, $now, $poolId, $diff],
-                    );
-                } else {
-                    $poolUpdated = $conn->update(
-                        "UPDATE {$poolsTable}
-                         SET held_count = CASE WHEN held_count >= ? THEN held_count - ? ELSE 0 END,
-                             confirmed_count = confirmed_count + ?,
-                             updated_at = ?
-                         WHERE id = ?",
-                        [$heldQty, $heldQty, $quantity, $now, $poolId],
-                    );
-                }
+                $converted = $conn->table($claimsTable)
+                    ->where('id', $claimId)
+                    ->where('status', 'held')
+                    ->whereNotNull('active')
+                    ->where('expires_at', '>', $now)
+                    ->update([
+                        'status' => 'confirmed',
+                        'claimant_type' => $claimant->type,
+                        'claimant_ref' => $claimant->ref,
+                        'submission_id' => $claimant->submissionId,
+                        'quantity' => $quantity,
+                        'hold_token' => null,
+                        'expires_at' => null,
+                        'updated_at' => $now,
+                    ]);
 
-                if ($poolUpdated === 1) {
-                    $converted = $conn->table($claimsTable)
-                        ->where('id', (string) $holdRow->id)
-                        ->where('status', 'held')
-                        ->where('expires_at', '>', $now)
-                        ->update([
-                            'status' => 'confirmed',
-                            'claimant_type' => $claimant->type,
-                            'claimant_ref' => $claimant->ref,
-                            'submission_id' => $claimant->submissionId,
-                            'quantity' => $quantity,
-                            'hold_token' => null,
-                            'expires_at' => null,
-                            'updated_at' => $now,
-                        ]);
+                if ($converted === 1) {
+                    if ($diff > 0) {
+                        $poolUpdated = $conn->update(
+                            "UPDATE {$poolsTable}
+                             SET held_count = CASE WHEN held_count >= ? THEN held_count - ? ELSE 0 END,
+                                 confirmed_count = confirmed_count + ?,
+                                 updated_at = ?
+                             WHERE id = ?
+                               AND (capacity IS NULL OR confirmed_count + held_count + ? <= capacity)",
+                            [$heldQty, $heldQty, $quantity, $now, $poolId, $diff],
+                        );
 
-                    if ($converted === 1) {
-                        $claimId = (string) $holdRow->id;
-                        $this->dispatchEvent(new CapacityClaimed(
-                            claimId: $claimId,
-                            poolKey: $pool->key,
-                            optionValue: $valueStr,
-                            quantity: $quantity,
-                            submissionId: $claimant->submissionId,
-                            tenantId: $pool->tenantId,
-                        ));
-                        $this->dispatchPoolChanged($pool, $poolId, $valueStr);
-
-                        return new CapacityClaim(
-                            id: $claimId,
-                            poolKey: $pool->key,
-                            optionValue: $valueStr,
-                            status: 'confirmed',
-                            quantity: $quantity,
-                            claimantType: $claimant->type,
-                            claimantRef: $claimant->ref,
-                            submissionId: $claimant->submissionId,
-                            tenantId: $pool->tenantId,
+                        if ($poolUpdated !== 1) {
+                            throw new CapacityExhaustedException(
+                                message: "Option [{$valueStr}] is now full.",
+                                poolKey: $pool->key,
+                                optionValue: $valueStr,
+                            );
+                        }
+                    } else {
+                        $conn->update(
+                            "UPDATE {$poolsTable}
+                             SET held_count = CASE WHEN held_count >= ? THEN held_count - ? ELSE 0 END,
+                                 confirmed_count = confirmed_count + ?,
+                                 updated_at = ?
+                             WHERE id = ?",
+                            [$heldQty, $heldQty, $quantity, $now, $poolId],
                         );
                     }
+
+                    $this->dispatchEvent(new CapacityClaimed(
+                        claimId: $claimId,
+                        poolKey: $pool->key,
+                        optionValue: $valueStr,
+                        quantity: $quantity,
+                        submissionId: $claimant->submissionId,
+                        tenantId: $pool->tenantId,
+                    ));
+                    $this->dispatchPoolChanged($pool, $poolId, $valueStr);
+
+                    return new CapacityClaim(
+                        id: $claimId,
+                        poolKey: $pool->key,
+                        optionValue: $valueStr,
+                        status: 'confirmed',
+                        quantity: $quantity,
+                        claimantType: $claimant->type,
+                        claimantRef: $claimant->ref,
+                        submissionId: $claimant->submissionId,
+                        tenantId: $pool->tenantId,
+                    );
                 }
             }
         }
@@ -811,72 +885,127 @@ final class DatabaseCapacityStore implements CapacityStoreContract
     /**
      * @param  list<int>|null  $poolIds
      */
-    private function releaseExpiredHoldsForPoolIds(?array $poolIds): int
-    {
+    private function releaseExpiredHoldsForPoolIds(
+        ?array $poolIds,
+        ?string $tenantId = null,
+        int $batchSize = 200,
+        int $maxBatches = 25,
+    ): int {
         $conn = $this->connection();
         $claimsTable = FormCapacityClaim::configuredTable();
         $poolsTable = FormCapacityPool::configuredTable();
+        $connName = $this->configuredConnectionName();
         $now = CarbonImmutable::now('UTC')->toDateTimeString();
-
-        $query = $conn->table($claimsTable)
-            ->select(['id', 'pool_id', 'option_value', 'quantity', 'tenant_id'])
-            ->where('status', 'held')
-            ->whereNotNull('active')
-            ->where('expires_at', '<=', $now)
-            ->orderBy('pool_id')
-            ->orderBy('id');
-
-        if ($poolIds !== null && $poolIds !== []) {
-            $query->whereIn('pool_id', $poolIds);
-        }
-
-        $expiredRows = $query->get();
+        $effectiveBatchSize = max(1, $batchSize);
+        $effectiveMaxBatches = max(1, $maxBatches);
         $releasedCount = 0;
+        $lastId = null;
 
-        foreach ($expiredRows as $row) {
-            $updated = $conn->table($claimsTable)
-                ->where('id', (string) $row->id)
+        for ($batch = 0; $batch < $effectiveMaxBatches; $batch++) {
+            $query = $conn->table($claimsTable)
+                ->select(['id', 'pool_id', 'option_value', 'quantity', 'tenant_id'])
                 ->where('status', 'held')
                 ->whereNotNull('active')
                 ->where('expires_at', '<=', $now)
-                ->update([
-                    'status' => 'released',
-                    'active' => null,
-                    'hold_token' => null,
-                    'released_at' => $now,
-                    'release_reason' => 'expired',
-                    'updated_at' => $now,
-                ]);
+                ->orderBy('id')
+                ->limit($effectiveBatchSize);
 
-            if ($updated !== 1) {
-                continue;
+            if ($poolIds !== null && $poolIds !== []) {
+                $query->whereIn('pool_id', $poolIds);
             }
 
-            $qty = max(1, (int) $row->quantity);
-            $poolId = (int) $row->pool_id;
-            $conn->update(
-                "UPDATE {$poolsTable}
-                 SET held_count = CASE WHEN held_count >= ? THEN held_count - ? ELSE 0 END,
-                     updated_at = ?
-                 WHERE id = ?",
-                [$qty, $qty, $now, $poolId],
-            );
+            if ($tenantId !== null) {
+                $query->where('tenant_id', $tenantId);
+            }
 
-            $releasedCount++;
+            if ($lastId !== null) {
+                $query->where('id', '>', $lastId);
+            }
 
-            $poolRow = $conn->table($poolsTable)->where('id', $poolId)->first();
-            if ($poolRow !== null) {
-                $poolKey = (string) $poolRow->pool_key;
-                $tenantId = is_string($poolRow->tenant_id) ? $poolRow->tenant_id : null;
-                $this->dispatchEvent(new CapacityReleased(
-                    claimId: (string) $row->id,
-                    poolKey: $poolKey,
-                    optionValue: (string) $row->option_value,
-                    quantity: $qty,
-                    reason: 'expired',
-                    tenantId: $tenantId,
-                ));
-                $this->dispatchPoolChanged(new PoolKey($poolKey, $tenantId), $poolId, (string) $row->option_value);
+            $expiredRows = $query->get();
+            if ($expiredRows->isEmpty()) {
+                break;
+            }
+
+            foreach ($expiredRows as $row) {
+                $claimId = (string) $row->id;
+                $lastId = $claimId;
+                $qty = max(1, (int) $row->quantity);
+                $poolId = (int) $row->pool_id;
+                $optionValue = (string) $row->option_value;
+
+                /** @var array{poolKey: string|null, tenantId: string|null}|null $releasedPool */
+                $releasedPool = $this->runInTransaction(function () use (
+                    $conn,
+                    $claimsTable,
+                    $poolsTable,
+                    $claimId,
+                    $poolId,
+                    $qty,
+                    $now,
+                ): ?array {
+                    $updated = $conn->table($claimsTable)
+                        ->where('id', $claimId)
+                        ->where('status', 'held')
+                        ->whereNotNull('active')
+                        ->where('expires_at', '<=', $now)
+                        ->update([
+                            'status' => 'released',
+                            'active' => null,
+                            'hold_token' => null,
+                            'released_at' => $now,
+                            'release_reason' => 'expired',
+                            'updated_at' => $now,
+                        ]);
+
+                    if ($updated !== 1) {
+                        return null;
+                    }
+
+                    $conn->update(
+                        "UPDATE {$poolsTable}
+                         SET held_count = CASE WHEN held_count >= ? THEN held_count - ? ELSE 0 END,
+                             updated_at = ?
+                         WHERE id = ?",
+                        [$qty, $qty, $now, $poolId],
+                    );
+
+                    $poolRow = $conn->table($poolsTable)->where('id', $poolId)->first();
+                    if ($poolRow === null) {
+                        return ['poolKey' => null, 'tenantId' => null];
+                    }
+
+                    return [
+                        'poolKey' => (string) $poolRow->pool_key,
+                        'tenantId' => is_string($poolRow->tenant_id) ? $poolRow->tenant_id : null,
+                    ];
+                }, $connName);
+
+                if ($releasedPool === null) {
+                    continue;
+                }
+
+                $releasedCount++;
+
+                if ($releasedPool['poolKey'] !== null) {
+                    $this->dispatchEvent(new CapacityReleased(
+                        claimId: $claimId,
+                        poolKey: $releasedPool['poolKey'],
+                        optionValue: $optionValue,
+                        quantity: $qty,
+                        reason: 'expired',
+                        tenantId: $releasedPool['tenantId'],
+                    ));
+                    $this->dispatchPoolChanged(
+                        new PoolKey($releasedPool['poolKey'], $releasedPool['tenantId']),
+                        $poolId,
+                        $optionValue,
+                    );
+                }
+            }
+
+            if ($expiredRows->count() < $effectiveBatchSize) {
+                break;
             }
         }
 
@@ -944,19 +1073,21 @@ final class DatabaseCapacityStore implements CapacityStoreContract
             return;
         }
 
+        $lowThreshold = $this->showRemainingBelow();
         $snapshot = CapacitySnapshot::fromCounts(
             capacity: $row->capacity !== null ? (int) $row->capacity : null,
             confirmed: (int) $row->confirmed_count,
             held: (int) $row->held_count,
             waitlisted: (int) $row->waitlist_count,
-            lowThreshold: $this->showRemainingBelow(),
+            lowThreshold: $lowThreshold,
         );
+        $publicSnapshot = $snapshot->toPublicArray($lowThreshold);
 
         $this->dispatchEvent(new CapacityChanged(
             poolKey: $pool->key,
             optionValue: $optionValue,
-            state: $snapshot->state->value,
-            remaining: $snapshot->remaining,
+            state: $publicSnapshot['state'],
+            remaining: $publicSnapshot['remaining'],
             tenantId: $pool->tenantId,
         ));
     }

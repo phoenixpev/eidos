@@ -8,6 +8,7 @@ use Carbon\CarbonImmutable;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
+use Eidos\Forms\Contracts\SchemaArchiveContract;
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\Exceptions\QuizAttemptException;
@@ -22,7 +23,6 @@ use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Http\Middleware\RunFormMiddleware;
 use Eidos\Forms\Http\Middleware\VerifyFormContextToken;
 use Eidos\Forms\Layouts\BlockBuilder;
-use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\QuestionPool;
 use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Layouts\Section;
@@ -44,7 +44,6 @@ use Eidos\Forms\Support\CapabilityAllowlistCollector;
 use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\ContextTokenPayload;
 use Eidos\Forms\Support\FormErrorCode;
-use Eidos\Forms\Support\SchemaHasher;
 use Eidos\Forms\Support\TenantContext;
 use Illuminate\Contracts\Auth\Access\Gate;
 use Illuminate\Contracts\Auth\Authenticatable;
@@ -65,6 +64,7 @@ final class QuizController
         private readonly RandomizerService $randomizer,
         private readonly Gate $gate,
         private readonly TenantContext $tenantContext,
+        private readonly ?SchemaArchiveContract $schemaArchive = null,
     ) {}
 
     public function storeAttempt(Request $request, string $formKey): JsonResponse
@@ -104,9 +104,11 @@ final class QuizController
         $authContext = $this->buildAuthContext($request, $form, $context);
         $schemaNodes = $form->resolvedSchema();
         $drawnQuestions = $this->collectDrawnQuestionPaths($schemaNodes, $authContext, $seed);
-        $schemaHash = $context->schemaHash !== null && $context->schemaHash !== ''
-            ? $context->schemaHash
-            : $this->computeSchemaHash($schemaNodes, $authContext);
+        $schemaArchive = $this->schemaArchive ?? $this->container->make(SchemaArchiveContract::class);
+        if (! $schemaArchive instanceof SchemaArchiveContract) {
+            throw new \RuntimeException('Unable to resolve '.SchemaArchiveContract::class.'.');
+        }
+        $schemaHash = $schemaArchive->ensure($form);
 
         try {
             $attempt = $this->quizService->startOrResumeAttempt(
@@ -626,7 +628,7 @@ final class QuizController
             }
 
             if ($node instanceof ContainerContract) {
-                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                $groupPrefix = $node->getPrefix();
                 $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
                     ? CapabilityAllowlistCollector::joinPath($prefix, $groupPrefix)
                     : $prefix;
@@ -726,7 +728,7 @@ final class QuizController
                     continue;
                 }
 
-                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                $groupPrefix = $node->getPrefix();
                 $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
                     ? CapabilityAllowlistCollector::joinPath($prefix, $groupPrefix)
                     : $prefix;
@@ -772,10 +774,6 @@ final class QuizController
 
     private function extractQuestionKey(FieldContract $field): ?QuestionKey
     {
-        if (! $field instanceof AbstractOptionField && ! $field instanceof MatrixField) {
-            return null;
-        }
-
         if ($field instanceof AbstractOptionField && ! $field->hasCorrectAnswer()) {
             $correctOptions = $field->getCorrectOptionValues();
             if ($correctOptions !== []) {
@@ -788,7 +786,14 @@ final class QuizController
             }
         }
 
-        return $field->toQuestionKey();
+        if (method_exists($field, 'toQuestionKey')) {
+            /** @var mixed $key */
+            $key = $field->toQuestionKey();
+
+            return $key instanceof QuestionKey ? $key : null;
+        }
+
+        return null;
     }
 
     private function resolveQuestionKind(FieldContract $field): string
@@ -835,20 +840,6 @@ final class QuizController
         }
 
         return $labels;
-    }
-
-    /**
-     * @param  list<NodeContract>  $nodes
-     * @param  array<string, mixed>  $authContext
-     */
-    private function computeSchemaHash(array $nodes, array $authContext): string
-    {
-        $serialized = array_map(
-            static fn (NodeContract $node): array => $node->toArray($authContext),
-            $nodes,
-        );
-
-        return SchemaHasher::hashCanonical($serialized);
     }
 
     private function resolveQuizConfig(AbstractForm $form): ?QuizConfig
