@@ -1,0 +1,46 @@
+parametersSchema:
+    formBuilder: structure([
+        manifestPath: schema(string(), nullable()),
+        checkFormulas: bool(),
+        staticFallback: bool(),
+        reportDeprecatedReferences: bool(),
+    ])
+
+parameters:
+    formBuilder:
+        manifestPath: %currentWorkingDirectory%/build/form-builder/phpstan-manifest.json
+        checkFormulas: true
+        staticFallback: false
+        reportDeprecatedReferences: true
+
+services:
+    -
+        class: Eidos\Forms\PHPStan\Manifest\ManifestRepository
+        arguments:
+            manifestPath: %formBuilder.manifestPath%
+    -
+        class: Eidos\Forms\PHPStan\Rules\FieldPathReferenceRule
+        arguments:
+            reportDeprecatedReferences: %formBuilder.reportDeprecatedReferences%
+            staticFallback: %formBuilder.staticFallback%
+        tags: [phpstan.rules.rule]
+    -
+        class: Eidos\Forms\PHPStan\Rules\FormulaReferenceRule
+        arguments:
+            checkFormulas: %formBuilder.checkFormulas%
+        tags: [phpstan.rules.rule]
+    -
+        class: Eidos\Forms\PHPStan\Rules\OperatorLiteralRule
+        tags: [phpstan.rules.rule]
+    -
+        class: Eidos\Forms\PHPStan\Rules\DtoHandleSignatureRule
+        tags: [phpstan.rules.rule]
+    -
+        class: Eidos\Forms\PHPStan\Rules\ManifestStaleRule
+        tags: [phpstan.rules.rule]
+    -
+        class: Eidos\Forms\PHPStan\Type\FormDtoReturnTypeExtension
+        tags: [phpstan.broker.dynamicMethodReturnTypeExtension]
+    -
+        class: Eidos\Forms\PHPStan\Type\TestableFormDtoReturnTypeExtension
+        tags: [phpstan.broker.dynamicMethodReturnTypeExtension]
