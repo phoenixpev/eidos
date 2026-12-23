@@ -1,5 +1,14 @@
 <script setup lang="ts">
 import { Head, router } from '@inertiajs/vue3';
+import {
+    DialogClose,
+    DialogContent,
+    DialogDescription,
+    DialogOverlay,
+    DialogPortal,
+    DialogRoot,
+    DialogTitle,
+} from 'reka-ui';
 import { computed, shallowRef } from 'vue';
 import FormRenderer from '../../../components/core/FormRenderer.vue';
 import FormHistoricalNotice from '../../../components/submissions/FormHistoricalNotice.vue';
@@ -13,6 +22,7 @@ import type { SubmissionViewPageProps } from '../../../types/submissions';
 const props = defineProps<SubmissionViewPageProps>();
 
 const withdrawing = shallowRef(false);
+const withdrawDialogOpen = shallowRef(false);
 const error = shallowRef<string | null>(null);
 
 const safeEditUrl = computed<string | null>(() =>
@@ -77,6 +87,7 @@ async function handleWithdraw(): Promise<void> {
             },
         });
         router.reload();
+        withdrawDialogOpen.value = false;
     } catch (cause) {
         error.value = cause instanceof FormHttpError ? cause.message : 'Unable to withdraw submission.';
     } finally {
@@ -110,7 +121,7 @@ async function handleWithdraw(): Promise<void> {
                     type="button"
                     :disabled="withdrawing"
                     class="rounded-[var(--radius-fb-input)] border border-fb-danger px-4 py-2 text-sm font-medium text-fb-danger fb-touch-target hover:bg-fb-danger/10 disabled:opacity-50"
-                    @click="handleWithdraw"
+                    @click="withdrawDialogOpen = true"
                 >
                     {{ withdrawing ? 'Withdrawing…' : 'Withdraw' }}
                 </button>
@@ -148,5 +159,45 @@ async function handleWithdraw(): Promise<void> {
             :documents="props.documents"
             read-only
         />
+
+        <DialogRoot
+            :open="withdrawDialogOpen"
+            @update:open="(v) => { if (!v && withdrawing) return; withdrawDialogOpen = v; }"
+        >
+            <DialogPortal>
+                <DialogOverlay class="fixed inset-0 z-50 bg-black/50 backdrop-blur-[1px]" />
+                <DialogContent
+                    class="fixed start-1/2 top-1/2 z-50 max-h-[calc(100vh-2rem)] w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-y-auto overscroll-contain rounded-[var(--radius-fb-card)] border border-fb-border bg-fb-surface p-6 text-start text-fb-foreground shadow-xl focus:outline-none rtl:translate-x-1/2"
+                    @escape-key-down="(event) => { if (withdrawing) event.preventDefault(); }"
+                    @pointer-down-outside="(event) => { if (withdrawing) event.preventDefault(); }"
+                >
+                    <DialogTitle class="text-base font-semibold text-fb-foreground">
+                        Withdraw submission?
+                    </DialogTitle>
+                    <DialogDescription class="mt-1.5 text-sm text-fb-muted">
+                        Withdrawing "{{ props.submission.reference }}" cancels review of this submission. This action cannot be undone.
+                    </DialogDescription>
+                    <div class="mt-5 flex justify-end gap-2">
+                        <DialogClose as-child>
+                            <button
+                                type="button"
+                                :disabled="withdrawing"
+                                class="rounded-[var(--radius-fb-input)] border border-fb-border px-3.5 py-2 text-sm font-medium fb-touch-target hover:bg-fb-surface-muted disabled:opacity-50"
+                            >
+                                Cancel
+                            </button>
+                        </DialogClose>
+                        <button
+                            type="button"
+                            :disabled="withdrawing"
+                            class="rounded-[var(--radius-fb-input)] bg-fb-danger px-3.5 py-2 text-sm font-medium text-fb-danger-foreground fb-touch-target hover:opacity-90 disabled:opacity-50"
+                            @click="handleWithdraw"
+                        >
+                            {{ withdrawing ? 'Withdrawing…' : 'Withdraw submission' }}
+                        </button>
+                    </div>
+                </DialogContent>
+            </DialogPortal>
+        </DialogRoot>
     </main>
 </template>

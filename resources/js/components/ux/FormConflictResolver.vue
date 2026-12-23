@@ -108,21 +108,33 @@ function rowAnchorId(path: string): string {
 }
 
 async function handleApply(): Promise<void> {
+    if (submitting) {
+        return;
+    }
     emit('apply');
     if (unresolved.length > 0) {
         await nextTick();
         errorSummaryRef.value?.focus();
     }
 }
+
+function handleSummaryLinkClick(event: MouseEvent, path: string): void {
+    event.preventDefault();
+    const row = document.getElementById(rowAnchorId(path));
+    const target = row?.querySelector<HTMLElement>('[role="radio"], input, button');
+    target?.focus();
+}
 </script>
 
 <template>
-    <DialogRoot :open="open" @update:open="(v) => { if (!v) emit('close'); }">
+    <DialogRoot :open="open" @update:open="(v) => { if (!v && !submitting) emit('close'); }">
         <DialogPortal :to="teleportTo">
             <DialogOverlay class="fixed inset-0 z-50 bg-black/50 backdrop-blur-[1px]" />
             <DialogContent
                 data-slot="conflict-resolver"
                 class="fixed start-1/2 top-1/2 z-50 max-h-[calc(100vh-2rem)] w-[calc(100vw-2rem)] max-w-2xl -translate-x-1/2 -translate-y-1/2 overflow-y-auto overscroll-contain rounded-[var(--radius-fb-card)] border border-fb-border bg-fb-surface p-5 text-start text-fb-foreground shadow-xl focus:outline-none sm:p-6 rtl:translate-x-1/2"
+                @escape-key-down="(event) => { if (submitting) event.preventDefault(); }"
+                @pointer-down-outside="(event) => { if (submitting) event.preventDefault(); }"
             >
                 <div class="space-y-4">
                     <div class="space-y-1">
@@ -189,7 +201,7 @@ async function handleApply(): Promise<void> {
                             tabindex="-1"
                             role="alert"
                             :aria-labelledby="errorTitleId"
-                            class="rounded-[var(--radius-fb-input)] border-2 border-fb-danger bg-fb-danger/5 p-3 text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-fb-danger"
+                            class="rounded-[var(--radius-fb-input)] border-2 border-fb-danger bg-fb-danger/5 p-3 text-sm focus:outline-none focus:ring-2 focus:ring-fb-danger"
                         >
                             <p :id="errorTitleId" class="font-semibold text-fb-foreground">
                                 Resolve all conflicts before resubmitting
@@ -198,7 +210,8 @@ async function handleApply(): Promise<void> {
                                 <li v-for="field in unresolved" :key="field.path">
                                     <a
                                         :href="`#${rowAnchorId(field.path)}`"
-                                        class="text-fb-danger underline underline-offset-4"
+                                        class="text-fb-danger underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-danger"
+                                        @click="handleSummaryLinkClick($event, field.path)"
                                     >
                                         {{ field.label }}
                                     </a>
@@ -322,7 +335,8 @@ async function handleApply(): Promise<void> {
                                     </div>
                                     <button
                                         type="button"
-                                        class="text-fb-primary underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
+                                        :aria-label="`Override ${field.label} to use ${choices[field.path] === 'theirs' ? 'mine' : 'theirs'}`"
+                                        class="fb-touch-target inline-flex items-center text-fb-primary underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
                                         @click="emit('choose', field.path, choices[field.path] === 'theirs' ? 'mine' : 'theirs')"
                                     >
                                         Override
@@ -348,12 +362,13 @@ async function handleApply(): Promise<void> {
                             <!-- Stays intentionally enabled so clicking reveals unresolved rows. -->
                             <button
                                 type="button"
+                                :disabled="submitting"
                                 :aria-busy="submitting ? 'true' : undefined"
                                 :class="
                                     cn(
                                         'fb-touch-target inline-flex items-center rounded-[var(--radius-fb-input)] px-4 py-2 text-sm font-medium focus-visible:outline-none focus-visible:ring-2',
                                         ACTION_VARIANT_CLASSES.primary,
-                                        submitting && 'opacity-70',
+                                        submitting && 'cursor-not-allowed opacity-70',
                                     )
                                 "
                                 @click="handleApply"

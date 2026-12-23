@@ -85,7 +85,7 @@ function formatRelative(iso: string): string {
                     <p class="font-medium text-fb-foreground">
                         {{ entry.label }}
                         <span v-if="entry.fromStatus && entry.toStatus && entry.fromStatus !== entry.toStatus" class="font-normal text-fb-muted">
-                            ({{ entry.fromStatus }} → {{ entry.toStatus }})
+                            ({{ entry.fromStatus }} <span aria-hidden="true" class="inline-block rtl:scale-x-[-1]">→</span><span class="sr-only">to</span> {{ entry.toStatus }})
                         </span>
                     </p>
                     <time

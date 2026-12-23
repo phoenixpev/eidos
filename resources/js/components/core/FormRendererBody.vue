@@ -38,6 +38,7 @@ import {
 import { useFieldSpotlight } from '../../composables/useFieldSpotlight';
 import { useFormBuilder } from '../../composables/useFormBuilder';
 import { useFormShortcuts } from '../../composables/useFormShortcuts';
+import { useTaskList } from '../../composables/useTaskList';
 import { cn } from '../../engine/cn';
 import { collectFieldNodes, isPlainObject } from '../../engine/path';
 import {
@@ -49,13 +50,16 @@ import {
 } from '../../engine/theme';
 import { DATA_SLOT, DEFAULT_BASE_HEADING_LEVEL } from '../../registry/constants';
 import type {
+    ContainerSchema,
     Density,
     FormBuilderEvents,
     FormOutlineSidebarConfig,
     FormSchema,
+    SchemaNode,
     ThemeConfig,
     ThemePreset,
 } from '../../types';
+import type { ResolvedTaskItem } from '../../types/ux';
 import ActionArea from '../actions/ActionArea.vue';
 import ConfirmModal from '../actions/ConfirmModal.vue';
 import FormBulkEdit from '../modes/FormBulkEdit.vue';
@@ -63,6 +67,7 @@ import FormComparisonView from '../modes/FormComparisonView.vue';
 import FormConversational from '../modes/FormConversational.vue';
 import FormFilterBar from '../modes/FormFilterBar.vue';
 import FormSplitPreview from '../modes/FormSplitPreview.vue';
+import FormTaskList from '../ux/FormTaskList.vue';
 import AutosaveBanner from './AutosaveBanner.vue';
 import AutosaveStatus from './AutosaveStatus.vue';
 import FormClosedView from './FormClosedView.vue';
@@ -628,6 +633,104 @@ function handleReauthRetryPopup(): void {
 }
 
 const isComparisonMode = computed<boolean>(() => props.schema.mode === 'comparison');
+
+const isTaskListMode = computed<boolean>(() => props.schema.mode === 'task_list');
+
+const requiredFieldPaths = computed<string[]>(() => {
+    if (!isTaskListMode.value) {
+        return [];
+    }
+    return collectFieldNodes(props.schema.schema)
+        .filter((field) => field.required)
+        .map((field) => field.path);
+});
+
+const taskList = useTaskList({
+    schema: () => (isTaskListMode.value ? (props.schema.taskList ?? null) : null),
+    values: () => runtime.values,
+    initialValues: () => runtime.initialValues.value,
+    requiredPaths: () => requiredFieldPaths.value,
+    errors: () => runtime.errors.value,
+    variables: () => runtime.computedVariables.value,
+    validateTask: async (_taskName, fieldPaths) => {
+        if (fieldPaths.length === 0) {
+            return true;
+        }
+        return runtime.validateFields(fieldPaths);
+    },
+});
+
+const taskContainerMap = computed<Map<string, ContainerSchema>>(() => {
+    const map = new Map<string, ContainerSchema>();
+    if (!isTaskListMode.value) {
+        return map;
+    }
+    const visit = (nodes: readonly SchemaNode[]): void => {
+        for (const node of nodes) {
+            if (node.nodeType !== 'container') {
+                continue;
+            }
+            if (node.component === 'task') {
+                map.set(node.name, node);
+            } else {
+                visit(node.children);
+            }
+        }
+    };
+    visit(props.schema.schema);
+    return map;
+});
+
+const activeTaskContainer = computed<ContainerSchema | null>(() => {
+    const name = taskList.activeTask.value;
+    if (!name) {
+        return null;
+    }
+    return taskContainerMap.value.get(name) ?? null;
+});
+
+const activeTaskNodes = computed<SchemaNode[]>(() => {
+    const task = activeTaskContainer.value;
+    if (!task) {
+        return [];
+    }
+    const pageName = taskList.activePage.value;
+    if (pageName) {
+        const matchedStep = task.children.find(
+            (child) => child.nodeType === 'container' && child.component === 'step' && child.name === pageName,
+        );
+        if (matchedStep) {
+            return [matchedStep];
+        }
+    }
+    return task.children;
+});
+
+const incompleteTaskItems = computed<ResolvedTaskItem[]>(() => {
+    const map = taskList.tasks.value;
+    return taskList.incompleteRequired.value
+        .map((name) => map[name])
+        .filter((item): item is ResolvedTaskItem => Boolean(item));
+});
+
+async function handleTaskSaveAndReturn(): Promise<void> {
+    const name = taskList.activeTask.value;
+    if (!name) {
+        return;
+    }
+    const ok = await taskList.markComplete(name, true);
+    if (ok) {
+        taskList.returnToHub();
+    }
+}
+
+function handleTaskListSubmit(): void {
+    const result = taskList.attemptSubmit();
+    if (!result.allowed) {
+        return;
+    }
+    handleFormSubmit(runtime);
+}
 
 const isViewOrComparisonMode = computed<boolean>(
     () => props.schema.mode === 'view' || props.schema.mode === 'comparison',
@@ -1397,6 +1500,82 @@ defineExpose({
                 v-if="runtime.botDetection?.enabled.value"
                 :bot="runtime.botDetection"
             />
+        </template>
+
+        <template v-else-if="isTaskListMode && taskList.enabled.value">
+            <AutosaveBanner />
+            <FormErrorSummary />
+
+            <div v-if="activeTaskContainer" class="space-y-5">
+                <div>
+                    <button
+                        type="button"
+                        class="fb-touch-target inline-flex items-center gap-1.5 text-sm font-medium text-fb-primary underline underline-offset-4 hover:opacity-80 focus-visible:rounded-[var(--radius-fb-input)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
+                        @click="taskList.returnToHub()"
+                    >
+                        <span aria-hidden="true" class="inline-block rtl:scale-x-[-1]">←</span>
+                        <span>Back to task list</span>
+                    </button>
+                </div>
+
+                <h2 class="text-lg font-semibold text-fb-foreground">
+                    {{ activeTaskContainer.label || activeTaskContainer.name }}
+                </h2>
+
+                <div :class="gridClasses">
+                    <FormNode
+                        v-for="node in activeTaskNodes"
+                        :key="node.path || node.name"
+                        :node="node"
+                    />
+                </div>
+
+                <div class="flex flex-wrap items-center gap-3 pt-2">
+                    <button
+                        type="button"
+                        :disabled="runtime.validating.value"
+                        :class="
+                            cn(
+                                'fb-touch-target inline-flex items-center justify-center rounded-[var(--radius-fb-input)] px-4 py-2 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:opacity-60',
+                                ACTION_VARIANT_CLASSES.primary,
+                            )
+                        "
+                        @click="handleTaskSaveAndReturn"
+                    >
+                        {{ runtime.validating.value ? 'Validating…' : 'Save and return to task list' }}
+                    </button>
+                    <button
+                        type="button"
+                        :class="
+                            cn(
+                                'fb-touch-target inline-flex items-center justify-center rounded-[var(--radius-fb-input)] px-4 py-2 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2',
+                                ACTION_VARIANT_CLASSES.ghost,
+                            )
+                        "
+                        @click="taskList.returnToHub()"
+                    >
+                        Return without completing
+                    </button>
+                </div>
+            </div>
+
+            <FormTaskList
+                v-else
+                :groups="taskList.groups.value"
+                :progress-summary="taskList.progressSummary.value"
+                :incomplete-tasks="incompleteTaskItems"
+                :submit-attempted="taskList.submitAttempted.value"
+                :submitting="runtime.submitting.value"
+                :drafts-enabled="props.schema.drafts?.enabled === true"
+                :show-progress-summary="props.schema.taskList?.showProgressSummary !== false"
+                :url-sync="props.schema.taskList?.urlSync !== false"
+                :announcement="taskList.announcement.value"
+                :base-heading-level="props.baseHeadingLevel"
+                @open="(name) => taskList.openTask(name)"
+                @submit="handleTaskListSubmit"
+            />
+
+            <AutosaveStatus />
         </template>
 
         <template v-else-if="props.schema.mode === 'multi_step'">

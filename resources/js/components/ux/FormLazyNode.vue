@@ -168,6 +168,7 @@ watch(
             disconnectObserver();
         }
     },
+    { flush: 'post' },
 );
 
 function handleExpandChange(nextOpen: boolean): void {

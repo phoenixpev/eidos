@@ -1,6 +1,7 @@
 import {
     computed,
-    onBeforeUnmount,
+    getCurrentScope,
+    onScopeDispose,
     shallowRef,
     toValue,
     type ComputedRef,
@@ -163,6 +164,9 @@ export function useSubmissionExport(
             return;
         }
 
+        if (activeAbort) {
+            activeAbort.abort();
+        }
         const controller = new AbortController();
         activeAbort = controller;
 
@@ -232,6 +236,9 @@ export function useSubmissionExport(
             return null;
         }
 
+        if (activeAbort) {
+            activeAbort.abort();
+        }
         const controller = new AbortController();
         activeAbort = controller;
 
@@ -252,6 +259,9 @@ export function useSubmissionExport(
                 const contentType = response.headers.get('content-type') ?? '';
                 if (!contentType.includes('application/json')) {
                     const blob = await response.blob();
+                    if (disposed || controller.signal.aborted) {
+                        return null;
+                    }
                     const fallback = `${toValue(formKeySource)}-export.${requestOptions.format}`;
                     const filename = extractFilenameFromHeader(
                         response.headers.get('content-disposition'),
@@ -317,9 +327,9 @@ export function useSubmissionExport(
         } finally {
             if (activeAbort === controller) {
                 activeAbort = null;
-            }
-            if (!disposed) {
-                submitting.value = false;
+                if (!disposed) {
+                    submitting.value = false;
+                }
             }
         }
     }
@@ -331,13 +341,15 @@ export function useSubmissionExport(
         announcement.value = '';
     }
 
-    onBeforeUnmount(() => {
-        disposed = true;
-        stopPolling();
-        if (typeof document !== 'undefined') {
-            document.removeEventListener('visibilitychange', handleVisibilityChange);
-        }
-    });
+    if (getCurrentScope()) {
+        onScopeDispose(() => {
+            disposed = true;
+            stopPolling();
+            if (typeof document !== 'undefined') {
+                document.removeEventListener('visibilitychange', handleVisibilityChange);
+            }
+        });
+    }
 
     return {
         exportStatus,

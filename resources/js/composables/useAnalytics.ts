@@ -87,6 +87,7 @@ export interface UseAnalyticsReturn {
     trackStepDropped: (stepName: string) => void;
     trackValidationFailed: (fieldPath: string, ruleName?: string) => void;
     trackSubmitAttempted: () => void;
+    trackFormSubmitted: () => void;
     trackExperimentExposed: (key: string, variant: string) => void;
     trackAbandoned: () => void;
     flush: (opts?: { useBeacon?: boolean }) => void;
@@ -114,6 +115,7 @@ export function useAnalytics(options: UseAnalyticsOptions): UseAnalyticsReturn {
     const exposedExperiments = new Set<string>();
     let formViewedSent = false;
     let formStartedSent = false;
+    let formSubmitted = false;
     let lastFocusedPath: string | undefined;
     let buffer: AnalyticsEventItem[] = [];
     let flushTimer: ReturnType<typeof setTimeout> | null = null;
@@ -153,7 +155,7 @@ export function useAnalytics(options: UseAnalyticsOptions): UseAnalyticsReturn {
         }
         const formKey = toValue(options.formKey);
         if (typeof formKey === 'string' && formKey.length > 0 && SAFE_IDENTIFIER_RE.test(formKey)) {
-            return sanitizeSameOriginUrl(`/${encodeURIComponent(formKey)}/telemetry`);
+            return sanitizeSameOriginUrl(`/_form-builder/${encodeURIComponent(formKey)}/telemetry`);
         }
         return null;
     }
@@ -397,6 +399,11 @@ export function useAnalytics(options: UseAnalyticsOptions): UseAnalyticsReturn {
         enqueue('submit_attempted');
     }
 
+    function trackFormSubmitted(): void {
+        formSubmitted = true;
+        flush({ useBeacon: false });
+    }
+
     function trackExperimentExposed(key: string, variant: string): void {
         const token = `${key}:${variant}`;
         if (exposedExperiments.has(token)) {
@@ -414,6 +421,9 @@ export function useAnalytics(options: UseAnalyticsOptions): UseAnalyticsReturn {
     }
 
     function trackAbandoned(): void {
+        if (formSubmitted) {
+            return;
+        }
         enqueue('form_abandoned', { fieldPath: lastFocusedPath });
         flush({ useBeacon: true });
     }
@@ -466,6 +476,7 @@ export function useAnalytics(options: UseAnalyticsOptions): UseAnalyticsReturn {
         trackStepDropped,
         trackValidationFailed,
         trackSubmitAttempted,
+        trackFormSubmitted,
         trackExperimentExposed,
         trackAbandoned,
         flush,

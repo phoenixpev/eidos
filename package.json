@@ -3,7 +3,10 @@
     "version": "0.3.0",
     "description": "Vue 3 + Inertia.js v2 + Reka UI v2 + Tailwind CSS v4 frontend engine for eidos/laravel-forms.",
     "type": "module",
-    "sideEffects": false,
+    "sideEffects": [
+        "./dist/embed/loader.js",
+        "./dist/embed/loader.cjs"
+    ],
     "license": "MIT",
     "files": [
         "dist",
@@ -39,6 +42,11 @@
             "types": "./dist/embed/customElement.d.ts",
             "import": "./dist/embed.js",
             "require": "./dist/embed.cjs"
+        },
+        "./embed/loader": {
+            "types": "./dist/embed/loader.d.ts",
+            "import": "./dist/embed/loader.js",
+            "require": "./dist/embed/loader.cjs"
         },
         "./testing": {
             "types": "./dist/testing/index.d.ts",
@@ -146,7 +154,7 @@
         "build": "pnpm --dir packages/form-builder-core exec vite build && vite build",
         "engine:registry": "node scripts/engine-registry.mjs",
         "typecheck": "vue-tsc --noEmit",
-        "test": "vitest run",
+        "test": "vitest run && pnpm --dir packages/form-builder-core test",
         "test:parity": "vitest run tests/Frontend/parity/parity.spec.ts",
         "test:fuzz": "vitest run --config vitest.fuzz.config.mjs",
         "test:e2e": "playwright test",

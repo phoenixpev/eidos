@@ -225,8 +225,8 @@ export function useFilterPresets(options: UseFilterPresetsOptions): UseFilterPre
         } finally {
             if (activeController === controller) {
                 activeController = null;
+                loading.value = false;
             }
-            loading.value = false;
         }
     }
 

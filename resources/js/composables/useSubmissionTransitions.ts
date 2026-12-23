@@ -1,6 +1,7 @@
 import {
     computed,
-    onBeforeUnmount,
+    getCurrentScope,
+    onScopeDispose,
     shallowRef,
     toValue,
     type ComputedRef,
@@ -133,10 +134,10 @@ export function useSubmissionTransitions(
         } finally {
             if (activeAbort === controller) {
                 activeAbort = null;
-            }
-            if (!disposed) {
-                processing.value = false;
-                activeTransition.value = null;
+                if (!disposed) {
+                    processing.value = false;
+                    activeTransition.value = null;
+                }
             }
         }
     }
@@ -146,13 +147,15 @@ export function useSubmissionTransitions(
         conflict.value = false;
     }
 
-    onBeforeUnmount(() => {
-        disposed = true;
-        if (activeAbort) {
-            activeAbort.abort();
-            activeAbort = null;
-        }
-    });
+    if (getCurrentScope()) {
+        onScopeDispose(() => {
+            disposed = true;
+            if (activeAbort) {
+                activeAbort.abort();
+                activeAbort = null;
+            }
+        });
+    }
 
     return {
         options,

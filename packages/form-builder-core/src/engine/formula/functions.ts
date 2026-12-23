@@ -48,7 +48,7 @@ const FUNCTION_META_LIST: readonly FormulaFunctionMeta[] = [
     { canonical: 'substr', minArgs: 2, maxArgs: 3, allowsWildcard: false, lazy: false },
     { canonical: 'format_number', minArgs: 1, maxArgs: 3, allowsWildcard: false, lazy: false },
     { canonical: 'format_date', minArgs: 1, maxArgs: 3, allowsWildcard: false, lazy: false },
-    { canonical: 'coalesce', minArgs: 1, maxArgs: null, allowsWildcard: false, lazy: true },
+    { canonical: 'coalesce', minArgs: 1, maxArgs: 32, allowsWildcard: false, lazy: true },
     { canonical: 'lookup', minArgs: 2, maxArgs: 3, allowsWildcard: false, lazy: false },
     { canonical: 'lookup_range', minArgs: 2, maxArgs: 3, allowsWildcard: false, lazy: false },
     { canonical: 'field', minArgs: 1, maxArgs: 1, allowsWildcard: true, lazy: false },

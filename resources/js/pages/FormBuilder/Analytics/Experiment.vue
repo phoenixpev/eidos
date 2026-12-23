@@ -20,9 +20,10 @@ const safeBackUrl = computed<string | null>(() =>
             <Link
                 v-if="safeBackUrl"
                 :href="safeBackUrl"
-                class="inline-flex items-center text-xs font-medium text-fb-primary underline-offset-4 fb-touch-target hover:underline"
+                class="inline-flex items-center gap-1 text-xs font-medium text-fb-primary underline-offset-4 fb-touch-target hover:underline"
             >
-                ← Back to analytics
+                <span aria-hidden="true" class="inline-block rtl:scale-x-[-1]">←</span>
+                <span>Back to analytics</span>
             </Link>
             <h1 class="text-2xl font-semibold">Experiment: {{ props.report.key }}</h1>
             <p class="font-mono text-xs text-fb-muted">

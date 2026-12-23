@@ -1,3 +1,10 @@
+import {
+    EMBED_MESSAGE_SOURCE,
+    EMBED_PROTOCOL_VERSION,
+    type EmbedMessage,
+    type EmbedMessageType,
+    type EmbedPayloads,
+} from '@eidos/form-builder-core/embed-protocol';
 import type { FormBuilderRuntime } from './runtime';
 import type {
     ActionableErrorPayload,
@@ -5,6 +12,14 @@ import type {
     FormSchema,
     OptionItem,
 } from './schema';
+
+export {
+    EMBED_MESSAGE_SOURCE,
+    EMBED_PROTOCOL_VERSION,
+    type EmbedMessage,
+    type EmbedMessageType,
+    type EmbedPayloads,
+};
 
 // ---------------------------------------------------------------------------
 // E11 §1 — Task-list mode
@@ -36,11 +51,11 @@ export interface TaskGroupSchema {
 
 export interface TaskDefinitionSchema {
     label: string;
-    hint?: string;
+    hint?: string | null;
     optional: boolean;
     dependsOn: string[];
-    availability?: ConditionAst;
-    visibleWhen?: ConditionAst;
+    availability?: ConditionAst | null;
+    visibleWhen?: ConditionAst | null;
     pages: string[];
     fieldPaths: string[];
     prerequisiteMessage?: string;
@@ -165,8 +180,10 @@ export interface DownstreamImpact {
 // ---------------------------------------------------------------------------
 
 export interface FormPrintConfig {
+    enabled?: boolean;
     blankUrl: string | null;
     label?: string;
+    public?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -174,40 +191,6 @@ export interface FormPrintConfig {
 // ---------------------------------------------------------------------------
 
 export type EmbedMode = 'iframe' | 'custom_element';
-
-export type EmbedMessageType =
-    | 'ready'
-    | 'resize'
-    | 'step-change'
-    | 'validation-failed'
-    | 'submit-success'
-    | 'submit-error'
-    | 'redirect'
-    | 'prefill'
-    | 'set-locale'
-    | 'request-resize';
-
-export interface EmbedPayloads {
-    ready: { title: string; locale: string };
-    resize: { height: number };
-    'step-change': { step: string; index: number };
-    'validation-failed': { count: number };
-    'submit-success': { reference?: string; receipt: boolean };
-    'submit-error': { code: string };
-    redirect: { url: string };
-    prefill: { values: Record<string, unknown> };
-    'set-locale': { locale: string };
-    'request-resize': Record<string, never>;
-}
-
-export interface EmbedMessage<T extends EmbedMessageType = EmbedMessageType> {
-    source: 'vendor-form-builder';
-    version: 1;
-    instance: string;
-    formKey: string;
-    type: T;
-    payload: EmbedPayloads[T];
-}
 
 export interface EmbedConfig {
     formKey: string;
@@ -221,6 +204,7 @@ export interface EmbedConfig {
 export interface EmbedSessionResponse {
     schema: FormSchemaWithUx;
     embedSession: string;
+    expiresAt?: string;
 }
 
 export interface EmbedBridgeOptions {
@@ -239,6 +223,7 @@ export interface BrandLogo {
     url: string;
     alt: string;
     height: number;
+    renderAs?: 'img';
 }
 
 export interface BrandingContrastPair {
@@ -283,6 +268,8 @@ export interface I18nSchema {
 }
 
 export interface LocaleDateFormat {
+    locale?: string;
+    dir?: TextDirection;
     dateStyle?: 'short' | 'medium' | 'long' | 'full';
     order?: string;
     separator?: string;
@@ -451,98 +438,6 @@ export interface AnalyticsConfig {
 export interface ExperimentExposure {
     key: string;
     variant: string;
-}
-
-export interface FieldMetricRuleCount {
-    rule: string;
-    count: number;
-}
-
-export interface FieldMetric {
-    path: string;
-    label: string;
-    sessions: number | null;
-    medianDwellMs: number | null;
-    p90DwellMs: number | null;
-    errorRate: number | null;
-    correctionRate: number | null;
-    changeRate: number | null;
-    blankOnSubmitRate: number | null;
-    abandonedHere: number | null;
-    topRules: FieldMetricRuleCount[];
-    suppressed: boolean;
-}
-
-export interface FunnelStep {
-    step: string;
-    label: string;
-    entered: number | null;
-    completed: number | null;
-    dropped: number | null;
-    dropRate: number | null;
-    medianMs: number | null;
-    suppressed: boolean;
-}
-
-export interface FormAnalyticsSummary {
-    views: number;
-    starts: number;
-    submissions: number;
-    completionRate: number | null;
-    medianCompletionMs: number | null;
-}
-
-export interface FormAnalyticsReport {
-    formKey: string;
-    version: number;
-    from: string;
-    to: string;
-    summary: FormAnalyticsSummary;
-    fields: FieldMetric[];
-    funnel: FunnelStep[];
-    variants?: string[];
-    exportCsvUrl?: string | null;
-    mergedVersions?: boolean;
-}
-
-export interface ExperimentVariantMetrics {
-    variant: string;
-    views: number;
-    starts: number;
-    submissions: number;
-    completionRate: number | null;
-    ci95: [number, number] | null;
-    medianCompletionMs: number | null;
-}
-
-export interface ExperimentComparison {
-    metric: 'completion' | 'median_time';
-    control: string;
-    treatment: string;
-    diff: number | null;
-    ci95: [number, number] | null;
-    pValue: number | null;
-    significant: boolean;
-    warnings: string[];
-}
-
-export interface ExperimentReport {
-    key: string;
-    formKey: string;
-    variants: ExperimentVariantMetrics[];
-    comparisons: ExperimentComparison[];
-    funnelByVariant: Record<string, FunnelStep[]>;
-    srm: {
-        pValue: number;
-        mismatch: boolean;
-    };
-    fieldErrorDeltas?: Array<{
-        path: string;
-        label: string;
-        controlRate: number | null;
-        treatmentRate: number | null;
-        delta: number | null;
-    }>;
 }
 
 // ---------------------------------------------------------------------------

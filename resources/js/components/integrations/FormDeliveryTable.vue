@@ -63,7 +63,10 @@ function statusChipClasses(status: DeliverySummary['status']): string {
         </span>
 
         <div class="overflow-x-auto rounded-[var(--radius-fb-card)] border border-fb-border-subtle bg-fb-surface">
-            <table class="min-w-full border-collapse text-start text-sm text-fb-foreground">
+            <table
+                :aria-busy="props.loading ? 'true' : undefined"
+                class="min-w-full border-collapse text-start text-sm text-fb-foreground"
+            >
                 <caption class="sr-only">{{ props.caption }}</caption>
                 <thead class="border-b border-fb-border-subtle bg-fb-surface-muted text-xs font-semibold uppercase tracking-wide text-fb-muted">
                     <tr>
@@ -98,7 +101,7 @@ function statusChipClasses(status: DeliverySummary['status']): string {
                             :key="row.id"
                             class="hover:bg-fb-surface-muted/40"
                         >
-                            <td class="px-4 py-3 font-medium">
+                            <th scope="row" class="px-4 py-3 text-start font-medium">
                                 <button
                                     type="button"
                                     class="inline-flex items-center text-fb-primary underline-offset-4 fb-touch-target hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
@@ -106,7 +109,7 @@ function statusChipClasses(status: DeliverySummary['status']): string {
                                 >
                                     {{ row.endpointKey }}
                                 </button>
-                            </td>
+                            </th>
                             <td class="px-4 py-3 text-xs text-fb-muted">{{ row.driver }}</td>
                             <td class="px-4 py-3 text-xs">{{ row.event }}</td>
                             <td class="px-4 py-3 font-mono text-xs tabular-nums">

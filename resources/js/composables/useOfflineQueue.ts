@@ -1,11 +1,13 @@
 import {
     computed,
-    onBeforeUnmount,
+    getCurrentScope,
     onMounted,
+    onScopeDispose,
     shallowRef,
     type ComputedRef,
     type Ref,
 } from 'vue';
+import { setByPathMutable } from '../engine/path';
 import {
     buildOfflineFilePlaceholder,
     buildOutboxExportBundle,
@@ -85,10 +87,7 @@ const PENDING_STATUSES = new Set<OfflineQueueItem['status']>([
 ]);
 
 function setNestedValue(target: Record<string, unknown>, path: string, value: unknown): void {
-    if (path === '__proto__' || path === 'constructor' || path === 'prototype') {
-        return;
-    }
-    target[path] = value;
+    setByPathMutable(target, path, value);
 }
 
 function triggerDownload(blob: Blob, filename: string): void {
@@ -220,76 +219,85 @@ export function useOfflineQueue(options: UseOfflineQueueOptions = {}): UseOfflin
             const fileIds: string[] = [];
             let totalBytes = 0;
 
-            for (const entry of input.files ?? []) {
-                const bytes = await entry.file.arrayBuffer();
-                totalBytes += bytes.byteLength;
-                if (
-                    typeof input.maxUploadBytes === 'number' &&
-                    input.maxUploadBytes > 0 &&
-                    totalBytes > input.maxUploadBytes
-                ) {
-                    throw new Error('Queued attachments exceed the maximum allowed offline upload size.');
+            try {
+                for (const entry of input.files ?? []) {
+                    const bytes = await entry.file.arrayBuffer();
+                    totalBytes += bytes.byteLength;
+                    if (
+                        typeof input.maxUploadBytes === 'number' &&
+                        input.maxUploadBytes > 0 &&
+                        totalBytes > input.maxUploadBytes
+                    ) {
+                        throw new Error('Queued attachments exceed the maximum allowed offline upload size.');
+                    }
+
+                    const localFileId = entry.localFileId ?? generateUlid();
+                    const sha256 = await sha256Hex(bytes);
+                    const fileRecord = await prepareFileRecordForStorage(
+                        db,
+                        input.ownerKey,
+                        {
+                            localFileId,
+                            clientItemId,
+                            formKey: input.formKey,
+                            field: entry.field,
+                            name: entry.file.name || 'upload.bin',
+                            type: entry.file.type || 'application/octet-stream',
+                            size: bytes.byteLength,
+                            sha256,
+                            uploadEndpoint: entry.uploadEndpoint,
+                            bytes,
+                            uploadedToken: null,
+                        },
+                        encryptAtRest,
+                    );
+                    await putOutboxFile(db, fileRecord);
+                    fileIds.push(localFileId);
+                    setNestedValue(valuesCopy, entry.field, buildOfflineFilePlaceholder(localFileId));
                 }
 
-                const localFileId = entry.localFileId ?? generateUlid();
-                const sha256 = await sha256Hex(bytes);
-                const fileRecord = await prepareFileRecordForStorage(
-                    db,
-                    input.ownerKey,
-                    {
-                        localFileId,
-                        clientItemId,
-                        formKey: input.formKey,
-                        field: entry.field,
-                        name: entry.file.name || 'upload.bin',
-                        type: entry.file.type || 'application/octet-stream',
-                        size: bytes.byteLength,
-                        sha256,
-                        uploadEndpoint: entry.uploadEndpoint,
-                        bytes,
-                        uploadedToken: null,
-                    },
-                    encryptAtRest,
-                );
-                await putOutboxFile(db, fileRecord);
-                fileIds.push(localFileId);
-                setNestedValue(valuesCopy, entry.field, buildOfflineFilePlaceholder(localFileId));
+                const rawItem: OfflineQueueItem = {
+                    clientItemId,
+                    formKey: input.formKey,
+                    formLabel: input.formLabel,
+                    ownerKey: input.ownerKey,
+                    idempotencyKey: input.idempotencyKey ?? clientItemId,
+                    contextToken: input.contextToken,
+                    offlineUntil: input.offlineUntil,
+                    formVersion: input.formVersion,
+                    schemaHash: input.schemaHash,
+                    values: valuesCopy,
+                    fileIds,
+                    status: 'queued',
+                    attempts: 0,
+                    nextAttemptAt: null,
+                    lastError: null,
+                    localReference: generateLocalReference(),
+                    serverReference: null,
+                    capturedAt: nowIso,
+                    updatedAt: nowIso,
+                    endpoint: input.endpoint,
+                    sessionEndpoint: input.sessionEndpoint ?? options.sessionEndpoint,
+                };
+
+                const persisted = await encryptItemForStorage(db, rawItem, encryptAtRest);
+                await putOutboxItem(db, persisted);
+                await refresh();
+                await registerBackgroundSync(syncTag);
+
+                return {
+                    ...persisted,
+                    values: {},
+                    contextToken: '',
+                };
+            } catch (cause) {
+                if (fileIds.length > 0) {
+                    await deleteOutboxFilesForItem(db, { clientItemId, fileIds }).catch(() => {
+                        // Best-effort cleanup of orphaned attachment blobs.
+                    });
+                }
+                throw cause;
             }
-
-            const rawItem: OfflineQueueItem = {
-                clientItemId,
-                formKey: input.formKey,
-                formLabel: input.formLabel,
-                ownerKey: input.ownerKey,
-                idempotencyKey: input.idempotencyKey ?? clientItemId,
-                contextToken: input.contextToken,
-                offlineUntil: input.offlineUntil,
-                formVersion: input.formVersion,
-                schemaHash: input.schemaHash,
-                values: valuesCopy,
-                fileIds,
-                status: 'queued',
-                attempts: 0,
-                nextAttemptAt: null,
-                lastError: null,
-                localReference: generateLocalReference(),
-                serverReference: null,
-                capturedAt: nowIso,
-                updatedAt: nowIso,
-                endpoint: input.endpoint,
-                sessionEndpoint: input.sessionEndpoint ?? options.sessionEndpoint,
-            };
-
-            const persisted = await encryptItemForStorage(db, rawItem, encryptAtRest);
-            await putOutboxItem(db, persisted);
-            await refresh();
-            await registerBackgroundSync(syncTag);
-
-            return {
-                ...persisted,
-                values: {},
-                contextToken: '',
-            };
         } finally {
             db.close();
         }
@@ -503,23 +511,25 @@ export function useOfflineQueue(options: UseOfflineQueueOptions = {}): UseOfflin
         }
     });
 
-    onBeforeUnmount(() => {
-        disposed = true;
-        clearBackoffTimer();
-        if (activeAbort) {
-            activeAbort.abort();
-            activeAbort = null;
-        }
-        if (typeof window !== 'undefined') {
-            window.removeEventListener('online', handleOnline);
-        }
-        if (typeof document !== 'undefined') {
-            document.removeEventListener('visibilitychange', handleVisibilityChange);
-        }
-        if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
-            navigator.serviceWorker.removeEventListener('message', handleServiceWorkerMessage);
-        }
-    });
+    if (getCurrentScope()) {
+        onScopeDispose(() => {
+            disposed = true;
+            clearBackoffTimer();
+            if (activeAbort) {
+                activeAbort.abort();
+                activeAbort = null;
+            }
+            if (typeof window !== 'undefined') {
+                window.removeEventListener('online', handleOnline);
+            }
+            if (typeof document !== 'undefined') {
+                document.removeEventListener('visibilitychange', handleVisibilityChange);
+            }
+            if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+                navigator.serviceWorker.removeEventListener('message', handleServiceWorkerMessage);
+            }
+        });
+    }
 
     return {
         items,

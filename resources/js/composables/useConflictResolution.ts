@@ -231,8 +231,8 @@ export function useConflictResolution(
         } finally {
             if (activeController === controller) {
                 activeController = null;
+                loading.value = false;
             }
-            loading.value = false;
         }
     }
 
@@ -265,7 +265,7 @@ export function useConflictResolution(
 
     async function apply(): Promise<ConflictApplyResult> {
         const current = conflict.value;
-        if (!current) {
+        if (!current || submitting.value) {
             return { ok: false, unresolved: [] };
         }
 
