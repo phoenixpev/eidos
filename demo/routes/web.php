@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Http\Controllers\DemoController;
+use App\Http\Controllers\DemoWave4FController;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/', [DemoController::class, 'home'])->name('demo.home');
@@ -42,4 +43,30 @@ Route::prefix('demo')->name('demo.')->group(static function (): void {
 
     Route::get('/plugins', [DemoController::class, 'plugins'])->name('plugins');
     Route::post('/plugins', [DemoController::class, 'submitPlugins'])->name('plugins.submit');
+
+    // Wave 4F showcases
+    Route::get('/task-list', [DemoWave4FController::class, 'taskList'])->name('task-list');
+    Route::post('/task-list', [DemoWave4FController::class, 'submitTaskList'])->name('task-list.submit');
+
+    Route::get('/embed', [DemoWave4FController::class, 'embed'])->name('embed');
+    Route::post('/embed', [DemoWave4FController::class, 'submitEmbed'])->name('embed.submit');
+
+    Route::get('/branding', [DemoWave4FController::class, 'branding'])->name('branding');
+    Route::post('/branding', [DemoWave4FController::class, 'submitBranding'])->name('branding.submit');
+
+    Route::get('/i18n', [DemoWave4FController::class, 'i18n'])->name('i18n');
+    Route::post('/i18n', [DemoWave4FController::class, 'submitI18n'])->name('i18n.submit');
+
+    Route::get('/headless', [DemoWave4FController::class, 'headless'])->name('headless');
+    Route::post('/headless', [DemoWave4FController::class, 'submitHeadless'])->name('headless.submit');
+
+    Route::get('/analytics', [DemoWave4FController::class, 'analytics'])->name('analytics');
+
+    Route::get('/dev-tooling', [DemoWave4FController::class, 'devTooling'])->name('dev-tooling');
+    Route::post('/dev-tooling', [DemoWave4FController::class, 'submitDevTooling'])->name('dev-tooling.submit');
+
+    Route::get('/ai-assist', [DemoWave4FController::class, 'aiAssist'])->name('ai-assist');
+    Route::post('/ai-assist', [DemoWave4FController::class, 'submitAiAssist'])->name('ai-assist.submit');
+
+    Route::get('/inbox', [DemoWave4FController::class, 'inbox'])->name('inbox');
 });

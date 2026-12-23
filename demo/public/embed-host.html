@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="referrer" content="no-referrer">
+    <title>Eidos Forms — Local Same-Origin Embed Host</title>
+    <style>
+        :root {
+            color-scheme: light dark;
+            font-family: system-ui, -apple-system, sans-serif;
+        }
+        body {
+            margin: 0;
+            padding: 1.5rem;
+            background: #f8fafc;
+            color: #0f172a;
+        }
+        main {
+            max-width: 720px;
+            margin: 0 auto;
+        }
+        .card {
+            background: #ffffff;
+            border: 1px solid #cbd5e1;
+            border-radius: 0.75rem;
+            padding: 1.25rem;
+            margin-bottom: 1rem;
+        }
+        .status {
+            font-size: 0.875rem;
+            color: #334155;
+            margin: 0.5rem 0 0;
+        }
+        iframe {
+            width: 100%;
+            min-height: 460px;
+            border: 1px solid #cbd5e1;
+            border-radius: 0.5rem;
+            background: #ffffff;
+        }
+        pre {
+            margin: 0;
+            font-size: 0.75rem;
+            overflow-x: auto;
+            white-space: pre-wrap;
+            word-break: break-word;
+            color: #1e293b;
+        }
+    </style>
+</head>
+<body>
+    <main>
+        <section class="card">
+            <h1>Local Same-Origin Embed Host</h1>
+            <p>
+                Simulates a host application embedding <code>embed-contact-form</code> with exact
+                <code>origin</code>, <code>source</code>, and <code>instance</code> verification.
+            </p>
+            <p id="embed-status" class="status" role="status" aria-live="polite">
+                Initializing local embed frame…
+            </p>
+        </section>
+
+        <section class="card">
+            <!-- Same-origin sandbox required for local session + form demo; never allow top navigation. -->
+            <iframe
+                id="fb-demo-iframe"
+                title="Embedded contact form"
+                referrerpolicy="no-referrer"
+                sandbox="allow-scripts allow-forms allow-same-origin"
+            ></iframe>
+        </section>
+
+        <section class="card">
+            <h2>Verified postMessage Log</h2>
+            <pre id="embed-log">Waiting for messages from the embedded frame…</pre>
+        </section>
+    </main>
+
+    <script>
+        (function () {
+            'use strict';
+
+            var iframe = document.getElementById('fb-demo-iframe');
+            var statusEl = document.getElementById('embed-status');
+            var logEl = document.getElementById('embed-log');
+
+            if (!iframe || !statusEl || !logEl) {
+                return;
+            }
+
+            var targetOrigin = window.location.origin;
+            var params = new URLSearchParams(window.location.search);
+            var rawFormKey = params.get('form') || 'embed-contact-form';
+            var formKey = /^[A-Za-z0-9_-]{1,80}$/.test(rawFormKey) ? rawFormKey : 'embed-contact-form';
+            var rawInstance = params.get('instance') || 'demo-host-1';
+            var instanceId = /^[A-Za-z0-9_-]{1,64}$/.test(rawInstance) ? rawInstance : 'demo-host-1';
+            var rawLocale = params.get('locale') || 'en';
+            var locale = /^[a-z]{2}(?:-[A-Z]{2})?$/.test(rawLocale) ? rawLocale : 'en';
+
+            var embedUrl = new URL(
+                '/_form-builder/' + encodeURIComponent(formKey) + '/embed',
+                targetOrigin,
+            );
+            embedUrl.searchParams.set('origin', targetOrigin);
+            embedUrl.searchParams.set('instance', instanceId);
+            embedUrl.searchParams.set('locale', locale);
+
+            var events = [];
+
+            function appendLog(label, payload) {
+                var timestamp = new Date().toISOString();
+                var entry = '[' + timestamp + '] ' + label + ' ' + JSON.stringify(payload);
+                events.push(entry);
+                if (events.length > 25) {
+                    events.shift();
+                }
+                logEl.textContent = events.join('\n');
+            }
+
+            window.addEventListener('message', function (event) {
+                if (event.origin !== targetOrigin) {
+                    return;
+                }
+                if (event.source !== iframe.contentWindow) {
+                    return;
+                }
+                var data = event.data;
+                if (!data || typeof data !== 'object') {
+                    return;
+                }
+                if (data.instance !== instanceId) {
+                    return;
+                }
+
+                var messageType = typeof data.type === 'string' ? data.type : 'unknown';
+                appendLog(messageType, {
+                    origin: event.origin,
+                    instance: data.instance,
+                    height: typeof data.height === 'number' ? data.height : undefined,
+                });
+
+                if (
+                    (messageType === 'fb:resize' || messageType === 'fb:height') &&
+                    typeof data.height === 'number' &&
+                    Number.isFinite(data.height) &&
+                    data.height >= 200 &&
+                    data.height <= 4000
+                ) {
+                    iframe.style.height = Math.round(data.height) + 'px';
+                } else if (messageType === 'fb:ready') {
+                    statusEl.textContent = 'Connected to embedded form (' + formKey + ').';
+                } else if (messageType === 'fb:submitted') {
+                    statusEl.textContent = 'Embedded form submitted cleanly.';
+                } else if (messageType === 'fb:error') {
+                    statusEl.textContent = 'Embedded form reported an error.';
+                }
+            });
+
+            iframe.src = embedUrl.toString();
+            statusEl.textContent = 'Loading ' + embedUrl.pathname + ' for origin ' + targetOrigin + '…';
+        })();
+    </script>
+</body>
+</html>
