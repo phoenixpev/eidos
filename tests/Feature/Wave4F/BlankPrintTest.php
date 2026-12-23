@@ -24,6 +24,7 @@ use Eidos\Forms\Print\BlankPrintRenderer;
 use Eidos\Forms\Print\NumberingStyle;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\URL;
 
 final class W4FBlankPrintSvgForm extends AbstractForm
 {
@@ -51,7 +52,7 @@ final class W4FBlankPrintSvgForm extends AbstractForm
     public function schema(): array
     {
         return [
-            Section::make('applicant', 'Applicant')->schema([
+            Section::make('Applicant', 'applicant')->schema([
                 TextInput::make('full_name')->label('Full name'),
                 HiddenInput::make('csrf_like'),
                 RadioGroup::make('employed')->label('Employed?')->options(['yes' => 'Yes', 'no' => 'No']),
@@ -231,14 +232,14 @@ it('serves guest public blank print URLs bypassing form auth middleware and reje
     $badFormatUrl = $renderer->signedUrl($form, now()->addMinutes(10), 'html', guest: true);
     expect($badFormatUrl)->toContain('format=html');
 
-    $badFormatSigned = Illuminate\Support\Facades\URL::temporarySignedRoute('form-builder.print.blank', now()->addMinutes(10), [
+    $badFormatSigned = URL::temporarySignedRoute('form-builder.print.blank', now()->addMinutes(10), [
         'formKey' => $form->id(),
         'format' => 'docx',
         'guest' => '1',
     ]);
     $this->get($badFormatSigned)->assertStatus(422);
 
-    $badLocaleSigned = Illuminate\Support\Facades\URL::temporarySignedRoute('form-builder.print.blank', now()->addMinutes(10), [
+    $badLocaleSigned = URL::temporarySignedRoute('form-builder.print.blank', now()->addMinutes(10), [
         'formKey' => $form->id(),
         'format' => 'html',
         'locale' => '../etc',

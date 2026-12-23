@@ -165,6 +165,7 @@ it('serves tenant-overridden locale overlays with RTL direction, ETag/304, struc
         ->assertStatus(304);
 
     // Mismatched structure hash -> 409 structure_mismatch.
+    $this->flushHeaders();
     $this->actingAs($user)
         ->withHeader('X-Tenant-Id', 'tenant-a')
         ->withHeader('X-Form-Context-Token', $tokenA)
@@ -174,6 +175,7 @@ it('serves tenant-overridden locale overlays with RTL direction, ETag/304, struc
         ->assertJsonPath('code', 'structure_mismatch');
 
     // RTL locale returns dir=rtl.
+    $this->flushHeaders();
     $this->actingAs($user)
         ->withHeader('X-Tenant-Id', 'tenant-a')
         ->withHeader('X-Form-Context-Token', $tokenA)
@@ -182,6 +184,7 @@ it('serves tenant-overridden locale overlays with RTL direction, ETag/304, struc
         ->assertJsonPath('dir', 'rtl');
 
     // Unavailable locale -> 404 locale_not_available.
+    $this->flushHeaders();
     $this->actingAs($user)
         ->withHeader('X-Tenant-Id', 'tenant-a')
         ->withHeader('X-Form-Context-Token', $tokenA)
