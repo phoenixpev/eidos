@@ -1,0 +1,37 @@
+{
+    "name": "@eidos/form-builder-core",
+    "version": "0.3.0",
+    "description": "Framework-free, DOM-free core engine for eidos/laravel-forms.",
+    "type": "module",
+    "sideEffects": false,
+    "license": "MIT",
+    "files": [
+        "dist"
+    ],
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "import": "./dist/index.js",
+            "require": "./dist/index.cjs"
+        },
+        "./browser": {
+            "types": "./dist/browser/index.d.ts",
+            "import": "./dist/browser/index.js",
+            "require": "./dist/browser/index.cjs"
+        },
+        "./testing": {
+            "types": "./dist/testing/index.d.ts",
+            "import": "./dist/testing/index.js",
+            "require": "./dist/testing/index.cjs"
+        },
+        "./embed-protocol": {
+            "types": "./dist/embed-protocol/index.d.ts",
+            "import": "./dist/embed-protocol/index.js",
+            "require": "./dist/embed-protocol/index.cjs"
+        }
+    },
+    "scripts": {
+        "build": "vite build",
+        "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.browser.json --noEmit"
+    }
+}

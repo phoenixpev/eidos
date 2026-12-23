@@ -2,7 +2,7 @@
 import type { Component, ComputedRef, InjectionKey, Slots } from 'vue';
 import { evaluateCondition } from '../../engine/evaluateCondition';
 import { createRegistry } from '../../registry/createRegistry';
-import type { FormBuilderRegistry, FormBuilderRuntime, ThemeConfig } from '../../types';
+import type { FormBuilderRegistry, FormBuilderRuntime, MapAdapter, ThemeConfig } from '../../types';
 
 export const FORM_SLOTS_KEY: InjectionKey<Slots> = Symbol('eidos:form-builder:slots');
 
@@ -24,6 +24,7 @@ export interface RegistryOverrideInput {
     display?: Record<string, Component>;
     layouts?: Record<string, Component>;
     actions?: Record<string, Component>;
+    mapAdapters?: Record<string, MapAdapter>;
     theme?: Partial<ThemeConfig>;
 }
 
@@ -37,6 +38,7 @@ export function createMergedRegistry(
         Boolean(overrides.display && Object.keys(overrides.display).length > 0) ||
         Boolean(overrides.layouts && Object.keys(overrides.layouts).length > 0) ||
         Boolean(overrides.actions && Object.keys(overrides.actions).length > 0) ||
+        Boolean(overrides.mapAdapters && Object.keys(overrides.mapAdapters).length > 0) ||
         Boolean(overrides.theme);
 
     if (!hasOverrides) {
@@ -92,6 +94,11 @@ export function createMergedRegistry(
     if (overrides.actions) {
         for (const [key, comp] of Object.entries(overrides.actions)) {
             merged.registerAction(key, comp);
+        }
+    }
+    if (overrides.mapAdapters) {
+        for (const [key, adapter] of Object.entries(overrides.mapAdapters)) {
+            merged.registerMapAdapter(key, adapter);
         }
     }
 
@@ -171,6 +178,7 @@ const props = defineProps<{
     display?: Record<string, Component>;
     layouts?: Record<string, Component>;
     actions?: Record<string, Component>;
+    mapAdapters?: Record<string, MapAdapter>;
     theme?: Partial<ThemeConfig>;
     baseHeadingLevel?: number;
     referenceUpdatedAt?: string | null;
@@ -187,6 +195,7 @@ const mergedRegistry = createMergedRegistry(parentRegistry, {
     display: props.display,
     layouts: props.layouts,
     actions: props.actions,
+    mapAdapters: props.mapAdapters,
     theme: props.theme,
 });
 

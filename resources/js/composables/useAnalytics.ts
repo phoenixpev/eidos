@@ -402,9 +402,14 @@ export function useAnalytics(options: UseAnalyticsOptions): UseAnalyticsReturn {
         if (exposedExperiments.has(token)) {
             return;
         }
-        if (enqueue('experiment_exposed', { ruleName: sanitizeIdentifier(`${key}.${variant}`) })) {
+        const safeKey = sanitizeIdentifier(key, 255);
+        const safeVariant = sanitizeIdentifier(variant, 128);
+        if (!safeKey || !safeVariant) {
+            return;
+        }
+        if (enqueue('experiment_exposed', { fieldPath: safeKey, ruleName: safeVariant })) {
             exposedExperiments.add(token);
-            options.emitEvent?.('experiment-exposed', { key, variant });
+            options.emitEvent?.('experiment-exposed', { key: safeKey, variant: safeVariant });
         }
     }
 

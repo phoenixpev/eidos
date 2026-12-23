@@ -460,3 +460,36 @@ export { default as YearPickerField } from './components/fields/YearPickerField.
 export { default as WeekPickerField } from './components/fields/WeekPickerField.vue';
 export { default as UnitNumberField } from './components/fields/UnitNumberField.vue';
 export { default as MorphToSelectField } from './components/fields/MorphToSelectField.vue';
+
+// Wave 4F UX & AI composables
+export * from './composables/useAiSuggestions';
+export * from './composables/useAiExtraction';
+export * from './composables/useTaskList';
+export * from './composables/useReturnToReview';
+export * from './composables/useDownstreamWarning';
+export * from './composables/useEmbedBridge';
+export * from './composables/useBranding';
+export * from './composables/useLocale';
+export * from './composables/useConflictResolution';
+export * from './composables/useFilterPresets';
+export * from './composables/useAnalytics';
+
+// Wave 4F AI components
+export { default as FormAiSuggestion } from './components/ai/FormAiSuggestion.vue';
+export { default as FormAiReviewDialog } from './components/ai/FormAiReviewDialog.vue';
+export { default as FormAiConsentNotice } from './components/ai/FormAiConsentNotice.vue';
+
+// Wave 4F UX components
+export { default as FormTaskList } from './components/ux/FormTaskList.vue';
+export { default as FormTaskListItem } from './components/ux/FormTaskListItem.vue';
+export { default as FormTaskStatusTag } from './components/ux/FormTaskStatusTag.vue';
+export { default as FormTaskCheckAnswers } from './components/ux/FormTaskCheckAnswers.vue';
+export { default as FormTaskCompletionQuestion } from './components/ux/FormTaskCompletionQuestion.vue';
+export { default as FormReviewSummary } from './components/ux/FormReviewSummary.vue';
+export { default as FormDownstreamClearDialog } from './components/ux/FormDownstreamClearDialog.vue';
+export { default as FormBlankPrintButton } from './components/ux/FormBlankPrintButton.vue';
+export { default as FormBrandLogo } from './components/ux/FormBrandLogo.vue';
+export { default as FormLocaleSwitcher } from './components/ux/FormLocaleSwitcher.vue';
+export { default as FormConflictResolver } from './components/ux/FormConflictResolver.vue';
+export { default as FormFilterPresets } from './components/ux/FormFilterPresets.vue';
+export { default as FormLazyNode } from './components/ux/FormLazyNode.vue';
