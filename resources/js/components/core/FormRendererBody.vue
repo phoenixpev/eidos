@@ -948,6 +948,17 @@ defineExpose({
 
             <AutosaveBanner />
 
+            <span
+                v-if="runtime.quiz"
+                data-slot="quiz-live-status"
+                class="sr-only"
+                role="status"
+                aria-live="polite"
+                aria-atomic="true"
+            >
+                {{ runtime.quiz.liveAnnouncement.value }}
+            </span>
+
             <FormTimerStart
                 v-if="showTimerStartGate && timerSpec"
                 :spec="timerSpec"
@@ -982,6 +993,7 @@ defineExpose({
                     :timer="activeStepTimer"
                     :remaining-ms="runtime.timer.remainingMs(activeStepTimer.scope)"
                     :secondary="true"
+                    :suppress-live-regions="showPrimaryTimer"
                     :extension-prompt-open="runtime.timer.extensionPromptScope.value === activeStepTimer.scope"
                     :pending-action="runtime.timer.pendingAction.value"
                     :polite-announcement="runtime.timer.politeAnnouncement.value"
@@ -1196,6 +1208,17 @@ defineExpose({
             </div>
         </div>
 
+        <span
+            v-if="runtime.quiz"
+            data-slot="quiz-live-status"
+            class="sr-only"
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+        >
+            {{ runtime.quiz.liveAnnouncement.value }}
+        </span>
+
         <FormTimerStart
             v-if="showTimerStartGate && timerSpec"
             :spec="timerSpec"
@@ -1230,6 +1253,7 @@ defineExpose({
                 :timer="activeStepTimer"
                 :remaining-ms="runtime.timer.remainingMs(activeStepTimer.scope)"
                 :secondary="true"
+                :suppress-live-regions="showPrimaryTimer"
                 :extension-prompt-open="runtime.timer.extensionPromptScope.value === activeStepTimer.scope"
                 :pending-action="runtime.timer.pendingAction.value"
                 :polite-announcement="runtime.timer.politeAnnouncement.value"
