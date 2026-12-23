@@ -1190,6 +1190,7 @@ abstract class AbstractForm
 
         $ownerKey = $this->tryResolveOwnerKey($request);
         $tenantId = $this->resolveTenantContext($container)->resolve($request);
+        $authContext['tenantId'] = $tenantId;
         $rawKey = $this->record?->getKey();
         $subjectId = is_int($rawKey) || is_string($rawKey) ? $rawKey : null;
 
@@ -2893,6 +2894,13 @@ abstract class AbstractForm
                                 ->whereIn('id', $capClaimIds)
                                 ->update(['submission_id' => $storedSubmission->id]);
                         }
+                    }
+
+                    if ($this->lastQuizResult !== null) {
+                        FormQuizAttempt::query()
+                            ->whereKey($this->lastQuizResult->attemptId)
+                            ->where('form_key', $this->id())
+                            ->update(['submission_id' => $storedSubmission->id]);
                     }
                 }
 
@@ -7818,7 +7826,17 @@ abstract class AbstractForm
         $isPastGrace = $graceDeadline !== null && $now->greaterThan($graceDeadline);
         $expiredHeader = $request->hasHeader('X-Form-Timer-Expired');
 
-        if ($expiredHeader && ! $isPastDeadline) {
+        $earlyToleranceSeconds = 5;
+        if ($container->bound('config')) {
+            $rawEarlyTolerance = $container->make('config')->get('form-builder.timers.auto_submit_early_tolerance_seconds', 5);
+            if (is_int($rawEarlyTolerance) && $rawEarlyTolerance >= 0) {
+                $earlyToleranceSeconds = $rawEarlyTolerance;
+            }
+        }
+        $earlyDeadline = $session->deadline_at?->subSeconds($earlyToleranceSeconds);
+        $isBeforeAutoSubmitWindow = $earlyDeadline !== null && $now->lessThan($earlyDeadline);
+
+        if ($expiredHeader && $isBeforeAutoSubmitWindow) {
             throw new FormBuilderException(
                 message: 'The form timer has not expired yet.',
                 errorCode: FormErrorCode::ValidationFailed->value,
@@ -7826,12 +7844,29 @@ abstract class AbstractForm
             );
         }
 
-        if ($timerConfig->onExpire === TimerExpiry::Lock && ($session->status === TimerStatus::Expired->value || $isPastGrace)) {
-            throw new FormBuilderException(
-                message: 'This timed form is locked because the time limit has expired.',
-                errorCode: FormErrorCode::TimerLocked->value,
-                statusCode: 423,
-            );
+        if ($timerConfig->onExpire === TimerExpiry::Lock) {
+            $lockWindowSeconds = $timerConfig->lockSubmitWindowSeconds;
+            if ($lockWindowSeconds === null && $container->bound('config')) {
+                $rawLockWindow = $container->make('config')->get('form-builder.timers.lock_submit_window_seconds');
+                if (is_int($rawLockWindow) && $rawLockWindow >= 0) {
+                    $lockWindowSeconds = $rawLockWindow;
+                }
+            }
+            $lockDeadline = ($lockWindowSeconds !== null && $session->deadline_at !== null)
+                ? $session->deadline_at->addSeconds(max(0, $lockWindowSeconds))
+                : null;
+            $inLockSubmitWindow = $isPastDeadline
+                && $lockDeadline !== null
+                && $now->lessThanOrEqualTo($lockDeadline);
+            $isPastLockWindow = $isPastGrace && ! $inLockSubmitWindow;
+
+            if ($isPastLockWindow || ($session->status === TimerStatus::Expired->value && ! $inLockSubmitWindow)) {
+                throw new FormBuilderException(
+                    message: 'This timed form is locked because the time limit has expired.',
+                    errorCode: FormErrorCode::TimerLocked->value,
+                    statusCode: 423,
+                );
+            }
         }
 
         if ($timerConfig->onExpire === TimerExpiry::AutoSubmit && $isPastGrace && ! $expiredHeader) {
@@ -8077,13 +8112,7 @@ abstract class AbstractForm
             if ($node instanceof AbstractOptionField && $node->shouldShuffleOptions() && $node->getOptionProvider() === null) {
                 $path = CapabilityAllowlistCollector::joinPath($prefix, $node->getName());
                 $options = $node->getOptions();
-                $pinnedValues = array_map('strval', $node->getPinnedOptionValues());
-                $pinnedIndices = [];
-                foreach ($options as $idx => $opt) {
-                    if (in_array((string) $opt->value, $pinnedValues, true)) {
-                        $pinnedIndices[] = $idx;
-                    }
-                }
+                $pinnedIndices = $node->getAutoPinnedOptionIndices();
                 $shuffled = $randomizer->shuffleWithPins($options, $path, 'options', $seed, $pinnedIndices);
                 $order[$path] = array_map(static fn ($opt): string|int => $opt->value, $shuffled);
             }
@@ -8108,8 +8137,58 @@ abstract class AbstractForm
                 continue;
             }
 
-            if (($node instanceof AbstractOptionField || $node instanceof MatrixField) && $node->getReportingMeta() !== null) {
+            if ($node instanceof AbstractOptionField && $node->getReportingMeta() !== null) {
                 $metadata[CapabilityAllowlistCollector::joinPath($prefix, $node->getName())] = $node->getReportingMeta()->toArray();
+
+                continue;
+            }
+
+            if ($node instanceof MatrixField) {
+                $baseMeta = $node->getReportingMeta();
+                if ($baseMeta === null) {
+                    continue;
+                }
+
+                $path = CapabilityAllowlistCollector::joinPath($prefix, $node->getName());
+                $metadata[$path] = $baseMeta->toArray();
+
+                $serialized = $node->toArray();
+                $serializedProps = $serialized['props'] ?? null;
+                $rows = is_array($serializedProps) && isset($serializedProps['rows']) && is_array($serializedProps['rows'])
+                    ? $serializedProps['rows']
+                    : [];
+
+                foreach ($rows as $row) {
+                    if (! is_array($row)) {
+                        continue;
+                    }
+
+                    $rowKey = $row['key'] ?? ($row['_rowKey'] ?? null);
+                    if (! is_string($rowKey) || $rowKey === '') {
+                        continue;
+                    }
+
+                    $rowConstruct = isset($row['construct']) && is_string($row['construct']) && $row['construct'] !== ''
+                        ? $row['construct']
+                        : null;
+                    $rowReverse = isset($row['reverseScored']) && is_bool($row['reverseScored'])
+                        ? $row['reverseScored']
+                        : null;
+
+                    if ($rowConstruct === null && $rowReverse === null) {
+                        continue;
+                    }
+
+                    $rowMeta = $baseMeta;
+                    if ($rowConstruct !== null) {
+                        $rowMeta = $rowMeta->withConstruct($rowConstruct);
+                    }
+                    if ($rowReverse !== null) {
+                        $rowMeta = $rowMeta->withReverseScored($rowReverse);
+                    }
+
+                    $metadata["{$path}.{$rowKey}"] = $rowMeta->toArray();
+                }
             }
         }
     }
