@@ -1,6 +1,87 @@
+import type {
+    FieldDuplicateCheckSchema,
+    FieldModerationSchema,
+    FieldVerificationSchema,
+    FormAccessSchema,
+    FormSessionSchema,
+    WarningActionMap,
+} from './access-and-safety';
+import type { FieldAiSchema } from './ai';
+import type { BotDetectionSchema } from './bot-detection';
+import type {
+    CapacityFieldSpec,
+    ChoiceOptionValue,
+    ChoiceOtherSpec,
+    OptionCapacity,
+    ReportingMeta,
+} from './choice';
+import type {
+    DisplayFormat,
+    EngineSchema,
+    LookupTableSpec,
+    NativeConstraints,
+    RepeaterCountFrom,
+    SchemaVariables,
+    ServerConditionSpec,
+} from './engine';
+import type {
+    AddressSearchConfig,
+    CodeEditorConfig,
+    LocationConfig,
+    MorphToSelectConfig,
+    PaymentConfig,
+    RecurrenceConfig,
+    TreeSelectConfig,
+    UnitNumberConfig,
+} from './fields-additional';
+import type { MaskedFieldSchema } from './privacy';
+import type { OfflineSchemaConfig } from './offline';
+import type {
+    QuizFormSpec,
+    QuizQuestionSpec,
+    QuizResult,
+    QuizResultView,
+} from './quiz';
+import type { GuestResumeConfig, ReceiptEmailMeta } from './resume';
+import type { TimerFormSpec, TimerOnExpire } from './timer';
+import type {
+    AnalyticsConfig,
+    DownstreamWarningConfig,
+    ExperimentExposure,
+    FieldDownstreamWarningConfig,
+    FilterPresetsConfig,
+    FormBrandingSchema,
+    FormConflictsConfig,
+    FormPrintConfig,
+    I18nSchema,
+    TaskListSchema,
+} from './ux';
+import type {
+    FileFieldScanSchema,
+    TempUploadStatusResponse,
+    TempUploadWireStatus,
+    UploadItemState,
+    UploadScanState,
+    UploadScanStatusValue,
+} from '../composables/useUploadStatus';
+
+export * from './bot-detection';
+export * from './access-and-safety';
+export * from './privacy';
+
+export type {
+    FileFieldScanSchema,
+    TempUploadStatusResponse,
+    TempUploadWireStatus,
+    UploadItemState,
+    UploadScanState,
+    UploadScanStatusValue,
+};
+
 export type FormMode =
     | 'single_page'
     | 'multi_step'
+    | 'task_list'
     | 'modal'
     | 'slide_over'
     | 'view'
@@ -39,6 +120,7 @@ export interface ActionableErrorAction {
 
 export interface ActionableErrorPayload {
     message: string;
+    code?: string;
     action?: ActionableErrorAction | null;
 }
 
@@ -100,7 +182,8 @@ export type PostSubmitBehavior =
     | 'stay_and_rehydrate'
     | 'reset_and_stay'
     | 'close_and_refresh_parent'
-    | 'show_receipt';
+    | 'show_receipt'
+    | 'show_quiz_result';
 
 export type WizardNavigation = 'linear' | 'free';
 
@@ -108,11 +191,14 @@ export type ActionType =
     | 'submit'
     | 'save_draft'
     | 'discard_draft'
+    | 'resume_later'
     | 'cancel'
     | 'reset'
     | 'next_step'
     | 'previous_step'
     | 'custom';
+
+export type NativeConstraintMode = 'hints' | 'browser' | 'off';
 
 export type ActionVariant =
     | 'primary'
@@ -219,8 +305,25 @@ export interface OptionItem {
     label: string;
     description?: string;
     group?: string;
+    icon?: string | null;
+    color?: string | null;
     disabled?: boolean;
+    exclusive?: boolean;
+    capacity?: OptionCapacity | null;
+    isOther?: boolean;
+    pinned?: boolean;
     meta?: Record<string, unknown>;
+}
+
+export interface AllowOtherConfig {
+    sentinel?: string;
+    label?: string;
+    placeholder?: string;
+}
+
+export interface OtherOptionValue {
+    value: string;
+    other: string;
 }
 
 export interface RemoteOptionsMeta {
@@ -252,6 +355,29 @@ export interface UploadedFilePayload {
     width?: number | null;
     height?: number | null;
     previewUrl?: string | null;
+    status?: TempUploadWireStatus;
+    scan?: UploadScanState | null;
+    meta?: {
+        width?: number | null;
+        height?: number | null;
+        sha256?: string | null;
+        duration_seconds?: number | null;
+    } | null;
+}
+
+export interface FileUploadFieldProps {
+    multiple?: boolean;
+    accept?: string | string[];
+    maxFiles?: number | null;
+    maxSizeBytes?: number | null;
+    maxFileSize?: number | null;
+    maxSizeKb?: number | null;
+    maxSize?: number | null;
+    uploadEndpoint?: string | null;
+    endpoint?: string | null;
+    uploadFieldPath?: string | null;
+    scanning?: FileFieldScanSchema;
+    [key: string]: unknown;
 }
 
 export interface FormImageCropProps {
@@ -259,6 +385,11 @@ export interface FormImageCropProps {
     aspectRatioLabel?: string | null;
     aspectRatioTolerance?: number;
     cropper?: boolean;
+}
+
+export interface ImageUploadFieldProps extends FileUploadFieldProps, FormImageCropProps {
+    avatarMode?: boolean;
+    minDimensions?: { width?: number | null; height?: number | null } | null;
 }
 
 export interface DateRangeValue {
@@ -391,10 +522,53 @@ export interface FieldSchema {
     props: Record<string, unknown>;
     options: OptionItem[];
     remote: RemoteOptionsConfig | null;
-    formula?: FieldFormulaConfig | null;
+    formula?: FieldFormulaConfig | string | null;
     defaultFrom?: FieldDefaultFromConfig | null;
     lookup?: FieldLookupConfig | null;
     createOptionForm?: CreateOptionFormConfig | null;
+    verification?: FieldVerificationSchema | null;
+    masked?: MaskedFieldSchema | null;
+    moderation?: FieldModerationSchema | null;
+    duplicateCheck?: FieldDuplicateCheckSchema | null;
+    native?: NativeConstraints | null;
+    format?: DisplayFormat;
+    dependsOn?: string[];
+    emptyDisplay?: string;
+    announce?: 'polite' | 'off';
+    serverOnly?: boolean;
+    // E09 choice / capacity / reporting / quiz additions
+    other?: ChoiceOtherSpec | null;
+    exclusive?: ChoiceOptionValue[];
+    capacity?:
+        | (CapacityFieldSpec & {
+              holdsEndpoint?: string | null;
+              snapshots?: Record<string, OptionCapacity>;
+          })
+        | (Partial<CapacityFieldSpec> & {
+              holdsEndpoint?: string | null;
+              snapshots?: Record<string, OptionCapacity>;
+          })
+        | null;
+    reporting?: ReportingMeta | null;
+    quiz?: QuizQuestionSpec | null;
+    // E08 media additions
+    resumable?: Record<string, unknown> | null;
+    annotation?: Record<string, unknown> | null;
+    capture?: Record<string, unknown> | null;
+    // E07 Tier 1 & Tier 2 field additions
+    tree?: TreeSelectConfig | null;
+    morph?: MorphToSelectConfig | null;
+    address?: AddressSearchConfig | null;
+    location?: LocationConfig | null;
+    payment?: PaymentConfig | null;
+    code?: CodeEditorConfig | null;
+    recurrence?: RecurrenceConfig | null;
+    unitNumber?: UnitNumberConfig | null;
+    // Wave 4F UX & AI additions
+    ai?: FieldAiSchema | null;
+    downstreamWarning?: FieldDownstreamWarningConfig | null;
+    withoutChangeLink?: boolean;
+    withoutAnalytics?: boolean;
 }
 
 export interface ContainerSchema {
@@ -412,6 +586,11 @@ export interface ContainerSchema {
     conditions: ContainerConditions;
     props: Record<string, unknown>;
     children: SchemaNode[];
+    countFrom?: RepeaterCountFrom | null;
+}
+
+export interface RepeaterNode extends ContainerSchema {
+    countFrom?: RepeaterCountFrom | null;
 }
 
 export interface DisplaySchema {
@@ -581,6 +760,8 @@ export interface FormUiConfig {
     bulkEdit?: FormBulkEditConfig;
     conversational?: FormConversationalConfig;
     history?: FormHistoryUiConfig;
+    branding?: FormBrandingSchema | null;
+    downstreamWarning?: DownstreamWarningConfig | null;
 }
 
 export interface FormValidationConfig {
@@ -589,6 +770,7 @@ export interface FormValidationConfig {
     endpoint: string;
     debounceMs: number;
     softMode?: SoftValidationMode;
+    validationMode?: NativeConstraintMode;
 }
 
 export interface FormAutosaveConfig {
@@ -704,6 +886,7 @@ export interface FormDevConfig {
     inspectorEnabled: boolean;
     redactedPaths: string[];
     fakeDataEndpoint: string | null;
+    showPii?: boolean;
 }
 
 export type PlaygroundVisualState =
@@ -748,10 +931,22 @@ export interface FormEndpointConfig {
     method: HttpMethod;
 }
 
+export interface FormResponseMeta {
+    variables?: Partial<SchemaVariables>;
+    serverConditions?: Record<string, boolean>;
+    calculated?: Record<string, unknown>;
+    receiptEmail?: ReceiptEmailMeta | null;
+}
+
 export interface FormSchema {
     id: string;
     version: number;
+    schemaFormat?: number;
+    schemaHash?: string;
+    structureHash?: string;
     contextToken: string;
+    contextRefreshEndpoint?: string | null;
+    serverConditionsEndpoint?: string | null;
     errorBag: string;
     mode: FormMode;
     endpoint: FormEndpointConfig;
@@ -765,6 +960,13 @@ export interface FormSchema {
     schema: SchemaNode[];
     actions: ActionAreaSchema;
     computedVariables?: ComputedVariableSchema[];
+    engine?: EngineSchema | null;
+    variables?: SchemaVariables | null;
+    lookupTables?: Record<string, LookupTableSpec>;
+    serverConditions?: Record<string, ServerConditionSpec>;
+    evaluationOrder?: string[];
+    guestResume?: GuestResumeConfig | null;
+    meta?: FormResponseMeta | null;
     templates?: FormTemplatesConfig;
     revisions?: FormRevisionsConfig;
     dev?: FormDevConfig | null;
@@ -779,6 +981,33 @@ export interface FormSchema {
     presence?: FormPresenceConfig | null;
     partialCapture?: FormPartialCaptureConfig | null;
     handoff?: FormHandoffConfig | null;
+    botDetection?: BotDetectionSchema | null;
+    access?: FormAccessSchema | null;
+    session?: FormSessionSchema | null;
+    quiz?: (Partial<QuizFormSpec> & {
+        resultView?: QuizResultView;
+        startAttemptEndpoint?: string | null;
+    }) | null;
+    timers?: (Partial<TimerFormSpec> & {
+        durationSeconds?: number;
+        onExpire?: TimerOnExpire;
+        warnAt?: readonly number[];
+        essential?: boolean;
+        graceSeconds?: number;
+        extendable?: { times: number; addMinutes: number; promptSeconds: number } | null;
+        pausable?: { allowed: boolean; maxPauses: number; maxTotalSeconds: number } | null;
+        endpoint?: string | null;
+    }) | null;
+    randomization?: Record<string, unknown> | null;
+    // Wave 4F UX, Offline & Analytics additions
+    taskList?: TaskListSchema | null;
+    i18n?: I18nSchema | null;
+    print?: FormPrintConfig | null;
+    conflicts?: FormConflictsConfig | null;
+    filterPresets?: FilterPresetsConfig | null;
+    analytics?: AnalyticsConfig | null;
+    experiments?: ExperimentExposure[];
+    offline?: OfflineSchemaConfig | null;
 }
 
 export type DeferredSubmissionStatus =
@@ -814,6 +1043,8 @@ export interface FormReceiptPayload {
     actions?: ReceiptActionItem[];
     allowNewSubmission?: boolean;
     printable?: boolean;
+    receiptEmail?: ReceiptEmailMeta | null;
+    quizResult?: QuizResult | null;
 }
 
 export interface FormFlashPayload {
@@ -831,6 +1062,24 @@ export interface FormFlashPayload {
     positive?: Record<string, string>;
     info?: Record<string, string>;
     actionableErrors?: Record<string, ActionableErrorPayload[]>;
+    warningActions?: WarningActionMap;
+    meta?: FormResponseMeta;
+}
+
+export interface FieldNativeAttrs {
+    required?: boolean;
+    maxlength?: number;
+    minlength?: number;
+    min?: number | string;
+    max?: number | string;
+    step?: number | 'any';
+    pattern?: string;
+    type?: NativeConstraints['type'];
+    inputmode?: NativeConstraints['inputmode'];
+    autocomplete?: string;
+    enterkeyhint?: NonNullable<NativeConstraints['enterkeyhint']>;
+    spellcheck?: boolean;
+    accept?: string;
 }
 
 export interface FieldComponentProps<TValue = unknown> {
@@ -846,10 +1095,12 @@ export interface FieldComponentProps<TValue = unknown> {
     readonly: boolean;
     required: boolean;
     loading: boolean;
+    nativeAttrs?: FieldNativeAttrs;
 }
 
 export interface ApiErrorPayload {
     error: string;
+    code?: string;
     message: string;
     currentUpdatedAt?: string;
 }

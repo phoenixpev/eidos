@@ -17,6 +17,8 @@ final readonly class ContextTokenPayload
      * @param  array<string, mixed>  $meta
      * @param  array<string, array{provider: class-string<LookupProviderContract>, mapsTo: list<string>}>  $allowedLookups
      * @param  array<string, class-string<AbstractForm>>  $allowedCreateForms
+     * @param  array<string, mixed>|null  $vars
+     * @param  array<string, string>|null  $experiments
      */
     public function __construct(
         public int $v,
@@ -37,6 +39,24 @@ final readonly class ContextTokenPayload
         public array $meta = [],
         public array $allowedLookups = [],
         public array $allowedCreateForms = [],
+        public ?string $tokenId = null,
+        public ?string $schemaHash = null,
+        public ?string $tz = null,
+        public ?string $submissionId = null,
+        public ?int $editGrant = null,
+        public ?int $offlineUntil = null,
+        public bool $offlineMulti = false,
+        public ?string $authHash = null,
+        public ?string $invitationId = null,
+        public bool $locked = false,
+        public ?string $seed = null,
+        public ?string $attemptId = null,
+        public ?array $vars = null,
+        public ?string $varsHash = null,
+        public ?string $envelopeId = null,
+        public ?string $signerId = null,
+        public ?string $contentHash = null,
+        public ?array $experiments = null,
     ) {}
 
     /**
@@ -59,11 +79,29 @@ final readonly class ContextTokenPayload
      *     meta: array<string, mixed>,
      *     allowedLookups: array<string, array{provider: class-string<LookupProviderContract>, mapsTo: list<string>}>,
      *     allowedCreateForms: array<string, class-string<AbstractForm>>,
+     *     tokenId?: string,
+     *     schemaHash?: string,
+     *     tz?: string,
+     *     submissionId?: string,
+     *     editGrant?: int,
+     *     offlineUntil?: int,
+     *     offlineMulti?: true,
+     *     authHash?: string,
+     *     invitationId?: string,
+     *     locked?: true,
+     *     seed?: string,
+     *     attemptId?: string,
+     *     vars?: array<string, mixed>,
+     *     varsHash?: string,
+     *     envelopeId?: string,
+     *     signerId?: string,
+     *     contentHash?: string,
+     *     experiments?: array<string, string>,
      * }
      */
     public function toArray(): array
     {
-        return [
+        $payload = [
             'v' => $this->v,
             'purpose' => $this->purpose,
             'formClass' => $this->formClass,
@@ -83,6 +121,64 @@ final readonly class ContextTokenPayload
             'allowedLookups' => $this->allowedLookups,
             'allowedCreateForms' => $this->allowedCreateForms,
         ];
+
+        // Omit unset optional §3.3 claims so v0.3.0 token snapshots stay unchanged.
+        if ($this->tokenId !== null) {
+            $payload['tokenId'] = $this->tokenId;
+        }
+        if ($this->schemaHash !== null) {
+            $payload['schemaHash'] = $this->schemaHash;
+        }
+        if ($this->tz !== null) {
+            $payload['tz'] = $this->tz;
+        }
+        if ($this->submissionId !== null) {
+            $payload['submissionId'] = $this->submissionId;
+        }
+        if ($this->editGrant !== null) {
+            $payload['editGrant'] = $this->editGrant;
+        }
+        if ($this->offlineUntil !== null) {
+            $payload['offlineUntil'] = $this->offlineUntil;
+        }
+        if ($this->offlineMulti) {
+            $payload['offlineMulti'] = true;
+        }
+        if ($this->authHash !== null) {
+            $payload['authHash'] = $this->authHash;
+        }
+        if ($this->invitationId !== null) {
+            $payload['invitationId'] = $this->invitationId;
+        }
+        if ($this->locked) {
+            $payload['locked'] = true;
+        }
+        if ($this->seed !== null) {
+            $payload['seed'] = $this->seed;
+        }
+        if ($this->attemptId !== null) {
+            $payload['attemptId'] = $this->attemptId;
+        }
+        if ($this->vars !== null) {
+            $payload['vars'] = $this->vars;
+        }
+        if ($this->varsHash !== null) {
+            $payload['varsHash'] = $this->varsHash;
+        }
+        if ($this->envelopeId !== null) {
+            $payload['envelopeId'] = $this->envelopeId;
+        }
+        if ($this->signerId !== null) {
+            $payload['signerId'] = $this->signerId;
+        }
+        if ($this->contentHash !== null) {
+            $payload['contentHash'] = $this->contentHash;
+        }
+        if ($this->experiments !== null) {
+            $payload['experiments'] = $this->experiments;
+        }
+
+        return $payload;
     }
 
     /**
@@ -195,6 +291,53 @@ final readonly class ContextTokenPayload
             $allowedCreateForms[$fieldPath] = $formClassClaim;
         }
 
+        $tokenId = self::optionalString($data, 'tokenId');
+        $schemaHash = self::optionalString($data, 'schemaHash');
+        $tz = self::optionalString($data, 'tz');
+        $submissionId = self::optionalString($data, 'submissionId');
+        $editGrant = self::optionalInt($data, 'editGrant');
+        $offlineUntil = self::optionalInt($data, 'offlineUntil');
+        $offlineMulti = self::optionalBool($data, 'offlineMulti');
+        $authHash = self::optionalString($data, 'authHash');
+        $invitationId = self::optionalString($data, 'invitationId');
+        $locked = self::optionalBool($data, 'locked');
+        $seed = self::optionalString($data, 'seed');
+        $attemptId = self::optionalString($data, 'attemptId');
+        $varsHash = self::optionalString($data, 'varsHash');
+        $envelopeId = self::optionalString($data, 'envelopeId');
+        $signerId = self::optionalString($data, 'signerId');
+        $contentHash = self::optionalString($data, 'contentHash');
+
+        $vars = null;
+        if (array_key_exists('vars', $data) && $data['vars'] !== null) {
+            if (! is_array($data['vars'])) {
+                throw new InvalidContextTokenException('Malformed vars claim in form context token.');
+            }
+
+            $vars = [];
+            foreach ($data['vars'] as $varKey => $varValue) {
+                if (! is_string($varKey)) {
+                    throw new InvalidContextTokenException('Invalid vars claim in form context token.');
+                }
+                $vars[$varKey] = $varValue;
+            }
+        }
+
+        $experiments = null;
+        if (array_key_exists('experiments', $data) && $data['experiments'] !== null) {
+            if (! is_array($data['experiments'])) {
+                throw new InvalidContextTokenException('Malformed experiments claim in form context token.');
+            }
+
+            $experiments = [];
+            foreach ($data['experiments'] as $experimentKey => $variant) {
+                if (! is_string($experimentKey) || $experimentKey === '' || ! is_string($variant)) {
+                    throw new InvalidContextTokenException('Invalid experiments claim in form context token.');
+                }
+                $experiments[$experimentKey] = $variant;
+            }
+        }
+
         return new self(
             v: 1,
             purpose: $purpose,
@@ -214,6 +357,24 @@ final readonly class ContextTokenPayload
             meta: $meta,
             allowedLookups: $allowedLookups,
             allowedCreateForms: $allowedCreateForms,
+            tokenId: $tokenId,
+            schemaHash: $schemaHash,
+            tz: $tz,
+            submissionId: $submissionId,
+            editGrant: $editGrant,
+            offlineUntil: $offlineUntil,
+            offlineMulti: $offlineMulti,
+            authHash: $authHash,
+            invitationId: $invitationId,
+            locked: $locked,
+            seed: $seed,
+            attemptId: $attemptId,
+            vars: $vars,
+            varsHash: $varsHash,
+            envelopeId: $envelopeId,
+            signerId: $signerId,
+            contentHash: $contentHash,
+            experiments: $experiments,
         );
     }
 
@@ -254,6 +415,40 @@ final readonly class ContextTokenPayload
         }
 
         if (! is_string($value)) {
+            throw new InvalidContextTokenException("Invalid [{$key}] claim in form context token.");
+        }
+
+        return $value;
+    }
+
+    /**
+     * @param  array<mixed, mixed>  $data
+     */
+    private static function optionalInt(array $data, string $key): ?int
+    {
+        $value = $data[$key] ?? null;
+        if ($value === null) {
+            return null;
+        }
+
+        if (! is_int($value)) {
+            throw new InvalidContextTokenException("Invalid [{$key}] claim in form context token.");
+        }
+
+        return $value;
+    }
+
+    /**
+     * @param  array<mixed, mixed>  $data
+     */
+    private static function optionalBool(array $data, string $key): bool
+    {
+        if (! array_key_exists($key, $data)) {
+            return false;
+        }
+
+        $value = $data[$key];
+        if (! is_bool($value)) {
             throw new InvalidContextTokenException("Invalid [{$key}] claim in form context token.");
         }
 

@@ -12,6 +12,7 @@ import {
     type CSSProperties,
 } from 'vue';
 import { useOptionalFormRuntime, useRepeaterRow } from '../../composables/context';
+import { useChoice } from '../../composables/useChoice';
 import { useRemoteOptions } from '../../composables/useRemoteOptions';
 import {
     DEFAULT_VIRTUAL_ESTIMATE_SIZE,
@@ -22,20 +23,36 @@ import {
 import { cn } from '../../engine/cn';
 import { isSafeKey, resolveFieldModelPath } from '../../engine/path';
 import type {
+    ChoiceOtherSpec,
     CreateOptionFormConfig,
     FieldComponentProps,
+    OptionCapacity,
     OptionItem,
+    OtherOptionValue,
     PostSubmitBehavior,
 } from '../../types';
+import FormCapacityBadge from '../core/FormCapacityBadge.vue';
 import FormModal, {
     FORM_MODAL_DEPTH_KEY,
     MAX_MODAL_NESTING_DEPTH,
 } from '../core/FormModal.vue';
+import FormQuizFeedback from '../core/FormQuizFeedback.vue';
 import FieldWrapper from './shared/FieldWrapper.vue';
-import OptionTemplateRenderer from './shared/OptionTemplateRenderer.vue';
+import OptionTemplateRenderer, {
+    appendAllowOtherOption,
+    applyExclusiveSelection,
+    findOtherEntry,
+    formatClearedAnnouncement,
+    getMultiEntryValue,
+    isOtherValueObject,
+    readMultiOtherText,
+    resolveAllowOtherConfig,
+    resolveExclusiveOptions,
+} from './shared/OptionTemplateRenderer.vue';
 import RemoteOptionsFooter from './shared/RemoteOptionsFooter.vue';
 
-type MultiValue = Array<string | number>;
+type MultiValueItem = string | number | OtherOptionValue;
+type MultiValue = MultiValueItem[];
 
 const props = defineProps<FieldComponentProps<MultiValue | null>>();
 
@@ -56,9 +73,14 @@ const localCreatedOptions = ref<OptionItem[]>([]);
 const createModalOpen = shallowRef(false);
 const createPrefillValue = shallowRef('');
 const createStatusMessage = shallowRef<string | null>(null);
+const exclusiveAnnouncement = shallowRef('');
+const otherRevealAnnouncement = shallowRef('');
 const searchInputRef = useTemplateRef<HTMLInputElement>('searchInput');
 const triggerRef = useTemplateRef<HTMLButtonElement>('triggerEl');
 const listboxRef = useTemplateRef<HTMLElement>('listboxEl');
+const chipsContainerRef = useTemplateRef<HTMLElement>('chipsContainerEl');
+const otherInputRef = useTemplateRef<HTMLInputElement>('otherInputEl');
+let focusOtherOnClose = false;
 let focusRafId: number | null = null;
 let isUnmounted = false;
 
@@ -117,8 +139,99 @@ const effectiveFieldState = computed(() =>
     runtime ? runtime.getFieldState(props.field, rowScope.value) : null,
 );
 
+const fieldModelPath = computed<string>(() =>
+    resolveFieldModelPath(props.field.path, rowScope.value),
+);
+const capacityController = computed(
+    () => runtime?.getFieldCapacity?.(fieldModelPath.value) ?? runtime?.getFieldCapacity?.(props.field.path) ?? null,
+);
+const capacityWhenFull = computed<'disable' | 'waitlist' | 'hide' | null>(
+    () => props.field.capacity?.whenFull ?? null,
+);
+const quizController = computed(() => runtime?.quiz ?? null);
+const quizResult = computed(() => {
+    const quiz = quizController.value;
+    if (!quiz) {
+        return null;
+    }
+    return quiz.results.value[fieldModelPath.value] ?? quiz.results.value[props.field.path] ?? null;
+});
+const isQuizLocked = computed<boolean>(() => quizResult.value !== null);
+
+const companionOtherSpec = computed<ChoiceOtherSpec | null>(
+    () => props.field.other ?? null,
+);
+const allowOtherConfig = computed(() =>
+    companionOtherSpec.value ? null : resolveAllowOtherConfig(props.field.props),
+);
+const exclusiveOptions = computed<ReadonlySet<string>>(() => {
+    const merged = new Set<string>(resolveExclusiveOptions(props.field.props));
+    if (Array.isArray(props.field.exclusive)) {
+        for (const item of props.field.exclusive) {
+            merged.add(String(item));
+        }
+    }
+    for (const opt of props.field.options) {
+        if (opt.exclusive) {
+            merged.add(String(opt.value));
+        }
+    }
+    return merged;
+});
+
 const selectedValues = computed<MultiValue>(() =>
     Array.isArray(props.modelValue) ? props.modelValue : [],
+);
+const selectedScalarValues = computed<Array<string | number>>(() =>
+    selectedValues.value.map(getMultiEntryValue),
+);
+const choice = useChoice(props.field.path, {
+    fieldPath: () => fieldModelPath.value,
+    field: () => props.field,
+    value: () => selectedScalarValues.value,
+    exclusive: () => Array.from(exclusiveOptions.value),
+    multiple: true,
+    onUpdateValue: (next) => {
+        commitSelection(next as MultiValue);
+    },
+    onExclusiveCleared: (payload) => {
+        runtime?.emitEvent?.('exclusive-cleared', {
+            path: fieldModelPath.value,
+            selected: payload.selected,
+            cleared: payload.cleared,
+        });
+    },
+});
+const isOtherSelected = computed<boolean>(() => {
+    if (companionOtherSpec.value) {
+        return choice.isOtherSelected.value;
+    }
+    return (
+        allowOtherConfig.value !== null &&
+        selectedScalarValues.value.includes(allowOtherConfig.value.sentinel)
+    );
+});
+const otherText = computed<string>(() => {
+    if (companionOtherSpec.value) {
+        return choice.otherText.value;
+    }
+    return allowOtherConfig.value
+        ? readMultiOtherText(selectedValues.value, allowOtherConfig.value.sentinel)
+        : '';
+});
+const otherInputId = computed(() => `${props.id}-other`);
+const activeOtherLabel = computed<string>(() =>
+    companionOtherSpec.value
+        ? companionOtherSpec.value.inputLabel
+        : `Specify ${allowOtherConfig.value?.label ?? 'Other'}`,
+);
+const activeOtherPlaceholder = computed<string | undefined>(() =>
+    companionOtherSpec.value
+        ? (companionOtherSpec.value.placeholder ?? undefined)
+        : allowOtherConfig.value?.placeholder,
+);
+const activeOtherMaxLength = computed<number | undefined>(() =>
+    companionOtherSpec.value?.maxLength,
 );
 
 const remote = useRemoteOptions({
@@ -129,30 +242,89 @@ const remote = useRemoteOptions({
     rowScope: () => rowScope.value,
     visible: () => effectiveFieldState.value?.visible ?? true,
     fetchAllowed: () => effectiveFieldState.value?.fetchAllowed ?? true,
-    currentValue: () => selectedValues.value,
+    currentValue: () => selectedScalarValues.value,
     onClearValue: () => {
+        exclusiveAnnouncement.value = '';
         emit('update:modelValue', []);
     },
     onFilterValues: (validValues) => {
-        emit('update:modelValue', validValues);
+        const sentinel = allowOtherConfig.value?.sentinel;
+        const existingOther = sentinel
+            ? findOtherEntry(selectedValues.value, sentinel)
+            : null;
+        if (existingOther === null) {
+            emit('update:modelValue', validValues);
+            return;
+        }
+        const withoutSentinel = validValues.filter((val) => val !== sentinel);
+        emit('update:modelValue', [...withoutSentinel, existingOther]);
     },
     onLoaded: (payload) => {
         runtime?.emitEvent('remote-loaded', payload);
     },
 });
 
-const sourceOptions = computed<OptionItem[]>(() =>
-    isRemote.value
+const sourceOptions = computed<OptionItem[]>(() => {
+    const base = isRemote.value
         ? remote.optionsWithPinned.value
         : mergeUniqueOptions(
               localCreatedOptions.value,
               effectiveFieldState.value?.options ?? props.field.options,
-          ),
-);
+          );
+    let withOther = appendAllowOtherOption(base, allowOtherConfig.value);
+    if (
+        companionOtherSpec.value &&
+        !withOther.some((opt) => String(opt.value) === String(companionOtherSpec.value?.value))
+    ) {
+        withOther = [
+            ...withOther,
+            {
+                value: companionOtherSpec.value.value,
+                label: companionOtherSpec.value.label,
+                isOther: true,
+            },
+        ];
+    }
+    if (capacityWhenFull.value === 'hide') {
+        return withOther.filter((opt) => {
+            if (isSelected(opt.value)) {
+                return true;
+            }
+            const cap =
+                capacityController.value?.getOptionCapacity(opt.value) ??
+                props.field.capacity?.options?.[String(opt.value)] ??
+                props.field.capacity?.snapshots?.[String(opt.value)] ??
+                opt.capacity ??
+                null;
+            return cap?.state !== 'full';
+        });
+    }
+    return withOther;
+});
+
+function getOptionCapacity(value: string | number): OptionCapacity | null {
+    const ctrl = capacityController.value;
+    if (ctrl) {
+        return ctrl.getOptionCapacity(value);
+    }
+    const key = String(value);
+    const spec = props.field.capacity;
+    if (spec) {
+        const fromOpts = spec.options?.[key];
+        if (fromOpts) {
+            return fromOpts;
+        }
+        const fromSnaps = spec.snapshots?.[key];
+        if (fromSnaps) {
+            return fromSnaps;
+        }
+    }
+    return sourceOptions.value.find((opt) => String(opt.value) === key)?.capacity ?? null;
+}
 
 const visibleOptions = computed<OptionItem[]>(() => {
     if (isRemote.value) {
-        return remote.optionsWithPinned.value;
+        return sourceOptions.value;
     }
     const term = localSearch.value.trim().toLowerCase();
     if (!term || !isSearchable.value) {
@@ -347,19 +519,30 @@ const optionMap = computed(() => {
 });
 
 const pinnedSelectedItems = computed<OptionItem[]>(() =>
-    selectedValues.value.map((val) => {
-        const key = `${typeof val}:${String(val)}`;
-        return (
-            optionMap.value.get(key) ?? {
-                value: val,
-                label: String(val),
-            }
-        );
+    selectedValues.value.map((entry) => {
+        const scalar = getMultiEntryValue(entry);
+        const key = `${typeof scalar}:${String(scalar)}`;
+        const found = optionMap.value.get(key) ?? {
+            value: scalar,
+            label: String(scalar),
+        };
+        if (
+            allowOtherConfig.value &&
+            scalar === allowOtherConfig.value.sentinel &&
+            isOtherValueObject(entry) &&
+            entry.other.trim().length > 0
+        ) {
+            return {
+                ...found,
+                label: `${found.label}: ${entry.other.trim()}`,
+            };
+        }
+        return found;
     }),
 );
 
 const isControlDisabled = computed(
-    () => props.disabled || props.readonly || remote.isWaiting.value,
+    () => props.disabled || props.readonly || remote.isWaiting.value || isQuizLocked.value,
 );
 const canCreateOption = computed<boolean>(
     () =>
@@ -414,6 +597,17 @@ function handleCreateModalOpenChange(nextOpen: boolean): void {
     }
 }
 
+function announceCleared(
+    selectedLabel: string | null,
+    clearedValues: Array<string | number>,
+): void {
+    const labels = clearedValues.map((val) => {
+        const found = optionMap.value.get(`${typeof val}:${String(val)}`);
+        return found ? found.label : String(val);
+    });
+    exclusiveAnnouncement.value = formatClearedAnnouncement(selectedLabel, labels);
+}
+
 function applyCreatedOption(option: OptionItem): void {
     if (isRemote.value) {
         remote.injectOption(option);
@@ -421,16 +615,29 @@ function applyCreatedOption(option: OptionItem): void {
         localCreatedOptions.value = mergeUniqueOptions([option], localCreatedOptions.value);
     }
 
-    if (selectedValues.value.includes(option.value)) {
+    if (isSelected(option.value)) {
         createStatusMessage.value = null;
     } else if (
         maxSelected.value !== null &&
-        selectedValues.value.length >= maxSelected.value
+        !exclusiveOptions.value.has(String(option.value)) &&
+        selectedValues.value.filter(
+            (entry) => !exclusiveOptions.value.has(String(getMultiEntryValue(entry))),
+        ).length >= maxSelected.value
     ) {
         createStatusMessage.value = `Created "${option.label}", but the maximum of ${maxSelected.value} selected options has been reached.`;
     } else {
         createStatusMessage.value = null;
-        commitSelection([...selectedValues.value, option.value]);
+        const addedEntry: MultiValueItem =
+            allowOtherConfig.value && option.value === allowOtherConfig.value.sentinel
+                ? { value: allowOtherConfig.value.sentinel, other: '' }
+                : option.value;
+        const result = applyExclusiveSelection(
+            selectedValues.value,
+            addedEntry,
+            exclusiveOptions.value,
+        );
+        announceCleared(option.label, result.clearedValues);
+        commitSelection(result.next);
     }
 
     runtime?.emitEvent('option-created', {
@@ -463,15 +670,25 @@ const effectivePlaceholder = computed(() => {
 });
 
 function isSelected(value: string | number): boolean {
-    return selectedValues.value.includes(value);
+    return selectedScalarValues.value.includes(value);
 }
 
 function isOptionBlocked(opt: OptionItem): boolean {
     if (opt.disabled) {
         return true;
     }
+    const cap = getOptionCapacity(opt.value);
+    if (capacityWhenFull.value === 'disable' && cap?.state === 'full') {
+        return true;
+    }
     if (maxSelected.value !== null && !isSelected(opt.value)) {
-        return selectedValues.value.length >= maxSelected.value;
+        if (exclusiveOptions.value.has(String(opt.value))) {
+            return false;
+        }
+        const effectiveCount = selectedValues.value.filter(
+            (entry) => !exclusiveOptions.value.has(String(getMultiEntryValue(entry))),
+        ).length;
+        return effectiveCount >= maxSelected.value;
     }
     return false;
 }
@@ -479,9 +696,14 @@ function isOptionBlocked(opt: OptionItem): boolean {
 function commitSelection(nextValues: MultiValue): void {
     emit('update:modelValue', nextValues);
     if (isRemote.value) {
+        const otherSentinel = allowOtherConfig.value?.sentinel;
         const pinned: OptionItem[] = [];
-        for (const val of nextValues) {
-            const found = optionMap.value.get(`${typeof val}:${String(val)}`);
+        for (const entry of nextValues) {
+            const scalar = getMultiEntryValue(entry);
+            if (otherSentinel !== undefined && scalar === otherSentinel) {
+                continue;
+            }
+            const found = optionMap.value.get(`${typeof scalar}:${String(scalar)}`);
             if (found) {
                 pinned.push(found);
             }
@@ -494,27 +716,127 @@ function toggleOption(opt: OptionItem): void {
     if (isControlDisabled.value || isOptionBlocked(opt)) {
         return;
     }
+    if (companionOtherSpec.value) {
+        focusOtherOnClose = false;
+        choice.toggle(opt.value);
+        return;
+    }
+    const isOther =
+        allowOtherConfig.value !== null && opt.value === allowOtherConfig.value.sentinel;
     const exists = isSelected(opt.value);
-    const next = exists
-        ? selectedValues.value.filter((v) => v !== opt.value)
-        : [...selectedValues.value, opt.value];
-    commitSelection(next);
+    if (exists) {
+        if (isOther) {
+            focusOtherOnClose = false;
+        }
+        exclusiveAnnouncement.value = '';
+        commitSelection(
+            selectedValues.value.filter((entry) => getMultiEntryValue(entry) !== opt.value),
+        );
+        return;
+    }
+    focusOtherOnClose = isOther;
+    const addedEntry: MultiValueItem =
+        isOther && allowOtherConfig.value
+            ? { value: allowOtherConfig.value.sentinel, other: '' }
+            : opt.value;
+    const result = applyExclusiveSelection(
+        selectedValues.value,
+        addedEntry,
+        exclusiveOptions.value,
+    );
+    announceCleared(opt.label, result.clearedValues);
+    if (result.clearedValues.length > 0) {
+        runtime?.emitEvent?.('exclusive-cleared', {
+            path: fieldModelPath.value,
+            selected: opt.value,
+            cleared: result.clearedValues,
+        });
+    }
+    commitSelection(result.next);
+}
+
+function handleOtherTextInput(event: Event): void {
+    if (isControlDisabled.value) {
+        return;
+    }
+    const target = event.target as HTMLInputElement;
+    if (companionOtherSpec.value) {
+        choice.setOtherText(target.value);
+        return;
+    }
+    const cfg = allowOtherConfig.value;
+    if (!cfg) {
+        return;
+    }
+    const nextEntry: OtherOptionValue = {
+        value: cfg.sentinel,
+        other: target.value,
+    };
+    const idx = selectedValues.value.findIndex(
+        (entry) => getMultiEntryValue(entry) === cfg.sentinel,
+    );
+    const next: MultiValue =
+        idx >= 0
+            ? selectedValues.value.map((entry, i) => (i === idx ? nextEntry : entry))
+            : [...selectedValues.value, nextEntry];
+    emit('update:modelValue', next);
 }
 
 function removeValue(value: string | number): void {
     if (isControlDisabled.value) {
         return;
     }
+    if (allowOtherConfig.value && value === allowOtherConfig.value.sentinel) {
+        focusOtherOnClose = false;
+    }
+    const removedIndex = selectedValues.value.findIndex(
+        (entry) => getMultiEntryValue(entry) === value,
+    );
+    const nextValues = selectedValues.value.filter(
+        (entry) => getMultiEntryValue(entry) !== value,
+    );
+    const nextLength = nextValues.length;
     createStatusMessage.value = null;
-    commitSelection(selectedValues.value.filter((v) => v !== value));
+    exclusiveAnnouncement.value = '';
+    commitSelection(nextValues);
+    void nextTick(() => {
+        if (isUnmounted) {
+            return;
+        }
+        if (nextLength === 0) {
+            triggerRef.value?.focus();
+            return;
+        }
+        const buttons =
+            chipsContainerRef.value?.querySelectorAll<HTMLButtonElement>('button') ?? [];
+        const target =
+            buttons[Math.min(removedIndex >= 0 ? removedIndex : 0, buttons.length - 1)];
+        if (target) {
+            target.focus();
+        } else {
+            triggerRef.value?.focus();
+        }
+    });
 }
 
 function clearAll(): void {
     if (isControlDisabled.value) {
         return;
     }
+    focusOtherOnClose = false;
     createStatusMessage.value = null;
+    exclusiveAnnouncement.value = '';
     commitSelection([]);
+    void nextTick(() => {
+        if (isUnmounted) {
+            return;
+        }
+        if (isSearchable.value) {
+            searchInputRef.value?.focus();
+        } else {
+            focusActiveOption();
+        }
+    });
 }
 
 function handleSearchInput(event: Event): void {
@@ -680,9 +1002,28 @@ watch(
     },
 );
 
+function handlePopoverCloseAutoFocus(event: Event): void {
+    const shouldFocusOther =
+        focusOtherOnClose &&
+        isOtherSelected.value &&
+        otherText.value.trim().length === 0;
+    focusOtherOnClose = false;
+    if (!shouldFocusOther) {
+        return;
+    }
+    event.preventDefault();
+    void nextTick(() => {
+        if (isUnmounted || !isOtherSelected.value) {
+            return;
+        }
+        otherInputRef.value?.focus();
+    });
+}
+
 watch(open, (isOpen) => {
     cancelFocusRaf();
     if (isOpen) {
+        focusOtherOnClose = false;
         activeIndex.value = findFirstEnabledIndex();
         if (isRemote.value && !remote.isWaiting.value && !remote.hasLoaded.value) {
             void remote.fetchOptions({ targetPage: 1 });
@@ -709,14 +1050,28 @@ watch(open, (isOpen) => {
     }
 });
 
-watch(
-    () => props.modelValue,
-    (next) => {
-        if (isRemote.value) {
-            remote.syncSelectedFromValues(next);
-        }
-    },
-);
+watch(isOtherSelected, (selected, wasSelected) => {
+    if (!allowOtherConfig.value) {
+        otherRevealAnnouncement.value = '';
+        return;
+    }
+    if (selected && !wasSelected) {
+        otherRevealAnnouncement.value = `Specify ${allowOtherConfig.value.label} input is now available below.`;
+    } else if (!selected) {
+        otherRevealAnnouncement.value = '';
+    }
+});
+
+watch(selectedScalarValues, (next) => {
+    if (isRemote.value) {
+        const otherSentinel = allowOtherConfig.value?.sentinel;
+        remote.syncSelectedFromValues(
+            otherSentinel !== undefined
+                ? next.filter((val) => val !== otherSentinel)
+                : next,
+        );
+    }
+});
 
 const listboxId = computed(() => `${props.id}-listbox`);
 
@@ -748,6 +1103,7 @@ const activeOptionId = computed<string | undefined>(() => {
             <div class="space-y-2">
                 <div
                     v-if="pinnedSelectedItems.length > 0"
+                    ref="chipsContainerEl"
                     class="flex flex-wrap gap-1.5"
                     aria-label="Selected options"
                 >
@@ -861,6 +1217,7 @@ const activeOptionId = computed<string | undefined>(() => {
                             :side-offset="4"
                             class="border-fb-border bg-fb-surface text-fb-foreground w-[var(--reka-popover-trigger-width)] min-w-56 overflow-hidden rounded-[var(--radius-fb-card)] border shadow-md"
                             :style="{ zIndex: 48 + Math.max(0, modalDepth - 1) * 10 }"
+                            @close-auto-focus="handlePopoverCloseAutoFocus"
                         >
                             <div
                                 v-if="isSearchable || (isClearable && selectedValues.length > 0)"
@@ -986,6 +1343,11 @@ const activeOptionId = computed<string | undefined>(() => {
                                                     />
                                                 </slot>
                                             </span>
+                                            <FormCapacityBadge
+                                                v-if="getOptionCapacity(entry.row.option.value)"
+                                                :capacity="getOptionCapacity(entry.row.option.value)!"
+                                                :compact="true"
+                                            />
                                         </button>
                                     </template>
                                 </div>
@@ -1050,6 +1412,11 @@ const activeOptionId = computed<string | undefined>(() => {
                                             />
                                         </slot>
                                     </span>
+                                    <FormCapacityBadge
+                                        v-if="getOptionCapacity(opt.value)"
+                                        :capacity="getOptionCapacity(opt.value)!"
+                                        :compact="true"
+                                    />
                                 </button>
                             </div>
 
@@ -1104,6 +1471,90 @@ const activeOptionId = computed<string | undefined>(() => {
                         </PopoverContent>
                     </PopoverPortal>
                 </PopoverRoot>
+
+                <div
+                    v-if="(companionOtherSpec || allowOtherConfig) && isOtherSelected"
+                    class="space-y-1"
+                >
+                    <label
+                        :for="otherInputId"
+                        class="text-fb-foreground block text-start text-xs font-medium"
+                    >
+                        {{ activeOtherLabel }}
+                    </label>
+                    <input
+                        :id="otherInputId"
+                        ref="otherInputEl"
+                        type="text"
+                        data-slot="other-input"
+                        :value="otherText"
+                        :placeholder="activeOtherPlaceholder"
+                        :maxlength="activeOtherMaxLength"
+                        :disabled="disabled || remote.isWaiting.value || isQuizLocked"
+                        :readonly="readonly"
+                        :aria-describedby="describedBy"
+                        :aria-invalid="invalid"
+                        :class="
+                            cn(
+                                'border-fb-border bg-fb-surface text-fb-foreground placeholder:text-fb-muted focus-visible:ring-fb-ring w-full rounded-[var(--radius-fb-input)] border px-3 py-1.5 text-sm transition-colors motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 disabled:cursor-not-allowed disabled:opacity-60',
+                                invalid && 'border-fb-danger focus-visible:ring-fb-danger',
+                                readonly && 'bg-fb-surface-muted/60',
+                            )
+                        "
+                        @input="handleOtherTextInput"
+                        @blur="emit('blur', $event)"
+                        @focus="emit('focus', $event)"
+                    />
+                </div>
+
+                <p
+                    v-if="capacityController?.warningMessage.value"
+                    data-slot="capacity-warning"
+                    role="alert"
+                    class="text-fb-warning text-start text-xs font-medium"
+                >
+                    {{ capacityController.warningMessage.value }}
+                </p>
+
+                <span
+                    v-if="props.field.capacity || capacityController"
+                    data-slot="capacity-hold-status"
+                    class="sr-only"
+                    role="status"
+                    aria-live="polite"
+                    aria-atomic="true"
+                >
+                    {{ capacityController?.holdAnnouncement.value ?? '' }}
+                </span>
+
+                <span
+                    v-if="exclusiveOptions.size > 0 || companionOtherSpec"
+                    data-slot="exclusive-status"
+                    class="sr-only"
+                    role="status"
+                    aria-live="polite"
+                    aria-atomic="true"
+                >
+                    {{ companionOtherSpec ? choice.liveAnnouncement.value || exclusiveAnnouncement : exclusiveAnnouncement }}
+                </span>
+
+                <FormQuizFeedback
+                    v-if="quizResult"
+                    :result="quizResult"
+                    :max-points="props.field.quiz?.points ?? null"
+                    :show-points="quizController?.spec.value?.showPoints ?? true"
+                />
+
+                <span
+                    v-if="allowOtherConfig"
+                    data-slot="other-status"
+                    class="sr-only"
+                    role="status"
+                    aria-live="polite"
+                    aria-atomic="true"
+                >
+                    {{ otherRevealAnnouncement }}
+                </span>
 
                 <p
                     v-if="maxSelected !== null"

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Eidos\Forms\Tests;
 
 use Eidos\Forms\FormBuilderServiceProvider;
+use Eidos\Forms\Privacy\Masking\MaskStrategy;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
 use Orchestra\Testbench\TestCase as OrchestraTestCase;
@@ -16,6 +17,13 @@ abstract class TestCase extends OrchestraTestCase
         return [
             FormBuilderServiceProvider::class,
         ];
+    }
+
+    protected function tearDown(): void
+    {
+        MaskStrategy::flushCustomStrategies();
+
+        parent::tearDown();
     }
 
     protected function defineEnvironment($app): void
@@ -90,6 +98,95 @@ abstract class TestCase extends OrchestraTestCase
 
         $partialsMigration = require __DIR__.'/../database/migrations/create_form_partial_submissions_table.php.stub';
         $partialsMigration->up();
+
+        $submissionsMigration = require __DIR__.'/../database/migrations/create_form_submissions_table.php.stub';
+        $submissionsMigration->up();
+
+        $schemaVersionsMigration = require __DIR__.'/../database/migrations/create_form_schema_versions_table.php.stub';
+        $schemaVersionsMigration->up();
+
+        $tempUploadsMigration = require __DIR__.'/../database/migrations/create_form_temp_uploads_table.php.stub';
+        $tempUploadsMigration->up();
+
+        $editionColumnsMigration = require __DIR__.'/../database/migrations/add_edition_columns_to_form_base_tables.php.stub';
+        $editionColumnsMigration->up();
+
+        $botStatsMigration = require __DIR__.'/../database/migrations/create_form_bot_detection_stats_table.php.stub';
+        $botStatsMigration->up();
+
+        $invitationsMigration = require __DIR__.'/../database/migrations/create_form_invitations_table.php.stub';
+        $invitationsMigration->up();
+
+        $claimsMigration = require __DIR__.'/../database/migrations/create_form_submission_claims_table.php.stub';
+        $claimsMigration->up();
+
+        $verificationsMigration = require __DIR__.'/../database/migrations/create_form_verifications_table.php.stub';
+        $verificationsMigration->up();
+
+        $subjectIndexMigration = require __DIR__.'/../database/migrations/create_form_subject_index_table.php.stub';
+        $subjectIndexMigration->up();
+
+        $legalHoldsMigration = require __DIR__.'/../database/migrations/create_form_legal_holds_table.php.stub';
+        $legalHoldsMigration->up();
+
+        $retentionRunsMigration = require __DIR__.'/../database/migrations/create_form_retention_runs_table.php.stub';
+        $retentionRunsMigration->up();
+
+        $retentionActionsMigration = require __DIR__.'/../database/migrations/create_form_retention_actions_table.php.stub';
+        $retentionActionsMigration->up();
+
+        $dsrRequestsMigration = require __DIR__.'/../database/migrations/create_form_dsr_requests_table.php.stub';
+        $dsrRequestsMigration->up();
+
+        $fieldAccessLogsMigration = require __DIR__.'/../database/migrations/create_form_field_access_logs_table.php.stub';
+        $fieldAccessLogsMigration->up();
+
+        $guestResumesMigration = require __DIR__.'/../database/migrations/create_form_guest_resumes_table.php.stub';
+        $guestResumesMigration->up();
+
+        $notificationLogsMigration = require __DIR__.'/../database/migrations/create_form_notification_logs_table.php.stub';
+        $notificationLogsMigration->up();
+
+        $notificationSuppressionsMigration = require __DIR__.'/../database/migrations/create_form_notification_suppressions_table.php.stub';
+        $notificationSuppressionsMigration->up();
+
+        // Strict FK order: connections MUST precede endpoints, deliveries, and attempts.
+        $destinationConnectionsMigration = require __DIR__.'/../database/migrations/create_form_destination_connections_table.php.stub';
+        $destinationConnectionsMigration->up();
+
+        $destinationEndpointsMigration = require __DIR__.'/../database/migrations/create_form_destination_endpoints_table.php.stub';
+        $destinationEndpointsMigration->up();
+
+        $webhookDeliveriesMigration = require __DIR__.'/../database/migrations/create_form_webhook_deliveries_table.php.stub';
+        $webhookDeliveriesMigration->up();
+
+        $webhookDeliveryAttemptsMigration = require __DIR__.'/../database/migrations/create_form_webhook_delivery_attempts_table.php.stub';
+        $webhookDeliveryAttemptsMigration->up();
+
+        $idempotencyRecordsMigration = require __DIR__.'/../database/migrations/create_form_idempotency_records_table.php.stub';
+        $idempotencyRecordsMigration->up();
+
+        // Wave 4E migrations in strict FK order (000031 capacity_pools BEFORE 000032 capacity_claims).
+        $uploadSessionsMigration = require __DIR__.'/../database/migrations/create_form_upload_sessions_table.php.stub';
+        $uploadSessionsMigration->up();
+
+        $capacityPoolsMigration = require __DIR__.'/../database/migrations/create_form_capacity_pools_table.php.stub';
+        $capacityPoolsMigration->up();
+
+        $capacityClaimsMigration = require __DIR__.'/../database/migrations/create_form_capacity_claims_table.php.stub';
+        $capacityClaimsMigration->up();
+
+        $quizAttemptsMigration = require __DIR__.'/../database/migrations/create_form_quiz_attempts_table.php.stub';
+        $quizAttemptsMigration->up();
+
+        $timedSessionsMigration = require __DIR__.'/../database/migrations/create_form_timed_sessions_table.php.stub';
+        $timedSessionsMigration->up();
+
+        $paymentsMigration = require __DIR__.'/../database/migrations/create_form_payments_table.php.stub';
+        $paymentsMigration->up();
+
+        $paymentEventsMigration = require __DIR__.'/../database/migrations/create_form_payment_events_table.php.stub';
+        $paymentEventsMigration->up();
 
         $this->createFixtureTables();
     }

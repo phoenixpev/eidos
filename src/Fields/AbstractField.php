@@ -10,12 +10,15 @@ use Eidos\Forms\Enums\LookupTrigger;
 use Eidos\Forms\Fields\Traits\HasAuthorization;
 use Eidos\Forms\Fields\Traits\HasConditions;
 use Eidos\Forms\Fields\Traits\HasIdentity;
+use Eidos\Forms\Fields\Traits\HasInboxPresentation;
 use Eidos\Forms\Fields\Traits\HasLayout;
 use Eidos\Forms\Fields\Traits\HasLocalization;
 use Eidos\Forms\Fields\Traits\HasPresentation;
+use Eidos\Forms\Fields\Traits\HasPrivacy;
 use Eidos\Forms\Fields\Traits\HasSecurity;
 use Eidos\Forms\Fields\Traits\HasState;
 use Eidos\Forms\Fields\Traits\HasValidation;
+use Eidos\Forms\Signing\HasSigner;
 use Illuminate\Support\Traits\Macroable;
 use Illuminate\Validation\Rules\RequiredIf;
 
@@ -27,10 +30,13 @@ abstract class AbstractField implements FieldContract
     use HasAuthorization;
     use HasConditions;
     use HasIdentity;
+    use HasInboxPresentation;
     use HasLayout;
     use HasLocalization;
     use HasPresentation;
+    use HasPrivacy;
     use HasSecurity;
+    use HasSigner;
     use HasState;
     use HasValidation;
     use Macroable;
@@ -57,6 +63,13 @@ abstract class AbstractField implements FieldContract
      * }|null
      */
     protected ?array $lookup = null;
+
+    protected ?bool $analyticsOverride = null;
+
+    protected bool $excludeFromBlankPrint = false;
+
+    /** @var array<string, mixed>|null */
+    protected ?array $blankPrintOptions = null;
 
     public function __construct(string $name)
     {
@@ -233,6 +246,55 @@ abstract class AbstractField implements FieldContract
     public function getLookup(): ?array
     {
         return $this->lookup;
+    }
+
+    public function withoutAnalytics(bool $exclude = true): static
+    {
+        $this->analyticsOverride = $exclude ? false : null;
+
+        return $this;
+    }
+
+    public function withAnalytics(): static
+    {
+        $this->analyticsOverride = true;
+
+        return $this;
+    }
+
+    public function getAnalyticsOverride(): ?bool
+    {
+        return $this->analyticsOverride;
+    }
+
+    public function excludeFromBlankPrint(bool $exclude = true): static
+    {
+        $this->excludeFromBlankPrint = $exclude;
+
+        return $this;
+    }
+
+    public function isExcludedFromBlankPrint(): bool
+    {
+        return $this->excludeFromBlankPrint;
+    }
+
+    /**
+     * @param  array<string, mixed>  $options
+     */
+    public function blankPrint(array $options): static
+    {
+        $this->blankPrintOptions = $options;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    public function getBlankPrintOptions(): ?array
+    {
+        return $this->blankPrintOptions;
     }
 
     /**

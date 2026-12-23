@@ -1,0 +1,61 @@
+# Default English moderation wordlist (publishable via tag: form-builder-moderation)
+# Format: term|severity|category
+# severity: float between 0.0 and 1.0 (default: 1.0)
+# category: profanity|pii|toxicity|harassment|hate|self_harm|sexual|violence|spam|custom (default: profanity)
+
+# Mild & moderate profanity
+darn|0.75|profanity
+damn|0.75|profanity
+dammit|0.75|profanity
+hell|0.55|profanity
+crap|0.65|profanity
+piss|0.7|profanity
+pissed|0.7|profanity
+ass|0.8|profanity
+arse|0.8|profanity
+asshole|0.95|profanity
+arsehole|0.95|profanity
+bastard|0.85|profanity
+bitch|0.9|profanity
+bullshit|0.9|profanity
+dick|0.85|profanity
+dickhead|0.9|profanity
+fuck|1.0|profanity
+fucker|1.0|profanity
+fucking|1.0|profanity
+motherfucker|1.0|profanity
+shit|0.95|profanity
+shitty|0.9|profanity
+cunt|1.0|profanity
+prick|0.8|profanity
+wanker|0.9|profanity
+twat|0.95|profanity
+bollocks|0.8|profanity
+bugger|0.65|profanity
+jackass|0.8|profanity
+dumbass|0.8|profanity
+horseshit|0.85|profanity
+
+# Harassment & abuse
+idiot|0.6|harassment
+moron|0.6|harassment
+loser|0.55|harassment
+stupid|0.4|harassment
+slut|0.9|harassment
+whore|0.9|harassment
+scumbag|0.8|harassment
+worthless|0.6|harassment
+drop dead|0.95|harassment
+go to hell|0.8|harassment
+
+# Spam phrases
+buy now|0.5|spam
+click here|0.45|spam
+free money|0.8|spam
+make money fast|0.85|spam
+wire transfer|0.7|spam
+act now|0.5|spam
+guaranteed return|0.8|spam
+crypto giveaway|0.9|spam
+work from home scam|0.9|spam
+limited time offer|0.5|spam

@@ -4,13 +4,20 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Commands;
 
+use Carbon\CarbonImmutable;
 use Eidos\Forms\Collaboration\DraftHandoffStore;
 use Eidos\Forms\Contracts\AutosaveDriverContract;
 use Eidos\Forms\Contracts\DraftDriverContract;
+use Eidos\Forms\Destinations\Models\FormIdempotencyRecord;
 use Eidos\Forms\Drivers\Autosave\AutosaveManager;
 use Eidos\Forms\Drivers\Draft\DraftManager;
+use Eidos\Forms\Persistence\DatabaseIdempotencyStore;
 use Eidos\Forms\Persistence\PartialSubmissionStore;
+use Eidos\Forms\Timers\Models\FormTimedSession;
+use Eidos\Forms\Timers\TimerStatus;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use InvalidArgumentException;
 use Throwable;
 
@@ -100,6 +107,9 @@ final class PruneDraftsCommand extends Command
                 $this->pruneCollaborationTables($handoffs, $partials, $maxBatches);
             }
 
+            $this->pruneIdempotencyRecords($maxBatches);
+            $this->pruneTimedSessions($maxBatches);
+
             return self::SUCCESS;
         }
 
@@ -120,6 +130,8 @@ final class PruneDraftsCommand extends Command
 
         $this->info("Pruned {$draftPruned} expired draft(s) [driver: {$draftDriverName}] and {$autosavePruned} expired autosave(s) [driver: {$autosaveDriverName}].");
         $this->pruneCollaborationTables($handoffs, $partials, $maxBatches);
+        $this->pruneIdempotencyRecords($maxBatches);
+        $this->pruneTimedSessions($maxBatches);
 
         return self::SUCCESS;
     }
@@ -152,5 +164,57 @@ final class PruneDraftsCommand extends Command
         }
 
         $this->info("Pruned {$handoffPruned} expired draft handoff(s) and {$partialPruned} expired partial submission(s).");
+    }
+
+    private function pruneIdempotencyRecords(int $maxBatches): void
+    {
+        $idempotencyPruned = 0;
+        try {
+            $idempotencyTable = FormIdempotencyRecord::configuredTable();
+            if (Schema::hasTable($idempotencyTable)) {
+                $idempotencyPruned = (new DatabaseIdempotencyStore)->pruneExpired(maxBatches: $maxBatches);
+            }
+        } catch (Throwable $exception) {
+            $this->warn('Skipped idempotency record pruning: '.$exception->getMessage());
+        }
+
+        $this->info("Pruned {$idempotencyPruned} expired idempotency record(s).");
+    }
+
+    private function pruneTimedSessions(int $maxBatches): void
+    {
+        $timedPruned = 0;
+        try {
+            $table = FormTimedSession::configuredTable();
+            if (Schema::hasTable($table)) {
+                $rawTtl = config('form-builder.drafts.ttl_days', 30);
+                $ttlDays = is_int($rawTtl) && $rawTtl >= 0
+                    ? $rawTtl
+                    : (is_numeric($rawTtl) && (int) $rawTtl >= 0 ? (int) $rawTtl : 30);
+                $cutoff = CarbonImmutable::now('UTC')->subDays($ttlDays)->toDateTimeString();
+
+                for ($batch = 0; $batch < $maxBatches; $batch++) {
+                    $ids = DB::table($table)
+                        ->where('status', '!=', TimerStatus::Running->value)
+                        ->where('updated_at', '<=', $cutoff)
+                        ->orderBy('id')
+                        ->limit(500)
+                        ->pluck('id')
+                        ->filter(static fn (mixed $id): bool => is_string($id) && $id !== '')
+                        ->values()
+                        ->all();
+
+                    if ($ids === []) {
+                        break;
+                    }
+
+                    $timedPruned += DB::table($table)->whereIn('id', $ids)->delete();
+                }
+            }
+        } catch (Throwable $exception) {
+            $this->warn('Skipped timed session pruning: '.$exception->getMessage());
+        }
+
+        $this->info("Pruned {$timedPruned} expired timed session(s).");
     }
 }

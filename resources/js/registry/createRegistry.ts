@@ -11,6 +11,7 @@ import type {
     FormBuilderPluginOptions,
     FormBuilderRegistry,
     IconResolver,
+    MapAdapter,
     ThemeConfig,
 } from '../types';
 import { DEFAULT_BASE_HEADING_LEVEL } from './constants';
@@ -57,6 +58,7 @@ export function createRegistry(options: FormBuilderPluginOptions = {}): FormBuil
         ['cache', serverAutosaveDriver],
         ['null', nullAutosaveDriver],
     ]);
+    const mapAdapters = new Map<string, MapAdapter>();
 
     registerMap(fields, defaultFieldComponents);
     registerMap(display, defaultDisplayComponents);
@@ -69,6 +71,7 @@ export function createRegistry(options: FormBuilderPluginOptions = {}): FormBuil
     registerMap(layouts, options.layouts);
     registerMap(actions, options.actions);
     registerMap(autosaveDrivers, options.autosaveDrivers);
+    registerMap(mapAdapters, options.mapAdapters);
 
     const iconResolver: IconResolver = options.iconResolver ?? defaultIconResolver;
 
@@ -89,6 +92,7 @@ export function createRegistry(options: FormBuilderPluginOptions = {}): FormBuil
         layouts,
         actions,
         autosaveDrivers,
+        mapAdapters,
         iconResolver,
         theme,
 
@@ -116,6 +120,10 @@ export function createRegistry(options: FormBuilderPluginOptions = {}): FormBuil
             autosaveDrivers.set(name, driver);
         },
 
+        registerMapAdapter(name, adapter) {
+            mapAdapters.set(name, adapter);
+        },
+
         resolveComponent(name) {
             return components.get(name) ?? null;
         },
@@ -138,6 +146,10 @@ export function createRegistry(options: FormBuilderPluginOptions = {}): FormBuil
 
         resolveAutosaveDriver(name) {
             return autosaveDrivers.get(name) ?? null;
+        },
+
+        resolveMapAdapter(name) {
+            return mapAdapters.get(name) ?? null;
         },
 
         resolveIcon(name) {

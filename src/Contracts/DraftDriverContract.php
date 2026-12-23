@@ -22,5 +22,15 @@ interface DraftDriverContract
 
     public function delete(DraftKey $key, ?string $draftId = null): void;
 
+    /**
+     * Delete all drafts owned by `$ownerKey` within the normalized `$tenantId` scope.
+     *
+     * Guarantees vary by driver:
+     * - `database`: authoritative E06 DSR erasure.
+     * - `cache`: best-effort erasure with a per-owner erasure marker invalidating missed/evicted keys on read.
+     * - `session`: current-session-only deletion (cannot enumerate other active sessions).
+     */
+    public function deleteForOwner(string $ownerKey, ?string $tenantId = null): int;
+
     public function pruneExpired(): int;
 }

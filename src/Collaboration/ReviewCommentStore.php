@@ -33,6 +33,7 @@ final class ReviewCommentStore
     public const ALLOWED_TARGET_TYPES = [
         'draft',
         'record',
+        'submission',
     ];
 
     public const DEFAULT_LIST_LIMIT = 500;

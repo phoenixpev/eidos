@@ -1,0 +1,91 @@
+{
+  "name": "diamond",
+  "description": "Diamond formula DAG converging through a computed variable without forming a cycle.",
+  "schema": {
+    "id": "graph-diamond",
+    "version": 1,
+    "schema": [
+      {
+        "nodeType": "field",
+        "component": "number",
+        "name": "price",
+        "path": "price",
+        "label": "Price",
+        "conditions": { "visible": null, "disabled": null, "readonly": null, "required": null, "fetch": null },
+        "overrides": [],
+        "props": {},
+        "options": [],
+        "remote": null
+      },
+      {
+        "nodeType": "field",
+        "component": "number",
+        "name": "qty",
+        "path": "qty",
+        "label": "Quantity",
+        "conditions": { "visible": null, "disabled": null, "readonly": null, "required": null, "fetch": null },
+        "overrides": [],
+        "props": {},
+        "options": [],
+        "remote": null
+      },
+      {
+        "nodeType": "field",
+        "component": "calculated",
+        "name": "tax",
+        "path": "tax",
+        "label": "Tax",
+        "conditions": { "visible": null, "disabled": null, "readonly": null, "required": null, "fetch": null },
+        "overrides": [],
+        "props": {},
+        "options": [],
+        "remote": null,
+        "formula": {
+          "expression": "$subtotal * 0.2",
+          "dependencies": { "fields": [], "variables": ["subtotal"] }
+        }
+      },
+      {
+        "nodeType": "field",
+        "component": "calculated",
+        "name": "total",
+        "path": "total",
+        "label": "Total",
+        "conditions": { "visible": null, "disabled": null, "readonly": null, "required": null, "fetch": null },
+        "overrides": [],
+        "props": {},
+        "options": [],
+        "remote": null,
+        "formula": {
+          "expression": "$subtotal + tax",
+          "dependencies": { "fields": ["tax"], "variables": ["subtotal"] }
+        }
+      }
+    ],
+    "computedVariables": [
+      {
+        "name": "subtotal",
+        "expression": "price * qty",
+        "dependencies": { "fields": ["price", "qty"], "variables": [] }
+      }
+    ],
+    "serverConditions": {}
+  },
+  "expected": {
+    "nodes": [
+      { "id": "$subtotal", "type": "computed", "label": "$subtotal" },
+      { "id": "price", "type": "field", "label": "Price" },
+      { "id": "qty", "type": "field", "label": "Quantity" },
+      { "id": "tax", "type": "field", "label": "Tax" },
+      { "id": "total", "type": "field", "label": "Total" }
+    ],
+    "edges": [
+      { "from": "$subtotal", "to": "tax", "kind": "formula" },
+      { "from": "$subtotal", "to": "total", "kind": "formula" },
+      { "from": "price", "to": "$subtotal", "kind": "formula" },
+      { "from": "qty", "to": "$subtotal", "kind": "formula" },
+      { "from": "tax", "to": "total", "kind": "formula" }
+    ],
+    "cycles": []
+  }
+}

@@ -3,6 +3,7 @@ import type {
     DeferredSubmissionStatus,
     FormReceiptPayload,
     ReceiptActionItem,
+    ReceiptEmailMeta,
     ReceiptSummaryItem,
 } from '../../types';
 
@@ -63,6 +64,7 @@ import { cn } from '../../engine/cn';
 import { FormHttpError, formFetch, isAbortError, isSafeActionUrl } from '../../engine/http';
 import { ACTION_VARIANT_CLASSES } from '../../engine/theme';
 import { sanitizeSameOriginUrl } from '../../engine/urlSafety';
+import FormReferenceDisplay from './FormReferenceDisplay.vue';
 
 const props = defineProps<{
     receipt: FormReceiptPayload;
@@ -105,6 +107,15 @@ const effectiveMessage = computed<string | null>(
 const effectiveReference = computed<string | null>(
     () => polledPatch.value?.reference ?? props.receipt.reference ?? null,
 );
+
+const effectiveReceiptEmail = computed<ReceiptEmailMeta | null>(
+    () => polledPatch.value?.receiptEmail ?? props.receipt.receiptEmail ?? null,
+);
+
+const effectiveEmailedTo = computed<string | null>(() => {
+    const raw = effectiveReceiptEmail.value?.emailedTo;
+    return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : null;
+});
 
 const effectiveSubmittedAt = computed<string | null>(
     () => polledPatch.value?.submittedAt ?? props.receipt.submittedAt ?? null,
@@ -268,6 +279,22 @@ function sanitizeReceiptPatch(
         }
         if (typeof raw.printable === 'boolean') {
             patch.printable = raw.printable;
+        }
+        if (
+            raw.receiptEmail &&
+            typeof raw.receiptEmail === 'object' &&
+            typeof raw.receiptEmail.reference === 'string'
+        ) {
+            patch.receiptEmail = {
+                reference: raw.receiptEmail.reference,
+                emailedTo:
+                    typeof raw.receiptEmail.emailedTo === 'string'
+                        ? raw.receiptEmail.emailedTo
+                        : null,
+                pdfAvailable: raw.receiptEmail.pdfAvailable === true,
+            };
+        } else if (raw.receiptEmail === null) {
+            patch.receiptEmail = null;
         }
     }
     if (patch.message === undefined && typeof fallbackMessage === 'string') {
@@ -593,10 +620,10 @@ onBeforeUnmount(() => {
             v-if="effectiveReference || effectiveSubmittedAt || effectiveScheduledFor"
             class="flex flex-wrap gap-x-6 gap-y-2 rounded-[var(--radius-fb-input)] border border-fb-border-subtle bg-fb-surface-muted px-4 py-3 text-xs text-fb-muted"
         >
-            <div v-if="effectiveReference" class="space-y-0.5">
-                <span class="block font-medium text-fb-foreground">Reference</span>
-                <span class="select-all font-mono text-sm text-fb-foreground">{{ effectiveReference }}</span>
-            </div>
+            <FormReferenceDisplay
+                v-if="effectiveReference"
+                :reference="effectiveReference"
+            />
             <div v-if="effectiveSubmittedAt" class="space-y-0.5">
                 <span class="block font-medium text-fb-foreground">Submitted</span>
                 <time :datetime="effectiveSubmittedAt" class="text-sm text-fb-foreground">{{ effectiveSubmittedAt }}</time>
@@ -606,6 +633,16 @@ onBeforeUnmount(() => {
                 <time :datetime="effectiveScheduledFor" class="text-sm text-fb-foreground">{{ effectiveScheduledFor }}</time>
             </div>
         </div>
+
+        <p
+            v-if="effectiveEmailedTo"
+            data-slot="receipt-emailed-copy"
+            class="text-sm text-fb-muted"
+        >
+            We emailed a copy
+            <template v-if="effectiveReceiptEmail?.pdfAvailable"> (with PDF)</template>
+            to <span class="font-medium text-fb-foreground">{{ effectiveEmailedTo }}</span>.
+        </p>
 
         <dl
             v-if="effectiveSummary.length > 0"

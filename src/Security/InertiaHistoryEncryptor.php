@@ -7,9 +7,13 @@ namespace Eidos\Forms\Security;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
+use Eidos\Forms\Contracts\PiiCategoryContract;
 use Eidos\Forms\Fields\MatrixField;
+use Eidos\Forms\Layouts\AbstractContainer;
 use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Repeater;
+use Eidos\Forms\Privacy\PrivacyDefaultsResolver;
+use Eidos\Forms\Privacy\PrivacyManager;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Foundation\Application;
@@ -91,16 +95,39 @@ final class InertiaHistoryEncryptor
      */
     public function hasSensitiveNodes(array $nodes, array $context = []): bool
     {
+        return $this->nodesContainSensitive($nodes, $context, $this->resolveDefaultsResolver(), []);
+    }
+
+    /**
+     * @param  array<array-key, NodeContract>  $nodes
+     * @param  array<string, mixed>  $context
+     * @param  list<PiiCategoryContract>  $inheritedCategories
+     */
+    private function nodesContainSensitive(
+        array $nodes,
+        array $context,
+        PrivacyDefaultsResolver $resolver,
+        array $inheritedCategories,
+    ): bool {
         foreach ($nodes as $node) {
             if (method_exists($node, 'canBeSeen') && $node->canBeSeen($context) === false) {
                 continue;
             }
 
-            if (
-                $node instanceof FieldContract
-                && ($node->isSensitive() || $node->isEncrypted() || $node->isRedacted())
-            ) {
-                return true;
+            $nextInherited = $inheritedCategories;
+            if ($node instanceof AbstractContainer) {
+                if ($node->isNotPii()) {
+                    $nextInherited = [];
+                } elseif ($node->getPiiCategories() !== []) {
+                    $nextInherited = $node->getPiiCategories();
+                }
+            }
+
+            if ($node instanceof FieldContract) {
+                $resolved = $resolver->resolve($node, [], $inheritedCategories);
+                if ($resolved['sensitive'] || $resolved['encrypted'] || $resolved['redacted']) {
+                    return true;
+                }
             }
 
             if ($node instanceof BlockBuilder) {
@@ -109,26 +136,45 @@ final class InertiaHistoryEncryptor
                         continue;
                     }
 
-                    if ($this->hasSensitiveNodes($block->getSchema(), $context)) {
+                    if ($this->nodesContainSensitive($block->getSchema(), $context, $resolver, $nextInherited)) {
                         return true;
                     }
                 }
             }
 
-            if ($node instanceof Repeater && $this->hasSensitiveNodes($node->getPivotSchema(), $context)) {
+            if ($node instanceof Repeater && $this->nodesContainSensitive($node->getPivotSchema(), $context, $resolver, $nextInherited)) {
                 return true;
             }
 
-            if ($node instanceof MatrixField && $this->hasSensitiveNodes($node->getExpandableDetailSchema(), $context)) {
-                return true;
+            if ($node instanceof MatrixField && $node->getExpandableDetailSchema() !== []) {
+                $detailInherited = $node->isNotPii()
+                    ? []
+                    : ($node->getPiiCategories() !== [] ? $node->getPiiCategories() : $inheritedCategories);
+                if ($this->nodesContainSensitive($node->getExpandableDetailSchema(), $context, $resolver, $detailInherited)) {
+                    return true;
+                }
             }
 
-            if ($node instanceof ContainerContract && $this->hasSensitiveNodes($node->getChildren(), $context)) {
+            if ($node instanceof ContainerContract && $this->nodesContainSensitive($node->getChildren(), $context, $resolver, $nextInherited)) {
                 return true;
             }
         }
 
         return false;
+    }
+
+    private function resolveDefaultsResolver(): PrivacyDefaultsResolver
+    {
+        $container = $this->container ?? IlluminateContainer::getInstance();
+        if ($container->bound(PrivacyManager::class)) {
+            return $container->make(PrivacyManager::class)->defaultsResolver();
+        }
+
+        if ($container->bound(PrivacyDefaultsResolver::class)) {
+            return $container->make(PrivacyDefaultsResolver::class);
+        }
+
+        return new PrivacyDefaultsResolver($container);
     }
 
     private function isEligibleRequest(Request $request): bool

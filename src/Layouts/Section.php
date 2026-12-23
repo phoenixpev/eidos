@@ -12,6 +12,8 @@ final class Section extends AbstractContainer
 
     protected bool $collapsed = false;
 
+    protected bool $lazy = false;
+
     /** @var array<string, int>|null */
     protected ?array $columns = null;
 
@@ -47,6 +49,18 @@ final class Section extends AbstractContainer
         return $this;
     }
 
+    public function lazy(bool $enabled = true): static
+    {
+        $this->lazy = $enabled;
+
+        return $this;
+    }
+
+    public function isLazy(): bool
+    {
+        return $this->lazy;
+    }
+
     /**
      * @param  int|array<string, int>|null  $columns
      */
@@ -69,11 +83,17 @@ final class Section extends AbstractContainer
      */
     protected function containerProps(): array
     {
-        return [
+        $props = [
             'collapsible' => $this->collapsible,
             'collapsed' => $this->collapsed,
             'columns' => $this->columns,
             'gap' => $this->gap,
         ];
+
+        if ($this->lazy) {
+            $props['lazy'] = true;
+        }
+
+        return $props;
     }
 }

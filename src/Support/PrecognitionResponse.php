@@ -30,6 +30,7 @@ final class PrecognitionResponse
      *     positive?: array<string, string>,
      *     info?: array<string, string>,
      *     actionableErrors?: array<string, list<array{message: string, action: array{label: string, url: string|null, method: string, event: string|null, external: bool}|null}>>,
+     *     normalized?: array<string, mixed>,
      * }  $result
      */
     public static function make(
@@ -74,6 +75,13 @@ final class PrecognitionResponse
 
             if ($encoded['truncated'] || $encoded['omitted']) {
                 self::logHeaderTruncation($formId, $encoded, $effectiveMaxBytes);
+            }
+
+            $normalized = $result['normalized'] ?? [];
+            if ($normalized !== []) {
+                return new JsonResponse([
+                    'normalized' => $normalized,
+                ], 200, $headers);
             }
 
             return new Response('', 204, $headers);

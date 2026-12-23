@@ -17,7 +17,9 @@ final class InvalidContextTokenException extends FormBuilderException
         string $message = 'The form context token is invalid or has expired.',
         array $context = [],
         ?\Throwable $previous = null,
+        string $errorCode = self::ERROR_CODE,
+        int $statusCode = self::STATUS_CODE,
     ) {
-        parent::__construct($message, self::ERROR_CODE, self::STATUS_CODE, $context, $previous);
+        parent::__construct($message, $errorCode, $statusCode, $context, $previous);
     }
 }

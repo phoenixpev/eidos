@@ -58,7 +58,8 @@ final class OnboardingWizardForm extends AbstractForm
             ->dirtyGuard()
             ->validation(ValidationMode::PerStep, usePrecognition: true)
             ->drafts(enabled: true, driver: 'database')
-            ->autosave(enabled: false);
+            ->autosave(enabled: false)
+            ->blankPrintable(true, public: false);
     }
 
     public function schema(): array
@@ -176,6 +177,7 @@ final class OnboardingWizardForm extends AbstractForm
                 ->schema([
                     Summary::make('onboarding_summary')
                         ->title('Onboarding Summary')
+                        ->changeLinks(true)
                         ->excludeFields(['terms_accepted']),
 
                     Checkbox::make('terms_accepted')

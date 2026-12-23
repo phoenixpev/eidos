@@ -141,7 +141,7 @@ it('forces attachment, nosniff, CSP sandbox, and Referrer-Policy no-referrer for
         ->assertOk()
         ->assertHeader('Content-Disposition', 'attachment; filename="notes.txt"')
         ->assertHeader('X-Content-Type-Options', 'nosniff')
-        ->assertHeader('Content-Security-Policy', 'sandbox')
+        ->assertHeader('Content-Security-Policy', "default-src 'none'; img-src 'self'; media-src 'self'; sandbox")
         ->assertHeader('Referrer-Policy', 'no-referrer');
 
     // Other user cannot delete someone else's upload (404).

@@ -1,0 +1,615 @@
+{
+  "format": "fb-parity/1",
+  "suite": "conditions/length",
+  "engineVersion": 2,
+  "cases": [
+    {
+      "id": "len-eq-ascii",
+      "kind": "condition",
+      "ast": {
+        "op": "length_eq",
+        "field": "a",
+        "value": 5
+      },
+      "state": {
+        "a": "hello"
+      },
+      "expect": true
+    },
+    {
+      "id": "len-eq-emoji",
+      "kind": "condition",
+      "ast": {
+        "op": "length_eq",
+        "field": "a",
+        "value": 1
+      },
+      "state": {
+        "a": "😀"
+      },
+      "expect": true
+    },
+    {
+      "id": "len-eq-emoji-zwj-family",
+      "kind": "condition",
+      "ast": {
+        "op": "length_eq",
+        "field": "a",
+        "value": 7
+      },
+      "state": {
+        "a": "👨‍👩‍👧‍👦"
+      },
+      "expect": true
+    },
+    {
+      "id": "len-eq-flag-gb",
+      "kind": "condition",
+      "ast": {
+        "op": "length_eq",
+        "field": "a",
+        "value": 2
+      },
+      "state": {
+        "a": "🇬🇧"
+      },
+      "expect": true
+    },
+    {
+      "id": "len-eq-combining-e",
+      "kind": "condition",
+      "ast": {
+        "op": "length_eq",
+        "field": "a",
+        "value": 2
+      },
+      "state": {
+        "a": "é"
+      },
+      "expect": true
+    },
+    {
+      "id": "len-eq-precomposed-e",
+      "kind": "condition",
+      "ast": {
+        "op": "length_eq",
+        "field": "a",
+        "value": 1
+      },
+      "state": {
+        "a": "é"
+      },
+      "expect": true
+    },
+    {
+      "id": "len-eq-cjk",
+      "kind": "condition",
+      "ast": {
+        "op": "length_eq",
+        "field": "a",
+        "value": 3
+      },
+      "state": {
+        "a": "日本語"
+      },
+      "expect": true
+    },
+    {
+      "id": "len-eq-null-0",
+      "kind": "condition",
+      "ast": {
+        "op": "length_eq",
+        "field": "a",
+        "value": 0
+      },
+      "state": {
+        "a": null
+      },
+      "expect": true
+    },
+    {
+      "id": "len-eq-empty-arr-0",
+      "kind": "condition",
+      "ast": {
+        "op": "length_eq",
+        "field": "a",
+        "value": 0
+      },
+      "state": {
+        "a": []
+      },
+      "expect": true
+    },
+    {
+      "id": "len-eq-empty-obj-0",
+      "kind": "condition",
+      "ast": {
+        "op": "length_eq",
+        "field": "a",
+        "value": 0
+      },
+      "state": {
+        "a": {}
+      },
+      "expect": true
+    },
+    {
+      "id": "len-eq-arr-3",
+      "kind": "condition",
+      "ast": {
+        "op": "length_eq",
+        "field": "a",
+        "value": 3
+      },
+      "state": {
+        "a": [
+          "x",
+          "y",
+          "z"
+        ]
+      },
+      "expect": true
+    },
+    {
+      "id": "len-eq-map-2",
+      "kind": "condition",
+      "ast": {
+        "op": "length_eq",
+        "field": "a",
+        "value": 2
+      },
+      "state": {
+        "a": {
+          "k1": 1,
+          "k2": 2
+        }
+      },
+      "expect": true
+    },
+    {
+      "id": "len-eq-num-false",
+      "kind": "condition",
+      "ast": {
+        "op": "length_eq",
+        "field": "a",
+        "value": 2
+      },
+      "state": {
+        "a": 42
+      },
+      "expect": false
+    },
+    {
+      "id": "len-eq-bool-false",
+      "kind": "condition",
+      "ast": {
+        "op": "length_eq",
+        "field": "a",
+        "value": 4
+      },
+      "state": {
+        "a": true
+      },
+      "expect": false
+    },
+    {
+      "id": "len-eq-valueField",
+      "kind": "condition",
+      "ast": {
+        "op": "length_eq",
+        "field": "a",
+        "valueField": "n"
+      },
+      "state": {
+        "a": "🚀🎉",
+        "n": 2
+      },
+      "expect": true
+    },
+    {
+      "id": "len-gt-ascii-true",
+      "kind": "condition",
+      "ast": {
+        "op": "length_gt",
+        "field": "a",
+        "value": 3
+      },
+      "state": {
+        "a": "abcd"
+      },
+      "expect": true
+    },
+    {
+      "id": "len-gt-ascii-eq",
+      "kind": "condition",
+      "ast": {
+        "op": "length_gt",
+        "field": "a",
+        "value": 4
+      },
+      "state": {
+        "a": "abcd"
+      },
+      "expect": false
+    },
+    {
+      "id": "len-gt-emoji-1",
+      "kind": "condition",
+      "ast": {
+        "op": "length_gt",
+        "field": "a",
+        "value": 1
+      },
+      "state": {
+        "a": "😀"
+      },
+      "expect": false
+    },
+    {
+      "id": "len-gt-emoji-2",
+      "kind": "condition",
+      "ast": {
+        "op": "length_gt",
+        "field": "a",
+        "value": 1
+      },
+      "state": {
+        "a": "😀😁"
+      },
+      "expect": true
+    },
+    {
+      "id": "len-gt-arr",
+      "kind": "condition",
+      "ast": {
+        "op": "length_gt",
+        "field": "a",
+        "value": 2
+      },
+      "state": {
+        "a": [
+          1,
+          2,
+          3
+        ]
+      },
+      "expect": true
+    },
+    {
+      "id": "len-gt-float-cmp",
+      "kind": "condition",
+      "ast": {
+        "op": "length_gt",
+        "field": "a",
+        "value": 2.5
+      },
+      "state": {
+        "a": "abc"
+      },
+      "expect": true
+    },
+    {
+      "id": "len-gt-num-false",
+      "kind": "condition",
+      "ast": {
+        "op": "length_gt",
+        "field": "a",
+        "value": 0
+      },
+      "state": {
+        "a": 123
+      },
+      "expect": false
+    },
+    {
+      "id": "len-gt-null-false",
+      "kind": "condition",
+      "ast": {
+        "op": "length_gt",
+        "field": "a",
+        "value": 0
+      },
+      "state": {
+        "a": null
+      },
+      "expect": false
+    },
+    {
+      "id": "len-gte-eq",
+      "kind": "condition",
+      "ast": {
+        "op": "length_gte",
+        "field": "a",
+        "value": 4
+      },
+      "state": {
+        "a": "café"
+      },
+      "expect": true
+    },
+    {
+      "id": "len-gte-combining",
+      "kind": "condition",
+      "ast": {
+        "op": "length_gte",
+        "field": "a",
+        "value": 5
+      },
+      "state": {
+        "a": "café"
+      },
+      "expect": true
+    },
+    {
+      "id": "len-gte-miss",
+      "kind": "condition",
+      "ast": {
+        "op": "length_gte",
+        "field": "a",
+        "value": 5
+      },
+      "state": {
+        "a": "café"
+      },
+      "expect": false
+    },
+    {
+      "id": "len-gte-null-0",
+      "kind": "condition",
+      "ast": {
+        "op": "length_gte",
+        "field": "a",
+        "value": 0
+      },
+      "state": {
+        "a": null
+      },
+      "expect": true
+    },
+    {
+      "id": "len-gte-map",
+      "kind": "condition",
+      "ast": {
+        "op": "length_gte",
+        "field": "a",
+        "value": 2
+      },
+      "state": {
+        "a": {
+          "a": 1,
+          "b": 2
+        }
+      },
+      "expect": true
+    },
+    {
+      "id": "len-gte-bool-false",
+      "kind": "condition",
+      "ast": {
+        "op": "length_gte",
+        "field": "a",
+        "value": 0
+      },
+      "state": {
+        "a": false
+      },
+      "expect": false
+    },
+    {
+      "id": "len-gte-valueField",
+      "kind": "condition",
+      "ast": {
+        "op": "length_gte",
+        "field": "a",
+        "valueField": "min"
+      },
+      "state": {
+        "a": "👍🏽",
+        "min": 2
+      },
+      "expect": true
+    },
+    {
+      "id": "len-lt-ascii",
+      "kind": "condition",
+      "ast": {
+        "op": "length_lt",
+        "field": "a",
+        "value": 5
+      },
+      "state": {
+        "a": "hi"
+      },
+      "expect": true
+    },
+    {
+      "id": "len-lt-emoji-surrogate",
+      "kind": "condition",
+      "ast": {
+        "op": "length_lt",
+        "field": "a",
+        "value": 2
+      },
+      "state": {
+        "a": "🚀"
+      },
+      "expect": true
+    },
+    {
+      "id": "len-lt-eq-false",
+      "kind": "condition",
+      "ast": {
+        "op": "length_lt",
+        "field": "a",
+        "value": 3
+      },
+      "state": {
+        "a": "日本語"
+      },
+      "expect": false
+    },
+    {
+      "id": "len-lt-null",
+      "kind": "condition",
+      "ast": {
+        "op": "length_lt",
+        "field": "a",
+        "value": 1
+      },
+      "state": {
+        "a": null
+      },
+      "expect": true
+    },
+    {
+      "id": "len-lt-arr",
+      "kind": "condition",
+      "ast": {
+        "op": "length_lt",
+        "field": "a",
+        "value": 4
+      },
+      "state": {
+        "a": [
+          "a",
+          "b"
+        ]
+      },
+      "expect": true
+    },
+    {
+      "id": "len-lt-num-false",
+      "kind": "condition",
+      "ast": {
+        "op": "length_lt",
+        "field": "a",
+        "value": 10
+      },
+      "state": {
+        "a": 5
+      },
+      "expect": false
+    },
+    {
+      "id": "len-lt-flag-2",
+      "kind": "condition",
+      "ast": {
+        "op": "length_lt",
+        "field": "a",
+        "value": 3
+      },
+      "state": {
+        "a": "🇺🇸"
+      },
+      "expect": true
+    },
+    {
+      "id": "len-lte-eq",
+      "kind": "condition",
+      "ast": {
+        "op": "length_lte",
+        "field": "a",
+        "value": 1
+      },
+      "state": {
+        "a": "💎"
+      },
+      "expect": true
+    },
+    {
+      "id": "len-lte-gt-false",
+      "kind": "condition",
+      "ast": {
+        "op": "length_lte",
+        "field": "a",
+        "value": 1
+      },
+      "state": {
+        "a": "💎🔥"
+      },
+      "expect": false
+    },
+    {
+      "id": "len-lte-combining-eq",
+      "kind": "condition",
+      "ast": {
+        "op": "length_lte",
+        "field": "a",
+        "value": 2
+      },
+      "state": {
+        "a": "ä"
+      },
+      "expect": true
+    },
+    {
+      "id": "len-lte-null-0",
+      "kind": "condition",
+      "ast": {
+        "op": "length_lte",
+        "field": "a",
+        "value": 0
+      },
+      "state": {
+        "a": null
+      },
+      "expect": true
+    },
+    {
+      "id": "len-lte-empty-str",
+      "kind": "condition",
+      "ast": {
+        "op": "length_lte",
+        "field": "a",
+        "value": 0
+      },
+      "state": {
+        "a": "   "
+      },
+      "expect": true
+    },
+    {
+      "id": "len-lte-arr",
+      "kind": "condition",
+      "ast": {
+        "op": "length_lte",
+        "field": "a",
+        "value": 2
+      },
+      "state": {
+        "a": [
+          1,
+          2
+        ]
+      },
+      "expect": true
+    },
+    {
+      "id": "len-lte-bool-false",
+      "kind": "condition",
+      "ast": {
+        "op": "length_lte",
+        "field": "a",
+        "value": 10
+      },
+      "state": {
+        "a": true
+      },
+      "expect": false
+    },
+    {
+      "id": "len-lte-valueField",
+      "kind": "condition",
+      "ast": {
+        "op": "length_lte",
+        "field": "a",
+        "valueField": "max"
+      },
+      "state": {
+        "a": "こんにちは",
+        "max": 5
+      },
+      "expect": true
+    }
+  ]
+}

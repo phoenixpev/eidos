@@ -1,0 +1,789 @@
+{
+  "format": "fb-parity/1",
+  "suite": "conditions/coercion",
+  "engineVersion": 2,
+  "cases": [
+    {
+      "id": "coerce-num-int-str",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": 42
+      },
+      "state": {
+        "a": "42"
+      },
+      "expect": true
+    },
+    {
+      "id": "coerce-num-float-str",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": 3.14
+      },
+      "state": {
+        "a": "3.14"
+      },
+      "expect": true
+    },
+    {
+      "id": "coerce-num-trailing-zero",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": 10
+      },
+      "state": {
+        "a": "10.00"
+      },
+      "expect": true
+    },
+    {
+      "id": "coerce-num-leading-zero",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": 7
+      },
+      "state": {
+        "a": "007"
+      },
+      "expect": true
+    },
+    {
+      "id": "coerce-num-sci-upper",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": 100000
+      },
+      "state": {
+        "a": "1E5"
+      },
+      "expect": true
+    },
+    {
+      "id": "coerce-num-sci-lower",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": 0.015
+      },
+      "state": {
+        "a": "1.5e-2"
+      },
+      "expect": true
+    },
+    {
+      "id": "coerce-num-sci-plus",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": 2500
+      },
+      "state": {
+        "a": "2.5e+3"
+      },
+      "expect": true
+    },
+    {
+      "id": "coerce-num-neg",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": -12.5
+      },
+      "state": {
+        "a": "-12.5"
+      },
+      "expect": true
+    },
+    {
+      "id": "coerce-num-trimmed-state",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": 5
+      },
+      "state": {
+        "a": "  5\t "
+      },
+      "expect": true
+    },
+    {
+      "id": "coerce-num-reject-plus",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": 5
+      },
+      "state": {
+        "a": "+5"
+      },
+      "expect": false
+    },
+    {
+      "id": "coerce-num-reject-leading-dot",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": 0.5
+      },
+      "state": {
+        "a": ".5"
+      },
+      "expect": false
+    },
+    {
+      "id": "coerce-num-reject-trailing-dot",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": 5
+      },
+      "state": {
+        "a": "5."
+      },
+      "expect": false
+    },
+    {
+      "id": "coerce-num-reject-comma",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": 1.5
+      },
+      "state": {
+        "a": "1,5"
+      },
+      "expect": false
+    },
+    {
+      "id": "coerce-num-reject-hex",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": 16
+      },
+      "state": {
+        "a": "0x10"
+      },
+      "expect": false
+    },
+    {
+      "id": "coerce-num-reject-bin",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": 2
+      },
+      "state": {
+        "a": "0b10"
+      },
+      "expect": false
+    },
+    {
+      "id": "coerce-num-reject-underscore",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": 1000
+      },
+      "state": {
+        "a": "1_000"
+      },
+      "expect": false
+    },
+    {
+      "id": "coerce-num-reject-inf",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": 0
+      },
+      "state": {
+        "a": "Infinity"
+      },
+      "expect": false
+    },
+    {
+      "id": "coerce-num-reject-nan",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": 0
+      },
+      "state": {
+        "a": "NaN"
+      },
+      "expect": false
+    },
+    {
+      "id": "coerce-num-gt-reject-plus",
+      "kind": "condition",
+      "ast": {
+        "op": "gt",
+        "field": "a",
+        "value": 1
+      },
+      "state": {
+        "a": "+5"
+      },
+      "expect": false
+    },
+    {
+      "id": "coerce-num-gt-sci",
+      "kind": "condition",
+      "ast": {
+        "op": "gt",
+        "field": "a",
+        "value": 999
+      },
+      "state": {
+        "a": "1e3"
+      },
+      "expect": true
+    },
+    {
+      "id": "coerce-num-lt-neg-sci",
+      "kind": "condition",
+      "ast": {
+        "op": "lt",
+        "field": "a",
+        "value": 0.01
+      },
+      "state": {
+        "a": "5e-3"
+      },
+      "expect": true
+    },
+    {
+      "id": "coerce-num-reject-bool",
+      "kind": "condition",
+      "ast": {
+        "op": "gt",
+        "field": "a",
+        "value": 0
+      },
+      "state": {
+        "a": true
+      },
+      "expect": false
+    },
+    {
+      "id": "coerce-num-reject-bool-false",
+      "kind": "condition",
+      "ast": {
+        "op": "lt",
+        "field": "a",
+        "value": 1
+      },
+      "state": {
+        "a": false
+      },
+      "expect": false
+    },
+    {
+      "id": "coerce-num-neg-zero",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": 0
+      },
+      "state": {
+        "a": "-0"
+      },
+      "expect": true
+    },
+    {
+      "id": "coerce-num-neg-zero-float",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": 0
+      },
+      "state": {
+        "a": "-0.0"
+      },
+      "expect": true
+    },
+    {
+      "id": "coerce-bool-1-true",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": true
+      },
+      "state": {
+        "a": 1
+      },
+      "expect": true
+    },
+    {
+      "id": "coerce-bool-str1-true",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": true
+      },
+      "state": {
+        "a": "1"
+      },
+      "expect": true
+    },
+    {
+      "id": "coerce-bool-str-true",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": true
+      },
+      "state": {
+        "a": "true"
+      },
+      "expect": true
+    },
+    {
+      "id": "coerce-bool-on-true",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": true
+      },
+      "state": {
+        "a": "on"
+      },
+      "expect": true
+    },
+    {
+      "id": "coerce-bool-yes-true",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": true
+      },
+      "state": {
+        "a": "yes"
+      },
+      "expect": true
+    },
+    {
+      "id": "coerce-bool-0-false",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": false
+      },
+      "state": {
+        "a": 0
+      },
+      "expect": true
+    },
+    {
+      "id": "coerce-bool-str0-false",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": false
+      },
+      "state": {
+        "a": "0"
+      },
+      "expect": true
+    },
+    {
+      "id": "coerce-bool-str-false",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": false
+      },
+      "state": {
+        "a": "false"
+      },
+      "expect": true
+    },
+    {
+      "id": "coerce-bool-off-false",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": false
+      },
+      "state": {
+        "a": "off"
+      },
+      "expect": true
+    },
+    {
+      "id": "coerce-bool-no-false",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": false
+      },
+      "state": {
+        "a": "no"
+      },
+      "expect": true
+    },
+    {
+      "id": "coerce-bool-YES-reject",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": true
+      },
+      "state": {
+        "a": "YES"
+      },
+      "expect": false
+    },
+    {
+      "id": "coerce-bool-True-reject",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": true
+      },
+      "state": {
+        "a": "True"
+      },
+      "expect": false
+    },
+    {
+      "id": "coerce-bool-ON-reject",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": true
+      },
+      "state": {
+        "a": "ON"
+      },
+      "expect": false
+    },
+    {
+      "id": "coerce-bool-NO-reject",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": false
+      },
+      "state": {
+        "a": "NO"
+      },
+      "expect": false
+    },
+    {
+      "id": "coerce-bool-False-reject",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": false
+      },
+      "state": {
+        "a": "False"
+      },
+      "expect": false
+    },
+    {
+      "id": "coerce-bool-OFF-reject",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": false
+      },
+      "state": {
+        "a": "OFF"
+      },
+      "expect": false
+    },
+    {
+      "id": "coerce-bool-2-reject",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": true
+      },
+      "state": {
+        "a": 2
+      },
+      "expect": false
+    },
+    {
+      "id": "coerce-bool-neg1-reject",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": true
+      },
+      "state": {
+        "a": -1
+      },
+      "expect": false
+    },
+    {
+      "id": "coerce-bool-1p0-true",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": true
+      },
+      "state": {
+        "a": 1
+      },
+      "expect": true
+    },
+    {
+      "id": "coerce-bool-1p5-false",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": true
+      },
+      "state": {
+        "a": 1.5
+      },
+      "expect": false
+    },
+    {
+      "id": "coerce-bool-str-1p0-reject",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": true
+      },
+      "state": {
+        "a": "1.0"
+      },
+      "expect": false
+    },
+    {
+      "id": "coerce-bool-str-0p0-reject",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": false
+      },
+      "state": {
+        "a": "0.0"
+      },
+      "expect": false
+    },
+    {
+      "id": "coerce-bool-null-vs-false",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": false
+      },
+      "state": {
+        "a": null
+      },
+      "expect": false
+    },
+    {
+      "id": "coerce-bool-empty-vs-false",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": false
+      },
+      "state": {
+        "a": ""
+      },
+      "expect": false
+    },
+    {
+      "id": "coerce-bool-y-reject",
+      "kind": "condition",
+      "ast": {
+        "op": "is_true",
+        "field": "a"
+      },
+      "state": {
+        "a": "y"
+      },
+      "expect": false
+    },
+    {
+      "id": "coerce-bool-n-reject",
+      "kind": "condition",
+      "ast": {
+        "op": "is_false",
+        "field": "a"
+      },
+      "state": {
+        "a": "n"
+      },
+      "expect": false
+    },
+    {
+      "id": "coerce-bool-true-ci-ignored",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": true,
+        "ci": true
+      },
+      "state": {
+        "a": "YES"
+      },
+      "expect": false
+    },
+    {
+      "id": "coerce-bool-trimmed-yes",
+      "kind": "condition",
+      "ast": {
+        "op": "is_true",
+        "field": "a"
+      },
+      "state": {
+        "a": " yes "
+      },
+      "expect": true
+    },
+    {
+      "id": "coerce-bool-trimmed-no",
+      "kind": "condition",
+      "ast": {
+        "op": "is_false",
+        "field": "a"
+      },
+      "state": {
+        "a": " no "
+      },
+      "expect": true
+    },
+    {
+      "id": "coerce-bool-str-true-vs-str-yes",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": "yes"
+      },
+      "state": {
+        "a": "true"
+      },
+      "expect": false
+    },
+    {
+      "id": "coerce-bool-str-1-vs-str-true",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "a",
+        "value": "true"
+      },
+      "state": {
+        "a": "1"
+      },
+      "expect": false
+    },
+    {
+      "id": "coerce-bool-in-mixed",
+      "kind": "condition",
+      "ast": {
+        "op": "in",
+        "field": "a",
+        "value": [
+          true,
+          "maybe"
+        ]
+      },
+      "state": {
+        "a": "yes"
+      },
+      "expect": true
+    },
+    {
+      "id": "coerce-bool-in-0",
+      "kind": "condition",
+      "ast": {
+        "op": "in",
+        "field": "a",
+        "value": [
+          false
+        ]
+      },
+      "state": {
+        "a": "0"
+      },
+      "expect": true
+    },
+    {
+      "id": "coerce-bool-list-reject",
+      "kind": "condition",
+      "ast": {
+        "op": "is_true",
+        "field": "a"
+      },
+      "state": {
+        "a": [
+          1
+        ]
+      },
+      "expect": false
+    },
+    {
+      "id": "coerce-bool-map-reject",
+      "kind": "condition",
+      "ast": {
+        "op": "is_false",
+        "field": "a"
+      },
+      "state": {
+        "a": {}
+      },
+      "expect": false
+    }
+  ]
+}

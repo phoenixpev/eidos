@@ -6,6 +6,7 @@ namespace Eidos\Forms\Conditions;
 
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\NodeContract;
+use Eidos\Forms\Engine\EvaluationContext;
 use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Layouts\Step;
@@ -54,6 +55,7 @@ final class StepBranchEvaluator
      * @param  list<string>  $stepHistory
      * @param  array<string, mixed>  $state
      * @param  array<string, mixed>  $variables
+     * @param  array<string, mixed>  $context
      * @return array{kind: 'jump', target: string}
      *                                             | array{kind: 'next', target: string}
      *                                             | array{kind: 'end_early', fromStep: string, outcome: string|null, message: string|null, submitAction: string|null}
@@ -65,6 +67,8 @@ final class StepBranchEvaluator
         array $stepHistory,
         array $state,
         array $variables = [],
+        array $context = [],
+        ?EvaluationContext $evaluationContext = null,
     ): array {
         $currentName = $currentStep->getName();
         /** @var array<string, Step> $visibleByName */
@@ -86,8 +90,24 @@ final class StepBranchEvaluator
             }
         }
 
+        $v2Context = null;
+        if ($evaluationContext !== null) {
+            $v2Context = $variables !== []
+                ? $evaluationContext->withState($state)->withComputed($variables)
+                : $evaluationContext->withState($state);
+        } elseif (EvaluationContext::hasEngineV2Context($context)) {
+            $v2Context = EvaluationContext::fromRuntimeContext(
+                state: $state,
+                context: $context,
+                variables: $variables,
+            );
+        }
+
         foreach ($currentStep->getJumpRules() as $rule) {
-            if (! $this->conditionEvaluator->evaluate($rule['when'], $state, [], $variables)) {
+            $matched = $v2Context !== null
+                ? $this->conditionEvaluator->evaluateV2($rule['when'], $v2Context)
+                : $this->conditionEvaluator->evaluate($rule['when'], $state, [], $variables);
+            if (! $matched) {
                 continue;
             }
 
@@ -152,8 +172,12 @@ final class StepBranchEvaluator
         array $state,
         array $context = [],
         array $variables = [],
+        ?EvaluationContext $evaluationContext = null,
     ): array {
-        $evalContext = $context;
+        $resolvedEvalCtx = $evaluationContext !== null
+            ? ($variables !== [] ? $evaluationContext->withState($state)->withComputed($variables) : $evaluationContext->withState($state))
+            : null;
+        $evalContext = $resolvedEvalCtx !== null ? $resolvedEvalCtx->mergeIntoContext($context) : $context;
         if ($variables !== []) {
             $evalContext[HiddenStateCleaner::CONTEXT_VARIABLES_KEY] = $variables;
         }
@@ -199,6 +223,8 @@ final class StepBranchEvaluator
                 stepHistory: $stepHistory,
                 state: $state,
                 variables: $variables,
+                context: $evalContext,
+                evaluationContext: $resolvedEvalCtx,
             );
 
             if ($transition['kind'] === 'end_early') {

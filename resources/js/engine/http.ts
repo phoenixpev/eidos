@@ -7,8 +7,59 @@ import type {
 } from '../types';
 import { isPlainObject, isSafeKey } from './path';
 
+export const CONTEXT_TOKEN_HEADER = 'X-Form-Context-Token' as const;
+export const FORM_BUILDER_HEADER = 'X-Form-Builder' as const;
+export const BOT_CLEARANCE_HEADER = 'X-Form-Bot-Clearance' as const;
+export const SESSION_EXPIRES_HEADER = 'X-Form-Session-Expires' as const;
+export const LOCALE_HEADER = 'X-Form-Locale' as const;
+export const SERVER_TIME_HEADER = 'X-Form-Server-Time' as const;
 export const PRECOGNITION_FEEDBACK_HEADER = 'x-form-precognition-feedback' as const;
 export const MAX_PRECOGNITION_FEEDBACK_HEADER_BYTES = 4096 as const;
+
+const SESSION_NUMERIC_TIMESTAMP_RE = /^\d+(?:\.\d+)?$/;
+const SESSION_ISO_8601_DATE_RE =
+    /^\d{4}-\d{2}-\d{2}(?:[T\s]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/i;
+const SESSION_UNIX_SECONDS_UPPER_BOUND = 1e11;
+const SESSION_MAX_DATE_MS = 8_640_000_000_000_000;
+
+/**
+ * Safely parses `X-Form-Session-Expires` (ISO-8601 or unix seconds/ms) to epoch ms.
+ */
+export function parseSessionExpiresHeader(rawHeader: string | null | undefined): number | null {
+    if (typeof rawHeader !== 'string') {
+        return null;
+    }
+    const trimmed = rawHeader.trim();
+    if (trimmed.length === 0) {
+        return null;
+    }
+    if (SESSION_NUMERIC_TIMESTAMP_RE.test(trimmed)) {
+        const numeric = Number(trimmed);
+        if (!Number.isFinite(numeric) || numeric <= 0) {
+            return null;
+        }
+        const ms = numeric < SESSION_UNIX_SECONDS_UPPER_BOUND ? numeric * 1000 : numeric;
+        if (!Number.isFinite(ms) || ms <= 0 || ms > SESSION_MAX_DATE_MS) {
+            return null;
+        }
+        return Math.round(ms);
+    }
+    if (!SESSION_ISO_8601_DATE_RE.test(trimmed)) {
+        return null;
+    }
+    const parsed = Date.parse(trimmed);
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > SESSION_MAX_DATE_MS) {
+        return null;
+    }
+    return Math.round(parsed);
+}
+
+/**
+ * Reads and parses the `X-Form-Session-Expires` header from a response header bag.
+ */
+export function readSessionExpiresHeader(headers: unknown): number | null {
+    return parseSessionExpiresHeader(readResponseHeader(headers, SESSION_EXPIRES_HEADER));
+}
 
 export type ResolvedErrorAction =
     | { kind: 'inertia'; label: string; url: string; method: ActionableErrorMethod }
@@ -27,14 +78,44 @@ export class FormHttpError extends Error {
     public readonly status: number;
     public readonly code: string | null;
     public readonly payload: unknown;
+    public readonly retryAfterMs?: number;
 
-    constructor(message: string, status: number, code: string | null = null, payload: unknown = null) {
+    constructor(
+        message: string,
+        status: number,
+        code: string | null = null,
+        payload: unknown = null,
+        retryAfterMs?: number,
+    ) {
         super(message);
         this.name = 'FormHttpError';
         this.status = status;
         this.code = code;
         this.payload = payload;
+        this.retryAfterMs = retryAfterMs;
     }
+}
+
+const RETRY_AFTER_SECONDS_RE = /^\d+$/;
+
+function parseRetryAfterMs(headerValue: string | null): number | undefined {
+    if (typeof headerValue !== 'string') {
+        return undefined;
+    }
+    const trimmed = headerValue.trim();
+    if (trimmed.length === 0) {
+        return undefined;
+    }
+    if (RETRY_AFTER_SECONDS_RE.test(trimmed)) {
+        const seconds = Number(trimmed);
+        return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : undefined;
+    }
+    const targetMs = Date.parse(trimmed);
+    if (Number.isNaN(targetMs)) {
+        return undefined;
+    }
+    const deltaMs = targetMs - Date.now();
+    return Number.isFinite(deltaMs) ? Math.max(0, deltaMs) : undefined;
 }
 
 export const DEFAULT_FETCH_TIMEOUT_MS = 15_000;
@@ -62,10 +143,15 @@ export interface FormFetchOptions {
     method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
     body?: unknown;
     contextToken?: string | null;
+    botClearance?: string | null;
+    locale?: string | null;
     headers?: Record<string, string>;
     signal?: AbortSignal;
     timeoutMs?: number;
     keepalive?: boolean;
+    fetchImpl?: typeof fetch;
+    onResponse?: (response: Response) => void;
+    onSessionExpires?: (expiresAtMs: number) => void;
 }
 
 function readCookie(name: string): string | null {
@@ -104,17 +190,25 @@ export function getCsrfHeaders(): Record<string, string> {
 export function getFormHeaders(
     contextToken?: string | null,
     extra?: Record<string, string>,
+    locale?: string | null,
 ): Record<string, string> {
+    const trimmedLocale = typeof locale === 'string' ? locale.trim() : '';
+    const hasValidLocale = trimmedLocale.length > 0 && !CONTROL_CHAR_RE.test(trimmedLocale);
     return {
         Accept: 'application/json',
         'X-Requested-With': 'XMLHttpRequest',
+        [FORM_BUILDER_HEADER]: '1',
         ...getCsrfHeaders(),
-        ...(contextToken ? { 'X-Form-Context-Token': contextToken } : {}),
+        ...(contextToken ? { [CONTEXT_TOKEN_HEADER]: contextToken } : {}),
+        ...(hasValidLocale ? { [LOCALE_HEADER]: trimmedLocale } : {}),
         ...(extra ?? {}),
     };
 }
 
-function parseErrorPayload(payload: unknown, fallbackStatus: number): { error: string | null; message: string } {
+export function parseErrorPayload(
+    payload: unknown,
+    fallbackStatus: number,
+): { code: string | null; error: string | null; message: string } {
     if (typeof payload === 'object' && payload !== null) {
         const record = payload as Partial<ApiErrorPayload>;
         const message =
@@ -122,9 +216,13 @@ function parseErrorPayload(payload: unknown, fallbackStatus: number): { error: s
                 ? record.message
                 : `Request failed with status ${fallbackStatus}.`;
         const error = typeof record.error === 'string' ? record.error : null;
-        return { error, message };
+        const rawCode =
+            typeof record.code === 'string' && record.code.length > 0 ? record.code : null;
+        const nonEmptyError = error !== null && error.length > 0 ? error : null;
+        return { code: rawCode ?? nonEmptyError, error, message };
     }
     return {
+        code: null,
         error: null,
         message: `Request failed with status ${fallbackStatus}.`,
     };
@@ -136,7 +234,14 @@ export async function formFetch<T = unknown>(
 ): Promise<T> {
     const method = options.method ?? 'GET';
     const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
-    const headers = getFormHeaders(options.contextToken, options.headers);
+    const headers = getFormHeaders(options.contextToken, options.headers, options.locale);
+    if (
+        typeof options.botClearance === 'string' &&
+        options.botClearance.length > 0 &&
+        readResponseHeader(headers, BOT_CLEARANCE_HEADER) === null
+    ) {
+        headers[BOT_CLEARANCE_HEADER] = options.botClearance;
+    }
 
     let body: BodyInit | undefined;
     if (options.body !== undefined && method !== 'GET') {
@@ -174,9 +279,10 @@ export async function formFetch<T = unknown>(
         }, timeoutMs);
     }
 
+    const doFetch: typeof fetch = options.fetchImpl ?? fetch;
     let response: Response;
     try {
-        response = await fetch(url, {
+        response = await doFetch(url, {
             method,
             headers,
             body,
@@ -192,6 +298,15 @@ export async function formFetch<T = unknown>(
         if (options.signal && onCallerAbort) {
             options.signal.removeEventListener('abort', onCallerAbort);
             onCallerAbort = null;
+        }
+    }
+
+    options.onResponse?.(response);
+
+    if (options.onSessionExpires) {
+        const expiresAtMs = readSessionExpiresHeader(response.headers);
+        if (expiresAtMs !== null) {
+            options.onSessionExpires(expiresAtMs);
         }
     }
 
@@ -218,8 +333,9 @@ export async function formFetch<T = unknown>(
     }
 
     if (!response.ok) {
-        const { error, message } = parseErrorPayload(parsed, response.status);
-        throw new FormHttpError(message, response.status, error, parsed);
+        const { code, error, message } = parseErrorPayload(parsed, response.status);
+        const retryAfterMs = parseRetryAfterMs(response.headers.get('retry-after'));
+        throw new FormHttpError(message, response.status, code ?? error, parsed, retryAfterMs);
     }
 
     return parsed as T;

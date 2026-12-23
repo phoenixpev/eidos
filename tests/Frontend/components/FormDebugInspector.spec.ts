@@ -484,7 +484,7 @@ describe('FormDebugInspector', () => {
 
         // Keyboard tab navigation (ArrowRight moves to Diff)
         const tabs = wrapper.findAll('[role="tab"]');
-        expect(tabs).toHaveLength(6);
+        expect(tabs).toHaveLength(8);
         await tabs[0]!.trigger('keydown', { key: 'ArrowRight' });
 
         // 2. Diff tab

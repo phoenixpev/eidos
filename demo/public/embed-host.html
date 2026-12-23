@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="referrer" content="no-referrer">
+    <title>Eidos Forms — Local Same-Origin Embed Host</title>
+    <style>
+        :root {
+            color-scheme: light dark;
+            font-family: system-ui, -apple-system, sans-serif;
+        }
+        body {
+            margin: 0;
+            padding: 1.5rem;
+            background: #f8fafc;
+            color: #0f172a;
+        }
+        main {
+            max-width: 720px;
+            margin: 0 auto;
+        }
+        .card {
+            background: #ffffff;
+            border: 1px solid #cbd5e1;
+            border-radius: 0.75rem;
+            padding: 1.25rem;
+            margin-bottom: 1rem;
+        }
+        .status {
+            font-size: 0.875rem;
+            color: #334155;
+            margin: 0.5rem 0 0;
+        }
+        iframe {
+            width: 100%;
+            min-height: 460px;
+            border: 1px solid #cbd5e1;
+            border-radius: 0.5rem;
+            background: #ffffff;
+        }
+        pre {
+            margin: 0;
+            font-size: 0.75rem;
+            overflow-x: auto;
+            white-space: pre-wrap;
+            word-break: break-word;
+            color: #1e293b;
+        }
+    </style>
+</head>
+<body>
+    <main>
+        <section class="card">
+            <h1>Local Same-Origin Embed Host</h1>
+            <p>
+                Simulates a host application embedding <code id="embed-form-key">embed-contact-form</code> with exact
+                <code>origin</code>, <code>source</code>, <code>version</code>, <code>formKey</code>, and
+                <code>instance</code> verification (<code>@eidos/form-builder-core/embed-protocol</code> v1).
+            </p>
+            <p id="embed-status" class="status" role="status" aria-live="polite">
+                Initializing local embed frame…
+            </p>
+        </section>
+
+        <section class="card">
+            <!-- Minimal safe sandbox: allow-scripts + allow-forms + allow-same-origin.
+                 allow-same-origin is required so the framed document keeps its real origin
+                 (instead of opaque "null") for exact postMessage event.origin checks and
+                 cookieless embed API requests. In cross-origin embeds, it only grants the
+                 form's own origin (never the host's). allow-top-navigation, allow-popups,
+                 allow-modals, and allow-downloads are intentionally omitted. -->
+            <iframe
+                id="fb-demo-iframe"
+                title="Embedded contact form"
+                referrerpolicy="no-referrer"
+                sandbox="allow-scripts allow-forms allow-same-origin"
+            ></iframe>
+        </section>
+
+        <section class="card">
+            <h2>Verified postMessage Log</h2>
+            <pre id="embed-log">Waiting for messages from the embedded frame…</pre>
+        </section>
+    </main>
+
+    <script>
+        (function () {
+            'use strict';
+
+            var EMBED_MESSAGE_SOURCE = 'vendor-form-builder';
+            var EMBED_PROTOCOL_VERSION = 1;
+            var ALLOWED_TYPES = new Set([
+                'ready',
+                'resize',
+                'step-change',
+                'submit-success',
+                'submit-error',
+            ]);
+            var CONTROL_OR_DELIMITER_RE = /[\x00-\x1F\x7F;]/;
+            var ORIGIN_RE = /^(https?):\/\/(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.-]+)(?::(\d{1,5}))?$/;
+
+            var iframe = document.getElementById('fb-demo-iframe');
+            var statusEl = document.getElementById('embed-status');
+            var logEl = document.getElementById('embed-log');
+            var formKeyEl = document.getElementById('embed-form-key');
+
+            if (!iframe || !statusEl || !logEl) {
+                return;
+            }
+
+            function isPlainObject(value) {
+                if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+                    return false;
+                }
+                var proto = Object.getPrototypeOf(value);
+                return proto === Object.prototype || proto === null;
+            }
+
+            function isValidExactOrigin(rawOrigin) {
+                if (typeof rawOrigin !== 'string') {
+                    return false;
+                }
+                var trimmed = rawOrigin.trim();
+                if (
+                    trimmed.length === 0 ||
+                    trimmed !== rawOrigin ||
+                    trimmed === '*' ||
+                    trimmed.indexOf('*') !== -1 ||
+                    trimmed === 'null' ||
+                    CONTROL_OR_DELIMITER_RE.test(trimmed)
+                ) {
+                    return false;
+                }
+                var match = ORIGIN_RE.exec(trimmed);
+                if (!match) {
+                    return false;
+                }
+                var scheme = match[1];
+                var host = match[2];
+                var port = match[3];
+                if (!scheme || !host || host.indexOf('@') !== -1) {
+                    return false;
+                }
+                if (port !== undefined) {
+                    var parsedPort = Number(port);
+                    if (!Number.isInteger(parsedPort) || parsedPort < 1 || parsedPort > 65535) {
+                        return false;
+                    }
+                    if ((scheme === 'http' && port === '80') || (scheme === 'https' && port === '443')) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+
+            function isValidEmbedEnvelope(data, expectedInstance, expectedFormKey) {
+                if (!isPlainObject(data)) {
+                    return false;
+                }
+                if (data.source !== EMBED_MESSAGE_SOURCE || data.version !== EMBED_PROTOCOL_VERSION) {
+                    return false;
+                }
+                if (typeof data.instance !== 'string' || data.instance !== expectedInstance) {
+                    return false;
+                }
+                if (typeof data.formKey !== 'string' || data.formKey !== expectedFormKey) {
+                    return false;
+                }
+                if (typeof data.type !== 'string' || !ALLOWED_TYPES.has(data.type)) {
+                    return false;
+                }
+                if (!isPlainObject(data.payload)) {
+                    return false;
+                }
+                if (data.type === 'resize') {
+                    return (
+                        typeof data.payload.height === 'number' &&
+                        Number.isFinite(data.payload.height)
+                    );
+                }
+                return true;
+            }
+
+            var targetOrigin = window.location.origin;
+            if (!isValidExactOrigin(targetOrigin)) {
+                statusEl.textContent = 'Invalid host origin for embed verification.';
+                return;
+            }
+
+            var params = new URLSearchParams(window.location.search);
+            var rawFormKey = params.get('form') || 'embed-contact-form';
+            var formKey = /^[A-Za-z0-9_-]{1,80}$/.test(rawFormKey) ? rawFormKey : 'embed-contact-form';
+            var rawInstance = params.get('instance') || 'demo-host-1';
+            var instanceId = /^[A-Za-z0-9_-]{1,64}$/.test(rawInstance) ? rawInstance : 'demo-host-1';
+            var rawLocale = params.get('locale') || 'en';
+            var locale = /^[a-z]{2}(?:-[A-Z]{2})?$/.test(rawLocale) ? rawLocale : 'en';
+
+            if (formKeyEl) {
+                formKeyEl.textContent = formKey;
+            }
+
+            var embedUrl = new URL(
+                '/_form-builder/' + encodeURIComponent(formKey) + '/embed',
+                targetOrigin,
+            );
+            embedUrl.searchParams.set('origin', targetOrigin);
+            embedUrl.searchParams.set('instance', instanceId);
+            embedUrl.searchParams.set('locale', locale);
+
+            var events = [];
+
+            function appendLog(label, entryPayload) {
+                var timestamp = new Date().toISOString();
+                var entry = '[' + timestamp + '] ' + label + ' ' + JSON.stringify(entryPayload);
+                events.push(entry);
+                if (events.length > 25) {
+                    events.shift();
+                }
+                logEl.textContent = events.join('\n');
+            }
+
+            function summarizePayload(type, payload) {
+                if (type === 'resize') {
+                    return typeof payload.height === 'number' && Number.isFinite(payload.height)
+                        ? { height: Math.round(payload.height) }
+                        : {};
+                }
+                if (type === 'ready') {
+                    return {
+                        title: typeof payload.title === 'string' ? payload.title.slice(0, 120) : undefined,
+                        locale: typeof payload.locale === 'string' ? payload.locale.slice(0, 20) : undefined,
+                    };
+                }
+                if (type === 'step-change') {
+                    return {
+                        step: typeof payload.step === 'string' ? payload.step.slice(0, 80) : undefined,
+                        index: typeof payload.index === 'number' && Number.isFinite(payload.index)
+                            ? payload.index
+                            : undefined,
+                    };
+                }
+                if (type === 'submit-success') {
+                    return {
+                        reference: typeof payload.reference === 'string' ? payload.reference.slice(0, 80) : undefined,
+                        receipt: typeof payload.receipt === 'boolean' ? payload.receipt : undefined,
+                    };
+                }
+                if (type === 'submit-error') {
+                    return {
+                        code: typeof payload.code === 'string' ? payload.code.slice(0, 80) : undefined,
+                    };
+                }
+                return {};
+            }
+
+            window.addEventListener('message', function (event) {
+                if (event.origin !== targetOrigin) {
+                    return;
+                }
+                if (event.source !== iframe.contentWindow) {
+                    return;
+                }
+                var data = event.data;
+                if (!isValidEmbedEnvelope(data, instanceId, formKey)) {
+                    return;
+                }
+
+                var messageType = data.type;
+                var payload = data.payload;
+                appendLog(messageType, {
+                    source: data.source,
+                    version: data.version,
+                    origin: event.origin,
+                    formKey: data.formKey,
+                    instance: data.instance,
+                    payload: summarizePayload(messageType, payload),
+                });
+
+                if (
+                    messageType === 'resize' &&
+                    typeof payload.height === 'number' &&
+                    Number.isFinite(payload.height) &&
+                    payload.height >= 200 &&
+                    payload.height <= 4000
+                ) {
+                    iframe.style.height = Math.round(payload.height) + 'px';
+                } else if (messageType === 'ready') {
+                    statusEl.textContent = 'Connected to embedded form (' + formKey + ').';
+                } else if (messageType === 'step-change') {
+                    var stepLabel = typeof payload.step === 'string' && payload.step.length > 0
+                        ? payload.step.slice(0, 80)
+                        : 'next step';
+                    statusEl.textContent = 'Embedded form moved to ' + stepLabel + '.';
+                } else if (messageType === 'submit-success') {
+                    var reference = typeof payload.reference === 'string' && payload.reference.length > 0
+                        ? payload.reference.slice(0, 80)
+                        : null;
+                    statusEl.textContent = reference
+                        ? 'Embedded form submitted cleanly (' + reference + ').'
+                        : 'Embedded form submitted cleanly.';
+                } else if (messageType === 'submit-error') {
+                    var code = typeof payload.code === 'string' && payload.code.length > 0
+                        ? payload.code.slice(0, 80)
+                        : null;
+                    statusEl.textContent = code
+                        ? 'Embedded form reported an error (' + code + ').'
+                        : 'Embedded form reported an error.';
+                }
+            });
+
+            iframe.src = embedUrl.toString();
+            statusEl.textContent = 'Loading ' + embedUrl.pathname + ' for origin ' + targetOrigin + '…';
+        })();
+    </script>
+</body>
+</html>

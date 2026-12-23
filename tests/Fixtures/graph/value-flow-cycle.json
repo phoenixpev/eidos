@@ -1,0 +1,57 @@
+{
+  "name": "value-flow-cycle",
+  "description": "Two-node formula cycle classified with severity error.",
+  "schema": {
+    "id": "graph-value-cycle",
+    "version": 1,
+    "schema": [
+      {
+        "nodeType": "field",
+        "component": "calculated",
+        "name": "discount",
+        "path": "discount",
+        "label": "Discount",
+        "conditions": { "visible": null, "disabled": null, "readonly": null, "required": null, "fetch": null },
+        "overrides": [],
+        "props": {},
+        "options": [],
+        "remote": null,
+        "formula": {
+          "expression": "total * 0.1",
+          "dependencies": { "fields": ["total"], "variables": [] }
+        }
+      },
+      {
+        "nodeType": "field",
+        "component": "calculated",
+        "name": "total",
+        "path": "total",
+        "label": "Total",
+        "conditions": { "visible": null, "disabled": null, "readonly": null, "required": null, "fetch": null },
+        "overrides": [],
+        "props": {},
+        "options": [],
+        "remote": null,
+        "formula": {
+          "expression": "100 - discount",
+          "dependencies": { "fields": ["discount"], "variables": [] }
+        }
+      }
+    ],
+    "computedVariables": [],
+    "serverConditions": {}
+  },
+  "expected": {
+    "nodes": [
+      { "id": "discount", "type": "field", "label": "Discount" },
+      { "id": "total", "type": "field", "label": "Total" }
+    ],
+    "edges": [
+      { "from": "discount", "to": "total", "kind": "formula" },
+      { "from": "total", "to": "discount", "kind": "formula" }
+    ],
+    "cycles": [
+      { "nodeIds": ["discount", "total"], "severity": "error" }
+    ]
+  }
+}

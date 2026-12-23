@@ -1,0 +1,689 @@
+{
+  "format": "fb-parity/1",
+  "suite": "conditions/regex",
+  "engineVersion": 2,
+  "cases": [
+    {
+      "id": "rx-digits-match",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "^\\d{4}-\\d{2}-\\d{2}$"
+      },
+      "state": {
+        "a": "2026-01-15"
+      },
+      "expect": true
+    },
+    {
+      "id": "rx-digits-no-match",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "^\\d+$"
+      },
+      "state": {
+        "a": "12a3"
+      },
+      "expect": false
+    },
+    {
+      "id": "rx-digits-ascii-only-arabic",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "^\\d+$"
+      },
+      "state": {
+        "a": "١٢٣"
+      },
+      "expect": false
+    },
+    {
+      "id": "rx-word-ascii",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "^\\w+$"
+      },
+      "state": {
+        "a": "abc_123"
+      },
+      "expect": true
+    },
+    {
+      "id": "rx-word-ascii-only-accent",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "^\\w+$"
+      },
+      "state": {
+        "a": "café"
+      },
+      "expect": false
+    },
+    {
+      "id": "rx-space-ascii",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "^a\\sb$"
+      },
+      "state": {
+        "a": "a b"
+      },
+      "expect": true
+    },
+    {
+      "id": "rx-space-tab",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "^a\\sb$"
+      },
+      "state": {
+        "a": "a\tb"
+      },
+      "expect": true
+    },
+    {
+      "id": "rx-space-ascii-only-nbsp",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "^a\\sb$"
+      },
+      "state": {
+        "a": "a b"
+      },
+      "expect": false
+    },
+    {
+      "id": "rx-unicode-L",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "^\\p{L}+$"
+      },
+      "state": {
+        "a": "Café日本語"
+      },
+      "expect": true
+    },
+    {
+      "id": "rx-unicode-L-reject-digit",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "^\\p{L}+$"
+      },
+      "state": {
+        "a": "abc1"
+      },
+      "expect": false
+    },
+    {
+      "id": "rx-unicode-M",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "e\\p{M}"
+      },
+      "state": {
+        "a": "é"
+      },
+      "expect": true
+    },
+    {
+      "id": "rx-unicode-N",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "^\\p{N}+$"
+      },
+      "state": {
+        "a": "١٢٣45"
+      },
+      "expect": true
+    },
+    {
+      "id": "rx-unicode-P",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "\\p{P}"
+      },
+      "state": {
+        "a": "hello!"
+      },
+      "expect": true
+    },
+    {
+      "id": "rx-unicode-S",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "\\p{S}"
+      },
+      "state": {
+        "a": "€10"
+      },
+      "expect": true
+    },
+    {
+      "id": "rx-unicode-Z",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "^a\\p{Z}b$"
+      },
+      "state": {
+        "a": "a b"
+      },
+      "expect": true
+    },
+    {
+      "id": "rx-class-shorthand",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "^[\\da-f]+$"
+      },
+      "state": {
+        "a": "09af"
+      },
+      "expect": true
+    },
+    {
+      "id": "rx-class-negated",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "^[^0-9]+$"
+      },
+      "state": {
+        "a": "abc"
+      },
+      "expect": true
+    },
+    {
+      "id": "rx-class-negated-miss",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "^[^0-9]+$"
+      },
+      "state": {
+        "a": "a1c"
+      },
+      "expect": false
+    },
+    {
+      "id": "rx-alternation",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "^(cat|dog)$"
+      },
+      "state": {
+        "a": "dog"
+      },
+      "expect": true
+    },
+    {
+      "id": "rx-non-capturing",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "^(?:ab){2,3}$"
+      },
+      "state": {
+        "a": "ababab"
+      },
+      "expect": true
+    },
+    {
+      "id": "rx-lazy-quantifier",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "^a+?b$"
+      },
+      "state": {
+        "a": "aaab"
+      },
+      "expect": true
+    },
+    {
+      "id": "rx-brace-open-ended",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "^x{2,}$"
+      },
+      "state": {
+        "a": "xxxx"
+      },
+      "expect": true
+    },
+    {
+      "id": "rx-brace-exact",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "^x{3}$"
+      },
+      "state": {
+        "a": "xx"
+      },
+      "expect": false
+    },
+    {
+      "id": "rx-escaped-slash",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "^a/b$"
+      },
+      "state": {
+        "a": "a/b"
+      },
+      "expect": true
+    },
+    {
+      "id": "rx-escaped-brace",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "^a\\{1\\}$"
+      },
+      "state": {
+        "a": "a{1}"
+      },
+      "expect": true
+    },
+    {
+      "id": "rx-flag-i-true",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "^hello$",
+        "flags": "i"
+      },
+      "state": {
+        "a": "HeLLo"
+      },
+      "expect": true
+    },
+    {
+      "id": "rx-flag-i-utf8",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "^café$",
+        "flags": "i"
+      },
+      "state": {
+        "a": "CAFÉ"
+      },
+      "expect": true
+    },
+    {
+      "id": "rx-no-flag-i-false",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "^hello$"
+      },
+      "state": {
+        "a": "HeLLo"
+      },
+      "expect": false
+    },
+    {
+      "id": "rx-partial-match",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "foo"
+      },
+      "state": {
+        "a": "xxfooyy"
+      },
+      "expect": true
+    },
+    {
+      "id": "rx-email-example",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "email",
+        "value": "^[\\w.+-]+@example\\.(com|test)$",
+        "flags": "i"
+      },
+      "state": {
+        "email": "Dev@Example.COM"
+      },
+      "expect": true
+    },
+    {
+      "id": "rx-null-field",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": ".*"
+      },
+      "state": {
+        "a": null
+      },
+      "expect": false
+    },
+    {
+      "id": "rx-number-field",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "^42$"
+      },
+      "state": {
+        "a": 42
+      },
+      "expect": false
+    },
+    {
+      "id": "rx-list-field",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "a"
+      },
+      "state": {
+        "a": [
+          "a"
+        ]
+      },
+      "expect": false
+    },
+    {
+      "id": "rx-reject-backref",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "(a)\\1"
+      },
+      "state": {
+        "a": "aa"
+      },
+      "expect": false
+    },
+    {
+      "id": "rx-reject-lookahead",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "a(?=b)"
+      },
+      "state": {
+        "a": "ab"
+      },
+      "expect": false
+    },
+    {
+      "id": "rx-reject-neg-lookahead",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "a(?!c)"
+      },
+      "state": {
+        "a": "ab"
+      },
+      "expect": false
+    },
+    {
+      "id": "rx-reject-lookbehind",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "(?<=a)b"
+      },
+      "state": {
+        "a": "ab"
+      },
+      "expect": false
+    },
+    {
+      "id": "rx-reject-word-boundary",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "\\bcat\\b"
+      },
+      "state": {
+        "a": "cat"
+      },
+      "expect": false
+    },
+    {
+      "id": "rx-reject-B-boundary",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "a\\Bb"
+      },
+      "state": {
+        "a": "ab"
+      },
+      "expect": false
+    },
+    {
+      "id": "rx-reject-inline-flag",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "(?i)abc"
+      },
+      "state": {
+        "a": "ABC"
+      },
+      "expect": false
+    },
+    {
+      "id": "rx-reject-nested-quant-redos",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "(a+)+$"
+      },
+      "state": {
+        "a": "aaa"
+      },
+      "expect": false
+    },
+    {
+      "id": "rx-reject-nested-star-redos",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "((a*))*"
+      },
+      "state": {
+        "a": "aa"
+      },
+      "expect": false
+    },
+    {
+      "id": "rx-reject-possessive",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "a++"
+      },
+      "state": {
+        "a": "aaa"
+      },
+      "expect": false
+    },
+    {
+      "id": "rx-reject-too-long",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "state": {
+        "a": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "expect": false
+    },
+    {
+      "id": "rx-reject-unclosed-group",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "(abc"
+      },
+      "state": {
+        "a": "abc"
+      },
+      "expect": false
+    },
+    {
+      "id": "rx-reject-adjacent-overlapping-3",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "a+a+a+"
+      },
+      "state": {
+        "a": "aaa"
+      },
+      "expect": false
+    },
+    {
+      "id": "rx-reject-adjacent-grouped-4",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "(a+)(b+)(c+)(d+)"
+      },
+      "state": {
+        "a": "abcd"
+      },
+      "expect": false
+    },
+    {
+      "id": "rx-alt-case-sensitive-disjoint",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "(a|A)+"
+      },
+      "state": {
+        "a": "aA"
+      },
+      "expect": true
+    },
+    {
+      "id": "rx-reject-alt-case-insensitive-overlap",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "(a|A)+",
+        "flags": "i"
+      },
+      "state": {
+        "a": "aA"
+      },
+      "expect": false
+    },
+    {
+      "id": "rx-reject-alt-optional-prefix-overlap",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "(a?b|b)+"
+      },
+      "state": {
+        "a": "bb"
+      },
+      "expect": false
+    },
+    {
+      "id": "rx-alt-negated-class-disjoint",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "([^a]|a)+"
+      },
+      "state": {
+        "a": "ba"
+      },
+      "expect": true
+    },
+    {
+      "id": "rx-reject-nested-overlapping-alt",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "a",
+        "value": "((a|a)b)+"
+      },
+      "state": {
+        "a": "ab"
+      },
+      "expect": false
+    }
+  ]
+}

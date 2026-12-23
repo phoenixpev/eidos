@@ -10,12 +10,17 @@ use Eidos\Forms\Contracts\ProvidesFakeData;
 use Eidos\Forms\Contracts\ProvidesJsonSchema;
 use Eidos\Forms\Contracts\ProvidesLintChecks;
 use Eidos\Forms\DataProviders\OptionItem;
+use Eidos\Forms\Fields\Traits\HasQuizScoring;
+use Eidos\Forms\Reporting\LikertScale;
+use Eidos\Forms\Reporting\ReportingMeta;
 use Eidos\Forms\Support\Sanitizer;
 use Illuminate\Container\Container as IlluminateContainer;
 use stdClass;
 
 class MatrixField extends AbstractField implements ProvidesFakeData, ProvidesJsonSchema, ProvidesLintChecks
 {
+    use HasQuizScoring;
+
     /** @var list<string> */
     private const array ALLOWED_COLUMN_TYPES = ['radio', 'checkbox', 'select', 'number', 'text'];
 
@@ -46,6 +51,132 @@ class MatrixField extends AbstractField implements ProvidesFakeData, ProvidesJso
 
     /** @var list<FieldContract> */
     protected array $expandableDetailSchema = [];
+
+    protected bool $isLikert = false;
+
+    protected bool $shuffleRows = false;
+
+    /** @var list<string> */
+    protected array $pinnedRowKeys = [];
+
+    protected ?string $scaleStackOn = null;
+
+    protected ?ReportingMeta $reportingMeta = null;
+
+    protected ?string $constructName = null;
+
+    public static function likert(string $name, LikertScale|ReportingMeta $scale = LikertScale::Agreement5): self
+    {
+        $meta = $scale instanceof LikertScale
+            ? ReportingMeta::likert($scale)
+            : $scale;
+
+        $points = $meta->points ?? ($scale instanceof LikertScale ? $scale->defaultLabels() : []);
+        $options = [];
+        foreach ($points as $value => $label) {
+            $options[] = [
+                'value' => $value,
+                'label' => $label,
+            ];
+        }
+
+        $field = static::make($name);
+        $field->isLikert = true;
+        $field->reportingMeta = $meta;
+        $field->columns([
+            [
+                'key' => 'score',
+                'label' => 'Rating',
+                'type' => 'radio',
+                'options' => $options,
+            ],
+        ]);
+
+        return $field;
+    }
+
+    public function isLikert(): bool
+    {
+        return $this->isLikert;
+    }
+
+    /**
+     * @param  list<string>  $pin
+     */
+    public function shuffleRows(bool $shuffle = true, array $pin = []): static
+    {
+        $this->shuffleRows = $shuffle;
+        $this->pinnedRowKeys = $pin;
+
+        return $this;
+    }
+
+    public function shouldShuffleRows(): bool
+    {
+        return $this->shuffleRows;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getPinnedRowKeys(): array
+    {
+        return $this->pinnedRowKeys;
+    }
+
+    public function construct(string $construct): static
+    {
+        $this->constructName = $construct;
+        if ($this->reportingMeta !== null) {
+            $this->reportingMeta = $this->reportingMeta->withConstruct($construct);
+        }
+
+        return $this;
+    }
+
+    public function getConstruct(): ?string
+    {
+        return $this->constructName ?? $this->reportingMeta?->construct;
+    }
+
+    public function reverseScored(bool $reverse = true): static
+    {
+        if ($this->reportingMeta !== null) {
+            $this->reportingMeta = $this->reportingMeta->withReverseScored($reverse);
+        }
+
+        return $this;
+    }
+
+    public function reporting(ReportingMeta $meta): static
+    {
+        $this->reportingMeta = $this->constructName !== null
+            ? $meta->withConstruct($this->constructName)
+            : $meta;
+
+        return $this;
+    }
+
+    public function getReportingMeta(): ?ReportingMeta
+    {
+        return $this->reportingMeta;
+    }
+
+    public function scaleStackOn(?string $breakpoint): static
+    {
+        if ($breakpoint !== null && ! in_array($breakpoint, ['sm', 'md'], true)) {
+            throw new \InvalidArgumentException("Invalid scaleStackOn breakpoint [{$breakpoint}]. Expected 'sm', 'md', or null.");
+        }
+
+        $this->scaleStackOn = $breakpoint;
+
+        return $this;
+    }
+
+    public function getScaleStackOn(): ?string
+    {
+        return $this->scaleStackOn;
+    }
 
     public function getComponent(): string
     {
@@ -90,11 +221,30 @@ class MatrixField extends AbstractField implements ProvidesFakeData, ProvidesJso
     }
 
     /**
-     * @param  array<array<string, mixed>>  $rows
+     * @param  array<array-key, array<string, mixed>|string>  $rows
      */
     public function rows(array $rows): static
     {
-        $this->rows = array_values($rows);
+        if ($rows !== [] && ! array_is_list($rows)) {
+            $normalized = [];
+            foreach ($rows as $key => $label) {
+                if (is_string($label)) {
+                    $normalized[] = [
+                        'key' => (string) $key,
+                        'label' => $label,
+                    ];
+                } elseif (is_array($label)) {
+                    $normalized[] = $label;
+                }
+            }
+            $this->rows = $normalized;
+
+            return $this;
+        }
+
+        /** @var list<array<string, mixed>> $listRows */
+        $listRows = array_values(array_filter($rows, static fn (mixed $row): bool => is_array($row)));
+        $this->rows = $listRows;
 
         return $this;
     }
@@ -576,7 +726,7 @@ class MatrixField extends AbstractField implements ProvidesFakeData, ProvidesJso
             $serializedDetails[] = $field->toArray($detailContext);
         }
 
-        return [
+        $props = [
             'columns' => $this->columns,
             'rows' => $this->rows,
             'allowAddRows' => $this->allowAddRows,
@@ -585,6 +735,20 @@ class MatrixField extends AbstractField implements ProvidesFakeData, ProvidesJso
             'copyDefaultValueFromLastEntry' => $this->copyDefaultValueFromLastEntry,
             'expandableDetailSchema' => $serializedDetails,
         ];
+
+        if ($this->isLikert) {
+            $props['likert'] = true;
+        }
+
+        if ($this->scaleStackOn !== null) {
+            $props['scaleStackOn'] = $this->scaleStackOn;
+        }
+
+        if ($this->reportingMeta !== null) {
+            $props['reporting'] = $this->reportingMeta->toArray();
+        }
+
+        return $props;
     }
 
     /**

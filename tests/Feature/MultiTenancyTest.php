@@ -250,9 +250,16 @@ it('normalizes and validates tenant identifiers and enforces strict mode', funct
     expect(TenantContext::normalize(42))->toBe('42');
     expect(TenantContext::normalize('  org-1  '))->toBe('org-1');
 
-    expect(TenantContext::pathSegment('org/1:sub'))
-        ->toBe('t_'.substr(hash('sha256', 'org/1:sub'), 0, 24))
+    expect(TenantContext::pathSegment('org-1:sub'))
+        ->toBe('t_'.substr(hash('sha256', 'org-1:sub'), 0, 24))
         ->toMatch('/^t_[0-9a-f]{24}$/');
+
+    foreach (['org/1:sub', '../escape', '_reserved'] as $invalid) {
+        expect(static fn () => TenantContext::normalize($invalid))
+            ->toThrow(InvalidTenantContextException::class);
+        expect(static fn () => TenantContext::pathSegment($invalid))
+            ->toThrow(InvalidTenantContextException::class);
+    }
 
     $scopeA = TenantContext::browserStorageScope('tenant-a');
     $scopeB = TenantContext::browserStorageScope('tenant-b');

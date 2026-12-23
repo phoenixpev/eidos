@@ -1,0 +1,706 @@
+{
+  "format": "fb-parity/1",
+  "suite": "formulas/arithmetic",
+  "engineVersion": 2,
+  "cases": [
+    {
+      "id": "arith-add-int",
+      "kind": "formula",
+      "expression": "2 + 3",
+      "state": {},
+      "expect": 5
+    },
+    {
+      "id": "arith-sub-int",
+      "kind": "formula",
+      "expression": "10 - 4",
+      "state": {},
+      "expect": 6
+    },
+    {
+      "id": "arith-mul-int",
+      "kind": "formula",
+      "expression": "6 * 7",
+      "state": {},
+      "expect": 42
+    },
+    {
+      "id": "arith-div-int",
+      "kind": "formula",
+      "expression": "15 / 4",
+      "state": {},
+      "expect": 3.75
+    },
+    {
+      "id": "arith-div-exact",
+      "kind": "formula",
+      "expression": "20 / 5",
+      "state": {},
+      "expect": 4
+    },
+    {
+      "id": "arith-mod-int",
+      "kind": "formula",
+      "expression": "17 % 5",
+      "state": {},
+      "expect": 2
+    },
+    {
+      "id": "arith-mod-neg-left",
+      "kind": "formula",
+      "expression": "-17 % 5",
+      "state": {},
+      "expect": -2
+    },
+    {
+      "id": "arith-mod-neg-right",
+      "kind": "formula",
+      "expression": "17 % -5",
+      "state": {},
+      "expect": 2
+    },
+    {
+      "id": "arith-mod-both-neg",
+      "kind": "formula",
+      "expression": "-17 % -5",
+      "state": {},
+      "expect": -2
+    },
+    {
+      "id": "arith-mod-float",
+      "kind": "formula",
+      "expression": "5.5 % 2",
+      "state": {},
+      "expect": 1.5
+    },
+    {
+      "id": "arith-mod-float-exact",
+      "kind": "formula",
+      "expression": "7.5 % 2.5",
+      "state": {},
+      "expect": 0
+    },
+    {
+      "id": "arith-mod-neg-zero",
+      "kind": "formula",
+      "expression": "-4 % 2",
+      "state": {},
+      "expect": 0,
+      "expectCanonical": "0"
+    },
+    {
+      "id": "arith-div-zero",
+      "kind": "formula",
+      "expression": "10 / 0",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "arith-div-zero-zero",
+      "kind": "formula",
+      "expression": "0 / 0",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "arith-mod-zero",
+      "kind": "formula",
+      "expression": "10 % 0",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "arith-neg-zero-mul",
+      "kind": "formula",
+      "expression": "-1 * 0",
+      "state": {},
+      "expect": 0,
+      "expectCanonical": "0"
+    },
+    {
+      "id": "arith-neg-zero-div",
+      "kind": "formula",
+      "expression": "0 / -5",
+      "state": {},
+      "expect": 0,
+      "expectCanonical": "0"
+    },
+    {
+      "id": "arith-neg-zero-unary",
+      "kind": "formula",
+      "expression": "-0",
+      "state": {},
+      "expect": 0,
+      "expectCanonical": "0"
+    },
+    {
+      "id": "arith-neg-zero-sub",
+      "kind": "formula",
+      "expression": "0 - 0",
+      "state": {},
+      "expect": 0,
+      "expectCanonical": "0"
+    },
+    {
+      "id": "arith-ieee-01-02",
+      "kind": "formula",
+      "expression": "0.1 + 0.2",
+      "state": {},
+      "expect": 0.30000000000000004,
+      "expectCanonical": "0.30000000000000004"
+    },
+    {
+      "id": "arith-ieee-03-01",
+      "kind": "formula",
+      "expression": "0.3 - 0.1",
+      "state": {},
+      "expect": 0.19999999999999998,
+      "expectCanonical": "0.19999999999999998"
+    },
+    {
+      "id": "arith-ieee-mul",
+      "kind": "formula",
+      "expression": "0.1 * 0.2",
+      "state": {},
+      "expect": 0.020000000000000004,
+      "expectCanonical": "0.020000000000000004"
+    },
+    {
+      "id": "arith-ieee-assoc",
+      "kind": "formula",
+      "expression": "(1e16 + 1) - 1e16",
+      "state": {},
+      "expect": 0
+    },
+    {
+      "id": "arith-ieee-large-overflow",
+      "kind": "formula",
+      "expression": "1e308 * 10",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "arith-ieee-underflow",
+      "kind": "formula",
+      "expression": "1e-308 / 1e20",
+      "state": {},
+      "expect": 0
+    },
+    {
+      "id": "arith-ieee-max-safe",
+      "kind": "formula",
+      "expression": "9007199254740991 + 0",
+      "state": {},
+      "expect": 9007199254740991
+    },
+    {
+      "id": "arith-sci-1e5",
+      "kind": "formula",
+      "expression": "1e5 + 1",
+      "state": {},
+      "expect": 100001
+    },
+    {
+      "id": "arith-sci-1E5",
+      "kind": "formula",
+      "expression": "1E5 * 2",
+      "state": {},
+      "expect": 200000
+    },
+    {
+      "id": "arith-sci-plus",
+      "kind": "formula",
+      "expression": "1.5e+2",
+      "state": {},
+      "expect": 150
+    },
+    {
+      "id": "arith-sci-minus",
+      "kind": "formula",
+      "expression": "2.5e-3 * 1000",
+      "state": {},
+      "expect": 2.5
+    },
+    {
+      "id": "arith-sci-zero-exp",
+      "kind": "formula",
+      "expression": "4.2e0",
+      "state": {},
+      "expect": 4.2
+    },
+    {
+      "id": "arith-sci-neg",
+      "kind": "formula",
+      "expression": "-3e-2 + 0.03",
+      "state": {},
+      "expect": 0
+    },
+    {
+      "id": "arith-prec-mul-add",
+      "kind": "formula",
+      "expression": "2 + 3 * 4",
+      "state": {},
+      "expect": 14
+    },
+    {
+      "id": "arith-prec-paren-add",
+      "kind": "formula",
+      "expression": "(2 + 3) * 4",
+      "state": {},
+      "expect": 20
+    },
+    {
+      "id": "arith-prec-div-sub",
+      "kind": "formula",
+      "expression": "10 - 6 / 2",
+      "state": {},
+      "expect": 7
+    },
+    {
+      "id": "arith-prec-mod-add",
+      "kind": "formula",
+      "expression": "1 + 10 % 3",
+      "state": {},
+      "expect": 2
+    },
+    {
+      "id": "arith-prec-left-assoc-sub",
+      "kind": "formula",
+      "expression": "10 - 3 - 2",
+      "state": {},
+      "expect": 5
+    },
+    {
+      "id": "arith-prec-left-assoc-div",
+      "kind": "formula",
+      "expression": "24 / 6 / 2",
+      "state": {},
+      "expect": 2
+    },
+    {
+      "id": "arith-prec-left-assoc-muldiv",
+      "kind": "formula",
+      "expression": "20 / 4 * 5",
+      "state": {},
+      "expect": 25
+    },
+    {
+      "id": "arith-prec-unary-minus-add",
+      "kind": "formula",
+      "expression": "-2 + 3",
+      "state": {},
+      "expect": 1
+    },
+    {
+      "id": "arith-prec-unary-minus-paren",
+      "kind": "formula",
+      "expression": "-(2 + 3)",
+      "state": {},
+      "expect": -5
+    },
+    {
+      "id": "arith-prec-double-minus",
+      "kind": "formula",
+      "expression": "--5",
+      "state": {},
+      "expect": 5
+    },
+    {
+      "id": "arith-prec-triple-minus",
+      "kind": "formula",
+      "expression": "---5",
+      "state": {},
+      "expect": -5
+    },
+    {
+      "id": "arith-prec-unary-mul",
+      "kind": "formula",
+      "expression": "3 * -4",
+      "state": {},
+      "expect": -12
+    },
+    {
+      "id": "arith-prec-unary-sub",
+      "kind": "formula",
+      "expression": "5 - -3",
+      "state": {},
+      "expect": 8
+    },
+    {
+      "id": "arith-prec-nested",
+      "kind": "formula",
+      "expression": "((1 + 2) * (3 + 4)) / (10 - 3)",
+      "state": {},
+      "expect": 3
+    },
+    {
+      "id": "arith-cmp-lt-true",
+      "kind": "formula",
+      "expression": "1 < 2",
+      "state": {},
+      "expect": true
+    },
+    {
+      "id": "arith-cmp-lt-false",
+      "kind": "formula",
+      "expression": "2 < 2",
+      "state": {},
+      "expect": false
+    },
+    {
+      "id": "arith-cmp-lte-true",
+      "kind": "formula",
+      "expression": "2 <= 2",
+      "state": {},
+      "expect": true
+    },
+    {
+      "id": "arith-cmp-gt-true",
+      "kind": "formula",
+      "expression": "3 > 2",
+      "state": {},
+      "expect": true
+    },
+    {
+      "id": "arith-cmp-gte-false",
+      "kind": "formula",
+      "expression": "1 >= 2",
+      "state": {},
+      "expect": false
+    },
+    {
+      "id": "arith-cmp-paren-chain",
+      "kind": "formula",
+      "expression": "(1 < 2) && (2 < 3)",
+      "state": {},
+      "expect": true
+    },
+    {
+      "id": "arith-cmp-paren-chain-false",
+      "kind": "formula",
+      "expression": "(1 < 3) && (3 < 2)",
+      "state": {},
+      "expect": false
+    },
+    {
+      "id": "arith-cmp-arith-prec",
+      "kind": "formula",
+      "expression": "1 + 2 == 3",
+      "state": {},
+      "expect": true
+    },
+    {
+      "id": "arith-cmp-eq-paren",
+      "kind": "formula",
+      "expression": "(1 == 1) == true",
+      "state": {},
+      "expect": true
+    },
+    {
+      "id": "arith-cmp-neq",
+      "kind": "formula",
+      "expression": "1 != 2",
+      "state": {},
+      "expect": true
+    },
+    {
+      "id": "arith-cmp-eq-coerce-str",
+      "kind": "formula",
+      "expression": "'10' == 10",
+      "state": {},
+      "expect": true
+    },
+    {
+      "id": "arith-cmp-eq-coerce-bool",
+      "kind": "formula",
+      "expression": "'yes' == true",
+      "state": {},
+      "expect": true
+    },
+    {
+      "id": "arith-cmp-eq-null",
+      "kind": "formula",
+      "expression": "null == null",
+      "state": {},
+      "expect": true
+    },
+    {
+      "id": "arith-cmp-eq-null-zero",
+      "kind": "formula",
+      "expression": "null == 0",
+      "state": {},
+      "expect": false
+    },
+    {
+      "id": "arith-cmp-eq-lit-empty-null",
+      "kind": "formula",
+      "expression": "'' == null",
+      "state": {},
+      "expect": false
+    },
+    {
+      "id": "arith-cmp-eq-state-empty-null",
+      "kind": "formula",
+      "expression": "a == null",
+      "state": {
+        "a": ""
+      },
+      "expect": true
+    },
+    {
+      "id": "arith-cmp-eq-lit-untrimmed",
+      "kind": "formula",
+      "expression": "'  hi  ' == 'hi'",
+      "state": {},
+      "expect": false
+    },
+    {
+      "id": "arith-cmp-eq-state-trimmed",
+      "kind": "formula",
+      "expression": "a == 'hi'",
+      "state": {
+        "a": "  hi  "
+      },
+      "expect": true
+    },
+    {
+      "id": "arith-cmp-str-lt-false",
+      "kind": "formula",
+      "expression": "'a' < 'b'",
+      "state": {},
+      "expect": false
+    },
+    {
+      "id": "arith-cmp-null-lt-false",
+      "kind": "formula",
+      "expression": "null < 5",
+      "state": {},
+      "expect": false
+    },
+    {
+      "id": "arith-cmp-bool-lt-false",
+      "kind": "formula",
+      "expression": "false < true",
+      "state": {},
+      "expect": false
+    },
+    {
+      "id": "arith-logic-and-true",
+      "kind": "formula",
+      "expression": "true && true",
+      "state": {},
+      "expect": true
+    },
+    {
+      "id": "arith-logic-and-false",
+      "kind": "formula",
+      "expression": "true && false",
+      "state": {},
+      "expect": false
+    },
+    {
+      "id": "arith-logic-and-short-div0",
+      "kind": "formula",
+      "expression": "false && (1 / 0 > 0)",
+      "state": {},
+      "expect": false
+    },
+    {
+      "id": "arith-logic-or-true",
+      "kind": "formula",
+      "expression": "false || true",
+      "state": {},
+      "expect": true
+    },
+    {
+      "id": "arith-logic-or-false",
+      "kind": "formula",
+      "expression": "false || false",
+      "state": {},
+      "expect": false
+    },
+    {
+      "id": "arith-logic-or-short-div0",
+      "kind": "formula",
+      "expression": "true || (1 / 0 > 0)",
+      "state": {},
+      "expect": true
+    },
+    {
+      "id": "arith-logic-prec-and-over-or",
+      "kind": "formula",
+      "expression": "true || false && false",
+      "state": {},
+      "expect": true
+    },
+    {
+      "id": "arith-logic-prec-paren",
+      "kind": "formula",
+      "expression": "(true || false) && false",
+      "state": {},
+      "expect": false
+    },
+    {
+      "id": "arith-logic-not-false",
+      "kind": "formula",
+      "expression": "!false",
+      "state": {},
+      "expect": true
+    },
+    {
+      "id": "arith-logic-not-0",
+      "kind": "formula",
+      "expression": "!0",
+      "state": {},
+      "expect": true
+    },
+    {
+      "id": "arith-logic-not-str0",
+      "kind": "formula",
+      "expression": "!'0'",
+      "state": {},
+      "expect": false
+    },
+    {
+      "id": "arith-logic-not-empty-lit",
+      "kind": "formula",
+      "expression": "!''",
+      "state": {},
+      "expect": false
+    },
+    {
+      "id": "arith-logic-not-null",
+      "kind": "formula",
+      "expression": "!null",
+      "state": {},
+      "expect": true
+    },
+    {
+      "id": "arith-logic-not-double",
+      "kind": "formula",
+      "expression": "!!1",
+      "state": {},
+      "expect": true
+    },
+    {
+      "id": "arith-logic-truthy-str",
+      "kind": "formula",
+      "expression": "'hi' && 5",
+      "state": {},
+      "expect": true
+    },
+    {
+      "id": "arith-logic-truthy-zero-num",
+      "kind": "formula",
+      "expression": "0 || 5",
+      "state": {},
+      "expect": true
+    },
+    {
+      "id": "arith-logic-truthy-empty-state",
+      "kind": "formula",
+      "expression": "a || false",
+      "state": {
+        "a": []
+      },
+      "expect": false
+    },
+    {
+      "id": "arith-null-add",
+      "kind": "formula",
+      "expression": "null + 5",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "arith-null-sub",
+      "kind": "formula",
+      "expression": "5 - null",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "arith-null-mul",
+      "kind": "formula",
+      "expression": "5 * null",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "arith-null-div",
+      "kind": "formula",
+      "expression": "null / 5",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "arith-null-mod",
+      "kind": "formula",
+      "expression": "5 % null",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "arith-null-unary",
+      "kind": "formula",
+      "expression": "-null",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "arith-str-num-add",
+      "kind": "formula",
+      "expression": "'12' + '3.5'",
+      "state": {},
+      "expect": 15.5
+    },
+    {
+      "id": "arith-str-nonnum-add",
+      "kind": "formula",
+      "expression": "'abc' + 1",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "arith-str-plus-reject",
+      "kind": "formula",
+      "expression": "'+5' + 1",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "arith-str-space-lit-reject",
+      "kind": "formula",
+      "expression": "' 5 ' + 1",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "arith-state-space-trim",
+      "kind": "formula",
+      "expression": "x + 1",
+      "state": {
+        "x": " 5 "
+      },
+      "expect": 6
+    },
+    {
+      "id": "arith-bool-add-null",
+      "kind": "formula",
+      "expression": "true + 1",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "arith-state-fields",
+      "kind": "formula",
+      "expression": "price * qty * (1 - discount / 100)",
+      "state": {
+        "price": 25,
+        "qty": 4,
+        "discount": 15
+      },
+      "expect": 85
+    }
+  ]
+}

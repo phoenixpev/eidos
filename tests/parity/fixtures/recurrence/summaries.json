@@ -1,0 +1,264 @@
+{
+  "format": "fb-parity/1",
+  "suite": "recurrence/summaries",
+  "engineVersion": 2,
+  "cases": [
+    {
+      "id": "rrule-sum-hourly",
+      "kind": "recurrence_summary",
+      "rrule": "FREQ=HOURLY",
+      "expect": "Every hour"
+    },
+    {
+      "id": "rrule-sum-hourly-interval",
+      "kind": "recurrence_summary",
+      "rrule": "FREQ=HOURLY;INTERVAL=3",
+      "expect": "Every 3 hours"
+    },
+    {
+      "id": "rrule-sum-daily",
+      "kind": "recurrence_summary",
+      "rrule": "FREQ=DAILY",
+      "expect": "Every day"
+    },
+    {
+      "id": "rrule-sum-daily-interval",
+      "kind": "recurrence_summary",
+      "rrule": "FREQ=DAILY;INTERVAL=2",
+      "expect": "Every 2 days"
+    },
+    {
+      "id": "rrule-sum-daily-count-1",
+      "kind": "recurrence_summary",
+      "rrule": "FREQ=DAILY;COUNT=1",
+      "expect": "Every day, 1 time"
+    },
+    {
+      "id": "rrule-sum-daily-count-10",
+      "kind": "recurrence_summary",
+      "rrule": "FREQ=DAILY;COUNT=10",
+      "expect": "Every day, 10 times"
+    },
+    {
+      "id": "rrule-sum-weekly",
+      "kind": "recurrence_summary",
+      "rrule": "FREQ=WEEKLY",
+      "expect": "Every week"
+    },
+    {
+      "id": "rrule-sum-weekly-interval",
+      "kind": "recurrence_summary",
+      "rrule": "FREQ=WEEKLY;INTERVAL=2",
+      "expect": "Every 2 weeks"
+    },
+    {
+      "id": "rrule-sum-weekly-byday-one",
+      "kind": "recurrence_summary",
+      "rrule": "FREQ=WEEKLY;BYDAY=MO",
+      "expect": "Every week on Monday"
+    },
+    {
+      "id": "rrule-sum-weekly-byday-two-sorted",
+      "kind": "recurrence_summary",
+      "rrule": "FREQ=WEEKLY;BYDAY=WE,MO",
+      "expect": "Every week on Monday and Wednesday"
+    },
+    {
+      "id": "rrule-sum-weekly-byday-three-oxford-free",
+      "kind": "recurrence_summary",
+      "rrule": "FREQ=WEEKLY;BYDAY=FR,MO,WE",
+      "expect": "Every week on Monday, Wednesday and Friday"
+    },
+    {
+      "id": "rrule-sum-weekly-interval-byday-count-10",
+      "kind": "recurrence_summary",
+      "rrule": "FREQ=WEEKLY;INTERVAL=2;BYDAY=SU,TU,TH;COUNT=10",
+      "expect": "Every 2 weeks on Tuesday, Thursday and Sunday, 10 times"
+    },
+    {
+      "id": "rrule-sum-weekly-weekend-count-1",
+      "kind": "recurrence_summary",
+      "rrule": "FREQ=WEEKLY;BYDAY=SA,SU;COUNT=1",
+      "expect": "Every week on Saturday and Sunday, 1 time"
+    },
+    {
+      "id": "rrule-sum-monthly",
+      "kind": "recurrence_summary",
+      "rrule": "FREQ=MONTHLY",
+      "expect": "Every month"
+    },
+    {
+      "id": "rrule-sum-monthly-interval",
+      "kind": "recurrence_summary",
+      "rrule": "FREQ=MONTHLY;INTERVAL=3",
+      "expect": "Every 3 months"
+    },
+    {
+      "id": "rrule-sum-monthly-day-15",
+      "kind": "recurrence_summary",
+      "rrule": "FREQ=MONTHLY;BYMONTHDAY=15",
+      "expect": "Every month on day 15"
+    },
+    {
+      "id": "rrule-sum-monthly-last-day",
+      "kind": "recurrence_summary",
+      "rrule": "FREQ=MONTHLY;BYMONTHDAY=-1",
+      "expect": "Every month on the last day"
+    },
+    {
+      "id": "rrule-sum-monthly-day-31-skipped",
+      "kind": "recurrence_summary",
+      "rrule": "FREQ=MONTHLY;BYMONTHDAY=31",
+      "expect": "Every month on day 31 (months without day 31 are skipped)"
+    },
+    {
+      "id": "rrule-sum-monthly-2tu",
+      "kind": "recurrence_summary",
+      "rrule": "FREQ=MONTHLY;BYDAY=2TU",
+      "expect": "Every month on the second Tuesday"
+    },
+    {
+      "id": "rrule-sum-monthly-last-friday",
+      "kind": "recurrence_summary",
+      "rrule": "FREQ=MONTHLY;BYDAY=-1FR",
+      "expect": "Every month on the last Friday"
+    },
+    {
+      "id": "rrule-sum-monthly-1mo-interval-2",
+      "kind": "recurrence_summary",
+      "rrule": "FREQ=MONTHLY;BYDAY=1MO;INTERVAL=2",
+      "expect": "Every 2 months on the first Monday"
+    },
+    {
+      "id": "rrule-sum-monthly-3we",
+      "kind": "recurrence_summary",
+      "rrule": "FREQ=MONTHLY;BYDAY=3WE",
+      "expect": "Every month on the third Wednesday"
+    },
+    {
+      "id": "rrule-sum-monthly-4th",
+      "kind": "recurrence_summary",
+      "rrule": "FREQ=MONTHLY;BYDAY=4TH",
+      "expect": "Every month on the fourth Thursday"
+    },
+    {
+      "id": "rrule-sum-monthly-5fr",
+      "kind": "recurrence_summary",
+      "rrule": "FREQ=MONTHLY;BYDAY=5FR",
+      "expect": "Every month on the fifth Friday"
+    },
+    {
+      "id": "rrule-sum-monthly-unordinal-tu",
+      "kind": "recurrence_summary",
+      "rrule": "FREQ=MONTHLY;BYDAY=TU",
+      "expect": "Every month on Tuesday"
+    },
+    {
+      "id": "rrule-sum-yearly",
+      "kind": "recurrence_summary",
+      "rrule": "FREQ=YEARLY",
+      "expect": "Every year"
+    },
+    {
+      "id": "rrule-sum-yearly-interval",
+      "kind": "recurrence_summary",
+      "rrule": "FREQ=YEARLY;INTERVAL=2",
+      "expect": "Every 2 years"
+    },
+    {
+      "id": "rrule-sum-yearly-15-march",
+      "kind": "recurrence_summary",
+      "rrule": "FREQ=YEARLY;BYMONTH=3;BYMONTHDAY=15",
+      "expect": "Every year on 15 March"
+    },
+    {
+      "id": "rrule-sum-yearly-15-march-count",
+      "kind": "recurrence_summary",
+      "rrule": "FREQ=YEARLY;BYMONTH=3;BYMONTHDAY=15;COUNT=5",
+      "expect": "Every year on 15 March, 5 times"
+    },
+    {
+      "id": "rrule-sum-until-all-day-date",
+      "kind": "recurrence_summary",
+      "rrule": "FREQ=DAILY;UNTIL=20270630",
+      "allDay": true,
+      "expect": "Every day, until 30 June 2027"
+    },
+    {
+      "id": "rrule-sum-monthly-2tu-until-all-day",
+      "kind": "recurrence_summary",
+      "rrule": "FREQ=MONTHLY;BYDAY=2TU;UNTIL=20270630",
+      "allDay": true,
+      "expect": "Every month on the second Tuesday, until 30 June 2027"
+    },
+    {
+      "id": "rrule-sum-until-tzid-same-day-bst",
+      "kind": "recurrence_summary",
+      "rrule": "FREQ=DAILY;UNTIL=20270630T225959Z",
+      "allDay": false,
+      "tzid": "Europe/London",
+      "tags": ["tzdata"],
+      "expect": "Every day, until 30 June 2027"
+    },
+    {
+      "id": "rrule-sum-until-tzid-forward-midnight-bst",
+      "kind": "recurrence_summary",
+      "rrule": "FREQ=DAILY;UNTIL=20270630T233000Z",
+      "allDay": false,
+      "tzid": "Europe/London",
+      "tags": ["tzdata"],
+      "expect": "Every day, until 1 July 2027"
+    },
+    {
+      "id": "rrule-sum-until-tzid-backward-midnight-est",
+      "kind": "recurrence_summary",
+      "rrule": "FREQ=WEEKLY;BYDAY=MO;UNTIL=20270101T020000Z",
+      "allDay": false,
+      "tzid": "America/New_York",
+      "tags": ["tzdata"],
+      "expect": "Every week on Monday, until 31 December 2026"
+    },
+    {
+      "id": "rrule-sum-until-all-day-ignores-tzid",
+      "kind": "recurrence_summary",
+      "rrule": "FREQ=DAILY;UNTIL=20270630T233000Z",
+      "allDay": true,
+      "tzid": "Europe/London",
+      "expect": "Every day, until 30 June 2027"
+    },
+    {
+      "id": "rrule-sum-exdates-singular",
+      "kind": "recurrence_summary",
+      "rrule": "FREQ=WEEKLY;BYDAY=MO,FR",
+      "exdatesCount": 1,
+      "expect": "Every week on Monday and Friday, excluding 1 date"
+    },
+    {
+      "id": "rrule-sum-exdates-plural",
+      "kind": "recurrence_summary",
+      "rrule": "FREQ=DAILY;COUNT=10",
+      "exdatesCount": 3,
+      "expect": "Every day, 10 times, excluding 3 dates"
+    },
+    {
+      "id": "rrule-sum-until-and-exdates",
+      "kind": "recurrence_summary",
+      "rrule": "FREQ=MONTHLY;BYMONTHDAY=-1;UNTIL=20271231",
+      "allDay": true,
+      "exdatesCount": 2,
+      "expect": "Every month on the last day, until 31 December 2027, excluding 2 dates"
+    },
+    {
+      "id": "rrule-sum-rrule-prefix",
+      "kind": "recurrence_summary",
+      "rrule": "RRULE:FREQ=DAILY;INTERVAL=5",
+      "expect": "Every 5 days"
+    },
+    {
+      "id": "rrule-sum-unparseable-fallback",
+      "kind": "recurrence_summary",
+      "rrule": "NOT_AN_RRULE",
+      "expect": "Custom recurrence rule"
+    }
+  ]
+}

@@ -1,0 +1,86 @@
+{
+  "name": "acyclic",
+  "description": "Simple acyclic graph with condition.visible and remote.depends_on edges.",
+  "schema": {
+    "id": "graph-acyclic",
+    "version": 1,
+    "schema": [
+      {
+        "nodeType": "field",
+        "component": "radio-group",
+        "name": "account_type",
+        "path": "account_type",
+        "label": "Account type",
+        "conditions": { "visible": null, "disabled": null, "readonly": null, "required": null, "fetch": null },
+        "overrides": [],
+        "props": {},
+        "options": [],
+        "remote": null
+      },
+      {
+        "nodeType": "field",
+        "component": "text",
+        "name": "company_name",
+        "path": "company_name",
+        "label": "Company name",
+        "conditions": {
+          "visible": { "op": "equals", "field": "account_type", "value": "business" },
+          "disabled": null,
+          "readonly": null,
+          "required": null,
+          "fetch": null
+        },
+        "overrides": [],
+        "props": {},
+        "options": [],
+        "remote": null
+      },
+      {
+        "nodeType": "field",
+        "component": "select",
+        "name": "country_id",
+        "path": "country_id",
+        "label": "Country",
+        "conditions": { "visible": null, "disabled": null, "readonly": null, "required": null, "fetch": null },
+        "overrides": [],
+        "props": {},
+        "options": [],
+        "remote": null
+      },
+      {
+        "nodeType": "field",
+        "component": "select",
+        "name": "region_id",
+        "path": "region_id",
+        "label": "Region",
+        "conditions": {
+          "visible": null,
+          "disabled": null,
+          "readonly": null,
+          "required": null,
+          "fetch": { "op": "filled", "field": "country_id" }
+        },
+        "overrides": [],
+        "props": {},
+        "options": [],
+        "remote": { "dependsOn": ["country_id"] }
+      }
+    ],
+    "computedVariables": [],
+    "serverConditions": {}
+  },
+  "expected": {
+    "nodes": [
+      { "id": "account_type", "type": "field", "label": "Account type" },
+      { "id": "company_name", "type": "field", "label": "Company name" },
+      { "id": "country_id", "type": "field", "label": "Country" },
+      { "id": "region_id", "type": "field", "label": "Region" }
+    ],
+    "edges": [
+      { "from": "account_type", "to": "company_name", "kind": "condition.visible" },
+      { "from": "country_id", "to": "region_id", "kind": "condition.fetch" },
+      { "from": "country_id", "to": "region_id", "kind": "remote.depends_on" }
+    ],
+    "cycles": []
+  }
+}

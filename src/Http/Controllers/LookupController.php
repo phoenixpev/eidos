@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Eidos\Forms\Http\Controllers;
 
 use Closure;
+use Eidos\Forms\Ai\Exceptions\AiRequestException;
 use Eidos\Forms\Contracts\LookupProviderContract;
 use Eidos\Forms\DataProviders\LookupContext;
 use Eidos\Forms\DataProviders\LookupResult;
@@ -135,6 +136,8 @@ final class LookupController
         }
 
         $user = $request->user();
+        $rawAiConsent = $request->input('aiConsent');
+        $aiConsent = $rawAiConsent === true;
         $lookupContext = new LookupContext(
             formId: $context->formId,
             fieldPath: $normalizedField,
@@ -144,10 +147,23 @@ final class LookupController
             mapsTo: $allowedEntry['mapsTo'],
             tenantId: $context->tenantId,
             user: $user instanceof Authenticatable ? $user : null,
-            meta: [],
+            meta: $aiConsent ? ['aiConsent' => true] : [],
         );
 
-        $result = $provider->lookup($lookupValue, $lookupContext);
+        try {
+            $result = $provider->lookup($lookupValue, $lookupContext);
+        } catch (AiRequestException $exception) {
+            $body = [
+                'error' => $exception->errorCode->value,
+                'code' => $exception->errorCode->value,
+                'message' => $exception->getMessage(),
+            ];
+            if ($exception->details !== []) {
+                $body['details'] = $exception->details;
+            }
+
+            return new JsonResponse($body, $exception->statusCode);
+        }
 
         $allowedMap = array_fill_keys($allowedEntry['mapsTo'], true);
         /** @var array<string, mixed> $filteredValues */

@@ -4,8 +4,12 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Fields;
 
+use Eidos\Forms\Fields\Traits\HasQuizScoring;
+
 class NumberInput extends AbstractField
 {
+    use HasQuizScoring;
+
     protected int|float|null $min = null;
 
     protected int|float|null $max = null;

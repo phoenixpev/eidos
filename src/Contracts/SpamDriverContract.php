@@ -7,6 +7,10 @@ namespace Eidos\Forms\Contracts;
 use Eidos\Forms\Drivers\Spam\SpamVerificationResult;
 use Illuminate\Http\Request;
 
+/**
+ * @deprecated Use {@see BotDetectorContract} (E04) instead.
+ *             Retained for full backwards compatibility with legacy spam drivers.
+ */
 interface SpamDriverContract
 {
     public function name(): string;

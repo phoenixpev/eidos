@@ -99,7 +99,11 @@ export function collectRedactedPaths(schema: FormSchemaWithDev): string[] {
             }
 
             if (node.nodeType === 'field') {
-                if (node.component === 'password' || node.props?.sensitive === true) {
+                if (
+                    node.component === 'password' ||
+                    node.props?.sensitive === true ||
+                    Boolean(node.masked)
+                ) {
                     const resolved = resolveWildcardNodePath(
                         node.path,
                         wildcardPrefix,

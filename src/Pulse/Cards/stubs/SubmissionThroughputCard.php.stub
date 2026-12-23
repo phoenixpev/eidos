@@ -1,0 +1,42 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Eidos\Forms\Pulse\Livewire;
+
+use Eidos\Forms\Pulse\Cards\PulseCardCss;
+use Eidos\Forms\Pulse\Cards\SubmissionThroughput as SubmissionThroughputData;
+use Illuminate\Contracts\View\View;
+use Laravel\Pulse\Livewire\Card;
+use Livewire\Attributes\Lazy;
+
+#[Lazy]
+final class SubmissionThroughput extends Card
+{
+    protected function css(): string
+    {
+        return PulseCardCss::load();
+    }
+
+    public function render(): View
+    {
+        $items = SubmissionThroughputData::formatRows(
+            $this->aggregate(
+                'form_builder_submission',
+                ['count', 'avg', 'max'],
+                'count',
+                limit: SubmissionThroughputData::MAX_ROWS,
+            ),
+            $this->aggregate(
+                'form_builder_submission_failed',
+                ['count'],
+                'count',
+                limit: SubmissionThroughputData::MAX_ROWS,
+            ),
+        );
+
+        return view(SubmissionThroughputData::VIEW, [
+            'items' => $items,
+        ]);
+    }
+}

@@ -8,9 +8,12 @@ use Closure;
 use Eidos\Forms\Contracts\ProvidesFakeData;
 use Eidos\Forms\Contracts\ProvidesJsonSchema;
 use Eidos\Forms\Contracts\ProvidesLintChecks;
+use Eidos\Forms\Fields\Traits\HasModeration;
 
 class KeyValue extends AbstractField implements ProvidesFakeData, ProvidesJsonSchema, ProvidesLintChecks
 {
+    use HasModeration;
+
     /** @var list<string> */
     private const array FORBIDDEN_KEYS = ['__proto__', 'constructor', 'prototype'];
 

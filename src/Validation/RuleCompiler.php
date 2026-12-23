@@ -13,6 +13,7 @@ use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\OptionProviderContract;
+use Eidos\Forms\Engine\EvaluationContext;
 use Eidos\Forms\Enums\ClearWhenHidden;
 use Eidos\Forms\Enums\SoftValidationMode;
 use Eidos\Forms\Fields\MatrixField;
@@ -68,7 +69,12 @@ final class RuleCompiler
         array $formSoftRules = [],
         array $formSoftMessages = [],
         array $formActionableMessages = [],
+        ?EvaluationContext $evaluationContext = null,
     ): array {
+        $resolvedEvalCtx = $evaluationContext !== null
+            ? ($variables !== [] ? $evaluationContext->withState($state)->withComputed($variables) : $evaluationContext->withState($state))
+            : null;
+        $baseContext = $resolvedEvalCtx !== null ? $resolvedEvalCtx->mergeIntoContext($context) : $context;
         $rules = [];
         $sanitizers = [];
         $remoteProviders = [];
@@ -84,7 +90,7 @@ final class RuleCompiler
         $containerSoftMessages = [];
         /** @var array<string, array<string, ActionableError|Closure>> $actionableMessages */
         $actionableMessages = [];
-        $branchResult = $this->stepBranchEvaluator->evaluate($nodes, $state, $context, $variables);
+        $branchResult = $this->stepBranchEvaluator->evaluate($nodes, $state, $baseContext, $variables, $resolvedEvalCtx);
         /** @var array<string, true> $skippedSteps */
         $skippedSteps = [];
         foreach ($branchResult['skippedSteps'] as $stepName) {
@@ -94,7 +100,7 @@ final class RuleCompiler
         $this->collectNodes(
             nodes: $nodes,
             state: $state,
-            context: $context,
+            context: $baseContext,
             bailByDefault: $bailByDefault,
             ancestorCannotSee: false,
             ancestorCannotEdit: false,
@@ -114,6 +120,8 @@ final class RuleCompiler
             actionableMessages: $actionableMessages,
             variables: $variables,
             skippedSteps: $skippedSteps,
+            evaluationContext: $resolvedEvalCtx,
+            rowScope: $resolvedEvalCtx?->scope,
         );
 
         $containers = array_values(array_unique($containers));
@@ -180,6 +188,7 @@ final class RuleCompiler
      * @param  array<string, array<string, ActionableError|Closure>>  $actionableMessages
      * @param  array<string, mixed>  $variables
      * @param  array<string, true>  $skippedSteps
+     * @param  array{rowPath: string, index: int, parent: array<string, mixed>|null}|null  $rowScope
      */
     private function collectNodes(
         array $nodes,
@@ -204,13 +213,19 @@ final class RuleCompiler
         array &$actionableMessages,
         array $variables = [],
         array $skippedSteps = [],
+        ?EvaluationContext $evaluationContext = null,
+        ?array $rowScope = null,
     ): void {
+        $hasV2Context = $evaluationContext !== null || EvaluationContext::hasEngineV2Context($context);
         $evalContext = $context;
         if ($frames !== []) {
             $evalContext[HiddenStateCleaner::CONTEXT_FRAMES_KEY] = $frames;
         }
         if ($variables !== []) {
             $evalContext[HiddenStateCleaner::CONTEXT_VARIABLES_KEY] = $variables;
+        }
+        if ($hasV2Context && $rowScope !== null) {
+            $evalContext['engine_scope'] = $rowScope;
         }
 
         foreach ($nodes as $node) {
@@ -239,6 +254,8 @@ final class RuleCompiler
                     actionableMessages: $actionableMessages,
                     variables: $variables,
                     skippedSteps: $skippedSteps,
+                    evaluationContext: $evaluationContext,
+                    rowScope: $rowScope,
                 );
 
                 continue;
@@ -285,6 +302,7 @@ final class RuleCompiler
      * @param  array<string, array<string, ActionableError|Closure>>  $actionableMessages
      * @param  array<string, mixed>  $variables
      * @param  array<string, true>  $skippedSteps
+     * @param  array{rowPath: string, index: int, parent: array<string, mixed>|null}|null  $rowScope
      */
     private function collectContainer(
         ContainerContract $container,
@@ -310,6 +328,8 @@ final class RuleCompiler
         array &$actionableMessages,
         array $variables = [],
         array $skippedSteps = [],
+        ?EvaluationContext $evaluationContext = null,
+        ?array $rowScope = null,
     ): void {
         $canSee = ! $ancestorCannotSee && $this->nodeCanBeSeen($container, $context);
         $canEdit = ! $ancestorCannotEdit && $this->nodeCanBeEdited($container, $context);
@@ -409,6 +429,16 @@ final class RuleCompiler
             /** @var array<string, string> $labelsByType */
             $labelsByType = [];
 
+            $hasV2Context = $evaluationContext !== null || EvaluationContext::hasEngineV2Context($evalContext);
+            $v2BlockContext = $hasV2Context
+                ? ($evaluationContext ?? EvaluationContext::fromRuntimeContext(
+                    state: $state,
+                    context: $evalContext,
+                    frames: $frames,
+                    variables: $variables,
+                ))
+                : null;
+
             foreach ($container->getBlocks() as $block) {
                 if (! $block->canBeSeen($context)) {
                     continue;
@@ -418,7 +448,14 @@ final class RuleCompiler
                 $authorizedBlocks[$blockType] = $block;
 
                 $visibleCondition = $block->getVisibleCondition();
-                if ($visibleCondition === null || $this->conditionEvaluator->evaluate($visibleCondition, $state, $frames, $variables)) {
+                if (
+                    $visibleCondition === null
+                    || (
+                        $v2BlockContext !== null
+                            ? $this->conditionEvaluator->evaluateV2($visibleCondition, $v2BlockContext)
+                            : $this->conditionEvaluator->evaluate($visibleCondition, $state, $frames, $variables)
+                    )
+                ) {
                     $allowedVisibleTypes[] = $blockType;
                 }
 
@@ -525,6 +562,13 @@ final class RuleCompiler
                     /** @var array<string, mixed> $itemData */
                     $itemData = is_array($rawItemData) ? $rawItemData : [];
 
+                    $intIndex = is_int($index) ? $index : (ctype_digit($index) ? (int) $index : 0);
+                    $nextPath = "{$containerPath}.{$index}.{$dataKey}";
+                    $nextRowScope = $hasV2Context
+                        ? ['rowPath' => $nextPath, 'index' => $intIndex, 'parent' => $rowScope]
+                        : null;
+                    $nextEvalCtx = $evaluationContext?->withScope($nextPath, $intIndex);
+
                     $this->collectNodes(
                         nodes: $authorizedBlocks[$itemType]->getSchema(),
                         state: $state,
@@ -535,7 +579,7 @@ final class RuleCompiler
                         ancestorHidden: $isHidden,
                         inheritedSoftMode: $effectiveSoftMode,
                         frames: [...$frames, $itemData],
-                        currentPrefix: "{$containerPath}.{$index}.{$dataKey}",
+                        currentPrefix: $nextPath,
                         rules: $rules,
                         sanitizers: $sanitizers,
                         remoteProviders: $remoteProviders,
@@ -548,6 +592,8 @@ final class RuleCompiler
                         actionableMessages: $actionableMessages,
                         variables: $variables,
                         skippedSteps: [],
+                        evaluationContext: $nextEvalCtx,
+                        rowScope: $nextRowScope,
                     );
                 }
             }
@@ -569,10 +615,18 @@ final class RuleCompiler
                 ? [...$container->getChildren(), ...$container->getPivotSchema()]
                 : $container->getChildren();
 
+            $hasV2Context = $evaluationContext !== null || EvaluationContext::hasEngineV2Context($evalContext);
             foreach ($rows as $index => $row) {
                 if (! is_array($row)) {
                     continue;
                 }
+
+                $intIndex = is_int($index) ? $index : (ctype_digit($index) ? (int) $index : 0);
+                $nextPath = "{$containerPath}.{$index}";
+                $nextRowScope = $hasV2Context
+                    ? ['rowPath' => $nextPath, 'index' => $intIndex, 'parent' => $rowScope]
+                    : null;
+                $nextEvalCtx = $evaluationContext?->withScope($nextPath, $intIndex);
 
                 /** @var array<string, mixed> $row */
                 $this->collectNodes(
@@ -585,7 +639,7 @@ final class RuleCompiler
                     ancestorHidden: $isHidden,
                     inheritedSoftMode: $effectiveSoftMode,
                     frames: [...$frames, $row],
-                    currentPrefix: "{$containerPath}.{$index}",
+                    currentPrefix: $nextPath,
                     rules: $rules,
                     sanitizers: $sanitizers,
                     remoteProviders: $remoteProviders,
@@ -598,6 +652,8 @@ final class RuleCompiler
                     actionableMessages: $actionableMessages,
                     variables: $variables,
                     skippedSteps: [],
+                    evaluationContext: $nextEvalCtx,
+                    rowScope: $nextRowScope,
                 );
             }
 
@@ -627,6 +683,8 @@ final class RuleCompiler
             actionableMessages: $actionableMessages,
             variables: $variables,
             skippedSteps: $skippedSteps,
+            evaluationContext: $evaluationContext,
+            rowScope: $rowScope,
         );
     }
 

@@ -8,6 +8,7 @@ use Eidos\Forms\Collaboration\ReviewLockEnforcer;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
+use Eidos\Forms\Engine\EvaluationContext;
 use Eidos\Forms\Enums\ClearWhenHidden;
 use Eidos\Forms\Fields\MatrixField;
 use Eidos\Forms\Layouts\BlockBuilder;
@@ -60,6 +61,7 @@ final class HiddenStateCleaner
         array $variables = [],
         array $lockedPaths = [],
         ?array $originalValues = null,
+        ?EvaluationContext $evaluationContext = null,
     ): array {
         $cleaned = $this->runPasses(
             nodes: $nodes,
@@ -68,6 +70,7 @@ final class HiddenStateCleaner
             context: $context,
             isSubmit: $isSubmit,
             variables: $variables,
+            evaluationContext: $evaluationContext,
         )['cleaned'];
 
         if ($lockedPaths !== []) {
@@ -122,6 +125,7 @@ final class HiddenStateCleaner
         array $context = [],
         bool $isSubmit = true,
         array $variables = [],
+        ?EvaluationContext $evaluationContext = null,
     ): array {
         return $this->runPasses(
             nodes: $nodes,
@@ -130,6 +134,7 @@ final class HiddenStateCleaner
             context: $context,
             isSubmit: $isSubmit,
             variables: $variables,
+            evaluationContext: $evaluationContext,
         )['hiddenPaths'];
     }
 
@@ -151,6 +156,7 @@ final class HiddenStateCleaner
         bool $isSubmit,
         array $variables = [],
         bool $enforceVisibility = true,
+        ?EvaluationContext $evaluationContext = null,
     ): array {
         $cleaned = $state;
         /** @var list<string> $allHiddenPaths */
@@ -158,12 +164,27 @@ final class HiddenStateCleaner
 
         for ($pass = 0; $pass < self::MAX_CASCADE_PASSES; $pass++) {
             $snapshot = $cleaned;
+            $passEvalCtx = null;
+            $passContext = $context;
+            if ($evaluationContext !== null) {
+                $passEvalCtx = $variables !== []
+                    ? $evaluationContext->withState($snapshot)->withComputed($variables)
+                    : $evaluationContext->withState($snapshot);
+                $passContext = $passEvalCtx->mergeIntoContext($context);
+            }
+
             /** @var list<string> $passHiddenPaths */
             $passHiddenPaths = [];
             /** @var array<string, true> $skippedSteps */
             $skippedSteps = [];
             if ($enforceVisibility) {
-                $branchResult = $this->stepBranchEvaluator->evaluate($nodes, $snapshot, $context, $variables);
+                $branchResult = $this->stepBranchEvaluator->evaluate(
+                    $nodes,
+                    $snapshot,
+                    $passContext,
+                    $variables,
+                    $passEvalCtx,
+                );
                 foreach ($branchResult['skippedSteps'] as $stepName) {
                     $skippedSteps[$stepName] = true;
                 }
@@ -175,7 +196,7 @@ final class HiddenStateCleaner
                 cleaned: $cleaned,
                 hiddenPaths: $passHiddenPaths,
                 originalState: $originalState,
-                context: $context,
+                context: $passContext,
                 isSubmit: $isSubmit,
                 ancestorCannotSee: false,
                 ancestorCannotEdit: false,
@@ -185,6 +206,8 @@ final class HiddenStateCleaner
                 variables: $variables,
                 enforceVisibility: $enforceVisibility,
                 skippedSteps: $skippedSteps,
+                evaluationContext: $passEvalCtx,
+                rowScope: $passEvalCtx?->scope,
             );
 
             if ($passHiddenPaths !== []) {
@@ -212,6 +235,7 @@ final class HiddenStateCleaner
      * @param  list<array<string, mixed>>  $frames
      * @param  array<string, mixed>  $variables
      * @param  array<string, true>  $skippedSteps
+     * @param  array{rowPath: string, index: int, parent: array<string, mixed>|null}|null  $rowScope
      */
     private function walkNodes(
         array $nodes,
@@ -229,13 +253,19 @@ final class HiddenStateCleaner
         array $variables = [],
         bool $enforceVisibility = true,
         array $skippedSteps = [],
+        ?EvaluationContext $evaluationContext = null,
+        ?array $rowScope = null,
     ): void {
+        $hasV2Context = $evaluationContext !== null || EvaluationContext::hasEngineV2Context($context);
         $evalContext = $context;
         if ($frames !== []) {
             $evalContext[self::CONTEXT_FRAMES_KEY] = $frames;
         }
         if ($variables !== []) {
             $evalContext[self::CONTEXT_VARIABLES_KEY] = $variables;
+        }
+        if ($hasV2Context && $rowScope !== null) {
+            $evalContext['engine_scope'] = $rowScope;
         }
 
         foreach ($nodes as $node) {
@@ -257,6 +287,8 @@ final class HiddenStateCleaner
                     variables: $variables,
                     enforceVisibility: $enforceVisibility,
                     skippedSteps: $skippedSteps,
+                    evaluationContext: $evaluationContext,
+                    rowScope: $rowScope,
                 );
 
                 continue;
@@ -295,6 +327,13 @@ final class HiddenStateCleaner
                                 continue;
                             }
 
+                            $intIndex = is_int($index) ? $index : (ctype_digit($index) ? (int) $index : 0);
+                            $nextPath = "{$matrixPath}.{$index}";
+                            $nextRowScope = $hasV2Context
+                                ? ['rowPath' => $nextPath, 'index' => $intIndex, 'parent' => $rowScope]
+                                : null;
+                            $nextEvalCtx = $evaluationContext?->withScope($nextPath, $intIndex);
+
                             /** @var array<string, mixed> $row */
                             $this->walkNodes(
                                 nodes: $node->getExpandableDetailSchema(),
@@ -308,10 +347,12 @@ final class HiddenStateCleaner
                                 ancestorCannotEdit: false,
                                 ancestorHidden: false,
                                 frames: [...$frames, $row],
-                                currentPrefix: "{$matrixPath}.{$index}",
+                                currentPrefix: $nextPath,
                                 variables: $variables,
                                 enforceVisibility: $enforceVisibility,
                                 skippedSteps: [],
+                                evaluationContext: $nextEvalCtx,
+                                rowScope: $nextRowScope,
                             );
                         }
                     }
@@ -330,6 +371,7 @@ final class HiddenStateCleaner
      * @param  list<array<string, mixed>>  $frames
      * @param  array<string, mixed>  $variables
      * @param  array<string, true>  $skippedSteps
+     * @param  array{rowPath: string, index: int, parent: array<string, mixed>|null}|null  $rowScope
      */
     private function walkContainer(
         ContainerContract $container,
@@ -348,6 +390,8 @@ final class HiddenStateCleaner
         array $variables = [],
         bool $enforceVisibility = true,
         array $skippedSteps = [],
+        ?EvaluationContext $evaluationContext = null,
+        ?array $rowScope = null,
     ): void {
         $canSee = ! $ancestorCannotSee && $this->nodeCanBeSeen($container, $context);
         $canEdit = ! $ancestorCannotEdit && $this->nodeCanBeEdited($container, $context);
@@ -398,6 +442,18 @@ final class HiddenStateCleaner
             $typeKey = $container->getTypeKey();
             $dataKey = $container->getDataKey();
 
+            $hasV2Context = $evaluationContext !== null || EvaluationContext::hasEngineV2Context($evalContext);
+            $v2BlockContext = null;
+            if ($enforceVisibility && $hasV2Context) {
+                $v2BlockContext = $evaluationContext
+                    ?? EvaluationContext::fromRuntimeContext(
+                        state: $snapshot,
+                        context: $evalContext,
+                        frames: $frames,
+                        variables: $variables,
+                    );
+            }
+
             foreach ($rows as $index => $row) {
                 if (! is_array($row)) {
                     continue;
@@ -423,14 +479,23 @@ final class HiddenStateCleaner
                 }
 
                 $visibleCondition = $block->getVisibleCondition();
-                $blockHidden = $isHidden || (
-                    $enforceVisibility
-                    && $visibleCondition !== null
-                    && ! $this->conditionEvaluator->evaluate($visibleCondition, $snapshot, $frames, $variables)
-                );
+                $blockHidden = $isHidden;
+                if ($enforceVisibility && $visibleCondition !== null) {
+                    $blockVisible = $v2BlockContext !== null
+                        ? $this->conditionEvaluator->evaluateV2($visibleCondition, $v2BlockContext)
+                        : $this->conditionEvaluator->evaluate($visibleCondition, $snapshot, $frames, $variables);
+                    $blockHidden = $isHidden || ! $blockVisible;
+                }
                 $rawItemData = $row[$dataKey] ?? [];
                 /** @var array<string, mixed> $itemData */
                 $itemData = is_array($rawItemData) ? $rawItemData : [];
+
+                $intIndex = is_int($index) ? $index : (ctype_digit($index) ? (int) $index : 0);
+                $nextPath = "{$containerPath}.{$index}.{$dataKey}";
+                $nextRowScope = $hasV2Context
+                    ? ['rowPath' => $nextPath, 'index' => $intIndex, 'parent' => $rowScope]
+                    : null;
+                $nextEvalCtx = $evaluationContext?->withScope($nextPath, $intIndex);
 
                 $this->walkNodes(
                     nodes: $block->getSchema(),
@@ -444,10 +509,12 @@ final class HiddenStateCleaner
                     ancestorCannotEdit: false,
                     ancestorHidden: $blockHidden,
                     frames: [...$frames, $itemData],
-                    currentPrefix: "{$containerPath}.{$index}.{$dataKey}",
+                    currentPrefix: $nextPath,
                     variables: $variables,
                     enforceVisibility: $enforceVisibility,
                     skippedSteps: [],
+                    evaluationContext: $nextEvalCtx,
+                    rowScope: $nextRowScope,
                 );
             }
 
@@ -478,10 +545,18 @@ final class HiddenStateCleaner
                 ? [...$container->getChildren(), ...$container->getPivotSchema()]
                 : $container->getChildren();
 
+            $hasV2Context = $evaluationContext !== null || EvaluationContext::hasEngineV2Context($evalContext);
             foreach ($rows as $index => $row) {
                 if (! is_array($row)) {
                     continue;
                 }
+
+                $intIndex = is_int($index) ? $index : (ctype_digit($index) ? (int) $index : 0);
+                $nextPath = "{$containerPath}.{$index}";
+                $nextRowScope = $hasV2Context
+                    ? ['rowPath' => $nextPath, 'index' => $intIndex, 'parent' => $rowScope]
+                    : null;
+                $nextEvalCtx = $evaluationContext?->withScope($nextPath, $intIndex);
 
                 /** @var array<string, mixed> $row */
                 $this->walkNodes(
@@ -496,10 +571,12 @@ final class HiddenStateCleaner
                     ancestorCannotEdit: false,
                     ancestorHidden: $isHidden,
                     frames: [...$frames, $row],
-                    currentPrefix: "{$containerPath}.{$index}",
+                    currentPrefix: $nextPath,
                     variables: $variables,
                     enforceVisibility: $enforceVisibility,
                     skippedSteps: [],
+                    evaluationContext: $nextEvalCtx,
+                    rowScope: $nextRowScope,
                 );
             }
 
@@ -532,6 +609,8 @@ final class HiddenStateCleaner
             variables: $variables,
             enforceVisibility: $enforceVisibility,
             skippedSteps: $skippedSteps,
+            evaluationContext: $evaluationContext,
+            rowScope: $rowScope,
         );
     }
 

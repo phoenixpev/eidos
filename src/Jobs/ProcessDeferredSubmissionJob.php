@@ -13,6 +13,7 @@ use Eidos\Forms\Exceptions\QuotaExceededException;
 use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Persistence\DeferredSubmissionStore;
+use Eidos\Forms\Submissions\UndoSendCoordinator;
 use Illuminate\Bus\Queueable;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Encryption\DecryptException;
@@ -182,6 +183,21 @@ final class ProcessDeferredSubmissionJob implements ShouldQueue
                 }
 
                 $form->forRecord($record);
+            }
+
+            $undoSend = $container->bound(UndoSendCoordinator::class)
+                ? $container->make(UndoSendCoordinator::class)
+                : new UndoSendCoordinator($store, container: $container);
+
+            if (! $undoSend->claimLinkedSubmissionForProcessing($claimed)) {
+                $this->logEvent($container, 'warning', 'Deferred submission aborted because linked form submission was cancelled.', [
+                    ...$this->correlationContext($claimed),
+                    'reason_code' => 'cancelled',
+                    'attempt' => $this->intProperty($claimed, 'attempts', 1),
+                    'max_attempts' => $this->intProperty($claimed, 'max_attempts', $this->tries),
+                ]);
+
+                return;
             }
 
             try {
