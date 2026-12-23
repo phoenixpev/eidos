@@ -266,13 +266,59 @@ export function createUploadIndexedDbStore(
                 return;
             }
 
-            request.onupgradeneeded = () => {
+            request.onupgradeneeded = (event) => {
                 const db = request.result;
                 if (!db.objectStoreNames.contains(storeName)) {
                     db.createObjectStore(storeName, { keyPath: 'key' });
                 }
                 if (!db.objectStoreNames.contains(blobStoreName)) {
                     db.createObjectStore(blobStoreName, { keyPath: 'key' });
+                }
+                if (event.oldVersion > 0 && event.oldVersion < 2) {
+                    const tx = request.transaction;
+                    if (!tx) {
+                        return;
+                    }
+                    const metaStore = tx.objectStore(storeName);
+                    const blobStore = tx.objectStore(blobStoreName);
+                    const cursorRequest = metaStore.openCursor();
+                    cursorRequest.onsuccess = () => {
+                        const cursor = cursorRequest.result;
+                        if (!cursor) {
+                            return;
+                        }
+                        const raw: unknown = cursor.value;
+                        if (isRecord(raw) && 'blob' in raw && typeof raw.key === 'string') {
+                            const key = raw.key;
+                            const rawBlob = raw.blob;
+                            const migratedBlob = isBlobLike(rawBlob) ? rawBlob : null;
+                            if (rawBlob === null || migratedBlob !== null) {
+                                const putReq = blobStore.put({ key, blob: migratedBlob });
+                                putReq.onsuccess = () => {
+                                    const cleaned: Record<string, unknown> = { ...raw };
+                                    delete cleaned.blob;
+                                    const metaPutReq = metaStore.put(cleaned);
+                                    metaPutReq.onerror = (metaErrEvent) => {
+                                        metaErrEvent.preventDefault();
+                                    };
+                                };
+                                putReq.onerror = (putErrEvent) => {
+                                    putErrEvent.preventDefault();
+                                };
+                            } else if (rawBlob === undefined) {
+                                const cleaned: Record<string, unknown> = { ...raw };
+                                delete cleaned.blob;
+                                const metaPutReq = metaStore.put(cleaned);
+                                metaPutReq.onerror = (metaErrEvent) => {
+                                    metaErrEvent.preventDefault();
+                                };
+                            }
+                        }
+                        cursor.continue();
+                    };
+                    cursorRequest.onerror = (cursorErrEvent) => {
+                        cursorErrEvent.preventDefault();
+                    };
                 }
             };
 
