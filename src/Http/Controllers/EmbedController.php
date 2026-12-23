@@ -14,6 +14,8 @@ use Eidos\Forms\Events\Ux\EmbedSessionStarted;
 use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\I18n\LangFilesTranslationStore;
+use Eidos\Forms\SchemaSerializer;
+use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\FormErrorCode;
 use Eidos\Forms\Support\TenantContext;
 use Illuminate\Contracts\Container\Container;
@@ -157,7 +159,7 @@ final class EmbedController
     public function session(Request $request, string $formKey): JsonResponse
     {
         $form = $this->resolveEmbeddableForm($formKey);
-        if (! $form instanceof AbstractForm) {
+        if (! $form instanceof AbstractForm || ! $this->policy->allowsMode($form, EmbedMode::CustomElement)) {
             return $this->embedError(FormErrorCode::FormNotFound, 'Embed is not available for this form.', Response::HTTP_NOT_FOUND);
         }
 
@@ -230,7 +232,7 @@ final class EmbedController
     public function preflight(Request $request, string $formKey): Response
     {
         $form = $this->resolveEmbeddableForm($formKey);
-        if (! $form instanceof AbstractForm) {
+        if (! $form instanceof AbstractForm || ! $this->policy->allowsMode($form, EmbedMode::CustomElement)) {
             return new Response('', Response::HTTP_FORBIDDEN, ['Cache-Control' => 'no-store']);
         }
 
@@ -240,6 +242,8 @@ final class EmbedController
         $exactOrigin = is_string($rawOrigin) ? OriginValidator::normalizeExactOrigin($rawOrigin, $allowHttp) : null;
 
         if ($exactOrigin === null || ! $this->policy->allows($form, $exactOrigin, $tenantId)) {
+            $this->dispatchRejected($formKey, is_string($rawOrigin) ? $rawOrigin : '', $tenantId);
+
             return new Response('', Response::HTTP_FORBIDDEN, ['Cache-Control' => 'no-store']);
         }
 
@@ -249,7 +253,7 @@ final class EmbedController
         $headers = [
             'Access-Control-Allow-Origin' => $exactOrigin,
             'Access-Control-Allow-Methods' => 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-            'Access-Control-Allow-Headers' => 'Content-Type, X-Form-Context, X-Form-Embed-Session, X-Form-Locale, Idempotency-Key',
+            'Access-Control-Allow-Headers' => 'Content-Type, X-Form-Context, X-Form-Context-Token, X-Form-Embed-Session, X-Form-Locale, Idempotency-Key',
             'Access-Control-Max-Age' => (string) $maxAge,
             'Vary' => 'Origin',
             'Cache-Control' => 'no-store',
@@ -294,13 +298,14 @@ final class EmbedController
      */
     private function serializeSchemaForEmbed(AbstractForm $form, Request $request, string $sessionId): array
     {
-        $schemaRequest = $request;
-        if ($request->user() === null && ! $request->hasSession()) {
-            $schemaRequest = $request->duplicate();
-            $schemaRequest->attributes->set(self::EMBED_OWNER_KEY_ATTRIBUTE, 'embed:'.$sessionId);
-        }
+        $serializer = $this->container->make(SchemaSerializer::class);
 
-        return $form->toInertiaProps($schemaRequest);
+        return $serializer->serialize(
+            form: $form,
+            request: $request,
+            activeDraftId: $form->getDraftId(),
+            ownerKeyOverride: ContextSigner::EMBED_OWNER_PREFIX.$sessionId,
+        );
     }
 
     /**

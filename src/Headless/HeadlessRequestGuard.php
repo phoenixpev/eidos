@@ -29,6 +29,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Context;
+use Illuminate\Support\Facades\Log;
 use Throwable;
 
 /**
@@ -158,17 +159,23 @@ final class HeadlessRequestGuard
             }
 
             $request->setUserResolver(static fn (): Authenticatable => $user);
-        } elseif ($this->container->bound(HeadlessClientVerifierContract::class)) {
-            $verifier = $this->container->make(HeadlessClientVerifierContract::class);
-            if (! $verifier->verify($request, $form)) {
-                $this->dispatchRejected($formKey, 'client_verification_failed', null);
+        } else {
+            if ($user instanceof Authenticatable) {
+                $request->setUserResolver(static fn (): Authenticatable => $user);
+            }
 
-                return HeadlessErrorResponse::make(
-                    FormErrorCode::Forbidden,
-                    'Client attestation verification failed.',
-                    403,
-                    schemaFormat: $schemaFormat,
-                );
+            if ($this->container->bound(HeadlessClientVerifierContract::class)) {
+                $verifier = $this->container->make(HeadlessClientVerifierContract::class);
+                if (! $verifier->verify($request, $form)) {
+                    $this->dispatchRejected($formKey, 'client_verification_failed', null);
+
+                    return HeadlessErrorResponse::make(
+                        FormErrorCode::Forbidden,
+                        'Client attestation verification failed.',
+                        403,
+                        schemaFormat: $schemaFormat,
+                    );
+                }
             }
         }
 
@@ -476,6 +483,7 @@ final class HeadlessRequestGuard
                     if (
                         $headlessConfig->guest
                         && $user === null
+                        && ($candidate->meta['transport'] ?? null) === 'headless'
                         && str_starts_with($candidate->ownerKey, self::GUEST_OWNER_PREFIX)
                         && $candidate->tokenId !== null
                         && $candidate->tokenId !== ''
@@ -578,32 +586,55 @@ final class HeadlessRequestGuard
         return null;
     }
 
-    private function resolveAuthenticatedUser(Request $request, string $guard): ?Authenticatable
+    /**
+     * Map a stateless `guest_headless:<tokenId>` owner key to the deterministic
+     * `guest:<hmac>` owner key derived from the normalized 40-char session ID.
+     */
+    public static function mapGuestOwnerKey(ContextTokenPayload $context, ConfigRepository|string|null $appKeyOrConfig): ?string
     {
-        if ($this->container->bound('auth')) {
-            $auth = $this->container->make('auth');
-            try {
-                $user = $auth->guard($guard)->user();
-                if ($user instanceof Authenticatable) {
-                    return $user;
-                }
-            } catch (Throwable) {
-                // Fall through to request user resolver when guard is unavailable in unit tests.
-            }
+        if (! str_starts_with($context->ownerKey, self::GUEST_OWNER_PREFIX)) {
+            return $context->ownerKey;
+        }
+
+        $appKey = $appKeyOrConfig instanceof ConfigRepository
+            ? $appKeyOrConfig->get('app.key', '')
+            : ($appKeyOrConfig ?? '');
+        if (! is_string($appKey) || $appKey === '') {
+            return null;
+        }
+
+        $rawSessionId = $context->tokenId !== null && $context->tokenId !== ''
+            ? $context->tokenId
+            : substr($context->ownerKey, strlen(self::GUEST_OWNER_PREFIX));
+        if ($rawSessionId === '') {
+            return null;
+        }
+
+        $normalizedSessionId = substr(hash('sha256', $rawSessionId), 0, 40);
+
+        return 'guest:'.hash_hmac('sha256', $normalizedSessionId, $appKey);
+    }
+
+    public function resolveAuthenticatedUser(Request $request, string $guard): ?Authenticatable
+    {
+        if (! $this->container->bound('auth')) {
+            return null;
         }
 
         try {
-            $requestUser = $request->user($guard);
-            if ($requestUser instanceof Authenticatable) {
-                return $requestUser;
+            $user = $this->container->make('auth')->guard($guard)->user();
+
+            return $user instanceof Authenticatable ? $user : null;
+        } catch (Throwable $exception) {
+            if ($this->container->bound('log')) {
+                Log::error('form_builder.headless.guard_resolution_failed', [
+                    'guard' => $guard,
+                    'exception' => $exception::class,
+                ]);
             }
-        } catch (Throwable) {
-            // Fall through to default request user resolver when the configured guard is undefined.
+
+            return null;
         }
-
-        $requestUser = $request->user();
-
-        return $requestUser instanceof Authenticatable ? $requestUser : null;
     }
 
     /**

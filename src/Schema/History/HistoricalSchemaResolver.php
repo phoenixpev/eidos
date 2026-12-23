@@ -17,7 +17,6 @@ use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Models\FormSubmission;
 use Eidos\Forms\Support\CapabilityAllowlistCollector;
-use Eidos\Forms\Support\PathResolver;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Auth\Access\Gate as GateContract;
 use Illuminate\Contracts\Auth\Authenticatable;
@@ -148,9 +147,11 @@ final class HistoricalSchemaResolver
             ];
         }
 
-        $currentNodesByPath = $resolvedForm !== null
-            ? $this->indexCurrentFields($resolvedForm->resolvedSchema(), null)
-            : [];
+        $indexedCurrent = $resolvedForm !== null
+            ? $this->indexCurrentNodes($resolvedForm->resolvedSchema(), null)
+            : ['fields' => [], 'containers' => []];
+        $currentNodesByPath = $indexedCurrent['fields'];
+        $currentContainersByPath = $indexedCurrent['containers'];
         $authContext = [
             'user' => $viewer,
             'record' => null,
@@ -163,7 +164,7 @@ final class HistoricalSchemaResolver
         /** @var list<string> $removedFields */
         $removedFields = [];
         /** @var array<string, mixed> $prunedValues */
-        $prunedValues = $values;
+        $prunedValues = [];
 
         $archivedNodes = isset($archived->compiledSchema['nodes']) && is_array($archived->compiledSchema['nodes'])
             ? $archived->compiledSchema['nodes']
@@ -178,14 +179,17 @@ final class HistoricalSchemaResolver
         $resolvedNodes = $this->resolveNodes(
             nodes: array_values($archivedNodes),
             currentNodesByPath: $currentNodesByPath,
+            currentContainersByPath: $currentContainersByPath,
             authContext: $authContext,
             viewer: $viewer,
             removedPolicy: $removedPolicy,
             canViewRestricted: $canViewRestricted,
             displaySnapshot: $displaySnapshot,
             removedFields: $removedFields,
+            rawValues: $values,
             prunedValues: $prunedValues,
             hasCurrentForm: $resolvedForm !== null,
+            scopePrefix: null,
         );
 
         return [
@@ -207,25 +211,33 @@ final class HistoricalSchemaResolver
     }
 
     /**
+     * Resolve historical nodes and populate `$prunedValues` strictly via allowlist copy
+     * of authorized visible paths (including nested Groups, Repeaters, and BlockBuilders).
+     *
      * @param  list<mixed>  $nodes
      * @param  array<string, NodeContract>  $currentNodesByPath
+     * @param  array<string, NodeContract>  $currentContainersByPath
      * @param  array<string, mixed>  $authContext
      * @param  array<array-key, mixed>  $displaySnapshot
      * @param  list<string>  $removedFields
-     * @param  array<string, mixed>  $prunedValues
+     * @param  array<int|string, mixed>  $rawValues
+     * @param  array<int|string, mixed>  $prunedValues
      * @return list<array<string, mixed>>
      */
     private function resolveNodes(
         array $nodes,
         array $currentNodesByPath,
+        array $currentContainersByPath,
         array $authContext,
         ?Authenticatable $viewer,
         string $removedPolicy,
         bool $canViewRestricted,
         array $displaySnapshot,
         array &$removedFields,
+        array $rawValues,
         array &$prunedValues,
         bool $hasCurrentForm,
+        ?string $scopePrefix,
     ): array {
         $resolved = [];
 
@@ -238,22 +250,228 @@ final class HistoricalSchemaResolver
             $node = $rawNode;
             $path = isset($node['path']) && is_string($node['path']) ? $node['path'] : '';
             $nodeType = isset($node['nodeType']) && is_string($node['nodeType']) ? $node['nodeType'] : 'field';
+            $component = isset($node['component']) && is_string($node['component']) ? $node['component'] : '';
             $isSurviving = $hasCurrentForm && $path !== '' && array_key_exists($path, $currentNodesByPath);
 
             if ($nodeType === 'container') {
-                $children = isset($node['children']) && is_array($node['children']) ? $node['children'] : [];
-                $node['children'] = $this->resolveNodes(
-                    nodes: array_values($children),
-                    currentNodesByPath: $currentNodesByPath,
-                    authContext: $authContext,
-                    viewer: $viewer,
-                    removedPolicy: $removedPolicy,
-                    canViewRestricted: $canViewRestricted,
-                    displaySnapshot: $displaySnapshot,
-                    removedFields: $removedFields,
-                    prunedValues: $prunedValues,
-                    hasCurrentForm: $hasCurrentForm,
+                $isSurvivingContainer = $hasCurrentForm && $path !== '' && array_key_exists($path, $currentContainersByPath);
+                if ($isSurvivingContainer) {
+                    if (! CapabilityAllowlistCollector::nodeCanBeSeen($currentContainersByPath[$path], $authContext)) {
+                        continue;
+                    }
+                } elseif ($removedPolicy === 'hide') {
+                    continue;
+                } elseif (! $this->isArchivedMarkerVisible($node['canSee'] ?? false, $viewer, $canViewRestricted)) {
+                    continue;
+                }
+
+                $currentContainer = $isSurvivingContainer ? $currentContainersByPath[$path] : null;
+                $isBlockBuilder = $currentContainer instanceof BlockBuilder
+                    || $component === 'block_builder'
+                    || (isset($node['blocks']) && is_array($node['blocks']));
+                $isRepeater = ! $isBlockBuilder && (
+                    $currentContainer instanceof Repeater
+                    || in_array($component, ['repeater', 'table_repeater'], true)
                 );
+
+                if ($isBlockBuilder) {
+                    $relativeKey = $this->relativePath($path, $scopePrefix);
+                    $typeKey = $currentContainer instanceof BlockBuilder ? $currentContainer->getTypeKey() : 'type';
+                    $dataKey = $currentContainer instanceof BlockBuilder ? $currentContainer->getDataKey() : 'data';
+                    $rawRows = $relativeKey !== '' && isset($rawValues[$relativeKey]) && is_array($rawValues[$relativeKey])
+                        ? $rawValues[$relativeKey]
+                        : [];
+
+                    $rawBlocks = isset($node['blocks']) && is_array($node['blocks']) ? array_values($node['blocks']) : [];
+                    $resolvedBlocks = [];
+                    /** @var array<string, array{children: list<mixed>, dataKey: string, prefix: string}> $authorizedBlocks */
+                    $authorizedBlocks = [];
+
+                    foreach ($rawBlocks as $rawBlock) {
+                        if (! is_array($rawBlock)) {
+                            continue;
+                        }
+                        /** @var array<string, mixed> $block */
+                        $block = $rawBlock;
+                        $blockType = isset($block['type']) && is_string($block['type']) ? $block['type'] : '';
+                        if ($blockType === '') {
+                            continue;
+                        }
+
+                        $blockVisible = false;
+                        if ($currentContainer instanceof BlockBuilder && $currentContainer->getBlock($blockType) !== null) {
+                            $blockVisible = $currentContainer->getBlock($blockType)->canBeSeen($authContext);
+                        } else {
+                            $blockVisible = $this->isArchivedMarkerVisible($block['canSee'] ?? false, $viewer, $canViewRestricted);
+                        }
+
+                        if (! $blockVisible) {
+                            continue;
+                        }
+
+                        $blockChildren = isset($block['children']) && is_array($block['children']) ? array_values($block['children']) : [];
+                        $blockPrefix = $path !== '' ? "{$path}.{$blockType}.{$dataKey}" : "{$blockType}.{$dataKey}";
+                        $dummyPruned = [];
+                        $block['children'] = $this->resolveNodes(
+                            nodes: $blockChildren,
+                            currentNodesByPath: $currentNodesByPath,
+                            currentContainersByPath: $currentContainersByPath,
+                            authContext: $authContext,
+                            viewer: $viewer,
+                            removedPolicy: $removedPolicy,
+                            canViewRestricted: $canViewRestricted,
+                            displaySnapshot: $displaySnapshot,
+                            removedFields: $removedFields,
+                            rawValues: [],
+                            prunedValues: $dummyPruned,
+                            hasCurrentForm: $hasCurrentForm,
+                            scopePrefix: $blockPrefix,
+                        );
+
+                        $authorizedBlocks[$blockType] = [
+                            'children' => $block['children'],
+                            'dataKey' => $dataKey,
+                            'prefix' => $blockPrefix,
+                        ];
+                        $resolvedBlocks[] = $block;
+                    }
+
+                    $node['blocks'] = $resolvedBlocks;
+
+                    if ($relativeKey !== '' && $rawRows !== []) {
+                        $prunedRows = [];
+                        foreach ($rawRows as $rawRow) {
+                            if (! is_array($rawRow)) {
+                                continue;
+                            }
+                            $rowType = isset($rawRow[$typeKey]) && is_string($rawRow[$typeKey]) ? $rawRow[$typeKey] : '';
+                            if (! isset($authorizedBlocks[$rowType])) {
+                                continue;
+                            }
+                            $blockMeta = $authorizedBlocks[$rowType];
+                            $rowData = isset($rawRow[$blockMeta['dataKey']]) && is_array($rawRow[$blockMeta['dataKey']])
+                                ? $rawRow[$blockMeta['dataKey']]
+                                : [];
+                            $prunedRowData = [];
+                            $this->copyAuthorizedValuesForResolvedNodes(
+                                resolvedNodes: $blockMeta['children'],
+                                currentContainersByPath: $currentContainersByPath,
+                                rawScope: $rowData,
+                                prunedScope: $prunedRowData,
+                                scopePrefix: $blockMeta['prefix'],
+                            );
+                            $prunedRows[] = [
+                                $typeKey => $rowType,
+                                $blockMeta['dataKey'] => $prunedRowData,
+                            ];
+                        }
+                        if ($prunedRows !== []) {
+                            $prunedValues[$relativeKey] = $prunedRows;
+                        }
+                    }
+
+                    $resolved[] = $node;
+
+                    continue;
+                }
+
+                if ($isRepeater) {
+                    $children = isset($node['children']) && is_array($node['children']) ? array_values($node['children']) : [];
+                    $dummyPruned = [];
+                    $resolvedChildren = $this->resolveNodes(
+                        nodes: $children,
+                        currentNodesByPath: $currentNodesByPath,
+                        currentContainersByPath: $currentContainersByPath,
+                        authContext: $authContext,
+                        viewer: $viewer,
+                        removedPolicy: $removedPolicy,
+                        canViewRestricted: $canViewRestricted,
+                        displaySnapshot: $displaySnapshot,
+                        removedFields: $removedFields,
+                        rawValues: [],
+                        prunedValues: $dummyPruned,
+                        hasCurrentForm: $hasCurrentForm,
+                        scopePrefix: $path !== '' ? $path : $scopePrefix,
+                    );
+                    $node['children'] = $resolvedChildren;
+
+                    $relativeKey = $this->relativePath($path, $scopePrefix);
+                    $rawRows = $relativeKey !== '' && isset($rawValues[$relativeKey]) && is_array($rawValues[$relativeKey])
+                        ? $rawValues[$relativeKey]
+                        : [];
+
+                    if ($relativeKey !== '' && $rawRows !== []) {
+                        $prunedRows = [];
+                        foreach ($rawRows as $rawRow) {
+                            if (! is_array($rawRow)) {
+                                continue;
+                            }
+                            $prunedRow = [];
+                            $this->copyAuthorizedValuesForResolvedNodes(
+                                resolvedNodes: $resolvedChildren,
+                                currentContainersByPath: $currentContainersByPath,
+                                rawScope: $rawRow,
+                                prunedScope: $prunedRow,
+                                scopePrefix: $path !== '' ? $path : $scopePrefix,
+                            );
+                            $prunedRows[] = $prunedRow;
+                        }
+                        $prunedValues[$relativeKey] = $prunedRows;
+                    }
+
+                    $resolved[] = $node;
+
+                    continue;
+                }
+
+                $children = isset($node['children']) && is_array($node['children']) ? $node['children'] : [];
+                $containerPrefix = $this->resolveRegularContainerPrefix($node, $currentContainer, $scopePrefix);
+                $childRawScope = $rawValues;
+                $childPrunedScope = [];
+                $isScopedGroup = $containerPrefix !== $scopePrefix && $containerPrefix !== null;
+
+                if ($isScopedGroup) {
+                    $groupKey = $this->relativePath($containerPrefix, $scopePrefix);
+                    $childRawScope = $groupKey !== '' && isset($rawValues[$groupKey]) && is_array($rawValues[$groupKey])
+                        ? $rawValues[$groupKey]
+                        : [];
+                    $node['children'] = $this->resolveNodes(
+                        nodes: array_values($children),
+                        currentNodesByPath: $currentNodesByPath,
+                        currentContainersByPath: $currentContainersByPath,
+                        authContext: $authContext,
+                        viewer: $viewer,
+                        removedPolicy: $removedPolicy,
+                        canViewRestricted: $canViewRestricted,
+                        displaySnapshot: $displaySnapshot,
+                        removedFields: $removedFields,
+                        rawValues: $childRawScope,
+                        prunedValues: $childPrunedScope,
+                        hasCurrentForm: $hasCurrentForm,
+                        scopePrefix: $containerPrefix,
+                    );
+                    if ($groupKey !== '' && $childPrunedScope !== []) {
+                        $existing = isset($prunedValues[$groupKey]) && is_array($prunedValues[$groupKey]) ? $prunedValues[$groupKey] : [];
+                        $prunedValues[$groupKey] = array_replace_recursive($existing, $childPrunedScope);
+                    }
+                } else {
+                    $node['children'] = $this->resolveNodes(
+                        nodes: array_values($children),
+                        currentNodesByPath: $currentNodesByPath,
+                        currentContainersByPath: $currentContainersByPath,
+                        authContext: $authContext,
+                        viewer: $viewer,
+                        removedPolicy: $removedPolicy,
+                        canViewRestricted: $canViewRestricted,
+                        displaySnapshot: $displaySnapshot,
+                        removedFields: $removedFields,
+                        rawValues: $rawValues,
+                        prunedValues: $prunedValues,
+                        hasCurrentForm: $hasCurrentForm,
+                        scopePrefix: $scopePrefix,
+                    );
+                }
+
                 $resolved[] = $node;
 
                 continue;
@@ -263,21 +481,15 @@ final class HistoricalSchemaResolver
                 if ($isSurviving) {
                     $currentNode = $currentNodesByPath[$path];
                     if (! CapabilityAllowlistCollector::nodeCanBeSeen($currentNode, $authContext)) {
-                        PathResolver::forget($prunedValues, $path);
-
                         continue;
                     }
                 } else {
                     if ($removedPolicy === 'hide') {
-                        PathResolver::forget($prunedValues, $path);
-
                         continue;
                     }
 
                     $marker = $node['canSee'] ?? false;
                     if (! $this->isArchivedMarkerVisible($marker, $viewer, $canViewRestricted)) {
-                        PathResolver::forget($prunedValues, $path);
-
                         continue;
                     }
 
@@ -290,13 +502,18 @@ final class HistoricalSchemaResolver
                     }
                 }
 
+                // Allowlist copy of authorized visible field value.
+                $relativeKey = $this->relativePath($path, $scopePrefix);
+                if ($relativeKey !== '' && array_key_exists($relativeKey, $rawValues)) {
+                    $prunedValues[$relativeKey] = $rawValues[$relativeKey];
+                }
+
                 $node = $this->translatePresentation($node);
 
                 if ($path !== '' && isset($displaySnapshot[$path]) && is_array($displaySnapshot[$path])) {
                     $node['displayLabels'] = $displaySnapshot[$path];
                 }
 
-                $component = isset($node['component']) && is_string($node['component']) ? $node['component'] : '';
                 if ($component !== '' && ! $this->isRegisteredComponent($component)) {
                     $node['fallbackComponent'] = self::FALLBACK_COMPONENT;
                 }
@@ -306,6 +523,193 @@ final class HistoricalSchemaResolver
         }
 
         return $resolved;
+    }
+
+    /**
+     * Allowlist-copy values for an already-authorized resolved subtree (used for Repeater and BlockBuilder rows).
+     *
+     * @param  list<array<string, mixed>>  $resolvedNodes
+     * @param  array<string, NodeContract>  $currentContainersByPath
+     * @param  array<int|string, mixed>  $rawScope
+     * @param  array<int|string, mixed>  $prunedScope
+     */
+    private function copyAuthorizedValuesForResolvedNodes(
+        array $resolvedNodes,
+        array $currentContainersByPath,
+        array $rawScope,
+        array &$prunedScope,
+        ?string $scopePrefix,
+    ): void {
+        foreach ($resolvedNodes as $node) {
+            $path = isset($node['path']) && is_string($node['path']) ? $node['path'] : '';
+            $nodeType = isset($node['nodeType']) && is_string($node['nodeType']) ? $node['nodeType'] : 'field';
+            $component = isset($node['component']) && is_string($node['component']) ? $node['component'] : '';
+            $currentNode = $path !== '' ? ($currentContainersByPath[$path] ?? null) : null;
+
+            if ($nodeType === 'container') {
+                $isBlockBuilder = $currentNode instanceof BlockBuilder
+                    || $component === 'block_builder'
+                    || (isset($node['blocks']) && is_array($node['blocks']));
+                $isRepeater = ! $isBlockBuilder && (
+                    $currentNode instanceof Repeater
+                    || in_array($component, ['repeater', 'table_repeater'], true)
+                );
+
+                if ($isBlockBuilder) {
+                    $relativeKey = $this->relativePath($path, $scopePrefix);
+                    if ($relativeKey === '' || ! isset($rawScope[$relativeKey]) || ! is_array($rawScope[$relativeKey])) {
+                        continue;
+                    }
+
+                    $typeKey = $currentNode instanceof BlockBuilder ? $currentNode->getTypeKey() : 'type';
+                    $dataKey = $currentNode instanceof BlockBuilder ? $currentNode->getDataKey() : 'data';
+                    $blocksByType = [];
+                    foreach (($node['blocks'] ?? []) as $block) {
+                        if (is_array($block) && isset($block['type']) && is_string($block['type'])) {
+                            $blocksByType[$block['type']] = isset($block['children']) && is_array($block['children'])
+                                ? array_values($block['children'])
+                                : [];
+                        }
+                    }
+
+                    $rows = [];
+                    foreach ($rawScope[$relativeKey] as $rawRow) {
+                        if (! is_array($rawRow)) {
+                            continue;
+                        }
+                        $rowType = isset($rawRow[$typeKey]) && is_string($rawRow[$typeKey]) ? $rawRow[$typeKey] : '';
+                        if (! isset($blocksByType[$rowType])) {
+                            continue;
+                        }
+                        $rowData = isset($rawRow[$dataKey]) && is_array($rawRow[$dataKey]) ? $rawRow[$dataKey] : [];
+                        $prunedRowData = [];
+                        $blockPrefix = $path !== '' ? "{$path}.{$rowType}.{$dataKey}" : "{$rowType}.{$dataKey}";
+                        $this->copyAuthorizedValuesForResolvedNodes(
+                            resolvedNodes: $blocksByType[$rowType],
+                            currentContainersByPath: $currentContainersByPath,
+                            rawScope: $rowData,
+                            prunedScope: $prunedRowData,
+                            scopePrefix: $blockPrefix,
+                        );
+                        $rows[] = [$typeKey => $rowType, $dataKey => $prunedRowData];
+                    }
+                    if ($rows !== []) {
+                        $prunedScope[$relativeKey] = $rows;
+                    }
+
+                    continue;
+                }
+
+                if ($isRepeater) {
+                    $relativeKey = $this->relativePath($path, $scopePrefix);
+                    if ($relativeKey === '' || ! isset($rawScope[$relativeKey]) || ! is_array($rawScope[$relativeKey])) {
+                        continue;
+                    }
+
+                    $children = isset($node['children']) && is_array($node['children']) ? array_values($node['children']) : [];
+                    $rows = [];
+                    foreach ($rawScope[$relativeKey] as $rawRow) {
+                        if (! is_array($rawRow)) {
+                            continue;
+                        }
+                        $prunedRow = [];
+                        $this->copyAuthorizedValuesForResolvedNodes(
+                            resolvedNodes: $children,
+                            currentContainersByPath: $currentContainersByPath,
+                            rawScope: $rawRow,
+                            prunedScope: $prunedRow,
+                            scopePrefix: $path !== '' ? $path : $scopePrefix,
+                        );
+                        $rows[] = $prunedRow;
+                    }
+                    $prunedScope[$relativeKey] = $rows;
+
+                    continue;
+                }
+
+                $children = isset($node['children']) && is_array($node['children']) ? array_values($node['children']) : [];
+                $containerPrefix = $this->resolveRegularContainerPrefix($node, $currentNode, $scopePrefix);
+                if ($containerPrefix !== $scopePrefix && $containerPrefix !== null) {
+                    $groupKey = $this->relativePath($containerPrefix, $scopePrefix);
+                    if ($groupKey === '' || ! isset($rawScope[$groupKey]) || ! is_array($rawScope[$groupKey])) {
+                        continue;
+                    }
+                    $groupPruned = [];
+                    $this->copyAuthorizedValuesForResolvedNodes(
+                        resolvedNodes: $children,
+                        currentContainersByPath: $currentContainersByPath,
+                        rawScope: $rawScope[$groupKey],
+                        prunedScope: $groupPruned,
+                        scopePrefix: $containerPrefix,
+                    );
+                    if ($groupPruned !== []) {
+                        $existing = isset($prunedScope[$groupKey]) && is_array($prunedScope[$groupKey]) ? $prunedScope[$groupKey] : [];
+                        $prunedScope[$groupKey] = array_replace_recursive($existing, $groupPruned);
+                    }
+                } else {
+                    $this->copyAuthorizedValuesForResolvedNodes(
+                        resolvedNodes: $children,
+                        currentContainersByPath: $currentContainersByPath,
+                        rawScope: $rawScope,
+                        prunedScope: $prunedScope,
+                        scopePrefix: $scopePrefix,
+                    );
+                }
+
+                continue;
+            }
+
+            if ($nodeType === 'field') {
+                $relativeKey = $this->relativePath($path, $scopePrefix);
+                if ($relativeKey !== '' && array_key_exists($relativeKey, $rawScope)) {
+                    $prunedScope[$relativeKey] = $rawScope[$relativeKey];
+                }
+            }
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $node
+     */
+    private function resolveRegularContainerPrefix(array $node, ?NodeContract $currentContainer, ?string $scopePrefix): ?string
+    {
+        if ($currentContainer instanceof Group) {
+            $groupPrefix = $currentContainer->getPrefix();
+
+            return $groupPrefix !== null && $groupPrefix !== ''
+                ? CapabilityAllowlistCollector::joinPath($scopePrefix, $groupPrefix)
+                : $scopePrefix;
+        }
+
+        $component = isset($node['component']) && is_string($node['component']) ? $node['component'] : '';
+        $path = isset($node['path']) && is_string($node['path']) ? $node['path'] : '';
+        if ($component === 'group' && $path !== '' && isset($node['children']) && is_array($node['children'])) {
+            $prefixWithDot = $path.'.';
+            foreach ($node['children'] as $child) {
+                if (is_array($child) && isset($child['path']) && is_string($child['path']) && str_starts_with($child['path'], $prefixWithDot)) {
+                    return $path;
+                }
+            }
+        }
+
+        return $scopePrefix;
+    }
+
+    private function relativePath(string $fullPath, ?string $scopePrefix): string
+    {
+        if ($fullPath === '') {
+            return '';
+        }
+
+        if ($scopePrefix === null || $scopePrefix === '') {
+            return $fullPath;
+        }
+
+        $prefix = $scopePrefix.'.';
+
+        return str_starts_with($fullPath, $prefix)
+            ? substr($fullPath, strlen($prefix))
+            : $fullPath;
     }
 
     private function isArchivedMarkerVisible(mixed $marker, ?Authenticatable $viewer, bool $canViewRestricted): bool
@@ -361,19 +765,24 @@ final class HistoricalSchemaResolver
 
     /**
      * @param  list<NodeContract>  $nodes
-     * @return array<string, NodeContract>
+     * @return array{fields: array<string, NodeContract>, containers: array<string, NodeContract>}
      */
-    private function indexCurrentFields(array $nodes, ?string $prefix): array
+    private function indexCurrentNodes(array $nodes, ?string $prefix): array
     {
-        $indexed = [];
+        $fields = [];
+        $containers = [];
 
         foreach ($nodes as $node) {
             if ($node instanceof BlockBuilder) {
                 $containerPath = CapabilityAllowlistCollector::joinPath($prefix, $node->getName());
-                $indexed[$containerPath] = $node;
+                if ($containerPath !== '') {
+                    $containers[$containerPath] = $node;
+                }
                 foreach ($node->getBlocks() as $block) {
                     $blockPrefix = "{$containerPath}.{$block->getType()}.{$node->getDataKey()}";
-                    $indexed = [...$indexed, ...$this->indexCurrentFields($block->getSchema(), $blockPrefix)];
+                    $nested = $this->indexCurrentNodes($block->getSchema(), $blockPrefix);
+                    $fields = [...$fields, ...$nested['fields']];
+                    $containers = [...$containers, ...$nested['containers']];
                 }
 
                 continue;
@@ -381,8 +790,12 @@ final class HistoricalSchemaResolver
 
             if ($node instanceof Repeater) {
                 $containerPath = CapabilityAllowlistCollector::joinPath($prefix, $node->getName());
-                $indexed[$containerPath] = $node;
-                $indexed = [...$indexed, ...$this->indexCurrentFields([...$node->getChildren(), ...$node->getPivotSchema()], $containerPath)];
+                if ($containerPath !== '') {
+                    $containers[$containerPath] = $node;
+                }
+                $nested = $this->indexCurrentNodes([...$node->getChildren(), ...$node->getPivotSchema()], $containerPath);
+                $fields = [...$fields, ...$nested['fields']];
+                $containers = [...$containers, ...$nested['containers']];
 
                 continue;
             }
@@ -392,7 +805,15 @@ final class HistoricalSchemaResolver
                 $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
                     ? CapabilityAllowlistCollector::joinPath($prefix, $groupPrefix)
                     : $prefix;
-                $indexed = [...$indexed, ...$this->indexCurrentFields($node->getChildren(), $nextPrefix)];
+                $containerPath = $groupPrefix !== null && $groupPrefix !== ''
+                    ? $nextPrefix
+                    : CapabilityAllowlistCollector::joinPath($prefix, $node->getName());
+                if ($containerPath !== '') {
+                    $containers[$containerPath] = $node;
+                }
+                $nested = $this->indexCurrentNodes($node->getChildren(), $nextPrefix);
+                $fields = [...$fields, ...$nested['fields']];
+                $containers = [...$containers, ...$nested['containers']];
 
                 continue;
             }
@@ -400,12 +821,12 @@ final class HistoricalSchemaResolver
             if ($node instanceof FieldContract) {
                 $path = CapabilityAllowlistCollector::joinPath($prefix, $node->getName());
                 if ($path !== '') {
-                    $indexed[$path] = $node;
+                    $fields[$path] = $node;
                 }
             }
         }
 
-        return $indexed;
+        return ['fields' => $fields, 'containers' => $containers];
     }
 
     private function canViewRestrictedHistory(FormSubmission $submission, ?Authenticatable $viewer): bool
@@ -422,9 +843,7 @@ final class HistoricalSchemaResolver
         $userGate = $gate->forUser($viewer);
 
         return $userGate->allows('viewRestrictedHistory', $submission)
-            || $userGate->allows('viewRestrictedHistory')
-            || $userGate->allows('form-builder.submissions.viewRestrictedHistory', $submission)
-            || $userGate->allows('form-builder.submissions.viewRestrictedHistory');
+            || $userGate->allows('form-builder.submissions.viewRestrictedHistory', $submission);
     }
 
     private function isRegisteredComponent(string $component): bool

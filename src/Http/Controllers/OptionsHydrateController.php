@@ -399,6 +399,7 @@ final class OptionsHydrateController
                 return new Response('', 304, [
                     'ETag' => $etag,
                     'Cache-Control' => $cacheControl,
+                    'Vary' => 'X-Form-Locale, Accept-Language',
                 ]);
             }
 
@@ -407,6 +408,7 @@ final class OptionsHydrateController
             return new JsonResponse($payload, 200, [
                 'ETag' => $etag,
                 'Cache-Control' => $cacheControl,
+                'Vary' => 'X-Form-Locale, Accept-Language',
             ]);
         }
 
@@ -426,12 +428,14 @@ final class OptionsHydrateController
             return new Response('', 304, [
                 'ETag' => $etag,
                 'Cache-Control' => $cacheControl,
+                'Vary' => 'X-Form-Locale, Accept-Language',
             ]);
         }
 
         return new JsonResponse($payload, 200, [
             'ETag' => $etag,
             'Cache-Control' => $cacheControl,
+            'Vary' => 'X-Form-Locale, Accept-Language',
         ]);
     }
 

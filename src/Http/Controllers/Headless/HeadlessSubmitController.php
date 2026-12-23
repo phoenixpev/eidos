@@ -289,11 +289,12 @@ final class HeadlessSubmitController
             $config = $this->guard->resolveConfig();
             $rawAppKey = $config?->get('app.key', '');
             $appKey = is_string($rawAppKey) ? $rawAppKey : '';
-            $sessionId = $context->tokenId !== null && $context->tokenId !== '' ? $context->tokenId : bin2hex(random_bytes(16));
+            $rawSessionId = $context->tokenId !== null && $context->tokenId !== '' ? $context->tokenId : bin2hex(random_bytes(16));
+            $normalizedSessionId = substr(hash('sha256', $rawSessionId), 0, 40);
 
             if ($appKey !== '') {
-                $ephemeralSession = new Store('fb_headless_ephemeral', new ArraySessionHandler(1), $sessionId);
-                $ownerKey = 'guest:'.hash_hmac('sha256', $sessionId, $appKey);
+                $ephemeralSession = new Store('fb_headless_ephemeral', new ArraySessionHandler(1), $normalizedSessionId);
+                $ownerKey = 'guest:'.hash_hmac('sha256', $ephemeralSession->getId(), $appKey);
             }
         }
 

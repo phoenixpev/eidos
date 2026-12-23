@@ -27,6 +27,9 @@ final class HeadlessFormRegistry implements HeadlessFormRegistryContract
     /** @var array<string, class-string<AbstractForm>>|null */
     private ?array $cachedMap = null;
 
+    /** @var array<string, class-string<AbstractForm>>|null */
+    private ?array $memoizedDiscovered = null;
+
     private bool $frozen = false;
 
     public function __construct(?Container $container = null)
@@ -39,7 +42,7 @@ final class HeadlessFormRegistry implements HeadlessFormRegistryContract
      */
     public function register(string $formKey, string $formClass): self
     {
-        if ($this->frozen && $this->shouldFreezeRegistries()) {
+        if ($this->frozen) {
             throw RegistryFrozenException::forMutation(__METHOD__);
         }
 
@@ -52,6 +55,7 @@ final class HeadlessFormRegistry implements HeadlessFormRegistryContract
         }
 
         $this->explicitForms[$formKey] = $formClass;
+        $this->memoizedDiscovered = null;
 
         return $this;
     }
@@ -63,7 +67,7 @@ final class HeadlessFormRegistry implements HeadlessFormRegistryContract
      */
     public function loadCachedMap(array $map): self
     {
-        if ($this->frozen && $this->shouldFreezeRegistries()) {
+        if ($this->frozen) {
             throw RegistryFrozenException::forMutation(__METHOD__);
         }
 
@@ -79,6 +83,7 @@ final class HeadlessFormRegistry implements HeadlessFormRegistryContract
         }
 
         $this->cachedMap = $validated;
+        $this->memoizedDiscovered = null;
 
         return $this;
     }
@@ -86,6 +91,7 @@ final class HeadlessFormRegistry implements HeadlessFormRegistryContract
     public function freeze(): self
     {
         $this->frozen = true;
+        $this->memoizedDiscovered = null;
 
         return $this;
     }
@@ -158,8 +164,17 @@ final class HeadlessFormRegistry implements HeadlessFormRegistryContract
      */
     private function discover(bool $ignoreCache = false): array
     {
+        if (! $ignoreCache && $this->frozen && $this->memoizedDiscovered !== null) {
+            return $this->memoizedDiscovered;
+        }
+
         if (! $ignoreCache && $this->cachedMap !== null) {
-            return [...$this->cachedMap, ...$this->explicitForms];
+            $merged = [...$this->cachedMap, ...$this->explicitForms];
+            if ($this->frozen) {
+                $this->memoizedDiscovered = $merged;
+            }
+
+            return $merged;
         }
 
         /** @var array<string, class-string<AbstractForm>> $discovered */
@@ -185,6 +200,10 @@ final class HeadlessFormRegistry implements HeadlessFormRegistryContract
                     $discovered[$formKey] = $formClass;
                 }
             }
+        }
+
+        if (! $ignoreCache && $this->frozen) {
+            $this->memoizedDiscovered = $discovered;
         }
 
         return $discovered;
@@ -221,13 +240,6 @@ final class HeadlessFormRegistry implements HeadlessFormRegistryContract
         }
 
         return $forms;
-    }
-
-    private function shouldFreezeRegistries(): bool
-    {
-        $config = $this->resolveConfig();
-
-        return $config === null || $config->get('form-builder.octane.freeze_registries', true) === true;
     }
 
     private function resolveConfig(): ?ConfigRepository

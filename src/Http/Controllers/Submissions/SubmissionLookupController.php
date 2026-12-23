@@ -29,7 +29,7 @@ final class SubmissionLookupController
 {
     public const string DEFAULT_RESPONSE_MESSAGE = "If the details match a submission, we've emailed a link.";
 
-    public const int DEFAULT_MIN_RESPONSE_MS = 400;
+    public const int DEFAULT_MIN_RESPONSE_MS = 50;
 
     /** @var array<string, string> */
     private const array SECURITY_HEADERS = [
@@ -67,7 +67,7 @@ final class SubmissionLookupController
         $ttlMinutes = $this->readPositiveIntConfig('form-builder.security.context_ttl_minutes', 240);
         $token = ContextSigner::issue(new ContextTokenPayload(
             v: 1,
-            purpose: 'form',
+            purpose: 'submission_lookup',
             formClass: $form::class,
             formId: $formKey,
             version: $form->version(),
@@ -120,6 +120,10 @@ final class SubmissionLookupController
             ], 422, self::SECURITY_HEADERS);
         }
 
+        if (! $this->registry->hasForm($formKey)) {
+            return $this->errorResponse(FormErrorCode::FormNotFound, 'The requested form could not be found.', 404);
+        }
+
         $tenantId = null;
         $tenantValid = true;
         try {
@@ -128,7 +132,7 @@ final class SubmissionLookupController
             $tenantValid = false;
         }
 
-        if ($tenantValid && $this->registry->hasForm($formKey)) {
+        if ($tenantValid) {
             $form = $this->registry->resolve($formKey);
             if ($this->isLookupEnabled($form->getConfig())) {
                 $rawReference = $request->string('reference')->toString();
@@ -271,6 +275,10 @@ final class SubmissionLookupController
 
     private function isLookupEnabled(object $config): bool
     {
+        if (! $this->container->bound('config') || $this->container->make('config')->get('form-builder.submissions.lookup.enabled', false) !== true) {
+            return false;
+        }
+
         if (method_exists($config, 'isSubmissionLookupEnabled')) {
             return (bool) $config->isSubmissionLookupEnabled();
         }

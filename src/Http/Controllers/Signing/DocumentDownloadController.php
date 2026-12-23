@@ -43,6 +43,14 @@ final class DocumentDownloadController
 
     public function __invoke(Request $request, string $formKey, string $document): Response
     {
+        if (! $this->container->bound('config') || $this->container->make('config')->get('form-builder.documents.enabled', false) !== true) {
+            return new JsonResponse([
+                'error' => FormErrorCode::FormNotFound->value,
+                'code' => FormErrorCode::FormNotFound->value,
+                'message' => 'Document downloads are disabled.',
+            ], Response::HTTP_NOT_FOUND, self::SECURITY_HEADERS);
+        }
+
         if (! $request->hasValidSignature()) {
             return $this->forbiddenResponse();
         }
