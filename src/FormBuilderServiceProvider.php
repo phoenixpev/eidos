@@ -2010,9 +2010,20 @@ final class FormBuilderServiceProvider extends ServiceProvider
         $this->app->scoped(AiManager::class, static fn (Application $app): AiManager => new AiManager($app));
         $this->app->scoped(
             AiAccessGate::class,
-            static fn (Application $app): AiAccessGate => new AiAccessGate(
-                config: $app->bound('config') ? $app->make('config') : null,
-            ),
+            static function (Application $app): AiAccessGate {
+                $gate = new AiAccessGate(
+                    config: $app->bound('config') ? $app->make('config') : null,
+                );
+
+                if ($app->bound(FormBuilderRegistry::class)) {
+                    $callback = $app->make(FormBuilderRegistry::class)->getAiEnableCallback();
+                    if ($callback !== null) {
+                        $gate->enableAiUsing($callback);
+                    }
+                }
+
+                return $gate;
+            },
         );
         $this->app->scoped(
             AiSourcePolicy::class,
