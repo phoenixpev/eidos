@@ -25,10 +25,16 @@ final class FakeGeocoder implements GeocoderContract
         private ?GeocodeResult $reverseFixture = null,
     ) {
         if (array_is_list($forwardFixtures)) {
-            $this->defaultResults = $forwardFixtures;
+            foreach ($forwardFixtures as $item) {
+                if ($item instanceof GeocodeResult) {
+                    $this->defaultResults[] = $item;
+                }
+            }
         } else {
             foreach ($forwardFixtures as $query => $results) {
-                $this->byQuery[mb_strtolower($query, 'UTF-8')] = $results;
+                if (is_string($query) && is_array($results)) {
+                    $this->byQuery[mb_strtolower($query, 'UTF-8')] = $results;
+                }
             }
         }
     }

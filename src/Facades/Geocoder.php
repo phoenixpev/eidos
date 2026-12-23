@@ -15,7 +15,7 @@ use Illuminate\Support\Facades\Facade;
  * @method static GeocoderContract driver(string|null $driver = null)
  * @method static string getDefaultDriver()
  * @method static GeocoderManager extend(string $driver, Closure $callback)
- * @method static FakeGeocoder fake(array $forwardFixtures = [], GeocodeResult|null $reverseFixture = null)
+ * @method static FakeGeocoder fake(list<GeocodeResult>|array<string, list<GeocodeResult>> $forwardFixtures = [], GeocodeResult|null $reverseFixture = null)
  * @method static bool isFaking()
  * @method static void clearFake()
  * @method static GeocoderManager forgetDrivers()

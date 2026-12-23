@@ -37,7 +37,7 @@ final class RecurrenceSummarizer
         12 => 'December',
     ];
 
-    /** @var array<string, string> */
+    /** @var array<int, string> */
     private const array ORDINAL_NAMES = [
         '1' => 'first',
         '2' => 'second',
@@ -117,7 +117,7 @@ final class RecurrenceSummarizer
             $first = $byday[0];
             if (preg_match('/\A(-?[1-5])?(MO|TU|WE|TH|FR|SA|SU)\z/', $first, $matches) === 1) {
                 $weekday = self::WEEKDAY_NAMES[$matches[2]];
-                $ordinal = $matches[1] !== '' ? (self::ORDINAL_NAMES[$matches[1]] ?? $matches[1]) : null;
+                $ordinal = $matches[1] !== '' ? (self::ORDINAL_NAMES[(int) $matches[1]] ?? $matches[1]) : null;
                 if ($ordinal !== null) {
                     return "{$base} on the {$ordinal} {$weekday}";
                 }
@@ -175,7 +175,7 @@ final class RecurrenceSummarizer
         if (count($bymonth) === 1 && $byday !== []) {
             $first = $byday[0];
             if (preg_match('/\A(-?[1-5])(MO|TU|WE|TH|FR|SA|SU)\z/', $first, $matches) === 1) {
-                $ordinal = self::ORDINAL_NAMES[$matches[1]] ?? $matches[1];
+                $ordinal = self::ORDINAL_NAMES[(int) $matches[1]] ?? $matches[1];
                 $weekday = self::WEEKDAY_NAMES[$matches[2]];
 
                 return "{$base} on the {$ordinal} {$weekday} of {$monthNames[0]}";

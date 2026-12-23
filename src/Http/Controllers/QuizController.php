@@ -85,10 +85,7 @@ final class QuizController
         }
 
         $tenantId = TenantContext::normalize($context->tenantId);
-        $user = $request->user();
-        $userMorph = $user instanceof Model ? $user->getMorphClass() : ($user instanceof Authenticatable ? $user::class : null);
-        $userId = $user instanceof Authenticatable ? $user->getAuthIdentifier() : null;
-        $normalizedUserId = is_int($userId) || is_string($userId) ? $userId : null;
+        [$userMorph, $normalizedUserId] = $this->extractUserIdentity($request->user());
         $verifiedEmail = $this->extractVerifiedEmail($context);
 
         try {
@@ -539,10 +536,7 @@ final class QuizController
             return $query->first();
         }
 
-        $user = $request->user();
-        $userMorph = $user instanceof Model ? $user->getMorphClass() : ($user instanceof Authenticatable ? $user::class : null);
-        $userId = $user instanceof Authenticatable ? $user->getAuthIdentifier() : null;
-        $normalizedUserId = is_int($userId) || is_string($userId) ? $userId : null;
+        [$userMorph, $normalizedUserId] = $this->extractUserIdentity($request->user());
 
         try {
             $respondentKey = $this->quizService->resolveRespondentKey(
@@ -940,6 +934,21 @@ final class QuizController
         $resolved = $this->container->make($formClass);
 
         return $resolved instanceof AbstractForm ? $resolved : null;
+    }
+
+    /**
+     * @return array{0: string|null, 1: int|string|null}
+     */
+    private function extractUserIdentity(?Authenticatable $user): array
+    {
+        if ($user === null) {
+            return [null, null];
+        }
+
+        $morph = $user instanceof Model ? $user->getMorphClass() : $user::class;
+        $id = $user->getAuthIdentifier();
+
+        return [$morph, is_int($id) || is_string($id) ? $id : null];
     }
 
     /**

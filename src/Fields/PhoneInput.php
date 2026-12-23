@@ -139,7 +139,7 @@ class PhoneInput extends AbstractField implements ContextualNormalizesWireValue,
      */
     public function allowedTypes(array $types): static
     {
-        $this->allowedTypes = array_values($types);
+        $this->allowedTypes = $types;
 
         return $this;
     }
