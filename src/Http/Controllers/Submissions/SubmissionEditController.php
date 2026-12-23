@@ -570,7 +570,8 @@ final class SubmissionEditController
 
     private function hasActiveSigningEnvelope(FormSubmission $submission): bool
     {
-        $table = $this->readStringConfig('form-builder.signing.envelopes_table', 'form_signing_envelopes');
+        $fallback = $this->readStringConfig('form-builder.signing.envelopes_table', 'form_signing_envelopes');
+        $table = $this->readStringConfig('form-builder.signing.tables.envelopes', $fallback);
         if (! Schema::connection($submission->getConnectionName())->hasTable($table)) {
             return false;
         }

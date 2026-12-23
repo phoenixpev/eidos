@@ -20,11 +20,13 @@ use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\Config\FileScanningConfig;
 use Eidos\Forms\Http\Middleware\RunFormMiddleware;
+use Eidos\Forms\Http\Middleware\VerifyBotDetection;
 use Eidos\Forms\Http\Middleware\VerifyFormContextToken;
 use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Media\MediaDurationInspector;
 use Eidos\Forms\Models\TempUpload;
+use Eidos\Forms\Offline\OfflineSubmissionService;
 use Eidos\Forms\Persistence\TempUploadStore;
 use Eidos\Forms\SchemaSerializer;
 use Eidos\Forms\Support\CapabilityAllowlistCollector;
@@ -60,6 +62,23 @@ final class TempUploadController
 
     public function store(Request $request, string $formKey): JsonResponse
     {
+        $isOfflineReplay = $this->isOfflineReplayRequest($request);
+        if (
+            $isOfflineReplay
+            && $request->attributes->get(VerifyBotDetection::OFFLINE_REPLAY_ATTRIBUTE) !== true
+            && $this->container->bound(OfflineSubmissionService::class)
+        ) {
+            try {
+                $this->container->make(OfflineSubmissionService::class)->verifyGraceToken(
+                    request: $request,
+                    formKey: $formKey,
+                    enforcePayloadSize: false,
+                );
+            } catch (FormBuilderException $exception) {
+                return new JsonResponse($exception->toArray(), $exception->statusCode);
+            }
+        }
+
         $resolved = $this->resolveContextAndForm($request);
         if ($resolved === null) {
             return $this->invalidContextResponse();
@@ -67,10 +86,15 @@ final class TempUploadController
 
         [$context, $form] = $resolved;
 
-        $validator = $this->validatorFactory->make($request->all(), [
+        $rules = [
             'file' => ['required', 'file'],
             'field' => ['required', 'string', 'max:255'],
-        ]);
+        ];
+        if ($isOfflineReplay) {
+            $rules['sha256'] = ['nullable', 'string', 'regex:/\A[a-fA-F0-9]{64}\z/'];
+        }
+
+        $validator = $this->validatorFactory->make($request->all(), $rules);
 
         if ($validator->fails()) {
             return new JsonResponse([
@@ -100,6 +124,28 @@ final class TempUploadController
                 'message' => 'The given data was invalid.',
                 'errors' => ['file' => ['A valid file upload is required.']],
             ], 422);
+        }
+
+        if ($isOfflineReplay) {
+            $rawSha256 = $request->input('sha256');
+            if (is_string($rawSha256) && trim($rawSha256) !== '') {
+                $expectedSha256 = strtolower(trim($rawSha256));
+                $realPath = $uploadedFile->getRealPath();
+                $actualSha256 = is_string($realPath) && $realPath !== '' && is_file($realPath)
+                    ? @hash_file('sha256', $realPath)
+                    : false;
+
+                if (! is_string($actualSha256) || ! hash_equals($expectedSha256, strtolower($actualSha256))) {
+                    return new JsonResponse([
+                        'error' => FormErrorCode::ChecksumMismatch->value,
+                        'code' => FormErrorCode::ChecksumMismatch->value,
+                        'message' => $this->translatedMessage(
+                            'form-builder::form-builder.upload.checksum_mismatch',
+                            'The uploaded file checksum did not match.',
+                        ),
+                    ], 422);
+                }
+            }
         }
 
         $authContext = [
@@ -702,6 +748,12 @@ final class TempUploadController
                 $fallback ?? 'This upload cannot be rescanned in its current state.',
             ),
         ], 409);
+    }
+
+    private function isOfflineReplayRequest(Request $request): bool
+    {
+        return $request->header(OfflineSubmissionService::REPLAY_HEADER) === '1'
+            || $request->attributes->get(VerifyBotDetection::OFFLINE_REPLAY_ATTRIBUTE) === true;
     }
 
     private function translatedMessage(string $key, string $fallback): string
