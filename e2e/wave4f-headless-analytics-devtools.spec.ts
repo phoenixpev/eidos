@@ -69,13 +69,17 @@ test.describe('Wave 4F headless core, analytics, dev tooling, and AI assist', ()
         const dashboard = page.locator('[data-slot="analytics-dashboard"]');
         await expect(dashboard).toBeVisible();
 
-        // Low-volume rows must be k-anonymity suppressed ("—" / "Not enough data")
-        const suppressedCells = dashboard.locator(
-            '[title="Not enough data"][aria-label="Not enough data"]',
-        );
-        expect(await suppressedCells.count()).toBeGreaterThanOrEqual(1);
-        await expect(suppressedCells.first()).toContainText('—');
-        await expect(suppressedCells.first()).toContainText('Not enough data');
+        // Low-volume rows must be k-anonymity suppressed ("—" with .sr-only "Not enough data" + legend)
+        await expect(dashboard.locator('[title="Not enough data"]')).toHaveCount(0);
+        await expect(dashboard.locator('[aria-label="Not enough data"]')).toHaveCount(0);
+        const suppressedLabels = dashboard.locator('span.sr-only', {
+            hasText: 'Not enough data',
+        });
+        expect(await suppressedLabels.count()).toBeGreaterThanOrEqual(1);
+        const firstSuppressedCell = suppressedLabels.first().locator('..');
+        await expect(firstSuppressedCell).toContainText('—');
+        await expect(firstSuppressedCell).toContainText('Not enough data');
+        await expect(dashboard).toContainText('indicates suppressed data');
 
         // Keyboard roving tab navigation switches to Experiment report
         const overviewTab = page.getByRole('tab', { name: 'Overview & funnel' });
@@ -201,14 +205,15 @@ test.describe('Wave 4F headless core, analytics, dev tooling, and AI assist', ()
         await expect(reviewDialog).toContainText('Blocked');
         await expect(reviewDialog).toContainText('Overwrites edit');
 
-        // Accept consent inside the review dialog, confirm, and verify blocked field is excluded
-        await reviewDialog
-            .getByRole('checkbox', {
-                name: 'I understand and want to generate AI suggestions for review',
-            })
-            .click();
-        // FormAiReviewDialog unmounts its inline consent notice once consentAccepted becomes true.
-        await expect(reviewDialog.locator('[data-slot="ai-consent-notice"]')).toBeHidden();
+        // Accept consent inside the review dialog, verify notice/checkbox stay mounted & focused, then confirm
+        const dialogConsentCheckbox = reviewDialog.getByRole('checkbox', {
+            name: 'I understand and want to generate AI suggestions for review',
+        });
+        await dialogConsentCheckbox.click();
+        // FormAiReviewDialog keeps its inline consent notice mounted once accepted so focus never drops and consent stays revocable.
+        await expect(reviewDialog.locator('[data-slot="ai-consent-notice"]')).toBeVisible();
+        await expect(dialogConsentCheckbox).toBeChecked();
+        await expect(dialogConsentCheckbox).toBeFocused();
         await expect(confirmBtn).toBeEnabled();
         await confirmBtn.click();
         await expect(reviewDialog).toBeHidden();
