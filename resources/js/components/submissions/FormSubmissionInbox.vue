@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, shallowRef } from 'vue';
-import { clampHeadingLevel } from '../../composables/context';
 import { useSubmissionExport } from '../../composables/useSubmissionExport';
 import { useSubmissionInbox } from '../../composables/useSubmissionInbox';
 import type {
@@ -29,7 +28,12 @@ const props = withDefaults(
     },
 );
 
-const headingTag = computed<string>(() => `h${clampHeadingLevel(props.baseHeadingLevel)}`);
+const headingTag = computed<string>(() => {
+    const level = Number.isFinite(props.baseHeadingLevel)
+        ? Math.round(props.baseHeadingLevel)
+        : 1;
+    return `h${Math.min(6, Math.max(1, level))}`;
+});
 
 const inboxState = useSubmissionInbox(() => props.inbox, {
     reloadUrl: props.reloadUrl,

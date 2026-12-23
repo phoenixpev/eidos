@@ -212,19 +212,29 @@ final class HeadlessSubmitController
             $headers['Idempotency-Replayed'] = 'true';
         }
 
-        if ($result instanceof JsonResponse && $result->getStatusCode() === 202) {
+        if ($result instanceof JsonResponse) {
             $data = $result->getData(true);
-            $submissionId = is_array($data) && is_string($data['submissionId'] ?? null)
-                ? $data['submissionId']
-                : (is_array($data) && is_string($data['id'] ?? null) ? $data['id'] : '');
-            $statusUrl = $submissionId !== ''
-                ? HeadlessLinks::statusUrl($formKey, $submissionId, $config)
-                : (is_array($data) && is_string($data['statusUrl'] ?? null) ? $data['statusUrl'] : '');
+            $receipt = is_array($data) && is_array($data['receipt'] ?? null) ? $data['receipt'] : null;
+            $isQueuedReceipt = $result->getStatusCode() === 200
+                && $receipt !== null
+                && in_array($receipt['status'] ?? null, ['queued', 'pending'], true);
 
-            return new JsonResponse([
-                'status' => 'queued',
-                'statusUrl' => $statusUrl,
-            ], 202, $headers);
+            if ($result->getStatusCode() === 202 || $isQueuedReceipt) {
+                $submissionId = match (true) {
+                    is_array($data) && is_string($data['submissionId'] ?? null) && $data['submissionId'] !== '' => $data['submissionId'],
+                    is_array($data) && is_string($data['id'] ?? null) && $data['id'] !== '' => $data['id'],
+                    $receipt !== null && is_string($receipt['submissionId'] ?? null) && $receipt['submissionId'] !== '' => $receipt['submissionId'],
+                    default => '',
+                };
+                $statusUrl = $submissionId !== ''
+                    ? HeadlessLinks::statusUrl($formKey, $submissionId, $config)
+                    : (is_array($data) && is_string($data['statusUrl'] ?? null) ? $data['statusUrl'] : '');
+
+                return new JsonResponse([
+                    'status' => 'queued',
+                    'statusUrl' => $statusUrl,
+                ], 202, $headers);
+            }
         }
 
         $body = [

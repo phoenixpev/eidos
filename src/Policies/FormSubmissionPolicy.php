@@ -99,8 +99,7 @@ final class FormSubmissionPolicy
             return false;
         }
 
-        return $this->allowsGate($user, 'form-builder.submissions.viewRestrictedHistory', $submission)
-            || $this->allowsGate($user, 'viewRestrictedHistory', $submission);
+        return $this->allowsGate($user, 'form-builder.submissions.viewRestrictedHistory', $submission);
     }
 
     private function decide(
