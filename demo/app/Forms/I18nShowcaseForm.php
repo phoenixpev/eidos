@@ -28,9 +28,23 @@ final class I18nShowcaseForm extends AbstractForm
     /** @var list<string> */
     public const array RTL_LOCALES = ['ar'];
 
+    private string $activeLocale = 'en';
+
     public function id(): string
     {
         return 'i18n-showcase-form';
+    }
+
+    public function withLocale(string $locale): static
+    {
+        $this->activeLocale = in_array($locale, self::AVAILABLE_LOCALES, true) ? $locale : 'en';
+
+        return $this;
+    }
+
+    public function activeLocale(): string
+    {
+        return $this->activeLocale;
     }
 
     public function configure(FormConfig $config): void
@@ -46,42 +60,45 @@ final class I18nShowcaseForm extends AbstractForm
 
     public function schema(): array
     {
+        $prefix = "forms.{$this->id()}";
+        $strings = self::overlayCatalog($this->activeLocale)['strings'];
+
         return [
             Alert::make('i18n_notice')
                 ->info()
-                ->title('Runtime Locale Switching & RTL Support')
-                ->body('Switch between English (LTR), Spanish (LTR), and Arabic (RTL) overlays with zero external network requests.'),
+                ->title($strings["{$prefix}.display.i18n_notice.title"])
+                ->body($strings["{$prefix}.display.i18n_notice.body"]),
 
             Grid::make(['default' => 1, 'md' => 2], 'i18n_grid')->gap(4)->schema([
                 TextInput::make('full_name')
-                    ->label('Full Name')
-                    ->placeholder('Jordan Avery')
+                    ->label($strings["{$prefix}.fields.full_name.label"])
+                    ->placeholder($strings["{$prefix}.fields.full_name.placeholder"])
                     ->required()
                     ->maxLength(120)
                     ->columnSpan(['default' => 12, 'md' => 6]),
 
                 TextInput::make('email')
-                    ->label('Email Address')
+                    ->label($strings["{$prefix}.fields.email.label"])
                     ->email()
-                    ->placeholder('jordan@example.test')
+                    ->placeholder($strings["{$prefix}.fields.email.placeholder"])
                     ->required()
                     ->sanitize(['trim', 'lowercase'])
                     ->columnSpan(['default' => 12, 'md' => 6]),
 
                 Select::make('preferred_contact')
-                    ->label('Preferred Contact Method')
+                    ->label($strings["{$prefix}.fields.preferred_contact.label"])
                     ->options([
-                        'email' => 'Email',
-                        'phone' => 'Phone Call',
-                        'chat' => 'Live Chat',
+                        'email' => $strings["{$prefix}.fields.preferred_contact.options.email"],
+                        'phone' => $strings["{$prefix}.fields.preferred_contact.options.phone"],
+                        'chat' => $strings["{$prefix}.fields.preferred_contact.options.chat"],
                     ])
                     ->default('email')
                     ->required()
                     ->columnSpanFull(),
 
                 Textarea::make('message')
-                    ->label('Message')
-                    ->placeholder('Tell us how we can support your team...')
+                    ->label($strings["{$prefix}.fields.message.label"])
+                    ->placeholder($strings["{$prefix}.fields.message.placeholder"])
                     ->rows(4)
                     ->required()
                     ->maxLength(1000)
@@ -108,6 +125,8 @@ final class I18nShowcaseForm extends AbstractForm
                 'label' => 'English',
                 'dir' => 'ltr',
                 'strings' => [
+                    'forms.i18n-showcase-form.display.i18n_notice.title' => 'Runtime Locale Switching & RTL Support',
+                    'forms.i18n-showcase-form.display.i18n_notice.body' => 'Switch between English (LTR), Spanish (LTR), and Arabic (RTL) overlays with zero external network requests.',
                     'forms.i18n-showcase-form.fields.full_name.label' => 'Full Name',
                     'forms.i18n-showcase-form.fields.full_name.placeholder' => 'Jordan Avery',
                     'forms.i18n-showcase-form.fields.email.label' => 'Email Address',
@@ -119,6 +138,7 @@ final class I18nShowcaseForm extends AbstractForm
                     'forms.i18n-showcase-form.fields.message.label' => 'Message',
                     'forms.i18n-showcase-form.fields.message.placeholder' => 'Tell us how we can support your team...',
                     'forms.i18n-showcase-form.actions.submit.label' => 'Send Request',
+                    'forms.i18n-showcase-form.actions.submit.loading' => 'Submitting...',
                 ],
             ],
             'es' => [
@@ -126,6 +146,8 @@ final class I18nShowcaseForm extends AbstractForm
                 'label' => 'Español',
                 'dir' => 'ltr',
                 'strings' => [
+                    'forms.i18n-showcase-form.display.i18n_notice.title' => 'Cambio de idioma en tiempo de ejecución y soporte RTL',
+                    'forms.i18n-showcase-form.display.i18n_notice.body' => 'Cambia entre inglés (LTR), español (LTR) y árabe (RTL) sin solicitudes de red externas.',
                     'forms.i18n-showcase-form.fields.full_name.label' => 'Nombre completo',
                     'forms.i18n-showcase-form.fields.full_name.placeholder' => 'Sofía Morales',
                     'forms.i18n-showcase-form.fields.email.label' => 'Correo electrónico',
@@ -137,6 +159,7 @@ final class I18nShowcaseForm extends AbstractForm
                     'forms.i18n-showcase-form.fields.message.label' => 'Mensaje',
                     'forms.i18n-showcase-form.fields.message.placeholder' => 'Cuéntanos cómo podemos ayudar a tu equipo...',
                     'forms.i18n-showcase-form.actions.submit.label' => 'Enviar solicitud',
+                    'forms.i18n-showcase-form.actions.submit.loading' => 'Enviando...',
                 ],
             ],
             'ar' => [
@@ -144,6 +167,8 @@ final class I18nShowcaseForm extends AbstractForm
                 'label' => 'العربية',
                 'dir' => 'rtl',
                 'strings' => [
+                    'forms.i18n-showcase-form.display.i18n_notice.title' => 'تبديل اللغة أثناء التشغيل ودعم الكتابة من اليمين إلى اليسار',
+                    'forms.i18n-showcase-form.display.i18n_notice.body' => 'بدّل بين الإنجليزية (LTR) والإسبانية (LTR) والعربية (RTL) دون أي طلبات شبكة خارجية.',
                     'forms.i18n-showcase-form.fields.full_name.label' => 'الاسم الكامل',
                     'forms.i18n-showcase-form.fields.full_name.placeholder' => 'أحمد سالم',
                     'forms.i18n-showcase-form.fields.email.label' => 'البريد الإلكتروني',
@@ -155,6 +180,7 @@ final class I18nShowcaseForm extends AbstractForm
                     'forms.i18n-showcase-form.fields.message.label' => 'الرسالة',
                     'forms.i18n-showcase-form.fields.message.placeholder' => 'أخبرنا كيف يمكننا دعم فريقك...',
                     'forms.i18n-showcase-form.actions.submit.label' => 'إرسال الطلب',
+                    'forms.i18n-showcase-form.actions.submit.loading' => 'جارٍ الإرسال...',
                 ],
             ],
         ];
@@ -164,11 +190,15 @@ final class I18nShowcaseForm extends AbstractForm
 
     public function actions(): ActionArea
     {
+        $prefix = "forms.{$this->id()}";
+        $strings = self::overlayCatalog($this->activeLocale)['strings'];
+
         return ActionArea::make()
             ->position(ActionPosition::Footer)
             ->align(ActionAlign::End)
             ->actions([
-                SubmitAction::make('Send Request')
+                SubmitAction::make($strings["{$prefix}.actions.submit.label"])
+                    ->loadingLabel($strings["{$prefix}.actions.submit.loading"])
                     ->afterSubmit(PostSubmitBehavior::StayAndRehydrate),
             ]);
     }
