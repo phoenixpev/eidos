@@ -428,6 +428,7 @@ final class AnalyticsAggregator
                                 case TelemetryEventType::FieldChanged->value:
                                     $fieldBuckets[$fieldBucketKey]['sessions'][$sessionToken] = true;
                                     $fieldBuckets[$fieldBucketKey]['changes']++;
+                                    unset($fieldBuckets[$fieldBucketKey]['blank_sessions'][$sessionToken]);
                                     break;
                                 case TelemetryEventType::FieldErrorShown->value:
                                 case TelemetryEventType::ValidationFailed->value:
@@ -496,7 +497,7 @@ final class AnalyticsAggregator
                     'errors_shown' => $bucket['errors_shown'],
                     'corrections' => $bucket['corrections'],
                     'abandoned_here' => $bucket['abandoned_here'],
-                    'blank_on_submit' => count($bucket['blank_sessions']),
+                    'blank_on_submit' => count(array_intersect_key($bucket['blank_sessions'], $bucket['submitted_sessions'])),
                     'submitted_sessions' => count($bucket['submitted_sessions']),
                     'dwell_ms_total' => $bucket['dwell_ms_total'],
                     'dwell_histogram' => json_encode($histogram, JSON_THROW_ON_ERROR),

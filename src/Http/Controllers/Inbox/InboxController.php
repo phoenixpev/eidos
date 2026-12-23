@@ -96,6 +96,7 @@ final class InboxController
         if ($authorized !== []) {
             $countQuery = FormSubmission::query()
                 ->withoutGlobalScope('tenant')
+                ->where('processing_status', 'completed')
                 ->whereIn('form_key', array_keys($authorized));
 
             if ($tenantId === null) {

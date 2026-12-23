@@ -43,6 +43,8 @@ final class HeadlessRequestGuard
 
     public const GUEST_OWNER_PREFIX = 'guest_headless:';
 
+    public const VERIFIED_REQUEST_ATTRIBUTE = 'form_builder_headless_verified';
+
     public const IDEMPOTENCY_PATTERN = '/\A[A-Za-z0-9._:-]{1,128}\z/';
 
     private readonly Container $container;
@@ -193,6 +195,9 @@ final class HeadlessRequestGuard
             );
         }
 
+        // Mark request as verified for headless guest context binding; removed on any subsequent failure.
+        $request->attributes->set(self::VERIFIED_REQUEST_ATTRIBUTE, true);
+
         $contextPayload = null;
         if ($requireContextToken) {
             $verified = $this->verifyContextToken(
@@ -206,6 +211,8 @@ final class HeadlessRequestGuard
             );
 
             if ($verified instanceof JsonResponse) {
+                $request->attributes->remove(self::VERIFIED_REQUEST_ATTRIBUTE);
+
                 return $verified;
             }
 
@@ -222,6 +229,8 @@ final class HeadlessRequestGuard
                 $subjectClass = $contextPayload->subjectType;
                 $record = $subjectClass::query()->find($contextPayload->subjectId);
                 if (! $record instanceof Model) {
+                    $request->attributes->remove(self::VERIFIED_REQUEST_ATTRIBUTE);
+
                     return HeadlessErrorResponse::make(
                         FormErrorCode::RecordNotFound,
                         'The requested record could not be found.',

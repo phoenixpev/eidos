@@ -255,16 +255,6 @@ final class HistoricalSchemaResolver
 
             if ($nodeType === 'container') {
                 $isSurvivingContainer = $hasCurrentForm && $path !== '' && array_key_exists($path, $currentContainersByPath);
-                if ($isSurvivingContainer) {
-                    if (! CapabilityAllowlistCollector::nodeCanBeSeen($currentContainersByPath[$path], $authContext)) {
-                        continue;
-                    }
-                } elseif ($removedPolicy === 'hide') {
-                    continue;
-                } elseif (! $this->isArchivedMarkerVisible($node['canSee'] ?? false, $viewer, $canViewRestricted)) {
-                    continue;
-                }
-
                 $currentContainer = $isSurvivingContainer ? $currentContainersByPath[$path] : null;
                 $isBlockBuilder = $currentContainer instanceof BlockBuilder
                     || $component === 'block_builder'
@@ -273,6 +263,22 @@ final class HistoricalSchemaResolver
                     $currentContainer instanceof Repeater
                     || in_array($component, ['repeater', 'table_repeater'], true)
                 );
+
+                if ($isSurvivingContainer) {
+                    if (! CapabilityAllowlistCollector::nodeCanBeSeen($currentContainer, $authContext)) {
+                        continue;
+                    }
+                } else {
+                    if (! $this->isArchivedMarkerVisible($node['canSee'] ?? false, $viewer, $canViewRestricted)) {
+                        continue;
+                    }
+
+                    // Only short-circuit immediately on hide for data-owning repeating containers;
+                    // layout/structural containers recurse first so surviving children are preserved (BE-1).
+                    if ($removedPolicy === 'hide' && ($isBlockBuilder || $isRepeater) && $path !== '') {
+                        continue;
+                    }
+                }
 
                 if ($isBlockBuilder) {
                     $relativeKey = $this->relativePath($path, $scopePrefix);
@@ -470,6 +476,10 @@ final class HistoricalSchemaResolver
                         hasCurrentForm: $hasCurrentForm,
                         scopePrefix: $scopePrefix,
                     );
+                }
+
+                if (! $isSurvivingContainer && $removedPolicy === 'hide' && $node['children'] === []) {
+                    continue;
                 }
 
                 $resolved[] = $node;

@@ -11,6 +11,7 @@ use Eidos\Forms\Models\FormSubmission;
 use Eidos\Forms\Support\FormErrorCode;
 use Eidos\Forms\Support\PathResolver;
 use Eidos\Forms\Support\Redactor;
+use Eidos\Forms\Support\TenantContext;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Container\Container;
@@ -319,6 +320,7 @@ final class SubmissionExporter implements SubmissionExporterContract
         $viewer = $this->extractViewer($request);
         $optionPaths = $this->extractStringList($request['meta']['optionPaths'] ?? null);
         $repeaterPaths = $this->extractRepeaterColumnSpec($request['meta']['repeaterColumns'] ?? null);
+        $fieldDisks = $this->extractFieldDisks($request['meta']['fieldDisks'] ?? null);
 
         $header = $this->buildHeaders($effectiveColumns, $optionPaths, $repeaterStrategy, $repeaterPaths);
         if ($guard) {
@@ -337,6 +339,7 @@ final class SubmissionExporter implements SubmissionExporterContract
                 includeRedacted: $includeRedacted,
                 includeFileUrls: $includeFileUrls,
                 viewer: $viewer,
+                fieldDisks: $fieldDisks,
             );
 
             foreach ($expandedRows as $values) {
@@ -375,6 +378,7 @@ final class SubmissionExporter implements SubmissionExporterContract
         $viewer = $this->extractViewer($request);
         $optionPaths = $this->extractStringList($request['meta']['optionPaths'] ?? null);
         $repeaterPaths = $this->extractRepeaterColumnSpec($request['meta']['repeaterColumns'] ?? null);
+        $fieldDisks = $this->extractFieldDisks($request['meta']['fieldDisks'] ?? null);
 
         $writerClass = 'OpenSpout\\Writer\\XLSX\\Writer';
         $rowClass = 'OpenSpout\\Common\\Entity\\Row';
@@ -416,6 +420,7 @@ final class SubmissionExporter implements SubmissionExporterContract
                     includeRedacted: $includeRedacted,
                     includeFileUrls: $includeFileUrls,
                     viewer: $viewer,
+                    fieldDisks: $fieldDisks,
                 );
 
                 foreach ($expandedRows as $values) {
@@ -535,6 +540,7 @@ final class SubmissionExporter implements SubmissionExporterContract
      * @param  list<array{key: string, label: string, path?: string|null, redacted?: bool, encrypted?: bool}>  $columns
      * @param  list<string>  $optionPaths
      * @param  array<string, list<string>>  $repeaterColumns
+     * @param  array<string, string>  $fieldDisks
      * @return list<list<string>>
      */
     private function formatSubmissionRows(
@@ -546,6 +552,7 @@ final class SubmissionExporter implements SubmissionExporterContract
         bool $includeRedacted,
         bool $includeFileUrls,
         ?Authenticatable $viewer,
+        array $fieldDisks = [],
     ): array {
         $decryptionFailed = false;
         $values = [];
@@ -611,6 +618,8 @@ final class SubmissionExporter implements SubmissionExporterContract
                     includeRedacted: $includeRedacted,
                     includeFileUrls: $includeFileUrls,
                     decryptionFailed: $decryptionFailed,
+                    tenantId: TenantContext::normalize($submission->tenant_id),
+                    fieldDisks: $fieldDisks,
                 );
             }
 
@@ -629,6 +638,8 @@ final class SubmissionExporter implements SubmissionExporterContract
                 includeRedacted: $includeRedacted,
                 includeFileUrls: $includeFileUrls,
                 decryptionFailed: $decryptionFailed,
+                tenantId: TenantContext::normalize($submission->tenant_id),
+                fieldDisks: $fieldDisks,
             ),
         ];
     }
@@ -640,6 +651,7 @@ final class SubmissionExporter implements SubmissionExporterContract
      * @param  list<array{key: string, label: string, path?: string|null, redacted?: bool, encrypted?: bool}>  $columns
      * @param  list<string>  $optionPaths
      * @param  array<string, list<string>>  $repeaterColumns
+     * @param  array<string, string>  $fieldDisks
      * @return list<string>
      */
     private function assembleRow(
@@ -653,6 +665,8 @@ final class SubmissionExporter implements SubmissionExporterContract
         bool $includeRedacted,
         bool $includeFileUrls,
         bool $decryptionFailed,
+        ?string $tenantId = null,
+        array $fieldDisks = [],
     ): array {
         $cells = $baseCells;
 
@@ -679,7 +693,8 @@ final class SubmissionExporter implements SubmissionExporterContract
                             continue;
                         }
                         $val = is_array($item) ? ($item[$subKey] ?? null) : null;
-                        $cells[] = $this->stringifyCell($val, $includeFileUrls);
+                        $subPath = "{$path}.*.{$subKey}";
+                        $cells[] = $this->stringifyCell($val, $includeFileUrls, $tenantId, $fieldDisks[$subPath] ?? ($fieldDisks[$path] ?? null));
                     }
                 }
 
@@ -705,16 +720,17 @@ final class SubmissionExporter implements SubmissionExporterContract
             }
 
             $rawValue = PathResolver::get($values, $path);
+            $fieldDisk = $fieldDisks[$path] ?? null;
 
             if (in_array($path, $optionPaths, true)) {
                 $labelMap = $displaySnapshot[$path] ?? null;
                 $cells[] = $this->formatOptionLabel($rawValue, is_array($labelMap) ? $labelMap : []);
-                $cells[] = $this->stringifyCell($rawValue, $includeFileUrls);
+                $cells[] = $this->stringifyCell($rawValue, $includeFileUrls, $tenantId, $fieldDisk);
 
                 continue;
             }
 
-            $cells[] = $this->stringifyCell($rawValue, $includeFileUrls);
+            $cells[] = $this->stringifyCell($rawValue, $includeFileUrls, $tenantId, $fieldDisk);
         }
 
         return $cells;
@@ -750,7 +766,7 @@ final class SubmissionExporter implements SubmissionExporterContract
         return $this->stringifyCell($value, false);
     }
 
-    private function stringifyCell(mixed $value, bool $includeFileUrls): string
+    private function stringifyCell(mixed $value, bool $includeFileUrls, ?string $tenantId = null, ?string $fieldDisk = null): string
     {
         if ($value === null) {
             return '';
@@ -766,14 +782,14 @@ final class SubmissionExporter implements SubmissionExporterContract
 
         if (is_array($value)) {
             if ($this->isFileRef($value)) {
-                return $this->formatFileRef($value, $includeFileUrls);
+                return $this->formatFileRef($value, $includeFileUrls, $tenantId, $fieldDisk);
             }
 
             if (array_is_list($value) && $value !== [] && $this->isFileRef($value[0])) {
                 $parts = [];
                 foreach ($value as $item) {
                     if (is_array($item) && $this->isFileRef($item)) {
-                        $parts[] = $this->formatFileRef($item, $includeFileUrls);
+                        $parts[] = $this->formatFileRef($item, $includeFileUrls, $tenantId, $fieldDisk);
                     }
                 }
 
@@ -799,9 +815,12 @@ final class SubmissionExporter implements SubmissionExporterContract
     }
 
     /**
+     * Format a file reference, restricting temporary URL generation strictly to the field's
+     * configured upload disk and active tenant path prefix (SEC-014 defense-in-depth).
+     *
      * @param  array<array-key, mixed>  $file
      */
-    private function formatFileRef(array $file, bool $includeFileUrls): string
+    private function formatFileRef(array $file, bool $includeFileUrls, ?string $tenantId = null, ?string $fieldDisk = null): string
     {
         $name = isset($file['name']) && is_string($file['name']) && $file['name'] !== ''
             ? $file['name']
@@ -811,9 +830,27 @@ final class SubmissionExporter implements SubmissionExporterContract
             return $name;
         }
 
-        $diskName = isset($file['disk']) && is_string($file['disk']) ? $file['disk'] : '';
-        $path = isset($file['path']) && is_string($file['path']) ? $file['path'] : '';
-        if ($diskName === '' || $path === '' || str_contains($path, "\0") || str_contains($path, '..')) {
+        $diskName = isset($file['disk']) && is_string($file['disk']) ? trim($file['disk']) : '';
+        $path = isset($file['path']) && is_string($file['path']) ? trim($file['path']) : '';
+        if (
+            $diskName === ''
+            || $path === ''
+            || str_contains($path, "\0")
+            || str_contains($path, '\\')
+            || str_starts_with($path, '/')
+            || str_starts_with($path, '//')
+            || str_contains($path, '..')
+            || preg_match('/\A[a-z][a-z0-9+.-]*:/i', $path) === 1
+        ) {
+            return $name;
+        }
+
+        $allowedDisk = $this->resolveAllowedUploadDisk($fieldDisk);
+        if (! hash_equals($allowedDisk, $diskName)) {
+            return $name;
+        }
+
+        if (! $this->pathMatchesTenantPrefix($path, $tenantId)) {
             return $name;
         }
 
@@ -822,13 +859,87 @@ final class SubmissionExporter implements SubmissionExporterContract
             // File URLs embedded in exports must use a strictly shorter TTL than the export download itself.
             $fileUrlTtl = max(1, min(60, $downloadTtl > 1 ? intdiv($downloadTtl, 4) : 1));
             $expiresAt = now()->addMinutes($fileUrlTtl);
-            $disk = Storage::disk($diskName);
+            $disk = Storage::disk($allowedDisk);
             $url = $disk->temporaryUrl($path, $expiresAt);
 
             return "{$name} ({$url})";
         } catch (Throwable) {
             return $name;
         }
+    }
+
+    private function resolveAllowedUploadDisk(?string $fieldDisk): string
+    {
+        if (is_string($fieldDisk) && trim($fieldDisk) !== '') {
+            return trim($fieldDisk);
+        }
+
+        $container = $this->resolveContainer();
+        if ($container->bound('config')) {
+            $config = $container->make('config');
+            foreach (['form-builder.uploads.disk', 'form-builder.uploads.temp_disk', 'filesystems.default'] as $key) {
+                $value = $config->get($key);
+                if (is_string($value) && trim($value) !== '') {
+                    return trim($value);
+                }
+            }
+        }
+
+        return 'local';
+    }
+
+    private function pathMatchesTenantPrefix(string $normalizedPath, ?string $tenantId): bool
+    {
+        $segments = explode('/', $normalizedPath);
+        array_pop($segments);
+
+        if ($tenantId === null) {
+            foreach ($segments as $segment) {
+                if (preg_match('/\At_[0-9a-f]{24}\z/i', $segment) === 1) {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        $tenantSegment = TenantContext::pathSegment($tenantId);
+        $hasActiveTenantPrefix = ($segments[0] ?? null) === $tenantId
+            || ($tenantSegment !== null && in_array($tenantSegment, $segments, true));
+
+        if (! $hasActiveTenantPrefix) {
+            return false;
+        }
+
+        foreach ($segments as $segment) {
+            if (
+                preg_match('/\At_[0-9a-f]{24}\z/i', $segment) === 1
+                && ($tenantSegment === null || ! hash_equals(strtolower($tenantSegment), strtolower($segment)))
+            ) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    private function extractFieldDisks(mixed $raw): array
+    {
+        if (! is_array($raw)) {
+            return [];
+        }
+
+        $result = [];
+        foreach ($raw as $path => $disk) {
+            if (is_string($path) && $path !== '' && is_string($disk) && trim($disk) !== '') {
+                $result[$path] = trim($disk);
+            }
+        }
+
+        return $result;
     }
 
     private function formatSubmitter(FormSubmission $submission): string
