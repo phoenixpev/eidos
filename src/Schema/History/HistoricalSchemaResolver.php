@@ -840,10 +840,7 @@ final class HistoricalSchemaResolver
             return false;
         }
 
-        $userGate = $gate->forUser($viewer);
-
-        return $userGate->allows('viewRestrictedHistory', $submission)
-            || $userGate->allows('form-builder.submissions.viewRestrictedHistory', $submission);
+        return $gate->forUser($viewer)->allows('viewRestrictedHistory', $submission);
     }
 
     private function isRegisteredComponent(string $component): bool

@@ -21,6 +21,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 
 final class W4FLookupEnabledForm extends AbstractForm
@@ -110,6 +111,10 @@ final class W4FEditableRepeaterForm extends AbstractForm
 }
 
 beforeEach(function (): void {
+    if (! Schema::hasTable('form_submission_transitions')) {
+        $migration = require __DIR__.'/../../../database/migrations/create_form_submission_transitions_table.php.stub';
+        $migration->up();
+    }
     Cache::flush();
     config()->set('form-builder.submissions.lookup.enabled', true);
     config()->set('form-builder.submissions.lookup.min_response_ms', 0);
