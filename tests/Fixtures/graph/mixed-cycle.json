@@ -1,0 +1,59 @@
+{
+  "name": "mixed-cycle",
+  "description": "Mixed SCC containing both condition.visible and formula edges resolves to severity error.",
+  "schema": {
+    "id": "graph-mixed-cycle",
+    "version": 1,
+    "schema": [
+      {
+        "nodeType": "field",
+        "component": "calculated",
+        "name": "net_amount",
+        "path": "net_amount",
+        "label": "Net amount",
+        "conditions": { "visible": null, "disabled": null, "readonly": null, "required": null, "fetch": null },
+        "overrides": [],
+        "props": {},
+        "options": [],
+        "remote": null,
+        "formula": {
+          "expression": "apply_tax * 100",
+          "dependencies": { "fields": ["apply_tax"], "variables": [] }
+        }
+      },
+      {
+        "nodeType": "field",
+        "component": "toggle",
+        "name": "apply_tax",
+        "path": "apply_tax",
+        "label": "Apply tax",
+        "conditions": {
+          "visible": { "op": "gt", "field": "net_amount", "value": 0 },
+          "disabled": null,
+          "readonly": null,
+          "required": null,
+          "fetch": null
+        },
+        "overrides": [],
+        "props": {},
+        "options": [],
+        "remote": null
+      }
+    ],
+    "computedVariables": [],
+    "serverConditions": {}
+  },
+  "expected": {
+    "nodes": [
+      { "id": "apply_tax", "type": "field", "label": "Apply tax" },
+      { "id": "net_amount", "type": "field", "label": "Net amount" }
+    ],
+    "edges": [
+      { "from": "apply_tax", "to": "net_amount", "kind": "formula" },
+      { "from": "net_amount", "to": "apply_tax", "kind": "condition.visible" }
+    ],
+    "cycles": [
+      { "nodeIds": ["apply_tax", "net_amount"], "severity": "error" }
+    ]
+  }
+}

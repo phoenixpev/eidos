@@ -1,0 +1,139 @@
+{
+  "name": "all-edge-kinds",
+  "description": "Parity fixture exercising all 14 canonical GraphEdgeKind values in a single acyclic graph.",
+  "schema": {
+    "id": "graph-all-edge-kinds",
+    "version": 1,
+    "schema": [
+      {
+        "nodeType": "field",
+        "component": "text",
+        "name": "source",
+        "path": "source",
+        "label": "Source",
+        "conditions": { "visible": null, "disabled": null, "readonly": null, "required": null, "fetch": null },
+        "overrides": [],
+        "props": {},
+        "options": [],
+        "remote": null
+      },
+      {
+        "nodeType": "field",
+        "component": "text",
+        "name": "target",
+        "path": "target",
+        "label": "Target {{ source }}",
+        "conditions": {
+          "visible": {
+            "op": "and",
+            "rules": [
+              { "op": "filled", "field": "source" },
+              { "op": "server", "key": "is_allowed" }
+            ]
+          },
+          "hidden": { "op": "equals", "field": "source", "value": "hide" },
+          "disabled": { "op": "equals", "field": "source", "value": "lock" },
+          "readonly": { "op": "equals", "field": "source", "value": "ro" },
+          "required": { "op": "equals", "field": "source", "value": "req" },
+          "fetch": { "op": "filled", "field": "source" }
+        },
+        "overrides": [
+          {
+            "when": { "op": "equals", "field": "source", "value": "vip" },
+            "attributes": { "label": "VIP Target" }
+          }
+        ],
+        "props": {},
+        "options": [],
+        "remote": { "dependsOn": ["source"] },
+        "lookup": {
+          "endpoint": "/_form-builder/all/lookup",
+          "trigger": "action_button",
+          "buttonLabel": "Lookup",
+          "mapsTo": ["mapped"],
+          "dependsOn": [],
+          "overwriteDirty": false,
+          "debounceMs": 0,
+          "minChars": 1
+        },
+        "defaultFrom": {
+          "kind": "field",
+          "source": "source",
+          "map": null,
+          "fallback": null,
+          "showResetAction": false
+        }
+      },
+      {
+        "nodeType": "field",
+        "component": "text",
+        "name": "mapped",
+        "path": "mapped",
+        "label": "Mapped",
+        "conditions": { "visible": null, "disabled": null, "readonly": null, "required": null, "fetch": null },
+        "overrides": [],
+        "props": {},
+        "options": [],
+        "remote": null
+      },
+      {
+        "nodeType": "container",
+        "component": "repeater",
+        "name": "rows",
+        "path": "rows",
+        "label": "Rows",
+        "description": null,
+        "icon": null,
+        "columnSpan": null,
+        "columnStart": null,
+        "disabled": false,
+        "readonly": false,
+        "conditions": { "visible": null, "disabled": null, "readonly": null },
+        "props": {},
+        "countFrom": { "field": "source", "shrink": "silent", "debounceMs": 0 },
+        "children": []
+      }
+    ],
+    "computedVariables": [
+      {
+        "name": "derived",
+        "expression": "source",
+        "dependencies": { "fields": ["source"], "variables": [] }
+      }
+    ],
+    "serverConditions": {
+      "is_allowed": {
+        "dependsOn": ["source"],
+        "debounceMs": 0,
+        "pending": "keep_last",
+        "scope": null
+      }
+    }
+  },
+  "expected": {
+    "nodes": [
+      { "id": "$derived", "type": "computed", "label": "$derived" },
+      { "id": "container:rows", "type": "container", "label": "Rows" },
+      { "id": "mapped", "type": "field", "label": "Mapped" },
+      { "id": "source", "type": "field", "label": "Source" },
+      { "id": "target", "type": "field", "label": "Target {{ source }}" }
+    ],
+    "edges": [
+      { "from": "source", "to": "$derived", "kind": "formula" },
+      { "from": "source", "to": "container:rows", "kind": "count_from" },
+      { "from": "source", "to": "target", "kind": "condition.disabled" },
+      { "from": "source", "to": "target", "kind": "condition.fetch" },
+      { "from": "source", "to": "target", "kind": "condition.hidden" },
+      { "from": "source", "to": "target", "kind": "condition.override" },
+      { "from": "source", "to": "target", "kind": "condition.readonly" },
+      { "from": "source", "to": "target", "kind": "condition.required" },
+      { "from": "source", "to": "target", "kind": "condition.visible" },
+      { "from": "source", "to": "target", "kind": "default_from" },
+      { "from": "source", "to": "target", "kind": "piping" },
+      { "from": "source", "to": "target", "kind": "remote.depends_on" },
+      { "from": "source", "to": "target", "kind": "server_condition" },
+      { "from": "target", "to": "mapped", "kind": "lookup.maps_to" }
+    ],
+    "cycles": []
+  }
+}

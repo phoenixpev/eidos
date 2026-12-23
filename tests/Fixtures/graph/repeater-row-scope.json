@@ -1,0 +1,111 @@
+{
+  "name": "repeater-row-scope",
+  "description": "Repeater container with count_from, sibling $.refs, and parent ../ref edges normalized to wildcard node ids.",
+  "schema": {
+    "id": "graph-repeater-row-scope",
+    "version": 1,
+    "schema": [
+      {
+        "nodeType": "field",
+        "component": "select",
+        "name": "currency",
+        "path": "currency",
+        "label": "Currency",
+        "conditions": { "visible": null, "disabled": null, "readonly": null, "required": null, "fetch": null },
+        "overrides": [],
+        "props": {},
+        "options": [],
+        "remote": null
+      },
+      {
+        "nodeType": "field",
+        "component": "number",
+        "name": "item_count",
+        "path": "item_count",
+        "label": "Item count",
+        "conditions": { "visible": null, "disabled": null, "readonly": null, "required": null, "fetch": null },
+        "overrides": [],
+        "props": {},
+        "options": [],
+        "remote": null
+      },
+      {
+        "nodeType": "container",
+        "component": "repeater",
+        "name": "items",
+        "path": "items",
+        "label": "Line items",
+        "description": null,
+        "icon": null,
+        "columnSpan": null,
+        "columnStart": null,
+        "disabled": false,
+        "readonly": false,
+        "conditions": { "visible": null, "disabled": null, "readonly": null },
+        "props": {},
+        "countFrom": { "field": "item_count", "shrink": "silent", "debounceMs": 0 },
+        "children": [
+          {
+            "nodeType": "field",
+            "component": "number",
+            "name": "qty",
+            "path": "qty",
+            "label": "Qty",
+            "conditions": { "visible": null, "disabled": null, "readonly": null, "required": null, "fetch": null },
+            "overrides": [],
+            "props": {},
+            "options": [],
+            "remote": null
+          },
+          {
+            "nodeType": "field",
+            "component": "number",
+            "name": "price",
+            "path": "price",
+            "label": "Price",
+            "conditions": { "visible": null, "disabled": null, "readonly": null, "required": null, "fetch": null },
+            "overrides": [],
+            "props": {},
+            "options": [],
+            "remote": null
+          },
+          {
+            "nodeType": "field",
+            "component": "calculated",
+            "name": "line_total",
+            "path": "line_total",
+            "label": "Line total ({{ ../currency }})",
+            "conditions": { "visible": null, "disabled": null, "readonly": null, "required": null, "fetch": null },
+            "overrides": [],
+            "props": {},
+            "options": [],
+            "remote": null,
+            "formula": {
+              "expression": "$.qty * $.price",
+              "dependencies": { "fields": ["$.qty", "$.price"], "variables": [] }
+            }
+          }
+        ]
+      }
+    ],
+    "computedVariables": [],
+    "serverConditions": {}
+  },
+  "expected": {
+    "nodes": [
+      { "id": "container:items", "type": "container", "label": "Line items" },
+      { "id": "currency", "type": "field", "label": "Currency" },
+      { "id": "item_count", "type": "field", "label": "Item count" },
+      { "id": "items.*.line_total", "type": "field", "label": "Line total ({{ ../currency }})" },
+      { "id": "items.*.price", "type": "field", "label": "Price" },
+      { "id": "items.*.qty", "type": "field", "label": "Qty" }
+    ],
+    "edges": [
+      { "from": "currency", "to": "items.*.line_total", "kind": "piping" },
+      { "from": "item_count", "to": "container:items", "kind": "count_from" },
+      { "from": "items.*.price", "to": "items.*.line_total", "kind": "formula" },
+      { "from": "items.*.qty", "to": "items.*.line_total", "kind": "formula" }
+    ],
+    "cycles": []
+  }
+}
