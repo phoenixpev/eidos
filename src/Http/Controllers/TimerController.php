@@ -318,17 +318,28 @@ final class TimerController
         }
 
         $formTimerConfig = $this->resolveTimerConfig($form);
-        if ($session->scope !== 'form' || $formTimerConfig === null) {
+        $scopeConfig = $session->scope === 'form'
+            ? $formTimerConfig
+            : (str_starts_with($session->scope, 'step:')
+                ? ($this->resolveStepConfigs($form->resolvedSchema(), $this->buildAuthContext($request, $form, $context))[$session->scope]['config'] ?? null)
+                : null);
+
+        if ($scopeConfig === null) {
             return $this->errorResponse(FormErrorCode::ExtensionsExhausted->value, 'This timer cannot be extended.', 409);
         }
 
         try {
-            $updated = $this->timers->extend($session, $formTimerConfig, $this->resolveAvailableUntil($form));
+            $updated = $this->timers->extend(
+                session: $session,
+                timerConfig: $scopeConfig,
+                availableUntil: $this->resolveAvailableUntil($form),
+                parentConfig: $formTimerConfig,
+            );
         } catch (FormBuilderException $exception) {
             return $this->withServerTime(new JsonResponse($exception->toArray(), $exception->statusCode));
         }
 
-        return $this->withServerTime(new JsonResponse($this->timers->toState($updated, $formTimerConfig)->toArray(), 200));
+        return $this->withServerTime(new JsonResponse($this->timers->toState($updated, $scopeConfig, $formTimerConfig)->toArray(), 200));
     }
 
     public function commitStep(Request $request, string $formKey): JsonResponse
