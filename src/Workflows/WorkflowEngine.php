@@ -192,6 +192,7 @@ final class WorkflowEngine
                 throw new OptimisticLockException(
                     currentUpdatedAt: $locked->updated_at?->utc()->toIso8601String(),
                     context: ['submission_id' => $locked->id, 'current_lock_version' => $locked->lock_version],
+                    details: ['current_lock_version' => $locked->lock_version],
                 );
             }
 

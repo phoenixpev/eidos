@@ -8,8 +8,10 @@ use Closure;
 use Eidos\Forms\BotDetection\BotDetectionGuard;
 use Eidos\Forms\BotDetection\BotDetectionStack;
 use Eidos\Forms\Exceptions\BotClearanceRequiredException;
+use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Support\ContextTokenPayload;
 use Eidos\Forms\Support\FormErrorCode;
+use Eidos\Forms\Support\TenantContext;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
@@ -44,13 +46,28 @@ final class VerifyBotDetection
         }
 
         $contextPayload = $request->attributes->get(VerifyFormContextToken::CONTEXT_ATTRIBUTE);
-        if (! $contextPayload instanceof ContextTokenPayload) {
+        $form = $request->attributes->get(RunFormMiddleware::FORM_ATTRIBUTE);
+
+        if ($contextPayload instanceof ContextTokenPayload) {
+            $formClass = $contextPayload->formClass;
+            $formId = $contextPayload->formId;
+            $tenantId = $contextPayload->tenantId;
+            $contextFingerprint = hash('sha256', $contextPayload->idempotencyKey);
+            $contextTtl = max(1, $contextPayload->expiresAt - Carbon::now()->getTimestamp());
+        } elseif ($endpoint === 'submission_lookup' && $form instanceof AbstractForm) {
+            $formClass = $form::class;
+            $routeFormKey = $request->route('formKey');
+            $formId = is_string($routeFormKey) && $routeFormKey !== '' ? $routeFormKey : $form->id();
+            $tenantId = (new TenantContext)->resolveNormalized($request, enforceStrict: false);
+            $contextFingerprint = hash('sha256', 'submission_lookup:'.$formId.':'.($tenantId ?? 'global'));
+            $contextTtl = 300;
+        } else {
             return $next($request);
         }
 
         $stack = $request->attributes->get(self::STACK_ATTRIBUTE);
         if (! $stack instanceof BotDetectionStack) {
-            $stack = $this->guard->resolveStackForForm($contextPayload->formClass, $contextPayload->formId, $endpoint);
+            $stack = $this->guard->resolveStackForForm($formClass, $formId, $endpoint);
         }
 
         if ($stack === null) {
@@ -59,19 +76,17 @@ final class VerifyBotDetection
             return $next($request);
         }
 
-        $contextFingerprint = hash('sha256', $contextPayload->idempotencyKey);
-        $contextTtl = max(1, $contextPayload->expiresAt - Carbon::now()->getTimestamp());
         $offlineReplay = $request->attributes->get(self::OFFLINE_REPLAY_ATTRIBUTE) === true;
 
         try {
             $result = $this->guard->verify(
                 request: $request,
                 stack: $stack,
-                formKey: $contextPayload->formId,
-                formClass: $contextPayload->formClass,
+                formKey: $formId,
+                formClass: $formClass,
                 endpoint: $endpoint,
                 contextFingerprint: $contextFingerprint,
-                tenantId: $contextPayload->tenantId,
+                tenantId: $tenantId,
                 user: $request->user(),
                 offlineReplay: $offlineReplay,
                 contextTtlSeconds: $contextTtl,

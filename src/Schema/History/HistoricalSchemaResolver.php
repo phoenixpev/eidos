@@ -419,9 +419,12 @@ final class HistoricalSchemaResolver
             return false;
         }
 
-        return $gate->forUser($viewer)->allows('viewRestrictedHistory', $submission)
-            || $gate->forUser($viewer)->allows('form-builder.submissions.viewRestrictedHistory', $submission)
-            || $gate->forUser($viewer)->allows('form-builder.submissions.viewRestrictedHistory');
+        $userGate = $gate->forUser($viewer);
+
+        return $userGate->allows('viewRestrictedHistory', $submission)
+            || $userGate->allows('viewRestrictedHistory')
+            || $userGate->allows('form-builder.submissions.viewRestrictedHistory', $submission)
+            || $userGate->allows('form-builder.submissions.viewRestrictedHistory');
     }
 
     private function isRegisteredComponent(string $component): bool
