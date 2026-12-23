@@ -122,4 +122,67 @@ enum FormErrorCode: string
     case NotPaused = 'not_paused';
     case PauseBudgetExhausted = 'pause_budget_exhausted';
     case ExtensionsExhausted = 'extensions_exhausted';
+
+    // Wave 4F — E01 Submissions, workflows, edit/lookup & exports
+    case GuardDenied = 'guard_denied';
+    case TransitionNotAllowed = 'transition_not_allowed';
+    case CommentRequired = 'comment_required';
+    case AlreadyDecided = 'already_decided';
+    case SelfApprovalForbidden = 'self_approval_forbidden';
+    case SubmissionNotProcessed = 'submission_not_processed';
+    case SubmissionLocked = 'submission_locked';
+    case EditLinkInvalid = 'edit_link_invalid';
+    case EditGrantInvalid = 'edit_grant_invalid';
+    case EditWindowClosed = 'edit_window_closed';
+    case ExportInProgress = 'export_in_progress';
+    case ExportFormatUnavailable = 'export_format_unavailable';
+
+    // Wave 4F — E02 Documents & signing
+    case DocumentNotReady = 'document_not_ready';
+    case EnvelopeChanged = 'envelope_changed';
+    case EnvelopeExpired = 'envelope_expired';
+    case ConsentRequired = 'consent_required';
+    case SigningInProgress = 'signing_in_progress';
+
+    // Wave 4F — E03 OAuth, CRM drivers & offline submissions
+    case OauthDisabled = 'oauth_disabled';
+    case TokenExchangeFailed = 'token_exchange_failed';
+    case OfflineOwnerMismatch = 'offline_owner_mismatch';
+    case OfflineNotEnabled = 'offline_not_enabled';
+    case OfflineWindowExpired = 'offline_window_expired';
+    case MultiSubmitLimit = 'multi_submit_limit';
+    case SalesforceAmbiguousExternalId = 'salesforce_ambiguous_external_id';
+    case ExternalIdTooLong = 'external_id_too_long';
+    case MissingIdValue = 'missing_id_value';
+
+    // Wave 4F — E11/E12 UX, embed, i18n, conflicts, lazy nodes & batching
+    case InvalidSignature = 'invalid_signature';
+    case OriginNotAllowed = 'origin_not_allowed';
+    case EmbedTokenInvalid = 'embed_token_invalid';
+    case EmbedSessionExpired = 'embed_session_expired';
+    case LocaleNotAvailable = 'locale_not_available';
+    case StructureMismatch = 'structure_mismatch';
+    case NoConflict = 'no_conflict';
+    case SubjectDeleted = 'subject_deleted';
+    case NodeNotFound = 'node_not_found';
+    case TooManyFields = 'too_many_fields';
+    case TooManyValues = 'too_many_values';
+
+    // Wave 4F — E13 Dev tooling, preview-as & AI helpers
+    case PreviewForbidden = 'preview_forbidden';
+    case PreviewSubjectNotFound = 'preview_subject_not_found';
+    case PreviewInvalidTarget = 'preview_invalid_target';
+    case PreviewSearchUnavailable = 'preview_search_unavailable';
+    case AiNotPermitted = 'ai_not_permitted';
+    case AiNotConfigured = 'ai_not_configured';
+    case AiSourceBlocked = 'ai_source_blocked';
+    case AiSourceEmpty = 'ai_source_empty';
+    case AiCapabilityUnsupported = 'ai_capability_unsupported';
+    case AiUnavailable = 'ai_unavailable';
+    case AiConsentRequired = 'ai_consent_required';
+    case ScanPending = 'scan_pending';
+    case ScanFailed = 'scan_failed';
+    case UploadInvalid = 'upload_invalid';
+    case DocumentTooLarge = 'document_too_large';
+    case UnsupportedDocumentType = 'unsupported_document_type';
 }
