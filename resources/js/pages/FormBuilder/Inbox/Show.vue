@@ -89,7 +89,7 @@ const stageItems = computed(() => {
 });
 
 function reloadPage(): void {
-    router.reload({ preserveScroll: true });
+    router.reload();
 }
 </script>
 

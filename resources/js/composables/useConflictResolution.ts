@@ -6,6 +6,7 @@ import {
     shallowRef,
     toValue,
     type ComputedRef,
+    type DeepReadonly,
     type MaybeRefOrGetter,
     type Ref,
 } from 'vue';
@@ -70,7 +71,7 @@ export interface UseConflictResolutionReturn {
     loading: Readonly<Ref<boolean>>;
     submitting: Readonly<Ref<boolean>>;
     error: Readonly<Ref<string | null>>;
-    conflict: Readonly<Ref<ConflictPayload | null>>;
+    conflict: Readonly<Ref<DeepReadonly<ConflictPayload> | null>>;
     subjectDeleted: Readonly<Ref<boolean>>;
     canCreateNew: ComputedRef<boolean>;
     choices: Readonly<Ref<Record<string, ConflictChoice>>>;

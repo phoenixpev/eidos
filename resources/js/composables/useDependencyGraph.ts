@@ -32,7 +32,8 @@ import type {
     GraphCycle,
     GraphNodeSelectedEventPayload,
 } from '../types/dev-tooling';
-import type { ConditionAst, FormSchema, RepeaterRowScope, SchemaNode } from '../types/schema';
+import type { RepeaterRowScope } from '../types/runtime';
+import type { ConditionAst, FormSchema, SchemaNode } from '../types/schema';
 
 export const DEFAULT_MAX_RENDERED_GRAPH_NODES = 400;
 const VARIABLE_REF_RE = /^\$([A-Za-z_][A-Za-z0-9_]*)$/;
@@ -110,6 +111,31 @@ function collectTaintedVariables(
     return tainted;
 }
 
+function isConditionAst(value: unknown): value is ConditionAst {
+    if (!isPlainObject(value)) {
+        return false;
+    }
+    if (Array.isArray(value.and) || Array.isArray(value.or) || isPlainObject(value.not)) {
+        return true;
+    }
+    if (typeof value.op !== 'string') {
+        return false;
+    }
+    if (value.op === 'and' || value.op === 'or') {
+        return Array.isArray(value.rules);
+    }
+    if (value.op === 'not') {
+        return isPlainObject(value.rule);
+    }
+    if (value.op === 'const') {
+        return typeof value.value === 'boolean';
+    }
+    if (value.op === 'server') {
+        return typeof value.key === 'string';
+    }
+    return typeof value.field === 'string';
+}
+
 function collectConditionLeaves(
     ast: ConditionAst | null | undefined,
     state: Record<string, unknown>,
@@ -135,7 +161,7 @@ function collectConditionLeaves(
         }
         return;
     }
-    if ('not' in ast && isPlainObject(ast.not)) {
+    if ('not' in ast && isConditionAst(ast.not)) {
         collectConditionLeaves(ast.not, state, rowScope, variables, redactedPaths, taintedVars, out);
         return;
     }

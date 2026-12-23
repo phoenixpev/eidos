@@ -22,8 +22,8 @@ import type {
     AiSuggestionItem,
     AiSuggestionReceivedPayload,
 } from '../types/ai';
-import type { FormBuilderRuntime } from '../types/runtime';
-import type { FieldSchema, RepeaterRowScope } from '../types/schema';
+import type { FormBuilderRuntime, RepeaterRowScope } from '../types/runtime';
+import type { FieldSchema } from '../types/schema';
 import { useFormRuntime } from './context';
 
 export interface UseAiSuggestionsOptions {

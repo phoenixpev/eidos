@@ -107,7 +107,10 @@ function dispatchHostEvent(name: string, detail: Record<string, unknown>): void 
     if (!target) {
         return;
     }
-    if (name === 'redirect' && !isSafeEmbedRedirectUrl(detail.url)) {
+    if (
+        name === 'redirect' &&
+        (typeof detail.url !== 'string' || !isSafeEmbedRedirectUrl(detail.url))
+    ) {
         return;
     }
     target.dispatchEvent(
