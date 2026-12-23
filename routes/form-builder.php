@@ -717,14 +717,14 @@ Route::prefix($resolvedPrefix)
         // Wave 4F: Submission lookup MUST be registered before whereUlid('submission') routes.
         Route::get('/{formKey}/submissions/lookup', [SubmissionLookupController::class, 'create'])
             ->middleware([
-                RunFormMiddleware::class,
+                RunFormMiddleware::class.':optional_context',
                 FormRateLimiter::class.':submission-lookup',
             ])
             ->name('submissions.lookup.create');
 
         Route::post('/{formKey}/submissions/lookup', [SubmissionLookupController::class, 'store'])
             ->middleware([
-                RunFormMiddleware::class,
+                RunFormMiddleware::class.':optional_context',
                 FormRateLimiter::class.':submission-lookup',
                 VerifyBotDetection::class.':submission_lookup',
             ])
@@ -875,7 +875,7 @@ Route::prefix($resolvedPrefix)
         Route::post('/{formKey}/conflict', [ConflictController::class, 'diff'])
             ->middleware([
                 VerifyFormContextToken::class,
-                RunFormMiddleware::class,
+                RunFormMiddleware::class.':allow_missing_subject',
                 FormRateLimiter::class.':conflicts',
             ])
             ->name('conflict');

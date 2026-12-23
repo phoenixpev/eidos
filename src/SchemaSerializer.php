@@ -75,6 +75,7 @@ use Eidos\Forms\Forms\FormConfig;
 use Eidos\Forms\Formulas\FormulaAst;
 use Eidos\Forms\Formulas\FormulaParser;
 use Eidos\Forms\Http\Controllers\DraftHandoffController;
+use Eidos\Forms\Http\Controllers\EmbedController;
 use Eidos\Forms\Http\Middleware\VerifyFormContextToken;
 use Eidos\Forms\I18n\LangFilesTranslationStore;
 use Eidos\Forms\I18n\TranslationOverlayBuilder;
@@ -183,12 +184,13 @@ final class SchemaSerializer
         $subjectId = is_int($rawSubjectKey) || is_string($rawSubjectKey) ? $rawSubjectKey : null;
         $guestLinkMeta = $this->resolveGuestLinkAttribute($request);
         $handoffMeta = $this->resolveHandoffAttribute($request);
-        $ownerKeyForDrivers = ($guestLinkMeta === null && $request !== null)
+        $embedOwnerKey = $this->resolveEmbedOwnerKey($request);
+        $ownerKeyForDrivers = ($guestLinkMeta === null && $embedOwnerKey === null && $request !== null)
             ? ContextSigner::resolveOwnerKey($request)
             : null;
         $tokenOwnerKey = $guestLinkMeta !== null
             ? $guestLinkMeta['ownerKey']
-            : ($ownerKeyForDrivers ?? 'guest:default');
+            : ($embedOwnerKey ?? $ownerKeyForDrivers ?? 'guest:default');
         $tenantId = $this->resolveTenantContext()->resolve($request);
         $activeDraftId ??= $handoffMeta['draftId'] ?? $form->getDraftId();
 
@@ -6211,6 +6213,29 @@ final class SchemaSerializer
             'expiresAt' => $raw['expiresAt'],
             'guestContext' => $guestContext,
         ];
+    }
+
+    /**
+     * Resolve a server-assigned owner key for stateless cookieless embed rendering.
+     * Never reads HTTP headers, query parameters, or request body input.
+     */
+    private function resolveEmbedOwnerKey(?Request $request): ?string
+    {
+        if ($request === null) {
+            return null;
+        }
+
+        $raw = $request->attributes->get(EmbedController::EMBED_OWNER_KEY_ATTRIBUTE);
+        if (! is_string($raw) || ! str_starts_with($raw, 'embed:')) {
+            return null;
+        }
+
+        $suffix = substr($raw, 6);
+        if ($suffix === '' || preg_match('/\A[A-Za-z0-9:_-]{1,128}\z/', $suffix) !== 1) {
+            return null;
+        }
+
+        return $raw;
     }
 
     /**

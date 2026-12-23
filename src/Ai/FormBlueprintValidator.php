@@ -116,10 +116,12 @@ final class FormBlueprintValidator
             }
 
             $name = $rawField['name'] ?? null;
-            if (
+            if (is_string($name) && str_starts_with($name, '_fb_')) {
+                $errors[] = "fields[{$index}].name must not use the reserved _fb_ prefix.";
+                $name = null;
+            } elseif (
                 ! is_string($name)
                 || preg_match(self::FIELD_NAME_PATTERN, $name) !== 1
-                || str_starts_with($name, '_fb_')
                 || in_array($name, self::FORBIDDEN_NAMES, true)
             ) {
                 $errors[] = "fields[{$index}].name must be snake_case matching ^[a-z][a-z0-9_]{0,63}$.";
