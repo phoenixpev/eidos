@@ -64,10 +64,6 @@ final class RedactingLogProcessor
         'xxsrftoken' => true,
         'sessionid' => true,
         'edittoken' => true,
-        'email' => true,
-        'ssn' => true,
-        'cardnumber' => true,
-        'cvv' => true,
         'tenantid' => true,
         'formbuilder.tenantid' => true,
     ];

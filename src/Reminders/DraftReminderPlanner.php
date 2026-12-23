@@ -254,7 +254,7 @@ final class DraftReminderPlanner
                             break;
                         }
 
-                        $prefetched = $this->prefetchChunkContext($rows->all(), $tenantId, $formKey);
+                        $prefetched = $this->prefetchChunkContext(array_values($rows->all()), $tenantId, $formKey);
 
                         foreach ($rows as $row) {
                             $rowId = property_exists($row, 'id') && is_string($row->id) ? $row->id : '';
@@ -376,9 +376,7 @@ final class DraftReminderPlanner
                 ->get();
 
             foreach ($records as $record) {
-                if ($record instanceof FormGuestResume) {
-                    $resumes[$record->id] = $record;
-                }
+                $resumes[$record->id] = $record;
             }
         }
 

@@ -364,6 +364,8 @@ final class SubmissionEditController
                     ? $this->container->make(FormValidator::class)
                     : new FormValidator(container: $this->container);
 
+                $candidatePayload = $this->narrowStringKeyedArray($candidatePayload);
+
                 $validation = $formValidator->validate(
                     nodes: $nodes,
                     data: $candidatePayload,
@@ -405,13 +407,15 @@ final class SubmissionEditController
                     ancestorCannotEdit: false,
                 );
 
-                $changes = StateDiffer::diff($oldPayload, $mergedPayload, $redactedPaths);
+                $normalizedMergedPayload = $this->narrowStringKeyedArray($mergedPayload);
+
+                $changes = StateDiffer::diff($oldPayload, $normalizedMergedPayload, $redactedPaths);
 
                 if ($this->readBoolConfig('form-builder.submissions.edit.revisions', true)) {
                     $this->writeRevisionSnapshot($locked, $oldPayload, $changes, $context, $authContext['user'] instanceof Authenticatable ? $authContext['user'] : null, $now);
                 }
 
-                $indexResult = $this->indexer->buildIndex($nodes, $mergedPayload);
+                $indexResult = $this->indexer->buildIndex($nodes, $normalizedMergedPayload);
                 $wasChangesRequested = $locked->status === 'changes_requested';
 
                 $locked->forceFill([
@@ -620,6 +624,22 @@ final class SubmissionEditController
     }
 
     /**
+     * @param  array<array-key, mixed>  $data
+     * @return array<string, mixed>
+     */
+    private function narrowStringKeyedArray(array $data): array
+    {
+        $narrowed = [];
+        foreach ($data as $key => $value) {
+            if (is_string($key)) {
+                $narrowed[$key] = $value;
+            }
+        }
+
+        return $narrowed;
+    }
+
+    /**
      * Deep-merge only declared editable schema paths from `$submittedData` onto `$mergedData`
      * (seeded from `$oldData`), enforcing wildcard-aware protection for Repeaters and BlockBuilders.
      *
@@ -722,7 +742,7 @@ final class SubmissionEditController
                     }
                 }
 
-                $mergedData[$name] = array_values($newRows);
+                $mergedData[$name] = $newRows;
 
                 continue;
             }
@@ -765,7 +785,7 @@ final class SubmissionEditController
                     $newRows[] = $mergedRow;
                 }
 
-                $mergedData[$name] = array_values($newRows);
+                $mergedData[$name] = $newRows;
 
                 continue;
             }
