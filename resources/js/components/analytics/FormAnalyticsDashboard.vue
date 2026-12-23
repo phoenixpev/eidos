@@ -268,7 +268,7 @@ function applyFilters(): void {
             <p class="text-xs text-fb-muted">
                 <span aria-hidden="true">—</span> indicates suppressed data (not enough observations to protect privacy) or unavailable values.
             </p>
-            <div class="overflow-x-auto rounded-[var(--radius-fb-card)] border border-fb-border-subtle bg-fb-surface">
+            <div class="relative overflow-x-auto rounded-[var(--radius-fb-card)] border border-fb-border-subtle bg-fb-surface">
                 <table class="min-w-full border-collapse text-start text-sm">
                     <caption class="sr-only">Form step completion funnel</caption>
                     <thead class="border-b border-fb-border-subtle bg-fb-surface-muted text-xs font-semibold uppercase tracking-wide text-fb-muted">
@@ -332,7 +332,7 @@ function applyFilters(): void {
 
         <section class="space-y-2" aria-label="Field metrics">
             <h2 class="text-base font-semibold">Field performance</h2>
-            <div class="overflow-x-auto rounded-[var(--radius-fb-card)] border border-fb-border-subtle bg-fb-surface">
+            <div class="relative overflow-x-auto rounded-[var(--radius-fb-card)] border border-fb-border-subtle bg-fb-surface">
                 <table class="min-w-full border-collapse text-start text-sm">
                     <caption class="sr-only">Per-field dwell time, error rate, and abandonment metrics</caption>
                     <thead class="border-b border-fb-border-subtle bg-fb-surface-muted text-xs font-semibold uppercase tracking-wide text-fb-muted">
