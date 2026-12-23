@@ -7,6 +7,7 @@ use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
 use Eidos\Forms\Headless\HeadlessErrorResponse;
+use Eidos\Forms\Headless\HeadlessRequestGuard;
 use Eidos\Forms\Headless\HeadlessSchemaFormat;
 use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\FormErrorCode;
@@ -282,7 +283,9 @@ it('normalizes stateless guest session ID to 40 chars on submit and maps guest_h
         ->assertOk();
     $contextToken = (string) $schemaRes->json('form.contextToken');
 
-    $verified = ContextSigner::verify($contextToken, Request::create('/'), 'w4f-headless-guest-queued', true);
+    $inspectRequest = Request::create('/');
+    $inspectRequest->attributes->set(HeadlessRequestGuard::VERIFIED_REQUEST_ATTRIBUTE, true);
+    $verified = ContextSigner::verify($contextToken, $inspectRequest, 'w4f-headless-guest-queued', true);
     expect($verified->ownerKey)->toStartWith('guest_headless:')
         ->and($verified->tokenId)->toBeString()->not->toBe('');
 

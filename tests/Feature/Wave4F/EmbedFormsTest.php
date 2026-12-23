@@ -298,7 +298,7 @@ it('rejects an in-flight embed_session token after revoking its origin or disabl
             ->postJson('/_form-builder/w4f-embed-revocable/validate', [
                 'message' => 'valid-before-revoke',
             ])
-            ->assertOk();
+            ->assertNoContent();
 
         // Revoking the origin invalidates the in-flight embed_session immediately.
         W4FEmbedRevocableForm::$allowedOrigins = ['https://other.partner.test'];
