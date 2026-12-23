@@ -166,7 +166,6 @@ const EXPECTED_PLUGIN_KEYS = [
     'camera-capture',
     'audio-recorder',
     'video-recorder',
-    'image-annotator',
 ] as const;
 
 const PLUGIN_SUBPATHS = [
@@ -348,7 +347,7 @@ async function flush(): Promise<void> {
 }
 
 describe('plugin barrel & subpath exports', () => {
-    it('exports all 20 plugin field components and creates isolated shallow copies', () => {
+    it('exports all 19 plugin field components and creates isolated shallow copies', () => {
         expect(Object.keys(pluginFieldComponents).sort()).toEqual([...EXPECTED_PLUGIN_KEYS].sort());
 
         for (const key of EXPECTED_PLUGIN_KEYS) {

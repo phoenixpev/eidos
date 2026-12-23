@@ -777,13 +777,16 @@ describe('E09 Surveys, Quizzes, Capacity & Timers', () => {
 
             const items = wrapper.findAll('[data-slot="scale-item"]');
             expect(items).toHaveLength(12);
-            expect(items[0]?.attributes('aria-label')).toBe('0, Not at all likely');
-            expect(items[5]?.attributes('aria-label')).toBe('5');
-            expect(items[10]?.attributes('aria-label')).toBe('10, Extremely likely');
+            expect(items[0]?.attributes('aria-label')).toBe('0, Not at all likely, Detractor');
+            expect(items[5]?.attributes('aria-label')).toBe('5, Detractor');
+            expect(items[10]?.attributes('aria-label')).toBe('10, Extremely likely, Promoter');
             expect(items[11]?.attributes('aria-label')).toBe('Not applicable');
             expect(items[9]?.attributes('data-state')).toBe('checked');
-            // Colorize always pairs with category text (SC 1.4.1).
-            expect(items[9]?.text()).toContain('Promoter');
+            // Colorize always pairs with category text via accessible names and visible legend (SC 1.4.1).
+            expect(items[9]?.attributes('aria-label')).toBe('9, Promoter');
+            expect(wrapper.get('[data-slot="scale-category-legend"]').text()).toBe(
+                '0–6 Detractor · 7–8 Passive · 9–10 Promoter',
+            );
             // Touch targets >= 44x44px.
             expect(items[0]?.classes()).toContain('min-h-11');
             expect(items[0]?.classes()).toContain('min-w-11');
