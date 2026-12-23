@@ -359,15 +359,19 @@ export function parseRrule(raw: string): ParsedRrule | null {
             }
             case 'BYDAY': {
                 const parsedDays: ParsedByDay[] = [];
+                const seen = new Set<string>();
                 for (const token of val.split(',')) {
                     const match = /^([+-]?[1-5])?(MO|TU|WE|TH|FR|SA|SU)$/.exec(token.trim());
                     if (!match || !match[2] || !isWeekdayCode(match[2])) {
                         return null;
                     }
-                    parsedDays.push({
-                        ordinal: match[1] !== undefined ? Number(match[1]) : null,
-                        weekday: match[2],
-                    });
+                    const ordinal = match[1] !== undefined ? Number(match[1]) : null;
+                    const weekday = match[2];
+                    const dedupeKey = `${ordinal ?? ''}${weekday}`;
+                    if (!seen.has(dedupeKey)) {
+                        seen.add(dedupeKey);
+                        parsedDays.push({ ordinal, weekday });
+                    }
                 }
                 if (parsedDays.length === 0) {
                     return null;
@@ -451,7 +455,16 @@ export function serializeRrule(parsed: ParsedRrule): string {
         parts.push(`BYMONTHDAY=${parsed.byMonthDay.join(',')}`);
     }
     if (parsed.byDay.length > 0) {
-        const sorted = [...parsed.byDay].sort((a, b) => {
+        const seen = new Set<string>();
+        const unique = parsed.byDay.filter((d) => {
+            const dedupeKey = `${d.ordinal ?? ''}${d.weekday}`;
+            if (seen.has(dedupeKey)) {
+                return false;
+            }
+            seen.add(dedupeKey);
+            return true;
+        });
+        const sorted = [...unique].sort((a, b) => {
             if (a.ordinal === null && b.ordinal === null) {
                 return WEEKDAY_RANK[a.weekday] - WEEKDAY_RANK[b.weekday];
             }

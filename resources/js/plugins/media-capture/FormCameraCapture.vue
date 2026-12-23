@@ -1,6 +1,32 @@
+<script lang="ts">
+import type { FieldSchema } from '../../types/schema';
+import type { CameraCaptureConfig } from './useMediaCapture';
+
+export interface CameraCaptureComponentProps {
+    field?: FieldSchema;
+    id?: string;
+    errors?: string[];
+    readonly?: boolean;
+    required?: boolean;
+    loading?: boolean;
+    fieldPath?: string;
+    label?: string;
+    capture?: CameraCaptureConfig;
+    active?: boolean;
+    disabled?: boolean;
+    maxFileSize?: number;
+    accept?: readonly string[];
+    modelValue?: string | string[] | null;
+    uploadFile?: (file: File) => Promise<string | null>;
+}
+</script>
+
 <script setup lang="ts">
 import {
     computed,
+    defineComponent,
+    h,
+    nextTick,
     onBeforeUnmount,
     shallowRef,
     useId,
@@ -8,38 +34,44 @@ import {
     watch,
 } from 'vue';
 import FormClientOnly from '../../components/core/FormClientOnly.vue';
+import FieldWrapper from '../../components/fields/shared/FieldWrapper.vue';
+import { useOptionalFormRuntime } from '../../composables/context';
 import { cn } from '../../engine/cn';
+import { formFetch, isAbortError } from '../../engine/http';
 import { ACTION_VARIANT_CLASSES } from '../../engine/theme';
 import {
     useMediaCapture,
-    type CameraCaptureConfig,
     type CaptureState,
 } from './useMediaCapture';
 import { buildCaptureFilename } from './useMediaRecorder';
 
-const props = withDefaults(
-    defineProps<{
-        fieldPath: string;
-        label?: string;
-        capture?: CameraCaptureConfig;
-        active?: boolean;
-        disabled?: boolean;
-        maxFileSize?: number;
-        accept?: readonly string[];
-        modelValue?: string | string[] | null;
-        uploadFile?: (file: File) => Promise<string | null>;
-    }>(),
-    {
-        label: 'Camera',
-        capture: () => ({}),
-        active: true,
-        disabled: false,
-        maxFileSize: undefined,
-        accept: undefined,
-        modelValue: null,
-        uploadFile: undefined,
-    },
-);
+const FOCUSABLE_INTERACTIVE_STATES = new Set<CaptureState>([
+    'explaining',
+    'ready',
+    'recording',
+    'captured',
+    'denied',
+    'unavailable',
+    'fallback',
+]);
+
+const props = withDefaults(defineProps<CameraCaptureComponentProps>(), {
+    field: undefined,
+    id: undefined,
+    errors: () => [],
+    readonly: false,
+    required: false,
+    loading: false,
+    fieldPath: undefined,
+    label: undefined,
+    capture: undefined,
+    active: true,
+    disabled: false,
+    maxFileSize: undefined,
+    accept: undefined,
+    modelValue: null,
+    uploadFile: undefined,
+});
 
 const emit = defineEmits<{
     'update:modelValue': [value: string | string[] | null];
@@ -48,11 +80,107 @@ const emit = defineEmits<{
     'capture-error': [payload: { field: string; name: string }];
 }>();
 
+const runtime = useOptionalFormRuntime();
+const generatedId = useId();
 const fallbackInputId = useId();
 const galleryInputId = useId();
+const captureRootRef = useTemplateRef<HTMLElement>('captureRootEl');
 const videoRef = useTemplateRef<HTMLVideoElement>('videoEl');
 const fallbackInputRef = useTemplateRef<HTMLInputElement>('fallbackInputEl');
 const galleryInputRef = useTemplateRef<HTMLInputElement>('galleryInputEl');
+
+const effectiveId = computed<string>(() => props.id || generatedId);
+const effectiveFieldPath = computed<string>(() => {
+    if (typeof props.fieldPath === 'string' && props.fieldPath.length > 0) {
+        return props.fieldPath;
+    }
+    const fromProps = props.field?.props.uploadFieldPath;
+    if (typeof fromProps === 'string' && fromProps.length > 0) {
+        return fromProps;
+    }
+    return props.field?.path ?? '';
+});
+const effectiveLabel = computed<string>(() => props.label ?? props.field?.label ?? 'Camera');
+const effectiveDisabled = computed<boolean>(() => props.disabled || props.readonly);
+const effectiveCapture = computed<CameraCaptureConfig>(() => {
+    if (props.capture) {
+        return props.capture;
+    }
+    const raw = props.field?.props.capture;
+    return raw && typeof raw === 'object' && !Array.isArray(raw)
+        ? (raw as CameraCaptureConfig)
+        : {};
+});
+const effectiveAccept = computed<readonly string[]>(() => {
+    if (props.accept && props.accept.length > 0) {
+        return props.accept;
+    }
+    const raw = props.field?.props.accept;
+    if (Array.isArray(raw)) {
+        return raw.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
+    }
+    if (typeof raw === 'string' && raw.trim().length > 0) {
+        return raw.split(',').map((item) => item.trim()).filter(Boolean);
+    }
+    return [];
+});
+const effectiveMaxFileSize = computed<number | undefined>(() => {
+    if (props.maxFileSize !== undefined) {
+        return props.maxFileSize;
+    }
+    const bytes = props.field?.props.maxSizeBytes;
+    if (typeof bytes === 'number' && Number.isFinite(bytes) && bytes > 0) {
+        return bytes;
+    }
+    const kb =
+        props.field?.props.maxFileSize ??
+        props.field?.props.maxSizeKb ??
+        props.field?.props.maxSize;
+    if (typeof kb === 'number' && Number.isFinite(kb) && kb > 0) {
+        return kb * 1024;
+    }
+    return undefined;
+});
+const uploadEndpoint = computed<string>(() => {
+    const explicit = props.field?.props.uploadEndpoint ?? props.field?.props.endpoint;
+    if (typeof explicit === 'string' && explicit.trim().length > 0) {
+        return explicit.trim();
+    }
+    const validationEndpoint = runtime?.schema.value.validation.endpoint;
+    if (typeof validationEndpoint === 'string' && validationEndpoint.endsWith('/validate')) {
+        return `${validationEndpoint.slice(0, -'/validate'.length)}/uploads/temp`;
+    }
+    if (runtime?.schema.value.id) {
+        return `/_form-builder/${encodeURIComponent(runtime.schema.value.id)}/uploads/temp`;
+    }
+    return '';
+});
+
+const OptionalFieldWrapper = defineComponent({
+    name: 'OptionalFieldWrapper',
+    setup(_wrapperProps, { slots }) {
+        return () =>
+            props.field
+                ? h(
+                      FieldWrapper,
+                      {
+                          field: props.field,
+                          id: effectiveId.value,
+                          errors: props.errors,
+                          disabled: props.disabled,
+                          readonly: props.readonly,
+                          required: props.required,
+                          loading: props.loading,
+                          useFieldset: true,
+                      },
+                      {
+                          default: (slotProps: { describedBy: string | undefined }) =>
+                              slots.default?.(slotProps),
+                      },
+                  )
+                : slots.default?.({ describedBy: undefined });
+    },
+});
 
 const capturedBlob = shallowRef<Blob | null>(null);
 const capturedMime = shallowRef<string>('image/jpeg');
@@ -61,8 +189,11 @@ const actionError = shallowRef<string | null>(null);
 const localAnnouncement = shallowRef<string>('');
 const shotsCount = shallowRef<number>(0);
 
+let isUnmounted = false;
+let uploadAbortController: AbortController | null = null;
+
 const outputFormat = computed<string>(() => {
-    const raw = props.capture.outputFormat;
+    const raw = effectiveCapture.value.outputFormat;
     if (raw === 'image/webp' || raw === 'image/png' || raw === 'image/jpeg') {
         return raw;
     }
@@ -70,25 +201,25 @@ const outputFormat = computed<string>(() => {
 });
 
 const quality = computed<number>(() => {
-    const raw = props.capture.quality;
+    const raw = effectiveCapture.value.quality;
     return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 && raw <= 1 ? raw : 0.9;
 });
 
 const maxShots = computed<number>(() =>
-    typeof props.capture.maxShots === 'number' && props.capture.maxShots > 1
-        ? Math.floor(props.capture.maxShots)
+    typeof effectiveCapture.value.maxShots === 'number' && effectiveCapture.value.maxShots > 1
+        ? Math.floor(effectiveCapture.value.maxShots)
         : 1,
 );
 
 const isMultiple = computed<boolean>(() => maxShots.value > 1);
 
-const allowFileFallback = computed<boolean>(() => props.capture.allowFileFallback !== false);
+const allowFileFallback = computed<boolean>(() => effectiveCapture.value.allowFileFallback !== false);
 
-const allowGalleryUpload = computed<boolean>(() => props.capture.allowGalleryUpload === true);
+const allowGalleryUpload = computed<boolean>(() => effectiveCapture.value.allowGalleryUpload === true);
 
 const fallbackAccept = computed<string>(() => {
-    if (props.accept && props.accept.length > 0) {
-        return props.accept.join(',');
+    if (effectiveAccept.value.length > 0) {
+        return effectiveAccept.value.join(',');
     }
     return 'image/*';
 });
@@ -99,22 +230,31 @@ const liveAnnouncement = computed<string>(
 
 const media = useMediaCapture({
     kind: 'camera',
-    facingMode: props.capture.facingMode ?? 'environment',
-    idealResolution: props.capture.idealResolution ?? null,
+    facingMode: effectiveCapture.value.facingMode ?? 'environment',
+    idealResolution: effectiveCapture.value.idealResolution ?? null,
     includeAudio: false,
     allowFileFallback: allowFileFallback.value,
-    active: () => props.active && !props.disabled,
+    active: () => props.active && !effectiveDisabled.value,
     onStateChange: (nextState) => {
-        emit('capture-state', { field: props.fieldPath, state: nextState });
+        emit('capture-state', { field: effectiveFieldPath.value, state: nextState });
+        runtime?.emitEvent?.('capture-state', {
+            path: effectiveFieldPath.value,
+            state: nextState,
+        });
     },
     onError: (errorName) => {
-        emit('capture-error', { field: props.fieldPath, name: errorName });
+        emit('capture-error', { field: effectiveFieldPath.value, name: errorName });
+        runtime?.emitEvent?.('capture-error', {
+            path: effectiveFieldPath.value,
+            error: errorName,
+            code: errorName,
+        });
     },
 });
 
 const shouldMirrorPreview = computed<boolean>(() => {
-    if (props.capture.mirrorPreview !== undefined && props.capture.mirrorPreview !== null) {
-        return props.capture.mirrorPreview;
+    if (effectiveCapture.value.mirrorPreview !== undefined && effectiveCapture.value.mirrorPreview !== null) {
+        return effectiveCapture.value.mirrorPreview;
     }
     return media.activeFacingMode.value === 'user';
 });
@@ -130,6 +270,37 @@ const showFallbackInput = computed<boolean>(
 const canCaptureMore = computed<boolean>(() => shotsCount.value < maxShots.value);
 
 watch(
+    () => media.state.value,
+    (next, prev) => {
+        if (prev === undefined || !FOCUSABLE_INTERACTIVE_STATES.has(next)) {
+            return;
+        }
+        void nextTick(() => {
+            if (isUnmounted || !captureRootRef.value) {
+                return;
+            }
+            const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+            if (
+                activeEl &&
+                activeEl !== document.body &&
+                !captureRootRef.value.contains(activeEl)
+            ) {
+                return;
+            }
+            const target =
+                next === 'fallback'
+                    ? captureRootRef.value.querySelector<HTMLElement>(
+                          'input[type="file"]:not([hidden]):not([disabled]), button:not([disabled])',
+                      )
+                    : captureRootRef.value.querySelector<HTMLElement>(
+                          '[data-state-primary]:not([disabled]), button:not([disabled]), input[type="file"]:not([hidden]):not([disabled])',
+                      );
+            target?.focus();
+        });
+    },
+);
+
+watch(
     [() => media.stream.value, videoRef],
     ([nextStream, el]) => {
         if (!el) {
@@ -143,7 +314,7 @@ watch(
 );
 
 watch(
-    () => props.disabled,
+    effectiveDisabled,
     (disabled) => {
         if (disabled) {
             media.stop();
@@ -168,7 +339,7 @@ function setCapturedBlob(blob: Blob, mime: string): void {
 }
 
 async function handleStartClick(): Promise<void> {
-    if (props.disabled || !canCaptureMore.value) {
+    if (effectiveDisabled.value || !canCaptureMore.value) {
         return;
     }
     actionError.value = null;
@@ -177,7 +348,7 @@ async function handleStartClick(): Promise<void> {
 }
 
 async function handleContinuePermission(): Promise<void> {
-    if (props.disabled) {
+    if (effectiveDisabled.value) {
         return;
     }
     actionError.value = null;
@@ -185,7 +356,7 @@ async function handleContinuePermission(): Promise<void> {
 }
 
 async function handleSwitchCamera(): Promise<void> {
-    if (props.disabled) {
+    if (effectiveDisabled.value) {
         return;
     }
     actionError.value = null;
@@ -225,7 +396,7 @@ function captureViaCanvas(el: HTMLVideoElement): Promise<Blob | null> {
 }
 
 async function capturePhoto(): Promise<void> {
-    if (props.disabled || media.state.value !== 'ready' || !media.stream.value) {
+    if (effectiveDisabled.value || media.state.value !== 'ready' || !media.stream.value) {
         return;
     }
     actionError.value = null;
@@ -263,9 +434,9 @@ async function capturePhoto(): Promise<void> {
     }
 
     if (
-        props.maxFileSize !== undefined &&
-        props.maxFileSize > 0 &&
-        blob.size > props.maxFileSize
+        effectiveMaxFileSize.value !== undefined &&
+        effectiveMaxFileSize.value > 0 &&
+        blob.size > effectiveMaxFileSize.value
     ) {
         actionError.value = 'Captured photo exceeds the maximum allowed file size.';
         localAnnouncement.value = actionError.value;
@@ -284,11 +455,57 @@ async function handleRetake(): Promise<void> {
     await media.requestPermission();
 }
 
+async function uploadCapturedFile(file: File): Promise<string | null> {
+    if (props.uploadFile) {
+        return await props.uploadFile(file);
+    }
+    const endpoint = uploadEndpoint.value;
+    if (!endpoint) {
+        return null;
+    }
+    uploadAbortController?.abort();
+    const controller = new AbortController();
+    uploadAbortController = controller;
+    try {
+        const contextToken = runtime?.contextToken.value ?? '';
+        const formData = new FormData();
+        formData.append('file', file);
+        formData.append('field', effectiveFieldPath.value);
+        if (contextToken) {
+            formData.append('contextToken', contextToken);
+        }
+        const bot = runtime?.botDetection;
+        const needsBotClearance =
+            bot?.enabled.value === true && bot.endpointMode('uploads') === 'clearance';
+        const botClearance = needsBotClearance
+            ? runtime?.getBotClearance
+                ? await runtime.getBotClearance('uploads')
+                : bot
+                  ? await bot.getClearance()
+                  : null
+            : runtime?.getBotClearance && !bot
+              ? await runtime.getBotClearance('uploads')
+              : null;
+        const res = await formFetch<{ token?: string }>(endpoint, {
+            method: 'POST',
+            contextToken: contextToken || undefined,
+            botClearance,
+            body: formData,
+            signal: controller.signal,
+        });
+        return typeof res?.token === 'string' && res.token.length > 0 ? res.token : null;
+    } finally {
+        if (uploadAbortController === controller) {
+            uploadAbortController = null;
+        }
+    }
+}
+
 async function submitSelectedFile(file: File): Promise<void> {
     if (
-        props.maxFileSize !== undefined &&
-        props.maxFileSize > 0 &&
-        file.size > props.maxFileSize
+        effectiveMaxFileSize.value !== undefined &&
+        effectiveMaxFileSize.value > 0 &&
+        file.size > effectiveMaxFileSize.value
     ) {
         actionError.value = 'Selected file exceeds the maximum allowed file size.';
         localAnnouncement.value = actionError.value;
@@ -300,7 +517,7 @@ async function submitSelectedFile(file: File): Promise<void> {
     localAnnouncement.value = 'Uploading photo…';
     emit('capture', file);
 
-    if (!props.uploadFile) {
+    if (!props.uploadFile && !uploadEndpoint.value) {
         shotsCount.value += 1;
         revokePreviewUrl();
         capturedBlob.value = null;
@@ -310,7 +527,10 @@ async function submitSelectedFile(file: File): Promise<void> {
     }
 
     try {
-        const token = await props.uploadFile(file);
+        const token = await uploadCapturedFile(file);
+        if (isUnmounted) {
+            return;
+        }
         if (token) {
             if (isMultiple.value) {
                 const current = Array.isArray(props.modelValue)
@@ -329,6 +549,9 @@ async function submitSelectedFile(file: File): Promise<void> {
         media.stop({ nextState: 'idle' });
         localAnnouncement.value = 'Photo uploaded.';
     } catch (err) {
+        if (isUnmounted || isAbortError(err)) {
+            return;
+        }
         actionError.value =
             err instanceof Error && err.message.trim().length > 0
                 ? err.message
@@ -340,10 +563,10 @@ async function submitSelectedFile(file: File): Promise<void> {
 
 async function handleUseCaptured(): Promise<void> {
     const blob = capturedBlob.value;
-    if (!blob || props.disabled) {
+    if (!blob || effectiveDisabled.value) {
         return;
     }
-    const filename = buildCaptureFilename(props.fieldPath, capturedMime.value);
+    const filename = buildCaptureFilename(effectiveFieldPath.value, capturedMime.value);
     const file = new File([blob], filename, { type: capturedMime.value });
     await submitSelectedFile(file);
 }
@@ -369,29 +592,39 @@ function triggerGalleryPicker(): void {
 }
 
 onBeforeUnmount(() => {
+    isUnmounted = true;
+    uploadAbortController?.abort();
+    uploadAbortController = null;
     revokePreviewUrl();
     media.dispose();
 });
 </script>
 
 <template>
-    <FormClientOnly :loading-label="`Loading ${props.label} capture…`">
-        <div
-            data-slot="camera-capture"
-            :data-state="media.state.value"
-            class="space-y-3 rounded-[var(--radius-fb-card)] border border-fb-border bg-fb-surface p-4 text-fb-foreground"
-        >
-            <div class="flex flex-wrap items-center justify-between gap-2">
-                <p class="text-sm font-medium text-fb-foreground">
-                    {{ props.label }}
-                </p>
-                <span
-                    v-if="isMultiple"
-                    class="rounded-[var(--radius-fb-input)] bg-fb-surface-muted px-2 py-0.5 text-xs text-fb-muted tabular-nums"
+    <OptionalFieldWrapper>
+        <template #default="{ describedBy }">
+            <FormClientOnly :loading-label="`Loading ${effectiveLabel} capture…`">
+                <div
+                    ref="captureRootEl"
+                    data-slot="camera-capture"
+                    :data-state="media.state.value"
+                    :aria-describedby="describedBy"
+                    class="space-y-3 rounded-[var(--radius-fb-card)] border border-fb-border bg-fb-surface p-4 text-fb-foreground"
                 >
-                    {{ shotsCount }} / {{ maxShots }}
-                </span>
-            </div>
+                    <div
+                        v-if="!props.field || isMultiple"
+                        class="flex flex-wrap items-center justify-between gap-2"
+                    >
+                        <p v-if="!props.field" class="text-sm font-medium text-fb-foreground">
+                            {{ effectiveLabel }}
+                        </p>
+                        <span
+                            v-if="isMultiple"
+                            class="rounded-[var(--radius-fb-input)] bg-fb-surface-muted px-2 py-0.5 text-xs text-fb-muted tabular-nums"
+                        >
+                            {{ shotsCount }} / {{ maxShots }}
+                        </span>
+                    </div>
 
             <div class="sr-only" role="status" aria-live="polite" aria-atomic="true">
                 {{ liveAnnouncement }}
@@ -416,7 +649,8 @@ onBeforeUnmount(() => {
             <div v-if="media.state.value === 'idle'" class="flex flex-wrap items-center gap-2">
                 <button
                     type="button"
-                    :disabled="props.disabled || !canCaptureMore"
+                    data-state-primary
+                    :disabled="effectiveDisabled || !canCaptureMore"
                     :class="
                         cn(
                             'fb-touch-target inline-flex items-center justify-center rounded-[var(--radius-fb-input)] px-4 py-2 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring disabled:cursor-not-allowed disabled:opacity-50',
@@ -430,7 +664,7 @@ onBeforeUnmount(() => {
                 <button
                     v-if="allowGalleryUpload || allowFileFallback"
                     type="button"
-                    :disabled="props.disabled || !canCaptureMore"
+                    :disabled="effectiveDisabled || !canCaptureMore"
                     :class="
                         cn(
                             'fb-touch-target inline-flex items-center justify-center rounded-[var(--radius-fb-input)] px-4 py-2 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring disabled:cursor-not-allowed disabled:opacity-50',
@@ -453,7 +687,8 @@ onBeforeUnmount(() => {
                 <div class="flex flex-wrap gap-2">
                     <button
                         type="button"
-                        :disabled="props.disabled"
+                        data-state-primary
+                        :disabled="effectiveDisabled"
                         :class="
                             cn(
                                 'fb-touch-target inline-flex items-center justify-center rounded-[var(--radius-fb-input)] px-4 py-2 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring',
@@ -507,7 +742,8 @@ onBeforeUnmount(() => {
                 <div class="flex flex-wrap items-center gap-2">
                     <button
                         type="button"
-                        :disabled="props.disabled"
+                        data-state-primary
+                        :disabled="effectiveDisabled"
                         :class="
                             cn(
                                 'fb-touch-target inline-flex items-center justify-center rounded-[var(--radius-fb-input)] px-4 py-2 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring',
@@ -519,9 +755,9 @@ onBeforeUnmount(() => {
                         Take photo
                     </button>
                     <button
-                        v-if="props.capture.allowSwitchCamera"
+                        v-if="effectiveCapture.allowSwitchCamera"
                         type="button"
-                        :disabled="props.disabled"
+                        :disabled="effectiveDisabled"
                         :class="
                             cn(
                                 'fb-touch-target inline-flex items-center justify-center rounded-[var(--radius-fb-input)] px-3 py-2 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring',
@@ -557,7 +793,8 @@ onBeforeUnmount(() => {
                 <div class="flex flex-wrap items-center gap-2">
                     <button
                         type="button"
-                        :disabled="props.disabled"
+                        data-state-primary
+                        :disabled="effectiveDisabled"
                         :class="
                             cn(
                                 'fb-touch-target inline-flex items-center justify-center rounded-[var(--radius-fb-input)] px-4 py-2 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring',
@@ -570,7 +807,7 @@ onBeforeUnmount(() => {
                     </button>
                     <button
                         type="button"
-                        :disabled="props.disabled"
+                        :disabled="effectiveDisabled"
                         :class="
                             cn(
                                 'fb-touch-target inline-flex items-center justify-center rounded-[var(--radius-fb-input)] px-4 py-2 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring',
@@ -605,7 +842,7 @@ onBeforeUnmount(() => {
                     type="file"
                     :accept="fallbackAccept"
                     :capture="media.activeFacingMode.value"
-                    :disabled="props.disabled || !canCaptureMore"
+                    :disabled="effectiveDisabled || !canCaptureMore"
                     class="block w-full rounded-[var(--radius-fb-input)] border border-fb-border bg-fb-surface px-3 py-2 text-sm text-fb-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
                     @change="handleFileInputChange"
                 />
@@ -631,9 +868,9 @@ onBeforeUnmount(() => {
                 type="file"
                 :accept="fallbackAccept"
                 :capture="media.activeFacingMode.value"
-                :disabled="props.disabled || !canCaptureMore"
-                class="sr-only"
-                tabindex="-1"
+                :disabled="effectiveDisabled || !canCaptureMore"
+                hidden
+                aria-hidden="true"
                 @change="handleFileInputChange"
             />
 
@@ -643,18 +880,20 @@ onBeforeUnmount(() => {
                 ref="galleryInputEl"
                 type="file"
                 :accept="fallbackAccept"
-                :disabled="props.disabled || !canCaptureMore"
-                class="sr-only"
-                tabindex="-1"
+                :disabled="effectiveDisabled || !canCaptureMore"
+                hidden
+                aria-hidden="true"
                 @change="handleFileInputChange"
             />
 
             <p
-                v-if="props.capture.transcriptPath"
+                v-if="effectiveCapture.transcriptPath"
                 class="text-xs text-fb-muted"
             >
                 Provide a description in the linked transcript field if needed.
             </p>
-        </div>
-    </FormClientOnly>
+                </div>
+            </FormClientOnly>
+        </template>
+    </OptionalFieldWrapper>
 </template>

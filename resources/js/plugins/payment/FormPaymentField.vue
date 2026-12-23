@@ -1,23 +1,28 @@
-<script setup lang="ts">
-import { computed, onBeforeUnmount, useTemplateRef, watch } from 'vue';
-import FormClientOnly from '../../components/core/FormClientOnly.vue';
-import FieldWrapper from '../../components/fields/shared/FieldWrapper.vue';
-import { useOptionalFormRuntime } from '../../composables/context';
-import type { PaymentConfig, PaymentFieldValue } from '../../types/fields-additional';
-import type { FieldComponentProps, FieldSchema } from '../../types/schema';
-import {
-    usePaymentField,
-    type RegisterSubmitInterceptorFn,
-    type StripeLoadFn,
+<script lang="ts">
+import type { PaymentFieldValue } from '../../types/fields-additional';
+import type { FieldComponentProps } from '../../types/schema';
+import type {
+    RegisterSubmitInterceptorFn,
+    StripeLoadFn,
 } from './usePaymentField';
 
-interface PaymentFieldComponentProps extends FieldComponentProps<PaymentFieldValue> {
+export interface PaymentFieldComponentProps extends FieldComponentProps<PaymentFieldValue> {
     loadStripeFn?: StripeLoadFn;
     fetchImpl?: typeof fetch;
     getBotClearance?: () => Promise<string | null | undefined>;
     validateBeforePayment?: () => Promise<boolean>;
     registerSubmitInterceptor?: RegisterSubmitInterceptorFn;
 }
+</script>
+
+<script setup lang="ts">
+import { computed, onBeforeUnmount, useTemplateRef, watch } from 'vue';
+import FormClientOnly from '../../components/core/FormClientOnly.vue';
+import FieldWrapper from '../../components/fields/shared/FieldWrapper.vue';
+import { useOptionalFormRuntime } from '../../composables/context';
+import type { PaymentConfig } from '../../types/fields-additional';
+import type { FieldSchema } from '../../types/schema';
+import { usePaymentField } from './usePaymentField';
 
 const props = defineProps<PaymentFieldComponentProps>();
 
@@ -57,6 +62,7 @@ const mountRef = useTemplateRef<HTMLElement>('paymentMountEl');
 const payment = usePaymentField({
     fieldPath: props.field.path,
     config: () => config.value,
+    modelValue: () => props.modelValue,
     loadStripeFn: props.loadStripeFn,
     fetchImpl: props.fetchImpl,
     getBotClearance: props.getBotClearance,

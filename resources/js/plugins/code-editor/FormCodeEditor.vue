@@ -1,24 +1,31 @@
+<script lang="ts">
+import type { FieldComponentProps } from '../../types/schema';
+import type { CodeMirrorLoader } from './useCodeEditor';
+
+export type CodeModelValue = string | Record<string, unknown> | unknown[] | null;
+
+export interface CodeEditorComponentProps extends FieldComponentProps<CodeModelValue> {
+    loadCodeMirror?: CodeMirrorLoader;
+}
+</script>
+
 <script setup lang="ts">
 import {
     computed,
     onBeforeUnmount,
     onMounted,
+    onUpdated,
     shallowRef,
     useTemplateRef,
     watch,
+    watchPostEffect,
 } from 'vue';
 import FieldWrapper from '../../components/fields/shared/FieldWrapper.vue';
 import { useOptionalFormRuntime } from '../../composables/context';
 import { cn } from '../../engine/cn';
 import type { CodeEditorConfig } from '../../types/fields-additional';
-import type { FieldComponentProps, FieldSchema } from '../../types/schema';
-import { useCodeEditor, type CodeMirrorLoader } from './useCodeEditor';
-
-type CodeModelValue = string | Record<string, unknown> | unknown[] | null;
-
-interface CodeEditorComponentProps extends FieldComponentProps<CodeModelValue> {
-    loadCodeMirror?: CodeMirrorLoader;
-}
+import type { FieldSchema } from '../../types/schema';
+import { useCodeEditor } from './useCodeEditor';
 
 const props = defineProps<CodeEditorComponentProps>();
 
@@ -67,7 +74,22 @@ const escapeHintId = computed(() => `${props.id}-escape-hint`);
 const diagnosticsId = computed(() => `${props.id}-diagnostics`);
 const hasMountedOnce = shallowRef(false);
 const localText = shallowRef(serializeIncomingValue(props.modelValue));
+const codeEditorRootRef = useTemplateRef<HTMLElement>('codeEditorRootEl');
 const editorHostRef = useTemplateRef<HTMLElement>('editorHostEl');
+
+function buildCodeDescribedBy(wrapperDesc: string | undefined): string | undefined {
+    const ids: string[] = [];
+    if (wrapperDesc) {
+        ids.push(wrapperDesc);
+    }
+    if (config.value.indentWithTab) {
+        ids.push(escapeHintId.value);
+    }
+    if (editor.displayedDiagnostics.value.length > 0) {
+        ids.push(diagnosticsId.value);
+    }
+    return ids.length > 0 ? ids.join(' ') : undefined;
+}
 
 const editor = useCodeEditor({
     fieldPath: props.field.path,
@@ -83,22 +105,23 @@ const editor = useCodeEditor({
     readonly: () => props.readonly,
     disabled: () => props.disabled,
     ariaLabelledBy: () => labelId.value,
-    ariaDescribedBy: () => {
-        const ids: string[] = [];
-        if (config.value.indentWithTab) {
-            ids.push(escapeHintId.value);
-        }
-        if (editor.displayedDiagnostics.value.length > 0) {
-            ids.push(diagnosticsId.value);
-        }
-        return ids.length > 0 ? ids.join(' ') : undefined;
-    },
+    ariaDescribedBy: () =>
+        buildCodeDescribedBy(
+            codeEditorRootRef.value?.getAttribute('data-wrapper-described-by') ?? undefined,
+        ),
     ariaInvalid: () => props.errors.length > 0,
     ariaRequired: () => props.required,
     loadCodeMirror: props.loadCodeMirror,
     onChange: (next) => {
         localText.value = next;
         emit('update:modelValue', next);
+    },
+    onBlur: () => {
+        const evt =
+            typeof FocusEvent !== 'undefined'
+                ? new FocusEvent('blur')
+                : (new Event('blur') as FocusEvent);
+        emit('blur', evt);
     },
 });
 
@@ -120,6 +143,30 @@ const dataState = computed<string>(() => {
 const hasErrorDiagnostic = computed<boolean>(() =>
     editor.displayedDiagnostics.value.some((d) => d.severity === 'error'),
 );
+
+function syncCodeMirrorAria(): void {
+    if (!editor.isEnhanced.value) {
+        return;
+    }
+    const fallbackEl = editorHostRef.value?.querySelector<HTMLElement>('.cm-content') ?? null;
+    editor.syncAriaAttributes(fallbackEl);
+}
+
+watchPostEffect(() => {
+    void editor.view.value;
+    void editor.isEnhanced.value;
+    void props.errors.length;
+    void props.required;
+    void props.warnings;
+    void props.field.hint;
+    void config.value.indentWithTab;
+    void editor.displayedDiagnostics.value;
+    syncCodeMirrorAria();
+});
+
+onUpdated(() => {
+    syncCodeMirrorAria();
+});
 
 watch(
     () => props.modelValue,
@@ -165,6 +212,7 @@ function handleTextareaPaste(event: ClipboardEvent): void {
 
 function handleTextareaBlur(event: FocusEvent): void {
     editor.flushPendingChange();
+    editor.lintValue(localText.value);
     emit('blur', event);
 }
 
@@ -193,14 +241,21 @@ defineExpose({
                 class="border-fb-border-subtle bg-fb-surface-muted text-fb-foreground overflow-x-auto rounded-[var(--radius-fb-input)] border p-3 font-mono text-xs"
             ><code>{{ localText || (field.emptyDisplay ?? '—') }}</code></pre>
 
-            <div v-else class="w-full space-y-1.5" data-slot="code-editor" :data-state="dataState">
+            <div
+                v-else
+                ref="codeEditorRootEl"
+                class="w-full space-y-1.5"
+                data-slot="code-editor"
+                :data-state="dataState"
+                :data-wrapper-described-by="describedBy"
+            >
                 <!-- CodeMirror mount container (populated when peer installed or injected) -->
                 <div
                     v-show="editor.isEnhanced.value"
                     ref="editorHostEl"
                     data-slot="code-editor-cm-host"
                     :style="minHeightStyle"
-                    class="border-fb-border bg-fb-surface overflow-auto rounded-[var(--radius-fb-input)] border text-sm"
+                    class="border-fb-border bg-fb-surface focus-within:ring-fb-ring overflow-auto rounded-[var(--radius-fb-input)] border text-sm focus-within:ring-2"
                 />
 
                 <!-- SSR-safe and zero-dep textarea fallback -->
@@ -266,7 +321,8 @@ defineExpose({
                 <div
                     v-if="editor.displayedDiagnostics.value.length > 0"
                     :id="diagnosticsId"
-                    :role="hasErrorDiagnostic ? 'alert' : 'status'"
+                    role="status"
+                    aria-live="polite"
                     data-slot="code-editor-diagnostics"
                     :class="
                         cn(

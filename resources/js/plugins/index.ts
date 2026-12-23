@@ -1,6 +1,5 @@
 import type { Component } from 'vue';
 import { addressPluginComponents } from './address';
-import { annotatorPluginComponents } from './annotator';
 import { codeEditorPluginComponents } from './code-editor';
 import { inputPluginComponents } from './inputs';
 import { locationPluginComponents } from './location';
@@ -277,7 +276,6 @@ export const pluginFieldComponents = {
     ...codeEditorPluginComponents,
     ...recurrencePluginComponents,
     ...mediaCapturePluginComponents,
-    ...annotatorPluginComponents,
     'rich-text': RichTextField,
     markdown: MarkdownEditorField,
     signature: SignatureField,
