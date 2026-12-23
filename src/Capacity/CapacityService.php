@@ -260,7 +260,9 @@ final class CapacityService
                     );
                 }
 
-                $waitlisted[] = $store->waitlist($pool, $val, $qty, $claimant);
+                $waitlisted[] = $store instanceof DatabaseCapacityStore
+                    ? $store->waitlist($pool, $val, $qty, $claimant, $maxWaitlist)
+                    : $store->waitlist($pool, $val, $qty, $claimant);
             }
         }
 
@@ -270,9 +272,14 @@ final class CapacityService
         ];
     }
 
-    public function releaseExpiredHolds(?PoolKey $pool = null): int
+    public function releaseExpiredHolds(?PoolKey $pool = null, ?string $tenantId = null): int
     {
-        return $this->store()->releaseExpiredHolds($pool);
+        $store = $this->store();
+        if ($store instanceof DatabaseCapacityStore) {
+            return $store->releaseExpiredHolds($pool, $tenantId);
+        }
+
+        return $store->releaseExpiredHolds($pool);
     }
 
     public function showRemainingBelow(?AbstractOptionField $field = null): int

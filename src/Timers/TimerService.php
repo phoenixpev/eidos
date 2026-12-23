@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Eidos\Forms\Timers;
 
 use Carbon\CarbonImmutable;
+use Eidos\Forms\Contracts\ContainerContract;
+use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Events\TimedStepCommitted;
 use Eidos\Forms\Events\TimerExpired;
 use Eidos\Forms\Events\TimerExtended;
@@ -12,9 +14,15 @@ use Eidos\Forms\Events\TimerPaused;
 use Eidos\Forms\Events\TimerResumed;
 use Eidos\Forms\Events\TimerStarted;
 use Eidos\Forms\Exceptions\FormBuilderException;
+use Eidos\Forms\FormBuilderRegistry;
+use Eidos\Forms\Layouts\Step;
 use Eidos\Forms\Support\FormErrorCode;
+use Eidos\Forms\Support\PathResolver;
 use Eidos\Forms\Timers\Models\FormTimedSession;
+use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\DB;
 
 final class TimerService
 {
@@ -41,6 +49,7 @@ final class TimerService
         ?string $quizAttemptId = null,
         ?CarbonImmutable $availableUntil = null,
         ?CarbonImmutable $parentDeadlineAt = null,
+        ?TimerConfig $parentConfig = null,
     ): FormTimedSession {
         $now = CarbonImmutable::now('UTC');
 
@@ -71,8 +80,9 @@ final class TimerService
 
         $effectiveMultiplier = max(1.0, $multiplier);
         if ($adjustMultiplier !== null) {
-            if ($timerConfig instanceof TimerConfig && $timerConfig->adjustable !== null) {
-                if ($adjustMultiplier < 1.0 || $adjustMultiplier > $timerConfig->adjustable->maxMultiplier) {
+            $adjustable = $timerConfig->adjustable ?? $parentConfig?->adjustable;
+            if ($adjustable !== null) {
+                if ($adjustMultiplier < 1.0 || $adjustMultiplier > $adjustable->maxMultiplier) {
                     throw new FormBuilderException(
                         message: 'Requested timer multiplier exceeds the allowed maximum.',
                         errorCode: FormErrorCode::ValidationFailed->value,
@@ -99,32 +109,69 @@ final class TimerService
         }
 
         if ($existing !== null) {
-            $existing->duration_seconds = $durationSeconds;
-            $existing->multiplier = $effectiveMultiplier;
-            $existing->status = TimerStatus::Running->value;
-            $existing->started_at = $now;
-            $existing->deadline_at = $deadline;
-            $existing->save();
-            $session = $existing;
+            $updated = FormTimedSession::query()
+                ->whereKey($existing->id)
+                ->where('status', TimerStatus::Pending->value)
+                ->update([
+                    'duration_seconds' => $durationSeconds,
+                    'multiplier' => $effectiveMultiplier,
+                    'status' => TimerStatus::Running->value,
+                    'started_at' => $now->toDateTimeString(),
+                    'deadline_at' => $deadline->toDateTimeString(),
+                    'updated_at' => $now->toDateTimeString(),
+                ]);
+
+            $session = FormTimedSession::query()->whereKey($existing->id)->first() ?? $existing;
+            if ($updated !== 1) {
+                if ($session->status === TimerStatus::Expired->value) {
+                    throw new FormBuilderException(
+                        message: 'This timer has already expired.',
+                        errorCode: FormErrorCode::AlreadyExpired->value,
+                        statusCode: 409,
+                    );
+                }
+
+                return $session;
+            }
         } else {
-            $session = FormTimedSession::query()->create([
-                'scope_hash' => $scopeHash,
-                'tenant_id' => $tenantId,
-                'form_key' => $formKey,
-                'form_version' => $formVersion,
-                'session_ref' => $sessionRef,
-                'run_key' => $runKey,
-                'scope' => $scope,
-                'quiz_attempt_id' => $quizAttemptId,
-                'duration_seconds' => $durationSeconds,
-                'multiplier' => $effectiveMultiplier,
-                'status' => TimerStatus::Running->value,
-                'started_at' => $now,
-                'deadline_at' => $deadline,
-                'paused_seconds' => 0,
-                'pause_count' => 0,
-                'extensions_used' => 0,
-            ]);
+            try {
+                $session = FormTimedSession::query()->create([
+                    'scope_hash' => $scopeHash,
+                    'tenant_id' => $tenantId,
+                    'form_key' => $formKey,
+                    'form_version' => $formVersion,
+                    'session_ref' => $sessionRef,
+                    'run_key' => $runKey,
+                    'scope' => $scope,
+                    'quiz_attempt_id' => $quizAttemptId,
+                    'duration_seconds' => $durationSeconds,
+                    'multiplier' => $effectiveMultiplier,
+                    'status' => TimerStatus::Running->value,
+                    'started_at' => $now,
+                    'deadline_at' => $deadline,
+                    'paused_seconds' => 0,
+                    'pause_count' => 0,
+                    'extensions_used' => 0,
+                ]);
+            } catch (QueryException $exception) {
+                if ($this->isUniqueConstraintViolation($exception)) {
+                    $raced = FormTimedSession::query()->where('scope_hash', $scopeHash)->first();
+                    if ($raced !== null) {
+                        if ($raced->status === TimerStatus::Expired->value) {
+                            throw new FormBuilderException(
+                                message: 'This timer has already expired.',
+                                errorCode: FormErrorCode::AlreadyExpired->value,
+                                statusCode: 409,
+                                previous: $exception,
+                            );
+                        }
+
+                        return $raced;
+                    }
+                }
+
+                throw $exception;
+            }
         }
 
         $this->dispatchEvent(new TimerStarted(
@@ -142,45 +189,81 @@ final class TimerService
 
     public function pause(FormTimedSession $session, TimerConfig $timerConfig): FormTimedSession
     {
-        if ($session->status !== TimerStatus::Running->value) {
-            throw new FormBuilderException(
-                message: 'Timer is not currently running.',
-                errorCode: FormErrorCode::NotRunning->value,
-                statusCode: 409,
-            );
-        }
-
-        if (! $timerConfig->pausable->enabled || $session->pause_count >= $timerConfig->pausable->maxPauses) {
-            throw new FormBuilderException(
-                message: 'Timer pause limit reached.',
-                errorCode: FormErrorCode::PauseLimit->value,
-                statusCode: 409,
-            );
-        }
-
-        if ($session->paused_seconds >= $timerConfig->pausable->maxTotalSeconds) {
-            throw new FormBuilderException(
-                message: 'Timer pause budget is exhausted.',
-                errorCode: FormErrorCode::PauseBudgetExhausted->value,
-                statusCode: 409,
-            );
-        }
-
         $now = CarbonImmutable::now('UTC');
-        $session->status = TimerStatus::Paused->value;
-        $session->paused_at = $now;
-        $session->pause_count += 1;
-        $session->save();
+
+        /** @var array{session: FormTimedSession, expired: bool, didExpire: bool} $outcome */
+        $outcome = DB::transaction(function () use ($session, $timerConfig, $now): array {
+            $locked = FormTimedSession::query()
+                ->whereKey($session->id)
+                ->lockForUpdate()
+                ->first();
+
+            if ($locked === null || $locked->status !== TimerStatus::Running->value) {
+                throw new FormBuilderException(
+                    message: 'Timer is not currently running.',
+                    errorCode: FormErrorCode::NotRunning->value,
+                    statusCode: 409,
+                );
+            }
+
+            if ($locked->deadline_at !== null && $now->greaterThan($locked->deadline_at->addSeconds($timerConfig->graceSeconds()))) {
+                $didExpire = $this->markExpired($locked, $now, dispatchEvent: false);
+
+                return ['session' => $locked, 'expired' => true, 'didExpire' => $didExpire];
+            }
+
+            if (! $timerConfig->pausable->enabled || $locked->pause_count >= $timerConfig->pausable->maxPauses) {
+                throw new FormBuilderException(
+                    message: 'Timer pause limit reached.',
+                    errorCode: FormErrorCode::PauseLimit->value,
+                    statusCode: 409,
+                );
+            }
+
+            if ($locked->paused_seconds >= $timerConfig->pausable->maxTotalSeconds) {
+                throw new FormBuilderException(
+                    message: 'Timer pause budget is exhausted.',
+                    errorCode: FormErrorCode::PauseBudgetExhausted->value,
+                    statusCode: 409,
+                );
+            }
+
+            $locked->status = TimerStatus::Paused->value;
+            $locked->paused_at = $now;
+            $locked->pause_count += 1;
+            $locked->save();
+
+            return ['session' => $locked, 'expired' => false, 'didExpire' => false];
+        });
+
+        $updated = $outcome['session'];
+        if ($outcome['expired']) {
+            if ($outcome['didExpire']) {
+                $this->dispatchEvent(new TimerExpired(
+                    timerId: $updated->id,
+                    formKey: $updated->form_key,
+                    scope: $updated->scope,
+                    expiredAt: $now->toIso8601String(),
+                    tenantId: $updated->tenant_id,
+                ));
+            }
+
+            throw new FormBuilderException(
+                message: 'Timer has already expired.',
+                errorCode: FormErrorCode::TimerExpired->value,
+                statusCode: 409,
+            );
+        }
 
         $this->dispatchEvent(new TimerPaused(
-            timerId: $session->id,
-            formKey: $session->form_key,
-            scope: $session->scope,
-            pauseCount: $session->pause_count,
-            tenantId: $session->tenant_id,
+            timerId: $updated->id,
+            formKey: $updated->form_key,
+            scope: $updated->scope,
+            pauseCount: $updated->pause_count,
+            tenantId: $updated->tenant_id,
         ));
 
-        return $session;
+        return $updated;
     }
 
     public function resume(
@@ -188,20 +271,51 @@ final class TimerService
         TimerConfig $timerConfig,
         ?CarbonImmutable $availableUntil = null,
     ): FormTimedSession {
-        if ($session->status !== TimerStatus::Paused->value || $session->paused_at === null) {
-            throw new FormBuilderException(
-                message: 'Timer is not currently paused.',
-                errorCode: FormErrorCode::NotPaused->value,
-                statusCode: 409,
-            );
-        }
+        $now = CarbonImmutable::now('UTC');
 
-        $remainingBudget = max(0, $timerConfig->pausable->maxTotalSeconds - $session->paused_seconds);
-        if ($remainingBudget === 0) {
-            $session->status = TimerStatus::Running->value;
-            $session->paused_at = null;
-            $session->save();
+        /** @var array{session: FormTimedSession, budgetExhausted: bool} $outcome */
+        $outcome = DB::transaction(function () use ($session, $timerConfig, $availableUntil, $now): array {
+            $locked = FormTimedSession::query()
+                ->whereKey($session->id)
+                ->lockForUpdate()
+                ->first();
 
+            if ($locked === null || $locked->status !== TimerStatus::Paused->value || $locked->paused_at === null) {
+                throw new FormBuilderException(
+                    message: 'Timer is not currently paused.',
+                    errorCode: FormErrorCode::NotPaused->value,
+                    statusCode: 409,
+                );
+            }
+
+            $remainingBudget = max(0, $timerConfig->pausable->maxTotalSeconds - $locked->paused_seconds);
+            if ($remainingBudget === 0) {
+                $locked->status = TimerStatus::Running->value;
+                $locked->paused_at = null;
+                $locked->save();
+
+                return ['session' => $locked, 'budgetExhausted' => true];
+            }
+
+            $elapsed = max(0, (int) $locked->paused_at->diffInSeconds($now));
+            $appliedPause = min($elapsed, $remainingBudget);
+
+            $locked->paused_seconds += $appliedPause;
+            if ($locked->deadline_at !== null) {
+                $newDeadline = $locked->deadline_at->addSeconds($appliedPause);
+                if ($availableUntil !== null && $newDeadline->greaterThan($availableUntil)) {
+                    $newDeadline = $availableUntil;
+                }
+                $locked->deadline_at = $newDeadline;
+            }
+            $locked->paused_at = null;
+            $locked->status = TimerStatus::Running->value;
+            $locked->save();
+
+            return ['session' => $locked, 'budgetExhausted' => false];
+        });
+
+        if ($outcome['budgetExhausted']) {
             throw new FormBuilderException(
                 message: 'Timer pause budget is exhausted.',
                 errorCode: FormErrorCode::PauseBudgetExhausted->value,
@@ -209,32 +323,17 @@ final class TimerService
             );
         }
 
-        $now = CarbonImmutable::now('UTC');
-        $elapsed = max(0, (int) $session->paused_at->diffInSeconds($now));
-        $appliedPause = min($elapsed, $remainingBudget);
-
-        $session->paused_seconds += $appliedPause;
-        if ($session->deadline_at !== null) {
-            $newDeadline = $session->deadline_at->addSeconds($appliedPause);
-            if ($availableUntil !== null && $newDeadline->greaterThan($availableUntil)) {
-                $newDeadline = $availableUntil;
-            }
-            $session->deadline_at = $newDeadline;
-        }
-        $session->paused_at = null;
-        $session->status = TimerStatus::Running->value;
-        $session->save();
-
+        $updated = $outcome['session'];
         $this->dispatchEvent(new TimerResumed(
-            timerId: $session->id,
-            formKey: $session->form_key,
-            scope: $session->scope,
-            pausedSeconds: $session->paused_seconds,
-            deadlineAt: $session->deadline_at?->toIso8601String(),
-            tenantId: $session->tenant_id,
+            timerId: $updated->id,
+            formKey: $updated->form_key,
+            scope: $updated->scope,
+            pausedSeconds: $updated->paused_seconds,
+            deadlineAt: $updated->deadline_at?->toIso8601String(),
+            tenantId: $updated->tenant_id,
         ));
 
-        return $session;
+        return $updated;
     }
 
     public function extend(
@@ -243,53 +342,91 @@ final class TimerService
         ?CarbonImmutable $availableUntil = null,
     ): FormTimedSession {
         $now = CarbonImmutable::now('UTC');
-        if ($session->status === TimerStatus::Expired->value || $session->status === TimerStatus::Submitted->value) {
+
+        /** @var array{session: FormTimedSession, expired: bool, didExpire: bool, addedSeconds: int, deadlineAt: string} $outcome */
+        $outcome = DB::transaction(function () use ($session, $timerConfig, $availableUntil, $now): array {
+            $locked = FormTimedSession::query()
+                ->whereKey($session->id)
+                ->lockForUpdate()
+                ->first();
+
+            if ($locked === null || $locked->status === TimerStatus::Expired->value || $locked->status === TimerStatus::Submitted->value) {
+                throw new FormBuilderException(
+                    message: 'Timer has already expired.',
+                    errorCode: FormErrorCode::TimerExpired->value,
+                    statusCode: 409,
+                );
+            }
+
+            if ($locked->deadline_at !== null && $now->greaterThan($locked->deadline_at->addSeconds($timerConfig->graceSeconds()))) {
+                $didExpire = $this->markExpired($locked, $now, dispatchEvent: false);
+
+                return [
+                    'session' => $locked,
+                    'expired' => true,
+                    'didExpire' => $didExpire,
+                    'addedSeconds' => 0,
+                    'deadlineAt' => '',
+                ];
+            }
+
+            if ($timerConfig->extendable === null || $locked->extensions_used >= $timerConfig->extendable->times) {
+                throw new FormBuilderException(
+                    message: 'No timer extensions remaining.',
+                    errorCode: FormErrorCode::ExtensionsExhausted->value,
+                    statusCode: 409,
+                );
+            }
+
+            $addedSeconds = $timerConfig->extendable->seconds;
+            $newDeadline = ($locked->deadline_at ?? $now)->addSeconds($addedSeconds);
+            if ($availableUntil !== null && $newDeadline->greaterThan($availableUntil)) {
+                $newDeadline = $availableUntil;
+            }
+
+            $locked->extensions_used += 1;
+            $locked->deadline_at = $newDeadline;
+            $locked->save();
+
+            return [
+                'session' => $locked,
+                'expired' => false,
+                'didExpire' => false,
+                'addedSeconds' => $addedSeconds,
+                'deadlineAt' => $newDeadline->toIso8601String(),
+            ];
+        });
+
+        $updated = $outcome['session'];
+        if ($outcome['expired']) {
+            if ($outcome['didExpire']) {
+                $this->dispatchEvent(new TimerExpired(
+                    timerId: $updated->id,
+                    formKey: $updated->form_key,
+                    scope: $updated->scope,
+                    expiredAt: $now->toIso8601String(),
+                    tenantId: $updated->tenant_id,
+                ));
+            }
+
             throw new FormBuilderException(
                 message: 'Timer has already expired.',
                 errorCode: FormErrorCode::TimerExpired->value,
                 statusCode: 409,
             );
         }
-
-        if ($session->deadline_at !== null && $now->greaterThan($session->deadline_at->addSeconds($timerConfig->graceSeconds()))) {
-            $this->markExpired($session, $now);
-
-            throw new FormBuilderException(
-                message: 'Timer has already expired.',
-                errorCode: FormErrorCode::TimerExpired->value,
-                statusCode: 409,
-            );
-        }
-
-        if ($timerConfig->extendable === null || $session->extensions_used >= $timerConfig->extendable->times) {
-            throw new FormBuilderException(
-                message: 'No timer extensions remaining.',
-                errorCode: FormErrorCode::ExtensionsExhausted->value,
-                statusCode: 409,
-            );
-        }
-
-        $addedSeconds = $timerConfig->extendable->seconds;
-        $newDeadline = ($session->deadline_at ?? $now)->addSeconds($addedSeconds);
-        if ($availableUntil !== null && $newDeadline->greaterThan($availableUntil)) {
-            $newDeadline = $availableUntil;
-        }
-
-        $session->extensions_used += 1;
-        $session->deadline_at = $newDeadline;
-        $session->save();
 
         $this->dispatchEvent(new TimerExtended(
-            timerId: $session->id,
-            formKey: $session->form_key,
-            scope: $session->scope,
-            extensionsUsed: $session->extensions_used,
-            addedSeconds: $addedSeconds,
-            deadlineAt: $newDeadline->toIso8601String(),
-            tenantId: $session->tenant_id,
+            timerId: $updated->id,
+            formKey: $updated->form_key,
+            scope: $updated->scope,
+            extensionsUsed: $updated->extensions_used,
+            addedSeconds: $outcome['addedSeconds'],
+            deadlineAt: $outcome['deadlineAt'],
+            tenantId: $updated->tenant_id,
         ));
 
-        return $session;
+        return $updated;
     }
 
     /**
@@ -454,58 +591,102 @@ final class TimerService
         $committed = $session->committed_values;
 
         foreach ($stepFields as $field) {
-            if (is_array($committed) && array_key_exists($field, $committed)) {
-                $values[$field] = $committed[$field];
-            } elseif (is_array($autosaveSnapshot) && array_key_exists($field, $autosaveSnapshot)) {
-                $values[$field] = $autosaveSnapshot[$field];
+            if (is_array($committed) && PathResolver::exists($committed, $field)) {
+                PathResolver::set($values, $field, PathResolver::get($committed, $field));
+            } elseif (is_array($autosaveSnapshot) && PathResolver::exists($autosaveSnapshot, $field)) {
+                PathResolver::set($values, $field, PathResolver::get($autosaveSnapshot, $field));
             } else {
-                $values[$field] = null;
+                PathResolver::set($values, $field, null);
             }
         }
 
         return $values;
     }
 
-    public function expireOverdueTimers(?int $graceSeconds = null, ?string $formKey = null, ?string $sessionRef = null): int
-    {
+    public function expireOverdueTimers(
+        ?int $graceSeconds = null,
+        ?string $formKey = null,
+        ?string $sessionRef = null,
+        ?string $tenantId = null,
+    ): int {
         $now = CarbonImmutable::now('UTC');
-        $effectiveGrace = $graceSeconds ?? $this->defaultGraceSeconds();
-        $cutoff = $now->subSeconds(max(0, $effectiveGrace));
+        $defaultGrace = $graceSeconds ?? $this->defaultGraceSeconds();
+        // When resolving per-form grace, filter against $now (minimum grace 0s) and evaluate each session precisely.
+        $sqlCutoff = $graceSeconds !== null
+            ? $now->subSeconds(max(0, $graceSeconds))
+            : $now;
 
-        $query = FormTimedSession::query()
-            ->where('status', TimerStatus::Running->value)
-            ->whereNotNull('deadline_at')
-            ->where('deadline_at', '<=', $cutoff->toDateTimeString());
-
-        if ($formKey !== null) {
-            $query->where('form_key', $formKey);
-        }
-
-        if ($sessionRef !== null) {
-            $query->where('session_ref', $sessionRef);
-        }
-
-        $rows = $query->get();
+        $batchSize = 200;
+        $maxBatches = 25;
         $expired = 0;
+        $lastId = null;
+        /** @var array<string, int> $formGraceCache */
+        $formGraceCache = [];
 
-        foreach ($rows as $session) {
-            $this->markExpired($session, $now);
-            $expired++;
+        for ($batch = 0; $batch < $maxBatches; $batch++) {
+            $query = FormTimedSession::query()
+                ->where('status', TimerStatus::Running->value)
+                ->whereNotNull('deadline_at')
+                ->where('deadline_at', '<=', $sqlCutoff->toDateTimeString())
+                ->orderBy('id')
+                ->limit($batchSize);
+
+            if ($formKey !== null) {
+                $query->where('form_key', $formKey);
+            }
+
+            if ($sessionRef !== null) {
+                $query->where('session_ref', $sessionRef);
+            }
+
+            if ($tenantId !== null) {
+                $query->where('tenant_id', $tenantId);
+            }
+
+            if ($lastId !== null) {
+                $query->where('id', '>', $lastId);
+            }
+
+            $rows = $query->get();
+            if ($rows->isEmpty()) {
+                break;
+            }
+
+            foreach ($rows as $session) {
+                $lastId = $session->id;
+
+                $effectiveGrace = $graceSeconds ?? $this->resolveSessionGraceSeconds($session, $defaultGrace, $formGraceCache);
+                if ($session->deadline_at === null || ! $now->greaterThan($session->deadline_at->addSeconds(max(0, $effectiveGrace)))) {
+                    continue;
+                }
+
+                if ($this->markExpired($session, $now)) {
+                    $expired++;
+                }
+            }
+
+            if ($rows->count() < $batchSize) {
+                break;
+            }
         }
 
         return $expired;
     }
 
-    public function toState(FormTimedSession $session, TimerConfig|StepTimerConfig $config): TimerState
-    {
+    public function toState(
+        FormTimedSession $session,
+        TimerConfig|StepTimerConfig $config,
+        ?TimerConfig $parentConfig = null,
+    ): TimerState {
         $extension = null;
         $pause = null;
-        $essential = false;
+        $essential = $config instanceof StepTimerConfig
+            ? ($config->essential ?? ($parentConfig?->essential ?? false))
+            : $config->essential;
         $onExpire = $config->onExpire;
         $graceSeconds = $config->grace ?? $this->defaultGraceSeconds();
 
         if ($config instanceof TimerConfig) {
-            $essential = $config->essential;
             $graceSeconds = $config->graceSeconds();
 
             if ($config->extendable !== null) {
@@ -550,23 +731,116 @@ final class TimerService
         $session->save();
     }
 
-    private function markExpired(FormTimedSession $session, CarbonImmutable $now): void
+    private function markExpired(FormTimedSession $session, CarbonImmutable $now, bool $dispatchEvent = true): bool
     {
         if ($session->status === TimerStatus::Expired->value) {
-            return;
+            return false;
+        }
+
+        $nowStr = $now->toDateTimeString();
+        $affected = FormTimedSession::query()
+            ->whereKey($session->id)
+            ->where('status', TimerStatus::Running->value)
+            ->update([
+                'status' => TimerStatus::Expired->value,
+                'expired_at' => $nowStr,
+                'updated_at' => $nowStr,
+            ]);
+
+        if ($affected !== 1) {
+            return false;
         }
 
         $session->status = TimerStatus::Expired->value;
         $session->expired_at = $now;
-        $session->save();
+        $session->syncOriginalAttributes(['status', 'expired_at']);
 
-        $this->dispatchEvent(new TimerExpired(
-            timerId: $session->id,
-            formKey: $session->form_key,
-            scope: $session->scope,
-            expiredAt: $now->toIso8601String(),
-            tenantId: $session->tenant_id,
-        ));
+        if ($dispatchEvent) {
+            $this->dispatchEvent(new TimerExpired(
+                timerId: $session->id,
+                formKey: $session->form_key,
+                scope: $session->scope,
+                expiredAt: $now->toIso8601String(),
+                tenantId: $session->tenant_id,
+            ));
+        }
+
+        return true;
+    }
+
+    /**
+     * @param  array<string, int>  $cache
+     */
+    private function resolveSessionGraceSeconds(FormTimedSession $session, int $defaultGrace, array &$cache): int
+    {
+        $cacheKey = $session->form_key."\0".$session->scope;
+        if (array_key_exists($cacheKey, $cache)) {
+            return $cache[$cacheKey];
+        }
+
+        $grace = $defaultGrace;
+        $container = IlluminateContainer::getInstance();
+        if ($container->bound(FormBuilderRegistry::class)) {
+            $registry = $container->make(FormBuilderRegistry::class);
+            if ($registry->hasForm($session->form_key)) {
+                try {
+                    $form = $registry->resolve($session->form_key);
+                    $formTimerConfig = $form->getConfig()->getTimerConfig();
+                    if ($formTimerConfig instanceof TimerConfig) {
+                        $grace = $formTimerConfig->graceSeconds();
+                    }
+
+                    if (str_starts_with($session->scope, 'step:')) {
+                        $stepName = substr($session->scope, 5);
+                        $stepGrace = $this->findStepGraceSeconds($form->resolvedSchema(), $stepName);
+                        if ($stepGrace !== null) {
+                            $grace = $stepGrace;
+                        }
+                    }
+                } catch (\Throwable) {
+                    $grace = $defaultGrace;
+                }
+            }
+        }
+
+        $cache[$cacheKey] = max(0, $grace);
+
+        return $cache[$cacheKey];
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
+     */
+    private function findStepGraceSeconds(array $nodes, string $stepName): ?int
+    {
+        foreach ($nodes as $node) {
+            if (! $node instanceof ContainerContract) {
+                continue;
+            }
+
+            if ($node instanceof Step && $node->getName() === $stepName) {
+                return $node->getTimeLimit()?->grace;
+            }
+
+            $nested = $this->findStepGraceSeconds($node->getChildren(), $stepName);
+            if ($nested !== null) {
+                return $nested;
+            }
+        }
+
+        return null;
+    }
+
+    private function isUniqueConstraintViolation(QueryException $exception): bool
+    {
+        $code = (string) $exception->getCode();
+        if (in_array($code, ['23000', '23505', '19'], true)) {
+            return true;
+        }
+
+        $msg = strtolower($exception->getMessage());
+
+        return str_contains($msg, 'unique constraint') || str_contains($msg, 'duplicate entry');
     }
 
     private function defaultGraceSeconds(): int
