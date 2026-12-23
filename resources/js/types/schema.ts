@@ -6,6 +6,7 @@ import type {
     FormSessionSchema,
     WarningActionMap,
 } from './access-and-safety';
+import type { FieldAiSchema } from './ai';
 import type { BotDetectionSchema } from './bot-detection';
 import type {
     CapacityFieldSpec,
@@ -34,6 +35,7 @@ import type {
     UnitNumberConfig,
 } from './fields-additional';
 import type { MaskedFieldSchema } from './privacy';
+import type { OfflineSchemaConfig } from './offline';
 import type {
     QuizFormSpec,
     QuizQuestionSpec,
@@ -42,6 +44,18 @@ import type {
 } from './quiz';
 import type { GuestResumeConfig, ReceiptEmailMeta } from './resume';
 import type { TimerFormSpec, TimerOnExpire } from './timer';
+import type {
+    AnalyticsConfig,
+    DownstreamWarningConfig,
+    ExperimentExposure,
+    FieldDownstreamWarningConfig,
+    FilterPresetsConfig,
+    FormBrandingSchema,
+    FormConflictsConfig,
+    FormPrintConfig,
+    I18nSchema,
+    TaskListSchema,
+} from './ux';
 import type {
     FileFieldScanSchema,
     TempUploadStatusResponse,
@@ -549,6 +563,11 @@ export interface FieldSchema {
     code?: CodeEditorConfig | null;
     recurrence?: RecurrenceConfig | null;
     unitNumber?: UnitNumberConfig | null;
+    // Wave 4F UX & AI additions
+    ai?: FieldAiSchema | null;
+    downstreamWarning?: FieldDownstreamWarningConfig | null;
+    withoutChangeLink?: boolean;
+    withoutAnalytics?: boolean;
 }
 
 export interface ContainerSchema {
@@ -740,6 +759,8 @@ export interface FormUiConfig {
     bulkEdit?: FormBulkEditConfig;
     conversational?: FormConversationalConfig;
     history?: FormHistoryUiConfig;
+    branding?: FormBrandingSchema | null;
+    downstreamWarning?: DownstreamWarningConfig | null;
 }
 
 export interface FormValidationConfig {
@@ -977,6 +998,15 @@ export interface FormSchema {
         endpoint?: string | null;
     }) | null;
     randomization?: Record<string, unknown> | null;
+    // Wave 4F UX, Offline & Analytics additions
+    taskList?: TaskListSchema | null;
+    i18n?: I18nSchema | null;
+    print?: FormPrintConfig | null;
+    conflicts?: FormConflictsConfig | null;
+    filterPresets?: FilterPresetsConfig | null;
+    analytics?: AnalyticsConfig | null;
+    experiments?: ExperimentExposure[];
+    offline?: OfflineSchemaConfig | null;
 }
 
 export type DeferredSubmissionStatus =

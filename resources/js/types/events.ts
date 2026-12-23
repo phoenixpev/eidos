@@ -1,9 +1,11 @@
+import type { AiEventMap } from './ai';
 import type { BotClientStatus, BotFormErrorCode } from './bot-detection';
 import type {
     CapacityHoldChangedEventPayload,
     CapacityUpdatedEventPayload,
     ExclusiveClearedEventPayload,
 } from './choice';
+import type { DevToolingEventMap } from './dev-tooling';
 import type { FieldRemaskedEventPayload, FieldRevealedEventPayload } from './privacy';
 import type { QuizCheckResult, QuizGradedEventPayload } from './quiz';
 import type { AutosaveStatusState, CrossTabMessage } from './runtime';
@@ -23,8 +25,9 @@ import type {
     TimerStartedEventPayload,
     TimerWarningEventPayload,
 } from './timer';
+import type { UxEventMap } from './ux';
 
-export interface FormBuilderEvents {
+export interface FormBuilderEvents extends UxEventMap, DevToolingEventMap, AiEventMap {
     'field-change': [payload: { path: string; value: unknown; previousValue: unknown }];
     'step-change': [payload: { from: string | null; to: string; index: number }];
     'step-early-end': [payload: { from: string; outcome: string | null; message: string | null }];
@@ -127,3 +130,4 @@ export interface FormBuilderEvents {
 }
 
 export type FormBuilderEventName = keyof FormBuilderEvents;
+export type FormEventMap = FormBuilderEvents;

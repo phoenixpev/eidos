@@ -6,8 +6,8 @@ import { fileURLToPath } from 'node:url';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, '..');
 
-const VERSION_FILE = resolve(repoRoot, 'resources/js/engine/version.ts');
-const REGISTRY_FILE = resolve(repoRoot, 'resources/js/engine/engineRegistry.ts');
+const VERSION_FILE = resolve(repoRoot, 'packages/form-builder-core/src/engine/version.ts');
+const REGISTRY_FILE = resolve(repoRoot, 'packages/form-builder-core/src/engine/engineRegistry.ts');
 const DEFAULT_OUTPUT = resolve(repoRoot, 'tests/parity/registry.json');
 
 const QUANTIFIERS = ['all', 'any', 'count', 'none'];

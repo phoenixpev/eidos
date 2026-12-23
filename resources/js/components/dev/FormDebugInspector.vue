@@ -18,7 +18,9 @@ export type InspectorTabId =
     | 'conditions'
     | 'formulas'
     | 'network'
-    | 'deprecations';
+    | 'deprecations'
+    | 'preview-as'
+    | 'graph';
 
 const TOGGLE_BASE_BOTTOM_REM = 1;
 const TOGGLE_STACK_STEP_REM = 3.25;
@@ -31,6 +33,7 @@ const activeOpenInspectorId = ref<string | null>(null);
 <script setup lang="ts">
 import {
     computed,
+    defineAsyncComponent,
     nextTick,
     onBeforeUnmount,
     onMounted,
@@ -125,7 +128,16 @@ const TABS: readonly InspectorTabMeta[] = [
     { id: 'formulas', label: 'Formulas' },
     { id: 'network', label: 'Network' },
     { id: 'deprecations', label: 'Deprecations' },
+    { id: 'preview-as', label: 'Preview as' },
+    { id: 'graph', label: 'Graph' },
 ];
+
+const LazyPreviewAsPanel = defineAsyncComponent(
+    () => import('./preview/FormDebugInspectorPreviewAs.vue'),
+);
+const LazyDependencyGraph = defineAsyncComponent(
+    () => import('./graph/FormDependencyGraph.vue'),
+);
 
 const props = withDefaults(
     defineProps<{
@@ -1486,6 +1498,32 @@ async function handleAutofill(): Promise<void> {
                             <p class="mt-0.5 text-fb-muted">{{ item.message }}</p>
                         </li>
                     </ul>
+                </div>
+
+                <!-- 7. Preview as -->
+                <div
+                    v-else-if="activeTab === 'preview-as'"
+                    :id="tabPanelId('preview-as')"
+                    role="tabpanel"
+                    :aria-labelledby="tabButtonId('preview-as')"
+                >
+                    <LazyPreviewAsPanel
+                        :runtime="activeRuntime"
+                    />
+                </div>
+
+                <!-- 8. Dependency Graph -->
+                <div
+                    v-else-if="activeTab === 'graph' && schemaWithDev"
+                    :id="tabPanelId('graph')"
+                    role="tabpanel"
+                    :aria-labelledby="tabButtonId('graph')"
+                >
+                    <LazyDependencyGraph
+                        :schema="schemaWithDev"
+                        :values="activeRuntime?.values"
+                        :computed-variables="activeRuntime?.computedVariables?.value"
+                    />
                 </div>
             </div>
         </section>

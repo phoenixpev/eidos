@@ -1,7 +1,46 @@
-import { resolve } from 'node:path';
+import { cpSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, relative, resolve } from 'node:path';
 import vue from '@vitejs/plugin-vue';
 import dts from 'unplugin-dts/vite';
 import { defineConfig } from 'vite';
+
+const coreDistDir = resolve(__dirname, 'packages/form-builder-core/dist');
+const outDir = resolve(__dirname, 'dist');
+const bundledCoreDtsDir = resolve(outDir, '_core');
+
+function rewriteCoreDtsImports(dir: string): void {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const fullPath = resolve(dir, entry.name);
+        if (entry.isDirectory()) {
+            if (fullPath === bundledCoreDtsDir) {
+                continue;
+            }
+            rewriteCoreDtsImports(fullPath);
+            continue;
+        }
+        if (!entry.isFile() || !entry.name.endsWith('.d.ts')) {
+            continue;
+        }
+        const content = readFileSync(fullPath, 'utf8');
+        if (!content.includes('packages/form-builder-core/src/')) {
+            continue;
+        }
+        const updated = content.replace(
+            /(['"])(?:\.\.\/)+packages\/form-builder-core\/src\/([^'"]+?)(?:\.ts)?\1/g,
+            (_match, quote: string, subPath: string) => {
+                const targetFile = resolve(bundledCoreDtsDir, subPath);
+                let rel = relative(dirname(fullPath), targetFile).replace(/\\/g, '/');
+                if (!rel.startsWith('.')) {
+                    rel = `./${rel}`;
+                }
+                return `${quote}${rel}${quote}`;
+            },
+        );
+        if (updated !== content) {
+            writeFileSync(fullPath, updated, 'utf8');
+        }
+    }
+}
 
 export default defineConfig({
     plugins: [
@@ -10,14 +49,45 @@ export default defineConfig({
             tsconfigPath: resolve(__dirname, 'tsconfig.json'),
             include: ['resources/js/**/*.ts', 'resources/js/**/*.vue'],
             entryRoot: resolve(__dirname, 'resources/js'),
-            outDirs: resolve(__dirname, 'dist'),
+            outDirs: outDir,
             cleanVueFileName: true,
+            afterBuild: () => {
+                if (!existsSync(coreDistDir)) {
+                    throw new Error(
+                        `Missing ${coreDistDir}; build @eidos/form-builder-core before @eidos/laravel-forms.`,
+                    );
+                }
+                cpSync(coreDistDir, bundledCoreDtsDir, {
+                    recursive: true,
+                    filter: (src) => !src.endsWith('.js') && !src.endsWith('.cjs') && !src.endsWith('.map'),
+                });
+                rewriteCoreDtsImports(outDir);
+            },
         }),
     ],
     resolve: {
-        alias: {
-            '@': resolve(__dirname, 'resources/js'),
-        },
+        alias: [
+            {
+                find: '@eidos/form-builder-core/embed-protocol',
+                replacement: resolve(__dirname, 'packages/form-builder-core/src/embed-protocol/index.ts'),
+            },
+            {
+                find: '@eidos/form-builder-core/browser',
+                replacement: resolve(__dirname, 'packages/form-builder-core/src/browser/index.ts'),
+            },
+            {
+                find: '@eidos/form-builder-core/testing',
+                replacement: resolve(__dirname, 'packages/form-builder-core/src/testing/index.ts'),
+            },
+            {
+                find: '@eidos/form-builder-core',
+                replacement: resolve(__dirname, 'packages/form-builder-core/src/index.ts'),
+            },
+            {
+                find: '@',
+                replacement: resolve(__dirname, 'resources/js'),
+            },
+        ],
     },
     build: {
         outDir: 'dist',
@@ -27,6 +97,13 @@ export default defineConfig({
             entry: {
                 index: resolve(__dirname, 'resources/js/index.ts'),
                 dev: resolve(__dirname, 'resources/js/dev.ts'),
+                admin: resolve(__dirname, 'resources/js/admin.ts'),
+                pages: resolve(__dirname, 'resources/js/pages.ts'),
+                'offline/sw': resolve(__dirname, 'resources/js/offline/sw.ts'),
+                embed: resolve(__dirname, 'resources/js/embed/customElement.ts'),
+                'testing/index': resolve(__dirname, 'resources/js/testing/index.ts'),
+                'testing/playwright/index': resolve(__dirname, 'resources/js/testing/playwright/index.ts'),
+                'testing/vitest/index': resolve(__dirname, 'resources/js/testing/vitest/index.ts'),
                 'icons/lucide': resolve(__dirname, 'resources/js/icons/lucide.ts'),
                 'plugins/index': resolve(__dirname, 'resources/js/plugins/index.ts'),
                 'plugins/inputs': resolve(__dirname, 'resources/js/plugins/inputs.ts'),
@@ -63,6 +140,10 @@ export default defineConfig({
                     'leaflet',
                     'maplibre-gl',
                     '@stripe/stripe-js',
+                    '@playwright/test',
+                    '@axe-core/playwright',
+                    'vitest',
+                    '@vue/test-utils',
                     'codemirror',
                     '@codemirror/state',
                     '@codemirror/view',

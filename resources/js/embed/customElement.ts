@@ -1,7 +1,7 @@
 import { defineCustomElement, type App } from 'vue';
 import FormEmbedRoot from './FormEmbedRoot.vue';
 
-export const DEFAULT_EMBED_TAG = 'vendor-form' as const;
+export const DEFAULT_EMBED_TAG = 'eidos-form' as const;
 
 export interface FormEmbedElementOptions {
     shadowRoot?: boolean;

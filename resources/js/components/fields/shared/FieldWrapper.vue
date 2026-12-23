@@ -988,6 +988,7 @@ async function handleCopy(): Promise<void> {
         ref="wrapperEl"
         :data-slot="DATA_SLOT.fieldWrapper"
         :data-form-field="field.path"
+        :data-form-component="field.component"
         :data-state="dataState"
         :class="wrapperClasses"
     >
