@@ -13,7 +13,7 @@ import {
     type TaskListSchema,
 } from '@eidos/laravel-forms';
 import { Head } from '@inertiajs/vue3';
-import { computed, ref, shallowRef } from 'vue';
+import { computed, nextTick, ref, shallowRef, useTemplateRef } from 'vue';
 import DemoLayout from '../../Layouts/DemoLayout.vue';
 
 defineOptions({ layout: DemoLayout });
@@ -164,12 +164,70 @@ const localValues = ref<Record<string, unknown>>({
     ...(props.initialValues ?? {}),
 });
 
+const hubSectionRef = useTemplateRef<HTMLElement>('hubSectionEl');
+const taskHeadingRef = useTemplateRef<HTMLHeadingElement>('taskHeadingEl');
+const inlineEditInputRef = useTemplateRef<HTMLInputElement>('inlineEditInputEl');
+
 const statusMessage = shallowRef<string>('Select any available section to inspect Check your answers.');
 const downstreamDialogOpen = shallowRef<boolean>(false);
 const savingTask = shallowRef<boolean>(false);
 const submissionBanner = shallowRef<string | null>(null);
 const editingRow = shallowRef<ReviewSummaryRow | null>(null);
 const editingValue = shallowRef<string>('');
+let lastOpenedTaskName: string | null = null;
+let lastEditedRowPath: string | null = null;
+
+function escapeCssSelector(value: string): string {
+    if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+        return CSS.escape(value);
+    }
+    return value.replace(/["\\]/g, '\\$&');
+}
+
+function formatList(items: string[]): string {
+    if (items.length <= 1) {
+        return items[0] ?? '';
+    }
+    if (items.length === 2) {
+        return `${items[0]} and ${items[1]}`;
+    }
+    return `${items.slice(0, -1).join(', ')}, and ${items[items.length - 1]}`;
+}
+
+const hubSubtitle = computed<string>(() => {
+    if (activeTaskItem.value) {
+        return (
+            activeTaskItem.value.hint ??
+            'Review your answers below before returning to the task list.'
+        );
+    }
+    const defs = effectiveTaskSchema.value.tasks;
+    const byPrereq = new Map<string, string[]>();
+    for (const [taskKey, taskDef] of Object.entries(defs)) {
+        if (!taskDef.dependsOn || taskDef.dependsOn.length === 0) {
+            continue;
+        }
+        const prereqLabels = taskDef.dependsOn
+            .map((depKey) => defs[depKey]?.label ?? depKey)
+            .filter((label) => label.length > 0);
+        if (prereqLabels.length === 0) {
+            continue;
+        }
+        const groupKey = formatList(prereqLabels);
+        const list = byPrereq.get(groupKey) ?? [];
+        list.push(taskDef.label || taskKey);
+        byPrereq.set(groupKey, list);
+    }
+    if (byPrereq.size === 0) {
+        return 'Select any section below to review and mark it complete.';
+    }
+    const clauses: string[] = [];
+    for (const [prereqs, dependents] of byPrereq.entries()) {
+        clauses.push(`complete ${prereqs} to unlock ${formatList(dependents)}`);
+    }
+    const sentence = clauses.join('; then ');
+    return `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}.`;
+});
 
 const effectiveBlankPrintUrl = computed<string | null>(
     () => props.blankPrintUrl ?? props.form?.print?.blankUrl ?? '/demo/task-list?print=blank',
@@ -238,42 +296,83 @@ const incompleteResolvedTasks = computed(() =>
         .filter((item): item is NonNullable<typeof item> => item !== undefined),
 );
 
-function handleOpenTask(taskName: string): void {
+async function restoreChangeLinkFocus(path: string | null): Promise<void> {
+    await nextTick();
+    if (!path) {
+        return;
+    }
+    const selector = `[data-form-change-link="${escapeCssSelector(path)}"]`;
+    const target = hubSectionRef.value?.querySelector<HTMLElement>(selector);
+    if (target) {
+        target.focus();
+        return;
+    }
+    taskHeadingRef.value?.focus();
+}
+
+async function restoreHubFocus(taskName: string | null): Promise<void> {
+    await nextTick();
+    if (taskName) {
+        const selector = `[data-form-task="${escapeCssSelector(taskName)}"] a`;
+        const link = hubSectionRef.value?.querySelector<HTMLElement>(selector);
+        if (link) {
+            link.focus();
+            return;
+        }
+    }
+    taskHeadingRef.value?.focus();
+}
+
+async function handleOpenTask(taskName: string): Promise<void> {
     submissionBanner.value = null;
     editingRow.value = null;
+    lastEditedRowPath = null;
     const opened = taskList.openTask(taskName);
     if (!opened) {
         statusMessage.value = `Task "${taskName}" is locked until its prerequisites are completed.`;
         return;
     }
+    lastOpenedTaskName = taskName;
     const label = taskList.tasks.value[taskName]?.label ?? taskName;
     statusMessage.value = `Opened "${label}" in Check your answers mode.`;
+    await nextTick();
+    taskHeadingRef.value?.focus();
 }
 
-function handleChangeRow(row: ReviewSummaryRow): void {
+async function handleChangeRow(row: ReviewSummaryRow): Promise<void> {
+    lastEditedRowPath = row.path;
     editingRow.value = row;
     editingValue.value = row.displayValue;
     statusMessage.value = `Editing "${row.label}". Save or cancel below.`;
+    await nextTick();
+    const input = inlineEditInputRef.value ?? document.getElementById('task-inline-edit-input');
+    input?.focus();
 }
 
-function commitRowEdit(): void {
+async function commitRowEdit(): Promise<void> {
     const row = editingRow.value;
     if (!row) {
         return;
     }
+    const rowPath = row.path;
     localValues.value = {
         ...localValues.value,
-        [row.path]: editingValue.value,
+        [rowPath]: editingValue.value,
     };
     statusMessage.value = `Updated "${row.label}" for review.`;
     editingRow.value = null;
     editingValue.value = '';
+    lastEditedRowPath = null;
+    await restoreChangeLinkFocus(rowPath);
 }
 
-function cancelRowEdit(): void {
+async function cancelRowEdit(): Promise<void> {
+    const rowPath = editingRow.value?.path ?? lastEditedRowPath;
     editingRow.value = null;
     editingValue.value = '';
+    lastEditedRowPath = null;
     statusMessage.value = 'Cancelled field edit; kept existing answer.';
+    await restoreChangeLinkFocus(rowPath);
 }
 
 async function handleSaveTask(completed: boolean): Promise<void> {
@@ -282,6 +381,7 @@ async function handleSaveTask(completed: boolean): Promise<void> {
         return;
     }
     editingRow.value = null;
+    lastEditedRowPath = null;
     savingTask.value = true;
     try {
         await taskList.markComplete(key, completed);
@@ -290,14 +390,18 @@ async function handleSaveTask(completed: boolean): Promise<void> {
             ? `Marked "${label}" as completed and returned to task list.`
             : `Saved "${label}" as in progress and returned to task list.`;
         taskList.returnToHub();
+        await restoreHubFocus(key);
     } finally {
         savingTask.value = false;
     }
 }
 
-function handleBackToHub(): void {
+async function handleBackToHub(): Promise<void> {
+    const prevTask = taskList.activeTask.value ?? lastOpenedTaskName;
     editingRow.value = null;
+    lastEditedRowPath = null;
     taskList.returnToHub();
+    await restoreHubFocus(prevTask);
 }
 
 function handleTaskListSubmit(): void {
@@ -353,6 +457,7 @@ function handleDownstreamCancel(): void {
         </div>
 
         <section
+            ref="hubSectionEl"
             aria-labelledby="task-list-hub-heading"
             class="space-y-4 rounded-lg border border-slate-200 bg-fb-surface p-5 sm:p-6 dark:border-slate-800"
         >
@@ -360,13 +465,14 @@ function handleDownstreamCancel(): void {
                 <div>
                     <h2
                         id="task-list-hub-heading"
-                        class="text-base font-semibold text-slate-900 dark:text-slate-100"
+                        ref="taskHeadingEl"
+                        tabindex="-1"
+                        class="text-base font-semibold text-slate-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring dark:text-slate-100"
                     >
                         {{ activeTaskItem ? activeTaskItem.label : 'Application task list' }}
                     </h2>
                     <p class="text-xs text-slate-600 dark:text-slate-400">
-                        Complete Organisation profile and Data handling summary to unlock Security
-                        attestation.
+                        {{ hubSubtitle }}
                     </p>
                 </div>
 
@@ -401,6 +507,7 @@ function handleDownstreamCancel(): void {
                         </label>
                         <input
                             id="task-inline-edit-input"
+                            ref="inlineEditInputEl"
                             v-model="editingValue"
                             type="text"
                             class="w-full rounded-[var(--radius-fb-input)] border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"

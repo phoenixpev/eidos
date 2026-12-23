@@ -31,6 +31,12 @@ interface LoggedEmbedEvent {
 
 const props = defineProps<{
     form?: FormSchema | null;
+    formKey?: string | null;
+    embedHostUrl?: string | null;
+    embedEndpoint?: string | null;
+    embedSessionEndpoint?: string | null;
+    embedEnabled?: boolean;
+    allowedOrigins?: string[] | null;
     embedUrl?: string | null;
     embedFormKey?: string | null;
     parentOrigin?: string | null;
@@ -40,10 +46,12 @@ const props = defineProps<{
 
 const idBase = useId();
 const originInputId = `${idBase}-origin`;
+const originFeedbackId = `${idBase}-origin-feedback`;
 const redirectInputId = `${idBase}-redirect`;
+const redirectFeedbackId = `${idBase}-redirect-feedback`;
 
 const activeFormKey = computed<string>(
-    () => props.embedFormKey ?? props.form?.id ?? 'demo-embed-form',
+    () => props.formKey ?? props.embedFormKey ?? props.form?.id ?? 'embed-contact-form',
 );
 const activeInstance = computed<string>(() => props.instanceId ?? 'demo-instance-1');
 
@@ -51,7 +59,7 @@ const originInput = shallowRef<string>(
     props.parentOrigin ??
         (typeof window !== 'undefined' && window.location?.origin
             ? window.location.origin
-            : 'https://app.example.com'),
+            : props.allowedOrigins?.[0] ?? 'https://app.example.com'),
 );
 const redirectInput = shallowRef<string>('https://app.example.com/thank-you');
 const activeSnippet = shallowRef<'iframe' | 'element'>('iframe');
@@ -63,14 +71,55 @@ let isUnmounted = false;
 
 const isOriginValid = computed<boolean>(() => isValidEmbedOrigin(originInput.value));
 const isRedirectSafe = computed<boolean>(() => isSafeEmbedRedirectUrl(redirectInput.value));
-const safeEmbedUrl = computed<string | null>(() => sanitizeSameOriginUrl(props.embedUrl));
+const activeEmbedEndpoint = computed<string>(
+    () =>
+        sanitizeSameOriginUrl(props.embedEndpoint ?? props.embedUrl) ??
+        `/_form-builder/${encodeURIComponent(activeFormKey.value)}/embed`,
+);
+const safeEmbedHostUrl = computed<string | null>(() =>
+    sanitizeSameOriginUrl(
+        props.embedHostUrl ?? `/embed-host.html?form=${encodeURIComponent(activeFormKey.value)}`,
+    ),
+);
+const safeEmbedSessionEndpoint = computed<string | null>(() =>
+    sanitizeSameOriginUrl(props.embedSessionEndpoint),
+);
+const isServerEmbedEnabled = computed<boolean>(() => props.embedEnabled === true);
+const liveIframeSrc = computed<string | null>(() => {
+    if (!isServerEmbedEnabled.value || typeof window === 'undefined' || !window.location?.origin) {
+        return null;
+    }
+    const base = activeEmbedEndpoint.value;
+    if (!isValidEmbedOrigin(window.location.origin)) {
+        return null;
+    }
+    try {
+        const url = new URL(base, window.location.origin);
+        url.searchParams.set('origin', window.location.origin);
+        url.searchParams.set('instance', activeInstance.value);
+        url.searchParams.set('locale', 'en');
+        return sanitizeSameOriginUrl(`${url.pathname}${url.search}`);
+    } catch {
+        return null;
+    }
+});
+
+const copyAnnouncement = computed<string>(() => {
+    if (copyState.value === 'copied') {
+        return 'Embed snippet copied to clipboard.';
+    }
+    if (copyState.value === 'error') {
+        return 'Could not copy embed snippet. Select the code block and copy it manually.';
+    }
+    return '';
+});
 
 const activeScriptSrc = computed<string>(
     () => props.scriptUrl ?? 'https://forms.example.com/vendor/form-builder/embed.js',
 );
 
 const iframeSnippet = computed<string>(() => {
-    const src = safeEmbedUrl.value ?? `/_form-builder/embed/${encodeURIComponent(activeFormKey.value)}`;
+    const src = activeEmbedEndpoint.value;
     return [
         `<iframe`,
         `  src="${src}"`,
@@ -255,17 +304,48 @@ onBeforeUnmount(() => {
     <Head title="Embeddable forms" />
 
     <div class="space-y-8">
-        <header class="space-y-2">
-            <h1 class="text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
-                Embeddable forms
-            </h1>
-            <p class="max-w-2xl text-sm leading-relaxed text-slate-600 dark:text-slate-400">
-                Inspect the strict <code class="font-mono text-xs">{{ EMBED_MESSAGE_SOURCE }}</code>
-                v{{ EMBED_PROTOCOL_VERSION }} postMessage protocol from
-                <code class="font-mono text-xs">@eidos/form-builder-core/embed-protocol</code>,
-                validate origins and redirect URLs, and compare iframe vs. custom element embeds.
-            </p>
+        <header class="flex flex-wrap items-start justify-between gap-4">
+            <div class="space-y-2">
+                <h1 class="text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
+                    Embeddable forms
+                </h1>
+                <p class="max-w-2xl text-sm leading-relaxed text-slate-600 dark:text-slate-400">
+                    Inspect the strict <code class="font-mono text-xs">{{ EMBED_MESSAGE_SOURCE }}</code>
+                    v{{ EMBED_PROTOCOL_VERSION }} postMessage protocol from
+                    <code class="font-mono text-xs">@eidos/form-builder-core/embed-protocol</code>,
+                    validate origins and redirect URLs, and compare iframe vs. custom element embeds.
+                </p>
+            </div>
+
+            <a
+                v-if="safeEmbedHostUrl"
+                :href="safeEmbedHostUrl"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="fb-touch-target inline-flex items-center gap-1.5 rounded-[var(--radius-fb-input)] border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+            >
+                <ExternalLink class="size-3.5" aria-hidden="true" />
+                <span>Open standalone embed host</span>
+            </a>
         </header>
+
+        <div
+            v-if="!isServerEmbedEnabled"
+            role="note"
+            class="space-y-1.5 rounded-lg border border-fb-warning/50 bg-fb-warning/10 px-4 py-3 text-xs text-fb-foreground"
+        >
+            <p class="font-semibold">
+                Server-side embed routes are currently disabled (<code>embed.enabled = false</code>).
+            </p>
+            <p>
+                Set <code class="font-mono">FORM_BUILDER_EMBED_ENABLED=true</code> in your environment
+                to enable <code class="font-mono break-all">{{ activeEmbedEndpoint }}</code>
+                <template v-if="safeEmbedSessionEndpoint">
+                    and <code class="font-mono break-all">{{ safeEmbedSessionEndpoint }}</code>
+                </template>
+                for live iframe rendering in the standalone embed host.
+            </p>
+        </div>
 
         <div class="grid grid-cols-1 gap-6 lg:grid-cols-12">
             <section
@@ -293,9 +373,12 @@ onBeforeUnmount(() => {
                         :id="originInputId"
                         v-model="originInput"
                         type="text"
+                        :aria-invalid="!isOriginValid ? 'true' : undefined"
+                        :aria-describedby="originFeedbackId"
                         class="w-full rounded-[var(--radius-fb-input)] border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                     />
                     <p
+                        :id="originFeedbackId"
                         class="text-xs font-medium"
                         :class="isOriginValid ? 'text-fb-success' : 'text-fb-danger'"
                     >
@@ -318,9 +401,12 @@ onBeforeUnmount(() => {
                         :id="redirectInputId"
                         v-model="redirectInput"
                         type="text"
+                        :aria-invalid="!isRedirectSafe ? 'true' : undefined"
+                        :aria-describedby="redirectFeedbackId"
                         class="w-full rounded-[var(--radius-fb-input)] border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                     />
                     <p
+                        :id="redirectFeedbackId"
                         class="text-xs font-medium"
                         :class="isRedirectSafe ? 'text-fb-success' : 'text-fb-danger'"
                     >
@@ -406,23 +492,33 @@ onBeforeUnmount(() => {
                     class="overflow-x-auto rounded-[var(--radius-fb-input)] border border-slate-200 bg-slate-50 p-3 font-mono text-xs text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-200"
                 ><code>{{ displayedSnippet }}</code></pre>
 
-                <button
-                    type="button"
-                    class="fb-touch-target inline-flex items-center gap-1.5 rounded-[var(--radius-fb-input)] bg-fb-primary px-3 py-1.5 text-xs font-medium text-fb-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
-                    @click="copySnippet"
-                >
-                    <Check v-if="copyState === 'copied'" class="size-3.5" aria-hidden="true" />
-                    <Copy v-else class="size-3.5" aria-hidden="true" />
-                    <span>
-                        {{
-                            copyState === 'copied'
-                                ? 'Copied'
-                                : copyState === 'error'
-                                  ? 'Copy failed'
-                                  : 'Copy snippet'
-                        }}
+                <div class="flex flex-wrap items-center gap-3">
+                    <button
+                        type="button"
+                        class="fb-touch-target inline-flex items-center gap-1.5 rounded-[var(--radius-fb-input)] bg-fb-primary px-3 py-1.5 text-xs font-medium text-fb-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
+                        @click="copySnippet"
+                    >
+                        <Check v-if="copyState === 'copied'" class="size-3.5" aria-hidden="true" />
+                        <Copy v-else class="size-3.5" aria-hidden="true" />
+                        <span>
+                            {{
+                                copyState === 'copied'
+                                    ? 'Copied'
+                                    : copyState === 'error'
+                                      ? 'Copy failed'
+                                      : 'Copy snippet'
+                            }}
+                        </span>
+                    </button>
+                    <span
+                        role="status"
+                        aria-live="polite"
+                        aria-atomic="true"
+                        class="text-xs text-slate-600 dark:text-slate-400"
+                    >
+                        {{ copyAnnouncement }}
                     </span>
-                </button>
+                </div>
             </section>
         </div>
 
@@ -497,19 +593,31 @@ onBeforeUnmount(() => {
         </section>
 
         <section
-            v-if="safeEmbedUrl"
+            v-if="liveIframeSrc"
             aria-labelledby="embed-iframe-heading"
             class="space-y-3 rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
         >
-            <h2
-                id="embed-iframe-heading"
-                class="text-base font-semibold text-slate-900 dark:text-slate-100"
-            >
-                Live iframe preview
-            </h2>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <h2
+                    id="embed-iframe-heading"
+                    class="text-base font-semibold text-slate-900 dark:text-slate-100"
+                >
+                    Live iframe preview
+                </h2>
+                <a
+                    v-if="safeEmbedHostUrl"
+                    :href="safeEmbedHostUrl"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="text-xs font-medium text-fb-primary underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
+                >
+                    Open in standalone host
+                </a>
+            </div>
             <iframe
-                :src="safeEmbedUrl"
+                :src="liveIframeSrc"
                 title="Embedded form live preview"
+                referrerpolicy="no-referrer"
                 sandbox="allow-scripts allow-forms allow-same-origin"
                 class="min-h-[420px] w-full rounded-[var(--radius-fb-input)] border border-slate-200 bg-fb-surface dark:border-slate-700"
             />
