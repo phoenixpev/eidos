@@ -42,6 +42,7 @@ return new class extends Migration
 
             $table->index(['form_key', 'status'], 'fb_quiz_att_form_status_idx');
             $table->index(['tenant_id', 'form_key', 'respondent_key'], 'fb_quiz_att_tenant_resp_idx');
+            $table->index(['status', 'updated_at'], 'fb_quiz_att_status_upd_idx');
         });
     }
 
