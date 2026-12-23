@@ -1402,6 +1402,27 @@ final class FormBuilderServiceProvider extends ServiceProvider
         );
 
         $this->app->scoped(
+            DatabaseIdempotencyStore::class,
+            static function (Application $app): DatabaseIdempotencyStore {
+                $config = $app->bound('config') ? $app->make('config') : null;
+                $retentionRaw = $config instanceof ConfigRepository
+                    ? $config->get('form-builder.integrations.offline.idempotency_retention_hours', 192)
+                    : 192;
+                $retentionHours = is_int($retentionRaw) && $retentionRaw >= 1
+                    ? $retentionRaw
+                    : (is_numeric($retentionRaw) && (int) $retentionRaw >= 1 ? (int) $retentionRaw : 192);
+                $lockRaw = $config instanceof ConfigRepository
+                    ? $config->get('form-builder.security.idempotency_lock_seconds', 60)
+                    : 60;
+                $lockSeconds = is_int($lockRaw) && $lockRaw >= 1
+                    ? $lockRaw
+                    : (is_numeric($lockRaw) && (int) $lockRaw >= 1 ? (int) $lockRaw : 60);
+
+                return new DatabaseIdempotencyStore($retentionHours, $lockSeconds);
+            },
+        );
+
+        $this->app->scoped(
             IdempotencyStoreContract::class,
             static function (Application $app): IdempotencyStoreContract {
                 $config = $app->bound('config') ? $app->make('config') : null;
@@ -1410,16 +1431,7 @@ final class FormBuilderServiceProvider extends ServiceProvider
                     : 'cache';
 
                 if ($driver === 'database') {
-                    $retentionRaw = $config->get('form-builder.integrations.offline.idempotency_retention_hours', 192);
-                    $retentionHours = is_int($retentionRaw) && $retentionRaw >= 1
-                        ? $retentionRaw
-                        : (is_numeric($retentionRaw) && (int) $retentionRaw >= 1 ? (int) $retentionRaw : 192);
-                    $lockRaw = $config->get('form-builder.security.idempotency_lock_seconds', 60);
-                    $lockSeconds = is_int($lockRaw) && $lockRaw >= 1
-                        ? $lockRaw
-                        : (is_numeric($lockRaw) && (int) $lockRaw >= 1 ? (int) $lockRaw : 60);
-
-                    return new DatabaseIdempotencyStore($retentionHours, $lockSeconds);
+                    return $app->make(DatabaseIdempotencyStore::class);
                 }
 
                 $ttlRaw = $config instanceof ConfigRepository
@@ -1861,7 +1873,7 @@ final class FormBuilderServiceProvider extends ServiceProvider
                 $cache = $app->bound('cache.store') ? $app->make('cache.store') : null;
 
                 return new OfflineSubmissionService(
-                    idempotencyStore: $app->make(IdempotencyStoreContract::class),
+                    idempotencyStore: $app->make(DatabaseIdempotencyStore::class),
                     container: $app,
                     cache: $cache instanceof CacheRepository ? $cache : null,
                     tenantContext: $app->make(TenantContext::class),

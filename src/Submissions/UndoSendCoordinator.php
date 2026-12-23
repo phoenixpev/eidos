@@ -220,7 +220,7 @@ final class UndoSendCoordinator
                     'from_status' => $submission->status,
                     'to_status' => $submission->status,
                     'stage' => $submission->workflow_stage,
-                    'round' => $submission->workflow_round,
+                    'round' => max(1, (int) ($submission->workflow_round ?? 1)),
                     'actor_type' => null,
                     'actor_id' => null,
                     'actor_label' => null,

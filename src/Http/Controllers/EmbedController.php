@@ -36,6 +36,8 @@ use Throwable;
  */
 final class EmbedController
 {
+    public const string EMBED_OWNER_KEY_ATTRIBUTE = 'form_builder_embed_owner_key';
+
     public function __construct(
         private readonly Container $container,
         private readonly EmbedPolicy $policy,
@@ -99,7 +101,7 @@ final class EmbedController
         );
 
         // GET embed render is strictly read-only (no draft creation, telemetry, or idempotency reservation).
-        $schema = $form->toInertiaProps($request);
+        $schema = $this->serializeSchemaForEmbed($form, $request, $session['sid']);
         $title = $this->resolveTitle($form, $schema);
         $dir = $this->isRtlLocale($locale) ? 'rtl' : 'ltr';
         $bundleUrl = $this->resolveBundleUrl();
@@ -208,7 +210,7 @@ final class EmbedController
             allowHttp: $allowHttp,
         );
 
-        $schema = $form->toInertiaProps($request);
+        $schema = $this->serializeSchemaForEmbed($form, $request, $session['sid']);
         $this->dispatchStarted($formKey, $headerOrigin, $tenantId, EmbedMode::CustomElement->value);
 
         // Explicitly omit Access-Control-Allow-Credentials.
@@ -283,6 +285,22 @@ final class EmbedController
         }
 
         return $this->policy->isFormEmbeddable($form) ? $form : null;
+    }
+
+    /**
+     * Serialize an embeddable form schema without requiring a Laravel session on cookieless embed routes.
+     *
+     * @return array<string, mixed>
+     */
+    private function serializeSchemaForEmbed(AbstractForm $form, Request $request, string $sessionId): array
+    {
+        $schemaRequest = $request;
+        if ($request->user() === null && ! $request->hasSession()) {
+            $schemaRequest = $request->duplicate();
+            $schemaRequest->attributes->set(self::EMBED_OWNER_KEY_ATTRIBUTE, 'embed:'.$sessionId);
+        }
+
+        return $form->toInertiaProps($schemaRequest);
     }
 
     /**

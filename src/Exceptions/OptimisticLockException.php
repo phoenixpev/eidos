@@ -12,14 +12,16 @@ final class OptimisticLockException extends FormBuilderException
 
     /**
      * @param  array<string, mixed>  $context
+     * @param  array<string, mixed>  $details
      */
     public function __construct(
         string $message = 'This record was updated by someone else. Please reload and try again.',
         public readonly ?string $currentUpdatedAt = null,
         array $context = [],
         ?\Throwable $previous = null,
+        array $details = [],
     ) {
-        parent::__construct($message, self::ERROR_CODE, self::STATUS_CODE, $context, $previous);
+        parent::__construct($message, self::ERROR_CODE, self::STATUS_CODE, $context, $previous, $details);
     }
 
     /**
