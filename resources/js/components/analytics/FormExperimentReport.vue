@@ -104,7 +104,7 @@ function formatCi(ci: [number, number] | null): string {
 
         <section class="space-y-2" aria-label="Variant comparison">
             <h2 class="text-base font-semibold">Variants</h2>
-            <div class="overflow-x-auto rounded-[var(--radius-fb-card)] border border-fb-border-subtle bg-fb-surface">
+            <div class="relative overflow-x-auto rounded-[var(--radius-fb-card)] border border-fb-border-subtle bg-fb-surface">
                 <table class="min-w-full border-collapse text-start text-sm">
                     <caption class="sr-only">Experiment variant metrics</caption>
                     <thead class="border-b border-fb-border-subtle bg-fb-surface-muted text-xs font-semibold uppercase tracking-wide text-fb-muted">
@@ -142,7 +142,7 @@ function formatCi(ci: [number, number] | null): string {
             :aria-label="`Drop-off funnel for variant ${variantKey}`"
         >
             <h2 class="text-sm font-semibold">Step drop-off — {{ variantKey }}</h2>
-            <div class="overflow-x-auto rounded-[var(--radius-fb-card)] border border-fb-border-subtle bg-fb-surface">
+            <div class="relative overflow-x-auto rounded-[var(--radius-fb-card)] border border-fb-border-subtle bg-fb-surface">
                 <table class="min-w-full border-collapse text-start text-sm">
                     <caption class="sr-only">Step drop-off for variant {{ variantKey }}</caption>
                     <thead class="border-b border-fb-border-subtle bg-fb-surface-muted text-xs font-semibold uppercase tracking-wide text-fb-muted">
@@ -176,7 +176,7 @@ function formatCi(ci: [number, number] | null): string {
             <p class="text-xs text-fb-muted">
                 <span aria-hidden="true">—</span> indicates suppressed data (not enough observations to protect privacy) or unavailable values.
             </p>
-            <div class="overflow-x-auto rounded-[var(--radius-fb-card)] border border-fb-border-subtle bg-fb-surface">
+            <div class="relative overflow-x-auto rounded-[var(--radius-fb-card)] border border-fb-border-subtle bg-fb-surface">
                 <table class="min-w-full border-collapse text-start text-sm">
                     <caption class="sr-only">Top 10 field error-rate deltas between variants</caption>
                     <thead class="border-b border-fb-border-subtle bg-fb-surface-muted text-xs font-semibold uppercase tracking-wide text-fb-muted">

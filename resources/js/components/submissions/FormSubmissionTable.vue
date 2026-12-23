@@ -91,7 +91,7 @@ function formatCellValue(value: unknown): string {
 </script>
 
 <template>
-    <div class="overflow-x-auto rounded-[var(--radius-fb-card)] border border-fb-border-subtle bg-fb-surface">
+    <div class="relative overflow-x-auto rounded-[var(--radius-fb-card)] border border-fb-border-subtle bg-fb-surface">
         <table
             :aria-busy="props.loading ? 'true' : undefined"
             class="min-w-full border-collapse text-start text-sm text-fb-foreground"
