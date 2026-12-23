@@ -1463,6 +1463,14 @@ it('serves signed GET /payments/return with no-referrer/no-store headers and sam
     expect((string) $resp->headers->get('Referrer-Policy'))->toBe('no-referrer');
     expect((string) $resp->headers->get('Cache-Control'))->toContain('no-store');
 
+    $stripeBaseUrl = URL::temporarySignedRoute('form-builder.payments.return', now()->addMinutes(30), [
+        'formKey' => 'e07-t2-payment-form',
+        'payment' => $payment->id,
+    ]);
+    $stripeRedirectUrl = $stripeBaseUrl.'&payment_intent='.rawurlencode((string) $payment->gateway_intent_id).'&payment_intent_client_secret=pi_test_secret&redirect_status=succeeded';
+    $stripeResp = $this->get($stripeRedirectUrl)->assertStatus(302);
+    expect((string) $stripeResp->headers->get('Location'))->toBe('/checkout/complete?fb_payment='.$payment->id);
+
     $mismatchUrl = URL::temporarySignedRoute('form-builder.payments.return', now()->addMinutes(30), [
         'formKey' => 'e07-t2-payment-form',
         'payment' => $payment->id,

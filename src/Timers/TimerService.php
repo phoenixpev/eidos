@@ -681,7 +681,7 @@ final class TimerService
         $extension = null;
         $pause = null;
         $essential = $config instanceof StepTimerConfig
-            ? ($config->essential ?? ($parentConfig?->essential ?? false))
+            ? ($config->essential ?? ($parentConfig->essential ?? false))
             : $config->essential;
         $onExpire = $config->onExpire;
         $graceSeconds = $config->grace ?? $this->defaultGraceSeconds();

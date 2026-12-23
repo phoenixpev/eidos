@@ -231,7 +231,10 @@ final class PaymentController
 
     public function returnCallback(Request $request, string $formKey): JsonResponse|RedirectResponse
     {
-        if (! $request->hasValidSignature()) {
+        // Accept real Stripe redirects that append query params to PaymentField::signedReturnUrl(),
+        // as well as URLs whose signature already covers payment_intent.
+        $ignoredParams = ['payment_intent', 'payment_intent_client_secret', 'redirect_status'];
+        if (! $request->hasValidSignatureWhileIgnoring($ignoredParams) && ! $request->hasValidSignature()) {
             return new JsonResponse([
                 'error' => FormErrorCode::Forbidden->value,
                 'code' => FormErrorCode::Forbidden->value,

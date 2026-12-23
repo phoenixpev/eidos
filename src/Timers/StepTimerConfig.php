@@ -52,7 +52,7 @@ final readonly class StepTimerConfig
 
     public function assertWcag221Compliance(?TimerConfig $parentConfig = null): void
     {
-        $effectiveEssential = $this->essential ?? ($parentConfig?->essential ?? false);
+        $effectiveEssential = $this->essential ?? ($parentConfig->essential ?? false);
         if ($effectiveEssential) {
             return;
         }

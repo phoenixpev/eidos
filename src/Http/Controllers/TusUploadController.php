@@ -213,9 +213,7 @@ final class TusUploadController
 
                 return $errorResponse;
             } finally {
-                if (is_resource($stream)) {
-                    fclose($stream);
-                }
+                fclose($stream);
             }
 
             if ($session->upload_offset === $session->upload_length && $session->status === UploadSessionStatus::Active) {
@@ -364,9 +362,7 @@ final class TusUploadController
 
             return $errorResponse;
         } finally {
-            if (is_resource($stream)) {
-                fclose($stream);
-            }
+            fclose($stream);
         }
 
         if ($updated->upload_offset === $updated->upload_length && $updated->status === UploadSessionStatus::Active) {

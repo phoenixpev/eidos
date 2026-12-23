@@ -293,7 +293,7 @@ final class QuizRegradeCommand extends Command
         }
 
         try {
-            $payload = $submission->payload;
+            $payload = $submission->getAttribute('payload');
         } catch (\Throwable $exception) {
             Log::warning('Skipping quiz regrade because submission payload could not be read or decrypted.', [
                 'form' => $formKey,

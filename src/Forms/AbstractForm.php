@@ -8046,7 +8046,24 @@ abstract class AbstractForm
         $hasExplicitLockWindow = $timerConfig->lockSubmitWindowSeconds !== null
             || ($container->bound('config') && is_int($container->make('config')->get('form-builder.timers.lock_submit_window_seconds')));
 
-        if ($session->status === TimerStatus::Expired->value && $timerConfig->onExpire !== TimerExpiry::WarnOnly) {
+        $inLockSubmitWindow = false;
+        if ($timerConfig->onExpire === TimerExpiry::Lock && $hasExplicitLockWindow && $session->deadline_at !== null) {
+            $lockWindowSeconds = $timerConfig->lockSubmitWindowSeconds;
+            if ($lockWindowSeconds === null && $container->bound('config')) {
+                $rawLockWindow = $container->make('config')->get('form-builder.timers.lock_submit_window_seconds');
+                if (is_int($rawLockWindow) && $rawLockWindow >= 0) {
+                    $lockWindowSeconds = $rawLockWindow;
+                }
+            }
+
+            if ($lockWindowSeconds !== null && $lockWindowSeconds >= 0) {
+                $inLockSubmitWindow = CarbonImmutable::now('UTC')->lessThanOrEqualTo(
+                    $session->deadline_at->utc()->addSeconds($lockWindowSeconds),
+                );
+            }
+        }
+
+        if ($session->status === TimerStatus::Expired->value && $timerConfig->onExpire !== TimerExpiry::WarnOnly && ! $inLockSubmitWindow) {
             if ($timerConfig->onExpire === TimerExpiry::Lock) {
                 throw new FormBuilderException(
                     message: 'This timed form is locked because the time limit has expired.',
@@ -8099,8 +8116,9 @@ abstract class AbstractForm
             throw $exception;
         }
 
-        $autoSubmitted = $decision['mode'] === 'late_autosave'
-            || ($decision['mode'] === 'auto_submit' && $timerConfig->onExpire === TimerExpiry::AutoSubmit);
+        $finalizedFromAutosave = $decision['mode'] === 'late_autosave';
+        $autoSubmitted = $finalizedFromAutosave
+            || ($decision['mode'] === 'auto_submit' && in_array($timerConfig->onExpire, [TimerExpiry::AutoSubmit, TimerExpiry::Lock], true));
         if ($autoSubmitted) {
             $authContext['timer_auto_submit'] = true;
         }
@@ -8109,7 +8127,7 @@ abstract class AbstractForm
             'session_id' => $session->id,
             'auto_submitted' => $autoSubmitted,
             'late' => $decision['expired'],
-            'finalized_from_autosave' => $decision['mode'] === 'late_autosave',
+            'finalized_from_autosave' => $finalizedFromAutosave,
         ];
 
         return $session;
@@ -8539,7 +8557,7 @@ abstract class AbstractForm
             }
 
             foreach ($entries as $optionValue => $token) {
-                if ((is_string($optionValue) || is_int($optionValue)) && is_string($token) && trim($token) !== '') {
+                if (is_string($token) && trim($token) !== '') {
                     $normalized[$fieldPath][(string) $optionValue] = trim($token);
                 }
             }

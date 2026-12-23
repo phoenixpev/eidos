@@ -105,9 +105,6 @@ final class QuizController
         $schemaNodes = $form->resolvedSchema();
         $drawnQuestions = $this->collectDrawnQuestionPaths($schemaNodes, $authContext, $seed);
         $schemaArchive = $this->schemaArchive ?? $this->container->make(SchemaArchiveContract::class);
-        if (! $schemaArchive instanceof SchemaArchiveContract) {
-            throw new \RuntimeException('Unable to resolve '.SchemaArchiveContract::class.'.');
-        }
         $schemaHash = $schemaArchive->ensure($form);
 
         try {

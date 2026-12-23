@@ -66,7 +66,7 @@ final class AnnotationRenderer
         }
 
         $effectiveLedger = $ledger ?? $this->resolveLedger();
-        $txActive = $transactions !== null && $transactions->isActive();
+        $activeTransactions = $transactions !== null && $transactions->isActive() ? $transactions : null;
         $layerSha256 = ValidAnnotationLayer::layerSha256($layer);
         $hasDestructive = ValidAnnotationLayer::hasDestructiveShapes($layer);
 
@@ -75,8 +75,8 @@ final class AnnotationRenderer
         if ($existing instanceof TempUpload) {
             $originalDeleted = false;
             if ($redactOriginal && $hasDestructive) {
-                if ($txActive && $transactions !== null) {
-                    $transactions->afterCommit(function () use ($original, $effectiveLedger): void {
+                if ($activeTransactions !== null) {
+                    $activeTransactions->afterCommit(function () use ($original, $effectiveLedger): void {
                         $this->deleteOriginal($original, $effectiveLedger);
                     });
                 } else {
@@ -172,8 +172,8 @@ final class AnnotationRenderer
                 throw AnnotationRenderFailedException::renderError('storage_write_failed', 'Failed to persist annotated image.');
             }
 
-            if ($txActive && $transactions !== null) {
-                $transactions->trackFile($original->disk, $targetPath, $original->form_key);
+            if ($activeTransactions !== null) {
+                $activeTransactions->trackFile($original->disk, $targetPath, $original->form_key);
             }
 
             $sidecar = [
@@ -196,15 +196,15 @@ final class AnnotationRenderer
             try {
                 Storage::disk($original->disk)->put($sidecarPath, json_encode($sidecar, JSON_THROW_ON_ERROR));
             } catch (Throwable $exception) {
-                if (! $txActive) {
+                if ($activeTransactions === null) {
                     $this->safeDelete($original->disk, $targetPath);
                 }
 
                 throw $exception;
             }
 
-            if ($txActive && $transactions !== null) {
-                $transactions->trackFile($original->disk, $sidecarPath, $original->form_key);
+            if ($activeTransactions !== null) {
+                $activeTransactions->trackFile($original->disk, $sidecarPath, $original->form_key);
             }
 
             $derived = new TempUpload;
@@ -245,7 +245,7 @@ final class AnnotationRenderer
             try {
                 $derived->save();
             } catch (Throwable $exception) {
-                if (! $txActive) {
+                if ($activeTransactions === null) {
                     $this->safeDelete($original->disk, $targetPath);
                     $this->safeDelete($original->disk, $sidecarPath);
                 }
@@ -255,8 +255,8 @@ final class AnnotationRenderer
 
             $originalDeleted = false;
             if ($redactOriginal && $rendered['redacted']) {
-                if ($txActive && $transactions !== null) {
-                    $transactions->afterCommit(function () use ($original, $effectiveLedger): void {
+                if ($activeTransactions !== null) {
+                    $activeTransactions->afterCommit(function () use ($original, $effectiveLedger): void {
                         $this->deleteOriginal($original, $effectiveLedger);
                     });
                 } else {
