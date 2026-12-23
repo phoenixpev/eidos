@@ -38,6 +38,7 @@ return new class extends Migration
 
             $table->index(['status', 'deadline_at'], 'fb_timed_sess_status_dead_idx');
             $table->index(['tenant_id', 'form_key', 'run_key'], 'fb_timed_sess_tenant_run_idx');
+            $table->index('updated_at', 'fb_timed_sess_upd_idx');
         });
     }
 
