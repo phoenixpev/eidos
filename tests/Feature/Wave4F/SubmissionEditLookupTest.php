@@ -12,6 +12,7 @@ use Eidos\Forms\Http\Controllers\Submissions\SubmissionLookupController;
 use Eidos\Forms\Models\FormSubmission;
 use Eidos\Forms\Support\FormErrorCode;
 use Eidos\Forms\Support\KeyDerivation;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Route;
@@ -83,14 +84,14 @@ beforeEach(function (): void {
 it('registers lookup routes before whereUlid submission routes so lookup is never shadowed', function (): void {
     $routes = Route::getRoutes();
 
-    $getLookup = $routes->match(Illuminate\Http\Request::create('/_form-builder/w4f-lookup-enabled/submissions/lookup', 'GET'));
-    $postLookup = $routes->match(Illuminate\Http\Request::create('/_form-builder/w4f-lookup-enabled/submissions/lookup', 'POST'));
+    $getLookup = $routes->match(Request::create('/_form-builder/w4f-lookup-enabled/submissions/lookup', 'GET'));
+    $postLookup = $routes->match(Request::create('/_form-builder/w4f-lookup-enabled/submissions/lookup', 'POST'));
 
     expect($getLookup->getName())->toBe('form-builder.submissions.lookup.create')
         ->and($postLookup->getName())->toBe('form-builder.submissions.lookup.store');
 
     $ulid = (string) Str::ulid();
-    $getView = $routes->match(Illuminate\Http\Request::create("/_form-builder/w4f-lookup-enabled/submissions/{$ulid}", 'GET'));
+    $getView = $routes->match(Request::create("/_form-builder/w4f-lookup-enabled/submissions/{$ulid}", 'GET'));
     expect($getView->getName())->toBe('form-builder.submissions.view');
 
     // Non-ULID segments must not match submissions.view.
