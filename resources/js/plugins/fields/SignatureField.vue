@@ -690,7 +690,7 @@ onBeforeUnmount(() => {
                             : disabled
                               ? 'border-fb-border-subtle'
                               : 'border-fb-border',
-                        disabled ? 'bg-fb-surface-muted/60 cursor-not-allowed' : 'bg-fb-surface',
+                        disabled ? 'bg-fb-surface-muted/60' : 'bg-fb-surface',
                     )
                 "
             >
