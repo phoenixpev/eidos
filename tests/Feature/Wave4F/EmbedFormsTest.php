@@ -150,7 +150,11 @@ it('serves exact frame-ancestors CSP, omits Access-Control-Allow-Credentials, an
     $doc->assertHeader('X-Content-Type-Options', 'nosniff');
     expect($doc->headers->has('X-Frame-Options'))->toBeFalse();
     expect($doc->headers->has('Access-Control-Allow-Credentials'))->toBeFalse();
-    expect($doc->getContent())->toContain('"ref":"OK"');
+    $matches = [];
+    expect(preg_match('/data-fb-bootstrap="([^"]+)"/', (string) $doc->getContent(), $matches))->toBe(1);
+    $bootstrap = json_decode(html_entity_decode($matches[1], ENT_QUOTES | ENT_HTML5, 'UTF-8'), true, 512, JSON_THROW_ON_ERROR);
+    expect($bootstrap['prefill']['ref'])->toBe('OK');
+    expect(array_key_exists('internal', $bootstrap['prefill']))->toBeFalse();
     expect($doc->getContent())->not->toContain('SECRET');
 
     Event::assertDispatched(EmbedSessionStarted::class);
@@ -182,7 +186,7 @@ it('serves exact frame-ancestors CSP, omits Access-Control-Allow-Credentials, an
 
     // Preflight omits Allow-Credentials and returns exact origin.
     $preflight = $this->withHeader('Origin', 'https://portal.partner.test')
-        ->call('OPTIONS', '/_form-builder/w4f-embed-guest/embed/session');
+        ->options('/_form-builder/w4f-embed-guest/embed/session');
     $preflight->assertNoContent();
     $preflight->assertHeader('Access-Control-Allow-Origin', 'https://portal.partner.test');
     expect($preflight->headers->has('Access-Control-Allow-Credentials'))->toBeFalse();

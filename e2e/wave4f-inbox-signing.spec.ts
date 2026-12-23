@@ -15,7 +15,7 @@ test.describe('Wave 4F inbox, conflict resolution, and blank print links', () =>
         // Filter status tabs trigger a scoped Inertia reload against /demo/inbox
         const statusNav = inbox.getByRole('navigation', { name: 'Filter by status' });
         await expect(statusNav).toBeVisible();
-        const submittedTab = statusNav.getByRole('button', { name: /Submitted/i });
+        const submittedTab = statusNav.getByRole('button', { name: /^Submitted\b/i });
         const reloadPromise = page.waitForResponse(
             (res) => res.url().includes('/demo/inbox') && res.request().method() === 'GET',
         );

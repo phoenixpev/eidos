@@ -12,6 +12,7 @@ use Eidos\Forms\Models\FormSubmissionTransition;
 use Eidos\Forms\Persistence\DeferredSubmissionStore;
 use Eidos\Forms\Support\ContextTokenPayload;
 use Eidos\Forms\Support\FormErrorCode;
+use Eidos\Forms\Support\KeyDerivation;
 use Eidos\Forms\Support\TenantContext;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Container\Container;
@@ -39,6 +40,10 @@ final class UndoSendCoordinator
     public const DEFAULT_MAX_SECONDS = 30;
 
     public const DEFAULT_CLOCK_SKEW_MS = 500;
+
+    private const CANCELLED_IDEMPOTENCY_HASH_META_KEY = 'cancelled_idempotency_hash';
+
+    private const CANCEL_IDEM_HKDF_INFO = 'fb-undo-cancel-idem-v1';
 
     public function __construct(
         private readonly DeferredSubmissionStore $deferredStore,
@@ -143,24 +148,40 @@ final class UndoSendCoordinator
         ContextTokenPayload $context,
         ?string $deferredSubmissionId = null,
     ): array {
-        $this->assertCancelAuthorized($submission, $context);
+        $cancelledHash = $this->assertCancelAuthorized($submission, $context);
 
         $connection = $this->db !== null ? $this->db->connection() : DB::connection();
         $now = CarbonImmutable::now('UTC');
         $skewMs = $this->resolveClockSkewMs();
         $cutoff = $now->addMilliseconds($skewMs)->toDateTimeString();
         $nowString = $now->toDateTimeString();
+        /** @var array<string, mixed> $persistedMeta */
+        $persistedMeta = [];
 
         /** @var array{processingStatus: 'cancelled', alreadyCancelled: bool, deferredCancelled: bool} $outcome */
         $outcome = $connection->transaction(function () use (
             $connection,
             $submission,
             $context,
+            $cancelledHash,
             $deferredSubmissionId,
             $cutoff,
             $nowString,
+            &$persistedMeta,
         ): array {
             $submissionsTable = $submission->getTable();
+            $existingRow = $this->applyTenantScope($connection->table($submissionsTable), $submission->tenant_id)
+                ->where('id', $submission->id)
+                ->lockForUpdate()
+                ->first(['meta']);
+
+            $updatedMeta = $this->decodeMeta(
+                $existingRow !== null && property_exists($existingRow, 'meta')
+                    ? $existingRow->meta
+                    : $submission->meta,
+            );
+            $updatedMeta[self::CANCELLED_IDEMPOTENCY_HASH_META_KEY] = $cancelledHash;
+
             $affected = $this->applyTenantScope($connection->table($submissionsTable), $submission->tenant_id)
                 ->where('id', $submission->id)
                 ->where('processing_status', 'pending')
@@ -170,19 +191,44 @@ final class UndoSendCoordinator
                     'processing_status' => 'cancelled',
                     'payload' => null,
                     'idempotency_key' => null,
+                    'meta' => json_encode($updatedMeta, JSON_THROW_ON_ERROR),
                     'updated_at' => $nowString,
                 ]);
 
             if ($affected !== 1) {
                 $current = $this->applyTenantScope($connection->table($submissionsTable), $submission->tenant_id)
                     ->where('id', $submission->id)
-                    ->first(['processing_status']);
+                    ->first(['processing_status', 'idempotency_key', 'meta']);
 
                 $currentStatus = $current !== null && property_exists($current, 'processing_status') && is_string($current->processing_status)
                     ? $current->processing_status
                     : $submission->processing_status;
 
                 if ($currentStatus === 'cancelled') {
+                    $currentIdempotencyKey = $current !== null && property_exists($current, 'idempotency_key') && is_string($current->idempotency_key)
+                        ? $current->idempotency_key
+                        : null;
+                    $currentMeta = $current !== null && property_exists($current, 'meta')
+                        ? $current->meta
+                        : null;
+
+                    if (
+                        $current === null
+                        || ! $this->isIdempotencyTokenAuthorized(
+                            context: $context,
+                            processingStatus: $currentStatus,
+                            storedIdempotencyKey: $currentIdempotencyKey,
+                            rawMeta: $currentMeta,
+                            expectedCancelledHash: $cancelledHash,
+                        )
+                    ) {
+                        throw new FormBuilderException(
+                            message: 'The form context token cannot cancel this submission.',
+                            errorCode: FormErrorCode::InvalidContextToken->value,
+                            statusCode: 403,
+                        );
+                    }
+
                     return [
                         'processingStatus' => 'cancelled',
                         'alreadyCancelled' => true,
@@ -200,6 +246,8 @@ final class UndoSendCoordinator
                     ],
                 );
             }
+
+            $persistedMeta = $updatedMeta;
 
             $deferredCancelled = $this->cancelDeferredRow(
                 connection: $connection,
@@ -244,6 +292,7 @@ final class UndoSendCoordinator
             $submission->processing_status = 'cancelled';
             $submission->payload = null;
             $submission->idempotency_key = null;
+            $submission->meta = $persistedMeta;
 
             $this->releaseIdempotencyEntry($context->idempotencyKey, $submission->tenant_id);
             $this->dispatchCancelledEvent($connection, $submission);
@@ -271,7 +320,7 @@ final class UndoSendCoordinator
         return $affected === 1;
     }
 
-    private function assertCancelAuthorized(FormSubmission $submission, ContextTokenPayload $context): void
+    private function assertCancelAuthorized(FormSubmission $submission, ContextTokenPayload $context): string
     {
         $normalizedContextTenant = TenantContext::normalize($context->tenantId);
         $normalizedSubmissionTenant = TenantContext::normalize($submission->tenant_id);
@@ -292,18 +341,114 @@ final class UndoSendCoordinator
             );
         }
 
-        if (
-            $submission->idempotency_key === null
-            || $submission->idempotency_key === ''
-            || $context->idempotencyKey === ''
-            || ! hash_equals($submission->idempotency_key, $context->idempotencyKey)
-        ) {
+        if ($context->idempotencyKey === '') {
             throw new FormBuilderException(
                 message: 'The form context token cannot cancel this submission.',
                 errorCode: FormErrorCode::InvalidContextToken->value,
                 statusCode: 403,
             );
         }
+
+        $expectedCancelledHash = $this->computeCancelledIdempotencyHash($submission, $context->idempotencyKey);
+
+        if (! $this->isIdempotencyTokenAuthorized(
+            context: $context,
+            processingStatus: $submission->processing_status,
+            storedIdempotencyKey: $submission->idempotency_key,
+            rawMeta: $submission->meta,
+            expectedCancelledHash: $expectedCancelledHash,
+        )) {
+            throw new FormBuilderException(
+                message: 'The form context token cannot cancel this submission.',
+                errorCode: FormErrorCode::InvalidContextToken->value,
+                statusCode: 403,
+            );
+        }
+
+        return $expectedCancelledHash;
+    }
+
+    private function isIdempotencyTokenAuthorized(
+        ContextTokenPayload $context,
+        string $processingStatus,
+        ?string $storedIdempotencyKey,
+        mixed $rawMeta,
+        string $expectedCancelledHash,
+    ): bool {
+        if ($context->idempotencyKey === '') {
+            return false;
+        }
+
+        if ($storedIdempotencyKey !== null && $storedIdempotencyKey !== '') {
+            return hash_equals($storedIdempotencyKey, $context->idempotencyKey);
+        }
+
+        if ($processingStatus !== 'cancelled' || $storedIdempotencyKey !== null) {
+            return false;
+        }
+
+        $meta = $this->decodeMeta($rawMeta);
+        $storedHash = $meta[self::CANCELLED_IDEMPOTENCY_HASH_META_KEY] ?? null;
+        if (! is_string($storedHash) || $storedHash === '') {
+            return false;
+        }
+
+        return hash_equals($storedHash, $expectedCancelledHash);
+    }
+
+    private function computeCancelledIdempotencyHash(
+        FormSubmission $submission,
+        string $idempotencyKey,
+    ): string {
+        $canonical = DeferredSubmissionStore::computeIdempotencyHash(
+            TenantContext::normalize($submission->tenant_id),
+            $submission->form_key,
+            $idempotencyKey,
+        );
+
+        return hash_hmac('sha256', $canonical, $this->resolveCancelIdempotencyKey());
+    }
+
+    private function resolveCancelIdempotencyKey(): string
+    {
+        $configured = $this->readConfig('form-builder.security.blind_index_key');
+        if (! is_string($configured) || trim($configured) === '') {
+            $configured = $this->readConfig('form-builder.privacy.blind_index.key');
+        }
+        if (! is_string($configured) || trim($configured) === '') {
+            $configured = $this->readConfig('app.key');
+        }
+
+        $masterKey = is_string($configured) ? trim($configured) : '';
+        if ($masterKey === '') {
+            return KeyDerivation::deriveKey(self::CANCEL_IDEM_HKDF_INFO);
+        }
+
+        return KeyDerivation::deriveKey(self::CANCEL_IDEM_HKDF_INFO, $masterKey);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function decodeMeta(mixed $rawMeta): array
+    {
+        $decoded = $rawMeta;
+        if (is_string($rawMeta) && trim($rawMeta) !== '') {
+            $decoded = json_decode($rawMeta, true);
+        }
+
+        if (! is_array($decoded)) {
+            return [];
+        }
+
+        $meta = [];
+        foreach ($decoded as $key => $value) {
+            if (is_string($key)) {
+                $meta[$key] = $value;
+            }
+        }
+
+        return $meta;
     }
 
     private function cancelDeferredRow(

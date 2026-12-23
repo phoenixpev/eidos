@@ -163,7 +163,7 @@ it('renders empty printable HTML with conditional notes, repeater rows, and SVG 
 
     expect($bytes)->toBe('%PDF-1.4 blank-stub');
     expect($capturingDriver->lastHtml)->not->toContain('data:image/svg+xml');
-    expect($capturingDriver->lastHtml)->not->toContain('fb-print-logo');
+    expect($capturingDriver->lastHtml)->not->toContain('class="fb-print-logo"')->not->toContain('<img');
     expect($capturingDriver->lastOptions?->paper)->toBe('letter');
 
     $pdfViewData = $renderer->buildViewData($form, $pdfOptions, null, forPdf: true);
