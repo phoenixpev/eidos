@@ -15,6 +15,7 @@ use Eidos\Forms\Events\QuizFailed;
 use Eidos\Forms\Events\QuizPassed;
 use Eidos\Forms\Exceptions\QuizAttemptException;
 use Eidos\Forms\Quiz\Models\FormQuizAttempt;
+use Eidos\Forms\Support\PathResolver;
 use Eidos\Forms\Support\ScopeHash;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Container\Container;
@@ -206,71 +207,100 @@ final class QuizService
             );
         }
 
-        if ($attempt->status !== 'in_progress') {
-            throw QuizAttemptException::attemptClosed();
-        }
+        /** @var array{result: array<string, mixed>, attemptId: string, formKey: string, outcome: string, tenantId: string|null} $checked */
+        $checked = DB::transaction(function () use (
+            $attempt,
+            $config,
+            $questionPath,
+            $answer,
+            $key,
+            $state,
+            $kind,
+            $correctAnswerLabels,
+        ): array {
+            $lockedAttempt = FormQuizAttempt::query()
+                ->whereKey($attempt->id)
+                ->lockForUpdate()
+                ->first();
 
-        if (! in_array($questionPath, $attempt->drawn_questions, true)) {
-            throw new QuizAttemptException(
-                message: "Question [{$questionPath}] is not part of this attempt.",
-                errorCode: 'validation_failed',
-                statusCode: 422,
-            );
-        }
+            if ($lockedAttempt === null || $lockedAttempt->status !== 'in_progress') {
+                throw QuizAttemptException::attemptClosed();
+            }
 
-        $locked = $attempt->locked_answers ?? [];
-        if (isset($locked[$questionPath])) {
-            throw QuizAttemptException::alreadyChecked($locked[$questionPath]['result']);
-        }
+            if ($lockedAttempt->deadline_at !== null && $lockedAttempt->deadline_at->isPast()) {
+                throw QuizAttemptException::attemptClosed('This quiz attempt deadline has passed.');
+            }
 
-        $grade = $this->grader->gradeQuestion(
-            answer: $answer,
-            key: $key,
-            context: new QuestionContext(
-                questionPath: $questionPath,
-                formKey: $attempt->form_key,
-                attemptId: $attempt->id,
-                state: $state,
+            if (! in_array($questionPath, $lockedAttempt->drawn_questions, true)) {
+                throw new QuizAttemptException(
+                    message: "Question [{$questionPath}] is not part of this attempt.",
+                    errorCode: 'validation_failed',
+                    statusCode: 422,
+                );
+            }
+
+            $locked = $lockedAttempt->locked_answers ?? [];
+            if (isset($locked[$questionPath])) {
+                throw QuizAttemptException::alreadyChecked($locked[$questionPath]['result']);
+            }
+
+            $grade = $this->grader->gradeQuestion(
+                answer: $answer,
                 key: $key,
-                tenantId: $attempt->tenant_id,
-            ),
-            allowNegative: $config->allowNegative,
-            kind: $kind,
-        );
+                context: new QuestionContext(
+                    questionPath: $questionPath,
+                    formKey: $lockedAttempt->form_key,
+                    attemptId: $lockedAttempt->id,
+                    state: $state,
+                    key: $key,
+                    tenantId: $lockedAttempt->tenant_id,
+                ),
+                allowNegative: $config->allowNegative,
+                kind: $kind,
+            );
 
-        $revealed = $this->grader->shouldReveal($config, isCheck: true, isSubmitted: false);
-        $checkResult = new QuizCheckResult(
-            question: $questionPath,
-            outcome: $grade->outcome,
-            awarded: $grade->awarded,
-            feedback: $key->feedbackFor($grade->outcome),
-            explanation: $key->explanation,
-            hasCorrectAnswer: $key->correct !== null,
-            correctAnswer: $key->correct,
-            correctAnswerLabels: $correctAnswerLabels,
-        );
+            $revealed = $this->grader->shouldReveal($config, isCheck: true, isSubmitted: false);
+            $checkResult = new QuizCheckResult(
+                question: $questionPath,
+                outcome: $grade->outcome,
+                awarded: $grade->awarded,
+                feedback: $key->feedbackFor($grade->outcome),
+                explanation: $key->explanation,
+                hasCorrectAnswer: $key->correct !== null,
+                correctAnswer: $key->correct,
+                correctAnswerLabels: $correctAnswerLabels,
+            );
 
-        $serialized = $checkResult->toArray(
-            showPoints: $config->showPoints,
-            revealed: $revealed,
-        );
+            $serialized = $checkResult->toArray(
+                showPoints: $config->showPoints,
+                revealed: $revealed,
+            );
 
-        $locked[$questionPath] = [
-            'answer' => $answer,
-            'result' => $serialized,
-        ];
-        $attempt->locked_answers = $locked;
-        $attempt->save();
+            $locked[$questionPath] = [
+                'answer' => $answer,
+                'result' => $serialized,
+            ];
+            $lockedAttempt->locked_answers = $locked;
+            $lockedAttempt->save();
+
+            return [
+                'result' => $serialized,
+                'attemptId' => $lockedAttempt->id,
+                'formKey' => $lockedAttempt->form_key,
+                'outcome' => $grade->outcome->value,
+                'tenantId' => $lockedAttempt->tenant_id,
+            ];
+        });
 
         $this->dispatchEvent(new QuizAnswerChecked(
-            attemptId: $attempt->id,
-            formKey: $attempt->form_key,
+            attemptId: $checked['attemptId'],
+            formKey: $checked['formKey'],
             questionPath: $questionPath,
-            outcome: $grade->outcome->value,
-            tenantId: $attempt->tenant_id,
+            outcome: $checked['outcome'],
+            tenantId: $checked['tenantId'],
         ));
 
-        return $serialized;
+        return $checked['result'];
     }
 
     /**
@@ -287,7 +317,7 @@ final class QuizService
         }
 
         foreach ($locked as $questionPath => $entry) {
-            $values[$questionPath] = $entry['answer'];
+            PathResolver::set($values, (string) $questionPath, $entry['answer']);
         }
 
         return $values;
@@ -393,18 +423,56 @@ final class QuizService
         ));
     }
 
-    public function pruneAbandoned(?int $ttlHours = null): int
+    public function pruneAbandoned(?int $ttlHours = null, ?string $tenantId = null): int
     {
         $effectiveTtl = $ttlHours ?? $this->attemptTtlHours();
         $cutoff = CarbonImmutable::now('UTC')->subHours(max(1, $effectiveTtl));
+        $cutoffStr = $cutoff->toDateTimeString();
+        $now = CarbonImmutable::now('UTC')->toDateTimeString();
+        $batchSize = 200;
+        $maxBatches = 25;
+        $pruned = 0;
+        $lastId = null;
 
-        return FormQuizAttempt::query()
-            ->where('status', 'in_progress')
-            ->where('updated_at', '<=', $cutoff->toDateTimeString())
-            ->update([
-                'status' => 'abandoned',
-                'updated_at' => CarbonImmutable::now('UTC')->toDateTimeString(),
-            ]);
+        for ($batch = 0; $batch < $maxBatches; $batch++) {
+            $rawIds = FormQuizAttempt::query()
+                ->where('status', 'in_progress')
+                ->where('updated_at', '<=', $cutoffStr)
+                ->when($tenantId !== null, static fn ($q) => $q->where('tenant_id', $tenantId))
+                ->when($lastId !== null, static fn ($q) => $q->where('id', '>', $lastId))
+                ->orderBy('id')
+                ->limit($batchSize)
+                ->pluck('id')
+                ->all();
+
+            $ids = [];
+            foreach ($rawIds as $rawId) {
+                if (is_string($rawId) && $rawId !== '') {
+                    $ids[] = $rawId;
+                }
+            }
+
+            if ($ids === []) {
+                break;
+            }
+
+            $lastId = $ids[count($ids) - 1];
+
+            $pruned += FormQuizAttempt::query()
+                ->whereIn('id', $ids)
+                ->where('status', 'in_progress')
+                ->where('updated_at', '<=', $cutoffStr)
+                ->update([
+                    'status' => 'abandoned',
+                    'updated_at' => $now,
+                ]);
+
+            if (count($rawIds) < $batchSize) {
+                break;
+            }
+        }
+
+        return $pruned;
     }
 
     public function attemptsRemaining(FormQuizAttempt $attempt, QuizConfig $config): ?int
@@ -470,7 +538,7 @@ final class QuizService
                 'correctAnswerLabels' => [],
             ];
 
-            $answer = $values[$path] ?? null;
+            $answer = PathResolver::get($values, $path);
             $grade = $this->grader->gradeQuestion(
                 answer: $answer,
                 key: $key,

@@ -15,7 +15,6 @@ use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Http\Middleware\RunFormMiddleware;
 use Eidos\Forms\Http\Middleware\VerifyFormContextToken;
 use Eidos\Forms\Layouts\BlockBuilder;
-use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Layouts\Step;
 use Eidos\Forms\Support\CapabilityAllowlistCollector;
@@ -90,22 +89,36 @@ final class TimerController
                 && $session->deadline_at !== null
                 && $now->greaterThan($session->deadline_at->addSeconds(max(0, $graceSeconds)))
             ) {
-                $session->status = TimerStatus::Expired->value;
-                $session->expired_at = $now;
-                $session->save();
+                $nowStr = $now->toDateTimeString();
+                $affected = FormTimedSession::query()
+                    ->whereKey($session->id)
+                    ->where('status', TimerStatus::Running->value)
+                    ->update([
+                        'status' => TimerStatus::Expired->value,
+                        'expired_at' => $nowStr,
+                        'updated_at' => $nowStr,
+                    ]);
 
-                if (function_exists('event')) {
-                    event(new TimerExpired(
-                        timerId: $session->id,
-                        formKey: $session->form_key,
-                        scope: $session->scope,
-                        expiredAt: $now->toIso8601String(),
-                        tenantId: $session->tenant_id,
-                    ));
+                if ($affected === 1) {
+                    $session->status = TimerStatus::Expired->value;
+                    $session->expired_at = $now;
+                    $session->syncOriginalAttributes(['status', 'expired_at']);
+
+                    if (function_exists('event')) {
+                        event(new TimerExpired(
+                            timerId: $session->id,
+                            formKey: $session->form_key,
+                            scope: $session->scope,
+                            expiredAt: $now->toIso8601String(),
+                            tenantId: $session->tenant_id,
+                        ));
+                    }
+                } else {
+                    $session->refresh();
                 }
             }
 
-            $states[] = $this->timers->toState($session, $scopeConfig)->toArray();
+            $states[] = $this->timers->toState($session, $scopeConfig, $formTimerConfig)->toArray();
         }
 
         return $this->withServerTime(new JsonResponse([
@@ -173,18 +186,28 @@ final class TimerController
         $existing = FormTimedSession::query()->where('scope_hash', $scopeHash)->first();
         $alreadyStarted = $existing !== null && $existing->status !== TimerStatus::Pending->value;
 
-        $multiplier = $scopeConfig instanceof TimerConfig
-            ? $this->resolveUserMultiplier($scopeConfig, $request)
-            : 1.0;
-
         $parentDeadlineAt = null;
+        $parentMultiplier = 1.0;
         if ($scopeConfig instanceof StepTimerConfig) {
             $formScopeHash = FormTimedSession::makeScopeHash($tenantId, $context->formId, $sessionRef, $runKey, 'form');
             $parentSession = FormTimedSession::query()->where('scope_hash', $formScopeHash)->first();
             $parentDeadlineAt = $parentSession?->deadline_at;
+            if ($parentSession !== null && is_finite($parentSession->multiplier) && $parentSession->multiplier >= 1.0) {
+                $parentMultiplier = $parentSession->multiplier;
+            }
         }
 
+        $multiplier = match (true) {
+            $scopeConfig instanceof TimerConfig => $this->resolveUserMultiplier($scopeConfig, $request),
+            $formTimerConfig !== null => max($this->resolveUserMultiplier($formTimerConfig, $request), $parentMultiplier),
+            default => $parentMultiplier,
+        };
+
         try {
+            if ($scopeConfig instanceof StepTimerConfig) {
+                $scopeConfig->assertWcag221Compliance($formTimerConfig);
+            }
+
             $session = $this->timers->start(
                 formKey: $context->formId,
                 formVersion: $context->version,
@@ -199,6 +222,7 @@ final class TimerController
                 quizAttemptId: $context->attemptId,
                 availableUntil: $this->resolveAvailableUntil($form),
                 parentDeadlineAt: $parentDeadlineAt,
+                parentConfig: $formTimerConfig,
             );
         } catch (FormBuilderException $exception) {
             return $this->withServerTime(new JsonResponse($exception->toArray(), $exception->statusCode));
@@ -207,7 +231,7 @@ final class TimerController
         $statusCode = $alreadyStarted ? 200 : 201;
 
         return $this->withServerTime(
-            new JsonResponse($this->timers->toState($session, $scopeConfig)->toArray(), $statusCode),
+            new JsonResponse($this->timers->toState($session, $scopeConfig, $formTimerConfig)->toArray(), $statusCode),
         );
     }
 
@@ -371,7 +395,7 @@ final class TimerController
 
         return $this->withServerTime(new JsonResponse([
             'committedAt' => $now->toIso8601String(),
-            'timer' => $this->timers->toState($updated, $stepEntry['config'])->toArray(),
+            'timer' => $this->timers->toState($updated, $stepEntry['config'], $this->resolveTimerConfig($form))->toArray(),
         ], 200), $now);
     }
 
@@ -462,7 +486,7 @@ final class TimerController
                 ];
             }
 
-            $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+            $groupPrefix = $node->getPrefix();
             $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
                 ? CapabilityAllowlistCollector::joinPath($prefix, $groupPrefix)
                 : $prefix;
@@ -525,7 +549,7 @@ final class TimerController
                     continue;
                 }
 
-                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                $groupPrefix = $node->getPrefix();
                 $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
                     ? CapabilityAllowlistCollector::joinPath($prefix, $groupPrefix)
                     : $prefix;
