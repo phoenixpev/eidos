@@ -19,7 +19,7 @@ final class AmountCalculator
      * Compute the authoritative payment amount in minor units.
      *
      * @param  array<string, mixed>  $validatedData
-     * @param  (Closure(array<string, mixed>, PaymentContext): int)|null  $amountUsing
+     * @param  (Closure(array<string, mixed>, PaymentContext): mixed)|null  $amountUsing
      * @return array{amount: int, currency: string, formatted: string, required: bool}
      *
      * @throws InvalidArgumentException

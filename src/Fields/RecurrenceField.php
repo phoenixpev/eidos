@@ -83,9 +83,9 @@ class RecurrenceField extends AbstractField implements ContextualNormalizesWireV
         return $this;
     }
 
-    public function timezone(string $timezone): static
+    public function timezone(?string $timezone): static
     {
-        $this->timezone = trim($timezone);
+        $this->timezone = $timezone !== null ? trim($timezone) : null;
 
         return $this;
     }

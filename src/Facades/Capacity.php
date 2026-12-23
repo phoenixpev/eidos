@@ -65,7 +65,7 @@ final class Capacity extends Facade
 
     private static function manager(): CapacityManager
     {
-        $container = static::getFacadeApplication() ?? Container::getInstance();
+        $container = self::getFacadeApplication() ?? Container::getInstance();
 
         return $container->make(CapacityManager::class);
     }

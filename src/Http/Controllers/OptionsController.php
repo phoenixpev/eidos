@@ -419,9 +419,6 @@ final class OptionsController
         return null;
     }
 
-    /**
-     * @param  OptionProviderContract|string|null  $provider
-     */
     private function instantiateProvider(OptionProviderContract|string|null $provider): ?OptionProviderContract
     {
         if ($provider === null) {

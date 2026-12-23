@@ -29,6 +29,7 @@ class CodeEditor extends AbstractField implements ContextualNormalizesWireValue
 
     protected int $maxBytes = 65_536;
 
+    /** @var int<1, 512> */
     protected int $jsonMaxDepth = 32;
 
     /** @var array<string, mixed>|null */

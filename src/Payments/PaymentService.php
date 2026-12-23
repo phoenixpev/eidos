@@ -433,7 +433,7 @@ final class PaymentService
             }
         }
 
-        $payment = $reuseExisting && $latest !== null
+        $payment = $reuseExisting
             ? $latest
             : FormPayment::query()->create([
                 'id' => (string) Str::ulid(),

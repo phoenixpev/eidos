@@ -27,7 +27,7 @@ final class PhoneNumberNormalizer
      * Country calling codes mapped to default ISO 3166-1 alpha-2 region.
      * Checked longest-prefix-first (3 -> 2 -> 1 digits).
      *
-     * @var array<string, string>
+     * @var array<int, string>
      */
     private const CALLING_CODE_TO_REGION = [
         '1' => 'US',
@@ -383,7 +383,7 @@ final class PhoneNumberNormalizer
             $region = $this->resolveNanpRegion($nationalNumber);
         }
 
-        $possible = $totalDigits >= self::MIN_LENIENT_DIGITS && $totalDigits <= self::MAX_E164_DIGITS;
+        $possible = $totalDigits >= self::MIN_LENIENT_DIGITS;
         $valid = $this->isValidNationalNumber($region, $nationalNumber, $totalDigits);
 
         return [
@@ -538,7 +538,7 @@ final class PhoneNumberNormalizer
             $number = $util->parse($input, $region);
 
             $extension = null;
-            if (method_exists($number, 'getExtension')) {
+            if (is_object($number) && method_exists($number, 'getExtension')) {
                 $rawExt = $number->getExtension();
                 if (is_string($rawExt) && $rawExt !== '') {
                     if (! $allowExtension || strlen($rawExt) > self::MAX_EXTENSION_DIGITS) {

@@ -257,7 +257,7 @@ final class PaymentSettled implements ValidationRule
                     return $translated;
                 }
             }
-        } catch (\Throwable) {
+        } catch (Throwable) {
             // Fall back cleanly outside Laravel translator context.
         }
 

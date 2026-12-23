@@ -125,7 +125,7 @@ final class TusUploadController
         $rawMetadata = $request->header('Upload-Metadata', '');
 
         try {
-            $metadata = $driver->parseUploadMetadata(is_string($rawMetadata) ? $rawMetadata : '');
+            $metadata = $driver->parseUploadMetadata($rawMetadata);
         } catch (ResumableUploadException $exception) {
             return $this->exceptionResponse($exception);
         }

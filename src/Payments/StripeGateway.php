@@ -383,7 +383,8 @@ final class StripeGateway implements PaymentGatewayContract
     private function mapIntent(array $data): GatewayIntent
     {
         $rawStatus = isset($data['status']) && is_string($data['status']) ? $data['status'] : 'requires_payment_method';
-        $status = PaymentStatus::tryFrom($rawStatus)?->value ?? $rawStatus;
+        $parsedStatus = PaymentStatus::tryFrom($rawStatus);
+        $status = $parsedStatus !== null ? $parsedStatus->value : $rawStatus;
 
         $lastErrorCode = null;
         if (isset($data['last_payment_error']) && is_array($data['last_payment_error']) && isset($data['last_payment_error']['code']) && is_string($data['last_payment_error']['code'])) {

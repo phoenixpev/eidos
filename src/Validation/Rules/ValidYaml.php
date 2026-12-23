@@ -62,13 +62,6 @@ final readonly class ValidYaml implements ValidationRule
         }
 
         $yamlClass = 'Symfony\\Component\\Yaml\\Yaml';
-        if (! is_callable([$yamlClass, 'parse'])) {
-            throw MissingFieldDependencyException::forPackage(
-                subject: 'CodeEditor (YAML)',
-                package: 'symfony/yaml',
-                reason: 'Yaml::parse() is unavailable.',
-            );
-        }
 
         try {
             // Flags = 0 forbids PARSE_OBJECT, PARSE_CUSTOM_TAGS, and PARSE_CONSTANT.
@@ -90,7 +83,7 @@ final readonly class ValidYaml implements ValidationRule
                     return $translated;
                 }
             }
-        } catch (\Throwable) {
+        } catch (Throwable) {
             // Fall back cleanly outside Laravel translator context.
         }
 

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Contracts;
 
+use Eidos\Forms\Exceptions\InvalidWebhookSignatureException;
 use Eidos\Forms\Payments\GatewayEvent;
 use Eidos\Forms\Payments\GatewayIntent;
 use Eidos\Forms\Payments\GatewayRefund;
@@ -32,7 +33,7 @@ interface PaymentGatewayContract
     /**
      * Verify webhook signature and parse event payload.
      *
-     * @throws \Eidos\Forms\Exceptions\InvalidWebhookSignatureException
+     * @throws InvalidWebhookSignatureException
      */
     public function parseWebhook(Request $request): GatewayEvent;
 
