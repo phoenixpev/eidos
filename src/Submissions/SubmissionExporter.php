@@ -35,6 +35,8 @@ final class SubmissionExporter implements SubmissionExporterContract
 
     private int $decryptionFailureCount = 0;
 
+    private bool $fileUrlFailureLogged = false;
+
     public function __construct(
         private readonly ?Container $container = null,
     ) {}
@@ -312,6 +314,7 @@ final class SubmissionExporter implements SubmissionExporterContract
     private function writeCsvStream($handle, array $request, iterable $rows, array $columns): int
     {
         $this->decryptionFailureCount = 0;
+        $this->fileUrlFailureLogged = false;
         $guard = $this->resolveCsvInjectionGuard($request);
         $effectiveColumns = $this->filterColumns($columns, $request);
         $repeaterStrategy = $this->normalizeRepeaterStrategy($request['repeaterStrategy'] ?? 'json');
@@ -370,6 +373,7 @@ final class SubmissionExporter implements SubmissionExporterContract
         }
 
         $this->decryptionFailureCount = 0;
+        $this->fileUrlFailureLogged = false;
         $guard = $this->resolveCsvInjectionGuard($request);
         $effectiveColumns = $this->filterColumns($columns, $request);
         $repeaterStrategy = $this->normalizeRepeaterStrategy($request['repeaterStrategy'] ?? 'json');
@@ -863,7 +867,9 @@ final class SubmissionExporter implements SubmissionExporterContract
             $url = $disk->temporaryUrl($path, $expiresAt);
 
             return "{$name} ({$url})";
-        } catch (Throwable) {
+        } catch (Throwable $exception) {
+            $this->handleFileUrlFailure($allowedDisk, $exception);
+
             return $name;
         }
     }
@@ -976,6 +982,33 @@ final class SubmissionExporter implements SubmissionExporterContract
                     'form_key' => $submission->form_key,
                     'exception' => $exception::class,
                 ]);
+            }
+        } catch (Throwable) {
+            // Logging failures must not abort export streaming.
+        }
+    }
+
+    private function handleFileUrlFailure(string $disk, Throwable $exception): void
+    {
+        if ($this->fileUrlFailureLogged) {
+            return;
+        }
+
+        $this->fileUrlFailureLogged = true;
+        $container = $this->resolveContainer();
+
+        try {
+            if ($container->bound('log')) {
+                $context = [
+                    'disk' => $disk,
+                    'exception' => $exception::class,
+                ];
+
+                if ($exception instanceof RuntimeException) {
+                    Log::debug('form_builder.export.file_url_generation_unavailable', $context);
+                } else {
+                    Log::warning('form_builder.export.file_url_generation_failed', $context);
+                }
             }
         } catch (Throwable) {
             // Logging failures must not abort export streaming.
