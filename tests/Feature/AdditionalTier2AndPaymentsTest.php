@@ -292,7 +292,7 @@ final class E07T2PaymentRollbackForm extends AbstractForm
 
     public function handle(mixed $data): mixed
     {
-        throw new \RuntimeException('Simulated failure after payment consumption.');
+        throw new RuntimeException('Simulated failure after payment consumption.');
     }
 }
 
@@ -1017,7 +1017,7 @@ it('computes GBP, JPY, and KWD minor amounts via AmountCalculator and handles ze
     expect($zero['required'])->toBeFalse();
 
     expect(static fn () => $calc->compute(['price' => -1], 'gbp', formula: 'price'))
-        ->toThrow(\InvalidArgumentException::class, 'payment.amount_invalid');
+        ->toThrow(InvalidArgumentException::class, 'payment.amount_invalid');
 });
 
 it('serves /quote, rejects invalid /intent with 422 and zero intents created, creates and reuses intents returning intentId, and enforces idempotency keys and lock contention', function (): void {
@@ -1246,7 +1246,7 @@ it('verifies PaymentSettled security checks, Reject vs RefundAndRetry mismatch p
             ], token: $rbToken),
         );
         $this->fail('Expected handle() exception.');
-    } catch (\RuntimeException $exception) {
+    } catch (RuntimeException $exception) {
         expect($exception->getMessage())->toBe('Simulated failure after payment consumption.');
     }
 
@@ -1720,7 +1720,7 @@ it('canonicalizes RRULE order, converts UNTIL to UTC, rejects COUNT+UNTIL, enfor
         ->toBe('FREQ=DAILY;INTERVAL=1;UNTIL=20270630');
 
     expect(static fn () => $engine->parse('FREQ=DAILY;COUNT=5;UNTIL=20270630T225959Z'))
-        ->toThrow(\InvalidArgumentException::class);
+        ->toThrow(InvalidArgumentException::class);
 
     $rule = new ValidRecurrence(
         allowedFrequencies: [RecurrenceFrequency::Daily, RecurrenceFrequency::Weekly, RecurrenceFrequency::Monthly, RecurrenceFrequency::Yearly],

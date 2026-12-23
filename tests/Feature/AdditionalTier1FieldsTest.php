@@ -197,15 +197,18 @@ namespace {
         }
     }
 
+    final class E07T1DynamicInvalidColorState
+    {
+        public static string $color = 'slate';
+    }
+
     enum E07T1DynamicInvalidColorEnum: string implements HasColor
     {
         case Sample = 'sample';
 
-        public static string $color = 'slate';
-
         public function getColor(): ?string
         {
-            return self::$color;
+            return E07T1DynamicInvalidColorState::$color;
         }
     }
 
@@ -769,7 +772,7 @@ namespace {
         UnitRegistry::flush();
         E07T1Article::resetScoutFake();
         E07T1ContextualField::$lastContext = null;
-        E07T1DynamicInvalidColorEnum::$color = 'slate';
+        E07T1DynamicInvalidColorState::$color = 'slate';
         $this->originalMorphMap = Relation::morphMap();
         FormBuilder::resolveTenantUsing(null);
         app()->setLocale('en');
@@ -887,7 +890,7 @@ namespace {
     ]);
 
     it('throws InvalidEnumMetadataException for invalid colors under EnumOptionResolver and EnumOptionProvider::for while keeping legacy constructor BC', function (string $badColor): void {
-        E07T1DynamicInvalidColorEnum::$color = $badColor;
+        E07T1DynamicInvalidColorState::$color = $badColor;
 
         expect(EnumOptionResolver::isValidColor($badColor))->toBeFalse();
         expect(static fn () => EnumOptionResolver::resolve(E07T1DynamicInvalidColorEnum::Sample))
