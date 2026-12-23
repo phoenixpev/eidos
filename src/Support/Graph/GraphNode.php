@@ -17,14 +17,20 @@ final readonly class GraphNode
     ) {}
 
     /**
-     * @return array{id: string, type: 'field'|'computed'|'container', label: string}
+     * @return array{id: string, type: 'field'|'computed'|'container', label: string, ghost?: true}
      */
     public function toArray(): array
     {
-        return [
+        $data = [
             'id' => $this->id,
             'type' => $this->type,
             'label' => $this->label,
         ];
+
+        if ($this->ghost) {
+            $data['ghost'] = true;
+        }
+
+        return $data;
     }
 }
