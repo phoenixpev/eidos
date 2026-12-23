@@ -884,8 +884,9 @@ const chromeClasses = computed(() =>
             : 'focus-within:ring-2 focus-within:ring-fb-ring',
         hasError.value && 'border-fb-danger focus-within:ring-fb-danger',
         !hasError.value && hasWarning.value && 'border-fb-warning focus-within:ring-fb-warning',
-        props.disabled && 'cursor-not-allowed opacity-60',
-        props.readonly && 'bg-fb-surface-muted/60',
+        props.disabled && !hasError.value && !hasWarning.value && 'border-fb-border-subtle',
+        props.disabled && 'cursor-not-allowed',
+        (props.disabled || props.readonly) && 'bg-fb-surface-muted/60',
     ),
 );
 
