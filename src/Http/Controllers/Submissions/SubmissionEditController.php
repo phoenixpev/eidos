@@ -382,6 +382,7 @@ final class SubmissionEditController
                     prefix: null,
                     ancestorCannotSee: false,
                     ancestorCannotEdit: false,
+                    preserveHiddenBlockRows: false,
                 );
 
                 $formValidator = $this->container->bound(FormValidator::class)
@@ -431,6 +432,7 @@ final class SubmissionEditController
                     prefix: null,
                     ancestorCannotSee: false,
                     ancestorCannotEdit: false,
+                    preserveHiddenBlockRows: true,
                 );
 
                 $normalizedMergedPayload = $this->narrowStringKeyedArray($mergedPayload);
@@ -699,6 +701,7 @@ final class SubmissionEditController
         ?string $prefix,
         bool $ancestorCannotSee,
         bool $ancestorCannotEdit,
+        bool $preserveHiddenBlockRows = true,
     ): void {
         foreach ($nodes as $node) {
             $cannotSee = $ancestorCannotSee || ! CapabilityAllowlistCollector::nodeCanBeSeen($node, $authContext);
@@ -783,6 +786,7 @@ final class SubmissionEditController
                         prefix: "{$fullPath}.{$blockType}.{$dataKey}",
                         ancestorCannotSee: false,
                         ancestorCannotEdit: false,
+                        preserveHiddenBlockRows: $preserveHiddenBlockRows,
                     );
 
                     // Never copy a hidden/different-type old row's array into a visible block replacement (SEC-017).
@@ -793,9 +797,11 @@ final class SubmissionEditController
                 }
 
                 // Unconditionally preserve every hidden old row not already carried verbatim into $newRows (SEC-017).
-                foreach ($hiddenOldRows as $idx => $hiddenRow) {
-                    if (! isset($carriedHiddenIndices[$idx])) {
-                        $newRows[] = $hiddenRow;
+                if ($preserveHiddenBlockRows) {
+                    foreach ($hiddenOldRows as $idx => $hiddenRow) {
+                        if (! isset($carriedHiddenIndices[$idx])) {
+                            $newRows[] = $hiddenRow;
+                        }
                     }
                 }
 
@@ -838,6 +844,7 @@ final class SubmissionEditController
                         prefix: "{$fullPath}.*",
                         ancestorCannotSee: false,
                         ancestorCannotEdit: false,
+                        preserveHiddenBlockRows: $preserveHiddenBlockRows,
                     );
 
                     $newRows[] = $mergedRow;
@@ -874,6 +881,7 @@ final class SubmissionEditController
                         prefix: $fullPath,
                         ancestorCannotSee: false,
                         ancestorCannotEdit: false,
+                        preserveHiddenBlockRows: $preserveHiddenBlockRows,
                     );
 
                     $mergedData[$groupPrefix] = $mergedChild;
@@ -896,6 +904,7 @@ final class SubmissionEditController
                     prefix: $prefix,
                     ancestorCannotSee: false,
                     ancestorCannotEdit: false,
+                    preserveHiddenBlockRows: $preserveHiddenBlockRows,
                 );
 
                 continue;
