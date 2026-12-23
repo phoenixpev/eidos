@@ -54,6 +54,7 @@ use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Mail\Factory as MailFactory;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
@@ -209,7 +210,6 @@ final class EnvelopeService
                     'submission_id' => $submission->id,
                     'envelope_key' => $definition->getKey(),
                     'role' => $role,
-                    'tenant_id' => $submission->tenant_id,
                 ]);
 
                 throw new SigningConfigurationException(
@@ -1137,7 +1137,7 @@ final class EnvelopeService
         $activeSignersQuery = FormSigningSigner::query()
             ->withoutTenantScope()
             ->whereIn('status', FormSigningSigner::ACTIONABLE_STATUSES)
-            ->with('envelope');
+            ->with(['envelope' => static fn (BelongsTo $query): BelongsTo => $query->withoutGlobalScope('tenant')]);
 
         if ($tenantFilter !== null) {
             $normalized = TenantContext::normalize($tenantFilter);
@@ -1258,7 +1258,7 @@ final class EnvelopeService
         Log::info('form_builder.signing.processed_due', [
             'expired' => $expiredCount,
             'reminded' => $remindedCount,
-            'tenant_filter' => $tenantFilter,
+            'has_tenant_filter' => $tenantFilter !== null && $tenantFilter !== '',
         ]);
 
         return [
@@ -1672,7 +1672,7 @@ final class EnvelopeService
         }
 
         // Verify ownership for any temp upload tokens submitted on signer FileUpload fields.
-        $this->verifySignerUploadTokens($flattened, $allowedFields, $form, $request, $tenantId);
+        $this->verifySignerUploadTokens($flattened, $allowedFields, $existingPayload, $form, $request, $tenantId);
 
         $validationInput = $existingPayload;
         foreach ($flattened as $path => $value) {
@@ -1855,22 +1855,26 @@ final class EnvelopeService
     /**
      * @param  array<string, mixed>  $flattened
      * @param  array<string, NodeContract>  $allowedFields
+     * @param  array<string, mixed>  $existingPayload
      */
     private function verifySignerUploadTokens(
         array $flattened,
         array $allowedFields,
+        array $existingPayload,
         AbstractForm $form,
         Request $request,
         ?string $tenantId,
     ): void {
         $tokensToCheck = [];
         foreach ($flattened as $path => $value) {
-            if (! ($allowedFields[$path] ?? null) instanceof FileUpload) {
+            $field = $allowedFields[$path] ?? null;
+            if (! $field instanceof FileUpload) {
                 continue;
             }
 
+            $existingValue = PathResolver::get($existingPayload, $path);
             $extracted = [];
-            $this->collectTempUploadTokens($value, $extracted);
+            $this->collectStrictSignerUploadTokens($value, $existingValue, $field->isMultiple(), $path, $extracted);
             foreach ($extracted as $token) {
                 $tokensToCheck[] = ['path' => $path, 'token' => $token];
             }
@@ -1898,7 +1902,7 @@ final class EnvelopeService
             }
 
             $storedFieldPath = is_string($meta['fieldPath'] ?? null) ? $meta['fieldPath'] : '';
-            if ($storedFieldPath !== '' && $storedFieldPath !== $item['path']) {
+            if ($storedFieldPath === '' || ! hash_equals($item['path'], $storedFieldPath)) {
                 throw new FormBuilderException(
                     'The uploaded file does not match this field.',
                     FormErrorCode::ValidationFailed->value,
@@ -1910,29 +1914,126 @@ final class EnvelopeService
     }
 
     /**
+     * Strictly allowlist every non-null/non-empty value for a signer FileUpload/ImageUpload field:
+     * only verified `tmp_<uuid>` strings (or `['token' => 'tmp_<uuid>']` without `disk`/`path` keys)
+     * or exact verbatim matches to already-stored values on the submission are accepted.
+     *
      * @param  list<string>  $tokens
      */
-    private function collectTempUploadTokens(mixed $value, array &$tokens): void
-    {
-        if (is_string($value)) {
-            if (preg_match('/\Atmp_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/i', $value) === 1) {
-                $tokens[] = $value;
+    private function collectStrictSignerUploadTokens(
+        mixed $value,
+        mixed $existingValue,
+        bool $multiple,
+        string $path,
+        array &$tokens,
+    ): void {
+        if ($value === null || $value === '' || $value === []) {
+            return;
+        }
+
+        if ($this->uploadValuesMatchVerbatim($value, $existingValue)) {
+            return;
+        }
+
+        $existingEntries = $multiple && is_array($existingValue) && array_is_list($existingValue)
+            ? $existingValue
+            : [];
+
+        if ($multiple && is_array($value) && array_is_list($value)) {
+            foreach ($value as $entry) {
+                if ($entry === null || $entry === '' || $entry === []) {
+                    continue;
+                }
+
+                if ($this->matchesAnyUploadEntryVerbatim($entry, $existingEntries)) {
+                    continue;
+                }
+
+                $tokens[] = $this->extractVerifiedUploadTokenOrFail($entry, $path);
             }
 
             return;
         }
 
-        if (is_array($value)) {
-            if (isset($value['token']) && is_string($value['token'])) {
-                $this->collectTempUploadTokens($value['token'], $tokens);
+        if ($this->matchesAnyUploadEntryVerbatim($value, $existingEntries)) {
+            return;
+        }
+
+        $tokens[] = $this->extractVerifiedUploadTokenOrFail($value, $path);
+    }
+
+    private function extractVerifiedUploadTokenOrFail(mixed $entry, string $path): string
+    {
+        if (is_string($entry)) {
+            if (preg_match('/\Atmp_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/i', $entry) === 1) {
+                return $entry;
             }
 
-            foreach ($value as $entry) {
-                if (is_string($entry) || is_array($entry)) {
-                    $this->collectTempUploadTokens($entry, $tokens);
+            throw $this->invalidUploadEntryException($path);
+        }
+
+        if (is_array($entry) && ! array_is_list($entry)) {
+            foreach (array_keys($entry) as $key) {
+                $normalizedKey = strtolower((string) $key);
+                if (in_array($normalizedKey, ['disk', 'path', 'storedpath', 'stored_path'], true)) {
+                    throw $this->invalidUploadEntryException($path);
                 }
             }
+
+            $token = $entry['token'] ?? null;
+            if (is_string($token) && preg_match('/\Atmp_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/i', $token) === 1) {
+                return $token;
+            }
         }
+
+        throw $this->invalidUploadEntryException($path);
+    }
+
+    /**
+     * @param  list<mixed>  $existingEntries
+     */
+    private function matchesAnyUploadEntryVerbatim(mixed $candidate, array $existingEntries): bool
+    {
+        foreach ($existingEntries as $existing) {
+            if ($this->uploadValuesMatchVerbatim($candidate, $existing)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function uploadValuesMatchVerbatim(mixed $candidate, mixed $existing): bool
+    {
+        if (! is_array($candidate) || ! is_array($existing)) {
+            return $candidate === $existing;
+        }
+
+        if (count($candidate) !== count($existing)) {
+            return false;
+        }
+
+        foreach ($candidate as $key => $value) {
+            if (! array_key_exists($key, $existing)) {
+                return false;
+            }
+
+            if (! $this->uploadValuesMatchVerbatim($value, $existing[$key])) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private function invalidUploadEntryException(string $path): FormBuilderException
+    {
+        return new FormBuilderException(
+            'Only verified temporary upload tokens or unchanged existing files may be submitted.',
+            FormErrorCode::ValidationFailed->value,
+            422,
+            details: ['errors' => [$path => ['Invalid file reference submitted.']]],
+        );
     }
 
     /**

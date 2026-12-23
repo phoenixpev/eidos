@@ -6,6 +6,7 @@ namespace Eidos\Forms\Support;
 
 use Eidos\Forms\Exceptions\MissingBlindIndexKeyException;
 use Illuminate\Container\Container as IlluminateContainer;
+use Illuminate\Contracts\Container\Container;
 use InvalidArgumentException;
 
 final class KeyDerivation
@@ -31,19 +32,25 @@ final class KeyDerivation
      *
      * @throws MissingBlindIndexKeyException
      */
-    public static function deriveKey(string $info, ?string $masterKey = null, ?string $environment = null): string
-    {
+    public static function deriveKey(
+        string $info,
+        ?string $masterKey = null,
+        ?string $environment = null,
+        bool $allowAppKeyFallback = false,
+        ?Container $container = null,
+    ): string {
         if ($info === '') {
             throw new InvalidArgumentException('HKDF info string must not be empty.');
         }
 
-        $env = strtolower(trim($environment ?? DevToolsGate::currentEnvironment(IlluminateContainer::getInstance())));
+        $resolvedContainer = $container ?? IlluminateContainer::getInstance();
+        $env = strtolower(trim($environment ?? DevToolsGate::currentEnvironment($resolvedContainer)));
         if ($masterKey !== null) {
             $rawMaster = trim($masterKey);
         } else {
-            $rawMaster = trim(self::readStringConfig('form-builder.security.blind_index_key'));
+            $rawMaster = trim(self::readStringConfig('form-builder.security.blind_index_key', $resolvedContainer));
             if ($rawMaster === '') {
-                $rawMaster = trim(self::readStringConfig('form-builder.privacy.blind_index.key'));
+                $rawMaster = trim(self::readStringConfig('form-builder.privacy.blind_index.key', $resolvedContainer));
             }
         }
 
@@ -52,10 +59,10 @@ final class KeyDerivation
             if (strlen($ikm) < self::MIN_KEY_LENGTH_BYTES) {
                 throw new MissingBlindIndexKeyException('Configured FORM_BUILDER_BLIND_INDEX_KEY must be at least 16 bytes.');
             }
-        } elseif (! in_array($env, DevToolsGate::DEFAULT_ENVIRONMENTS, true)) {
+        } elseif (! $allowAppKeyFallback && ! in_array($env, DevToolsGate::DEFAULT_ENVIRONMENTS, true)) {
             throw new MissingBlindIndexKeyException;
         } else {
-            $rawAppKey = trim(self::readStringConfig('app.key'));
+            $rawAppKey = trim(self::readStringConfig('app.key', $resolvedContainer));
             if ($rawAppKey === '') {
                 throw new MissingBlindIndexKeyException('Neither FORM_BUILDER_BLIND_INDEX_KEY nor APP_KEY is configured for key derivation.');
             }
@@ -80,14 +87,14 @@ final class KeyDerivation
         return $decoded;
     }
 
-    private static function readStringConfig(string $key): string
+    private static function readStringConfig(string $key, ?Container $container = null): string
     {
-        $container = IlluminateContainer::getInstance();
-        if (! $container->bound('config')) {
+        $resolved = $container ?? IlluminateContainer::getInstance();
+        if (! $resolved->bound('config')) {
             return '';
         }
 
-        $value = $container->make('config')->get($key);
+        $value = $resolved->make('config')->get($key);
 
         return is_string($value) ? $value : '';
     }

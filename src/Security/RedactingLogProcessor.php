@@ -71,6 +71,11 @@ final class RedactingLogProcessor
     /** @var array<string, list<string>> */
     private array $registeredPaths = [];
 
+    /** @var array<int, array<string, list<string>>> */
+    private array $effectivePathsCache = [];
+
+    private bool $resolvingPaths = false;
+
     private readonly int $maxDepth;
 
     private readonly ?Container $container;
@@ -109,6 +114,7 @@ final class RedactingLogProcessor
             }
 
             $this->registeredPaths[$normalized] = $segments;
+            $this->effectivePathsCache = [];
         }
 
         return $this;
@@ -120,6 +126,8 @@ final class RedactingLogProcessor
     public function reset(): void
     {
         $this->registeredPaths = [];
+        $this->effectivePathsCache = [];
+        $this->resolvingPaths = false;
     }
 
     /**
@@ -431,6 +439,10 @@ final class RedactingLogProcessor
      */
     private function resolveEffectivePaths(): array
     {
+        if ($this->resolvingPaths) {
+            return $this->registeredPaths;
+        }
+
         $paths = $this->registeredPaths;
         $container = $this->container ?? IlluminateContainer::getInstance();
 
@@ -438,11 +450,17 @@ final class RedactingLogProcessor
             return $paths;
         }
 
+        $this->resolvingPaths = true;
         try {
             $context = $container->make(FormBuilderContext::class);
             $form = $context->form();
             if (! $form instanceof AbstractForm) {
                 return $paths;
+            }
+
+            $formObjectId = spl_object_id($form);
+            if (array_key_exists($formObjectId, $this->effectivePathsCache)) {
+                return $this->effectivePathsCache[$formObjectId];
             }
 
             $dynamic = [];
@@ -461,8 +479,12 @@ final class RedactingLogProcessor
                     $paths[$normalized] = $segments;
                 }
             }
+
+            $this->effectivePathsCache[$formObjectId] = $paths;
         } catch (Throwable) {
             // Never disrupt logging if resolving form schema fails.
+        } finally {
+            $this->resolvingPaths = false;
         }
 
         return $paths;
