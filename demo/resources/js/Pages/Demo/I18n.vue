@@ -8,8 +8,8 @@ import {
     type LocaleOption,
     type TextDirection,
 } from '@eidos/laravel-forms';
-import { Head } from '@inertiajs/vue3';
-import { computed, shallowRef, useId, watch } from 'vue';
+import { Head, router } from '@inertiajs/vue3';
+import { computed, onBeforeUnmount, shallowRef, useId, watch } from 'vue';
 import DemoLayout from '../../Layouts/DemoLayout.vue';
 
 defineOptions({ layout: DemoLayout });
@@ -141,10 +141,19 @@ const initialLocale = computed<string>(() => {
 });
 
 const activeLocale = shallowRef<string>(initialLocale.value);
+const localeAnnouncement = shallowRef<string>('');
+const isSwitchingLocale = shallowRef<boolean>(false);
+const switchError = shallowRef<string | null>(null);
 const sampleName = shallowRef<string>('');
 const sampleEmail = shallowRef<string>('');
 const sampleNotes = shallowRef<string>('');
 const submitAnnouncement = shallowRef<string>('');
+let disposed = false;
+let activeLocaleRequestId = 0;
+
+onBeforeUnmount(() => {
+    disposed = true;
+});
 
 watch(
     () => props.activeLocale,
@@ -237,12 +246,118 @@ const formattedAmount = computed<string>(() => {
     }
 });
 
+function applyOverlayToNodes(
+    nodes: FormSchema['schema'],
+    overlay: Record<string, string>,
+    prefix: string,
+): FormSchema['schema'] {
+    return nodes.map((node) => {
+        if (node.nodeType === 'container') {
+            return {
+                ...node,
+                children: applyOverlayToNodes(node.children, overlay, prefix),
+            };
+        }
+        if (node.nodeType !== 'field') {
+            return node;
+        }
+        const fieldBase = `${prefix}.fields.${node.name}`;
+        const pathBase = `${prefix}.fields.${node.path}`;
+        const nextLabel = overlay[`${fieldBase}.label`] ?? overlay[`${pathBase}.label`] ?? node.label;
+        const nextPlaceholder =
+            overlay[`${fieldBase}.placeholder`] ?? overlay[`${pathBase}.placeholder`] ?? node.placeholder;
+        const nextOptions =
+            node.options.length > 0
+                ? node.options.map((opt) => {
+                      const optKey = String(opt.value);
+                      const translated =
+                          overlay[`${fieldBase}.options.${optKey}`] ??
+                          overlay[`${pathBase}.options.${optKey}`];
+                      return translated !== undefined ? { ...opt, label: translated } : opt;
+                  })
+                : node.options;
+        return {
+            ...node,
+            label: nextLabel,
+            placeholder: nextPlaceholder,
+            options: nextOptions,
+        };
+    });
+}
+
+const localizedFormSchema = computed<FormSchema | null>(() => {
+    const schema = props.form;
+    if (!schema) {
+        return null;
+    }
+    const overlay = activeOverlay.value;
+    if (!overlay) {
+        return schema;
+    }
+    const prefix = `forms.${schema.id}`;
+    return {
+        ...schema,
+        schema: applyOverlayToNodes(schema.schema, overlay, prefix),
+        actions: {
+            ...schema.actions,
+            items: schema.actions.items.map((action) => {
+                const translated =
+                    overlay[`${prefix}.actions.${action.name}.label`] ??
+                    (action.type === 'submit' ? overlay[`${prefix}.actions.submit.label`] : undefined);
+                return translated !== undefined ? { ...action, label: translated } : action;
+            }),
+        },
+    };
+});
+
 function handleLocaleChange(next: string): void {
-    if (!isValidLocaleCode(next)) {
+    if (!isValidLocaleCode(next) || next === activeLocale.value) {
         return;
     }
+    const previousLocale = activeLocale.value;
+    switchError.value = null;
     activeLocale.value = next;
     submitAnnouncement.value = '';
+
+    if (typeof window === 'undefined') {
+        localeAnnouncement.value = `Active locale switched to ${next} (${activeDir.value.toUpperCase()})`;
+        return;
+    }
+
+    activeLocaleRequestId += 1;
+    const requestId = activeLocaleRequestId;
+    isSwitchingLocale.value = true;
+    router.get(
+        window.location.pathname,
+        { locale: next },
+        {
+            preserveState: true,
+            preserveScroll: true,
+            replace: true,
+            only: ['form', 'activeLocale', 'dir', 'overlay'],
+            onSuccess: () => {
+                if (!disposed && requestId === activeLocaleRequestId) {
+                    const resolved =
+                        props.activeLocale && isValidLocaleCode(props.activeLocale)
+                            ? props.activeLocale
+                            : next;
+                    activeLocale.value = resolved;
+                    localeAnnouncement.value = `Active locale switched to ${resolved} (${activeDir.value.toUpperCase()})`;
+                }
+            },
+            onError: () => {
+                if (!disposed && requestId === activeLocaleRequestId) {
+                    activeLocale.value = previousLocale;
+                    switchError.value = `Could not load locale "${next}". Please try again.`;
+                }
+            },
+            onFinish: () => {
+                if (!disposed && requestId === activeLocaleRequestId) {
+                    isSwitchingLocale.value = false;
+                }
+            },
+        },
+    );
 }
 
 function handlePreviewSubmit(): void {
@@ -269,11 +384,20 @@ function handlePreviewSubmit(): void {
             <FormLocaleSwitcher
                 :locale="activeLocale"
                 :available="availableLocales"
+                :switching="isSwitchingLocale"
                 label="Preview locale"
-                :announcement="`Active locale switched to ${activeLocale} (${activeDir.toUpperCase()})`"
+                :announcement="localeAnnouncement"
                 @change="handleLocaleChange"
             />
         </header>
+
+        <p
+            v-if="switchError"
+            role="alert"
+            class="rounded-[var(--radius-fb-input)] border border-fb-danger/50 bg-fb-danger/10 px-4 py-2.5 text-xs text-fb-foreground"
+        >
+            {{ switchError }}
+        </p>
 
         <section
             aria-label="Locale formatting metadata"
@@ -286,7 +410,7 @@ function handlePreviewSubmit(): void {
                 </p>
             </div>
             <div class="space-y-1">
-                <p class="text-xs font-medium text-slate-500 dark:text-slate-400">
+                <p class="text-xs font-medium text-slate-500 dark:text-slate-400" :lang="activeLocale">
                     {{ activeCopy.dateLabel }}
                 </p>
                 <p class="text-sm font-medium text-slate-900 dark:text-slate-100" :lang="activeLocale">
@@ -294,7 +418,7 @@ function handlePreviewSubmit(): void {
                 </p>
             </div>
             <div class="space-y-1">
-                <p class="text-xs font-medium text-slate-500 dark:text-slate-400">
+                <p class="text-xs font-medium text-slate-500 dark:text-slate-400" :lang="activeLocale">
                     {{ activeCopy.amountLabel }}
                 </p>
                 <p
@@ -325,8 +449,8 @@ function handlePreviewSubmit(): void {
             </div>
 
             <FormRenderer
-                v-if="props.form"
-                :schema="props.form"
+                v-if="localizedFormSchema"
+                :schema="localizedFormSchema"
                 :base-heading-level="3"
             />
 
