@@ -45,9 +45,10 @@ function readUnitConfig(field: FieldSchema): UnitNumberConfig {
         (field.props.unitNumber as Partial<UnitNumberConfig> | undefined) ??
         ((field as FieldSchema & { unitNumber?: Partial<UnitNumberConfig> }).unitNumber);
     const dimension = typeof field.props.dimension === 'string' ? field.props.dimension : 'length';
+    const rawUnits = raw?.units ?? (field.props.units as UnitDefinition[] | undefined);
     const units: UnitDefinition[] =
-        Array.isArray(raw?.units) && raw.units.length > 0
-            ? raw.units
+        Array.isArray(rawUnits) && rawUnits.length > 0
+            ? rawUnits
             : [...getUnitsForDimension(dimension)];
     const fallbackStorage: UnitDefinition = units[0] ??
         getUnitDefinition('m') ?? {
@@ -58,23 +59,48 @@ function readUnitConfig(field: FieldSchema): UnitNumberConfig {
             symbol: 'm',
             label: 'metres',
         };
-    const storageUnit: UnitDefinition = raw?.storageUnit ?? fallbackStorage;
-    const displayUnit =
+    const flatStorageUnit = field.props.storageUnit;
+    const resolvedFlatStorage =
+        typeof flatStorageUnit === 'string'
+            ? getUnitDefinition(flatStorageUnit)
+            : flatStorageUnit && typeof flatStorageUnit === 'object'
+              ? (flatStorageUnit as UnitDefinition)
+              : null;
+    const storageUnit: UnitDefinition = raw?.storageUnit ?? resolvedFlatStorage ?? fallbackStorage;
+    const rawDisplayUnit =
         typeof raw?.displayUnit === 'string' && raw.displayUnit.length > 0
             ? raw.displayUnit
-            : (units[0]?.key ?? storageUnit.key);
+            : typeof field.props.displayUnit === 'string' && field.props.displayUnit.length > 0
+              ? field.props.displayUnit
+              : null;
+    const displayUnit = rawDisplayUnit ?? units[0]?.key ?? storageUnit.key;
+    const rawDisplayUnitFrom =
+        raw?.displayUnitFrom ??
+        (field.props.displayUnitFrom && typeof field.props.displayUnitFrom === 'object'
+            ? (field.props.displayUnitFrom as UnitNumberConfig['displayUnitFrom'])
+            : null);
+    const rawPrecision = raw?.precision ?? field.props.precision;
+    const precision: Record<string, number> =
+        typeof rawPrecision === 'number' && Number.isInteger(rawPrecision) && rawPrecision >= 0
+            ? { '*': rawPrecision }
+            : rawPrecision && typeof rawPrecision === 'object' && !Array.isArray(rawPrecision)
+              ? (rawPrecision as Record<string, number>)
+              : {};
+    const rawStoragePrecision = raw?.storagePrecision ?? field.props.storagePrecision;
+    const rawMin = raw?.min ?? field.props.min;
+    const rawMax = raw?.max ?? field.props.max;
     return {
         units,
         storageUnit,
         displayUnit,
-        displayUnitFrom: raw?.displayUnitFrom ?? null,
-        precision: raw?.precision ?? {},
+        displayUnitFrom: rawDisplayUnitFrom ?? null,
+        precision,
         storagePrecision:
-            typeof raw?.storagePrecision === 'number' && Number.isInteger(raw.storagePrecision)
-                ? raw.storagePrecision
+            typeof rawStoragePrecision === 'number' && Number.isInteger(rawStoragePrecision)
+                ? rawStoragePrecision
                 : 2,
-        min: typeof raw?.min === 'number' && Number.isFinite(raw.min) ? raw.min : null,
-        max: typeof raw?.max === 'number' && Number.isFinite(raw.max) ? raw.max : null,
+        min: typeof rawMin === 'number' && Number.isFinite(rawMin) ? rawMin : null,
+        max: typeof rawMax === 'number' && Number.isFinite(rawMax) ? rawMax : null,
         rememberUnit: raw?.rememberUnit ?? field.props.rememberUnit === true,
     };
 }
@@ -84,6 +110,15 @@ const isViewMode = computed(() => runtime?.schema.value.mode === 'view');
 const isControlDisabled = computed(() => props.disabled || props.readonly);
 const labelId = computed(() => `${props.id}-label`);
 const unitSelectId = computed(() => `${props.id}-unit`);
+const boundHintId = computed(() => `${props.id}-bound-hint`);
+
+function mergeDescribedBy(base: string | undefined): string | undefined {
+    const ids = [
+        base,
+        unitNumber.boundHint.value && props.errors.length === 0 ? boundHintId.value : undefined,
+    ].filter((item): item is string => Boolean(item));
+    return ids.length > 0 ? ids.join(' ') : undefined;
+}
 
 const resolvedDisplayUnitFrom = computed<string | null>(() => {
     const spec = config.value.displayUnitFrom;
@@ -176,7 +211,7 @@ const viewDisplayText = computed<string>(() => {
                         :disabled="disabled"
                         :readonly="readonly"
                         :required="required"
-                        :aria-describedby="describedBy"
+                        :aria-describedby="mergeDescribedBy(describedBy)"
                         :aria-invalid="invalid ?? (unitNumber.belowAbsoluteZero.value ? 'true' : undefined)"
                         :aria-required="ariaRequired"
                         data-slot="field-input"
@@ -243,6 +278,8 @@ const viewDisplayText = computed<string>(() => {
 
                 <p
                     v-if="unitNumber.boundHint.value && errors.length === 0"
+                    :id="boundHintId"
+                    :role="unitNumber.belowAbsoluteZero.value ? 'alert' : 'status'"
                     data-state="warning"
                     class="text-fb-warning text-xs"
                 >

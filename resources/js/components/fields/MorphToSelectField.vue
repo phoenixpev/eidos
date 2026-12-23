@@ -23,7 +23,16 @@ import {
     SelectTrigger,
     SelectValue,
 } from 'reka-ui';
-import { computed, inject, nextTick, shallowRef, useTemplateRef, type InjectionKey } from 'vue';
+import {
+    computed,
+    inject,
+    nextTick,
+    shallowRef,
+    useTemplateRef,
+    watch,
+    type ComponentPublicInstance,
+    type InjectionKey,
+} from 'vue';
 import { useOptionalFormRuntime, useRepeaterRow } from '../../composables/context';
 import { useMorphToSelect } from '../../composables/useMorphToSelect';
 import { cn } from '../../engine/cn';
@@ -51,8 +60,10 @@ const rowScope = useRepeaterRow();
 const modalDepth = inject(FORM_MODAL_DEPTH_KEY, 0);
 
 const recordContainerRef = useTemplateRef<HTMLElement>('recordContainerEl');
+const typeSelectTriggerRef = useTemplateRef<ComponentPublicInstance | HTMLElement>('typeSelectTriggerEl');
 const recordOpen = shallowRef(false);
 const recordSearch = shallowRef('');
+let movedFocusToRecord = false;
 
 function readMorphConfig(field: FieldSchema): MorphToSelectConfig {
     const raw =
@@ -100,7 +111,8 @@ const morph = useMorphToSelect({
     },
     onTypeChanged: (nextType) => {
         recordSearch.value = '';
-        if (nextType !== null) {
+        if (nextType !== null && config.value.typeSelectComponent === 'select') {
+            movedFocusToRecord = true;
             void nextTick(() => {
                 const input = recordContainerRef.value?.querySelector<HTMLInputElement>('input');
                 input?.focus();
@@ -115,6 +127,29 @@ const morph = useMorphToSelect({
             hasMore: payload.hasMore,
         });
     },
+});
+
+function handleSelectCloseAutoFocus(): void {
+    if (movedFocusToRecord) {
+        movedFocusToRecord = false;
+        return;
+    }
+    const target = typeSelectTriggerRef.value;
+    if (target instanceof HTMLElement) {
+        target.focus();
+    } else if (target && '$el' in target && target.$el instanceof HTMLElement) {
+        target.$el.focus();
+    }
+}
+
+watch(recordOpen, (isOpen) => {
+    if (!isOpen) {
+        return;
+    }
+    const cfg = morph.activeTypeConfig.value;
+    if (cfg && cfg.minChars === 0 && !morph.hasLoaded.value && !morph.loading.value) {
+        void morph.fetchRecords({ targetPage: 1 });
+    }
 });
 
 const recordLabel = computed<string>(() => morph.activeTypeConfig.value?.label ?? 'Record');
@@ -226,7 +261,7 @@ const viewDisplayText = computed<string>(() => {
                     <button
                         v-if="!isControlDisabled"
                         type="button"
-                        class="ms-2 underline"
+                        class="fb-touch-target focus-visible:ring-fb-ring ms-2 inline-flex items-center rounded-sm underline focus-visible:outline-none focus-visible:ring-2"
                         @click="handleTypeChange(null)"
                     >
                         Change
@@ -264,6 +299,7 @@ const viewDisplayText = computed<string>(() => {
                     >
                         <SelectTrigger
                             :id="typeSelectId"
+                            ref="typeSelectTriggerEl"
                             aria-label="Type"
                             data-slot="morph-type-select"
                             :class="
@@ -287,6 +323,7 @@ const viewDisplayText = computed<string>(() => {
                                 :side-offset="4"
                                 class="border-fb-border bg-fb-surface text-fb-foreground max-h-64 min-w-36 overflow-hidden rounded-[var(--radius-fb-card)] border p-1 shadow-md"
                                 :style="{ zIndex: 48 + Math.max(0, modalDepth - 1) * 10 }"
+                                @close-auto-focus.prevent="handleSelectCloseAutoFocus"
                             >
                                 <SelectItem
                                     v-for="typeOpt in morph.types.value"

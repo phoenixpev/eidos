@@ -19,6 +19,7 @@ import {
 } from '../engine/http';
 import { isPlainObject, isSafeKey } from '../engine/path';
 import { sanitizeSameOriginUrl } from '../engine/urlSafety';
+import type { BotPayload } from '../types/bot-detection';
 import type {
     CapacityFieldSpec,
     CapacityHold,
@@ -56,6 +57,7 @@ export interface UseCapacityOptions {
     locale?: MaybeRefOrGetter<string | null | undefined>;
     visible?: MaybeRefOrGetter<boolean>;
     selectedValues?: MaybeRefOrGetter<ChoiceOptionValue | readonly ChoiceOptionValue[] | null | undefined>;
+    getBotPayload?: () => Promise<BotPayload | null>;
     getBotClearance?: () => Promise<string | null | undefined>;
     onUpdated?: (payload: CapacityUpdatedEventPayload) => void;
     onHoldChanged?: (payload: CapacityHoldChangedEventPayload) => void;
@@ -373,7 +375,7 @@ export function useCapacity(
 
         try {
             const channel = echo.channel(desiredChannel);
-            channel.listen('CapacityChanged', handleEchoPayload);
+            channel.listen('.CapacityChanged', handleEchoPayload);
             subscribedChannel = desiredChannel;
             activeEchoClient = echo;
             echoConnected.value = true;
@@ -569,27 +571,34 @@ export function useCapacity(
         waitlistAvailable.value = false;
 
         try {
-            let botClearance: string | null = null;
-            if (composableOptions.getBotClearance) {
-                const rawClearance = await composableOptions.getBotClearance();
-                if (typeof rawClearance === 'string' && rawClearance.length > 0) {
-                    botClearance = rawClearance;
-                }
-            }
+            const [botPayload, rawClearance] = await Promise.all([
+                composableOptions.getBotPayload
+                    ? composableOptions.getBotPayload()
+                    : Promise.resolve(null),
+                composableOptions.getBotClearance
+                    ? composableOptions.getBotClearance()
+                    : Promise.resolve(null),
+            ]);
+            const botClearance =
+                typeof rawClearance === 'string' && rawClearance.length > 0 ? rawClearance : null;
 
             if (disposed || controller.signal.aborted || seq !== holdRequestSeq) {
                 return null;
             }
 
             const contextToken = toValue(composableOptions.contextToken) ?? null;
+            const body: Record<string, unknown> = {
+                contextToken,
+                field: fieldPath,
+                value,
+                quantity: lastHoldQuantity,
+            };
+            if (botPayload) {
+                body._fb_bot = botPayload;
+            }
             const res = await formFetch<CapacityHoldResponsePayload | undefined>(holdsUrl, {
                 method: 'POST',
-                body: {
-                    contextToken,
-                    field: fieldPath,
-                    value,
-                    quantity: lastHoldQuantity,
-                },
+                body,
                 contextToken,
                 botClearance,
                 locale: toValue(composableOptions.locale) ?? null,

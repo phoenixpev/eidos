@@ -440,40 +440,75 @@ export function useTreeOptions(options: UseTreeOptionsOptions) {
         return expanded;
     });
 
+    const checkedStateMap = computed<Map<string, boolean | 'mixed'>>(() => {
+        const map = new Map<string, boolean | 'mixed'>();
+        const rawSet = selectedKeySet.value;
+        if (!isCascade.value) {
+            for (const key of rawSet) {
+                map.set(key, true);
+            }
+            return map;
+        }
+
+        const idx = nodeIndex.value;
+        const eff = effectiveCheckedKeySet.value;
+        const loadedSet = new Set(loadedParents.value);
+        const visiting = new Set<string>();
+
+        const compute = (key: string): boolean | 'mixed' => {
+            const cached = map.get(key);
+            if (cached !== undefined) {
+                return cached;
+            }
+            if (visiting.has(key)) {
+                return eff.has(key);
+            }
+            const entry = idx.get(key);
+            if (!entry || entry.childKeys.length === 0) {
+                const leafState = eff.has(key);
+                map.set(key, leafState);
+                return leafState;
+            }
+
+            visiting.add(key);
+            let checkedCount = 0;
+            let mixedCount = 0;
+            for (const childKey of entry.childKeys) {
+                const childState = compute(childKey);
+                if (childState === true) {
+                    checkedCount += 1;
+                } else if (childState === 'mixed') {
+                    mixedCount += 1;
+                }
+            }
+            visiting.delete(key);
+
+            let result: boolean | 'mixed';
+            if (checkedCount === entry.childKeys.length) {
+                result = true;
+            } else if (checkedCount > 0 || mixedCount > 0) {
+                result = 'mixed';
+            } else {
+                result = eff.has(key) && isLazy.value && !loadedSet.has(key) ? true : false;
+            }
+            map.set(key, result);
+            return result;
+        };
+
+        for (const key of idx.keys()) {
+            compute(key);
+        }
+
+        return map;
+    });
+
     function checkedState(value: string | number): boolean | 'mixed' {
         const key = toStringKey(value);
         if (!isCascade.value) {
             return selectedKeySet.value.has(key);
         }
-
-        const idx = nodeIndex.value;
-        const entry = idx.get(key);
-        const eff = effectiveCheckedKeySet.value;
-
-        if (!entry || entry.childKeys.length === 0) {
-            return eff.has(key);
-        }
-
-        let checkedCount = 0;
-        let mixedCount = 0;
-        for (const childKey of entry.childKeys) {
-            const childState = checkedState(idx.get(childKey)?.node.value ?? childKey);
-            if (childState === true) {
-                checkedCount += 1;
-            } else if (childState === 'mixed') {
-                mixedCount += 1;
-            }
-        }
-
-        if (checkedCount === entry.childKeys.length) {
-            return true;
-        }
-        if (checkedCount > 0 || mixedCount > 0) {
-            return 'mixed';
-        }
-        return eff.has(key) && isLazy.value && !loadedParents.value.includes(key)
-            ? true
-            : false;
+        const cached = checkedStateMap.value.get(key);
+        return cached !== undefined ? cached : effectiveCheckedKeySet.value.has(key);
     }
 
     function normalizeForStrategy(
