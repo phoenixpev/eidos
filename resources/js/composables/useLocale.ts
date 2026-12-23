@@ -96,9 +96,13 @@ export function useLocale(options: UseLocaleOptions): UseLocaleReturn {
         () => config.value?.switcher === true && available.value.length > 1,
     );
     const isRtl = computed<boolean>(() => dir.value === 'rtl');
-    const localeHeader = computed<Record<string, string>>(() =>
-        isValidLocaleCode(locale.value) ? { [LOCALE_HEADER]: locale.value } : {},
-    );
+    const localeHeader = computed<Record<string, string>>(() => {
+        const headers: Record<string, string> = {};
+        if (isValidLocaleCode(locale.value)) {
+            headers[LOCALE_HEADER] = locale.value;
+        }
+        return headers;
+    });
     const rootAttrs = computed<{ lang: string; dir: TextDirection }>(() => ({
         lang: locale.value,
         dir: dir.value,

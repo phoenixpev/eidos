@@ -4,6 +4,7 @@ import {
     shallowRef,
     toValue,
     type ComputedRef,
+    type DeepReadonly,
     type MaybeRefOrGetter,
     type Ref,
 } from 'vue';
@@ -508,7 +509,7 @@ export interface RequestChangeMeta {
 
 export interface UseDownstreamWarningReturn {
     pending: ComputedRef<boolean>;
-    impact: Readonly<Ref<DownstreamImpact | null>>;
+    impact: Readonly<Ref<DeepReadonly<DownstreamImpact> | null>>;
     message: ComputedRef<string | null>;
     maxListed: ComputedRef<number>;
     announcement: Readonly<Ref<string>>;
