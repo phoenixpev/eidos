@@ -812,7 +812,7 @@ final class FormValidator
      */
     private function validateOptionExtensions(
         array $fields,
-        array $sanitized,
+        array &$sanitized,
         ?array $onlyKeys,
         array &$errors,
     ): void {
@@ -837,10 +837,6 @@ final class FormValidator
             }
 
             $value = PathResolver::get($sanitized, $path);
-            if ($value === null || $value === '' || $value === []) {
-                continue;
-            }
-
             if ($companionOtherSpec !== null) {
                 $this->validateCompanionOtherField(
                     field: $field,
@@ -851,6 +847,10 @@ final class FormValidator
                     onlyKeys: $onlyKeys,
                     errors: $errors,
                 );
+            }
+
+            if ($value === null || $value === '' || $value === []) {
+                continue;
             }
 
             if ($allowOther === null && $exclusiveOptions === []) {
@@ -1392,7 +1392,7 @@ final class FormValidator
         string $path,
         mixed $value,
         array $spec,
-        array $sanitized,
+        array &$sanitized,
         ?array $onlyKeys,
         array &$errors,
     ): void {
@@ -1409,13 +1409,17 @@ final class FormValidator
             $selected = (string) $value === $sentinel;
         }
 
-        if (! $selected) {
-            return;
-        }
-
         $lastDot = strrpos($path, '.');
         $parentPrefix = $lastDot !== false ? substr($path, 0, $lastDot) : '';
         $companionPath = $parentPrefix !== '' ? "{$parentPrefix}.{$spec['path']}" : $spec['path'];
+
+        if (! $selected) {
+            if (PathResolver::exists($sanitized, $companionPath)) {
+                PathResolver::set($sanitized, $companionPath, null);
+            }
+
+            return;
+        }
 
         if (! $this->matchesOnlyKeys($companionPath, $onlyKeys)) {
             return;
@@ -1440,9 +1444,19 @@ final class FormValidator
     private function translateNormalizationFailure(WireNormalizationFailure $failure): string
     {
         if (function_exists('trans')) {
-            $translated = trans($failure->messageKey, $failure->replace);
-            if (is_string($translated) && $translated !== '' && $translated !== $failure->messageKey) {
-                return $translated;
+            $candidates = [$failure->messageKey];
+            if (
+                str_starts_with($failure->messageKey, 'form-builder::')
+                && ! str_starts_with($failure->messageKey, 'form-builder::form-builder.')
+            ) {
+                $candidates[] = 'form-builder::form-builder.'.substr($failure->messageKey, strlen('form-builder::'));
+            }
+
+            foreach ($candidates as $key) {
+                $translated = trans($key, $failure->replace);
+                if (is_string($translated) && $translated !== '' && $translated !== $key) {
+                    return $translated;
+                }
             }
         }
 
