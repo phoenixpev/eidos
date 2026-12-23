@@ -1,0 +1,13 @@
+@import "tailwindcss";
+@import "../../css/theme.css";
+
+:host {
+  display: block;
+  color-scheme: light dark;
+  font-family: var(--fb-font-family, system-ui, sans-serif);
+}
+
+[data-slot="embed-portal"] {
+  position: relative;
+  z-index: 50;
+}
