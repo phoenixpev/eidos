@@ -445,7 +445,7 @@ class FakeUploadIdbControl {
                             put(value: unknown): IDBRequest<IDBValidKey> {
                                 const recordKey = control.extractRecordKey(name, value);
                                 control.ops.push({ store: name, op: 'put', key: recordKey });
-                                return schedule(() => {
+                                return schedule<IDBValidKey>(() => {
                                     backing.set(recordKey, value);
                                     return recordKey;
                                 });
@@ -1356,7 +1356,7 @@ describe('Wave 4E Cycle 2 frontend regression tests', () => {
             await flushPromises();
             await nextTick();
 
-            expect(wrapper.get('[data-state="idle"]').exists()).toBe(true);
+            expect(wrapper.find('[data-state="idle"]').exists()).toBe(true);
             expect(document.activeElement).toBe(outsideInput);
 
             const startBtn = wrapper.get('[data-state-primary]');
@@ -1366,7 +1366,7 @@ describe('Wave 4E Cycle 2 frontend regression tests', () => {
             await flushPromises();
             await nextTick();
 
-            expect(wrapper.get('[data-state="ready"]').exists()).toBe(true);
+            expect(wrapper.find('[data-state="ready"]').exists()).toBe(true);
 
             const cancelBtn = wrapper
                 .findAll('button')
@@ -1377,7 +1377,7 @@ describe('Wave 4E Cycle 2 frontend regression tests', () => {
             await flushPromises();
             await nextTick();
 
-            expect(wrapper.get('[data-state="idle"]').exists()).toBe(true);
+            expect(wrapper.find('[data-state="idle"]').exists()).toBe(true);
             for (const stopSpy of stopSpies) {
                 expect(stopSpy).toHaveBeenCalledTimes(1);
             }
