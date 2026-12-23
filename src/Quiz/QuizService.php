@@ -398,8 +398,10 @@ final class QuizService
             );
         });
 
-        foreach ($events as $event) {
-            $this->dispatchEvent($event);
+        if (is_array($events)) {
+            foreach ($events as $event) {
+                $this->dispatchEvent($event);
+            }
         }
 
         return $result;
