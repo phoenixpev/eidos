@@ -2,11 +2,17 @@
 
 declare(strict_types=1);
 
+use App\Forms\AiAssistShowcaseForm;
+use App\Forms\BrandingShowcaseForm;
 use App\Forms\ConditionsAndRemoteForm;
 use App\Forms\CustomExtensibilityForm;
+use App\Forms\DevToolingShowcaseForm;
 use App\Forms\DraftsAndAutosaveForm;
+use App\Forms\EmbedContactForm;
 use App\Forms\FreeformProjectForm;
 use App\Forms\GuestIntakeForm;
+use App\Forms\HeadlessContactForm;
+use App\Forms\I18nShowcaseForm;
 use App\Forms\KitchenSinkForm;
 use App\Forms\LocalStorageDraftsForm;
 use App\Forms\ModalProjectForm;
@@ -14,6 +20,7 @@ use App\Forms\OnboardingWizardForm;
 use App\Forms\PluginShowcaseForm;
 use App\Forms\RepeatersForm;
 use App\Forms\SecondaryValidationForm;
+use App\Forms\TaskListClaimForm;
 use App\Forms\ValidationModesForm;
 use App\Forms\ViewAndFreeformForm;
 use App\Forms\WorkflowReviewForm;
@@ -42,6 +49,13 @@ return [
         PluginShowcaseForm::class,
         CustomExtensibilityForm::class,
         GuestIntakeForm::class,
+        TaskListClaimForm::class,
+        EmbedContactForm::class,
+        BrandingShowcaseForm::class,
+        I18nShowcaseForm::class,
+        HeadlessContactForm::class,
+        DevToolingShowcaseForm::class,
+        AiAssistShowcaseForm::class,
     ],
 
     'defaults' => [

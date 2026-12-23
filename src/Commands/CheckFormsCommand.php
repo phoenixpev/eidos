@@ -521,27 +521,15 @@ final class CheckFormsCommand extends Command
         $extractor = $this->laravel->bound(TranslationExtractor::class)
             ? $this->laravel->make(TranslationExtractor::class)
             : new TranslationExtractor;
-        if (! $extractor instanceof TranslationExtractor) {
-            $extractor = new TranslationExtractor;
-        }
         $overlayBuilder = $this->laravel->bound(TranslationOverlayBuilder::class)
             ? $this->laravel->make(TranslationOverlayBuilder::class)
             : new TranslationOverlayBuilder(container: $this->laravel);
-        if (! $overlayBuilder instanceof TranslationOverlayBuilder) {
-            $overlayBuilder = new TranslationOverlayBuilder(container: $this->laravel);
-        }
         $storeManager = $this->laravel->bound(TranslationStoreManager::class)
             ? $this->laravel->make(TranslationStoreManager::class)
             : new TranslationStoreManager($this->laravel);
-        if (! $storeManager instanceof TranslationStoreManager) {
-            $storeManager = new TranslationStoreManager($this->laravel);
-        }
         $validator = $this->laravel->bound(TranslationValidator::class)
             ? $this->laravel->make(TranslationValidator::class)
             : new TranslationValidator;
-        if (! $validator instanceof TranslationValidator) {
-            $validator = new TranslationValidator;
-        }
 
         $knownEntries = $extractor->extract($form);
         $locales = $overlayBuilder->availableLocales($form);

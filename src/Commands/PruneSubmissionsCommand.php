@@ -159,9 +159,6 @@ final class PruneSubmissionsCommand extends Command
         bool $dryRun,
     ): int {
         $connection = $model->getConnection();
-        if (! $connection instanceof Connection) {
-            return 0;
-        }
 
         $rawDeferredTable = $config->get('form-builder.deferred_submissions.table', 'form_deferred_submissions');
         $deferredTable = is_string($rawDeferredTable) && trim($rawDeferredTable) !== ''
@@ -348,10 +345,7 @@ final class PruneSubmissionsCommand extends Command
     private function resolveClockSkewMs(ConfigRepository $config): int
     {
         if ($this->laravel->bound(UndoSendCoordinator::class)) {
-            $coordinator = $this->laravel->make(UndoSendCoordinator::class);
-            if ($coordinator instanceof UndoSendCoordinator) {
-                return $coordinator->resolveClockSkewMs();
-            }
+            return $this->laravel->make(UndoSendCoordinator::class)->resolveClockSkewMs();
         }
 
         $raw = $config->get('form-builder.undo_send.clock_skew_ms', UndoSendCoordinator::DEFAULT_CLOCK_SKEW_MS);
