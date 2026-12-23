@@ -68,24 +68,6 @@ if (config('form-builder.mcp.enabled') === true) {
         ? array_values($mcpMiddleware)
         : (is_string($mcpMiddleware) && trim($mcpMiddleware) !== '' ? [trim($mcpMiddleware)] : ['auth']);
 
-    // Register payment webhook outside web/CSRF so gateway signatures authenticate raw request bodies.
-    $webhookPath = config('form-builder.payments.webhook_path', 'webhooks/payments/{gateway}');
-    $resolvedWebhookPath = is_string($webhookPath) && trim($webhookPath) !== ''
-        ? '/'.ltrim(trim($webhookPath), '/')
-        : '/webhooks/payments/{gateway}';
-    $webhookMiddleware = config('form-builder.payments.webhook_middleware', []);
-    $resolvedWebhookMiddleware = is_array($webhookMiddleware)
-        ? array_values($webhookMiddleware)
-        : (is_string($webhookMiddleware) && trim($webhookMiddleware) !== '' ? [trim($webhookMiddleware)] : []);
-
-    Route::prefix($resolvedPrefix)
-        ->name('form-builder.')
-        ->group(static function () use ($resolvedWebhookPath, $resolvedWebhookMiddleware): void {
-            Route::post($resolvedWebhookPath, PaymentWebhookController::class)
-                ->middleware($resolvedWebhookMiddleware)
-                ->name('payments.webhook');
-        });
-
     Route::prefix($resolvedPrefix)
         ->name('form-builder.')
         ->group(static function () use ($resolvedMcpMiddleware): void {
