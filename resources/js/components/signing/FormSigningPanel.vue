@@ -26,6 +26,7 @@ const consentErrorId = `${idBase}-consent-error`;
 const consentChecked = shallowRef(false);
 const consentError = shallowRef<string | null>(null);
 const declineOpen = shallowRef(false);
+const validating = shallowRef(false);
 const typedSignature = shallowRef(props.signing.signer.name || '');
 const signerFormRef = useTemplateRef<InstanceType<typeof FormRenderer>>('signerFormRef');
 
@@ -64,7 +65,12 @@ const fieldErrorEntries = computed<Array<{ path: string; message: string }>>(() 
 });
 
 async function handleSignSubmit(): Promise<void> {
-    if (session.envelopeChanged.value || session.expired.value || session.processing.value) {
+    if (
+        validating.value ||
+        session.envelopeChanged.value ||
+        session.expired.value ||
+        session.processing.value
+    ) {
         return;
     }
     if (!consentChecked.value) {
@@ -80,7 +86,13 @@ async function handleSignSubmit(): Promise<void> {
             consentError.value = 'Signer form is still loading. Please try again.';
             return;
         }
-        const valid = await runtime.validateFields();
+        validating.value = true;
+        let valid: boolean;
+        try {
+            valid = await runtime.validateFields();
+        } finally {
+            validating.value = false;
+        }
         if (!valid) {
             consentError.value = 'Please correct the highlighted fields before signing.';
             return;
@@ -171,7 +183,7 @@ async function handleDecline(reason: string): Promise<void> {
                 <div class="flex flex-wrap items-center justify-between gap-3">
                     <button
                         type="button"
-                        :disabled="session.processing.value"
+                        :disabled="validating || session.processing.value"
                         class="inline-flex items-center justify-center rounded-[var(--radius-fb-input)] border border-fb-border bg-fb-surface px-4 py-2 text-sm font-medium text-fb-foreground fb-touch-target hover:bg-fb-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring disabled:opacity-50"
                         @click="declineOpen = true"
                     >
@@ -181,7 +193,7 @@ async function handleDecline(reason: string): Promise<void> {
                     <button
                         type="submit"
                         data-slot="signing-submit"
-                        :disabled="session.processing.value"
+                        :disabled="validating || session.processing.value"
                         class="inline-flex items-center justify-center rounded-[var(--radius-fb-input)] bg-fb-primary px-5 py-2 text-sm font-medium text-fb-primary-foreground fb-touch-target hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring focus-visible:ring-offset-2 disabled:opacity-50"
                     >
                         {{ session.processing.value ? 'Signing…' : 'Sign' }}
