@@ -266,7 +266,7 @@ function handleFilterChange(params: AnalyticsQueryParams): void {
 <template>
     <Head title="Analytics" />
 
-    <div class="space-y-8">
+    <div class="min-w-0 space-y-8">
         <header class="space-y-2">
             <h1 class="text-2xl font-semibold tracking-tight text-slate-900 dark:text-slate-100">
                 Analytics
@@ -344,6 +344,7 @@ function handleFilterChange(params: AnalyticsQueryParams): void {
             id="analytics-panel-overview"
             role="tabpanel"
             aria-labelledby="analytics-tab-overview"
+            class="min-w-0 overflow-x-auto"
         >
             <FormAnalyticsDashboard
                 :report="effectiveReport"
@@ -358,6 +359,7 @@ function handleFilterChange(params: AnalyticsQueryParams): void {
             id="analytics-panel-experiment"
             role="tabpanel"
             aria-labelledby="analytics-tab-experiment"
+            class="min-w-0 overflow-x-auto"
         >
             <FormExperimentReport :report="effectiveExperiment" />
         </section>

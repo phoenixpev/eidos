@@ -25,7 +25,15 @@ import {
     Users,
     X,
 } from '@lucide/vue';
-import { computed, onBeforeUnmount, shallowRef, watch, type Component } from 'vue';
+import {
+    DialogContent,
+    DialogDescription,
+    DialogOverlay,
+    DialogPortal,
+    DialogRoot,
+    DialogTitle,
+} from 'reka-ui';
+import { computed, shallowRef, useId, watch, type Component } from 'vue';
 import { useDemoTheme } from '../composables/useDemoTheme';
 import type { DemoSharedProps } from '../types/demo';
 
@@ -69,6 +77,7 @@ const { isDark, toggleDark } = useDemoTheme();
 
 const mobileMenuOpen = shallowRef<boolean>(false);
 const dismissedFlashKey = shallowRef<string | null>(null);
+const mobileDrawerId = useId();
 
 const currentPath = computed<string>(() => {
     const raw = page.url ?? '/';
@@ -118,12 +127,6 @@ function closeMobileMenu(): void {
     mobileMenuOpen.value = false;
 }
 
-function handleKeydown(event: KeyboardEvent): void {
-    if (event.key === 'Escape' && mobileMenuOpen.value) {
-        closeMobileMenu();
-    }
-}
-
 watch(currentPath, () => {
     mobileMenuOpen.value = false;
 });
@@ -133,112 +136,102 @@ watch(flashKey, (nextKey, prevKey) => {
         dismissedFlashKey.value = null;
     }
 });
-
-watch(mobileMenuOpen, (open) => {
-    if (typeof window === 'undefined') {
-        return;
-    }
-    if (open) {
-        window.addEventListener('keydown', handleKeydown);
-    } else {
-        window.removeEventListener('keydown', handleKeydown);
-    }
-});
-
-onBeforeUnmount(() => {
-    if (typeof window !== 'undefined') {
-        window.removeEventListener('keydown', handleKeydown);
-    }
-});
 </script>
 
 <template>
     <div class="min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 print:bg-white print:text-black">
-        <div class="flex min-h-screen">
-            <!-- Mobile navigation drawer -->
-            <div
-                v-if="mobileMenuOpen"
-                class="fixed inset-0 z-40 flex lg:hidden print:hidden"
-                role="dialog"
-                aria-modal="true"
-                aria-label="Demo navigation"
-            >
-                <div
-                    class="fixed inset-0 bg-slate-950/50 backdrop-blur-[1px]"
-                    aria-hidden="true"
-                    @click="closeMobileMenu"
-                />
-                <aside
-                    class="relative z-10 flex w-72 max-w-[85vw] flex-col border-e border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900"
-                >
-                    <div class="flex h-14 items-center justify-between border-b border-slate-200 px-4 dark:border-slate-800">
-                        <Link
-                            href="/"
-                            class="text-sm font-semibold tracking-tight text-slate-900 dark:text-slate-100"
-                            @click="closeMobileMenu"
-                        >
-                            eidos/laravel-forms
-                        </Link>
-                        <button
-                            type="button"
-                            aria-label="Close navigation menu"
-                            class="inline-flex size-8 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
-                            @click="closeMobileMenu"
-                        >
-                            <X class="size-4" aria-hidden="true" />
-                        </button>
-                    </div>
-                    <nav aria-label="Showcases" class="flex-1 overflow-y-auto px-2 py-4">
-                        <ul class="space-y-0.5">
-                            <li v-for="item in NAV_ITEMS" :key="item.href">
-                                <Link
-                                    :href="item.href"
-                                    :aria-current="isRouteActive(item.href) ? 'page' : undefined"
-                                    class="flex items-center gap-2.5 border-s-2 px-3 py-2 text-sm motion-safe:transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-fb-ring"
-                                    :class="
-                                        isRouteActive(item.href)
-                                            ? 'border-fb-primary bg-fb-primary/8 font-medium text-fb-primary'
-                                            : 'border-transparent text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100'
-                                    "
-                                    @click="closeMobileMenu"
-                                >
-                                    <component :is="item.icon" class="size-4 shrink-0" aria-hidden="true" />
-                                    <span>{{ item.label }}</span>
-                                </Link>
-                            </li>
-                        </ul>
+        <a
+            href="#demo-main-content"
+            class="sr-only focus:not-sr-only focus:fixed focus:start-4 focus:top-4 focus:z-50 focus:rounded-md focus:bg-fb-primary focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-fb-primary-foreground focus:shadow-lg focus:outline-none focus:ring-2 focus:ring-fb-ring focus:ring-offset-2 print:hidden"
+        >
+            Skip to main content
+        </a>
 
-                        <p
-                            id="mobile-wave-4f-nav-label"
-                            class="mt-5 px-3 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400"
-                        >
-                            Wave 4F
-                        </p>
-                        <ul aria-labelledby="mobile-wave-4f-nav-label" class="space-y-0.5">
-                            <li v-for="item in WAVE_4F_NAV_ITEMS" :key="item.href">
-                                <Link
-                                    :href="item.href"
-                                    :aria-current="isRouteActive(item.href) ? 'page' : undefined"
-                                    class="flex items-center gap-2.5 border-s-2 px-3 py-2 text-sm motion-safe:transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-fb-ring"
-                                    :class="
-                                        isRouteActive(item.href)
-                                            ? 'border-fb-primary bg-fb-primary/8 font-medium text-fb-primary'
-                                            : 'border-transparent text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100'
-                                    "
-                                    @click="closeMobileMenu"
-                                >
-                                    <component :is="item.icon" class="size-4 shrink-0" aria-hidden="true" />
-                                    <span>{{ item.label }}</span>
-                                </Link>
-                            </li>
-                        </ul>
-                    </nav>
-                </aside>
-            </div>
+        <div class="flex min-h-screen">
+            <!-- Mobile navigation drawer (Reka UI dialog: focus trap, Escape dismiss, trigger focus restore) -->
+            <DialogRoot v-model:open="mobileMenuOpen">
+                <DialogPortal>
+                    <DialogOverlay
+                        class="fixed inset-0 z-40 bg-slate-950/50 backdrop-blur-[1px] lg:hidden print:hidden"
+                    />
+                    <DialogContent
+                        :id="mobileDrawerId"
+                        class="fixed inset-y-0 start-0 z-50 flex w-72 max-w-[85vw] flex-col border-e border-slate-200 bg-white focus:outline-none lg:hidden dark:border-slate-800 dark:bg-slate-900 print:hidden"
+                    >
+                        <DialogTitle class="sr-only">Demo navigation</DialogTitle>
+                        <DialogDescription class="sr-only">
+                            Browse eidos/laravel-forms demo showcase pages.
+                        </DialogDescription>
+
+                        <div class="flex h-14 items-center justify-between border-b border-slate-200 px-4 dark:border-slate-800">
+                            <Link
+                                href="/"
+                                class="text-sm font-semibold tracking-tight text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring dark:text-slate-100"
+                                @click="closeMobileMenu"
+                            >
+                                eidos/laravel-forms
+                            </Link>
+                            <button
+                                type="button"
+                                aria-label="Close navigation menu"
+                                class="inline-flex size-8 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+                                @click="closeMobileMenu"
+                            >
+                                <X class="size-4" aria-hidden="true" />
+                            </button>
+                        </div>
+                        <nav aria-label="Showcases" class="flex-1 overflow-y-auto px-2 pt-4 pb-24">
+                            <ul class="space-y-0.5">
+                                <li v-for="item in NAV_ITEMS" :key="item.href">
+                                    <Link
+                                        :href="item.href"
+                                        :aria-current="isRouteActive(item.href) ? 'page' : undefined"
+                                        class="flex items-center gap-2.5 border-s-2 px-3 py-2 text-sm motion-safe:transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-fb-ring"
+                                        :class="
+                                            isRouteActive(item.href)
+                                                ? 'border-fb-primary bg-fb-primary/8 font-medium text-fb-primary'
+                                                : 'border-transparent text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100'
+                                        "
+                                        @click="closeMobileMenu"
+                                    >
+                                        <component :is="item.icon" class="size-4 shrink-0" aria-hidden="true" />
+                                        <span>{{ item.label }}</span>
+                                    </Link>
+                                </li>
+                            </ul>
+
+                            <p
+                                id="mobile-wave-4f-nav-label"
+                                class="mt-5 px-3 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400"
+                            >
+                                Wave 4F
+                            </p>
+                            <ul aria-labelledby="mobile-wave-4f-nav-label" class="space-y-0.5">
+                                <li v-for="item in WAVE_4F_NAV_ITEMS" :key="item.href">
+                                    <Link
+                                        :href="item.href"
+                                        :aria-current="isRouteActive(item.href) ? 'page' : undefined"
+                                        class="flex items-center gap-2.5 border-s-2 px-3 py-2 text-sm motion-safe:transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-fb-ring"
+                                        :class="
+                                            isRouteActive(item.href)
+                                                ? 'border-fb-primary bg-fb-primary/8 font-medium text-fb-primary'
+                                                : 'border-transparent text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100'
+                                        "
+                                        @click="closeMobileMenu"
+                                    >
+                                        <component :is="item.icon" class="size-4 shrink-0" aria-hidden="true" />
+                                        <span>{{ item.label }}</span>
+                                    </Link>
+                                </li>
+                            </ul>
+                        </nav>
+                    </DialogContent>
+                </DialogPortal>
+            </DialogRoot>
 
             <!-- Desktop sidebar rail -->
             <aside
-                class="hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col lg:border-e lg:border-slate-200 lg:bg-white dark:lg:border-slate-800 dark:lg:bg-slate-900 print:hidden"
+                class="hidden lg:flex lg:w-64 lg:shrink-0 lg:flex-col lg:border-e lg:border-slate-200 lg:bg-white lg:pb-24 dark:lg:border-slate-800 dark:lg:bg-slate-900 print:hidden"
             >
                 <div class="flex h-14 items-center border-b border-slate-200 px-5 dark:border-slate-800">
                     <Link
@@ -318,6 +311,8 @@ onBeforeUnmount(() => {
                         <button
                             type="button"
                             aria-label="Open navigation menu"
+                            :aria-expanded="mobileMenuOpen"
+                            :aria-controls="mobileDrawerId"
                             class="inline-flex size-9 items-center justify-center rounded-md border border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring lg:hidden dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
                             @click="mobileMenuOpen = true"
                         >
@@ -327,7 +322,7 @@ onBeforeUnmount(() => {
                         <div class="flex min-w-0 items-center gap-1.5 text-sm">
                             <span class="hidden text-slate-500 sm:inline dark:text-slate-400">Demo</span>
                             <ChevronRight
-                                class="hidden size-3.5 text-slate-400 sm:inline dark:text-slate-500"
+                                class="hidden size-3.5 text-slate-400 rtl:rotate-180 sm:inline dark:text-slate-500"
                                 aria-hidden="true"
                             />
                             <span class="truncate font-medium text-slate-900 dark:text-slate-100">
@@ -356,7 +351,11 @@ onBeforeUnmount(() => {
                     </div>
                 </header>
 
-                <main class="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6 lg:px-8 print:max-w-none print:px-0 print:py-0">
+                <main
+                    id="demo-main-content"
+                    tabindex="-1"
+                    class="mx-auto w-full max-w-6xl flex-1 px-4 pt-8 pb-24 focus:outline-none sm:px-6 lg:px-8 print:max-w-none print:px-0 print:py-0"
+                >
                     <div
                         v-if="visibleFlashMessage"
                         role="status"

@@ -321,9 +321,14 @@ const activeTokenEntries = computed<Array<[string, string]>>(() =>
         >
             <div class="flex flex-wrap items-center justify-between gap-4 border-b border-fb-border-subtle pb-4">
                 <div class="flex items-center gap-3">
-                    <FormBrandLogo :logo="brandState.logo.value" :above-fold="true" />
+                    <div
+                        v-if="brandState.logo.value"
+                        class="inline-flex items-center rounded-lg bg-white px-3 py-1.5 shadow-xs ring-1 ring-slate-900/10 dark:ring-white/10"
+                    >
+                        <FormBrandLogo :logo="brandState.logo.value" :above-fold="true" />
+                    </div>
                     <span
-                        v-if="!brandState.logo.value"
+                        v-else
                         class="text-sm font-semibold text-fb-foreground"
                     >
                         Text-only brand header
