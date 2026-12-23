@@ -45,8 +45,7 @@ final class LaravelAiDriver implements AiDriverContract
             : 'Classify the user input into the provided candidate option values. Return JSON {"suggestions":[{"value":...,"confidence":0..1}]}.';
 
         try {
-            $agentFn = self::AGENT_FUNCTION;
-            $agent = $agentFn(instructions: $systemInstructions);
+            $agent = $this->createAgent($systemInstructions);
             $prompt = json_encode([
                 'text' => $request['text'],
                 'candidates' => $request['candidates'],
@@ -93,8 +92,7 @@ final class LaravelAiDriver implements AiDriverContract
         $systemInstructions = 'Extract requested fields from the attached document. Return JSON {"values":{"field":{"value":...,"confidence":0..1}}}.';
 
         try {
-            $agentFn = self::AGENT_FUNCTION;
-            $agent = $agentFn(instructions: $systemInstructions);
+            $agent = $this->createAgent($systemInstructions);
             $prompt = json_encode([
                 'fields' => $request['fields'],
                 'locale' => $request['locale'],
@@ -134,8 +132,7 @@ final class LaravelAiDriver implements AiDriverContract
         $systemInstructions = 'Generate a strict JSON form blueprint matching allowed components and rules. Return JSON only.';
 
         try {
-            $agentFn = self::AGENT_FUNCTION;
-            $agent = $agentFn(instructions: $systemInstructions);
+            $agent = $this->createAgent($systemInstructions);
             $prompt = json_encode([
                 'prompt' => $request['prompt'],
                 'allowedComponents' => $request['allowedComponents'],
@@ -156,7 +153,7 @@ final class LaravelAiDriver implements AiDriverContract
 
     private function isSupported(): bool
     {
-        if (class_exists(Application::class) && version_compare(Application::VERSION, '12.0.0', '<')) {
+        if ($this->isUnsupportedLaravelVersion()) {
             return false;
         }
 
@@ -165,7 +162,7 @@ final class LaravelAiDriver implements AiDriverContract
 
     private function assertAvailable(): void
     {
-        if (class_exists(Application::class) && version_compare(Application::VERSION, '12.0.0', '<')) {
+        if ($this->isUnsupportedLaravelVersion()) {
             throw new AiUnavailableException(
                 'The [laravel_ai] driver requires Laravel 12+. On Laravel 11 hosts, install prism-php/prism and use the [prism] driver instead.',
             );
@@ -176,6 +173,39 @@ final class LaravelAiDriver implements AiDriverContract
                 'The [laravel_ai] driver requires the optional [laravel/ai] package (composer require laravel/ai).',
             );
         }
+    }
+
+    private function isUnsupportedLaravelVersion(): bool
+    {
+        if (! class_exists(Application::class)) {
+            return false;
+        }
+
+        $version = self::constantValue(Application::class.'::VERSION');
+
+        return is_string($version) && version_compare($version, '12.0.0', '<');
+    }
+
+    private function createAgent(string $systemInstructions): mixed
+    {
+        $agentFn = self::agentFunctionName();
+        if (! is_callable($agentFn)) {
+            throw new AiUnavailableException(
+                'The [laravel_ai] driver requires the optional [laravel/ai] package (composer require laravel/ai).',
+            );
+        }
+
+        return call_user_func_array($agentFn, [$systemInstructions]);
+    }
+
+    private static function constantValue(string $name): mixed
+    {
+        return defined($name) ? constant($name) : null;
+    }
+
+    private static function agentFunctionName(): string
+    {
+        return self::AGENT_FUNCTION;
     }
 
     private function invokeAgent(mixed $agent, string $prompt): mixed

@@ -16,7 +16,6 @@ use Eidos\Forms\Support\TenantContext;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Container\Container;
-use Illuminate\Contracts\Events\Dispatcher as EventDispatcher;
 use Illuminate\Database\ConnectionResolverInterface;
 use InvalidArgumentException;
 
@@ -320,12 +319,12 @@ final class AnalyticsAggregator
                         ];
                     }
 
-                    match ($eventType) {
-                        TelemetryEventType::FieldFocus->value => (function () use (&$fieldBuckets, $fieldBucketKey, $sessionToken): void {
+                    switch ($eventType) {
+                        case TelemetryEventType::FieldFocus->value:
                             $fieldBuckets[$fieldBucketKey]['sessions'][$sessionToken] = true;
                             $fieldBuckets[$fieldBucketKey]['focus_count']++;
-                        })(),
-                        TelemetryEventType::FieldBlur->value => (function () use (&$fieldBuckets, $fieldBucketKey, $sessionToken, $durationMs, $ruleName, $bucketBounds): void {
+                            break;
+                        case TelemetryEventType::FieldBlur->value:
                             $fieldBuckets[$fieldBucketKey]['sessions'][$sessionToken] = true;
                             if ($durationMs !== null && $durationMs >= 0) {
                                 $idx = HistogramEstimator::bucketIndex($durationMs, $bucketBounds);
@@ -338,28 +337,27 @@ final class AnalyticsAggregator
                             if ($ruleName === 'blank') {
                                 $fieldBuckets[$fieldBucketKey]['blank_on_submit']++;
                             }
-                        })(),
-                        TelemetryEventType::FieldChanged->value => (function () use (&$fieldBuckets, $fieldBucketKey, $sessionToken): void {
+                            break;
+                        case TelemetryEventType::FieldChanged->value:
                             $fieldBuckets[$fieldBucketKey]['sessions'][$sessionToken] = true;
                             $fieldBuckets[$fieldBucketKey]['changes']++;
-                        })(),
-                        TelemetryEventType::FieldErrorShown->value,
-                        TelemetryEventType::ValidationFailed->value => (function () use (&$fieldBuckets, $fieldBucketKey, $sessionToken, $ruleName): void {
+                            break;
+                        case TelemetryEventType::FieldErrorShown->value:
+                        case TelemetryEventType::ValidationFailed->value:
                             $fieldBuckets[$fieldBucketKey]['sessions'][$sessionToken] = true;
                             $fieldBuckets[$fieldBucketKey]['errors_shown']++;
                             $rule = ($ruleName !== null && $ruleName !== '') ? $ruleName : 'unknown';
                             $fieldBuckets[$fieldBucketKey]['error_rules'][$rule] = ($fieldBuckets[$fieldBucketKey]['error_rules'][$rule] ?? 0) + 1;
-                        })(),
-                        TelemetryEventType::FieldCorrected->value => (function () use (&$fieldBuckets, $fieldBucketKey, $sessionToken): void {
+                            break;
+                        case TelemetryEventType::FieldCorrected->value:
                             $fieldBuckets[$fieldBucketKey]['sessions'][$sessionToken] = true;
                             $fieldBuckets[$fieldBucketKey]['corrections']++;
-                        })(),
-                        TelemetryEventType::FormAbandoned->value => (function () use (&$fieldBuckets, $fieldBucketKey, $sessionToken): void {
+                            break;
+                        case TelemetryEventType::FormAbandoned->value:
                             $fieldBuckets[$fieldBucketKey]['sessions'][$sessionToken] = true;
                             $fieldBuckets[$fieldBucketKey]['abandoned_here']++;
-                        })(),
-                        default => null,
-                    };
+                            break;
+                    }
                 }
             }
         }
@@ -609,10 +607,7 @@ final class AnalyticsAggregator
             return;
         }
 
-        $events = $this->container->make('events');
-        if ($events instanceof EventDispatcher) {
-            $events->dispatch(new AnalyticsAggregated($date, $fieldRows, $funnelRows));
-        }
+        $this->container->make('events')->dispatch(new AnalyticsAggregated($date, $fieldRows, $funnelRows));
     }
 
     private function dispatchPurged(int $deletedCount, string $cutoffDate): void
@@ -621,10 +616,7 @@ final class AnalyticsAggregator
             return;
         }
 
-        $events = $this->container->make('events');
-        if ($events instanceof EventDispatcher) {
-            $events->dispatch(new AnalyticsRawPurged($deletedCount, $cutoffDate));
-        }
+        $this->container->make('events')->dispatch(new AnalyticsRawPurged($deletedCount, $cutoffDate));
     }
 
     private function requiredString(object $row, string $property): string
@@ -685,8 +677,6 @@ final class AnalyticsAggregator
             return null;
         }
 
-        $config = $this->container->make('config');
-
-        return $config instanceof ConfigRepository ? $config : null;
+        return $this->container->make('config');
     }
 }

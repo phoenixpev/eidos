@@ -56,9 +56,9 @@ final class DependencyGraph
                 ?: strcmp($a->kind->value, $b->kind->value);
         });
 
-        $this->nodes = array_values($sortedNodes);
-        $this->edges = array_values($sortedEdges);
-        $this->cycles = $cycles !== null ? array_values($cycles) : $this->detectCycles();
+        $this->nodes = $sortedNodes;
+        $this->edges = $sortedEdges;
+        $this->cycles = $cycles ?? $this->detectCycles();
     }
 
     /**

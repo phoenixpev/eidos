@@ -161,7 +161,7 @@ final class ExperimentReportBuilder
 
             $funnelByVariant[$variantName] = array_map(
                 static fn (FunnelStep $step): array => $step->toArray(),
-                $builder->funnel()->values()->all(),
+                array_values($builder->funnel()->all()),
             );
         }
 
@@ -347,7 +347,7 @@ final class ExperimentReportBuilder
 
         if ($this->container->bound(FormBuilderRegistry::class)) {
             $registry = $this->container->make(FormBuilderRegistry::class);
-            if ($registry instanceof FormBuilderRegistry && $registry->hasForm($formClassOrKey)) {
+            if ($registry->hasForm($formClassOrKey)) {
                 return $formClassOrKey;
             }
         }
@@ -361,9 +361,7 @@ final class ExperimentReportBuilder
             return null;
         }
 
-        $config = $this->container->make('config');
-
-        return $config instanceof ConfigRepository ? $config : null;
+        return $this->container->make('config');
     }
 
     private function readFloatConfig(?ConfigRepository $config, string $key, float $default): float

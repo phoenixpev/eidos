@@ -23,7 +23,6 @@ use Eidos\Forms\Support\ContextTokenPayload;
 use Eidos\Forms\Support\TenantContext;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Auth\Factory as AuthFactory;
-use Illuminate\Contracts\Auth\StatefulGuard;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Events\Dispatcher as EventDispatcher;
 use Illuminate\Http\Request;
@@ -359,8 +358,9 @@ final class FormPreviewer
 
         $allActive = true;
         foreach ($names as $name) {
-            if (! is_string($name) || trim($name) === '') {
+            if (trim($name) === '') {
                 $allActive = false;
+
                 continue;
             }
 
@@ -425,8 +425,6 @@ final class FormPreviewer
         try {
             if ($subject !== null) {
                 $guard->setUser($subject);
-            } elseif ($guard instanceof StatefulGuard) {
-                $guard->forgetUser();
             } elseif (method_exists($guard, 'forgetUser')) {
                 $guard->forgetUser();
             }
@@ -435,8 +433,6 @@ final class FormPreviewer
         } finally {
             if ($original instanceof Authenticatable) {
                 $guard->setUser($original);
-            } elseif ($guard instanceof StatefulGuard) {
-                $guard->forgetUser();
             } elseif (method_exists($guard, 'forgetUser')) {
                 $guard->forgetUser();
             }

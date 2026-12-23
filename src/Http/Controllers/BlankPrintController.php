@@ -13,6 +13,7 @@ use Eidos\Forms\Print\BlankPrintOptions;
 use Eidos\Forms\Print\BlankPrintRenderer;
 use Eidos\Forms\Support\FormErrorCode;
 use Eidos\Forms\Support\TenantContext;
+use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\JsonResponse;
@@ -117,9 +118,10 @@ final class BlankPrintController
             }
 
             $effectiveLocale = $locale ?? $this->defaultLocale();
+            /** @var Authenticatable|null $user */
             $user = $guest ? null : $req->user();
-            $actorType = $user instanceof Model ? $user->getMorphClass() : ($user !== null ? $user::class : null);
-            $rawActorId = $user instanceof Model ? $user->getKey() : $user?->getAuthIdentifier();
+            $actorType = $user instanceof Model ? $user->getMorphClass() : ($user instanceof Authenticatable ? $user::class : null);
+            $rawActorId = $user instanceof Model ? $user->getKey() : ($user instanceof Authenticatable ? $user->getAuthIdentifier() : null);
             $actorId = is_int($rawActorId) || is_string($rawActorId) ? (string) $rawActorId : null;
 
             $headers = [
@@ -223,7 +225,7 @@ final class BlankPrintController
     {
         if ($this->container->bound('translator')) {
             $locale = $this->container->make('translator')->getLocale();
-            if (is_string($locale) && $locale !== '') {
+            if ($locale !== '') {
                 return $locale;
             }
         }

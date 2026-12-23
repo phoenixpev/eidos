@@ -72,7 +72,7 @@ final class SelectedHydrator
         $resolvedFormKey = $formKey ?? $baseContext->formId ?? '';
 
         foreach ($requests as $key => $entry) {
-            $values = array_values($entry['values']);
+            $values = $entry['values'];
             if ($values === []) {
                 $data[$key] = [];
 
@@ -176,7 +176,7 @@ final class SelectedHydrator
                     $totalResults = 0;
 
                     foreach ($entries as $fieldKey => $entry) {
-                        $items = array_values($batchResult[$fieldKey] ?? []);
+                        $items = $batchResult[$fieldKey] ?? [];
                         $data[$fieldKey] = $items;
                         $totalResults += count($items);
 
@@ -235,7 +235,7 @@ final class SelectedHydrator
                     /** @var list<OptionItem> $items */
                     $items = $tracer->span(
                         'form_builder.option_provider.resolve_selected',
-                        static fn (): array => array_values($provider->resolveSelected($entry['values'], $fieldContext)),
+                        static fn (): array => $provider->resolveSelected($entry['values'], $fieldContext),
                         [
                             'form_builder.field' => SpanAttributeSanitizer::normalizeFieldPath($entry['fieldPath']),
                             'form_builder.provider' => self::providerBasename($providerClass),
@@ -469,7 +469,7 @@ final class SelectedHydrator
             return $provider;
         }
 
-        if (! class_exists($provider) || ! is_a($provider, OptionProviderContract::class, true)) {
+        if (! class_exists($provider)) {
             return null;
         }
 
@@ -546,10 +546,7 @@ final class SelectedHydrator
         }
 
         if ($this->container->bound(TracerContract::class)) {
-            $tracer = $this->container->make(TracerContract::class);
-            if ($tracer instanceof TracerContract) {
-                return $tracer;
-            }
+            return $this->container->make(TracerContract::class);
         }
 
         return new NullTracer;
@@ -562,10 +559,7 @@ final class SelectedHydrator
         }
 
         if ($this->container->bound('events')) {
-            $events = $this->container->make('events');
-            if ($events instanceof EventDispatcher) {
-                return $events;
-            }
+            return $this->container->make('events');
         }
 
         return null;
@@ -577,9 +571,7 @@ final class SelectedHydrator
             return null;
         }
 
-        $config = $this->container->make('config');
-
-        return $config instanceof ConfigRepository ? $config : null;
+        return $this->container->make('config');
     }
 
     private function readIntConfig(?ConfigRepository $config, string $key, int $default): int

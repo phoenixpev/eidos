@@ -196,7 +196,7 @@ final class FormDiscoverer
             }
 
             $reflection = new ReflectionClass($fqcn);
-            if ($reflection->isAbstract() || $reflection->isInterface() || ! $reflection->isSubclassOf(AbstractForm::class)) {
+            if ($reflection->isAbstract() || $reflection->isInterface() || ! is_subclass_of($fqcn, AbstractForm::class)) {
                 continue;
             }
 

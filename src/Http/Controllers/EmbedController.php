@@ -17,6 +17,7 @@ use Eidos\Forms\I18n\LangFilesTranslationStore;
 use Eidos\Forms\Support\FormErrorCode;
 use Eidos\Forms\Support\TenantContext;
 use Illuminate\Contracts\Container\Container;
+use Illuminate\Contracts\View\Factory;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Event;
@@ -119,9 +120,9 @@ final class EmbedController
             JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_THROW_ON_ERROR,
         );
 
-        /** @var \Illuminate\Contracts\View\Factory $viewFactory */
+        /** @var Factory $viewFactory */
         $viewFactory = $this->container->make('view');
-        $html = $viewFactory->make('form-builder::embed.frame', [
+        $viewData = [
             'locale' => $locale,
             'dir' => $dir,
             'title' => $title,
@@ -129,7 +130,13 @@ final class EmbedController
             'formKey' => $formKey,
             'bootstrapJson' => $bootstrapJson,
             'bundleUrl' => $bundleUrl,
-        ])->render();
+        ];
+        $html = $this->renderPackageView(
+            $viewFactory,
+            'form-builder::embed.frame',
+            dirname(__DIR__, 3).'/resources/views/embed/frame.blade.php',
+            $viewData,
+        );
 
         $this->dispatchStarted($formKey, $exactOrigin, $tenantId, EmbedMode::Iframe->value);
 
@@ -327,6 +334,16 @@ final class EmbedController
         return $filtered;
     }
 
+    /**
+     * @param  array<string, mixed>  $data
+     */
+    private function renderPackageView(Factory $views, string $viewName, string $fallbackPath, array $data): string
+    {
+        return $views->exists($viewName)
+            ? $views->make($viewName, $data)->render()
+            : $views->file($fallbackPath, $data)->render();
+    }
+
     private function sanitizeLocale(mixed $raw): string
     {
         if (is_string($raw) && trim($raw) !== '') {
@@ -339,7 +356,7 @@ final class EmbedController
 
         if ($this->container->bound('translator')) {
             $locale = $this->container->make('translator')->getLocale();
-            if (is_string($locale) && $locale !== '') {
+            if ($locale !== '') {
                 return $locale;
             }
         }

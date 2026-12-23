@@ -97,7 +97,7 @@ final class FilterPresetRepository implements FilterPresetRepositoryContract
 
         $query->where(static function ($scoped) use ($ownerType, $ownerId): void {
             $scoped->where('visibility', FormFilterPreset::VISIBILITY_SHARED);
-            if ($ownerType !== null && $ownerId !== null) {
+            if ($ownerType !== null) {
                 $scoped->orWhere(static function ($own) use ($ownerType, $ownerId): void {
                     $own->where('owner_type', $ownerType)->where('owner_id', $ownerId);
                 });
@@ -106,7 +106,6 @@ final class FilterPresetRepository implements FilterPresetRepositoryContract
 
         foreach ($query->get() as $preset) {
             $isOwn = $ownerType !== null
-                && $ownerId !== null
                 && hash_equals($preset->owner_type, $ownerType)
                 && hash_equals($preset->owner_id, $ownerId);
 
@@ -150,17 +149,17 @@ final class FilterPresetRepository implements FilterPresetRepositoryContract
             throw new InvalidArgumentException('Filter preset name is required.');
         }
 
-        $rawSlug = isset($data['slug']) && is_string($data['slug']) && trim($data['slug']) !== ''
+        $rawSlug = isset($data['slug']) && trim($data['slug']) !== ''
             ? trim($data['slug'])
             : Str::slug($name);
         $slug = substr($rawSlug !== '' ? $rawSlug : 'preset', 0, self::MAX_SLUG_LENGTH);
         $visibility = ($data['isShared'] ?? false) === true
             ? FormFilterPreset::VISIBILITY_SHARED
             : FormFilterPreset::VISIBILITY_PRIVATE;
-        $schemaHash = isset($data['schemaHash']) && is_string($data['schemaHash']) && strlen($data['schemaHash']) === 64
+        $schemaHash = isset($data['schemaHash']) && strlen($data['schemaHash']) === 64
             ? $data['schemaHash']
             : null;
-        $presetId = isset($data['id']) && is_string($data['id']) && trim($data['id']) !== ''
+        $presetId = isset($data['id']) && trim($data['id']) !== ''
             ? trim($data['id'])
             : null;
 

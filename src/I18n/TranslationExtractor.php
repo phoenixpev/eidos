@@ -41,9 +41,7 @@ final class TranslationExtractor
             if ($confirm !== null) {
                 $confirmData = $confirm->toArray();
                 foreach (['title', 'description', 'confirmLabel'] as $attr) {
-                    if (isset($confirmData[$attr]) && is_string($confirmData[$attr])) {
-                        $this->addEntry($entries, "{$actionBase}.confirm.{$attr}", $confirmData[$attr], "action confirm {$attr}");
-                    }
+                    $this->addEntry($entries, "{$actionBase}.confirm.{$attr}", $confirmData[$attr], "action confirm {$attr}");
                 }
             }
         }

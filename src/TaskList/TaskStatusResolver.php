@@ -61,10 +61,10 @@ final class TaskStatusResolver implements TaskStatusResolverContract
             $task = $tasks[$taskName];
             $claim = $claimed[$taskName] ?? [];
             $markedComplete = ($claim['markedComplete'] ?? false) === true;
-            $validatedHash = isset($claim['validatedHash']) && is_string($claim['validatedHash']) && $claim['validatedHash'] !== ''
+            $validatedHash = isset($claim['validatedHash']) && $claim['validatedHash'] !== ''
                 ? $claim['validatedHash']
                 : null;
-            $completedAt = isset($claim['completedAt']) && is_string($claim['completedAt']) && $claim['completedAt'] !== ''
+            $completedAt = isset($claim['completedAt']) && $claim['completedAt'] !== ''
                 ? $claim['completedAt']
                 : null;
 

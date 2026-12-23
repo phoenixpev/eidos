@@ -103,7 +103,7 @@ final class XliffCodec
             }
 
             $root = $dom->documentElement;
-            if (! $root instanceof DOMElement || strtolower($root->localName) !== 'xliff') {
+            if (! $root instanceof DOMElement || strtolower($root->localName ?? '') !== 'xliff') {
                 throw new InvalidArgumentException('Root element must be <xliff>.');
             }
 
@@ -126,10 +126,6 @@ final class XliffCodec
             $units = [];
             $transUnits = $dom->getElementsByTagName('trans-unit');
             foreach ($transUnits as $node) {
-                if (! $node instanceof DOMElement) {
-                    continue;
-                }
-
                 $id = trim($node->getAttribute('id'));
                 if ($id === '') {
                     continue;

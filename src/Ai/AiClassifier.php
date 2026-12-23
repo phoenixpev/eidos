@@ -15,7 +15,6 @@ use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\OptionProviderContract;
 use Eidos\Forms\Contracts\PiiRedactorContract;
 use Eidos\Forms\DataProviders\OptionContext;
-use Eidos\Forms\DataProviders\OptionItem;
 use Eidos\Forms\DataProviders\OptionQuery;
 use Eidos\Forms\Events\DevTools\AiRequestBlocked;
 use Eidos\Forms\Events\DevTools\AiSuggestionGenerated;
@@ -186,7 +185,8 @@ final class AiClassifier
 
             $sanitizers = $sourceField->getSanitizers();
             if ($sanitizers !== []) {
-                $stringValue = (string) Sanitizer::apply($stringValue, $sanitizers);
+                $sanitized = (new Sanitizer($this->container))->sanitizeValue($stringValue, $sanitizers);
+                $stringValue = is_scalar($sanitized) ? (string) $sanitized : '';
             }
 
             if ($decision['action'] === AiSourcePolicy::ACTION_REDACT) {
@@ -467,9 +467,6 @@ final class AiClassifier
         $candidates = [];
         $lookup = [];
         foreach ($items as $item) {
-            if (! $item instanceof OptionItem) {
-                continue;
-            }
             $candidate = [
                 'value' => $item->value,
                 'label' => $item->label,

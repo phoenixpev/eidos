@@ -50,7 +50,7 @@ final readonly class BrandLogo
             url: $validatedUrl,
             alt: $cleanAlt,
             height: $clampedHeight,
-            allowedHosts: array_values($allowedHosts),
+            allowedHosts: $allowedHosts,
         );
     }
 

@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Eidos\Forms\Experiments;
 
 use Illuminate\Container\Container as IlluminateContainer;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 
@@ -70,10 +69,7 @@ final readonly class GuestExperimentScope
             return 'fb_xid';
         }
 
-        $config = $container->make('config');
-        $raw = $config instanceof ConfigRepository
-            ? $config->get('form-builder.experiments.guest_cookie', 'fb_xid')
-            : 'fb_xid';
+        $raw = $container->make('config')->get('form-builder.experiments.guest_cookie', 'fb_xid');
 
         return is_string($raw) && trim($raw) !== '' ? trim($raw) : 'fb_xid';
     }

@@ -111,7 +111,7 @@ final class FormBlueprintValidator
 
             foreach (array_keys($rawField) as $key) {
                 if (! is_string($key) || ! in_array($key, self::FIELD_KEYS, true)) {
-                    $errors[] = "Unknown key [".var_export($key, true)."] in fields[{$index}].";
+                    $errors[] = 'Unknown key ['.var_export($key, true)."] in fields[{$index}].";
                 }
             }
 

@@ -85,9 +85,9 @@ final class OpenTelemetryTracer implements TracerContract
 
     public static function isAvailable(): bool
     {
-        $globalsClass = self::GLOBALS_CLASS;
+        $globalsClass = self::resolveReflectableClass(self::GLOBALS_CLASS);
 
-        return class_exists($globalsClass)
+        return $globalsClass !== null
             && method_exists($globalsClass, 'tracerProvider');
     }
 
@@ -96,8 +96,8 @@ final class OpenTelemetryTracer implements TracerContract
      */
     private function startOtelSpan(string $name, SpanKind $kind, array $attributes): ?object
     {
-        $globalsClass = self::GLOBALS_CLASS;
-        if (! class_exists($globalsClass)) {
+        $globalsClass = self::resolveReflectableClass(self::GLOBALS_CLASS);
+        if ($globalsClass === null) {
             return null;
         }
 
@@ -160,8 +160,8 @@ final class OpenTelemetryTracer implements TracerContract
 
     private function resolveOtelSpanKind(SpanKind $kind): ?int
     {
-        $spanKindClass = self::SPAN_KIND_CLASS;
-        if (! class_exists($spanKindClass) && ! interface_exists($spanKindClass)) {
+        $spanKindClass = self::resolveReflectableClass(self::SPAN_KIND_CLASS);
+        if ($spanKindClass === null) {
             return null;
         }
 
@@ -185,8 +185,8 @@ final class OpenTelemetryTracer implements TracerContract
 
     private function resolveErrorStatusCode(): ?int
     {
-        $statusCodeClass = self::STATUS_CODE_CLASS;
-        if (! class_exists($statusCodeClass) && ! interface_exists($statusCodeClass)) {
+        $statusCodeClass = self::resolveReflectableClass(self::STATUS_CODE_CLASS);
+        if ($statusCodeClass === null) {
             return null;
         }
 
@@ -200,15 +200,25 @@ final class OpenTelemetryTracer implements TracerContract
         return is_int($value) ? $value : null;
     }
 
+    /**
+     * @return class-string|null
+     */
+    private static function resolveReflectableClass(string $className): ?string
+    {
+        if (! class_exists($className) && ! interface_exists($className)) {
+            return null;
+        }
+
+        return $className;
+    }
+
     private function resolveConfig(): ?ConfigRepository
     {
         if (! $this->container->bound('config')) {
             return null;
         }
 
-        $config = $this->container->make('config');
-
-        return $config instanceof ConfigRepository ? $config : null;
+        return $this->container->make('config');
     }
 
     private function resolveTraceContext(): ?TraceContext
@@ -217,8 +227,6 @@ final class OpenTelemetryTracer implements TracerContract
             return null;
         }
 
-        $context = $this->container->make(TraceContext::class);
-
-        return $context instanceof TraceContext ? $context : null;
+        return $this->container->make(TraceContext::class);
     }
 }

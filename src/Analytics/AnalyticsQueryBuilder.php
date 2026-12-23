@@ -165,9 +165,7 @@ final class AnalyticsQueryBuilder
             $grouped[$path]['submitted_sessions'] += (int) $row->submitted_sessions;
             $grouped[$path]['histogram'] = HistogramEstimator::merge(
                 $grouped[$path]['histogram'],
-                is_array($row->dwell_histogram)
-                    ? array_values(array_map(static fn (mixed $v): int => is_numeric($v) ? (int) $v : 0, $row->dwell_histogram))
-                    : [],
+                $row->dwell_histogram ?? [],
                 $bucketCount,
             );
 
@@ -284,9 +282,7 @@ final class AnalyticsQueryBuilder
             $grouped[$step]['dropped'] += (int) $row->dropped;
             $grouped[$step]['histogram'] = HistogramEstimator::merge(
                 $grouped[$step]['histogram'],
-                is_array($row->duration_histogram)
-                    ? array_values(array_map(static fn (mixed $v): int => is_numeric($v) ? (int) $v : 0, $row->duration_histogram))
-                    : [],
+                $row->duration_histogram ?? [],
                 $bucketCount,
             );
         }
@@ -371,9 +367,7 @@ final class AnalyticsQueryBuilder
             $submissions += (int) $row->dropped;
             $histogram = HistogramEstimator::merge(
                 $histogram,
-                is_array($row->duration_histogram)
-                    ? array_values(array_map(static fn (mixed $v): int => is_numeric($v) ? (int) $v : 0, $row->duration_histogram))
-                    : [],
+                $row->duration_histogram ?? [],
                 $bucketCount,
             );
         }
@@ -421,8 +415,8 @@ final class AnalyticsQueryBuilder
             from: $this->from->format('Y-m-d'),
             to: $this->to->format('Y-m-d'),
             summary: $this->summary(),
-            fields: $this->fields()->values()->all(),
-            funnel: $this->funnel()->values()->all(),
+            fields: array_values($this->fields()->all()),
+            funnel: array_values($this->funnel()->all()),
             variants: $this->availableVariants(),
             allVersions: $this->allVersions,
         );
@@ -538,7 +532,7 @@ final class AnalyticsQueryBuilder
 
         if ($this->container->bound(FormBuilderRegistry::class)) {
             $registry = $this->container->make(FormBuilderRegistry::class);
-            if ($registry instanceof FormBuilderRegistry && $registry->hasForm($formClassOrKey)) {
+            if ($registry->hasForm($formClassOrKey)) {
                 return $formClassOrKey;
             }
         }
@@ -606,8 +600,6 @@ final class AnalyticsQueryBuilder
             return null;
         }
 
-        $config = $this->container->make('config');
-
-        return $config instanceof ConfigRepository ? $config : null;
+        return $this->container->make('config');
     }
 }

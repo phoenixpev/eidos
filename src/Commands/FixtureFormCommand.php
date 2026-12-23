@@ -50,9 +50,6 @@ final class FixtureFormCommand extends Command
         }
 
         $formClass = reset($discovery['forms']);
-        if (! is_string($formClass)) {
-            return 3;
-        }
 
         try {
             $form = $this->laravel->make($formClass);

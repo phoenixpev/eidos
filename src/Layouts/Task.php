@@ -161,13 +161,7 @@ final class Task extends AbstractContainer
      */
     public function pages(array $steps): static
     {
-        foreach ($steps as $step) {
-            if (! $step instanceof Step) {
-                throw new InvalidSchemaDefinitionException("Task [{$this->name}] pages must contain only Step instances.");
-            }
-        }
-
-        $this->pages = array_values($steps);
+        $this->pages = $steps;
 
         return $this;
     }

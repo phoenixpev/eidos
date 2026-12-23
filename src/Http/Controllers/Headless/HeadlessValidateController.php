@@ -13,7 +13,6 @@ use Eidos\Forms\Support\FormBuilderContext;
 use Eidos\Forms\Support\FormErrorCode;
 use Eidos\Forms\Support\PrecognitionResponse;
 use Illuminate\Contracts\Container\Container;
-use Illuminate\Contracts\Events\Dispatcher as EventDispatcher;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use stdClass;
@@ -128,7 +127,7 @@ final class HeadlessValidateController
             return $response;
         }
 
-        $actionable = $result['actionableErrors'] ?? [];
+        $actionable = $result['actionableErrors'];
         /** @var array<string, list<array<string, mixed>>> $normalizedErrors */
         $normalizedErrors = [];
         foreach ($result['errors'] as $path => $messages) {
@@ -144,9 +143,9 @@ final class HeadlessValidateController
             );
         }
 
-        $warnings = $result['warnings'] ?? [];
-        $positive = $result['positive'] ?? [];
-        $info = $result['info'] ?? [];
+        $warnings = $result['warnings'];
+        $positive = $result['positive'];
+        $info = $result['info'];
 
         return new JsonResponse(
             [
@@ -182,16 +181,13 @@ final class HeadlessValidateController
             }
         }
 
-        $events = $this->container->make('events');
-        if ($events instanceof EventDispatcher) {
-            $events->dispatch(new ValidationFailed(
-                formKey: $formKey,
-                version: $version,
-                transport: FormBuilderContext::TRANSPORT_HEADLESS,
-                precognitive: $precognitive,
-                failures: $failures,
-            ));
-        }
+        $this->container->make('events')->dispatch(new ValidationFailed(
+            formKey: $formKey,
+            version: $version,
+            transport: FormBuilderContext::TRANSPORT_HEADLESS,
+            precognitive: $precognitive,
+            failures: $failures,
+        ));
     }
 
     /**

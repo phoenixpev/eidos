@@ -60,16 +60,21 @@ final class PulseCardRegistrar
         }
 
         foreach (self::CARDS as $alias => $definition) {
-            if (! class_exists($definition['class'], autoload: false) && is_file($definition['stub'])) {
+            if (! self::isLoadedClass($definition['class']) && is_file($definition['stub'])) {
                 require_once $definition['stub'];
             }
 
-            if (class_exists($definition['class'], autoload: false)) {
+            if (self::isLoadedClass($definition['class'])) {
                 $componentCallable($alias, $definition['class']);
             }
         }
 
         return true;
+    }
+
+    private static function isLoadedClass(string $class): bool
+    {
+        return class_exists($class, autoload: false);
     }
 
     /**

@@ -9,7 +9,6 @@ use PhpParser\Node\Expr\MethodCall;
 use PHPStan\Analyser\Scope;
 use PHPStan\Reflection\MethodReflection;
 use PHPStan\Type\DynamicMethodReturnTypeExtension;
-use PHPStan\Type\Generic\GenericObjectType;
 use PHPStan\Type\ObjectType;
 use PHPStan\Type\Type;
 
@@ -31,24 +30,20 @@ final class TestableFormDtoReturnTypeExtension implements DynamicMethodReturnTyp
         Scope $scope,
     ): ?Type {
         $callerType = $scope->getType($methodCall->var);
-        if (! $callerType instanceof GenericObjectType) {
-            return null;
-        }
 
-        $formType = $callerType->getTypes()[0] ?? null;
-        if ($formType === null) {
-            return null;
-        }
+        foreach ($callerType->getObjectClassReflections() as $callerReflection) {
+            foreach ($callerReflection->getActiveTemplateTypeMap()->getTypes() as $formType) {
+                foreach ($formType->getObjectClassReflections() as $classReflection) {
+                    $native = $classReflection->getNativeReflection();
+                    if (! $native->hasProperty('dto')) {
+                        continue;
+                    }
 
-        foreach ($formType->getObjectClassReflections() as $classReflection) {
-            $native = $classReflection->getNativeReflection();
-            if (! $native->hasProperty('dto')) {
-                continue;
-            }
-
-            $dtoClass = $native->getProperty('dto')->getDefaultValue();
-            if (is_string($dtoClass) && $dtoClass !== '' && class_exists($dtoClass)) {
-                return new ObjectType($dtoClass);
+                    $dtoClass = $native->getProperty('dto')->getDefaultValue();
+                    if (is_string($dtoClass) && $dtoClass !== '' && class_exists($dtoClass)) {
+                        return new ObjectType($dtoClass);
+                    }
+                }
             }
         }
 
