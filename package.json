@@ -238,6 +238,7 @@
         }
     },
     "devDependencies": {
+        "@axe-core/playwright": "^4.0.0",
         "@inertiajs/vue3": ">=2.3.0 <3.0.0",
         "@lucide/vue": "^1.0.0",
         "@playwright/test": "^1.66.1",
