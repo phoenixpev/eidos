@@ -10,6 +10,7 @@ use Eidos\Forms\Enums\AmountMismatch;
 use Eidos\Forms\Enums\PaymentStatus;
 use Eidos\Forms\Events\PaymentAmountMismatched;
 use Eidos\Forms\Events\PaymentConsumed;
+use Eidos\Forms\Events\PaymentFailed;
 use Eidos\Forms\Events\PaymentIntentCreated;
 use Eidos\Forms\Events\PaymentOrphaned;
 use Eidos\Forms\Events\PaymentRefunded;
@@ -22,9 +23,12 @@ use Eidos\Forms\Support\TenantContext;
 use Illuminate\Contracts\Cache\Lock;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Contracts\Events\Dispatcher;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
+use Throwable;
 
 final class PaymentService
 {
@@ -174,7 +178,7 @@ final class PaymentService
     }
 
     /**
-     * Handle an amount/currency mismatch inside a DB transaction holding a row lock.
+     * Handle an amount/currency mismatch without holding a row lock across gateway HTTP calls.
      */
     public function handleAmountMismatch(
         FormPayment $payment,
@@ -184,7 +188,8 @@ final class PaymentService
         AmountMismatch $policy,
         PaymentGatewayContract $gateway,
     ): void {
-        DB::transaction(function () use ($payment, $intent, $expectedAmount, $expectedCurrency, $policy, $gateway): void {
+        /** @var array{action: 'none'|'refund'|'cancel', payment_id: string}|null $claim */
+        $claim = DB::transaction(function () use ($payment, $intent, $expectedAmount, $expectedCurrency, $policy): ?array {
             /** @var FormPayment|null $locked */
             $locked = FormPayment::query()
                 ->whereKey($payment->id)
@@ -192,7 +197,7 @@ final class PaymentService
                 ->first();
 
             if ($locked === null) {
-                return;
+                return null;
             }
 
             $meta = is_array($locked->metadata) ? $locked->metadata : [];
@@ -204,32 +209,115 @@ final class PaymentService
                 'policy' => $policy->value,
             ];
 
-            if ($policy === AmountMismatch::RefundAndRetry && ! ($meta['mismatch_refunded'] ?? false)) {
+            $action = 'none';
+            $alreadyRefunded = ($meta['mismatch_refunded'] ?? false) === true;
+            $inProgress = ($meta['mismatch_refund_in_progress'] ?? false) === true;
+
+            if ($policy === AmountMismatch::RefundAndRetry && ! $alreadyRefunded && ! $inProgress) {
                 $status = PaymentStatus::tryFrom($intent->status) ?? $locked->status;
                 if ($status === PaymentStatus::Succeeded || $status === PaymentStatus::PartiallyRefunded) {
-                    $refund = $gateway->refund($intent->id, null, "fb_refund_{$locked->id}");
-                    $locked->status = PaymentStatus::Refunded;
-                    $locked->amount_refunded = $refund->amount > 0 ? $refund->amount : $intent->amount;
-                    $meta['mismatch_refunded'] = true;
-
-                    $this->dispatch(new PaymentRefunded(
-                        paymentId: $locked->id,
-                        formKey: $locked->form_key,
-                        tenantId: $locked->tenant_id,
-                        amount: $locked->amount,
-                        currency: $locked->currency,
-                        status: $locked->status->value,
-                        amountRefunded: $locked->amount_refunded,
-                    ));
+                    $action = 'refund';
+                    $meta['mismatch_refund_in_progress'] = true;
                 } elseif ($status === PaymentStatus::RequiresCapture) {
-                    $gateway->cancelIntent($intent->id, "fb_cancel_{$locked->id}");
-                    $locked->status = PaymentStatus::Canceled;
-                    $meta['mismatch_refunded'] = true;
+                    $action = 'cancel';
+                    $meta['mismatch_refund_in_progress'] = true;
                 }
             }
 
             $locked->metadata = $meta;
             $locked->save();
+
+            if ($action === 'none') {
+                $this->dispatch(new PaymentAmountMismatched(
+                    paymentId: $locked->id,
+                    formKey: $locked->form_key,
+                    tenantId: $locked->tenant_id,
+                    expectedAmount: $expectedAmount,
+                    expectedCurrency: $expectedCurrency,
+                    paidAmount: $intent->amount,
+                    paidCurrency: $intent->currency,
+                    policy: $policy->value,
+                    status: $locked->status->value,
+                ));
+            }
+
+            return [
+                'action' => $action,
+                'payment_id' => $locked->id,
+            ];
+        });
+
+        if ($claim === null || $claim['action'] === 'none') {
+            return;
+        }
+
+        $refundAmount = null;
+        try {
+            if ($claim['action'] === 'refund') {
+                $refund = $gateway->refund($intent->id, null, "fb_refund_{$claim['payment_id']}");
+                $refundAmount = $refund->amount > 0 ? $refund->amount : $intent->amount;
+            } else {
+                $gateway->cancelIntent($intent->id, "fb_cancel_{$claim['payment_id']}");
+            }
+        } catch (Throwable $exception) {
+            try {
+                DB::transaction(static function () use ($claim): void {
+                    /** @var FormPayment|null $locked */
+                    $locked = FormPayment::query()
+                        ->whereKey($claim['payment_id'])
+                        ->lockForUpdate()
+                        ->first();
+
+                    if ($locked === null) {
+                        return;
+                    }
+
+                    $meta = is_array($locked->metadata) ? $locked->metadata : [];
+                    unset($meta['mismatch_refund_in_progress']);
+                    $locked->metadata = $meta;
+                    $locked->save();
+                });
+            } catch (Throwable) {
+                // Preserve the original gateway failure.
+            }
+
+            throw $exception;
+        }
+
+        DB::transaction(function () use ($claim, $refundAmount, $expectedAmount, $expectedCurrency, $intent, $policy): void {
+            /** @var FormPayment|null $locked */
+            $locked = FormPayment::query()
+                ->whereKey($claim['payment_id'])
+                ->lockForUpdate()
+                ->first();
+
+            if ($locked === null) {
+                return;
+            }
+
+            $meta = is_array($locked->metadata) ? $locked->metadata : [];
+            unset($meta['mismatch_refund_in_progress']);
+            $meta['mismatch_refunded'] = true;
+            $locked->metadata = $meta;
+
+            if ($claim['action'] === 'refund') {
+                $locked->status = PaymentStatus::Refunded;
+                $locked->amount_refunded = $refundAmount ?? $intent->amount;
+                $locked->save();
+
+                $this->dispatch(new PaymentRefunded(
+                    paymentId: $locked->id,
+                    formKey: $locked->form_key,
+                    tenantId: $locked->tenant_id,
+                    amount: $locked->amount,
+                    currency: $locked->currency,
+                    status: $locked->status->value,
+                    amountRefunded: $locked->amount_refunded,
+                ));
+            } else {
+                $locked->status = PaymentStatus::Canceled;
+                $locked->save();
+            }
 
             $this->dispatch(new PaymentAmountMismatched(
                 paymentId: $locked->id,
@@ -248,13 +336,24 @@ final class PaymentService
     /**
      * Reconcile orphaned succeeded/accepted payments and stale `creating` intents.
      *
-     * @return array{orphans: int, refunded: int, synced: int}
+     * @return array{orphans: int, refunded: int, synced: int, failed: int}
      */
     public function reconcile(
         ?int $orphanMinutes = null,
         ?string $orphanAction = null,
         ?string $tenantId = null,
+        bool $dryRun = false,
+        ?int $maxBatches = null,
     ): array {
+        if ($maxBatches !== null && $maxBatches < 1) {
+            return [
+                'orphans' => 0,
+                'refunded' => 0,
+                'synced' => 0,
+                'failed' => 0,
+            ];
+        }
+
         $minutes = $orphanMinutes ?? $this->readPositiveInt('form-builder.payments.orphan_after_minutes', 30);
         $action = $orphanAction ?? (is_string(config('form-builder.payments.orphan_action')) ? (string) config('form-builder.payments.orphan_action') : 'event');
         $cutoff = CarbonImmutable::now('UTC')->subMinutes(max(1, $minutes));
@@ -277,60 +376,182 @@ final class PaymentService
 
         $orphans = 0;
         $refunded = 0;
-        foreach ($query->orderBy('id')->get() as $payment) {
-            $meta = is_array($payment->metadata) ? $payment->metadata : [];
-            if (($meta['orphan_reported'] ?? false) === true && $action !== 'refund') {
-                continue;
-            }
+        $failed = 0;
+        $orphanBatches = 0;
 
-            $orphans++;
-            $performedAction = 'event';
+        $query->chunkById(100, function (Collection $batch) use (
+            $action,
+            $dryRun,
+            $maxBatches,
+            &$orphans,
+            &$refunded,
+            &$failed,
+            &$orphanBatches,
+        ): bool {
+            $orphanBatches++;
 
-            if ($action === 'refund' && $payment->gateway_intent_id !== null && ! ($meta['orphan_refunded'] ?? false)) {
-                $gateway = $this->payments->driver($payment->gateway);
-                $refund = $gateway->refund($payment->gateway_intent_id, null, "fb_orphan_refund_{$payment->id}");
-                $payment->status = PaymentStatus::Refunded;
-                $payment->amount_refunded = $refund->amount > 0 ? $refund->amount : $payment->amount;
-                $meta['orphan_refunded'] = true;
-                $performedAction = 'refund';
-                $refunded++;
-
-                $this->dispatch(new PaymentRefunded(
-                    paymentId: $payment->id,
-                    formKey: $payment->form_key,
-                    tenantId: $payment->tenant_id,
-                    amount: $payment->amount,
-                    currency: $payment->currency,
-                    status: $payment->status->value,
-                    amountRefunded: $payment->amount_refunded,
-                ));
-            }
-
-            $meta['orphan_reported'] = true;
-            $payment->metadata = $meta;
-            if ($performedAction === 'event') {
-                // Preserve updated_at so reporting an orphan does not reset its age for future refund runs.
-                $previousTimestamps = $payment->timestamps;
-                $payment->timestamps = false;
-                try {
-                    $payment->save();
-                } finally {
-                    $payment->timestamps = $previousTimestamps;
+            /** @var FormPayment $payment */
+            foreach ($batch as $payment) {
+                $meta = is_array($payment->metadata) ? $payment->metadata : [];
+                if (($meta['orphan_reported'] ?? false) === true && ($action !== 'refund' || ($meta['orphan_refunded'] ?? false) === true)) {
+                    continue;
                 }
-            } else {
-                $payment->save();
+
+                if ($dryRun) {
+                    $orphans++;
+
+                    continue;
+                }
+
+                try {
+                    if ($action === 'refund' && $payment->gateway_intent_id !== null && ! ($meta['orphan_refunded'] ?? false)) {
+                        $claimed = DB::transaction(static function () use ($payment): bool {
+                            /** @var FormPayment|null $locked */
+                            $locked = FormPayment::query()
+                                ->whereKey($payment->id)
+                                ->lockForUpdate()
+                                ->first();
+
+                            if ($locked === null || $locked->consumed_at !== null) {
+                                return false;
+                            }
+
+                            $freshMeta = is_array($locked->metadata) ? $locked->metadata : [];
+                            if (($freshMeta['orphan_refunded'] ?? false) === true || ($freshMeta['orphan_refund_in_progress'] ?? false) === true) {
+                                return false;
+                            }
+
+                            $freshMeta['orphan_refund_in_progress'] = true;
+                            $encodedMeta = json_encode($freshMeta, JSON_THROW_ON_ERROR);
+
+                            $affected = DB::table($locked->getTable())
+                                ->where('id', $locked->id)
+                                ->whereNull('consumed_at')
+                                ->update([
+                                    'metadata' => $encodedMeta,
+                                ]);
+
+                            return $affected === 1;
+                        });
+
+                        if (! $claimed) {
+                            continue;
+                        }
+
+                        $refundAmount = $payment->amount;
+                        try {
+                            $gateway = $this->payments->driver($payment->gateway);
+                            $refund = $gateway->refund($payment->gateway_intent_id, null, "fb_orphan_refund_{$payment->id}");
+                            $refundAmount = $refund->amount > 0 ? $refund->amount : $payment->amount;
+                        } catch (Throwable $exception) {
+                            try {
+                                DB::transaction(static function () use ($payment): void {
+                                    /** @var FormPayment|null $locked */
+                                    $locked = FormPayment::query()
+                                        ->whereKey($payment->id)
+                                        ->lockForUpdate()
+                                        ->first();
+
+                                    if ($locked === null) {
+                                        return;
+                                    }
+
+                                    $freshMeta = is_array($locked->metadata) ? $locked->metadata : [];
+                                    unset($freshMeta['orphan_refund_in_progress']);
+                                    $locked->metadata = $freshMeta;
+                                    $locked->timestamps = false;
+                                    $locked->save();
+                                });
+                            } catch (Throwable) {
+                                // Preserve the original gateway failure for logging and reporting.
+                            }
+
+                            throw $exception;
+                        }
+
+                        DB::transaction(function () use ($payment, $refundAmount): void {
+                            /** @var FormPayment|null $locked */
+                            $locked = FormPayment::query()
+                                ->whereKey($payment->id)
+                                ->lockForUpdate()
+                                ->first();
+
+                            if ($locked === null) {
+                                return;
+                            }
+
+                            $freshMeta = is_array($locked->metadata) ? $locked->metadata : [];
+                            unset($freshMeta['orphan_refund_in_progress']);
+                            $freshMeta['orphan_refunded'] = true;
+                            $freshMeta['orphan_reported'] = true;
+
+                            $locked->status = PaymentStatus::Refunded;
+                            $locked->amount_refunded = $refundAmount;
+                            $locked->metadata = $freshMeta;
+                            $locked->save();
+
+                            $this->dispatch(new PaymentRefunded(
+                                paymentId: $locked->id,
+                                formKey: $locked->form_key,
+                                tenantId: $locked->tenant_id,
+                                amount: $locked->amount,
+                                currency: $locked->currency,
+                                status: $locked->status->value,
+                                amountRefunded: $locked->amount_refunded,
+                            ));
+
+                            $this->dispatch(new PaymentOrphaned(
+                                paymentId: $locked->id,
+                                formKey: $locked->form_key,
+                                tenantId: $locked->tenant_id,
+                                amount: $locked->amount,
+                                currency: $locked->currency,
+                                status: $locked->status->value,
+                                action: 'refund',
+                            ));
+                        });
+
+                        $orphans++;
+                        $refunded++;
+
+                        continue;
+                    }
+
+                    $meta['orphan_reported'] = true;
+                    $payment->metadata = $meta;
+                    // Preserve updated_at so reporting an orphan does not reset its age for future refund runs.
+                    $previousTimestamps = $payment->timestamps;
+                    $payment->timestamps = false;
+                    try {
+                        $payment->save();
+                    } finally {
+                        $payment->timestamps = $previousTimestamps;
+                    }
+
+                    $orphans++;
+                    $this->dispatch(new PaymentOrphaned(
+                        paymentId: $payment->id,
+                        formKey: $payment->form_key,
+                        tenantId: $payment->tenant_id,
+                        amount: $payment->amount,
+                        currency: $payment->currency,
+                        status: $payment->status->value,
+                        action: 'event',
+                    ));
+                } catch (Throwable $exception) {
+                    $failed++;
+                    Log::error('Payment orphan reconciliation failed.', [
+                        'payment_id' => $payment->id,
+                        'form_key' => $payment->form_key,
+                        'tenant_id' => $payment->tenant_id,
+                        'phase' => 'orphan',
+                        'exception_class' => $exception::class,
+                    ]);
+                }
             }
 
-            $this->dispatch(new PaymentOrphaned(
-                paymentId: $payment->id,
-                formKey: $payment->form_key,
-                tenantId: $payment->tenant_id,
-                amount: $payment->amount,
-                currency: $payment->currency,
-                status: $payment->status->value,
-                action: $performedAction,
-            ));
-        }
+            return $maxBatches === null || $orphanBatches < $maxBatches;
+        }, 'id');
 
         $creatingQuery = FormPayment::query()
             ->where('status', PaymentStatus::Creating->value)
@@ -342,27 +563,68 @@ final class PaymentService
         }
 
         $synced = 0;
-        foreach ($creatingQuery->orderBy('id')->get() as $payment) {
-            if ($payment->gateway_intent_id === null) {
-                continue;
-            }
+        if (! $dryRun) {
+            $creatingBatches = 0;
+            $creatingQuery->chunkById(100, function (Collection $batch) use (
+                $maxBatches,
+                &$synced,
+                &$failed,
+                &$creatingBatches,
+            ): bool {
+                $creatingBatches++;
 
-            $gateway = $this->payments->driver($payment->gateway);
-            $intent = $gateway->retrieveIntent($payment->gateway_intent_id);
-            $newStatus = PaymentStatus::tryFrom($intent->status);
-            if ($newStatus !== null && $payment->status->canTransitionTo($newStatus)) {
-                $payment->status = $newStatus;
-                $payment->livemode = $intent->livemode;
-                $payment->last_error_code = $intent->lastErrorCode;
-                $payment->save();
-                $synced++;
-            }
+                /** @var FormPayment $payment */
+                foreach ($batch as $payment) {
+                    if ($payment->gateway_intent_id === null) {
+                        continue;
+                    }
+
+                    try {
+                        $gateway = $this->payments->driver($payment->gateway);
+                        $intent = $gateway->retrieveIntent($payment->gateway_intent_id);
+                        $newStatus = PaymentStatus::tryFrom($intent->status);
+                        if ($newStatus !== null && $newStatus !== $payment->status && $payment->status->canTransitionTo($newStatus)) {
+                            $payment->status = $newStatus;
+                            $payment->livemode = $intent->livemode;
+                            $payment->last_error_code = $intent->lastErrorCode;
+                            $payment->save();
+                            $synced++;
+
+                            if ($newStatus === PaymentStatus::Succeeded) {
+                                $this->fireSucceededOnce($payment);
+                            } elseif ($newStatus === PaymentStatus::Failed) {
+                                $this->dispatch(new PaymentFailed(
+                                    paymentId: $payment->id,
+                                    formKey: $payment->form_key,
+                                    tenantId: $payment->tenant_id,
+                                    amount: $payment->amount,
+                                    currency: $payment->currency,
+                                    status: $payment->status->value,
+                                    errorCode: $payment->last_error_code,
+                                ));
+                            }
+                        }
+                    } catch (Throwable $exception) {
+                        $failed++;
+                        Log::error('Stale creating payment sync failed.', [
+                            'payment_id' => $payment->id,
+                            'form_key' => $payment->form_key,
+                            'tenant_id' => $payment->tenant_id,
+                            'phase' => 'stale_creating',
+                            'exception_class' => $exception::class,
+                        ]);
+                    }
+                }
+
+                return $maxBatches === null || $creatingBatches < $maxBatches;
+            }, 'id');
         }
 
         return [
             'orphans' => $orphans,
             'refunded' => $refunded,
             'synced' => $synced,
+            'failed' => $failed,
         ];
     }
 

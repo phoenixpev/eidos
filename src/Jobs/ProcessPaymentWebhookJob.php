@@ -9,6 +9,7 @@ use Eidos\Forms\Enums\PaymentStatus;
 use Eidos\Forms\Events\PaymentDisputed;
 use Eidos\Forms\Events\PaymentFailed;
 use Eidos\Forms\Events\PaymentRefunded;
+use Eidos\Forms\Exceptions\FormBuilderException;
 use Eidos\Forms\Payments\Models\FormPayment;
 use Eidos\Forms\Payments\Models\FormPaymentEvent;
 use Eidos\Forms\Payments\PaymentService;
@@ -16,6 +17,8 @@ use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Throwable;
 
 final class ProcessPaymentWebhookJob implements ShouldQueue
 {
@@ -23,6 +26,11 @@ final class ProcessPaymentWebhookJob implements ShouldQueue
     use Queueable;
 
     public int $tries = 3;
+
+    /** @var list<int> */
+    public array $backoff = [10, 60, 300];
+
+    public int $timeout = 60;
 
     public function __construct(
         public readonly string $eventRowId,
@@ -59,8 +67,17 @@ final class ProcessPaymentWebhookJob implements ShouldQueue
                 $paymentQuery->where('gateway', $eventRow->gateway)
                     ->where('gateway_intent_id', $intentId);
             } else {
+                $eventRow->error = 'missing_payment_reference';
                 $eventRow->processed_at = CarbonImmutable::now('UTC');
                 $eventRow->save();
+
+                Log::warning('Payment webhook event skipped.', [
+                    'event_row_id' => $eventRow->id,
+                    'gateway' => $eventRow->gateway,
+                    'event_id' => $eventRow->event_id,
+                    'event_type' => $eventRow->type,
+                    'reason' => 'missing_payment_reference',
+                ]);
 
                 return;
             }
@@ -68,8 +85,17 @@ final class ProcessPaymentWebhookJob implements ShouldQueue
             /** @var FormPayment|null $payment */
             $payment = $paymentQuery->lockForUpdate()->first();
             if ($payment === null) {
+                $eventRow->error = 'unmatched_payment';
                 $eventRow->processed_at = CarbonImmutable::now('UTC');
                 $eventRow->save();
+
+                Log::warning('Payment webhook event skipped.', [
+                    'event_row_id' => $eventRow->id,
+                    'gateway' => $eventRow->gateway,
+                    'event_id' => $eventRow->event_id,
+                    'event_type' => $eventRow->type,
+                    'reason' => 'unmatched_payment',
+                ]);
 
                 return;
             }
@@ -84,7 +110,31 @@ final class ProcessPaymentWebhookJob implements ShouldQueue
             $isOlder = $payment->last_event_at !== null && $eventCreated->lessThan($payment->last_event_at);
 
             $targetStatus = $this->resolveTargetStatus($eventRow->type, $payment, $object);
-            if (! $isOlder && $targetStatus !== null && $payment->status->canTransitionTo($targetStatus)) {
+            if ($isOlder) {
+                $eventRow->error = 'ignored_out_of_order';
+
+                Log::warning('Payment webhook event skipped.', [
+                    'event_row_id' => $eventRow->id,
+                    'payment_id' => $payment->id,
+                    'gateway' => $eventRow->gateway,
+                    'event_id' => $eventRow->event_id,
+                    'event_type' => $eventRow->type,
+                    'reason' => 'ignored_out_of_order',
+                ]);
+            } elseif ($targetStatus === null || ! $payment->status->canTransitionTo($targetStatus)) {
+                $eventRow->error = 'ignored_invalid_transition';
+
+                Log::warning('Payment webhook event skipped.', [
+                    'event_row_id' => $eventRow->id,
+                    'payment_id' => $payment->id,
+                    'gateway' => $eventRow->gateway,
+                    'event_id' => $eventRow->event_id,
+                    'event_type' => $eventRow->type,
+                    'current_status' => $payment->status->value,
+                    'target_status' => $targetStatus?->value,
+                    'reason' => 'ignored_invalid_transition',
+                ]);
+            } else {
                 $payment->status = $targetStatus;
                 $payment->last_event_id = $eventRow->event_id;
                 $payment->last_event_at = $eventCreated;
@@ -106,6 +156,7 @@ final class ProcessPaymentWebhookJob implements ShouldQueue
                 }
 
                 $payment->save();
+                $eventRow->error = null;
 
                 $this->emitEventForTransition($eventRow->type, $payment, $paymentService);
             }
@@ -113,6 +164,24 @@ final class ProcessPaymentWebhookJob implements ShouldQueue
             $eventRow->processed_at = CarbonImmutable::now('UTC');
             $eventRow->save();
         });
+    }
+
+    public function failed(Throwable $exception): void
+    {
+        $safeCode = $exception instanceof FormBuilderException
+            ? $exception->errorCode
+            : $exception::class;
+        $safeCode = substr($safeCode, 0, 255);
+
+        FormPaymentEvent::query()
+            ->whereKey($this->eventRowId)
+            ->update(['error' => $safeCode]);
+
+        Log::error('Payment webhook job failed permanently.', [
+            'event_row_id' => $this->eventRowId,
+            'exception_class' => $exception::class,
+            'error_code' => $safeCode,
+        ]);
     }
 
     /**

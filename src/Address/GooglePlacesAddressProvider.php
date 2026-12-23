@@ -9,6 +9,8 @@ use Eidos\Forms\Exceptions\FormBuilderException;
 use Eidos\Forms\Support\FormErrorCode;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
+use SensitiveParameter;
 
 final class GooglePlacesAddressProvider implements AddressProviderContract
 {
@@ -27,6 +29,7 @@ final class GooglePlacesAddressProvider implements AddressProviderContract
     private const array SHORT_REGION_COUNTRIES = ['US', 'CA', 'AU'];
 
     public function __construct(
+        #[SensitiveParameter]
         private readonly string $apiKey,
         private readonly ?string $language = null,
         private readonly int $timeoutSeconds = 4,
@@ -74,7 +77,14 @@ final class GooglePlacesAddressProvider implements AddressProviderContract
             ])
                 ->timeout($this->timeoutSeconds)
                 ->post(self::AUTOCOMPLETE_URL, $body);
-        } catch (ConnectionException) {
+        } catch (ConnectionException $exception) {
+            Log::warning('Address lookup provider request failed.', [
+                'provider' => 'google_places',
+                'operation' => 'suggest',
+                'http_status' => null,
+                'error_class' => $exception::class,
+            ]);
+
             throw new FormBuilderException(
                 'Address search is unavailable.',
                 FormErrorCode::AddressProviderUnavailable->value,
@@ -83,6 +93,13 @@ final class GooglePlacesAddressProvider implements AddressProviderContract
         }
 
         if (! $response->successful()) {
+            Log::warning('Address lookup provider returned error.', [
+                'provider' => 'google_places',
+                'operation' => 'suggest',
+                'http_status' => $response->status(),
+                'error_class' => null,
+            ]);
+
             throw new FormBuilderException(
                 'Address search is unavailable.',
                 FormErrorCode::AddressProviderUnavailable->value,
@@ -170,7 +187,14 @@ final class GooglePlacesAddressProvider implements AddressProviderContract
             ])
                 ->timeout($this->timeoutSeconds)
                 ->get($url, $params);
-        } catch (ConnectionException) {
+        } catch (ConnectionException $exception) {
+            Log::warning('Address lookup provider request failed.', [
+                'provider' => 'google_places',
+                'operation' => 'retrieve',
+                'http_status' => null,
+                'error_class' => $exception::class,
+            ]);
+
             throw new FormBuilderException(
                 'Address search is unavailable.',
                 FormErrorCode::AddressProviderUnavailable->value,
@@ -187,6 +211,13 @@ final class GooglePlacesAddressProvider implements AddressProviderContract
         }
 
         if (! $response->successful()) {
+            Log::warning('Address lookup provider returned error.', [
+                'provider' => 'google_places',
+                'operation' => 'retrieve',
+                'http_status' => $response->status(),
+                'error_class' => null,
+            ]);
+
             throw new FormBuilderException(
                 'Address search is unavailable.',
                 FormErrorCode::AddressProviderUnavailable->value,

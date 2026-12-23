@@ -9,12 +9,15 @@ use Eidos\Forms\Exceptions\FormBuilderException;
 use Eidos\Forms\Support\FormErrorCode;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
+use SensitiveParameter;
 
 final class LoqateAddressProvider implements AddressProviderContract
 {
     public const string ID_PATTERN = '/\A[A-Za-z0-9._|-]+\z/';
 
     public function __construct(
+        #[SensitiveParameter]
         private readonly string $apiKey,
         private readonly string $baseUrl = 'https://api.addressy.com',
         private readonly string $findPath = '/Capture/Interactive/Find/v1.10/json3.ws',
@@ -67,7 +70,14 @@ final class LoqateAddressProvider implements AddressProviderContract
                     'Key' => $this->apiKey,
                     'Id' => $suggestionId,
                 ]);
-        } catch (ConnectionException) {
+        } catch (ConnectionException $exception) {
+            Log::warning('Address lookup provider request failed.', [
+                'provider' => 'loqate',
+                'operation' => 'retrieve',
+                'http_status' => null,
+                'error_class' => $exception::class,
+            ]);
+
             throw new FormBuilderException(
                 'Address search is unavailable.',
                 FormErrorCode::AddressProviderUnavailable->value,
@@ -76,6 +86,13 @@ final class LoqateAddressProvider implements AddressProviderContract
         }
 
         if (! $response->successful()) {
+            Log::warning('Address lookup provider returned error.', [
+                'provider' => 'loqate',
+                'operation' => 'retrieve',
+                'http_status' => $response->status(),
+                'error_class' => null,
+            ]);
+
             throw new FormBuilderException(
                 'Address search is unavailable.',
                 FormErrorCode::AddressProviderUnavailable->value,
@@ -151,9 +168,18 @@ final class LoqateAddressProvider implements AddressProviderContract
 
         $url = rtrim($this->baseUrl, '/').'/'.ltrim($this->findPath, '/');
 
+        $operation = $containerId !== null ? 'expand' : 'suggest';
+
         try {
             $response = Http::timeout($this->timeoutSeconds)->get($url, $params);
-        } catch (ConnectionException) {
+        } catch (ConnectionException $exception) {
+            Log::warning('Address lookup provider request failed.', [
+                'provider' => 'loqate',
+                'operation' => $operation,
+                'http_status' => null,
+                'error_class' => $exception::class,
+            ]);
+
             throw new FormBuilderException(
                 'Address search is unavailable.',
                 FormErrorCode::AddressProviderUnavailable->value,
@@ -162,6 +188,13 @@ final class LoqateAddressProvider implements AddressProviderContract
         }
 
         if (! $response->successful()) {
+            Log::warning('Address lookup provider returned error.', [
+                'provider' => 'loqate',
+                'operation' => $operation,
+                'http_status' => $response->status(),
+                'error_class' => null,
+            ]);
+
             throw new FormBuilderException(
                 'Address search is unavailable.',
                 FormErrorCode::AddressProviderUnavailable->value,

@@ -19,6 +19,7 @@ use Eidos\Forms\Payments\PaymentManager;
 use Eidos\Forms\Support\AnswerPiper;
 use Eidos\Forms\Support\PathResolver;
 use Illuminate\Container\Container as IlluminateContainer;
+use Illuminate\Support\Facades\URL;
 use stdClass;
 
 class PaymentField extends AbstractField implements ProvidesLintChecks
@@ -377,7 +378,7 @@ class PaymentField extends AbstractField implements ProvidesLintChecks
 
         $extraParams = [];
         if ($this->intentParamsCallback !== null) {
-            $result = ($this->intentParamsCallback)([], $context);
+            $result = ($this->intentParamsCallback)($validatedData, $context);
             $extraParams = $result;
         }
 
@@ -391,6 +392,30 @@ class PaymentField extends AbstractField implements ProvidesLintChecks
             customerId: $customerId,
             extraParams: $extraParams,
         );
+    }
+
+    public function signedReturnUrl(string $formKey, string $paymentId, int $ttlMinutes = 60): ?string
+    {
+        if (! $this->allowsRedirectMethods() || $formKey === '' || $paymentId === '') {
+            return null;
+        }
+
+        try {
+            if (class_exists(URL::class)) {
+                return URL::temporarySignedRoute(
+                    'form-builder.payments.return',
+                    now()->addMinutes(max(1, $ttlMinutes)),
+                    [
+                        'formKey' => $formKey,
+                        'payment' => $paymentId,
+                    ],
+                );
+            }
+        } catch (\Throwable) {
+            // Return null if route or URL facade is unavailable.
+        }
+
+        return null;
     }
 
     /**
@@ -449,16 +474,20 @@ class PaymentField extends AbstractField implements ProvidesLintChecks
         $currency = $this->resolveCurrency();
         $formKey = isset($context['formId']) && is_string($context['formId']) ? $context['formId'] : '';
         $fieldPath = isset($context['path']) && is_string($context['path']) ? $context['path'] : $this->getPath();
-        $prefix = 'form-builder';
-        try {
-            if (function_exists('config')) {
-                $configuredPrefix = config('form-builder.route_prefix', 'form-builder');
-                if (is_string($configuredPrefix) && trim($configuredPrefix, '/') !== '') {
-                    $prefix = trim($configuredPrefix, '/');
+        $prefix = '_form-builder';
+        if (isset($context['routePrefix']) && is_string($context['routePrefix']) && trim($context['routePrefix'], '/') !== '') {
+            $prefix = trim($context['routePrefix'], '/');
+        } else {
+            try {
+                if (function_exists('config')) {
+                    $configuredPrefix = config('form-builder.route_prefix', '_form-builder');
+                    if (is_string($configuredPrefix) && trim($configuredPrefix, '/') !== '') {
+                        $prefix = trim($configuredPrefix, '/');
+                    }
                 }
+            } catch (\Throwable) {
+                // Fall back outside Laravel container.
             }
-        } catch (\Throwable) {
-            // Fall back outside Laravel container.
         }
 
         $clientConfig = [];

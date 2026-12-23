@@ -134,6 +134,24 @@ class CodeEditor extends AbstractField implements ContextualNormalizesWireValue
 
         if ($this->storeDecoded && $this->language === CodeLanguage::Json) {
             if (is_array($wire)) {
+                try {
+                    $encoded = json_encode($wire, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR, $this->jsonMaxDepth);
+                } catch (JsonException $exception) {
+                    return new WireNormalizationFailure(
+                        'form-builder::validation.code.invalid_json',
+                        ['error' => $exception->getMessage()],
+                        original: $wire,
+                    );
+                }
+
+                if (strlen($encoded) > $this->maxBytes) {
+                    return new WireNormalizationFailure(
+                        'form-builder::validation.code.max_bytes',
+                        ['max' => $this->maxBytes],
+                        original: $wire,
+                    );
+                }
+
                 return $wire;
             }
             if (! is_string($wire)) {

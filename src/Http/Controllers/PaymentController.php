@@ -10,6 +10,7 @@ use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Drivers\Draft\DraftKey;
 use Eidos\Forms\Drivers\Draft\DraftManager;
+use Eidos\Forms\Engine\Engine;
 use Eidos\Forms\Exceptions\FormBuilderException;
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Fields\PaymentField;
@@ -38,6 +39,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Session\Store;
+use Illuminate\Support\Facades\Log;
 use InvalidArgumentException;
 use Throwable;
 
@@ -202,12 +204,26 @@ final class PaymentController
             ], 422);
         } catch (FormBuilderException $exception) {
             return new JsonResponse($exception->toArray(), $exception->statusCode);
-        } catch (Throwable) {
+        } catch (Throwable $exception) {
+            Log::error('Payment intent creation failed.', [
+                'form_key' => $context->formId,
+                'field_path' => $normalizedField,
+                'tenant_id' => $context->tenantId,
+                'exception_class' => $exception::class,
+            ]);
+
             return new JsonResponse([
                 'error' => FormErrorCode::PaymentGatewayError->value,
                 'code' => FormErrorCode::PaymentGatewayError->value,
                 'message' => 'Payments are temporarily unavailable. Your answers are saved.',
             ], 502);
+        }
+
+        if ($result['required'] && $paymentField->allowsRedirectMethods()) {
+            $returnUrl = $paymentField->signedReturnUrl($context->formId, $result['paymentId']);
+            if ($returnUrl !== null) {
+                $result['returnUrl'] = $returnUrl;
+            }
         }
 
         return new JsonResponse($result, 200);
@@ -334,6 +350,9 @@ final class PaymentController
             'record' => $form->getRecord(),
             'form' => $form,
             'request' => $request,
+            'tenantId' => $context->tenantId,
+            'tenant_id' => $context->tenantId,
+            'engine_version' => $this->engineVersion(),
         ];
 
         $effective = $this->container->make(SchemaSerializer::class)->resolveEffectiveSchema(
@@ -611,9 +630,9 @@ final class PaymentController
 
     private function engineVersion(): int
     {
-        $raw = config('form-builder.engine.version', 1);
+        $raw = config('form-builder.logic.engine_version', Engine::VERSION);
 
-        return is_int($raw) ? $raw : (is_numeric($raw) ? (int) $raw : 1);
+        return is_int($raw) ? $raw : (is_numeric($raw) ? (int) $raw : Engine::VERSION);
     }
 
     private function resolveLocale(Request $request): string
