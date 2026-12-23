@@ -10,10 +10,13 @@ use Eidos\Forms\Access\FormAccessContext;
 use Eidos\Forms\Access\InvitationAccessGate;
 use Eidos\Forms\Access\InvitationManager;
 use Eidos\Forms\Access\PasswordAccessGate;
+use Eidos\Forms\Ai\AiAccessGate;
+use Eidos\Forms\Ai\AiTrigger;
 use Eidos\Forms\Availability\AvailabilityGuard;
 use Eidos\Forms\BotDetection\BotDetectionContext;
 use Eidos\Forms\BotDetection\BotDetectionGuard;
 use Eidos\Forms\BotDetection\BotDetectionStack;
+use Eidos\Forms\Branding\BrandingResolver;
 use Eidos\Forms\Broadcasting\PresenceChannelAuthorizer;
 use Eidos\Forms\Caching\CompiledSchemaBlueprint;
 use Eidos\Forms\Caching\SchemaCache;
@@ -22,6 +25,7 @@ use Eidos\Forms\Collaboration\DraftReviewSerializer;
 use Eidos\Forms\Collaboration\ReviewCommentStore;
 use Eidos\Forms\Conditions\Condition;
 use Eidos\Forms\Contracts\BlockContract;
+use Eidos\Forms\Contracts\BrandingResolverContract;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
@@ -106,6 +110,7 @@ use Eidos\Forms\Support\PathResolver;
 use Eidos\Forms\Support\SchemaDefinitionResolver;
 use Eidos\Forms\Support\SchemaHasher;
 use Eidos\Forms\Support\TenantContext;
+use Eidos\Forms\TaskList\TaskStatusResolver;
 use Eidos\Forms\Validation\NativeConstraintCompiler;
 use Eidos\Forms\Verification\FieldVerificationConfig;
 use Eidos\Forms\Verification\VerificationService;
@@ -644,6 +649,14 @@ final class SchemaSerializer
             $tokenVarsHash = ContextVariableResolver::hashVariables($tokenVars);
         }
 
+        $offlineConfig = $config->getOfflineConfig();
+        $offlineUntilTs = null;
+        $offlineMulti = false;
+        if ($offlineConfig !== null && $offlineConfig->enabled) {
+            $offlineUntilTs = $now + ($offlineConfig->windowHours * 3600);
+            $offlineMulti = $offlineConfig->multiSubmitMax !== null;
+        }
+
         $contextToken = ContextSigner::issue(new ContextTokenPayload(
             v: 1,
             purpose: 'form',
@@ -668,6 +681,8 @@ final class SchemaSerializer
             invitationId: $invitationId,
             vars: $tokenVars,
             varsHash: $tokenVarsHash,
+            offlineUntil: $offlineUntilTs,
+            offlineMulti: $offlineMulti,
         ));
 
         $payload = [
@@ -1077,6 +1092,24 @@ final class SchemaSerializer
         $randomizationConfig = $config->getRandomizationConfig();
         if ($randomizationConfig !== null) {
             $payload['randomization'] = $randomizationConfig->toPublicArray();
+        }
+
+        $branding = $this->resolveBranding($form, $tenantId);
+        if ($branding !== null) {
+            $payload['ui']['branding'] = $branding;
+        }
+
+        if ($config->getMode() === FormMode::TaskList) {
+            $taskResolver = $this->container->bound(TaskStatusResolver::class)
+                ? $this->container->make(TaskStatusResolver::class)
+                : new TaskStatusResolver;
+            $payload['taskList'] = $taskResolver->buildSchemaPayload($form, $initialValues, [], $authContext);
+        }
+
+        if ($offlineConfig !== null && $offlineConfig->enabled && $offlineUntilTs !== null) {
+            $offlinePayload = $offlineConfig->toArray();
+            $offlinePayload['offlineUntil'] ??= CarbonImmutable::createFromTimestampUTC($offlineUntilTs)->toIso8601ZuluString();
+            $payload['offline'] = $offlinePayload;
         }
 
         if ($encryptHistory && $request !== null && $this->container->bound(InertiaHistoryEncryptor::class)) {
@@ -2433,6 +2466,19 @@ final class SchemaSerializer
                     issuedAt: $issuedAt,
                     ttlMinutes: $ttlMinutes,
                 );
+
+                $aiMeta = $this->serializeFieldAi(
+                    node: $node,
+                    form: $form,
+                    fieldCanEdit: $fieldCanEdit,
+                    trackingPath: $trackingPath,
+                    formId: $formId,
+                    routePrefix: $routePrefix,
+                    tenantId: $tenantId,
+                );
+                if ($aiMeta !== null) {
+                    $serializedField['ai'] = $aiMeta;
+                }
 
                 if (! $fieldCanEdit) {
                     $serializedField['readonly'] = true;
@@ -5437,6 +5483,137 @@ final class SchemaSerializer
             'pollMaxMs' => $this->readConfigPositiveInt('form-builder.uploads.status_poll.max_ms', 5000),
             'timeoutSeconds' => $this->readConfigPositiveInt('form-builder.uploads.status_poll.timeout_seconds', 300),
         ];
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function resolveBranding(AbstractForm $form, int|string|null $tenantId): ?array
+    {
+        $resolver = null;
+        if ($this->container->bound(BrandingResolverContract::class)) {
+            $resolver = $this->container->make(BrandingResolverContract::class);
+        } elseif ($this->container->bound(BrandingResolver::class)) {
+            $resolver = $this->container->make(BrandingResolver::class);
+        }
+
+        if (! $resolver instanceof BrandingResolverContract) {
+            return null;
+        }
+
+        return $resolver->resolve($form, $tenantId);
+    }
+
+    /**
+     * Serialize additive opt-in Wave 4F AI metadata (`suggest` / `extract`) without leaking
+     * server-only instructions or target field specs.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function serializeFieldAi(
+        FieldContract $node,
+        AbstractForm $form,
+        bool $fieldCanEdit,
+        string $trackingPath,
+        string $formId,
+        string $routePrefix,
+        int|string|null $tenantId,
+    ): ?array {
+        if (! $fieldCanEdit) {
+            return null;
+        }
+
+        $rawSuggest = $node instanceof AbstractOptionField ? $node->getAiSuggestConfig() : null;
+        $rawExtract = $node instanceof FileUpload ? $node->getAiExtractConfig() : null;
+        if ($rawSuggest === null && $rawExtract === null) {
+            return null;
+        }
+
+        $tenantKey = $tenantId !== null ? (string) $tenantId : null;
+        $allowed = $this->container->bound(AiAccessGate::class)
+            ? $this->container->make(AiAccessGate::class)->isAllowed($tenantKey, $form)
+            : ($this->readConfigBool('form-builder.ai.enabled', false) && $form->getConfig()->isAiEnabled() !== false);
+
+        if (! $allowed) {
+            return null;
+        }
+
+        /** @var array<string, mixed> $ai */
+        $ai = [];
+
+        if ($rawSuggest !== null) {
+            $sources = $rawSuggest['sourcePaths'];
+            $ai['suggest'] = [
+                'endpoint' => $this->routeUrl($routePrefix, "{$formId}/fields/".rawurlencode($trackingPath).'/ai/classify'),
+                'source' => count($sources) === 1 ? $sources[0] : $sources,
+                'trigger' => AiTrigger::ActionButton->value,
+                'minConfidence' => $rawSuggest['minConfidence'] ?? $this->readConfigFloat('form-builder.ai.classification.min_confidence', 0.5),
+                'maxSuggestions' => $rawSuggest['maxSuggestions'] ?? $this->readConfigPositiveInt('form-builder.ai.classification.max_suggestions', 3),
+            ];
+        }
+
+        if ($rawExtract !== null) {
+            $extract = [
+                'consentRequired' => $rawExtract['consentRequired'] ?? $this->readConfigBool('form-builder.ai.extraction.require_consent', true),
+                'maxBytes' => $rawExtract['maxBytes'] ?? $this->readConfigPositiveInt('form-builder.ai.extraction.max_bytes', 10 * 1024 * 1024),
+                'mimes' => $rawExtract['mimes'] ?? $this->readConfigStringList(
+                    'form-builder.ai.extraction.mimes',
+                    ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'],
+                ),
+            ];
+
+            if ($rawExtract['disclosureText'] !== null) {
+                $extract['disclosureText'] = $rawExtract['disclosureText'];
+            }
+            if ($rawExtract['noticeUrl'] !== null) {
+                $extract['noticeUrl'] = $rawExtract['noticeUrl'];
+            }
+            if ($rawExtract['providerName'] !== null) {
+                $extract['providerName'] = $rawExtract['providerName'];
+            }
+
+            $ai['extract'] = $extract;
+        }
+
+        return $ai !== [] ? $ai : null;
+    }
+
+    private function readConfigFloat(string $key, float $default): float
+    {
+        if (! $this->container->bound('config')) {
+            return $default;
+        }
+
+        $value = $this->container->make('config')->get($key, $default);
+
+        return is_numeric($value) && is_finite((float) $value)
+            ? (float) $value
+            : $default;
+    }
+
+    /**
+     * @param  list<string>  $default
+     * @return list<string>
+     */
+    private function readConfigStringList(string $key, array $default): array
+    {
+        if (! $this->container->bound('config')) {
+            return $default;
+        }
+
+        $value = $this->container->make('config')->get($key, $default);
+        if (! is_array($value)) {
+            return $default;
+        }
+
+        $list = [];
+        foreach ($value as $entry) {
+            if (is_string($entry) && trim($entry) !== '') {
+                $list[] = trim($entry);
+            }
+        }
+
+        return $list !== [] ? $list : $default;
     }
 
     private function readConfigPositiveInt(string $key, int $default): int
