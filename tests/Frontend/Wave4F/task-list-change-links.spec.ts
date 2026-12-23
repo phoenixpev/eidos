@@ -24,7 +24,7 @@ function makeTask(overrides: Partial<ResolvedTaskItem> = {}): ResolvedTaskItem {
 }
 
 describe('FormTaskList and FormReviewSummary accessibility & change links', () => {
-    it('renders cannot_start_yet and not_applicable as plain spans with aria-describedby and keeps submit enabled', async () => {
+    it('renders cannot_start_yet and not_applicable as plain spans without aria-describedby and keeps submit enabled', async () => {
         const readyTask = makeTask({
             name: 'applicant',
             label: 'Applicant details',
@@ -66,25 +66,24 @@ describe('FormTaskList and FormReviewSummary accessibility & change links', () =
         // Unsaved-progress warning appears when drafts disabled
         expect(wrapper.find('[role="note"]').text()).toContain('Your progress will be lost');
 
-        // Locked task is plain <span> with aria-describedby pointing to status + prerequisite message
+        // Locked task is plain <span> without aria-describedby, with status tag and prerequisite text adjacent
         const lockedItem = wrapper.find('[data-form-task="declaration"]');
         expect(lockedItem.find('a').exists()).toBe(false);
         expect(lockedItem.find('button').exists()).toBe(false);
-        const lockedLabel = lockedItem.find('span[aria-describedby]');
+        expect(lockedItem.find('span[aria-describedby]').exists()).toBe(false);
+        const lockedLabel = lockedItem.find('span');
         expect(lockedLabel.exists()).toBe(true);
         expect(lockedLabel.text()).toBe('Sign declaration');
-        const describedIds = (lockedLabel.attributes('aria-describedby') ?? '').split(/\s+/);
-        expect(describedIds.length).toBeGreaterThanOrEqual(2);
-        const describedText = describedIds
-            .map((id) => wrapper.find(`[id="${id}"]`).text())
-            .join(' ');
-        expect(describedText).toContain('Complete Applicant details first');
+        expect(lockedItem.find('[data-slot="task-status-tag"]').text()).toBe('Cannot start yet');
+        expect(lockedItem.text()).toContain('Complete Applicant details first');
 
-        // N/A task is also plain <span> (not link/button)
+        // N/A task is also plain <span> (not link/button) without aria-describedby and with adjacent status tag
         const naItem = wrapper.find('[data-form-task="company_tax"]');
         expect(naItem.find('a').exists()).toBe(false);
         expect(naItem.find('button').exists()).toBe(false);
-        expect(naItem.find('span[aria-describedby]').text()).toBe('Company tax ID');
+        expect(naItem.find('span[aria-describedby]').exists()).toBe(false);
+        expect(naItem.find('span').text()).toBe('Company tax ID');
+        expect(naItem.find('[data-slot="task-status-tag"]').text()).toBe('Not applicable');
 
         // Ready task renders a link and emits open
         const readyLink = wrapper.find('[data-form-task="applicant"] a');

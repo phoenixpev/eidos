@@ -208,11 +208,21 @@ describe('FormDependencyGraph parity & accessibility', () => {
             },
         });
 
-        // SVG diagram present with title/desc and non-color cycle markers
-        const svg = wrapper.find('svg[role="img"]');
+        // SVG diagram present with group role, title/desc, visible focus styles, and non-color cycle markers
+        const svg = wrapper.find('svg[role="group"]');
         expect(svg.exists()).toBe(true);
         expect(svg.find('title').text()).toBe('Form dependency graph');
         expect(svg.find('desc').text()).toContain('Use the list table below');
+
+        const nodeButtons = svg.findAll('[role="button"][tabindex="0"]');
+        expect(nodeButtons.length).toBe(6);
+        for (const nodeButton of nodeButtons) {
+            expect(nodeButton.classes()).toContain('group');
+            const rect = nodeButton.find('rect');
+            expect(rect.exists()).toBe(true);
+            expect(rect.classes()).toContain('group-focus-visible:stroke-fb-ring');
+            expect(rect.classes()).toContain('group-focus-visible:stroke-[3]');
+        }
 
         const errorNodes = svg.findAll('[data-state="cycle-error"]');
         const warningNodes = svg.findAll('[data-state="cycle-warning"]');
@@ -271,7 +281,7 @@ describe('FormDependencyGraph parity & accessibility', () => {
             },
         });
 
-        expect(wrapper.find('svg[role="img"]').exists()).toBe(false);
+        expect(wrapper.find('svg[role="group"]').exists()).toBe(false);
         expect(wrapper.find('table[role="grid"]').exists()).toBe(true);
         const diagramBtn = wrapper
             .findAll('button')

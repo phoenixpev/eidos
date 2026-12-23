@@ -176,6 +176,7 @@ describe('Preview-As read-only banner and AI consent/confirmation gates', () => 
         ];
 
         const wrapper = mount(FormAiSuggestion, {
+            attachTo: document.body,
             props: {
                 fieldPath: 'category',
                 consentRequired: true,
@@ -187,11 +188,16 @@ describe('Preview-As read-only banner and AI consent/confirmation gates', () => 
         });
 
         expect(wrapper.find('[data-slot="ai-consent-notice"]').exists()).toBe(true);
+        const consentCheckbox = wrapper.find('[data-slot="ai-consent-notice"] [role="checkbox"]');
+        expect(consentCheckbox.exists()).toBe(true);
+        expect(consentCheckbox.attributes('aria-checked')).toBe('false');
         expect(wrapper.find('[data-form-action="ai-suggest"]').attributes('disabled')).toBeDefined();
 
-        // Granting consent enables suggest trigger
+        // Granting consent enables suggest trigger while keeping notice & checked checkbox mounted for focus retention/revocation
         await wrapper.setProps({ consentAccepted: true, state: 'ready', suggestions });
-        expect(wrapper.find('[data-slot="ai-consent-notice"]').exists()).toBe(false);
+        expect(wrapper.find('[data-slot="ai-consent-notice"]').exists()).toBe(true);
+        expect(consentCheckbox.element.isConnected).toBe(true);
+        expect(consentCheckbox.attributes('aria-checked')).toBe('true');
         expect(
             wrapper.find('[data-form-action="ai-suggest"]').attributes('disabled'),
         ).toBeUndefined();
@@ -325,5 +331,90 @@ describe('Preview-As read-only banner and AI consent/confirmation gates', () => 
         expect(wrapper.emitted('confirm')).toEqual([[['vendor']]]);
 
         wrapper.unmount();
+    });
+
+    it('retains focus on the consent checkbox when toggling consent in FormAiSuggestion and FormAiReviewDialog', async () => {
+        const suggestWrapper = mount(FormAiSuggestion, {
+            attachTo: document.body,
+            props: {
+                fieldPath: 'summary',
+                consentRequired: true,
+                consentAccepted: false,
+                state: 'idle',
+                suggestions: [],
+                'onUpdate:consentAccepted': (next: boolean) => {
+                    void suggestWrapper.setProps({ consentAccepted: next });
+                },
+            },
+        });
+
+        const suggestCheckbox = suggestWrapper.find(
+            '[data-slot="ai-consent-notice"] [role="checkbox"]',
+        );
+        const suggestCheckboxEl = suggestCheckbox.element as HTMLButtonElement;
+        suggestCheckboxEl.focus();
+        expect(document.activeElement).toBe(suggestCheckboxEl);
+
+        await suggestCheckbox.trigger('click');
+        await nextTick();
+        expect(suggestWrapper.find('[data-slot="ai-consent-notice"]').exists()).toBe(true);
+        expect(suggestCheckboxEl.isConnected).toBe(true);
+        expect(suggestCheckbox.attributes('aria-checked')).toBe('true');
+        expect(document.activeElement).toBe(suggestCheckboxEl);
+        expect(
+            suggestWrapper.find('[data-form-action="ai-suggest"]').attributes('disabled'),
+        ).toBeUndefined();
+
+        // Revoking consent disables the trigger again without dropping focus
+        await suggestCheckbox.trigger('click');
+        await nextTick();
+        expect(suggestCheckbox.attributes('aria-checked')).toBe('false');
+        expect(document.activeElement).toBe(suggestCheckboxEl);
+        expect(
+            suggestWrapper.find('[data-form-action="ai-suggest"]').attributes('disabled'),
+        ).toBeDefined();
+        suggestWrapper.unmount();
+
+        const dialogWrapper = mount(FormAiReviewDialog, {
+            attachTo: document.body,
+            props: {
+                open: true,
+                proposals: [
+                    {
+                        path: 'vendor',
+                        label: 'Vendor name',
+                        currentValue: '',
+                        proposedValue: 'Acme Ltd',
+                        confidence: 0.91,
+                    },
+                ],
+                selectedPaths: new Set(['vendor']),
+                consentRequired: true,
+                consentAccepted: false,
+                'onUpdate:consentAccepted': (next: boolean) => {
+                    void dialogWrapper.setProps({ consentAccepted: next });
+                },
+            },
+        });
+        await flushPromises();
+        await nextTick();
+
+        const dialog = document.body.querySelector('[data-slot="ai-review-dialog"]');
+        const dialogCheckboxEl = dialog?.querySelector(
+            '[data-slot="ai-consent-notice"] [role="checkbox"]',
+        ) as HTMLButtonElement | null;
+        expect(dialogCheckboxEl).not.toBeNull();
+        dialogCheckboxEl?.focus();
+        expect(document.activeElement).toBe(dialogCheckboxEl);
+
+        dialogCheckboxEl?.click();
+        await flushPromises();
+        await nextTick();
+
+        expect(dialog?.querySelector('[data-slot="ai-consent-notice"]')).not.toBeNull();
+        expect(dialogCheckboxEl?.isConnected).toBe(true);
+        expect(dialogCheckboxEl?.getAttribute('aria-checked')).toBe('true');
+        expect(document.activeElement).toBe(dialogCheckboxEl);
+        dialogWrapper.unmount();
     });
 });
