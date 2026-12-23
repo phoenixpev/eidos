@@ -8,25 +8,9 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, '..');
 
 const CORE_SRC_DIR = resolve(repoRoot, 'packages/form-builder-core/src');
+const CORE_DIST_DIR = resolve(repoRoot, 'packages/form-builder-core/dist');
 const CORE_BROWSER_DIR = resolve(CORE_SRC_DIR, 'browser');
 const RESOURCES_JS_DIR = resolve(repoRoot, 'resources/js');
-
-const FORBIDDEN_CORE_PACKAGES = [
-    { label: 'vue', test: (spec) => spec === 'vue' || spec.startsWith('vue/') },
-    { label: '@inertiajs/*', test: (spec) => spec.startsWith('@inertiajs/') },
-    { label: 'reka-ui', test: (spec) => spec === 'reka-ui' || spec.startsWith('reka-ui/') },
-    { label: '@lucide/*', test: (spec) => spec.startsWith('@lucide/') },
-    { label: '@tanstack/*', test: (spec) => spec.startsWith('@tanstack/') },
-    { label: 'tailwindcss', test: (spec) => spec === 'tailwindcss' || spec.startsWith('tailwindcss/') },
-    {
-        label: '@eidos/laravel-forms*',
-        test: (spec) => spec === '@eidos/laravel-forms' || spec.startsWith('@eidos/laravel-forms/'),
-    },
-    {
-        label: 'resources/js/*',
-        test: (spec) => spec.startsWith('@/') || /(^|\/)resources\/js(\/|$)/.test(spec),
-    },
-];
 
 const DOM_GLOBALS = new Set([
     'document',
@@ -55,8 +39,9 @@ const DATA_PARITY_PAIRS = [
     },
 ];
 
+const EMBED_LOADER_PRIMARY = 'dist/embed/loader.js';
 const EMBED_LOADER_CANDIDATES = [
-    'dist/embed/loader.js',
+    EMBED_LOADER_PRIMARY,
     'embed/loader.js',
 ];
 const EMBED_LOADER_MAX_GZIP_BYTES = 3072;
@@ -110,6 +95,37 @@ function toRelPath(absPath) {
 function isInsideDir(filePath, dirPath) {
     const rel = relative(dirPath, filePath);
     return rel !== '' && rel !== '..' && !rel.startsWith('../') && !rel.startsWith('..\\') && !isAbsolute(rel);
+}
+
+function isRelativeModuleSpecifier(specifier) {
+    return (
+        (specifier.startsWith('./') || specifier.startsWith('../')) &&
+        !specifier.includes('\\')
+    );
+}
+
+function checkCoreRelativeSpecifier(filePath, specifier, line, allowedDir, allowedLabel, rule, violations) {
+    const rel = toRelPath(filePath);
+    if (!isRelativeModuleSpecifier(specifier)) {
+        violations.push({
+            file: rel,
+            line,
+            rule,
+            message: `Forbidden non-relative import "${specifier}". Only relative "./" or "../" imports within ${allowedLabel} are allowed.`,
+        });
+        return;
+    }
+
+    const cleanSpecifier = specifier.split(/[?#]/, 1)[0];
+    const resolved = resolve(dirname(filePath), cleanSpecifier);
+    if (!isInsideDir(resolved, allowedDir)) {
+        violations.push({
+            file: rel,
+            line,
+            rule,
+            message: `Forbidden relative import "${specifier}" escapes ${allowedLabel}.`,
+        });
+    }
 }
 
 function walkFiles(dir, predicate) {
@@ -580,30 +596,17 @@ function checkCoreFiles(violations) {
             checkedBrowserFiles += 1;
         }
 
-        // 1. Import boundary checks
+        // 1. Strict zero-bare-specifier import allowlist (relative "./" or "../" within core src only)
         for (const { specifier, line } of scanned.specifiers) {
-            const matched = FORBIDDEN_CORE_PACKAGES.find((rule) => rule.test(specifier));
-            if (matched) {
-                violations.push({
-                    file: rel,
-                    line,
-                    rule: 'core-import-boundary',
-                    message: `Forbidden import "${specifier}" (matches ${matched.label}).`,
-                });
-                continue;
-            }
-
-            if (specifier.startsWith('.')) {
-                const resolved = resolve(dirname(filePath), specifier);
-                if (isInsideDir(resolved, RESOURCES_JS_DIR) || resolved === RESOURCES_JS_DIR) {
-                    violations.push({
-                        file: rel,
-                        line,
-                        rule: 'core-import-boundary',
-                        message: `Forbidden relative import "${specifier}" escapes into resources/js/.`,
-                    });
-                }
-            }
+            checkCoreRelativeSpecifier(
+                filePath,
+                specifier,
+                line,
+                CORE_SRC_DIR,
+                'packages/form-builder-core/src/',
+                'core-import-boundary',
+                violations,
+            );
         }
 
         // 2. DOM globals outside src/browser/**
@@ -697,16 +700,27 @@ function checkDataParity(violations) {
     return DATA_PARITY_PAIRS.length;
 }
 
-function checkBundles(violations) {
+function checkBundles(violations, { requireBundles = false } = {}) {
     const checkedBundles = [];
     const bundleTargets = [
-        { path: 'dist/index.js', checkCorePackages: false },
-        { path: 'packages/form-builder-core/dist/index.js', checkCorePackages: true },
+        { path: 'dist/index.js', isCore: false, allowTestingPath: false },
+        { path: 'packages/form-builder-core/dist/index.js', isCore: true, allowTestingPath: false },
+        { path: 'packages/form-builder-core/dist/browser/index.js', isCore: true, allowTestingPath: false },
+        { path: 'packages/form-builder-core/dist/testing/index.js', isCore: true, allowTestingPath: true },
+        { path: 'packages/form-builder-core/dist/embed-protocol/index.js', isCore: true, allowTestingPath: false },
     ];
 
     for (const target of bundleTargets) {
         const abs = resolve(repoRoot, target.path);
         if (!existsSync(abs)) {
+            if (requireBundles) {
+                violations.push({
+                    file: target.path,
+                    line: 1,
+                    rule: 'bundle-missing',
+                    message: `Required bundle "${target.path}" is missing (--require-bundles).`,
+                });
+            }
             continue;
         }
         checkedBundles.push(target.path);
@@ -715,6 +729,9 @@ function checkBundles(violations) {
 
         for (const { specifier, line } of scanned.specifiers) {
             for (const rule of BUNDLE_FORBIDDEN_PATTERNS) {
+                if (target.allowTestingPath && rule.label === 'testing/') {
+                    continue;
+                }
                 if (rule.test(specifier)) {
                     violations.push({
                         file: target.path,
@@ -724,18 +741,32 @@ function checkBundles(violations) {
                     });
                 }
             }
-            if (target.checkCorePackages) {
-                const matched = FORBIDDEN_CORE_PACKAGES.find((rule) => rule.test(specifier));
-                if (matched) {
-                    violations.push({
-                        file: target.path,
-                        line,
-                        rule: 'core-bundle-isolation',
-                        message: `Core bundle imports forbidden package "${specifier}" (matches ${matched.label}).`,
-                    });
-                }
+            if (target.isCore) {
+                checkCoreRelativeSpecifier(
+                    abs,
+                    specifier,
+                    line,
+                    CORE_DIST_DIR,
+                    'packages/form-builder-core/dist/',
+                    'core-bundle-isolation',
+                    violations,
+                );
             }
         }
+    }
+
+    const rootBundleExists = existsSync(resolve(repoRoot, 'dist/index.js'));
+    const primaryLoaderExists = existsSync(resolve(repoRoot, EMBED_LOADER_PRIMARY));
+    if ((requireBundles || rootBundleExists) && !primaryLoaderExists) {
+        violations.push({
+            file: EMBED_LOADER_PRIMARY,
+            line: 1,
+            rule: 'embed-loader-missing',
+            message:
+                `Required embed loader "${EMBED_LOADER_PRIMARY}" is missing ` +
+                `(required when --require-bundles is set or dist/index.js exists) ` +
+                `so the <= ${EMBED_LOADER_MAX_GZIP_BYTES} byte gzip budget cannot be skipped.`,
+        });
     }
 
     const embedSizes = [];
@@ -760,12 +791,21 @@ function checkBundles(violations) {
 }
 
 function main() {
+    const args = process.argv.slice(2);
+    const requireBundles = args.includes('--require-bundles');
+    const unknownArgs = args.filter((arg) => arg !== '--require-bundles');
+    if (unknownArgs.length > 0) {
+        console.error(`Unknown argument(s): ${unknownArgs.join(', ')}`);
+        console.error('Usage: node scripts/check-core-boundaries.mjs [--require-bundles]');
+        process.exit(2);
+    }
+
     const violations = [];
 
     const coreStats = checkCoreFiles(violations);
     const resourcesCount = checkResourcesJsEval(violations);
     const parityCount = checkDataParity(violations);
-    const bundleStats = checkBundles(violations);
+    const bundleStats = checkBundles(violations, { requireBundles });
 
     if (violations.length > 0) {
         for (const v of violations) {

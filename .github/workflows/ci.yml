@@ -123,10 +123,13 @@ jobs:
         run: pnpm run build
 
       - name: Check core boundaries
-        run: node scripts/check-core-boundaries.mjs
+        run: node scripts/check-core-boundaries.mjs --require-bundles
 
       - name: Run frontend tests
         run: pnpm exec vitest run
+
+      - name: Run core tests (pure Node)
+        run: pnpm --dir packages/form-builder-core exec vitest run --environment node
 
   demo:
     name: Demo Frontend
@@ -489,7 +492,7 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Probe @inertiajs/vue3 v3 install
-        run: pnpm add -w -D "@inertiajs/vue3@^3.0.0"
+        run: pnpm add --ignore-scripts -w -D "@inertiajs/vue3@^3.0.0"
 
       - name: Typecheck against Inertia v3
         run: pnpm exec vue-tsc --noEmit
@@ -498,7 +501,9 @@ jobs:
         run: pnpm run build
 
   a11y-playground:
-    name: A11y Playground (optional)
+    # Optional job: @axe-core/playwright is an optional peer dependency and is not installed by default,
+    # so CI runs structural, landmark, heading, focus, and error checks only unless @axe-core/playwright is installed.
+    name: A11y Playground (structural checks unless @axe-core/playwright installed)
     continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -584,7 +589,7 @@ jobs:
         if: steps.spec-check.outputs.exists == 'true'
         run: pnpm exec playwright install --with-deps chromium
 
-      - name: Run Playwright playground a11y tests
+      - name: Run Playwright playground a11y checks (structural only without @axe-core/playwright)
         if: steps.spec-check.outputs.exists == 'true'
         run: pnpm exec playwright test --project=chromium e2e/a11y/playground.spec.ts
 
