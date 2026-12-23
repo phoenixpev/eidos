@@ -84,7 +84,7 @@ it('auto-fixes low-contrast branding tokens and rejects failing branding in reje
     expect($fixed)->not->toBeNull();
     Event::assertDispatched(BrandingContrastAdjusted::class, static function (BrandingContrastAdjusted $event): bool {
         return $event->formKey === 'w4f-branded-form'
-            && in_array('surface-foreground', $event->adjustedTokens, true);
+            && in_array('surface-foreground', $event->tokens, true);
     });
 
     config()->set('form-builder.branding.contrast.enforcement', 'reject');
