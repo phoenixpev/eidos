@@ -188,6 +188,42 @@ function w4fPolishReadExportedAvatarCell(string $exportPath): string
     return (string) ($row[$idx] ?? '');
 }
 
+/**
+ * Extract all Avatar cell values from an exported CSV file.
+ *
+ * @return list<string>
+ */
+function w4fPolishReadExportedAvatarCells(string $exportPath): array
+{
+    $csv = (string) Storage::disk('local')->get($exportPath);
+    $stream = fopen('php://memory', 'r+b');
+    expect($stream)->not->toBeFalse();
+    if ($stream === false) {
+        throw new RuntimeException('Failed to open memory stream for CSV export.');
+    }
+
+    try {
+        fwrite($stream, $csv);
+        rewind($stream);
+
+        $header = fgetcsv($stream, 0, ',', '"', '');
+        $idx = is_array($header) ? array_search('Avatar', $header, true) : false;
+        expect($idx)->toBeInt();
+        if (! is_int($idx)) {
+            throw new RuntimeException('Missing Avatar column in exported CSV.');
+        }
+
+        $cells = [];
+        while (($row = fgetcsv($stream, 0, ',', '"', '')) !== false) {
+            $cells[] = (string) ($row[$idx] ?? '');
+        }
+
+        return $cells;
+    } finally {
+        fclose($stream);
+    }
+}
+
 it('appends TenantContext::pathSegment() in TempUploadStore::promote() for tenant uploads without double-appending and preserves non-tenant paths', function (): void {
     $alphaSegment = TenantContext::pathSegment('tenant-alpha');
     expect($alphaSegment)->toBeString()->toStartWith('t_');
@@ -524,6 +560,81 @@ it('generates temporary URLs for matching promoted tenant-prefixed paths and sup
     );
     expect(w4fPolishReadExportedAvatarCell('exports/mixed-tenant-segments.csv'))->toBe('mixed.png')
         ->and($requestedPaths)->toBe([]);
+});
+
+it('logs temporaryUrl failures once per export without paths or PII and resets the guard on subsequent exports', function (): void {
+    $alphaPathOne = w4fPolishPromoteUpload(directory: 'uploads', tenantId: 'tenant-alpha');
+    $alphaPathTwo = w4fPolishPromoteUpload(directory: 'uploads', tenantId: 'tenant-alpha');
+    $rows = [
+        w4fPolishSubmission(['avatar' => ['disk' => 'local', 'path' => $alphaPathOne, 'name' => 'badge-1.png']], tenantId: 'tenant-alpha'),
+        w4fPolishSubmission(['avatar' => ['disk' => 'local', 'path' => $alphaPathTwo, 'name' => 'badge-2.png']], tenantId: 'tenant-alpha'),
+    ];
+
+    $exporter = app(SubmissionExporter::class);
+    $columns = [['key' => 'avatar', 'label' => 'Avatar']];
+    $baseRequest = [
+        'format' => 'csv',
+        'disk' => 'local',
+        'includeFileUrls' => true,
+        'meta' => ['fieldDisks' => ['avatar' => 'local']],
+    ];
+
+    $attempts = 0;
+    Storage::disk('local')->buildTemporaryUrlsUsing(
+        function (string $path, DateTimeInterface $expiration, array $options = []) use (&$attempts): string {
+            $attempts++;
+
+            throw new LogicException("Unexpected signer failure for {$path} (tenant-alpha, secret@example.com)");
+        },
+    );
+
+    Log::spy();
+
+    $exporter->export(
+        request: [...$baseRequest, 'path' => 'exports/file-url-logic-exception.csv'],
+        rows: $rows,
+        columns: $columns,
+    );
+
+    expect($attempts)->toBe(2)
+        ->and(w4fPolishReadExportedAvatarCells('exports/file-url-logic-exception.csv'))
+        ->toBe(['badge-1.png', 'badge-2.png']);
+
+    Log::shouldHaveReceived('warning')->once();
+    Log::shouldHaveReceived('warning')->once()->withArgs(
+        static fn (mixed ...$args): bool => count($args) === 2
+            && ($args[0] ?? null) === 'form_builder.export.file_url_generation_failed'
+            && ($args[1] ?? null) === ['disk' => 'local', 'exception' => LogicException::class],
+    );
+    Log::shouldNotHaveReceived('debug');
+
+    // A subsequent export on the same exporter instance must reset the once-per-export failure flag.
+    $attempts = 0;
+    Storage::disk('local')->buildTemporaryUrlsUsing(
+        function (string $path, DateTimeInterface $expiration, array $options = []) use (&$attempts): string {
+            $attempts++;
+
+            throw new RuntimeException("Temporary URLs unavailable for {$path} (tenant-alpha, secret@example.com)");
+        },
+    );
+
+    $exporter->export(
+        request: [...$baseRequest, 'path' => 'exports/file-url-runtime-exception.csv'],
+        rows: $rows,
+        columns: $columns,
+    );
+
+    expect($attempts)->toBe(2)
+        ->and(w4fPolishReadExportedAvatarCells('exports/file-url-runtime-exception.csv'))
+        ->toBe(['badge-1.png', 'badge-2.png']);
+
+    Log::shouldHaveReceived('warning')->once();
+    Log::shouldHaveReceived('debug')->once();
+    Log::shouldHaveReceived('debug')->once()->withArgs(
+        static fn (mixed ...$args): bool => count($args) === 2
+            && ($args[0] ?? null) === 'form_builder.export.file_url_generation_unavailable'
+            && ($args[1] ?? null) === ['disk' => 'local', 'exception' => RuntimeException::class],
+    );
 });
 
 it('rejects path traversal and null bytes in TempUploadStore::promote() and normalizes slash-only directories to uploads', function (): void {
