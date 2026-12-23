@@ -138,8 +138,11 @@ namespace {
     use Eidos\Forms\Validation\FormValidator;
     use Eidos\Forms\Validation\Rules\UnitBounds;
     use Illuminate\Console\Command;
+    use Illuminate\Http\JsonResponse;
     use Illuminate\Http\Request;
     use Illuminate\Notifications\AnonymousNotifiable;
+    use Illuminate\Session\ArraySessionHandler;
+    use Illuminate\Session\Store;
     use Illuminate\Support\Carbon;
     use Illuminate\Support\Facades\Artisan;
     use Illuminate\Support\Facades\Cache;
@@ -957,7 +960,7 @@ namespace {
                 'field' => 'slot',
                 'value' => 'one',
             ])
-            ->assertStatus(422)
+            ->assertStatus(428)
             ->assertJsonPath('code', FormErrorCode::BotClearanceRequired->value);
     });
 
@@ -1110,7 +1113,11 @@ namespace {
             ->toThrow(InvalidSchemaDefinitionException::class);
 
         E09SuiteQuizForm::test()->assertSchemaOmitsQuizSecrets();
-        $json = json_encode(E09SuiteQuizForm::make()->toInertiaProps(Request::create('/quiz', 'GET'))['schema'] ?? [], JSON_THROW_ON_ERROR);
+        $quizRequest = Request::create('/quiz', 'GET');
+        $quizSession = new Store('test', new ArraySessionHandler(120), 'sess_e09_quiz_pool');
+        $quizSession->start();
+        $quizRequest->setLaravelSession($quizSession);
+        $json = json_encode(E09SuiteQuizForm::make()->toInertiaProps($quizRequest)['schema'] ?? [], JSON_THROW_ON_ERROR);
         expect($json)->not->toContain('SECRET_FEEDBACK_PARIS_OK')
             ->and($json)->not->toContain('SECRET_FEEDBACK_PARIS_BAD')
             ->and($json)->not->toContain('SECRET_EXPLANATION_987');
@@ -1407,8 +1414,17 @@ namespace {
             'reading' => 'Read ok',
             'essay' => 'Essay ok',
         ]);
+        $reqOk->headers->set('Accept', 'application/json');
         $reqOk->setUserResolver(static fn (): TestUser => $user);
-        expect(E09SuiteTimedForm::make()->submit($reqOk))->toBeInstanceOf(FormSubmissionResult::class);
+        $okResponse = E09SuiteTimedForm::make()->submit($reqOk);
+        expect($okResponse)->toBeInstanceOf(JsonResponse::class);
+        /** @var JsonResponse $okResponse */
+        $okData = $okResponse->getData(true);
+        expect($okResponse->getStatusCode())->toBe(200)
+            ->and($okData)->toBeArray()
+            ->and(is_array($okData) ? ($okData['status'] ?? null) : null)->toBe('ok')
+            ->and(is_array($okData) ? ($okData['postSubmit'] ?? null) : null)->toBe(PostSubmitBehavior::StayAndRehydrate->value)
+            ->and(is_array($okData) ? ($okData['message'] ?? null) : null)->toBe('Submitted.');
         expect($sessionGrace->fresh()?->status)->toBe(TimerStatus::Submitted->value);
 
         Carbon::setTestNow($start);
@@ -1744,7 +1760,7 @@ namespace {
             ->and($matrix->getScaleStackOn())->toBe('sm');
 
         expect(Nps::score([10, 9, 8, 0, 6]))->toBe(0.0)
-            ->and(Nps::score(['9', '10', '7', 'n/a', null]))->toBe(50.0)
+            ->and(Nps::score(['9', '10', '7', 'n/a', null]))->toBe(66.7)
             ->and(Nps::breakdown(['9', '10', '7', 'n/a', null])->excludedCount)->toBe(2)
             ->and(Nps::score([]))->toBeNull();
 
