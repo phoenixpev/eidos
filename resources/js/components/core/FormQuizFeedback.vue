@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import { useOptionalFormRuntime } from '../../composables/context';
 import { formatQuizOutcomeLabel } from '../../composables/useQuiz';
 import { cn } from '../../engine/cn';
 import type { QuizCheckResult } from '../../types/quiz';
@@ -15,6 +16,9 @@ const props = withDefaults(
         showPoints: true,
     },
 );
+
+const runtime = useOptionalFormRuntime();
+const hasCentralizedLiveRegion = computed<boolean>(() => Boolean(runtime?.quiz));
 
 const outcomeLabel = computed<string>(() => formatQuizOutcomeLabel(props.result.outcome));
 
@@ -66,9 +70,9 @@ const correctLabels = computed<readonly string[]>(() =>
     <div
         data-slot="quiz-feedback"
         :data-state="props.result.outcome"
-        role="status"
-        aria-live="polite"
-        aria-atomic="true"
+        :role="hasCentralizedLiveRegion ? undefined : 'status'"
+        :aria-live="hasCentralizedLiveRegion ? undefined : 'polite'"
+        :aria-atomic="hasCentralizedLiveRegion ? undefined : 'true'"
         :class="containerClasses"
     >
         <div class="flex flex-wrap items-center gap-2">

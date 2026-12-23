@@ -88,6 +88,12 @@ export interface TempUploadStatusResponse {
     status: TempUploadWireStatus;
     scan: UploadScanState | null;
     previewUrl: string | null;
+    meta?: {
+        width?: number | null;
+        height?: number | null;
+        sha256?: string | null;
+        duration_seconds?: number | null;
+    } | null;
 }
 
 export interface UseUploadStatusOptions {
@@ -201,6 +207,44 @@ function normalizeScanState(raw: unknown): UploadScanState | null {
     return message !== undefined ? { status: raw.status, message } : { status: raw.status };
 }
 
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+
+function normalizeUploadMeta(
+    raw: unknown,
+): NonNullable<TempUploadStatusResponse['meta']> | undefined {
+    if (!isRecord(raw)) {
+        return undefined;
+    }
+    const meta: NonNullable<TempUploadStatusResponse['meta']> = {};
+    let hasField = false;
+
+    if (typeof raw.width === 'number' && Number.isFinite(raw.width) && raw.width > 0) {
+        meta.width = raw.width;
+        hasField = true;
+    }
+    if (typeof raw.height === 'number' && Number.isFinite(raw.height) && raw.height > 0) {
+        meta.height = raw.height;
+        hasField = true;
+    }
+    if (typeof raw.sha256 === 'string') {
+        const sha = raw.sha256.trim().toLowerCase();
+        if (SHA256_HEX_RE.test(sha)) {
+            meta.sha256 = sha;
+            hasField = true;
+        }
+    }
+    if (
+        typeof raw.duration_seconds === 'number' &&
+        Number.isFinite(raw.duration_seconds) &&
+        raw.duration_seconds >= 0
+    ) {
+        meta.duration_seconds = raw.duration_seconds;
+        hasField = true;
+    }
+
+    return hasField ? meta : undefined;
+}
+
 function normalizeStatusResponse(raw: unknown): TempUploadStatusResponse | null {
     if (!isRecord(raw) || !isWireStatus(raw.status)) {
         return null;
@@ -209,11 +253,13 @@ function normalizeStatusResponse(raw: unknown): TempUploadStatusResponse | null 
     const scan = normalizeScanState(raw.scan);
     const rawPreviewUrl = typeof raw.previewUrl === 'string' ? raw.previewUrl : null;
     const previewUrl = rawPreviewUrl !== null ? sanitizeSameOriginUrl(rawPreviewUrl) : null;
+    const meta = normalizeUploadMeta(raw.meta);
     return {
         token,
         status: raw.status,
         scan,
         previewUrl,
+        ...(meta !== undefined ? { meta } : {}),
     };
 }
 

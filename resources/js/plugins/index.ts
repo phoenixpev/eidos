@@ -257,6 +257,7 @@ export {
     type AnnotatableSchema,
     type AnnotatedImageWire,
     type AnnotationLayer,
+    type AnnotationSavePayload,
     type AnnotationShape,
     type AnnotationTool,
     type ImageAnnotationMeta,
