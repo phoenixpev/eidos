@@ -1485,15 +1485,33 @@ namespace {
         $dropped = $stored->meta['timer']['dropped'] ?? [];
         expect($dropped)->toContain('essay')->and($dropped)->toContain('score_guess');
 
-        // Lock mode rejects submit past grace with 423 timer_locked.
+        // Lock mode allows relaxed submit during lock_submit_window_seconds (default 300s)
+        // and rejects submit past deadline + lock_submit_window_seconds (900s) with 423 timer_locked.
         Carbon::setTestNow($start);
         CarbonImmutable::setTestNow($start);
         E09SuiteTimedForm::$expiryMode = TimerExpiry::Lock;
-        $tokenLock = e09IssueToken(E09SuiteTimedForm::class, 'e09-suite-timed', $ownerKey, ['idempotencyKey' => 'run-lock']);
-        $timerService->start('e09-suite-timed', 1, $sessionRef, 'run-lock', 'form', 600, (new E09SuiteTimedForm)->getConfig()->getTimerConfig() ?? new TimerConfig(10, onExpire: TimerExpiry::Lock, essential: true));
+        $lockTimerConfig = (new E09SuiteTimedForm)->getConfig()->getTimerConfig() ?? new TimerConfig(10, onExpire: TimerExpiry::Lock, essential: true);
+        $tokenLockWindow = e09IssueToken(E09SuiteTimedForm::class, 'e09-suite-timed', $ownerKey, ['idempotencyKey' => 'run-lock-window']);
+        $timerService->start('e09-suite-timed', 1, $sessionRef, 'run-lock-window', 'form', 600, $lockTimerConfig);
 
         Carbon::setTestNow($start->addSeconds(631));
         CarbonImmutable::setTestNow($start->addSeconds(631));
+        $reqLockWindow = Request::create('/test/e09-suite-timed', 'POST', [
+            'contextToken' => $tokenLockWindow,
+            'reading' => 'Within lock window',
+        ]);
+        $reqLockWindow->setUserResolver(static fn (): TestUser => $user);
+        E09SuiteTimedForm::make()->submit($reqLockWindow);
+        $lockWindowStored = FormSubmission::query()->where('idempotency_key', 'run-lock-window')->firstOrFail();
+        expect($lockWindowStored->meta['timer']['dropped'] ?? [])->toContain('essay');
+
+        Carbon::setTestNow($start);
+        CarbonImmutable::setTestNow($start);
+        $tokenLock = e09IssueToken(E09SuiteTimedForm::class, 'e09-suite-timed', $ownerKey, ['idempotencyKey' => 'run-lock']);
+        $timerService->start('e09-suite-timed', 1, $sessionRef, 'run-lock', 'form', 600, $lockTimerConfig);
+
+        Carbon::setTestNow($start->addSeconds(901));
+        CarbonImmutable::setTestNow($start->addSeconds(901));
         $reqLock = Request::create('/test/e09-suite-timed', 'POST', [
             'contextToken' => $tokenLock,
             'reading' => 'Read',

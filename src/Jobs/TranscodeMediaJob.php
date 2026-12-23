@@ -136,10 +136,10 @@ final class TranscodeMediaJob implements ShouldQueue
         $this->failedEventEmitted = true;
 
         $this->dispatchEvent($container, new MediaTranscodeFailed(
-            sourceUploadId: $source?->id ?? $this->sourceUploadId,
-            formKey: $source?->form_key ?? '',
-            fieldPath: $source?->field_path ?? '',
-            tenantId: $source?->tenant_id ?? $normalizedTenantId,
+            sourceUploadId: $source->id ?? $this->sourceUploadId,
+            formKey: $source->form_key ?? '',
+            fieldPath: $source->field_path ?? '',
+            tenantId: $source->tenant_id ?? $normalizedTenantId,
             targetMime: $this->targetMime,
             reason: $this->safeFailureReason($exception),
         ));

@@ -268,7 +268,7 @@ final class TusUploadDriver implements ResumableUploadDriverContract
                     }
                 }
 
-                if ($parsedChecksum !== null && $hashContext !== null) {
+                if ($parsedChecksum !== null) {
                     $actualRawDigest = hash_final($hashContext, true);
                     if (! hash_equals($parsedChecksum['digest'], $actualRawDigest)) {
                         throw ResumableUploadException::checksumMismatch(
@@ -337,7 +337,7 @@ final class TusUploadDriver implements ResumableUploadDriverContract
                 );
             }
 
-            if ($chunkBytes > 0 && $tempChunkPath !== null) {
+            if ($chunkBytes > 0) {
                 $stagingAbsolutePath = $this->resolveAbsolutePath($fresh->disk, $fresh->path);
                 $parentDir = dirname($stagingAbsolutePath);
                 if (! is_dir($parentDir) && ! @mkdir($parentDir, 0755, true) && ! is_dir($parentDir)) {

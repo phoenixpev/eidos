@@ -44,11 +44,11 @@ use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Logic\FunctionRegistry;
 use Eidos\Forms\Logic\LookupTable;
 use Eidos\Forms\Logic\RepeaterCountValidator;
+use Eidos\Forms\Models\TempUpload;
 use Eidos\Forms\Moderation\ModerationAction;
 use Eidos\Forms\Moderation\ModerationContext;
 use Eidos\Forms\Moderation\ModerationOutcome;
 use Eidos\Forms\Moderation\ModerationService;
-use Eidos\Forms\Models\TempUpload;
 use Eidos\Forms\Payments\Models\FormPayment;
 use Eidos\Forms\Payments\PaymentContext;
 use Eidos\Forms\Payments\PaymentManager;
@@ -1332,11 +1332,11 @@ final class FormValidator
         $normalizedContextTenant = is_int($resolvedTenantForContext) || is_string($resolvedTenantForContext)
             ? $resolvedTenantForContext
             : null;
-        $ownerKey = $optionContext?->ownerKey
+        $ownerKey = $optionContext->ownerKey
             ?? (isset($context['ownerKey']) && is_string($context['ownerKey']) ? $context['ownerKey'] : null);
-        $subjectId = $optionContext?->subjectId
+        $subjectId = $optionContext->subjectId
             ?? (isset($context['subjectId']) && (is_int($context['subjectId']) || is_string($context['subjectId'])) ? $context['subjectId'] : null);
-        $locale = $optionContext?->locale
+        $locale = $optionContext->locale
             ?? (isset($context['locale']) && is_string($context['locale']) ? $context['locale'] : null)
             ?? (isset($context['engine_locale']) && is_string($context['engine_locale']) ? $context['engine_locale'] : null)
             ?? (app()->bound('translator') ? app()->getLocale() : null);
@@ -1347,7 +1347,7 @@ final class FormValidator
                     ...$context,
                     'tenantId' => $normalizedContextTenant,
                     'tenant_id' => $normalizedContextTenant,
-                    'formId' => $optionContext?->formId ?? ($context['formId'] ?? $formId),
+                    'formId' => $optionContext->formId ?? ($context['formId'] ?? $formId),
                     'ownerKey' => $ownerKey,
                     'subjectId' => $subjectId,
                     'locale' => $locale,
@@ -1463,21 +1463,19 @@ final class FormValidator
 
         if ($token !== null && $ownerKey !== null && $ownerKey !== '' && $container->bound(TempUploadStore::class)) {
             $tempUploads = $container->make(TempUploadStore::class);
-            if ($tempUploads instanceof TempUploadStore) {
-                $record = $tempUploads->findRecord($token, $ownerKey, $formId, $path, $tenantId);
-                if (! $record instanceof TempUpload && preg_match('/\.\d+(?=\.|\z)/', $path) === 1) {
-                    $trackingPath = preg_replace('/\.\d+(?=\.|\z)/', '', $path) ?? $path;
-                    $record = $tempUploads->findRecord($token, $ownerKey, $formId, $trackingPath, $tenantId);
-                }
+            $record = $tempUploads->findRecord($token, $ownerKey, $formId, $path, $tenantId);
+            if (! $record instanceof TempUpload && preg_match('/\.\d+(?=\.|\z)/', $path) === 1) {
+                $trackingPath = preg_replace('/\.\d+(?=\.|\z)/', '', $path) ?? $path;
+                $record = $tempUploads->findRecord($token, $ownerKey, $formId, $trackingPath, $tenantId);
+            }
 
-                if ($record instanceof TempUpload) {
-                    $meta = is_array($record->meta) ? $record->meta : [];
-                    $expectedWidth = isset($meta['width']) && is_int($meta['width']) && $meta['width'] > 0 ? $meta['width'] : null;
-                    $expectedHeight = isset($meta['height']) && is_int($meta['height']) && $meta['height'] > 0 ? $meta['height'] : null;
-                    $expectedSha256 = is_string($record->checksum_sha256) && $record->checksum_sha256 !== ''
-                        ? $record->checksum_sha256
-                        : null;
-                }
+            if ($record instanceof TempUpload) {
+                $meta = is_array($record->meta) ? $record->meta : [];
+                $expectedWidth = isset($meta['width']) && is_int($meta['width']) && $meta['width'] > 0 ? $meta['width'] : null;
+                $expectedHeight = isset($meta['height']) && is_int($meta['height']) && $meta['height'] > 0 ? $meta['height'] : null;
+                $expectedSha256 = is_string($record->checksum_sha256) && $record->checksum_sha256 !== ''
+                    ? $record->checksum_sha256
+                    : null;
             }
         }
 

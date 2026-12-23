@@ -949,6 +949,7 @@ return [
         'session_ttl_hours' => 24,
         'max_active_sessions_per_owner' => 5,
         'finalize_sync_max_bytes' => 52_428_800,
+        'persist_blobs' => false,
         'tus' => [
             'staging_disk' => env('FORM_BUILDER_TUS_DISK', 'local'),
             'staging_directory' => 'form-builder/tus',
