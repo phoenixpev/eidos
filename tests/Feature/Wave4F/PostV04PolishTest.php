@@ -637,6 +637,54 @@ it('logs temporaryUrl failures once per export without paths or PII and resets t
     );
 });
 
+it('logs RuntimeException subclasses at warning without paths or PII when temporaryUrl fails during export', function (): void {
+    $alphaPathOne = w4fPolishPromoteUpload(directory: 'uploads', tenantId: 'tenant-alpha');
+    $alphaPathTwo = w4fPolishPromoteUpload(directory: 'uploads', tenantId: 'tenant-alpha');
+    $rows = [
+        w4fPolishSubmission(['avatar' => ['disk' => 'local', 'path' => $alphaPathOne, 'name' => 'badge-1.png']], tenantId: 'tenant-alpha'),
+        w4fPolishSubmission(['avatar' => ['disk' => 'local', 'path' => $alphaPathTwo, 'name' => 'badge-2.png']], tenantId: 'tenant-alpha'),
+    ];
+
+    $exporter = app(SubmissionExporter::class);
+    $columns = [['key' => 'avatar', 'label' => 'Avatar']];
+    $request = [
+        'format' => 'csv',
+        'disk' => 'local',
+        'path' => 'exports/file-url-runtime-subclass.csv',
+        'includeFileUrls' => true,
+        'meta' => ['fieldDisks' => ['avatar' => 'local']],
+    ];
+
+    $attempts = 0;
+    Storage::disk('local')->buildTemporaryUrlsUsing(
+        function (string $path, DateTimeInterface $expiration, array $options = []) use (&$attempts): string {
+            $attempts++;
+
+            throw new UnexpectedValueException("Unexpected signer response for {$path} (tenant-alpha, secret@example.com)");
+        },
+    );
+
+    Log::spy();
+
+    $exporter->export(
+        request: $request,
+        rows: $rows,
+        columns: $columns,
+    );
+
+    expect($attempts)->toBe(2)
+        ->and(w4fPolishReadExportedAvatarCells('exports/file-url-runtime-subclass.csv'))
+        ->toBe(['badge-1.png', 'badge-2.png']);
+
+    Log::shouldHaveReceived('warning')->once();
+    Log::shouldHaveReceived('warning')->once()->withArgs(
+        static fn (mixed ...$args): bool => count($args) === 2
+            && ($args[0] ?? null) === 'form_builder.export.file_url_generation_failed'
+            && ($args[1] ?? null) === ['disk' => 'local', 'exception' => UnexpectedValueException::class],
+    );
+    Log::shouldNotHaveReceived('debug');
+});
+
 it('rejects path traversal and null bytes in TempUploadStore::promote() and normalizes slash-only directories to uploads', function (): void {
     $alphaSegment = TenantContext::pathSegment('tenant-alpha');
     expect($alphaSegment)->toBeString()->toStartWith('t_');
