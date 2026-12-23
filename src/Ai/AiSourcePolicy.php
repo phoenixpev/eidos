@@ -120,12 +120,11 @@ final class AiSourcePolicy
      */
     public function allowsExtractionTarget(FieldContract $field, array $formAllowCategories = []): bool
     {
-        if (
-            $field->isEncrypted()
-            || $field->isSensitive()
-            || $field instanceof PasswordInput
-            || $field->getComponent() === 'password'
-        ) {
+        if ($field instanceof PasswordInput || $field->getComponent() === 'password') {
+            return false;
+        }
+
+        if ($field->isEncrypted() || $field->isSensitive()) {
             if (! $field instanceof AbstractField) {
                 return false;
             }

@@ -132,9 +132,11 @@ use Eidos\Forms\Models\TempUpload;
 use Eidos\Forms\Moderation\ModerationContext;
 use Eidos\Forms\Moderation\ModerationOutcome;
 use Eidos\Forms\Moderation\ModerationService;
+use Eidos\Forms\Offline\OfflineSchemaConfig;
 use Eidos\Forms\Payments\Models\FormPayment;
 use Eidos\Forms\Payments\PaymentContext;
 use Eidos\Forms\Payments\PaymentService;
+use Eidos\Forms\Persistence\DatabaseIdempotencyStore;
 use Eidos\Forms\Persistence\DeferredSubmissionStore;
 use Eidos\Forms\Persistence\DtoHydrator;
 use Eidos\Forms\Persistence\EloquentPersister;
@@ -1399,8 +1401,19 @@ abstract class AbstractForm
 
             if ($config->usesIdempotency() && $request->attributes->get(VerifyOfflineReplay::OFFLINE_ALREADY_CLAIMED_ATTRIBUTE) !== true) {
                 $idempotencyDriver = $this->readConfigString($container, 'form-builder.security.idempotency_store', 'cache');
-                if ($idempotencyDriver === 'database' && $container->bound(IdempotencyStoreContract::class)) {
-                    $durableStore = $container->make(IdempotencyStoreContract::class);
+                $offlineConfig = method_exists($config, 'getOfflineConfig') ? $config->getOfflineConfig() : null;
+                $offlineEnabled = $offlineConfig instanceof OfflineSchemaConfig
+                    && $offlineConfig->enabled
+                    && $container->bound('config')
+                    && $container->make('config')->get('form-builder.integrations.offline.enabled', false) === true;
+
+                if (
+                    ($idempotencyDriver === 'database' && $container->bound(IdempotencyStoreContract::class))
+                    || ($offlineEnabled && $container->bound(DatabaseIdempotencyStore::class))
+                ) {
+                    $durableStore = $offlineEnabled && $container->bound(DatabaseIdempotencyStore::class)
+                        ? $container->make(DatabaseIdempotencyStore::class)
+                        : $container->make(IdempotencyStoreContract::class);
                     $idemKey = new IdempotencyKey(
                         tenantId: $payload->tenantId !== null ? (string) $payload->tenantId : null,
                         formKey: $this->id(),

@@ -14,6 +14,7 @@ use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\SoftDeletingScope;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Throwable;
 
@@ -177,39 +178,83 @@ final class PruneSubmissionsCommand extends Command
             ->toDateTimeString();
         $nowString = $now->toDateTimeString();
         $submissionsTable = $model->getTable();
+        $coordinator = $this->resolveUndoSendCoordinator($deferredTable);
         $recovered = 0;
+        $lastId = '';
 
-        $candidates = $this->stuckSubmissionsQuery($cutoff)
-            ->orderBy('id')
-            ->limit(self::BATCH_SIZE)
-            ->get(['id', 'tenant_id', 'form_key', 'processing_status', 'idempotency_key', 'meta', 'release_at', 'submitted_at']);
+        while (true) {
+            $batchQuery = $this->stuckSubmissionsQuery($cutoff)
+                ->orderBy('id')
+                ->limit(self::BATCH_SIZE);
 
-        foreach ($candidates as $submission) {
-            $deferred = $this->findMatchingDeferredRow($connection, $deferredTable, $submission);
-            $update = $this->resolveRecoveryUpdate($deferred, $now, $nowString);
-            if ($update === null) {
-                continue;
+            if ($lastId !== '') {
+                $batchQuery->where('id', '>', $lastId);
             }
 
-            if ($dryRun) {
-                $recovered++;
+            $candidates = $batchQuery->get([
+                'id',
+                'tenant_id',
+                'form_key',
+                'processing_status',
+                'idempotency_key',
+                'meta',
+                'release_at',
+                'submitted_at',
+            ]);
 
-                continue;
+            if ($candidates->isEmpty()) {
+                break;
             }
 
-            $query = $connection->table($submissionsTable)
-                ->where('id', $submission->id)
-                ->whereIn('processing_status', ['pending', 'queued']);
+            $prefetched = $this->prefetchDeferredRows($connection, $deferredTable, $candidates->all());
 
-            $normalizedTenant = TenantContext::normalize($submission->tenant_id);
-            if ($normalizedTenant === null) {
-                $query->whereNull('tenant_id');
-            } else {
-                $query->where('tenant_id', $normalizedTenant);
+            foreach ($candidates as $submission) {
+                $lastId = $submission->id;
+                $deferred = $this->resolvePrefetchedDeferredRow($prefetched, $submission);
+                $update = $this->resolveRecoveryUpdate($submission, $deferred, $coordinator, $now, $nowString);
+                if ($update === null) {
+                    continue;
+                }
+
+                if ($dryRun) {
+                    $recovered++;
+
+                    continue;
+                }
+
+                $query = $connection->table($submissionsTable)
+                    ->where('id', $submission->id)
+                    ->whereIn('processing_status', ['pending', 'queued']);
+
+                $normalizedTenant = TenantContext::normalize($submission->tenant_id);
+                if ($normalizedTenant === null) {
+                    $query->whereNull('tenant_id');
+                } else {
+                    $query->where('tenant_id', $normalizedTenant);
+                }
+
+                if ($query->update($update) === 1) {
+                    $recovered++;
+                    $deferredId = $deferred !== null && property_exists($deferred, 'id') && is_string($deferred->id)
+                        ? $deferred->id
+                        : null;
+                    try {
+                        if ($this->laravel->bound('log')) {
+                            Log::warning('form_builder.submissions.stuck_recovered', [
+                                'submission_id' => $submission->id,
+                                'form_key' => $submission->form_key,
+                                'new_status' => $update['processing_status'],
+                                'deferred_id' => $deferredId,
+                            ]);
+                        }
+                    } catch (Throwable) {
+                        // Logging failures must not halt stuck recovery.
+                    }
+                }
             }
 
-            if ($query->update($update) === 1) {
-                $recovered++;
+            if ($candidates->count() < self::BATCH_SIZE) {
+                break;
             }
         }
 
@@ -236,45 +281,108 @@ final class PruneSubmissionsCommand extends Command
             });
     }
 
-    private function findMatchingDeferredRow(
+    /**
+     * Prefetch backing deferred rows for a batch via whereIn to eliminate per-row N+1 lookups.
+     *
+     * @param  list<FormSubmission>  $submissions
+     * @return array{byId: array<string, object>, byHash: array<string, object>}
+     */
+    private function prefetchDeferredRows(
         Connection $connection,
         string $deferredTable,
-        FormSubmission $submission,
-    ): ?object {
+        array $submissions,
+    ): array {
+        $ids = [];
+        $hashes = [];
+
+        foreach ($submissions as $submission) {
+            $meta = is_array($submission->meta) ? $submission->meta : [];
+            $deferredId = isset($meta['deferred_submission_id']) && is_string($meta['deferred_submission_id']) && Str::isUuid($meta['deferred_submission_id'])
+                ? $meta['deferred_submission_id']
+                : null;
+
+            if ($deferredId !== null) {
+                $ids[$deferredId] = $deferredId;
+
+                continue;
+            }
+
+            $idempotencyKey = is_string($submission->idempotency_key) && $submission->idempotency_key !== ''
+                ? $submission->idempotency_key
+                : null;
+            if ($idempotencyKey !== null) {
+                $hash = DeferredSubmissionStore::computeIdempotencyHash(
+                    TenantContext::normalize($submission->tenant_id),
+                    $submission->form_key,
+                    $idempotencyKey,
+                );
+                $hashes[$hash] = $hash;
+            }
+        }
+
+        $byId = [];
+        if ($ids !== []) {
+            $rows = $connection->table($deferredTable)
+                ->whereIn('id', array_values($ids))
+                ->get(['id', 'tenant_id', 'form_key', 'idempotency_hash', 'status', 'scheduled_for', 'completed_at']);
+
+            foreach ($rows as $row) {
+                if (property_exists($row, 'id') && is_string($row->id)) {
+                    $rowTenant = TenantContext::normalize(property_exists($row, 'tenant_id') && is_string($row->tenant_id) ? $row->tenant_id : null);
+                    $rowForm = property_exists($row, 'form_key') && is_string($row->form_key) ? $row->form_key : '';
+                    $byId[($rowTenant ?? '').'|'.$rowForm.'|'.$row->id] = $row;
+                }
+            }
+        }
+
+        $byHash = [];
+        if ($hashes !== []) {
+            $rows = $connection->table($deferredTable)
+                ->whereIn('idempotency_hash', array_values($hashes))
+                ->get(['id', 'tenant_id', 'form_key', 'idempotency_hash', 'status', 'scheduled_for', 'completed_at']);
+
+            foreach ($rows as $row) {
+                if (property_exists($row, 'idempotency_hash') && is_string($row->idempotency_hash)) {
+                    $rowTenant = TenantContext::normalize(property_exists($row, 'tenant_id') && is_string($row->tenant_id) ? $row->tenant_id : null);
+                    $rowForm = property_exists($row, 'form_key') && is_string($row->form_key) ? $row->form_key : '';
+                    $byHash[($rowTenant ?? '').'|'.$rowForm.'|'.$row->idempotency_hash] = $row;
+                }
+            }
+        }
+
+        return ['byId' => $byId, 'byHash' => $byHash];
+    }
+
+    /**
+     * @param  array{byId: array<string, object>, byHash: array<string, object>}  $prefetched
+     */
+    private function resolvePrefetchedDeferredRow(array $prefetched, FormSubmission $submission): ?object
+    {
+        $normalizedTenant = TenantContext::normalize($submission->tenant_id);
+        $scopePrefix = ($normalizedTenant ?? '').'|'.$submission->form_key.'|';
         $meta = is_array($submission->meta) ? $submission->meta : [];
         $deferredId = isset($meta['deferred_submission_id']) && is_string($meta['deferred_submission_id']) && Str::isUuid($meta['deferred_submission_id'])
             ? $meta['deferred_submission_id']
             : null;
+
+        if ($deferredId !== null) {
+            return $prefetched['byId'][$scopePrefix.$deferredId] ?? null;
+        }
+
         $idempotencyKey = is_string($submission->idempotency_key) && $submission->idempotency_key !== ''
             ? $submission->idempotency_key
             : null;
-
-        if ($deferredId === null && $idempotencyKey === null) {
+        if ($idempotencyKey === null) {
             return null;
         }
 
-        $query = $connection->table($deferredTable)
-            ->where('form_key', $submission->form_key);
+        $hash = DeferredSubmissionStore::computeIdempotencyHash(
+            $normalizedTenant,
+            $submission->form_key,
+            $idempotencyKey,
+        );
 
-        $normalizedTenant = TenantContext::normalize($submission->tenant_id);
-        if ($normalizedTenant === null) {
-            $query->whereNull('tenant_id');
-        } else {
-            $query->where('tenant_id', $normalizedTenant);
-        }
-
-        if ($deferredId !== null) {
-            $query->where('id', $deferredId);
-        } else {
-            $hash = DeferredSubmissionStore::computeIdempotencyHash(
-                $normalizedTenant,
-                $submission->form_key,
-                $idempotencyKey,
-            );
-            $query->where('idempotency_hash', $hash);
-        }
-
-        return $query->first(['id', 'status', 'scheduled_for', 'completed_at']);
+        return $prefetched['byHash'][$scopePrefix.$hash] ?? null;
     }
 
     /**
@@ -282,8 +390,13 @@ final class PruneSubmissionsCommand extends Command
      *
      * @return array<string, mixed>|null
      */
-    private function resolveRecoveryUpdate(?object $deferred, CarbonImmutable $now, string $nowString): ?array
-    {
+    private function resolveRecoveryUpdate(
+        FormSubmission $submission,
+        ?object $deferred,
+        UndoSendCoordinator $coordinator,
+        CarbonImmutable $now,
+        string $nowString,
+    ): ?array {
         if ($deferred === null) {
             // No backing deferred row exists after the stuck threshold; mark failed rather than deleting user data.
             return [
@@ -297,10 +410,25 @@ final class PruneSubmissionsCommand extends Command
             : '';
 
         if ($status === 'cancelled') {
+            $meta = is_array($submission->meta) ? $submission->meta : [];
+            $idempotencyKey = is_string($submission->idempotency_key) ? $submission->idempotency_key : '';
+            if ($idempotencyKey !== '') {
+                $meta[UndoSendCoordinator::CANCELLED_IDEMPOTENCY_HASH_META_KEY] = $coordinator->computeCancelledIdempotencyHash(
+                    $submission,
+                    $idempotencyKey,
+                );
+            }
+
             return [
                 'processing_status' => 'cancelled',
                 'payload' => null,
+                'display_snapshot' => null,
+                'index_data' => null,
+                'search_text' => null,
+                'guest_email' => null,
+                'guest_email_hash' => null,
                 'idempotency_key' => null,
+                'meta' => json_encode($meta, JSON_THROW_ON_ERROR),
                 'updated_at' => $nowString,
             ];
         }
@@ -340,6 +468,19 @@ final class PruneSubmissionsCommand extends Command
         }
 
         return null;
+    }
+
+    private function resolveUndoSendCoordinator(string $deferredTable): UndoSendCoordinator
+    {
+        if ($this->laravel->bound(UndoSendCoordinator::class)) {
+            return $this->laravel->make(UndoSendCoordinator::class);
+        }
+
+        $store = $this->laravel->bound(DeferredSubmissionStore::class)
+            ? $this->laravel->make(DeferredSubmissionStore::class)
+            : new DeferredSubmissionStore(db: $this->laravel->make('db'), table: $deferredTable);
+
+        return new UndoSendCoordinator(deferredStore: $store, container: $this->laravel);
     }
 
     private function resolveClockSkewMs(ConfigRepository $config): int

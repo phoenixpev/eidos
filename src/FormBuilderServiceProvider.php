@@ -549,7 +549,7 @@ final class FormBuilderServiceProvider extends ServiceProvider
 
         $this->app->scoped(
             RedactingLogProcessor::class,
-            static fn (): RedactingLogProcessor => new RedactingLogProcessor,
+            static fn (Application $app): RedactingLogProcessor => new RedactingLogProcessor(container: $app),
         );
 
         $this->app->scoped(
@@ -1995,7 +1995,7 @@ final class FormBuilderServiceProvider extends ServiceProvider
         $this->app->scoped(SchemaSnapshotter::class, static fn (Application $app): SchemaSnapshotter => new SchemaSnapshotter($app));
         $this->app->scoped(SchemaSnapshotterContract::class, static fn (Application $app): SchemaSnapshotterContract => $app->make(SchemaSnapshotter::class));
 
-        $this->app->singleton(DataDictionaryManager::class);
+        $this->app->scoped(DataDictionaryManager::class);
         $this->app->singleton(PreviewRegistry::class);
 
         $this->app->scoped(
@@ -2007,14 +2007,14 @@ final class FormBuilderServiceProvider extends ServiceProvider
             ),
         );
 
-        $this->app->singleton(AiManager::class, static fn (Application $app): AiManager => new AiManager($app));
-        $this->app->singleton(
+        $this->app->scoped(AiManager::class, static fn (Application $app): AiManager => new AiManager($app));
+        $this->app->scoped(
             AiAccessGate::class,
             static fn (Application $app): AiAccessGate => new AiAccessGate(
                 config: $app->bound('config') ? $app->make('config') : null,
             ),
         );
-        $this->app->singleton(
+        $this->app->scoped(
             AiSourcePolicy::class,
             static fn (Application $app): AiSourcePolicy => new AiSourcePolicy(
                 config: $app->bound('config') ? $app->make('config') : null,
@@ -2610,7 +2610,21 @@ final class FormBuilderServiceProvider extends ServiceProvider
 
             [$maxAttempts, $decayMinutes] = $this->parseRateLimit($rawSpec, $defaultSpec);
 
-            RateLimiter::for("form-builder.{$bucket}", static function (Request $request) use ($app, $maxAttempts, $decayMinutes): Limit {
+            RateLimiter::for("form-builder.{$bucket}", static function (Request $request) use ($app, $bucket, $maxAttempts, $decayMinutes): Limit|array {
+                if ($bucket === 'submission-lookup') {
+                    // Never include untrusted route {formKey} or unverified tenant header in lookup rate-limit keys.
+                    $ipKey = 'ip:'.($request->ip() ?? 'anonymous');
+                    $userId = $request->user()?->getAuthIdentifier();
+                    if (is_scalar($userId) && (string) $userId !== '') {
+                        return [
+                            Limit::perMinutes($decayMinutes, $maxAttempts)->by('lookup:u:'.(string) $userId),
+                            Limit::perMinutes($decayMinutes, $maxAttempts)->by('lookup:'.$ipKey),
+                        ];
+                    }
+
+                    return Limit::perMinutes($decayMinutes, $maxAttempts)->by('lookup:'.$ipKey);
+                }
+
                 $routeFormKey = $request->route('formKey');
                 $formKey = is_string($routeFormKey) && $routeFormKey !== '' ? $routeFormKey : 'global';
 

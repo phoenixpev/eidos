@@ -147,8 +147,12 @@ final class OpenTelemetryTracer implements TracerContract
             return;
         }
 
-        if (method_exists($span, 'recordException')) {
-            $span->recordException($exception);
+        if (method_exists($span, 'addEvent')) {
+            // Emit sanitized exception metadata only — never record raw messages or stack traces containing field values.
+            $span->addEvent('exception', [
+                'exception.type' => $exception::class,
+                'exception.code' => $exception->getCode(),
+            ]);
         }
 
         $errorCode = $this->resolveErrorStatusCode();

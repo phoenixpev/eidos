@@ -7,6 +7,7 @@ namespace Eidos\Forms\Persistence;
 use Carbon\CarbonImmutable;
 use Eidos\Forms\Contracts\IdempotencyStoreContract;
 use Eidos\Forms\Destinations\Models\FormIdempotencyRecord;
+use Eidos\Forms\Support\TenantContext;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -25,21 +26,24 @@ final class DatabaseIdempotencyStore implements IdempotencyStoreContract
         $lockedUntil = $now->addSeconds(max(1, $this->lockSeconds));
 
         try {
-            FormIdempotencyRecord::query()->create([
-                'scope_hash' => $key->scopeHash,
-                'tenant_id' => $key->tenantId,
-                'form_key' => $key->formKey,
-                'idempotency_key' => $key->key,
-                'token_id' => $key->tokenId,
-                'owner_key' => $key->ownerKey,
-                'fingerprint' => $fingerprint,
-                'status' => 'processing',
-                'source' => $key->source,
-                'client_item_id' => $key->clientItemId,
-                'client_captured_at' => $key->clientCapturedAt,
-                'locked_until' => $lockedUntil,
-                'expires_at' => $expiresAt,
-            ]);
+            // Wrap in a nested transaction (SAVEPOINT) so unique-key collisions never abort an outer Postgres transaction (25P02).
+            (new FormIdempotencyRecord)->getConnection()->transaction(static function () use ($key, $fingerprint, $lockedUntil, $expiresAt): void {
+                FormIdempotencyRecord::query()->create([
+                    'scope_hash' => $key->scopeHash,
+                    'tenant_id' => $key->tenantId,
+                    'form_key' => $key->formKey,
+                    'idempotency_key' => $key->key,
+                    'token_id' => $key->tokenId,
+                    'owner_key' => $key->ownerKey,
+                    'fingerprint' => $fingerprint,
+                    'status' => 'processing',
+                    'source' => $key->source,
+                    'client_item_id' => $key->clientItemId,
+                    'client_captured_at' => $key->clientCapturedAt,
+                    'locked_until' => $lockedUntil,
+                    'expires_at' => $expiresAt,
+                ]);
+            });
 
             return IdempotencyClaim::claimed();
         } catch (UniqueConstraintViolationException) {
@@ -82,6 +86,36 @@ final class DatabaseIdempotencyStore implements IdempotencyStoreContract
             ->where('scope_hash', $key->scopeHash)
             ->where('status', '!=', 'completed')
             ->delete();
+    }
+
+    public function releaseCompleted(IdempotencyKey $key): void
+    {
+        FormIdempotencyRecord::query()
+            ->where('scope_hash', $key->scopeHash)
+            ->delete();
+    }
+
+    public function deleteByKey(string $key, ?string $tenantId = null, ?string $formKey = null): int
+    {
+        if (trim($key) === '') {
+            return 0;
+        }
+
+        $normalizedTenant = TenantContext::normalize($tenantId);
+        $query = FormIdempotencyRecord::query()
+            ->where('idempotency_key', $key);
+
+        if ($normalizedTenant === null) {
+            $query->whereNull('tenant_id');
+        } else {
+            $query->where('tenant_id', $normalizedTenant);
+        }
+
+        if ($formKey !== null && trim($formKey) !== '') {
+            $query->where('form_key', trim($formKey));
+        }
+
+        return (int) $query->delete();
     }
 
     public function pruneExpired(?CarbonImmutable $now = null, int $maxBatches = 100, int $batchSize = 500): int

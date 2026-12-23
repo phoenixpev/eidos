@@ -1492,6 +1492,8 @@ final class FormBuilderRegistry
      */
     public function previewPersonas(array $personas): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         $this->container->make(PreviewRegistry::class)->registerPersonas($personas);
 
         return $this;
@@ -1502,6 +1504,8 @@ final class FormBuilderRegistry
      */
     public function resolvePreviewSubjectUsing(Closure $resolver): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         $this->container->make(PreviewRegistry::class)->resolveSubjectUsing($resolver);
 
         return $this;
@@ -1512,6 +1516,8 @@ final class FormBuilderRegistry
      */
     public function searchPreviewSubjectsUsing(Closure $searcher): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         $this->container->make(PreviewRegistry::class)->searchSubjectsUsing($searcher);
 
         return $this;
@@ -1522,6 +1528,8 @@ final class FormBuilderRegistry
      */
     public function enableAiUsing(Closure $callback): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         $this->container->make(AiAccessGate::class)->enableAiUsing($callback);
 
         return $this;

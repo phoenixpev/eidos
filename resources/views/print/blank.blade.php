@@ -77,7 +77,13 @@
         .fb-print-label {
             display: block;
             font-weight: 600;
-            margin-bottom: 3pt;
+            margin: 0 0 3pt 0;
+        }
+
+        .fb-print-fieldset {
+            border: 0;
+            padding: 0;
+            margin: 0;
         }
 
         .fb-print-number {
@@ -174,6 +180,12 @@
             margin-top: 6pt;
         }
 
+        .fb-print-repeater-table caption {
+            text-align: start;
+            font-weight: 600;
+            margin-bottom: 3pt;
+        }
+
         .fb-print-repeater-table th,
         .fb-print-repeater-table td {
             border: 1px solid #374151;
@@ -249,32 +261,53 @@
                 <ol class="fb-print-list">
                     @foreach ($section['items'] ?? [] as $item)
                         <li class="fb-print-question">
-                            <label class="fb-print-label" for="blank-{{ $item['path'] }}">
-                                @if (!empty($item['number']))
-                                    <span class="fb-print-number">{{ $item['number'] }}</span>
-                                @endif
-                                {{ $item['label'] }}
-                            </label>
-
-                            @if (!empty($item['hint']))
-                                <p class="fb-print-hint">{{ $item['hint'] }}</p>
-                            @endif
-
-                            @if (!empty($item['note']))
-                                <p class="fb-print-note">{{ $item['note'] }}</p>
-                            @endif
-
                             @switch ($item['kind'])
                                 @case ('calculated')
+                                    <p class="fb-print-label">
+                                        @if (!empty($item['number']))
+                                            <span class="fb-print-number">{{ $item['number'] }}</span>
+                                        @endif
+                                        {{ $item['label'] }}
+                                    </p>
+                                    @if (!empty($item['hint']))
+                                        <p class="fb-print-hint">{{ $item['hint'] }}</p>
+                                    @endif
+                                    @if (!empty($item['note']))
+                                        <p class="fb-print-note">{{ $item['note'] }}</p>
+                                    @endif
                                     <div id="blank-{{ $item['path'] }}" class="fb-print-office-use">Office use: calculated</div>
                                     @break
 
                                 @case ('file')
+                                    <p class="fb-print-label">
+                                        @if (!empty($item['number']))
+                                            <span class="fb-print-number">{{ $item['number'] }}</span>
+                                        @endif
+                                        {{ $item['label'] }}
+                                    </p>
+                                    @if (!empty($item['hint']))
+                                        <p class="fb-print-hint">{{ $item['hint'] }}</p>
+                                    @endif
+                                    @if (!empty($item['note']))
+                                        <p class="fb-print-note">{{ $item['note'] }}</p>
+                                    @endif
                                     <div id="blank-{{ $item['path'] }}" class="fb-print-office-use">Attach: {{ $item['label'] }}</div>
                                     @break
 
                                 @case ('signature')
-                                    <table id="blank-{{ $item['path'] }}" class="fb-print-signature">
+                                    <p class="fb-print-label">
+                                        @if (!empty($item['number']))
+                                            <span class="fb-print-number">{{ $item['number'] }}</span>
+                                        @endif
+                                        {{ $item['label'] }}
+                                    </p>
+                                    @if (!empty($item['hint']))
+                                        <p class="fb-print-hint">{{ $item['hint'] }}</p>
+                                    @endif
+                                    @if (!empty($item['note']))
+                                        <p class="fb-print-note">{{ $item['note'] }}</p>
+                                    @endif
+                                    <table id="blank-{{ $item['path'] }}" class="fb-print-signature" role="presentation">
                                         <tr>
                                             <td style="width: 68%;">Signature</td>
                                             <td style="width: 4%; border-bottom: none;"></td>
@@ -284,7 +317,20 @@
                                     @break
 
                                 @case ('date_comb')
-                                    <div id="blank-{{ $item['path'] }}" class="fb-print-comb" aria-label="{{ implode(' / ', $item['datePattern']) }}">
+                                    <p class="fb-print-label">
+                                        @if (!empty($item['number']))
+                                            <span class="fb-print-number">{{ $item['number'] }}</span>
+                                        @endif
+                                        {{ $item['label'] }}
+                                    </p>
+                                    @if (!empty($item['hint']))
+                                        <p class="fb-print-hint">{{ $item['hint'] }}</p>
+                                    @endif
+                                    @if (!empty($item['note']))
+                                        <p class="fb-print-note">{{ $item['note'] }}</p>
+                                    @endif
+                                    <p class="fb-print-hint">Format: {{ implode(' / ', $item['datePattern']) }}</p>
+                                    <div id="blank-{{ $item['path'] }}" class="fb-print-comb">
                                         @foreach ($item['datePattern'] as $segmentIndex => $segment)
                                             @if ($segmentIndex > 0)
                                                 <span class="fb-print-comb-sep">/</span>
@@ -297,6 +343,18 @@
                                     @break
 
                                 @case ('comb')
+                                    <p class="fb-print-label">
+                                        @if (!empty($item['number']))
+                                            <span class="fb-print-number">{{ $item['number'] }}</span>
+                                        @endif
+                                        {{ $item['label'] }}
+                                    </p>
+                                    @if (!empty($item['hint']))
+                                        <p class="fb-print-hint">{{ $item['hint'] }}</p>
+                                    @endif
+                                    @if (!empty($item['note']))
+                                        <p class="fb-print-note">{{ $item['note'] }}</p>
+                                    @endif
                                     <div id="blank-{{ $item['path'] }}" class="fb-print-comb">
                                         @for ($c = 0; $c < (int) $item['comb']; $c++)
                                             <span class="fb-print-comb-cell"></span>
@@ -305,28 +363,68 @@
                                     @break
 
                                 @case ('options_single')
-                                    <ul id="blank-{{ $item['path'] }}" class="fb-print-options">
-                                        @foreach ($item['options'] as $opt)
-                                            <li class="fb-print-option">
-                                                <span class="fb-print-marker-cell"><span class="fb-print-radio" aria-hidden="true"></span></span>
-                                                <span class="fb-print-option-label">{{ $opt['label'] }}</span>
-                                            </li>
-                                        @endforeach
-                                    </ul>
+                                    <fieldset id="blank-{{ $item['path'] }}" class="fb-print-fieldset">
+                                        <legend class="fb-print-label">
+                                            @if (!empty($item['number']))
+                                                <span class="fb-print-number">{{ $item['number'] }}</span>
+                                            @endif
+                                            {{ $item['label'] }}
+                                        </legend>
+                                        @if (!empty($item['hint']))
+                                            <p class="fb-print-hint">{{ $item['hint'] }}</p>
+                                        @endif
+                                        @if (!empty($item['note']))
+                                            <p class="fb-print-note">{{ $item['note'] }}</p>
+                                        @endif
+                                        <ul class="fb-print-options">
+                                            @foreach ($item['options'] as $opt)
+                                                <li class="fb-print-option">
+                                                    <span class="fb-print-marker-cell"><span class="fb-print-radio" aria-hidden="true"></span></span>
+                                                    <span class="fb-print-option-label">{{ $opt['label'] }}</span>
+                                                </li>
+                                            @endforeach
+                                        </ul>
+                                    </fieldset>
                                     @break
 
                                 @case ('options_multi')
-                                    <ul id="blank-{{ $item['path'] }}" class="fb-print-options">
-                                        @foreach ($item['options'] as $opt)
-                                            <li class="fb-print-option">
-                                                <span class="fb-print-marker-cell"><span class="fb-print-checkbox" aria-hidden="true"></span></span>
-                                                <span class="fb-print-option-label">{{ $opt['label'] }}</span>
-                                            </li>
-                                        @endforeach
-                                    </ul>
+                                    <fieldset id="blank-{{ $item['path'] }}" class="fb-print-fieldset">
+                                        <legend class="fb-print-label">
+                                            @if (!empty($item['number']))
+                                                <span class="fb-print-number">{{ $item['number'] }}</span>
+                                            @endif
+                                            {{ $item['label'] }}
+                                        </legend>
+                                        @if (!empty($item['hint']))
+                                            <p class="fb-print-hint">{{ $item['hint'] }}</p>
+                                        @endif
+                                        @if (!empty($item['note']))
+                                            <p class="fb-print-note">{{ $item['note'] }}</p>
+                                        @endif
+                                        <ul class="fb-print-options">
+                                            @foreach ($item['options'] as $opt)
+                                                <li class="fb-print-option">
+                                                    <span class="fb-print-marker-cell"><span class="fb-print-checkbox" aria-hidden="true"></span></span>
+                                                    <span class="fb-print-option-label">{{ $opt['label'] }}</span>
+                                                </li>
+                                            @endforeach
+                                        </ul>
+                                    </fieldset>
                                     @break
 
                                 @case ('textarea')
+                                    <p class="fb-print-label">
+                                        @if (!empty($item['number']))
+                                            <span class="fb-print-number">{{ $item['number'] }}</span>
+                                        @endif
+                                        {{ $item['label'] }}
+                                    </p>
+                                    @if (!empty($item['hint']))
+                                        <p class="fb-print-hint">{{ $item['hint'] }}</p>
+                                    @endif
+                                    @if (!empty($item['note']))
+                                        <p class="fb-print-note">{{ $item['note'] }}</p>
+                                    @endif
                                     <div id="blank-{{ $item['path'] }}" class="fb-print-textarea">
                                         @for ($line = 0; $line < (int) $item['lines']; $line++)
                                             <div class="fb-print-textarea-row"></div>
@@ -337,10 +435,16 @@
                                 @case ('repeater')
                                     @if (!empty($item['fields']))
                                         <table id="blank-{{ $item['path'] }}" class="fb-print-repeater-table">
+                                            <caption>
+                                                @if (!empty($item['number']))
+                                                    <span class="fb-print-number">{{ $item['number'] }}</span>
+                                                @endif
+                                                {{ $item['label'] }}
+                                            </caption>
                                             <thead>
                                                 <tr>
                                                     @foreach ($item['fields'] as $subField)
-                                                        <th>{{ $subField['label'] }}</th>
+                                                        <th scope="col">{{ $subField['label'] }}</th>
                                                     @endforeach
                                                 </tr>
                                             </thead>
@@ -354,10 +458,35 @@
                                                 @endfor
                                             </tbody>
                                         </table>
+                                    @else
+                                        <p class="fb-print-label">
+                                            @if (!empty($item['number']))
+                                                <span class="fb-print-number">{{ $item['number'] }}</span>
+                                            @endif
+                                            {{ $item['label'] }}
+                                        </p>
+                                    @endif
+                                    @if (!empty($item['hint']))
+                                        <p class="fb-print-hint">{{ $item['hint'] }}</p>
+                                    @endif
+                                    @if (!empty($item['note']))
+                                        <p class="fb-print-note">{{ $item['note'] }}</p>
                                     @endif
                                     @break
 
                                 @case ('number')
+                                    <p class="fb-print-label">
+                                        @if (!empty($item['number']))
+                                            <span class="fb-print-number">{{ $item['number'] }}</span>
+                                        @endif
+                                        {{ $item['label'] }}
+                                    </p>
+                                    @if (!empty($item['hint']))
+                                        <p class="fb-print-hint">{{ $item['hint'] }}</p>
+                                    @endif
+                                    @if (!empty($item['note']))
+                                        <p class="fb-print-note">{{ $item['note'] }}</p>
+                                    @endif
                                     <div id="blank-{{ $item['path'] }}" class="fb-print-line">
                                         @if (!empty($item['prefix']))
                                             <span class="fb-print-affix">{{ $item['prefix'] }}</span>
@@ -369,6 +498,18 @@
                                     @break
 
                                 @default
+                                    <p class="fb-print-label">
+                                        @if (!empty($item['number']))
+                                            <span class="fb-print-number">{{ $item['number'] }}</span>
+                                        @endif
+                                        {{ $item['label'] }}
+                                    </p>
+                                    @if (!empty($item['hint']))
+                                        <p class="fb-print-hint">{{ $item['hint'] }}</p>
+                                    @endif
+                                    @if (!empty($item['note']))
+                                        <p class="fb-print-note">{{ $item['note'] }}</p>
+                                    @endif
                                     @if ((int) ($item['lines'] ?? 1) > 1)
                                         <div id="blank-{{ $item['path'] }}" class="fb-print-textarea">
                                             @for ($line = 0; $line < (int) $item['lines']; $line++)

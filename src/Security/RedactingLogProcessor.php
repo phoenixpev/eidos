@@ -5,7 +5,17 @@ declare(strict_types=1);
 namespace Eidos\Forms\Security;
 
 use ArrayObject;
+use Eidos\Forms\Contracts\ContainerContract;
+use Eidos\Forms\Contracts\NodeContract;
+use Eidos\Forms\Fields\AbstractField;
+use Eidos\Forms\Forms\AbstractForm;
+use Eidos\Forms\Layouts\BlockBuilder;
+use Eidos\Forms\Layouts\Repeater;
+use Eidos\Forms\Support\CapabilityAllowlistCollector;
+use Eidos\Forms\Support\FormBuilderContext;
 use Eidos\Forms\Support\Redactor;
+use Illuminate\Container\Container as IlluminateContainer;
+use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Support\Arrayable;
 use ReflectionMethod;
 use ReflectionReference;
@@ -53,6 +63,13 @@ final class RedactingLogProcessor
         'xcsrftoken' => true,
         'xxsrftoken' => true,
         'sessionid' => true,
+        'edittoken' => true,
+        'email' => true,
+        'ssn' => true,
+        'cardnumber' => true,
+        'cvv' => true,
+        'tenantid' => true,
+        'formbuilder.tenantid' => true,
     ];
 
     /** @var array<string, list<string>> */
@@ -60,9 +77,12 @@ final class RedactingLogProcessor
 
     private readonly int $maxDepth;
 
-    public function __construct(int $maxDepth = self::DEFAULT_MAX_DEPTH)
+    private readonly ?Container $container;
+
+    public function __construct(int $maxDepth = self::DEFAULT_MAX_DEPTH, ?Container $container = null)
     {
         $this->maxDepth = max(1, $maxDepth);
+        $this->container = $container;
     }
 
     /**
@@ -120,33 +140,76 @@ final class RedactingLogProcessor
 
     private function processRecord(mixed $record): mixed
     {
+        $effectivePaths = $this->resolveEffectivePaths();
+
         if (is_array($record)) {
             $hasLogSlots = (array_key_exists('context', $record) && is_array($record['context']))
                 || (array_key_exists('extra', $record) && is_array($record['extra']));
             if (! $hasLogSlots) {
-                return $this->redactArray($record, [], 0, [], []);
+                $secretValues = [];
+                $this->collectSecretValues($record, [], 0, [], [], $effectivePaths, $secretValues);
+                $redacted = $this->redactArray($record, [], 0, [], [], $effectivePaths);
+
+                return $secretValues !== [] ? $this->scrubStringsArray($redacted, 0, [], [], $secretValues) : $redacted;
             }
 
+            $secretValues = [];
             if (array_key_exists('context', $record) && is_array($record['context'])) {
-                $record['context'] = $this->redactArray($record['context'], [], 0, [], []);
+                $this->collectSecretValues($record['context'], [], 0, [], [], $effectivePaths, $secretValues);
+            }
+            if (array_key_exists('extra', $record) && is_array($record['extra'])) {
+                $this->collectSecretValues($record['extra'], [], 0, [], [], $effectivePaths, $secretValues);
+            }
+            $secretValues = array_values(array_unique($secretValues));
+
+            if (array_key_exists('context', $record) && is_array($record['context'])) {
+                $redactedContext = $this->redactArray($record['context'], [], 0, [], [], $effectivePaths);
+                $record['context'] = $secretValues !== [] ? $this->scrubStringsArray($redactedContext, 0, [], [], $secretValues) : $redactedContext;
             }
 
             if (array_key_exists('extra', $record) && is_array($record['extra'])) {
-                $record['extra'] = $this->redactArray($record['extra'], [], 0, [], []);
+                $redactedExtra = $this->redactArray($record['extra'], [], 0, [], [], $effectivePaths);
+                $record['extra'] = $secretValues !== [] ? $this->scrubStringsArray($redactedExtra, 0, [], [], $secretValues) : $redactedExtra;
+            }
+
+            if ($secretValues !== [] && is_string($record['message'] ?? null) && $record['message'] !== '') {
+                $record['message'] = Redactor::scrub($record['message'], $secretValues);
             }
 
             return $record;
         }
 
         if (is_object($record) && is_a($record, $this->monologLogRecordClass())) {
+            $rawContext = property_exists($record, 'context') && is_array($record->context) ? $record->context : [];
+            $rawExtra = property_exists($record, 'extra') && is_array($record->extra) ? $record->extra : [];
+            $rawMessage = property_exists($record, 'message') && is_string($record->message) ? $record->message : '';
+
+            $secretValues = [];
+            if ($rawContext !== []) {
+                $this->collectSecretValues($rawContext, [], 0, [], [], $effectivePaths, $secretValues);
+            }
+            if ($rawExtra !== []) {
+                $this->collectSecretValues($rawExtra, [], 0, [], [], $effectivePaths, $secretValues);
+            }
+            $secretValues = array_values(array_unique($secretValues));
+
             $args = [];
 
-            if (property_exists($record, 'context') && is_array($record->context) && $record->context !== []) {
-                $args['context'] = $this->redactArray($record->context, [], 0, [], []);
+            if ($rawContext !== []) {
+                $redactedContext = $this->redactArray($rawContext, [], 0, [], [], $effectivePaths);
+                $args['context'] = $secretValues !== [] ? $this->scrubStringsArray($redactedContext, 0, [], [], $secretValues) : $redactedContext;
             }
 
-            if (property_exists($record, 'extra') && is_array($record->extra) && $record->extra !== []) {
-                $args['extra'] = $this->redactArray($record->extra, [], 0, [], []);
+            if ($rawExtra !== []) {
+                $redactedExtra = $this->redactArray($rawExtra, [], 0, [], [], $effectivePaths);
+                $args['extra'] = $secretValues !== [] ? $this->scrubStringsArray($redactedExtra, 0, [], [], $secretValues) : $redactedExtra;
+            }
+
+            if ($secretValues !== [] && $rawMessage !== '') {
+                $scrubbedMessage = Redactor::scrub($rawMessage, $secretValues);
+                if ($scrubbedMessage !== $rawMessage) {
+                    $args['message'] = $scrubbedMessage;
+                }
             }
 
             if ($args === []) {
@@ -216,6 +279,7 @@ final class RedactingLogProcessor
      * @param  list<string>  $segments
      * @param  array<string, true>  $seenRefs
      * @param  array<int, true>  $seenObjects
+     * @param  array<string, list<string>>  $effectivePaths
      * @return array<array-key, mixed>
      */
     private function redactArray(
@@ -224,6 +288,7 @@ final class RedactingLogProcessor
         int $depth,
         array $seenRefs,
         array $seenObjects,
+        array $effectivePaths,
     ): array {
         $result = [];
 
@@ -231,7 +296,7 @@ final class RedactingLogProcessor
             $keyStr = is_int($key) ? (string) $key : $key;
             $nextSegments = $this->appendSegments($segments, $keyStr);
 
-            if ($this->shouldRedact($key, $nextSegments)) {
+            if ($this->shouldRedact($key, $nextSegments, $effectivePaths)) {
                 $result[$key] = Redactor::MASK;
 
                 continue;
@@ -256,6 +321,7 @@ final class RedactingLogProcessor
                 $depth + 1,
                 $childSeenRefs,
                 $seenObjects,
+                $effectivePaths,
             );
         }
 
@@ -266,6 +332,7 @@ final class RedactingLogProcessor
      * @param  list<string>  $segments
      * @param  array<string, true>  $seenRefs
      * @param  array<int, true>  $seenObjects
+     * @param  array<string, list<string>>  $effectivePaths
      */
     private function redactValue(
         mixed $value,
@@ -273,6 +340,7 @@ final class RedactingLogProcessor
         int $depth,
         array $seenRefs,
         array $seenObjects,
+        array $effectivePaths,
     ): mixed {
         if ($value instanceof Throwable) {
             return $value;
@@ -283,7 +351,7 @@ final class RedactingLogProcessor
                 return Redactor::MASK;
             }
 
-            return $this->redactArray($value, $segments, $depth, $seenRefs, $seenObjects);
+            return $this->redactArray($value, $segments, $depth, $seenRefs, $seenObjects, $effectivePaths);
         }
 
         if ($value instanceof ArrayObject) {
@@ -299,7 +367,7 @@ final class RedactingLogProcessor
             $childSeenObjects = $seenObjects;
             $childSeenObjects[$objectId] = true;
 
-            return $this->redactArray($value->getArrayCopy(), $segments, $depth, $seenRefs, $childSeenObjects);
+            return $this->redactArray($value->getArrayCopy(), $segments, $depth, $seenRefs, $childSeenObjects, $effectivePaths);
         }
 
         if ($value instanceof Arrayable) {
@@ -315,7 +383,7 @@ final class RedactingLogProcessor
             $childSeenObjects = $seenObjects;
             $childSeenObjects[$objectId] = true;
 
-            return $this->redactArray($value->toArray(), $segments, $depth, $seenRefs, $childSeenObjects);
+            return $this->redactArray($value->toArray(), $segments, $depth, $seenRefs, $childSeenObjects, $effectivePaths);
         }
 
         if ($value instanceof stdClass) {
@@ -338,7 +406,7 @@ final class RedactingLogProcessor
                 $propName = strval($prop);
                 $nextSegments = $this->appendSegments($segments, $propName);
 
-                if ($this->shouldRedact($propName, $nextSegments)) {
+                if ($this->shouldRedact($propName, $nextSegments, $effectivePaths)) {
                     $redacted[$propName] = Redactor::MASK;
 
                     continue;
@@ -350,6 +418,7 @@ final class RedactingLogProcessor
                     $depth + 1,
                     $seenRefs,
                     $childSeenObjects,
+                    $effectivePaths,
                 );
             }
 
@@ -357,6 +426,264 @@ final class RedactingLogProcessor
         }
 
         return $value;
+    }
+
+    /**
+     * Collect dynamic sensitive field paths from the active FormBuilderContext without mutating static state.
+     *
+     * @return array<string, list<string>>
+     */
+    private function resolveEffectivePaths(): array
+    {
+        $paths = $this->registeredPaths;
+        $container = $this->container ?? IlluminateContainer::getInstance();
+
+        if (! $container->bound(FormBuilderContext::class)) {
+            return $paths;
+        }
+
+        try {
+            $context = $container->make(FormBuilderContext::class);
+            $form = $context->form();
+            if (! $form instanceof AbstractForm) {
+                return $paths;
+            }
+
+            $dynamic = [];
+            $this->walkSensitiveFields($form->resolvedSchema(), null, $dynamic);
+            foreach ($dynamic as $path) {
+                $normalized = strtolower(trim($path));
+                if ($normalized === '' || isset($paths[$normalized])) {
+                    continue;
+                }
+
+                $segments = array_values(array_filter(
+                    array_map(static fn (string $segment): string => trim($segment), explode('.', $normalized)),
+                    static fn (string $segment): bool => $segment !== '',
+                ));
+                if ($segments !== [] && $segments !== ['*']) {
+                    $paths[$normalized] = $segments;
+                }
+            }
+        } catch (Throwable) {
+            // Never disrupt logging if resolving form schema fails.
+        }
+
+        return $paths;
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
+     * @param  list<string>  $paths
+     */
+    private function walkSensitiveFields(array $nodes, ?string $prefix, array &$paths): void
+    {
+        foreach ($nodes as $node) {
+            if ($node instanceof ContainerContract) {
+                if ($node instanceof BlockBuilder) {
+                    $containerPath = CapabilityAllowlistCollector::joinPath($prefix, $node->getName());
+                    foreach ($node->getBlocks() as $block) {
+                        $this->walkSensitiveFields(
+                            $block->getSchema(),
+                            "{$containerPath}.*.{$node->getDataKey()}",
+                            $paths,
+                        );
+                    }
+
+                    continue;
+                }
+
+                if ($node instanceof Repeater) {
+                    $containerPath = CapabilityAllowlistCollector::joinPath($prefix, $node->getName());
+                    $this->walkSensitiveFields(
+                        [...$node->getChildren(), ...$node->getPivotSchema()],
+                        "{$containerPath}.*",
+                        $paths,
+                    );
+
+                    continue;
+                }
+
+                $groupPrefix = $node->getPrefix();
+                $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
+                    ? CapabilityAllowlistCollector::joinPath($prefix, $groupPrefix)
+                    : $prefix;
+
+                $this->walkSensitiveFields($node->getChildren(), $nextPrefix, $paths);
+
+                continue;
+            }
+
+            if (! $node instanceof AbstractField) {
+                continue;
+            }
+
+            if (
+                $node->isRedacted()
+                || $node->isEncrypted()
+                || $node->isSensitive()
+                || $node->hasPii()
+            ) {
+                $fullPath = CapabilityAllowlistCollector::joinPath($prefix, $node->getName());
+                if ($fullPath !== '') {
+                    $paths[] = $fullPath;
+                }
+                if ($node->getName() !== '') {
+                    $paths[] = $node->getName();
+                }
+            }
+        }
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $data
+     * @param  list<string>  $segments
+     * @param  array<string, true>  $seenRefs
+     * @param  array<int, true>  $seenObjects
+     * @param  array<string, list<string>>  $effectivePaths
+     * @param  list<string>  $collected
+     */
+    private function collectSecretValues(
+        array $data,
+        array $segments,
+        int $depth,
+        array $seenRefs,
+        array $seenObjects,
+        array $effectivePaths,
+        array &$collected,
+    ): void {
+        if ($depth >= $this->maxDepth) {
+            return;
+        }
+
+        foreach ($data as $key => $value) {
+            $keyStr = is_int($key) ? (string) $key : $key;
+            $nextSegments = $this->appendSegments($segments, $keyStr);
+
+            if ($this->shouldRedact($key, $nextSegments, $effectivePaths)) {
+                $this->appendSecretString($value, $collected);
+
+                continue;
+            }
+
+            $childSeenRefs = $seenRefs;
+            $ref = ReflectionReference::fromArrayElement($data, $key);
+            if ($ref !== null) {
+                $refId = $ref->getId();
+                if (isset($seenRefs[$refId])) {
+                    continue;
+                }
+
+                $childSeenRefs[$refId] = true;
+            }
+
+            if ($value instanceof Throwable) {
+                continue;
+            }
+
+            if (is_array($value)) {
+                $this->collectSecretValues($value, $nextSegments, $depth + 1, $childSeenRefs, $seenObjects, $effectivePaths, $collected);
+
+                continue;
+            }
+
+            if ($value instanceof ArrayObject || $value instanceof Arrayable || $value instanceof stdClass) {
+                $objectId = spl_object_id($value);
+                if (isset($seenObjects[$objectId])) {
+                    continue;
+                }
+                $childSeenObjects = $seenObjects;
+                $childSeenObjects[$objectId] = true;
+                $nested = $value instanceof ArrayObject
+                    ? $value->getArrayCopy()
+                    : ($value instanceof Arrayable ? $value->toArray() : get_object_vars($value));
+                $this->collectSecretValues($nested, $nextSegments, $depth + 1, $childSeenRefs, $childSeenObjects, $effectivePaths, $collected);
+            }
+        }
+    }
+
+    /**
+     * @param  list<string>  $collected
+     */
+    private function appendSecretString(mixed $value, array &$collected): void
+    {
+        if (is_string($value) && strlen(trim($value)) >= 4 && $value !== Redactor::MASK) {
+            $collected[] = $value;
+        }
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $data
+     * @param  array<string, true>  $seenRefs
+     * @param  array<int, true>  $seenObjects
+     * @param  list<string>  $secretValues
+     * @return array<array-key, mixed>
+     */
+    private function scrubStringsArray(
+        array $data,
+        int $depth,
+        array $seenRefs,
+        array $seenObjects,
+        array $secretValues,
+    ): array {
+        if ($depth >= $this->maxDepth) {
+            return $data;
+        }
+
+        $result = [];
+        foreach ($data as $key => $value) {
+            if (is_string($value)) {
+                $result[$key] = ($value === Redactor::MASK || $value === self::CIRCULAR_MASK || $value === '')
+                    ? $value
+                    : Redactor::scrub($value, $secretValues);
+
+                continue;
+            }
+
+            if ($value instanceof Throwable) {
+                $result[$key] = $value;
+
+                continue;
+            }
+
+            $childSeenRefs = $seenRefs;
+            $ref = ReflectionReference::fromArrayElement($data, $key);
+            if ($ref !== null) {
+                $refId = $ref->getId();
+                if (isset($seenRefs[$refId])) {
+                    $result[$key] = self::CIRCULAR_MASK;
+
+                    continue;
+                }
+
+                $childSeenRefs[$refId] = true;
+            }
+
+            if (is_array($value)) {
+                $result[$key] = $this->scrubStringsArray($value, $depth + 1, $childSeenRefs, $seenObjects, $secretValues);
+
+                continue;
+            }
+
+            if ($value instanceof stdClass) {
+                $objectId = spl_object_id($value);
+                if (isset($seenObjects[$objectId])) {
+                    $result[$key] = self::CIRCULAR_MASK;
+
+                    continue;
+                }
+
+                $childSeenObjects = $seenObjects;
+                $childSeenObjects[$objectId] = true;
+                $result[$key] = (object) $this->scrubStringsArray(get_object_vars($value), $depth + 1, $childSeenRefs, $childSeenObjects, $secretValues);
+
+                continue;
+            }
+
+            $result[$key] = $value;
+        }
+
+        return $result;
     }
 
     /**
@@ -379,14 +706,15 @@ final class RedactingLogProcessor
 
     /**
      * @param  list<string>  $segments
+     * @param  array<string, list<string>>  $effectivePaths
      */
-    private function shouldRedact(int|string $key, array $segments): bool
+    private function shouldRedact(int|string $key, array $segments, array $effectivePaths): bool
     {
         if (is_string($key) && isset(self::DEFAULT_SENSITIVE_KEYS[$this->normalizeKey($key)])) {
             return true;
         }
 
-        return $this->matchesRegisteredPath($segments);
+        return $this->matchesRegisteredPath($segments, $effectivePaths);
     }
 
     private function normalizeKey(string $key): string
@@ -396,15 +724,16 @@ final class RedactingLogProcessor
 
     /**
      * @param  list<string>  $segments
+     * @param  array<string, list<string>>  $effectivePaths
      */
-    private function matchesRegisteredPath(array $segments): bool
+    private function matchesRegisteredPath(array $segments, array $effectivePaths): bool
     {
         $segmentCount = count($segments);
-        if ($segmentCount === 0 || $this->registeredPaths === []) {
+        if ($segmentCount === 0 || $effectivePaths === []) {
             return false;
         }
 
-        foreach ($this->registeredPaths as $pattern) {
+        foreach ($effectivePaths as $pattern) {
             $patternCount = count($pattern);
             if ($patternCount > $segmentCount) {
                 continue;
