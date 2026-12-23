@@ -1401,7 +1401,7 @@ abstract class AbstractForm
 
             if ($config->usesIdempotency() && $request->attributes->get(VerifyOfflineReplay::OFFLINE_ALREADY_CLAIMED_ATTRIBUTE) !== true) {
                 $idempotencyDriver = $this->readConfigString($container, 'form-builder.security.idempotency_store', 'cache');
-                $offlineConfig = method_exists($config, 'getOfflineConfig') ? $config->getOfflineConfig() : null;
+                $offlineConfig = $config->getOfflineConfig();
                 $offlineEnabled = $offlineConfig instanceof OfflineSchemaConfig
                     && $offlineConfig->enabled
                     && $container->bound('config')

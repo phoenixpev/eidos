@@ -206,7 +206,7 @@ final class PruneSubmissionsCommand extends Command
                 break;
             }
 
-            $prefetched = $this->prefetchDeferredRows($connection, $deferredTable, $candidates->all());
+            $prefetched = $this->prefetchDeferredRows($connection, $deferredTable, array_values($candidates->all()));
 
             foreach ($candidates as $submission) {
                 $lastId = $submission->id;
