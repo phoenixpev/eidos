@@ -43,7 +43,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup PHP ${{ matrix.php }}
-        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2.41.0
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: ${{ matrix.php }}
           extensions: mbstring, intl, gd, exif, fileinfo, pdo_sqlite, sqlite3, zip, sodium
@@ -185,7 +185,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup PHP 8.4
-        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2.41.0
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: '8.4'
           extensions: mbstring, intl, gd, exif, fileinfo, pdo_sqlite, sqlite3, zip, sodium
@@ -276,7 +276,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup PHP 8.4
-        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2.41.0
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: '8.4'
           extensions: mbstring, intl, gd, exif, fileinfo, pdo_sqlite, sqlite3, zip, sodium
@@ -360,7 +360,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup PHP 8.4
-        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2.41.0
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: '8.4'
           extensions: mbstring, intl, gd, exif, fileinfo, pdo_sqlite, sqlite3, zip, sodium
@@ -439,7 +439,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup PHP 8.4
-        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2.41.0
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: '8.4'
           extensions: mbstring, intl, gd, exif, fileinfo, pdo_sqlite, sqlite3, zip, sodium
@@ -532,7 +532,7 @@ jobs:
 
       - name: Setup PHP 8.4
         if: steps.spec-check.outputs.exists == 'true'
-        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # v2.41.0
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
         with:
           php-version: '8.4'
           extensions: mbstring, intl, gd, exif, fileinfo, pdo_sqlite, sqlite3, zip, sodium
