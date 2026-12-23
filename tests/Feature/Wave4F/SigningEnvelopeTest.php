@@ -3,7 +3,10 @@
 declare(strict_types=1);
 
 use Carbon\CarbonImmutable;
+use Carbon\CarbonInterval;
+use Eidos\Forms\Events\Signing\SignerReminded;
 use Eidos\Forms\Facades\FormBuilder;
+use Eidos\Forms\Fields\FileUpload;
 use Eidos\Forms\Fields\TextInput;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
@@ -19,6 +22,7 @@ use Eidos\Forms\Signing\EnvelopeService;
 use Eidos\Forms\Signing\Signer;
 use Eidos\Forms\Signing\SigningAuditLog;
 use Eidos\Forms\Signing\SigningEnvelope;
+use Eidos\Forms\Signing\SigningInviteMail;
 use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\ContextTokenPayload;
 use Eidos\Forms\Support\FormErrorCode;
@@ -26,6 +30,8 @@ use Eidos\Forms\Support\Redactor;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 
@@ -362,4 +368,227 @@ it('rejects unallowlisted and frozen field keys submitted by external signers wi
 
     expect($submission->fresh()?->getAttribute('payload'))->toBe($originalPayload)
         ->and($signer->fresh()?->status)->toBe(FormSigningSigner::STATUS_NOTIFIED);
+});
+
+final class W4FSigningFileUploadForm extends AbstractForm
+{
+    public function id(): string
+    {
+        return 'w4f-signing-file-upload';
+    }
+
+    public function configure(FormConfig $config): void
+    {
+        $config
+            ->endpoint('/__w4f-signing-file-upload', 'POST')
+            ->signingEnvelopes([
+                SigningEnvelope::make('nda-file')
+                    ->reminders(CarbonInterval::days(1), max: 3)
+                    ->signer('applicant', Signer::email('jane.signer@example.test', 'Jane Signer'), order: 1),
+            ]);
+    }
+
+    public function schema(): array
+    {
+        return [
+            TextInput::make('contract_amount')->label('Contract Amount'),
+            FileUpload::make('id_document')->label('ID Document')->signer('applicant'),
+        ];
+    }
+
+    public function handle(mixed $data): mixed
+    {
+        return $data;
+    }
+}
+
+it('rejects forged file metadata arrays and raw path strings on signer FileUpload fields with 422 without altering submission payload (SEC-014)', function (): void {
+    config()->set('form-builder.signing.enabled', true);
+    FormBuilder::register(W4FSigningFileUploadForm::class);
+
+    $originalPayload = [
+        'contract_amount' => '2500',
+    ];
+    $schemaHash = str_repeat('8', 64);
+
+    /** @var FormSubmission $submission */
+    $submission = FormSubmission::query()->create([
+        'tenant_id' => null,
+        'reference' => 'W4SG-SEC014',
+        'form_key' => 'w4f-signing-file-upload',
+        'form_class' => W4FSigningFileUploadForm::class,
+        'form_version' => 1,
+        'schema_hash' => $schemaHash,
+        'status' => 'submitted',
+        'processing_status' => 'completed',
+        'payload' => $originalPayload,
+        'submitted_at' => CarbonImmutable::now('UTC'),
+    ]);
+
+    $contentHash = SigningAuditLog::computeContentHash($originalPayload, $schemaHash, null);
+    /** @var FormSigningEnvelope $envelope */
+    $envelope = FormSigningEnvelope::query()->create([
+        'tenant_id' => null,
+        'submission_id' => $submission->id,
+        'envelope_key' => 'nda-file',
+        'status' => FormSigningEnvelope::STATUS_IN_PROGRESS,
+        'current_order' => 1,
+        'content_hash' => $contentHash,
+        'expires_at' => CarbonImmutable::now('UTC')->addDays(7),
+    ]);
+
+    $selector = Str::random(22);
+    /** @var FormSigningSigner $signer */
+    $signer = FormSigningSigner::query()->create([
+        'tenant_id' => null,
+        'envelope_id' => $envelope->id,
+        'role' => 'applicant',
+        'order' => 1,
+        'name' => 'Jane Signer',
+        'email' => 'jane.signer@example.test',
+        'email_hash' => EnvelopeService::hashEmail('jane.signer@example.test'),
+        'user_type' => null,
+        'user_id' => null,
+        'status' => FormSigningSigner::STATUS_NOTIFIED,
+        'selector' => $selector,
+        'verifier_hash' => hash('sha256', 'secret-verifier'),
+    ]);
+
+    $sessionCookie = (string) config('session.cookie', 'laravel_session');
+    $sessionId = 'signingSec014Session00000000000000000001';
+    $this->withCredentials()->withCookie($sessionCookie, $sessionId);
+    $this->app['session']->driver()->setId($sessionId);
+    $this->app['session']->driver()->start();
+    $this->app['session']->driver()->put(EnvelopeService::sessionKey($signer->id), $selector);
+    $this->app['session']->driver()->save();
+
+    $now = CarbonImmutable::now('UTC')->getTimestamp();
+    $token = ContextSigner::issue(new ContextTokenPayload(
+        v: 1,
+        purpose: 'form',
+        formClass: W4FSigningFileUploadForm::class,
+        formId: 'w4f-signing-file-upload',
+        version: 1,
+        subjectType: null,
+        subjectId: null,
+        tenantId: null,
+        ownerKey: 'guest:'.hash_hmac('sha256', $sessionId, (string) config('app.key')),
+        idempotencyKey: 'idem-sign-sec014',
+        optimisticLockHash: null,
+        allowedProviders: [],
+        allowedUploads: ['id_document'],
+        issuedAt: $now,
+        expiresAt: $now + 3600,
+        schemaHash: $schemaHash,
+        submissionId: $submission->id,
+        envelopeId: $envelope->id,
+        signerId: $signer->id,
+        contentHash: $contentHash,
+    ));
+
+    $this->withHeader('X-Form-Context-Token', $token)
+        ->postJson("/_form-builder/w4f-signing-file-upload/signing/{$signer->id}", [
+            'consent' => true,
+            'values' => [
+                'id_document' => [
+                    'disk' => 'local',
+                    'path' => 'tenant-b/secret.png',
+                    'name' => 'x.png',
+                ],
+            ],
+        ])
+        ->assertStatus(422)
+        ->assertJsonPath('code', FormErrorCode::ValidationFailed->value);
+
+    $this->withHeader('X-Form-Context-Token', $token)
+        ->postJson("/_form-builder/w4f-signing-file-upload/signing/{$signer->id}", [
+            'consent' => true,
+            'values' => [
+                'id_document' => 'tenant-b/secret.png',
+            ],
+        ])
+        ->assertStatus(422)
+        ->assertJsonPath('code', FormErrorCode::ValidationFailed->value);
+
+    expect($submission->fresh()?->getAttribute('payload'))->toBe($originalPayload)
+        ->and($signer->fresh()?->status)->toBe(FormSigningSigner::STATUS_NOTIFIED);
+});
+
+it('sends due reminders for tenant-scoped envelopes when tenancy.strict is true and CLI TenantContext is null (PERF-2)', function (): void {
+    Mail::fake();
+    Event::fake([SignerReminded::class]);
+
+    config()->set('form-builder.signing.enabled', true);
+    config()->set('form-builder.tenancy.strict', true);
+    config()->set('form-builder.reminders.default_timezone', 'UTC');
+    FormBuilder::resolveTenantUsing(null);
+    FormBuilder::register(W4FSigningFileUploadForm::class);
+
+    // Noon UTC falls outside default quiet hours (21:00-08:00).
+    $now = CarbonImmutable::parse('2026-12-23 12:00:00', 'UTC');
+
+    /** @var FormSubmission $submission */
+    $submission = FormSubmission::query()->create([
+        'tenant_id' => 'tenant-alpha',
+        'reference' => 'W4SG-PERF2',
+        'form_key' => 'w4f-signing-file-upload',
+        'form_class' => W4FSigningFileUploadForm::class,
+        'form_version' => 1,
+        'schema_hash' => str_repeat('7', 64),
+        'status' => 'submitted',
+        'processing_status' => 'completed',
+        'payload' => ['contract_amount' => '500'],
+        'submitted_at' => $now->subDays(3),
+    ]);
+
+    /** @var FormSigningEnvelope $envelope */
+    $envelope = FormSigningEnvelope::query()->create([
+        'tenant_id' => 'tenant-alpha',
+        'submission_id' => $submission->id,
+        'envelope_key' => 'nda-file',
+        'status' => FormSigningEnvelope::STATUS_IN_PROGRESS,
+        'current_order' => 1,
+        'content_hash' => str_repeat('b', 64),
+        'expires_at' => $now->addDays(7),
+    ]);
+
+    /** @var FormSigningSigner $signer */
+    $signer = FormSigningSigner::query()->create([
+        'tenant_id' => 'tenant-alpha',
+        'envelope_id' => $envelope->id,
+        'role' => 'applicant',
+        'order' => 1,
+        'name' => 'Tenant Alpha Signer',
+        'email' => 'alpha.signer@example.test',
+        'email_hash' => EnvelopeService::hashEmail('alpha.signer@example.test'),
+        'status' => FormSigningSigner::STATUS_NOTIFIED,
+        'selector' => Str::random(22),
+        'verifier_hash' => hash('sha256', 'secret-verifier'),
+        'notified_at' => $now->subDays(2),
+        'reminder_count' => 0,
+    ]);
+
+    $stats = app(EnvelopeService::class)->processDue(maxReminders: 10, tenantFilter: null, now: $now);
+
+    expect($stats)->toBe([
+        'expired' => 0,
+        'reminded' => 1,
+    ]);
+
+    Mail::assertQueued(
+        SigningInviteMail::class,
+        static fn (SigningInviteMail $mail): bool => $mail->hasTo('alpha.signer@example.test') && $mail->isReminder === true,
+    );
+
+    Event::assertDispatched(
+        SignerReminded::class,
+        static fn (SignerReminded $event): bool => $event->envelopeId === $envelope->id
+            && $event->signerId === $signer->id
+            && $event->tenantId === 'tenant-alpha'
+            && $event->reminderCount === 1,
+    );
+
+    $freshSigner = FormSigningSigner::query()->withoutTenantScope()->findOrFail($signer->id);
+    expect($freshSigner->reminder_count)->toBe(1)
+        ->and($freshSigner->last_reminded_at?->toIso8601String())->toBe($now->toIso8601String());
 });
