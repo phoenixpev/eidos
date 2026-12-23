@@ -63,11 +63,10 @@ use Eidos\Forms\Layouts\Step;
 use Eidos\Forms\Media\AnnotationRenderer;
 use Eidos\Forms\Models\FormSubmission;
 use Eidos\Forms\Models\FormUploadSession;
-use Eidos\Forms\Models\TempUpload;
+use Eidos\Forms\Payments\GatewayIntent;
 use Eidos\Forms\Payments\Models\FormPayment;
 use Eidos\Forms\Payments\PaymentService;
 use Eidos\Forms\Persistence\TempUploadLedger;
-use Eidos\Forms\Quiz\Models\FormQuizAttempt;
 use Eidos\Forms\Quiz\QuizConfig;
 use Eidos\Forms\Quiz\QuizService;
 use Eidos\Forms\Schemas\AddressAutocomplete;
@@ -1076,7 +1075,7 @@ function w4eSeedPayment(
         $metadata['fb_tenant_id'] = $tenantId;
     }
 
-    $fake->intents[$intentId] = new \Eidos\Forms\Payments\GatewayIntent(
+    $fake->intents[$intentId] = new GatewayIntent(
         id: $intentId,
         status: $status->value,
         amount: $amount,
@@ -1846,7 +1845,7 @@ it('maps LockTimeoutException to 409 in TusUploadDriver::appendChunk/abort and T
 
     Cache::partialMock()
         ->shouldReceive('lock')
-        ->with("fb:tus:{$session->id}", \Mockery::any())
+        ->with("fb:tus:{$session->id}", Mockery::any())
         ->andReturn(w4eTimeoutLock());
 
     $driver = app(TusUploadDriver::class);
@@ -1957,7 +1956,7 @@ it('preserves per-form FileScanningConfig overrides on async finalization and do
         'expires_at' => CarbonImmutable::now('UTC')->addHours(2),
     ]);
 
-    $failingLedger = \Mockery::mock(TempUploadRepositoryContract::class);
+    $failingLedger = Mockery::mock(TempUploadRepositoryContract::class);
     $failingLedger->shouldReceive('create')->once()->andThrow(new RuntimeException('Simulated ledger write failure'));
 
     $finalizer = new FinalizeResumableUpload(
