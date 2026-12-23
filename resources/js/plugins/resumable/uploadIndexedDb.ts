@@ -61,7 +61,13 @@ export interface UploadIndexedDbStore {
 
 export const UPLOAD_INDEXED_DB_NAME = 'fb-uploads' as const;
 export const UPLOAD_INDEXED_DB_STORE = 'fb-uploads' as const;
-const DB_VERSION = 1;
+export const UPLOAD_INDEXED_DB_BLOB_STORE = 'fb-upload-blobs' as const;
+const DB_VERSION = 2;
+
+interface StoredUploadBlobRecord {
+    key: string;
+    blob: Blob | null;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -71,14 +77,39 @@ function isValidProtocol(value: unknown): value is ResumableProtocol {
     return value === 'tus' || value === 's3_multipart';
 }
 
-function mergeExistingBlob(
-    record: UploadIndexedDbRecord,
-    existing: UploadIndexedDbRecord | null | undefined,
-): UploadIndexedDbRecord {
-    if (record.blob !== undefined || !existing || existing.blob === undefined) {
-        return record;
+function isBlobLike(value: unknown): value is Blob {
+    if (typeof Blob !== 'undefined' && value instanceof Blob) {
+        return true;
     }
-    return { ...record, blob: existing.blob };
+    return (
+        isRecord(value) &&
+        typeof value.size === 'number' &&
+        typeof value.type === 'string' &&
+        typeof value.slice === 'function'
+    );
+}
+
+function isValidStoredBlobRecord(value: unknown): value is StoredUploadBlobRecord {
+    if (!isRecord(value) || typeof value.key !== 'string' || !('blob' in value)) {
+        return false;
+    }
+    return value.blob === null || isBlobLike(value.blob);
+}
+
+function stripBlob(record: UploadIndexedDbRecord): UploadIndexedDbRecord {
+    const metadata: UploadIndexedDbRecord = { ...record };
+    delete metadata.blob;
+    return metadata;
+}
+
+function attachBlob(
+    record: UploadIndexedDbRecord,
+    blobRecord: unknown,
+): UploadIndexedDbRecord {
+    if (isValidStoredBlobRecord(blobRecord)) {
+        return { ...record, blob: blobRecord.blob };
+    }
+    return record;
 }
 
 function isValidStoredRecord(value: unknown): value is UploadIndexedDbRecord {
@@ -161,20 +192,47 @@ function resolveIndexedDbFactory(explicit?: IDBFactory | null): IDBFactory | nul
 }
 
 /**
- * Creates a session record store backed by IndexedDB (`fb-uploads`),
- * degrading gracefully to an isolated in-memory Map when IndexedDB is unavailable.
+ * Creates a session record store backed by IndexedDB (`fb-uploads` for metadata,
+ * `fb-upload-blobs` for blob payloads), degrading gracefully to isolated in-memory
+ * Maps when IndexedDB is unavailable.
  */
 export function createUploadIndexedDbStore(
     options: UploadIndexedDbStoreOptions = {},
 ): UploadIndexedDbStore {
     const dbName = options.dbName ?? UPLOAD_INDEXED_DB_NAME;
     const storeName = options.storeName ?? UPLOAD_INDEXED_DB_STORE;
+    const blobStoreName = UPLOAD_INDEXED_DB_BLOB_STORE;
     const memory = new Map<string, UploadIndexedDbRecord>();
+    const memoryBlobs = new Map<string, Blob | null>();
 
     let factory = resolveIndexedDbFactory(options.indexedDb);
     let useFallback = factory === null;
     let dbPromise: Promise<IDBDatabase | null> | null = null;
     let openedDb: IDBDatabase | null = null;
+
+    function readMemoryRecord(key: string): UploadIndexedDbRecord | null {
+        const entry = memory.get(key);
+        if (!entry) {
+            return null;
+        }
+        return memoryBlobs.has(key)
+            ? { ...entry, blob: memoryBlobs.get(key) ?? null }
+            : { ...entry };
+    }
+
+    function readMemoryByField(formKey: string, fieldPath: string): UploadIndexedDbRecord[] {
+        const results: UploadIndexedDbRecord[] = [];
+        for (const entry of memory.values()) {
+            if (entry.formKey === formKey && entry.fieldPath === fieldPath) {
+                results.push(
+                    memoryBlobs.has(entry.key)
+                        ? { ...entry, blob: memoryBlobs.get(entry.key) ?? null }
+                        : { ...entry },
+                );
+            }
+        }
+        return results;
+    }
 
     function switchToFallback(): null {
         useFallback = true;
@@ -213,6 +271,9 @@ export function createUploadIndexedDbStore(
                 if (!db.objectStoreNames.contains(storeName)) {
                     db.createObjectStore(storeName, { keyPath: 'key' });
                 }
+                if (!db.objectStoreNames.contains(blobStoreName)) {
+                    db.createObjectStore(blobStoreName, { keyPath: 'key' });
+                }
             };
 
             request.onsuccess = () => {
@@ -239,101 +300,152 @@ export function createUploadIndexedDbStore(
     async function get(key: string): Promise<UploadIndexedDbRecord | null> {
         const db = await openDb();
         if (db === null) {
-            const entry = memory.get(key);
-            return entry ? { ...entry } : null;
+            return readMemoryRecord(key);
         }
         return await new Promise<UploadIndexedDbRecord | null>((resolve) => {
             try {
-                const tx = db.transaction(storeName, 'readonly');
-                const store = tx.objectStore(storeName);
-                const req = store.get(key);
-                req.onsuccess = () => {
-                    const value: unknown = req.result;
-                    resolve(isValidStoredRecord(value) ? value : null);
+                const tx = db.transaction([storeName, blobStoreName], 'readonly');
+                const metaReq = tx.objectStore(storeName).get(key);
+                metaReq.onsuccess = () => {
+                    const value: unknown = metaReq.result;
+                    if (!isValidStoredRecord(value)) {
+                        resolve(null);
+                        return;
+                    }
+                    try {
+                        const blobReq = tx.objectStore(blobStoreName).get(key);
+                        blobReq.onsuccess = () => {
+                            resolve(attachBlob(value, blobReq.result));
+                        };
+                        blobReq.onerror = () => {
+                            resolve(value);
+                        };
+                    } catch {
+                        resolve(value);
+                    }
                 };
-                req.onerror = () => {
-                    resolve(memory.get(key) ?? null);
+                metaReq.onerror = () => {
+                    resolve(readMemoryRecord(key));
                 };
             } catch {
                 switchToFallback();
-                resolve(memory.get(key) ?? null);
+                resolve(readMemoryRecord(key));
             }
         });
     }
 
     async function put(record: UploadIndexedDbRecord): Promise<void> {
-        const copy: UploadIndexedDbRecord = { ...record };
+        const metadata = stripBlob(record);
+        const hasBlobUpdate = record.blob !== undefined;
+        const nextBlob = record.blob ?? null;
+
         const db = await openDb();
         if (db === null) {
-            const next = mergeExistingBlob(copy, memory.get(copy.key));
-            memory.set(next.key, next);
+            memory.set(metadata.key, metadata);
+            if (hasBlobUpdate) {
+                memoryBlobs.set(metadata.key, nextBlob);
+            }
             return;
         }
         await new Promise<void>((resolve) => {
-            const writeToStore = (
-                store: IDBObjectStore,
-                next: UploadIndexedDbRecord,
-            ): void => {
+            if (!hasBlobUpdate) {
                 try {
-                    const req = store.put(next);
+                    const tx = db.transaction(storeName, 'readwrite');
+                    const req = tx.objectStore(storeName).put(metadata);
                     req.onsuccess = () => {
-                        memory.set(next.key, next);
+                        memory.set(metadata.key, metadata);
                         resolve();
                     };
                     req.onerror = () => {
-                        // Retry without blob on quota or serialization error.
-                        if (next.blob !== undefined && next.blob !== null) {
-                            const withoutBlob: UploadIndexedDbRecord = { ...next, blob: null };
-                            try {
-                                const retryTx = db.transaction(storeName, 'readwrite');
-                                const retryReq = retryTx.objectStore(storeName).put(withoutBlob);
-                                retryReq.onsuccess = () => {
-                                    memory.set(withoutBlob.key, withoutBlob);
-                                    resolve();
-                                };
-                                retryReq.onerror = () => {
-                                    memory.set(withoutBlob.key, withoutBlob);
-                                    resolve();
-                                };
-                                return;
-                            } catch {
-                                memory.set(withoutBlob.key, withoutBlob);
-                                resolve();
-                                return;
-                            }
-                        }
-                        memory.set(next.key, next);
+                        memory.set(metadata.key, metadata);
                         resolve();
                     };
                 } catch {
                     switchToFallback();
-                    memory.set(next.key, next);
+                    memory.set(metadata.key, metadata);
+                    resolve();
+                }
+                return;
+            }
+
+            const retryWithoutBlob = (): void => {
+                memory.set(metadata.key, metadata);
+                memoryBlobs.set(metadata.key, null);
+                try {
+                    const retryTx = db.transaction([storeName, blobStoreName], 'readwrite');
+                    const metaReq = retryTx.objectStore(storeName).put(metadata);
+                    const blobReq = retryTx
+                        .objectStore(blobStoreName)
+                        .put({ key: metadata.key, blob: null });
+                    let pending = 2;
+                    const done = (): void => {
+                        pending -= 1;
+                        if (pending === 0) {
+                            resolve();
+                        }
+                    };
+                    metaReq.onsuccess = done;
+                    metaReq.onerror = done;
+                    blobReq.onsuccess = done;
+                    blobReq.onerror = done;
+                } catch {
                     resolve();
                 }
             };
 
             try {
-                const tx = db.transaction(storeName, 'readwrite');
-                const store = tx.objectStore(storeName);
-                if (copy.blob !== undefined) {
-                    writeToStore(store, copy);
-                    return;
-                }
-                const getReq = store.get(copy.key);
-                getReq.onsuccess = () => {
-                    const existing: unknown = getReq.result;
-                    const next = isValidStoredRecord(existing)
-                        ? mergeExistingBlob(copy, existing)
-                        : copy;
-                    writeToStore(store, next);
+                const tx = db.transaction([storeName, blobStoreName], 'readwrite');
+                const metaReq = tx.objectStore(storeName).put(metadata);
+                const blobReq = tx
+                    .objectStore(blobStoreName)
+                    .put({ key: metadata.key, blob: nextBlob });
+                let metaDone = false;
+                let blobDone = false;
+                let failed = false;
+
+                const finish = (): void => {
+                    if (failed || !metaDone || !blobDone) {
+                        return;
+                    }
+                    memory.set(metadata.key, metadata);
+                    memoryBlobs.set(metadata.key, nextBlob);
+                    resolve();
                 };
-                getReq.onerror = () => {
-                    writeToStore(store, mergeExistingBlob(copy, memory.get(copy.key)));
+
+                metaReq.onsuccess = () => {
+                    metaDone = true;
+                    finish();
+                };
+                blobReq.onsuccess = () => {
+                    blobDone = true;
+                    finish();
+                };
+                metaReq.onerror = () => {
+                    if (failed) {
+                        return;
+                    }
+                    failed = true;
+                    memory.set(metadata.key, metadata);
+                    memoryBlobs.set(metadata.key, nextBlob);
+                    resolve();
+                };
+                blobReq.onerror = () => {
+                    if (failed) {
+                        return;
+                    }
+                    failed = true;
+                    if (nextBlob !== null) {
+                        retryWithoutBlob();
+                        return;
+                    }
+                    memory.set(metadata.key, metadata);
+                    memoryBlobs.set(metadata.key, null);
+                    resolve();
                 };
             } catch {
                 switchToFallback();
-                const next = mergeExistingBlob(copy, memory.get(copy.key));
-                memory.set(next.key, next);
+                memory.set(metadata.key, metadata);
+                memoryBlobs.set(metadata.key, nextBlob);
                 resolve();
             }
         });
@@ -341,16 +453,27 @@ export function createUploadIndexedDbStore(
 
     async function remove(key: string): Promise<void> {
         memory.delete(key);
+        memoryBlobs.delete(key);
         const db = await openDb();
         if (db === null) {
             return;
         }
         await new Promise<void>((resolve) => {
             try {
-                const tx = db.transaction(storeName, 'readwrite');
-                const req = tx.objectStore(storeName).delete(key);
-                req.onsuccess = () => resolve();
-                req.onerror = () => resolve();
+                const tx = db.transaction([storeName, blobStoreName], 'readwrite');
+                const metaReq = tx.objectStore(storeName).delete(key);
+                const blobReq = tx.objectStore(blobStoreName).delete(key);
+                let pending = 2;
+                const done = (): void => {
+                    pending -= 1;
+                    if (pending === 0) {
+                        resolve();
+                    }
+                };
+                metaReq.onsuccess = done;
+                metaReq.onerror = done;
+                blobReq.onsuccess = done;
+                blobReq.onerror = done;
             } catch {
                 switchToFallback();
                 resolve();
@@ -364,13 +487,11 @@ export function createUploadIndexedDbStore(
     ): Promise<UploadIndexedDbRecord[]> {
         const db = await openDb();
         if (db === null) {
-            return Array.from(memory.values()).filter(
-                (entry) => entry.formKey === formKey && entry.fieldPath === fieldPath,
-            );
+            return readMemoryByField(formKey, fieldPath);
         }
         return await new Promise<UploadIndexedDbRecord[]>((resolve) => {
             try {
-                const tx = db.transaction(storeName, 'readonly');
+                const tx = db.transaction([storeName, blobStoreName], 'readonly');
                 const req = tx.objectStore(storeName).getAll();
                 req.onsuccess = () => {
                     const raw: unknown = req.result;
@@ -383,38 +504,67 @@ export function createUploadIndexedDbStore(
                         .filter(
                             (entry) => entry.formKey === formKey && entry.fieldPath === fieldPath,
                         );
-                    resolve(matches);
+                    if (matches.length === 0) {
+                        resolve([]);
+                        return;
+                    }
+                    const blobStore = tx.objectStore(blobStoreName);
+                    const results: UploadIndexedDbRecord[] = [...matches];
+                    let pending = matches.length;
+                    const completeOne = (index: number, record: UploadIndexedDbRecord): void => {
+                        results[index] = record;
+                        pending -= 1;
+                        if (pending === 0) {
+                            resolve(results);
+                        }
+                    };
+                    matches.forEach((match, index) => {
+                        try {
+                            const blobReq = blobStore.get(match.key);
+                            blobReq.onsuccess = () => {
+                                completeOne(index, attachBlob(match, blobReq.result));
+                            };
+                            blobReq.onerror = () => {
+                                completeOne(index, match);
+                            };
+                        } catch {
+                            completeOne(index, match);
+                        }
+                    });
                 };
                 req.onerror = () => {
-                    resolve(
-                        Array.from(memory.values()).filter(
-                            (entry) => entry.formKey === formKey && entry.fieldPath === fieldPath,
-                        ),
-                    );
+                    resolve(readMemoryByField(formKey, fieldPath));
                 };
             } catch {
                 switchToFallback();
-                resolve(
-                    Array.from(memory.values()).filter(
-                        (entry) => entry.formKey === formKey && entry.fieldPath === fieldPath,
-                    ),
-                );
+                resolve(readMemoryByField(formKey, fieldPath));
             }
         });
     }
 
     async function clear(): Promise<void> {
         memory.clear();
+        memoryBlobs.clear();
         const db = await openDb();
         if (db === null) {
             return;
         }
         await new Promise<void>((resolve) => {
             try {
-                const tx = db.transaction(storeName, 'readwrite');
-                const req = tx.objectStore(storeName).clear();
-                req.onsuccess = () => resolve();
-                req.onerror = () => resolve();
+                const tx = db.transaction([storeName, blobStoreName], 'readwrite');
+                const metaReq = tx.objectStore(storeName).clear();
+                const blobReq = tx.objectStore(blobStoreName).clear();
+                let pending = 2;
+                const done = (): void => {
+                    pending -= 1;
+                    if (pending === 0) {
+                        resolve();
+                    }
+                };
+                metaReq.onsuccess = done;
+                metaReq.onerror = done;
+                blobReq.onsuccess = done;
+                blobReq.onerror = done;
             } catch {
                 switchToFallback();
                 resolve();

@@ -258,6 +258,21 @@ function hasSettledPaymentValue(
     );
 }
 
+function buildReturnToPath(): string | undefined {
+    if (typeof window === 'undefined' || !window.location) {
+        return undefined;
+    }
+    const pathname = window.location.pathname || '/';
+    const params = new URLSearchParams(window.location.search ?? '');
+    params.delete('fb_payment');
+    params.delete('fb_payment_error');
+    const query = params.toString();
+    const path = query.length > 0 ? `${pathname}?${query}` : pathname;
+    return path.startsWith('/') && !path.startsWith('//') && path.length <= 2048
+        ? path
+        : undefined;
+}
+
 function getRuntimeInterceptorHook(runtime: object | null): RegisterSubmitInterceptorFn | null {
     if (!runtime) {
         return null;
@@ -642,6 +657,7 @@ export function usePaymentField(
             }
             const contextToken = resolveContextToken();
             const draftId = toValue(options.draftId) ?? runtime?.activeDraftId.value ?? undefined;
+            const returnTo = cfg.allowRedirects ? buildReturnToPath() : undefined;
             intentResp = await formFetch<PaymentIntentResponse>(cfg.intentEndpoint, {
                 method: 'POST',
                 contextToken,
@@ -650,6 +666,7 @@ export function usePaymentField(
                     contextToken,
                     values: readValues(),
                     ...(draftId ? { draftId } : {}),
+                    ...(returnTo ? { returnTo } : {}),
                     ...(botPayload ?? {}),
                 },
                 signal: controller.signal,

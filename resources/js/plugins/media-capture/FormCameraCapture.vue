@@ -46,6 +46,7 @@ import {
 import { buildCaptureFilename } from './useMediaRecorder';
 
 const FOCUSABLE_INTERACTIVE_STATES = new Set<CaptureState>([
+    'idle',
     'explaining',
     'ready',
     'recording',
