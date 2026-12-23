@@ -4,6 +4,10 @@ declare(strict_types=1);
 
 use Carbon\CarbonImmutable;
 use Eidos\Forms\Exceptions\FormBuilderException;
+use Eidos\Forms\Fields\TextInput;
+use Eidos\Forms\FormBuilderRegistry;
+use Eidos\Forms\Forms\AbstractForm;
+use Eidos\Forms\Forms\FormConfig;
 use Eidos\Forms\Models\FormSubmission;
 use Eidos\Forms\Models\FormSubmissionExport;
 use Eidos\Forms\Privacy\Resources\SubmissionExportsPrivacyResource;
@@ -16,12 +20,48 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
+final class W4FExportForm extends AbstractForm
+{
+    public function id(): string
+    {
+        return 'w4f-export-form';
+    }
+
+    public function configure(FormConfig $config): void
+    {
+        $config->endpoint('/__w4f-export-form', 'POST');
+    }
+
+    public function schema(): array
+    {
+        return [
+            TextInput::make('formula_eq')->label('=HeaderFormula'),
+            TextInput::make('formula_plus')->label('Plus'),
+            TextInput::make('formula_minus')->label('Minus'),
+            TextInput::make('formula_at')->label('At'),
+            TextInput::make('formula_tab')->label('Tab'),
+            TextInput::make('formula_cr')->label('CR'),
+            TextInput::make('formula_quote')->label('Quote'),
+            TextInput::make('safe')->label('Safe'),
+            TextInput::make('ssn')->label('SSN')->redacted()->sensitive(),
+            TextInput::make('secret')->label('Secret')->encrypted(),
+            TextInput::make('note')->label('Note'),
+        ];
+    }
+
+    public function handle(mixed $data): mixed
+    {
+        return $data;
+    }
+}
+
 beforeEach(function (): void {
     if (! Schema::hasTable('form_submission_exports')) {
         $migration = require __DIR__.'/../../../database/migrations/create_form_submission_exports_table.php.stub';
         $migration->up();
     }
     Storage::fake('local');
+    app(FormBuilderRegistry::class)->register(W4FExportForm::class);
 });
 
 /**
@@ -34,6 +74,7 @@ function w4fExportSubmission(array $payload, ?string $reference = null): FormSub
         'tenant_id' => null,
         'reference' => $reference ?? 'W4EX-'.strtoupper(Str::random(6)),
         'form_key' => 'w4f-export-form',
+        'form_class' => W4FExportForm::class,
         'form_version' => 1,
         'schema_hash' => str_repeat('b', 64),
         'status' => 'submitted',

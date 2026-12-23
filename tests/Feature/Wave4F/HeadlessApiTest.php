@@ -131,6 +131,9 @@ it('enforces schema format negotiation, 404 form_not_found, 401 unauthenticated,
         ->assertJsonPath('error.code', 'unsupported_schema_format')
         ->assertJsonPath('error.details.supported', [1]);
 
+    // Clear default header so subsequent requests negotiate normally.
+    $this->flushHeaders();
+
     // Unknown or non-headless form -> 404 form_not_found.
     $this->getJson('/api/_form-builder/v1/does-not-exist/schema')
         ->assertStatus(404)
