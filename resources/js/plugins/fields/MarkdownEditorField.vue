@@ -276,12 +276,18 @@ function handleTabKeydown(event: KeyboardEvent): void {
     >
         <template #default="{ describedBy, invalid, required: ariaRequired }">
             <div
-                class="border-fb-border bg-fb-surface overflow-hidden rounded-[var(--radius-fb-input)] border transition-colors focus-within:ring-2 focus-within:ring-fb-ring"
-                :class="[
-                    invalid && 'border-fb-danger focus-within:ring-fb-danger',
-                    disabled && 'opacity-60',
-                    readonly && 'bg-fb-surface-muted/60',
-                ]"
+                :class="
+                    cn(
+                        'overflow-hidden rounded-[var(--radius-fb-input)] border transition-colors focus-within:ring-2 focus-within:ring-fb-ring',
+                        invalid
+                            ? 'border-fb-danger focus-within:ring-fb-danger'
+                            : disabled
+                              ? 'border-fb-border-subtle'
+                              : 'border-fb-border',
+                        disabled && 'cursor-not-allowed',
+                        disabled || readonly ? 'bg-fb-surface-muted/60' : 'bg-fb-surface',
+                    )
+                "
             >
                 <!-- Header: Tabs (when tab mode) + Formatting Toolbar -->
                 <div

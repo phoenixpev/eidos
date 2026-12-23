@@ -1640,7 +1640,8 @@ function mergeDescribedBy(base: string | undefined): string | undefined {
                         data-slot="field-input"
                         :class="
                             cn(
-                                'border-fb-border bg-fb-surface-muted focus-visible:ring-fb-ring relative flex size-20 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 border-dashed transition-colors motion-safe:duration-150 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2',
+                                'border-fb-border bg-fb-surface-muted focus-visible:ring-fb-ring relative flex size-20 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 border-dashed transition-colors motion-safe:duration-150 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2',
+                                disabled && 'opacity-60',
                                 isDragging && 'border-fb-primary bg-fb-primary/5',
                                 invalid && 'border-fb-danger',
                             )
@@ -1683,7 +1684,7 @@ function mergeDescribedBy(base: string | undefined): string | undefined {
                         <svg
                             v-else-if="!avatarPreviewUrl"
                             aria-hidden="true"
-                            class="text-fb-muted size-7"
+                            :class="cn('text-fb-muted size-7', readonly && !disabled && 'opacity-60')"
                             viewBox="0 0 24 24"
                             fill="none"
                             stroke="currentColor"

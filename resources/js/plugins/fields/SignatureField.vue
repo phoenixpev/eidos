@@ -682,11 +682,17 @@ onBeforeUnmount(() => {
 
         <template #default="{ describedBy, invalid, required: ariaRequired }">
             <div
-                class="border-fb-border bg-fb-surface overflow-hidden rounded-[var(--radius-fb-input)] border"
-                :class="[
-                    invalid && 'border-fb-danger',
-                    disabled && 'opacity-60',
-                ]"
+                :class="
+                    cn(
+                        'overflow-hidden rounded-[var(--radius-fb-input)] border',
+                        invalid
+                            ? 'border-fb-danger'
+                            : disabled
+                              ? 'border-fb-border-subtle'
+                              : 'border-fb-border',
+                        disabled ? 'bg-fb-surface-muted/60 cursor-not-allowed' : 'bg-fb-surface',
+                    )
+                "
             >
                 <!-- Mode Tabs (WCAG 2.2 SC 2.5.7 keyboard fallback alongside pointer canvas) -->
                 <div
@@ -775,7 +781,12 @@ onBeforeUnmount(() => {
                         :aria-label="canvasAriaLabel"
                         :aria-describedby="describedBy"
                         data-slot="signature-canvas"
-                        class="border-fb-border-subtle w-full rounded border border-dashed"
+                        :class="
+                            cn(
+                                'border-fb-border-subtle w-full rounded border border-dashed',
+                                disabled && 'opacity-60',
+                            )
+                        "
                         :style="{
                             backgroundColor: backgroundColor,
                             maxWidth: `${canvasWidth}px`,
@@ -804,7 +815,7 @@ onBeforeUnmount(() => {
                             :disabled="disabled"
                             :readonly="readonly"
                             :required="requireTypedName && required"
-                            class="border-fb-border bg-fb-surface text-fb-foreground rounded-[var(--radius-fb-input)] border px-2.5 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
+                            class="border-fb-border bg-fb-surface text-fb-foreground rounded-[var(--radius-fb-input)] border px-2.5 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring disabled:cursor-not-allowed disabled:opacity-60"
                             @input="handleTypedSignatureInput"
                             @focus="emit('focus', $event)"
                             @blur="emit('blur', $event)"
@@ -847,7 +858,7 @@ onBeforeUnmount(() => {
                         :aria-invalid="invalid"
                         :aria-required="ariaRequired"
                         :data-slot="activeTab === 'type' ? 'field-input' : undefined"
-                        class="border-fb-border bg-fb-surface text-fb-foreground rounded-[var(--radius-fb-input)] border px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
+                        class="border-fb-border bg-fb-surface text-fb-foreground rounded-[var(--radius-fb-input)] border px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring disabled:cursor-not-allowed disabled:opacity-60"
                         @input="handleTypedSignatureInput"
                         @focus="emit('focus', $event)"
                         @blur="emit('blur', $event)"
