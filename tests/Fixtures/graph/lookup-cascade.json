@@ -1,0 +1,113 @@
+{
+  "name": "lookup-cascade",
+  "description": "Lookup dependsOn, mapsTo cascade, default_from, and ghost node for pruned reference.",
+  "schema": {
+    "id": "graph-lookup-cascade",
+    "version": 1,
+    "schema": [
+      {
+        "nodeType": "field",
+        "component": "select",
+        "name": "country",
+        "path": "country",
+        "label": "Country",
+        "conditions": { "visible": null, "disabled": null, "readonly": null, "required": null, "fetch": null },
+        "overrides": [],
+        "props": {},
+        "options": [],
+        "remote": null
+      },
+      {
+        "nodeType": "field",
+        "component": "text",
+        "name": "postal_code",
+        "path": "postal_code",
+        "label": "Postal code",
+        "conditions": { "visible": null, "disabled": null, "readonly": null, "required": null, "fetch": null },
+        "overrides": [],
+        "props": {},
+        "options": [],
+        "remote": null,
+        "lookup": {
+          "endpoint": "/_form-builder/addr/lookup",
+          "trigger": "action_button",
+          "buttonLabel": "Lookup",
+          "mapsTo": ["city", "state"],
+          "dependsOn": ["country"],
+          "overwriteDirty": false,
+          "debounceMs": 0,
+          "minChars": 3
+        }
+      },
+      {
+        "nodeType": "field",
+        "component": "text",
+        "name": "city",
+        "path": "city",
+        "label": "City",
+        "conditions": { "visible": null, "disabled": null, "readonly": null, "required": null, "fetch": null },
+        "overrides": [],
+        "props": {},
+        "options": [],
+        "remote": null
+      },
+      {
+        "nodeType": "field",
+        "component": "text",
+        "name": "state",
+        "path": "state",
+        "label": "State",
+        "conditions": {
+          "visible": { "op": "filled", "field": "hidden_region" },
+          "disabled": null,
+          "readonly": null,
+          "required": null,
+          "fetch": null
+        },
+        "overrides": [],
+        "props": {},
+        "options": [],
+        "remote": null
+      },
+      {
+        "nodeType": "field",
+        "component": "text",
+        "name": "billing_city",
+        "path": "billing_city",
+        "label": "Billing city",
+        "conditions": { "visible": null, "disabled": null, "readonly": null, "required": null, "fetch": null },
+        "overrides": [],
+        "props": {},
+        "options": [],
+        "remote": null,
+        "defaultFrom": {
+          "kind": "field",
+          "source": "city",
+          "map": null,
+          "fallback": null,
+          "showResetAction": true
+        }
+      }
+    ],
+    "computedVariables": [],
+    "serverConditions": {}
+  },
+  "expected": {
+    "nodes": [
+      { "id": "billing_city", "type": "field", "label": "Billing city" },
+      { "id": "city", "type": "field", "label": "City" },
+      { "id": "country", "type": "field", "label": "Country" },
+      { "id": "hidden_region", "type": "field", "label": "not visible to you", "ghost": true },
+      { "id": "postal_code", "type": "field", "label": "Postal code" },
+      { "id": "state", "type": "field", "label": "State" }
+    ],
+    "edges": [
+      { "from": "city", "to": "billing_city", "kind": "default_from" },
+      { "from": "country", "to": "postal_code", "kind": "remote.depends_on" },
+      { "from": "hidden_region", "to": "state", "kind": "condition.visible" },
+      { "from": "postal_code", "to": "city", "kind": "lookup.maps_to" },
+      { "from": "postal_code", "to": "state", "kind": "lookup.maps_to" }
+    ],
+    "cycles": []
+  }
+}
