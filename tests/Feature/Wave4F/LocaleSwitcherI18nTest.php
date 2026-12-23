@@ -73,6 +73,7 @@ beforeEach(function (): void {
         $migration = require __DIR__.'/../../../database/migrations/create_form_translations_table.php.stub';
         $migration->up();
     }
+    config()->set('form-builder.i18n.store', 'database');
 });
 
 it('round-trips XLIFF 1.2 documents cleanly including notes, state, and source hashes', function (): void {
@@ -191,4 +192,14 @@ it('serves tenant-overridden locale overlays with RTL direction, ETag/304, struc
         ->getJson('/_form-builder/w4f-locale-form/i18n/de')
         ->assertStatus(404)
         ->assertJsonPath('code', 'locale_not_available');
+
+    // When i18n.store is restricted to lang_files, DB tenant overlays are not loaded.
+    config()->set('form-builder.i18n.store', 'lang_files');
+    $this->flushHeaders();
+    $langOnly = $this->actingAs($user)
+        ->withHeader('X-Tenant-Id', 'tenant-a')
+        ->withHeader('X-Form-Context-Token', $tokenA)
+        ->getJson('/_form-builder/w4f-locale-form/i18n/fr')
+        ->assertOk();
+    expect($langOnly->json('strings')['fields.full_name']['label'] ?? null)->toBe('Full name');
 });

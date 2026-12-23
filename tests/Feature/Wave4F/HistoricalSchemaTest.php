@@ -10,6 +10,7 @@ use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
 use Eidos\Forms\Models\FormSchemaVersion;
 use Eidos\Forms\Models\FormSubmission;
+use Eidos\Forms\Policies\FormSubmissionPolicy;
 use Eidos\Forms\Schema\History\HistoricalSchemaResolver;
 use Eidos\Forms\Schema\History\SchemaArchive;
 use Eidos\Forms\Tests\Fixtures\Models\TestUser;
@@ -175,9 +176,19 @@ it('applies removed_field_policy show and hide while enforcing canSee markers on
     expect($removedNode['removed'] ?? false)->toBeTrue()
         ->and($removedNode['state'] ?? null)->toBe('removed');
 
-    // Grant restricted history and legacy ability: closure + ability fields appear, unknown component gets fallbackComponent.
-    Gate::define('viewRestrictedHistory', static fn (): bool => true);
+    // viewRestrictedHistory alone WITHOUT inbox view must NOT bypass FormSubmissionPolicy.
+    $policy = app(FormSubmissionPolicy::class);
+    Gate::define('form-builder.submissions.viewRestrictedHistory', static fn (): bool => true);
+    expect($policy->viewRestrictedHistory($viewer, $submission))->toBeFalse()
+        ->and(Gate::forUser($viewer)->allows('viewRestrictedHistory', $submission))->toBeFalse();
+
+    // Grant inbox view alongside restricted history and legacy field ability: closure + ability fields appear,
+    // and unknown component gets fallbackComponent.
+    Gate::define('form-builder.inbox.view', static fn (): bool => true);
     Gate::define('view-legacy-field', static fn (): bool => true);
+    expect($policy->viewRestrictedHistory($viewer, $submission))->toBeTrue()
+        ->and(Gate::forUser($viewer)->allows('viewRestrictedHistory', $submission))->toBeTrue();
+
     $elevated = $resolver->forSubmission($submission, viewer: $viewer, currentForm: W4FCurrentHistoricalForm::make());
     $elevatedPaths = array_column($elevated['nodes'], 'path');
 
@@ -218,4 +229,35 @@ it('flags decryption failures and missing form definitions cleanly', function ()
         SubmissionDecryptionFailed::class,
         static fn (SubmissionDecryptionFailed $event): bool => $event->submissionId === $submission->id,
     );
+});
+
+it('requires both inbox view and restricted history gates in FormSubmissionPolicy::viewRestrictedHistory()', function (): void {
+    $viewer = TestUser::query()->create(['name' => 'Policy Viewer', 'email' => 'hist-policy@test.local']);
+    $schemaHash = w4fSeedArchive([
+        'nodes' => [
+            ['nodeType' => 'field', 'component' => 'text-input', 'name' => 'title', 'path' => 'title', 'canSee' => true],
+        ],
+    ]);
+    $submission = w4fHistoricalSubmission($schemaHash);
+    $policy = app(FormSubmissionPolicy::class);
+
+    // Neither gate granted -> denied.
+    expect($policy->viewRestrictedHistory($viewer, $submission))->toBeFalse()
+        ->and(Gate::forUser($viewer)->allows('viewRestrictedHistory', $submission))->toBeFalse();
+
+    // Inbox view alone -> denied.
+    Gate::define('form-builder.inbox.view', static fn (): bool => true);
+    expect($policy->viewRestrictedHistory($viewer, $submission))->toBeFalse()
+        ->and(Gate::forUser($viewer)->allows('viewRestrictedHistory', $submission))->toBeFalse();
+
+    // Restricted history alone without inbox view -> denied.
+    Gate::define('form-builder.inbox.view', static fn (): bool => false);
+    Gate::define('form-builder.submissions.viewRestrictedHistory', static fn (): bool => true);
+    expect($policy->viewRestrictedHistory($viewer, $submission))->toBeFalse()
+        ->and(Gate::forUser($viewer)->allows('viewRestrictedHistory', $submission))->toBeFalse();
+
+    // Both gates granted -> allowed.
+    Gate::define('form-builder.inbox.view', static fn (): bool => true);
+    expect($policy->viewRestrictedHistory($viewer, $submission))->toBeTrue()
+        ->and(Gate::forUser($viewer)->allows('viewRestrictedHistory', $submission))->toBeTrue();
 });

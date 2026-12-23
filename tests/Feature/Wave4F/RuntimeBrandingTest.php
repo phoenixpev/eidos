@@ -106,3 +106,29 @@ it('returns null when branding is globally disabled and blocks non-allowlisted f
     expect(static fn () => FormBranding::make()->radius('input', '10rem'))->toThrow(InvalidArgumentException::class);
     expect(static fn () => FormBranding::make()->radius('input', '64px'))->toThrow(InvalidArgumentException::class);
 });
+
+it('maps surface-foreground to --color-fb-foreground in light, dark, and resolved CSS vars (A11Y-2)', function (): void {
+    config()->set('form-builder.branding.enabled', true);
+    config()->set('form-builder.branding.contrast.enforcement', 'auto_fix');
+
+    $branding = FormBranding::make()
+        ->color('surface', '#ffffff')
+        ->color('surface-foreground', '#111827')
+        ->darkColor('surface', '#09090b')
+        ->darkColor('surface-foreground', '#f9fafb');
+
+    $lightVars = $branding->toCssVars();
+    $darkVars = $branding->toDarkCssVars();
+
+    expect($lightVars)->toHaveKey('--color-fb-foreground')
+        ->and($lightVars)->not->toHaveKey('--color-fb-surface-foreground')
+        ->and($darkVars)->toHaveKey('--color-fb-foreground')
+        ->and($darkVars)->not->toHaveKey('--color-fb-surface-foreground');
+
+    $resolved = app(BrandingResolver::class)->resolve(new W4FBrandedForm($branding), null);
+    expect($resolved)->not->toBeNull()
+        ->and($resolved['cssVars'])->toHaveKey('--color-fb-foreground')
+        ->and($resolved['cssVars'])->not->toHaveKey('--color-fb-surface-foreground')
+        ->and($resolved['cssVarsDark'])->toHaveKey('--color-fb-foreground')
+        ->and($resolved['cssVarsDark'])->not->toHaveKey('--color-fb-surface-foreground');
+});
